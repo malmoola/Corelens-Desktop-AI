@@ -49,10 +49,16 @@ fn shapes() -> &'static [(Regex, &'static str)] {
     S.get_or_init(|| {
         let r = |p: &str| Regex::new(p).expect("a fixed regex");
         vec![
-            (r(r"\$(?:1|2[aby]?|5|6|7|8|9|14|y)\$[./A-Za-z0-9$=+-]{4,}"), MARK),
+            (
+                r(r"\$(?:1|2[aby]?|5|6|7|8|9|14|y)\$[./A-Za-z0-9$=+-]{4,}"),
+                MARK,
+            ),
             (r(r"sk-ant-[A-Za-z0-9_-]{8,}"), MARK),
             // OpenAI's keys: `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`.
-            (r(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}"), MARK),
+            (
+                r(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}"),
+                MARK,
+            ),
         ]
     })
 }
@@ -82,8 +88,15 @@ fn key_blocks(text: &str) -> String {
 fn word_bounded(text: &str, secret: &str) -> String {
     // A secret too short to replace everywhere without wrecking the text is
     // replaced where it stands alone.
-    let re = Regex::new(&format!(r"(^|[^A-Za-z0-9]){}($|[^A-Za-z0-9])", regex::escape(secret))).expect("an escaped literal");
-    re.replace_all(text, |c: &regex::Captures| format!("{}{MARK}{}", &c[1], &c[2])).into_owned()
+    let re = Regex::new(&format!(
+        r"(^|[^A-Za-z0-9]){}($|[^A-Za-z0-9])",
+        regex::escape(secret)
+    ))
+    .expect("an escaped literal");
+    re.replace_all(text, |c: &regex::Captures| {
+        format!("{}{MARK}{}", &c[1], &c[2])
+    })
+    .into_owned()
 }
 
 /// The text with the shapes of secrets removed (keys, hashes, API keys) —
@@ -169,12 +182,19 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
     let mut out = remarked(&scrubbed, &plain, &marks);
     for secret in &secrets.0 {
         let s = secret.as_str();
-        out = if s.chars().count() >= 4 { out.replace(s, MARK) } else { word_bounded(&out, s) };
+        out = if s.chars().count() >= 4 {
+            out.replace(s, MARK)
+        } else {
+            word_bounded(&out, s)
+        };
     }
     for (re, rep) in shapes() {
         out = re.replace_all(&out, *rep).into_owned();
     }
-    let survivor = secrets.0.iter().any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
+    let survivor = secrets
+        .0
+        .iter()
+        .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
     if survivor || !corelens_collect::scrub::looks_clean(&unmarked(&out).0) {
         return Err(Withheld);
     }
@@ -215,7 +235,11 @@ pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Sectio
     sections
         .iter()
         .map(|&(label, text)| match gate(text, secrets) {
-            Ok(text) => Section { label: label.to_string(), text, withheld: false },
+            Ok(text) => Section {
+                label: label.to_string(),
+                text,
+                withheld: false,
+            },
             Err(Withheld) => Section {
                 label: label.to_string(),
                 text: format!("withheld: {label} held something that looks like a secret"),
@@ -248,13 +272,19 @@ pub fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &Secrets) -> Vec<Result<S
 /// taken out, and nothing else: a command read with those typed before it,
 /// before it goes through the gate with the rest of its record.
 pub fn last_line_without_keys<S: AsRef<str>>(lines: &[S]) -> String {
-    keyed(lines).and_then(|mut p| p.pop()).unwrap_or_else(|| key_blocks(lines.last().map(AsRef::as_ref).unwrap_or_default()))
+    keyed(lines)
+        .and_then(|mut p| p.pop())
+        .unwrap_or_else(|| key_blocks(lines.last().map(AsRef::as_ref).unwrap_or_default()))
 }
 
 /// `lines` with every private-key block across them taken out, a line of
 /// a block left as the mark; `None` where a line holds a line end itself.
 fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
-    let joined = lines.iter().map(AsRef::as_ref).collect::<Vec<_>>().join("\n");
+    let joined = lines
+        .iter()
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join("\n");
     let keyed = key_blocks(&joined);
     let parts: Vec<&str> = keyed.split('\n').collect();
     if parts.len() != lines.len() {
@@ -266,7 +296,11 @@ fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
             .zip(parts)
             .map(|(line, part)| {
                 // A line inside a block is left empty; it is shown as the mark.
-                if part.trim().is_empty() && !line.as_ref().trim().is_empty() { MARK.to_string() } else { part.to_string() }
+                if part.trim().is_empty() && !line.as_ref().trim().is_empty() {
+                    MARK.to_string()
+                } else {
+                    part.to_string()
+                }
             })
             .collect(),
     )
@@ -284,9 +318,14 @@ const MARKS: [&str; 3] = [MARK, "&lt;removed-by-corelens&gt;", "<redacted>"];
 /// is no longer the value or the shape the redaction knows it by, and its
 /// first part would go out.
 pub fn cut(text: &str, max: usize) -> String {
-    let Some((mut end, _)) = text.char_indices().nth(max) else { return text.to_string() };
+    let Some((mut end, _)) = text.char_indices().nth(max) else {
+        return text.to_string();
+    };
     for mark in MARKS {
-        if let Some((at, _)) = text.match_indices(mark).find(|(at, _)| *at < end && end < at + mark.len()) {
+        if let Some((at, _)) = text
+            .match_indices(mark)
+            .find(|(at, _)| *at < end && end < at + mark.len())
+        {
             end = at;
         }
     }
@@ -300,9 +339,15 @@ pub fn cut_tail(text: &str, max: usize) -> String {
     if count <= max {
         return text.to_string();
     }
-    let mut start = text.char_indices().nth(count - max).map_or(text.len(), |(at, _)| at);
+    let mut start = text
+        .char_indices()
+        .nth(count - max)
+        .map_or(text.len(), |(at, _)| at);
     for mark in MARKS {
-        if let Some((at, _)) = text.match_indices(mark).find(|(at, _)| *at < start && start < at + mark.len()) {
+        if let Some((at, _)) = text
+            .match_indices(mark)
+            .find(|(at, _)| *at < start && start < at + mark.len())
+        {
             start = at + mark.len();
         }
     }
@@ -325,11 +370,17 @@ mod tests {
         for max in 0..=len + 2 {
             let head = cut(&text, max);
             let tail = cut_tail(&text, max);
-            assert!(head.chars().count() <= max && tail.chars().count() <= max, "{max}: {head:?} {tail:?}");
+            assert!(
+                head.chars().count() <= max && tail.chars().count() <= max,
+                "{max}: {head:?} {tail:?}"
+            );
             assert!(text.starts_with(&head) && text.ends_with(&tail));
             for part in [&head, &tail] {
                 let left = part.replace(MARK, "").replace("<redacted>", "");
-                assert!(!left.contains('<') && !left.contains('>'), "{max}: a part of a mark in {part:?}");
+                assert!(
+                    !left.contains('<') && !left.contains('>'),
+                    "{max}: a part of a mark in {part:?}"
+                );
             }
         }
         assert_eq!(cut(&text, 5), "abc");
@@ -343,7 +394,11 @@ mod tests {
     /// still XML: a cut never splits it either.
     #[test]
     fn a_cut_never_splits_the_mark_written_inside_xml() {
-        let clean = gate("<pre-shared-key>fixture-psk-value-0006</pre-shared-key> after", &Secrets::default()).expect("made safe");
+        let clean = gate(
+            "<pre-shared-key>fixture-psk-value-0006</pre-shared-key> after",
+            &Secrets::default(),
+        )
+        .expect("made safe");
         let escaped = "&lt;removed-by-corelens&gt;";
         assert!(clean.contains(escaped), "{clean}");
         let text = format!("abc{clean}");
@@ -351,13 +406,25 @@ mod tests {
         for max in at..=at + escaped.len() {
             for part in [cut(&text, max), cut_tail(&text, text.chars().count() - max)] {
                 let left = part.replace(escaped, "");
-                assert!(!left.contains("&lt;") && !left.contains("&l") && !left.contains("corelens&gt") && !left.contains("rem") && !left.ends_with('&'), "{max}: a part of a mark in {part:?}");
+                assert!(
+                    !left.contains("&lt;")
+                        && !left.contains("&l")
+                        && !left.contains("corelens&gt")
+                        && !left.contains("rem")
+                        && !left.ends_with('&'),
+                    "{max}: a part of a mark in {part:?}"
+                );
             }
         }
     }
 
     fn secrets() -> Secrets {
-        Secrets::new(vec!["fixture-pass-0001".into(), "fixture-enable-0002".into(), "fixture-community-3".into(), "xyz".into()])
+        Secrets::new(vec![
+            "fixture-pass-0001".into(),
+            "fixture-enable-0002".into(),
+            "fixture-community-3".into(),
+            "xyz".into(),
+        ])
     }
 
     #[test]
@@ -374,16 +441,28 @@ mod tests {
     fn a_vault_secret_is_removed_wherever_it_stands() {
         let text = "banner motd ^ call 555 if fixture-pass-0001 fails ^\ninterface Gi1/0/2\n description fixture-community-3 printer\n hostxyz1 xyz\n";
         let out = gate(text, &secrets()).unwrap();
-        assert!(!out.contains("fixture-pass-0001") && !out.contains("fixture-community-3"), "{out}");
-        assert!(out.contains("hostxyz1"), "a short secret is not cut out of a longer word: {out}");
-        assert!(out.contains(&format!(" {MARK}\n")), "a short secret standing alone is: {out}");
+        assert!(
+            !out.contains("fixture-pass-0001") && !out.contains("fixture-community-3"),
+            "{out}"
+        );
+        assert!(
+            out.contains("hostxyz1"),
+            "a short secret is not cut out of a longer word: {out}"
+        );
+        assert!(
+            out.contains(&format!(" {MARK}\n")),
+            "a short secret standing alone is: {out}"
+        );
     }
 
     #[test]
     fn shapes_without_a_keyword_are_removed() {
         let text = "crypto key\n-----BEGIN RSA PRIVATE KEY-----\nMIIEfixturefixturefixture\n-----END RSA PRIVATE KEY-----\nnote $6$saltsalt$hashhashhash and sk-ant-api03-FIXTUREFIXTURE end\n";
         let out = gate(text, &Secrets::default()).unwrap();
-        assert!(!out.contains("MIIE") && !out.contains("$6$") && !out.contains("sk-ant-api03"), "{out}");
+        assert!(
+            !out.contains("MIIE") && !out.contains("$6$") && !out.contains("sk-ant-api03"),
+            "{out}"
+        );
         assert!(out.contains("end"));
     }
 
@@ -395,12 +474,25 @@ mod tests {
     fn a_secret_after_a_keyword_in_the_middle_of_a_line_is_removed() {
         let config = "interface Dialer1\n ppp chap password 0 fixture-ppp-0001\n ppp pap sent-username u1 password 7 0822455D0A16FIXTURE\n isis password fixture-isis-0004 level-2\nwlan corp 1 corp\n security wpa psk set-key ascii 0 fixture-wifi-0002\naaa server radius dynamic-author\n server-key 0 fixture-coa-0005\ncrypto isakmp key 0 fixture-psk-0006 address 192.0.2.99\nip ftp password 7 0822455D0A16FIXTFTP\n";
         let out = gate(config, &Secrets::default()).unwrap();
-        for gone in ["fixture-ppp-0001", "0822455D0A16FIXTURE", "fixture-isis-0004", "fixture-wifi-0002", "fixture-coa-0005", "fixture-psk-0006", "0822455D0A16FIXTFTP"] {
+        for gone in [
+            "fixture-ppp-0001",
+            "0822455D0A16FIXTURE",
+            "fixture-isis-0004",
+            "fixture-wifi-0002",
+            "fixture-coa-0005",
+            "fixture-psk-0006",
+            "0822455D0A16FIXTFTP",
+        ] {
             assert!(!out.contains(gone), "{gone} survived:\n{out}");
         }
         // What is not a secret stays: the keyword and its type, and what
         // follows the value.
-        assert!(out.contains("ppp chap password 0") && out.contains("level-2") && out.contains("address 192.0.2.99"), "{out}");
+        assert!(
+            out.contains("ppp chap password 0")
+                && out.contains("level-2")
+                && out.contains("address 192.0.2.99"),
+            "{out}"
+        );
     }
 
     // What a show command prints of a key or a community has no keyword a
@@ -408,9 +500,15 @@ mod tests {
     #[test]
     fn keys_and_communities_a_show_command_prints_are_removed() {
         let out = gate("Key-chain OSPF:\n    key 1 -- text \"fixture-chain-0003\"\n        accept lifetime (always valid) - (always valid) [valid now]\n", &Secrets::default()).unwrap();
-        assert!(!out.contains("fixture-chain-0003") && out.contains("accept lifetime"), "{out}");
+        assert!(
+            !out.contains("fixture-chain-0003") && out.contains("accept lifetime"),
+            "{out}"
+        );
         let out = gate("Community name: fixture-comm-0007\nCommunity Index: fixture-comm-0007\nCommunity SecurityName: fixture-comm-0007\nstorage-type: nonvolatile\n", &Secrets::default()).unwrap();
-        assert!(!out.contains("fixture-comm-0007") && out.contains("storage-type"), "{out}");
+        assert!(
+            !out.contains("fixture-comm-0007") && out.contains("storage-type"),
+            "{out}"
+        );
     }
 
     // The check read `level` as the secret of `enable secret level 5 5 …`
@@ -420,7 +518,10 @@ mod tests {
     fn an_enable_secret_for_a_level_does_not_withhold_the_configuration() {
         let out = gate("hostname SW1\nenable secret level 5 5 $1$fixt$fixturefixturefixturefi\ninterface Vlan10\n", &Secrets::default());
         let out = out.expect("not withheld");
-        assert!(!out.contains("$1$fixt") && out.contains("interface Vlan10"), "{out}");
+        assert!(
+            !out.contains("$1$fixt") && out.contains("interface Vlan10"),
+            "{out}"
+        );
     }
 
     // FortiOS writes a key with its first line after `set private-key "`.
@@ -430,8 +531,16 @@ mod tests {
     fn a_private_key_that_begins_in_the_middle_of_a_line_is_removed_whole() {
         let text = "config vpn certificate local\n    edit \"fixture\"\n        set password ENC fixtureblob==\n        set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFfixturefixturefixturefixture\nfixturefixturefixturefixture==\n-----END ENCRYPTED PRIVATE KEY-----\"\n    next\nend\n";
         let out = gate(text, &Secrets::default()).unwrap();
-        assert!(!out.contains("MIIFfixture") && !out.contains("fixturefixture") && !out.contains("END ENCRYPTED PRIVATE KEY"), "{out}");
-        assert!(out.contains("edit \"fixture\"") && out.contains("next"), "{out}");
+        assert!(
+            !out.contains("MIIFfixture")
+                && !out.contains("fixturefixture")
+                && !out.contains("END ENCRYPTED PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(
+            out.contains("edit \"fixture\"") && out.contains("next"),
+            "{out}"
+        );
     }
 
     // And the end of one whose beginning is not in what was asked for: a
@@ -440,7 +549,10 @@ mod tests {
     fn the_end_of_a_private_key_without_its_beginning_is_removed() {
         let text = "MIIFfixturefixturefixturefixture\nfixturefixturefixturefixture==\n-----END RSA PRIVATE KEY-----\nhostname SW1\n";
         let out = gate(text, &Secrets::default()).unwrap();
-        assert!(!out.contains("MIIFfixture") && !out.contains("fixturefixture=="), "{out}");
+        assert!(
+            !out.contains("MIIFfixture") && !out.contains("fixturefixture=="),
+            "{out}"
+        );
         assert!(out.contains("hostname SW1"), "{out}");
     }
 
@@ -450,29 +562,93 @@ mod tests {
         let text = "hostname FW1\n set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFfixturefixturefixturefixture\n-----END ENCRYPTED PRIVATE KEY-----\"\nsnmp-server community fixture-ro-0001 RO\nend\n";
         let out = as_config(text);
         assert_eq!(out.lines().count(), text.lines().count(), "{out}");
-        assert_eq!(out.lines().nth(4), Some(&*format!("snmp-server community {MARK} RO")));
-        assert!(!out.contains("MIIFfixture") && !out.contains("fixture-ro-0001"), "{out}");
+        assert_eq!(
+            out.lines().nth(4),
+            Some(&*format!("snmp-server community {MARK} RO"))
+        );
+        assert!(
+            !out.contains("MIIFfixture") && !out.contains("fixture-ro-0001"),
+            "{out}"
+        );
     }
 
     // A key typed as change lines: its body lines, each alone, are found
     // through the lines around them, and each line stays where it was.
     #[test]
     fn a_key_block_across_lines_typed_one_at_a_time_is_removed_from_each() {
-        let lines = ["crypto key import rsa K pem terminal", "-----BEGIN RSA PRIVATE KEY-----", "MIIEfixturefixturefixturefixture", "fixturefixturefixturefixture==", "-----END RSA PRIVATE KEY-----", "quit"];
+        let lines = [
+            "crypto key import rsa K pem terminal",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "MIIEfixturefixturefixturefixture",
+            "fixturefixturefixturefixture==",
+            "-----END RSA PRIVATE KEY-----",
+            "quit",
+        ];
         for l in &lines[2..4] {
-            assert_eq!(gate(l, &Secrets::default()).as_deref(), Ok(*l), "alone, a line of the body is nothing the gate knows");
+            assert_eq!(
+                gate(l, &Secrets::default()).as_deref(),
+                Ok(*l),
+                "alone, a line of the body is nothing the gate knows"
+            );
         }
-        let out: Vec<String> = gate_lines(&lines, &Secrets::default()).into_iter().map(Result::unwrap).collect();
-        assert_eq!(out, ["crypto key import rsa K pem terminal", MARK, MARK, MARK, MARK, "quit"]);
+        let out: Vec<String> = gate_lines(&lines, &Secrets::default())
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            out,
+            [
+                "crypto key import rsa K pem terminal",
+                MARK,
+                MARK,
+                MARK,
+                MARK,
+                "quit"
+            ]
+        );
         for (k, l) in out.iter().enumerate() {
-            assert_eq!(&last_line_without_keys(&lines[..=k]), l, "line {k} read with those before it");
+            assert_eq!(
+                &last_line_without_keys(&lines[..=k]),
+                l,
+                "line {k} read with those before it"
+            );
         }
-        let forti = ["set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----", "MIIFfixturefixturefixturefixture", "-----END ENCRYPTED PRIVATE KEY-----\"", "next"];
-        let out: Vec<String> = gate_lines(&forti, &Secrets::default()).into_iter().map(Result::unwrap).collect();
-        assert!(out[0].starts_with("set private-key") && out[0].contains(MARK) && !out[0].contains("BEGIN"), "{out:?}");
-        assert_eq!(out[1..], [MARK.to_string(), "\"".to_string(), "next".to_string()]);
-        let mixed = gate_lines(&["snmp-server community fixture-ro-0001 RO", "note $9$ab", "hostname SW1"], &Secrets::default());
-        assert_eq!(mixed, [Ok(format!("snmp-server community {MARK} RO")), Err(Withheld), Ok("hostname SW1".to_string())]);
+        let forti = [
+            "set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            "MIIFfixturefixturefixturefixture",
+            "-----END ENCRYPTED PRIVATE KEY-----\"",
+            "next",
+        ];
+        let out: Vec<String> = gate_lines(&forti, &Secrets::default())
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            out[0].starts_with("set private-key")
+                && out[0].contains(MARK)
+                && !out[0].contains("BEGIN"),
+            "{out:?}"
+        );
+        assert_eq!(
+            out[1..],
+            [MARK.to_string(), "\"".to_string(), "next".to_string()]
+        );
+        let mixed = gate_lines(
+            &[
+                "snmp-server community fixture-ro-0001 RO",
+                "note $9$ab",
+                "hostname SW1",
+            ],
+            &Secrets::default(),
+        );
+        assert_eq!(
+            mixed,
+            [
+                Ok(format!("snmp-server community {MARK} RO")),
+                Err(Withheld),
+                Ok("hostname SW1".to_string())
+            ]
+        );
     }
 
     fn json_of(sections: &[Section]) -> String {
@@ -485,24 +661,47 @@ mod tests {
     #[test]
     fn a_keyword_secret_in_a_section_is_removed_before_it_is_encoded() {
         let config = "hostname SW1\nsnmp-server community fixture-ro-0009 RO\ninterface Vlan10\n";
-        let encoded_first = serde_json::to_string(&serde_json::json!({ "config": config })).unwrap();
-        let gated = gate(&encoded_first, &Secrets::default()).expect("the check does not see it either");
-        assert!(gated.contains("fixture-ro-0009"), "the case this guards against no longer happens: {gated}");
+        let encoded_first =
+            serde_json::to_string(&serde_json::json!({ "config": config })).unwrap();
+        let gated =
+            gate(&encoded_first, &Secrets::default()).expect("the check does not see it either");
+        assert!(
+            gated.contains("fixture-ro-0009"),
+            "the case this guards against no longer happens: {gated}"
+        );
 
         let sections = gate_sections(&[("running-config of SW1", config)], &Secrets::default());
         assert_eq!(sections.len(), 1);
         assert!(!sections[0].withheld);
         let json = json_of(&sections);
         assert!(!json.contains("fixture-ro-0009"), "{json}");
-        assert!(json.contains("hostname SW1") && json.contains("interface Vlan10") && json.contains(MARK), "{json}");
-        assert_eq!(gate(&json, &Secrets::default()).as_deref(), Ok(json.as_str()));
+        assert!(
+            json.contains("hostname SW1")
+                && json.contains("interface Vlan10")
+                && json.contains(MARK),
+            "{json}"
+        );
+        assert_eq!(
+            gate(&json, &Secrets::default()).as_deref(),
+            Ok(json.as_str())
+        );
     }
 
     #[test]
     fn a_vault_value_in_a_section_is_removed() {
-        let sections = gate_sections(&[("interfaces", "interface Gi1/0/2\n description fixture-pass-0001 uplink\n")], &secrets());
+        let sections = gate_sections(
+            &[(
+                "interfaces",
+                "interface Gi1/0/2\n description fixture-pass-0001 uplink\n",
+            )],
+            &secrets(),
+        );
         assert!(!sections[0].withheld);
-        assert!(!sections[0].text.contains("fixture-pass-0001") && sections[0].text.contains("uplink"), "{}", sections[0].text);
+        assert!(
+            !sections[0].text.contains("fixture-pass-0001") && sections[0].text.contains("uplink"),
+            "{}",
+            sections[0].text
+        );
         let json = json_of(&sections);
         assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
     }
@@ -512,12 +711,18 @@ mod tests {
     // longer be found and what came before the shape would go out.
     #[test]
     fn a_vault_value_holding_a_secret_shape_is_removed_whole_in_a_section() {
-        let vault = Secrets::new(vec!["fixtureprefix$1$fixture0001".into(), "fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002".into()]);
+        let vault = Secrets::new(vec![
+            "fixtureprefix$1$fixture0001".into(),
+            "fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002".into(),
+        ]);
         let text = "interface Gi1/0/2\n description fixtureprefix$1$fixture0001\n description fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002\n";
         let sections = gate_sections(&[("interfaces", text)], &vault);
         assert!(!sections[0].withheld);
         let out = &sections[0].text;
-        assert!(!out.contains("fixtureprefix") && !out.contains("fixturelead"), "{out}");
+        assert!(
+            !out.contains("fixtureprefix") && !out.contains("fixturelead"),
+            "{out}"
+        );
         assert_eq!(out, &gate(text, &vault).unwrap());
     }
 
@@ -526,14 +731,38 @@ mod tests {
         let input = [
             ("routes of R1", "S* 0.0.0.0/0 [1/0] via 192.0.2.1\n"),
             ("users of R1", "user a, note $9$ab\n"),
-            ("interfaces of R1", "interface Gi0/1\n description fixture-community-3 printer\n"),
+            (
+                "interfaces of R1",
+                "interface Gi0/1\n description fixture-community-3 printer\n",
+            ),
         ];
         let sections = gate_sections(&input, &secrets());
-        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["routes of R1", "users of R1", "interfaces of R1"]);
-        assert_eq!(sections.iter().map(|s| s.withheld).collect::<Vec<_>>(), [false, true, false]);
-        assert_eq!(sections[1].text, "withheld: users of R1 held something that looks like a secret");
-        assert!(sections[0].text.contains("via 192.0.2.1"), "{}", sections[0].text);
-        assert!(sections[2].text.contains("printer") && !sections[2].text.contains("fixture-community-3"), "{}", sections[2].text);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|s| s.label.as_str())
+                .collect::<Vec<_>>(),
+            ["routes of R1", "users of R1", "interfaces of R1"]
+        );
+        assert_eq!(
+            sections.iter().map(|s| s.withheld).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert_eq!(
+            sections[1].text,
+            "withheld: users of R1 held something that looks like a secret"
+        );
+        assert!(
+            sections[0].text.contains("via 192.0.2.1"),
+            "{}",
+            sections[0].text
+        );
+        assert!(
+            sections[2].text.contains("printer")
+                && !sections[2].text.contains("fixture-community-3"),
+            "{}",
+            sections[2].text
+        );
         // The whole result, encoded, passes the final gate as it stands.
         let json = json_of(&sections);
         assert!(!json.contains("$9$"), "{json}");
@@ -559,13 +788,32 @@ mod tests {
         let out = gate_sections(&parts, &secrets());
         assert_eq!(out.len(), 3);
         // A keyword secret the vault does not know, removed before encoding.
-        assert!(!out[0].withheld && !out[0].text.contains("fixture-kw-0001") && out[0].text.contains("description uplink"), "{:?}", out[0]);
+        assert!(
+            !out[0].withheld
+                && !out[0].text.contains("fixture-kw-0001")
+                && out[0].text.contains("description uplink"),
+            "{:?}",
+            out[0]
+        );
         // A vault value.
-        assert!(!out[1].withheld && !out[1].text.contains("fixture-pass-0001") && out[1].text.contains("hostname SW2"), "{:?}", out[1]);
+        assert!(
+            !out[1].withheld
+                && !out[1].text.contains("fixture-pass-0001")
+                && out[1].text.contains("hostname SW2"),
+            "{:?}",
+            out[1]
+        );
         // Only the part that still looks like a secret is withheld.
-        assert!(out[2].withheld && out[2].text == "withheld: SW3 held something that looks like a secret", "{:?}", out[2]);
+        assert!(
+            out[2].withheld
+                && out[2].text == "withheld: SW3 held something that looks like a secret",
+            "{:?}",
+            out[2]
+        );
         // The parts assembled as JSON pass the final gate unchanged.
-        let json = serde_json::to_string(&out.iter().map(|s| (&s.label, &s.text)).collect::<Vec<_>>()).unwrap();
+        let json =
+            serde_json::to_string(&out.iter().map(|s| (&s.label, &s.text)).collect::<Vec<_>>())
+                .unwrap();
         assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
     }
 
@@ -578,11 +826,28 @@ mod tests {
     fn a_secret_on_a_line_a_diff_marks_is_removed_and_the_mark_kept() {
         let preview = "Contextual Config Diffs:\n+snmp-server community FIXTURE-COMM-RO RO\n-crypto isakmp key FIXTURE-PSK-0007 address 192.0.2.7\n+snmp-server host 192.0.2.9 version 2c FIXTURE-TRAP-0008\ninterface GigabitEthernet1/0/1\n +description uplink\n-enable secret 5 $1$fixt$fixturefixturefixtur\n[edit protocols ospf area 0.0.0.0 interface ge-0/0/1]\n+    authentication-key FIXTURE-JUNOS-KEY;\n";
         let out = gate(preview, &Secrets::default()).unwrap();
-        for gone in ["FIXTURE-COMM-RO", "FIXTURE-PSK-0007", "FIXTURE-TRAP-0008", "$1$fixt", "FIXTURE-JUNOS-KEY"] {
+        for gone in [
+            "FIXTURE-COMM-RO",
+            "FIXTURE-PSK-0007",
+            "FIXTURE-TRAP-0008",
+            "$1$fixt",
+            "FIXTURE-JUNOS-KEY",
+        ] {
             assert!(!out.contains(gone), "{gone} survived:\n{out}");
         }
-        for kept in ["+snmp-server community ", "-crypto isakmp key ", " address 192.0.2.7", "+snmp-server host 192.0.2.9 version 2c ", " +description uplink", "-enable secret 5 ", "+    authentication-key "] {
-            assert!(out.contains(kept), "{kept:?} is kept, its mark with it:\n{out}");
+        for kept in [
+            "+snmp-server community ",
+            "-crypto isakmp key ",
+            " address 192.0.2.7",
+            "+snmp-server host 192.0.2.9 version 2c ",
+            " +description uplink",
+            "-enable secret 5 ",
+            "+    authentication-key ",
+        ] {
+            assert!(
+                out.contains(kept),
+                "{kept:?} is kept, its mark with it:\n{out}"
+            );
         }
         // Lines that only begin with the sign are left as they are.
         let plain = "-----BEGIN CERTIFICATE-----\n--- a/file\n+++ b/file\n-1 hop\n";
@@ -595,7 +860,15 @@ mod tests {
     fn a_translated_policy_passes_the_gate_unchanged() {
         use corelens_policy::{emit, Map, PolicySet, Target};
         use corelens_topology::{DeviceIn, Row};
-        let row = |command: &str, cols: &[(&str, &str)], extra: serde_json::Value| Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default(), at: Some(1) };
+        let row = |command: &str, cols: &[(&str, &str)], extra: serde_json::Value| Row {
+            command: command.into(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: extra.as_object().cloned().unwrap_or_default(),
+            at: Some(1),
+        };
         let asa = DeviceIn {
             device_id: "fw".into(),
             os: Some("cisco_asa".into()),
@@ -618,20 +891,60 @@ mod tests {
             device_id: "fgt".into(),
             os: Some("fortios".into()),
             tables: [
-                ("fw_object".to_string(), vec![row("show_firewall_address", &[("name", "LAN"), ("network", "10.0.0.0 255.255.255.0")], serde_json::Value::Null)]),
-                ("fw_policy".to_string(), vec![row("show_firewall_policy", &[("seq", "1"), ("name", "LAN-OUT"), ("src_zones", "lan"), ("dst_zones", "wan1"), ("src_addr", "LAN"), ("dst_addr", "all"), ("services", "ALL"), ("action", "accept"), ("nat", "enable")], serde_json::json!({"logtraffic": "all"}))]),
+                (
+                    "fw_object".to_string(),
+                    vec![row(
+                        "show_firewall_address",
+                        &[("name", "LAN"), ("network", "10.0.0.0 255.255.255.0")],
+                        serde_json::Value::Null,
+                    )],
+                ),
+                (
+                    "fw_policy".to_string(),
+                    vec![row(
+                        "show_firewall_policy",
+                        &[
+                            ("seq", "1"),
+                            ("name", "LAN-OUT"),
+                            ("src_zones", "lan"),
+                            ("dst_zones", "wan1"),
+                            ("src_addr", "LAN"),
+                            ("dst_addr", "all"),
+                            ("services", "ALL"),
+                            ("action", "accept"),
+                            ("nat", "enable"),
+                        ],
+                        serde_json::json!({"logtraffic": "all"}),
+                    )],
+                ),
             ]
             .into(),
             ..Default::default()
         };
         let texts = [
-            emit(&PolicySet::read(&asa), Target::Fortios, &Map::new(&[("inside", "port2"), ("outside", "port1")])).text,
-            emit(&PolicySet::read(&fgt), Target::Asa, &Map::new(&[("lan", "inside"), ("wan1", "outside")])).text,
+            emit(
+                &PolicySet::read(&asa),
+                Target::Fortios,
+                &Map::new(&[("inside", "port2"), ("outside", "port1")]),
+            )
+            .text,
+            emit(
+                &PolicySet::read(&fgt),
+                Target::Asa,
+                &Map::new(&[("lan", "inside"), ("wan1", "outside")]),
+            )
+            .text,
         ];
         for text in &texts {
-            assert!(text.contains("policy") || text.contains("access-list"), "{text}");
+            assert!(
+                text.contains("policy") || text.contains("access-list"),
+                "{text}"
+            );
             assert_eq!(gate(text, &secrets()).as_deref(), Ok(text.as_str()));
-            assert_eq!(gate_sections(&[("translation", text)], &secrets())[0].text, *text);
+            assert_eq!(
+                gate_sections(&[("translation", text)], &secrets())[0].text,
+                *text
+            );
         }
     }
 }

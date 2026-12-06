@@ -61,13 +61,22 @@ pub struct WebBanner {
 /// Asks `ip:port` for `/` and reads what comes back, bounded in size and time.
 pub async fn fetch_banner(ip: Ipv4Addr, port: u16, timeout_ms: u64) -> Option<WebBanner> {
     let deadline = Duration::from_millis(timeout_ms);
-    let mut tcp = timeout(deadline, TcpStream::connect((ip, port))).await.ok()?.ok()?;
-    let request = crate::http::request_line(&ip.to_string(), "/");
-    timeout(deadline, tcp.write_all(request.as_bytes())).await.ok()?.ok()?;
-    let raw = timeout(deadline, crate::http::read_capped(&mut tcp, MAX_RESPONSE_BYTES))
+    let mut tcp = timeout(deadline, TcpStream::connect((ip, port)))
         .await
         .ok()?
         .ok()?;
+    let request = crate::http::request_line(&ip.to_string(), "/");
+    timeout(deadline, tcp.write_all(request.as_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    let raw = timeout(
+        deadline,
+        crate::http::read_capped(&mut tcp, MAX_RESPONSE_BYTES),
+    )
+    .await
+    .ok()?
+    .ok()?;
     parse_response(&raw)
 }
 
@@ -90,7 +99,8 @@ pub fn parse_response(raw: &[u8]) -> Option<WebBanner> {
         .find(|(name, _)| name.trim().eq_ignore_ascii_case("server"))
         .and_then(|(_, value)| clean(value));
 
-    let title = page_title(body).filter(|t| !DEFAULT_TITLES.iter().any(|d| d.eq_ignore_ascii_case(t)));
+    let title =
+        page_title(body).filter(|t| !DEFAULT_TITLES.iter().any(|d| d.eq_ignore_ascii_case(t)));
 
     (server.is_some() || title.is_some()).then_some(WebBanner { server, title })
 }
@@ -141,7 +151,8 @@ mod tests {
 
     /// The shape a NAS answered with: a blank Server header, mixed-case names,
     /// and no title.
-    const NAS_BLANK: &str = "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nServer:  \r\n\
+    const NAS_BLANK: &str =
+        "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nServer:  \r\n\
         Content-type: text/html\r\nContent-length: 12\r\n\r\n<html></html>";
 
     #[test]
@@ -155,7 +166,10 @@ mod tests {
     fn a_default_page_title_is_dropped_and_the_server_kept() {
         let b = parse_response(IIS_DEFAULT.as_bytes()).expect("a banner");
         assert_eq!(b.server.as_deref(), Some("Microsoft-IIS/10.0"));
-        assert_eq!(b.title, None, "IIS Windows says which server, not which device");
+        assert_eq!(
+            b.title, None,
+            "IIS Windows says which server, not which device"
+        );
     }
 
     #[test]
@@ -168,7 +182,11 @@ mod tests {
         let raw = "HTTP/1.1 200 OK\r\nSERVER: ExampleWeb/2.1\r\n\r\n\
             <html><head><TITLE lang=\"en\">\n  Lab Printer &amp; Scanner\n  Status </TITLE></head></html>";
         let b = parse_response(raw.as_bytes()).expect("a banner");
-        assert_eq!(b.server.as_deref(), Some("ExampleWeb/2.1"), "header names are case-insensitive");
+        assert_eq!(
+            b.server.as_deref(),
+            Some("ExampleWeb/2.1"),
+            "header names are case-insensitive"
+        );
         assert_eq!(b.title.as_deref(), Some("Lab Printer & Scanner Status"));
     }
 
@@ -176,22 +194,40 @@ mod tests {
     fn anything_that_is_not_http_is_refused() {
         assert_eq!(parse_response(b"SSH-2.0-OpenSSH_9.6\r\n"), None);
         assert_eq!(parse_response(b""), None);
-        assert_eq!(parse_response(&[0x16, 0x03, 0x01, 0x00, 0x2a]), None, "a TLS record on a plain port");
+        assert_eq!(
+            parse_response(&[0x16, 0x03, 0x01, 0x00, 0x2a]),
+            None,
+            "a TLS record on a plain port"
+        );
     }
 
     #[test]
     fn a_response_cut_off_mid_headers_still_gives_what_arrived_whole() {
         let cut = "HTTP/1.1 401 Unauthorized\r\nServer: cisco-IOS\r\nWWW-Auth";
-        assert_eq!(parse_response(cut.as_bytes()).and_then(|b| b.server).as_deref(), Some("cisco-IOS"));
+        assert_eq!(
+            parse_response(cut.as_bytes())
+                .and_then(|b| b.server)
+                .as_deref(),
+            Some("cisco-IOS")
+        );
         // And a truncated title is not read as one.
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\n\r\n<title>Half a tit"), None);
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\n\r\n<title>Half a tit"),
+            None
+        );
     }
 
     #[test]
     fn values_are_capped_and_control_characters_removed() {
-        let long = format!("HTTP/1.1 200 OK\r\nServer: {}\u{7}\r\n\r\n", "x".repeat(300));
+        let long = format!(
+            "HTTP/1.1 200 OK\r\nServer: {}\u{7}\r\n\r\n",
+            "x".repeat(300)
+        );
         let b = parse_response(long.as_bytes()).expect("a banner");
-        assert_eq!(b.server.as_ref().map(|s| s.chars().count()), Some(MAX_VALUE_CHARS));
+        assert_eq!(
+            b.server.as_ref().map(|s| s.chars().count()),
+            Some(MAX_VALUE_CHARS)
+        );
         assert!(!b.server.unwrap().contains('\u{7}'));
     }
 }

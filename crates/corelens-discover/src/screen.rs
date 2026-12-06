@@ -161,7 +161,11 @@ impl Screen {
     /// may be part of a banner further down.
     pub fn cursor_line(&self) -> String {
         let row = (self.row.min(self.rows) - 1) as usize;
-        self.grid[row].iter().collect::<String>().trim_end().to_string()
+        self.grid[row]
+            .iter()
+            .collect::<String>()
+            .trim_end()
+            .to_string()
     }
 
     /// The cursor, 1-based, as `(row, column)`.

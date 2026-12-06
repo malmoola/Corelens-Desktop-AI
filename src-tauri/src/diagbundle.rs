@@ -40,7 +40,8 @@ pub use crate::crashreport::{homeless, mask_addresses, MaskCounts, Masker, ADDRE
 use crate::mcp::redact::{self, Secrets, MARK};
 
 /// What stands where a line was that could not be made safe.
-pub const WITHHELD_LINE: &str = "<line withheld by corelens: it still looked as if it held a secret>";
+pub const WITHHELD_LINE: &str =
+    "<line withheld by corelens: it still looked as if it held a secret>";
 /// Folders under the data folder whose text files are crash reports.
 const CRASH_FOLDERS: [&str; 3] = [crate::crashreport::FOLDER, "crashes", "crash-reports"];
 /// How many crash reports go in, the newest.
@@ -138,14 +139,22 @@ impl About {
 /// family and the processor.
 fn os_description() -> String {
     let release = if cfg!(target_os = "linux") {
-        std::fs::read_to_string("/etc/os-release").ok().and_then(|t| {
-            t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim().trim_matches('"').to_string()))
-        })
+        std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|t| {
+                t.lines().find_map(|l| {
+                    l.strip_prefix("PRETTY_NAME=")
+                        .map(|v| v.trim().trim_matches('"').to_string())
+                })
+            })
     } else if cfg!(target_os = "macos") {
-        std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok().and_then(|t| {
-            let re = Regex::new(r"<key>ProductVersion</key>\s*<string>([^<]{1,40})</string>").ok()?;
-            re.captures(&t).map(|c| format!("macOS {}", &c[1]))
-        })
+        std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
+            .ok()
+            .and_then(|t| {
+                let re = Regex::new(r"<key>ProductVersion</key>\s*<string>([^<]{1,40})</string>")
+                    .ok()?;
+                re.captures(&t).map(|c| format!("macOS {}", &c[1]))
+            })
     } else {
         None
     };
@@ -173,7 +182,14 @@ pub fn clean(text: &str, secrets: &Secrets) -> Cleaned {
     let addresses_before = text.matches(ADDRESS).count();
     let c = clean_secrets(text, secrets);
     let out = mask_addresses(&c.text);
-    Cleaned { masked: out.matches(ADDRESS).count().saturating_sub(addresses_before), text: out, ..c }
+    Cleaned {
+        masked: out
+            .matches(ADDRESS)
+            .count()
+            .saturating_sub(addresses_before),
+        text: out,
+        ..c
+    }
 }
 
 /// `text` through every net for secrets, and home folders cut, with its
@@ -200,7 +216,12 @@ pub fn clean_secrets(text: &str, secrets: &Secrets) -> Cleaned {
         }
     };
     let out = homeless(&gated);
-    Cleaned { removed: out.matches(MARK).count().saturating_sub(marks_before), masked: 0, withheld_lines, text: out }
+    Cleaned {
+        removed: out.matches(MARK).count().saturating_sub(marks_before),
+        masked: 0,
+        withheld_lines,
+        text: out,
+    }
 }
 
 /// Whether a setting's name says its value is a secret, or names an
@@ -220,12 +241,18 @@ fn log_files(data_dir: &Path) -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| {
             let name = file_name(p).to_ascii_lowercase();
-            name.ends_with(".log") || name.rsplit_once(".log.").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            name.ends_with(".log")
+                || name
+                    .rsplit_once(".log.")
+                    .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
         })
         .collect();
     out.sort_by_key(|p| {
         let name = file_name(p);
-        let n = name.rsplit_once(".log.").and_then(|(_, n)| n.parse::<u32>().ok()).unwrap_or(0);
+        let n = name
+            .rsplit_once(".log.")
+            .and_then(|(_, n)| n.parse::<u32>().ok())
+            .unwrap_or(0);
         (name.split(".log").next().unwrap_or_default().to_string(), n)
     });
     out
@@ -240,7 +267,10 @@ fn crash_files(data_dir: &Path, left_out: &mut Vec<String>) -> Vec<PathBuf> {
         if is_text(&p) {
             found.push(p);
         } else {
-            left_out.push(format!("{}: not a text file, so it cannot be checked for secrets", file_name(&p)));
+            left_out.push(format!(
+                "{}: not a text file, so it cannot be checked for secrets",
+                file_name(&p)
+            ));
         }
     };
     for folder in CRASH_FOLDERS {
@@ -257,31 +287,52 @@ fn crash_files(data_dir: &Path, left_out: &mut Vec<String>) -> Vec<PathBuf> {
     let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     found.sort_by_key(|p| std::cmp::Reverse(modified(p)));
     if found.len() > CRASH_REPORTS_KEPT {
-        left_out.push(format!("{} older crash reports: only the newest {CRASH_REPORTS_KEPT} go in", found.len() - CRASH_REPORTS_KEPT));
+        left_out.push(format!(
+            "{} older crash reports: only the newest {CRASH_REPORTS_KEPT} go in",
+            found.len() - CRASH_REPORTS_KEPT
+        ));
         found.truncate(CRASH_REPORTS_KEPT);
     }
     found
 }
 
 fn is_text(p: &Path) -> bool {
-    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| TEXT.contains(&e.as_str()))
+    p.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .is_some_and(|e| TEXT.contains(&e.as_str()))
 }
 
 /// The regular files directly in `dir`; links are not followed. A folder
 /// that is not there has none.
 fn regular_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
-    read.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path()).collect()
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    read.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .collect()
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// A name safe inside the zip: letters, digits, dots, dashes and
 /// underscores, never a folder of its own.
 fn entry_name(raw: &str) -> String {
-    let mut out: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect();
+    let mut out: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     out = out.trim_start_matches('.').chars().take(100).collect();
     if out.is_empty() {
         "unnamed.txt".into()
@@ -319,22 +370,43 @@ fn read_tail(p: &Path, limit: u64) -> Option<(String, bool)> {
 /// `settings` are this computer's (`app_settings`); `secrets` every secret
 /// the vault and the keychain gave up for this. A folder that is not there
 /// is simply not in the bundle.
-pub fn gather(data_dir: &Path, settings: &std::collections::HashMap<String, String>, secrets: &Secrets, about: &About) -> (Vec<Entry>, Vec<String>) {
+pub fn gather(
+    data_dir: &Path,
+    settings: &std::collections::HashMap<String, String>,
+    secrets: &Secrets,
+    about: &About,
+) -> (Vec<Entry>, Vec<String>) {
     let mut entries = Vec::new();
     let mut left_out = Vec::new();
 
     let file = |name: String, kind: Kind, raw: &str, entries: &mut Vec<Entry>| {
         let c = clean(raw, secrets);
-        entries.push(Entry { name, kind, text: c.text, removed: c.removed, masked: c.masked, withheld_lines: c.withheld_lines });
+        entries.push(Entry {
+            name,
+            kind,
+            text: c.text,
+            removed: c.removed,
+            masked: c.masked,
+            withheld_lines: c.withheld_lines,
+        });
     };
 
     for p in log_files(data_dir) {
         match read_tail(&p, LOG_LIMIT) {
             Some((text, cut)) => {
                 if cut {
-                    left_out.push(format!("the start of {}: only its last {} MB go in", file_name(&p), LOG_LIMIT / (1024 * 1024)));
+                    left_out.push(format!(
+                        "the start of {}: only its last {} MB go in",
+                        file_name(&p),
+                        LOG_LIMIT / (1024 * 1024)
+                    ));
                 }
-                file(format!("logs/{}", entry_name(&file_name(&p))), Kind::Log, &text, &mut entries);
+                file(
+                    format!("logs/{}", entry_name(&file_name(&p))),
+                    Kind::Log,
+                    &text,
+                    &mut entries,
+                );
             }
             None => left_out.push(format!("{}: could not be read as text", file_name(&p))),
         }
@@ -344,7 +416,11 @@ pub fn gather(data_dir: &Path, settings: &std::collections::HashMap<String, Stri
         match read_tail(&p, CRASH_REPORT_LIMIT) {
             Some((text, cut)) => {
                 if cut {
-                    left_out.push(format!("the start of {}: only its last {} MB go in", file_name(&p), CRASH_REPORT_LIMIT / (1024 * 1024)));
+                    left_out.push(format!(
+                        "the start of {}: only its last {} MB go in",
+                        file_name(&p),
+                        CRASH_REPORT_LIMIT / (1024 * 1024)
+                    ));
                 }
                 let mut name = format!("crash/{}", entry_name(&file_name(&p)));
                 let mut n = 2;
@@ -354,27 +430,51 @@ pub fn gather(data_dir: &Path, settings: &std::collections::HashMap<String, Stri
                 }
                 file(name, Kind::Crash, &text, &mut entries);
             }
-            None => left_out.push(format!("{}: not a text file, so it cannot be checked for secrets", file_name(&p))),
+            None => left_out.push(format!(
+                "{}: not a text file, so it cannot be checked for secrets",
+                file_name(&p)
+            )),
         }
     }
 
-    file("system.txt".into(), Kind::System, &system_text(about, data_dir), &mut entries);
+    file(
+        "system.txt".into(),
+        Kind::System,
+        &system_text(about, data_dir),
+        &mut entries,
+    );
 
     let (settings_json, project_keys) = settings_text(settings, secrets);
     if !project_keys.is_empty() {
-        left_out.push(format!("{} settings that belong to a project (addresses, folders, command lists): {}", project_keys.len(), project_keys.join(", ")));
+        left_out.push(format!(
+            "{} settings that belong to a project (addresses, folders, command lists): {}",
+            project_keys.len(),
+            project_keys.join(", ")
+        ));
     }
     // Already cleaned value by value; the whole goes through the nets once
     // more. Its counts are of the whole, since nothing in it was a mark
     // before.
-    file("settings.json".into(), Kind::Settings, &settings_json, &mut entries);
+    file(
+        "settings.json".into(),
+        Kind::Settings,
+        &settings_json,
+        &mut entries,
+    );
     if let Some(e) = entries.last_mut() {
         e.removed = e.text.matches(MARK).count();
         e.masked = e.text.matches(ADDRESS).count();
     }
 
     let readme = readme(about, &entries, &left_out);
-    entries.push(Entry { name: "README.txt".into(), kind: Kind::Readme, text: readme, removed: 0, masked: 0, withheld_lines: 0 });
+    entries.push(Entry {
+        name: "README.txt".into(),
+        kind: Kind::Readme,
+        text: readme,
+        removed: 0,
+        masked: 0,
+        withheld_lines: 0,
+    });
     (entries, left_out)
 }
 
@@ -393,7 +493,10 @@ fn system_text(about: &About, data_dir: &Path) -> String {
 
 /// This computer's settings as JSON, each value cleaned, a secret's value
 /// removed by its name; and the names of those left out as a project's.
-fn settings_text(settings: &std::collections::HashMap<String, String>, secrets: &Secrets) -> (String, Vec<String>) {
+fn settings_text(
+    settings: &std::collections::HashMap<String, String>,
+    secrets: &Secrets,
+) -> (String, Vec<String>) {
     let mut kept = BTreeMap::new();
     let mut project = Vec::new();
     for (key, value) in settings {
@@ -401,7 +504,11 @@ fn settings_text(settings: &std::collections::HashMap<String, String>, secrets: 
             project.push(key.clone());
             continue;
         }
-        let shown = if secret_by_name(key) { MARK.to_string() } else { clean(value, secrets).text };
+        let shown = if secret_by_name(key) {
+            MARK.to_string()
+        } else {
+            clean(value, secrets).text
+        };
         kept.insert(key.clone(), shown);
     }
     project.sort();
@@ -409,7 +516,10 @@ fn settings_text(settings: &std::collections::HashMap<String, String>, secrets: 
         "about": "This computer's Corelens settings. A value whose name says it is a secret or an account is removed; settings that belong to a project are left out.",
         "settings": kept,
     });
-    (serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n", project)
+    (
+        serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n",
+        project,
+    )
 }
 
 fn size(n: usize) -> String {
@@ -424,7 +534,9 @@ fn size(n: usize) -> String {
 
 fn readme(about: &About, entries: &[Entry], left_out: &[String]) -> String {
     let mut out = String::new();
-    out.push_str("Corelens Desktop AI diagnostic bundle\n=====================================\n\n");
+    out.push_str(
+        "Corelens Desktop AI diagnostic bundle\n=====================================\n\n",
+    );
     out.push_str(&format!(
         "Written {} by Corelens Desktop AI {} ({} edition).\n\nThis bundle was made on this computer and saved where you chose. Corelens did not send it anywhere and does not upload crash reports or logs; pass it on yourself if you want someone to read it.\n\n",
         crate::mcp::audit_time(about.at_ms),
@@ -440,7 +552,12 @@ fn readme(about: &About, entries: &[Entry], left_out: &[String]) -> String {
             Kind::Settings => "this computer's settings",
             Kind::Readme => "this file",
         };
-        out.push_str(&format!("  {}  ({}, {})\n", e.name, what, size(e.text.len())));
+        out.push_str(&format!(
+            "  {}  ({}, {})\n",
+            e.name,
+            what,
+            size(e.text.len())
+        ));
     }
     if !entries.iter().any(|e| e.kind == Kind::Log) {
         out.push_str("  (no log files were found)\n");
@@ -478,9 +595,11 @@ pub fn zip(entries: &[Entry]) -> Result<Vec<u8>, String> {
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut w = zip::ZipWriter::new(&mut buf);
-        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for e in entries {
-            w.start_file(e.name.as_str(), opts).map_err(|e| e.to_string())?;
+            w.start_file(e.name.as_str(), opts)
+                .map_err(|e| e.to_string())?;
             w.write_all(e.text.as_bytes()).map_err(|e| e.to_string())?;
         }
         w.finish().map_err(|e| e.to_string())?;
@@ -508,12 +627,18 @@ fn secrets_now(state: &AppState) -> Secrets {
             values.push(k.to_string());
         }
     }
-    values.extend(crate::mcp::vault_secrets(state).values().map(str::to_string));
+    values.extend(
+        crate::mcp::vault_secrets(state)
+            .values()
+            .map(str::to_string),
+    );
     Secrets::new(values)
 }
 
 fn data_dir() -> PathBuf {
-    crate::applog::dir().and_then(|d| d.parent().map(Path::to_path_buf)).unwrap_or_else(crate::db::data_dir_as_it_is)
+    crate::applog::dir()
+        .and_then(|d| d.parent().map(Path::to_path_buf))
+        .unwrap_or_else(crate::db::data_dir_as_it_is)
 }
 
 /// Prepares the bundle and lists what it holds. Nothing is written.
@@ -528,10 +653,20 @@ pub fn diagnostic_bundle_preview(state: State<'_, AppState>) -> Result<Preview, 
     let (entries, left_out) = gather(&data_dir(), &settings, &secrets, &about);
     let files: Vec<FileRow> = entries
         .iter()
-        .map(|e| FileRow { name: e.name.clone(), kind: e.kind, bytes: e.text.len() as u64, removed: e.removed, masked: e.masked, withheld_lines: e.withheld_lines })
+        .map(|e| FileRow {
+            name: e.name.clone(),
+            kind: e.kind,
+            bytes: e.text.len() as u64,
+            removed: e.removed,
+            masked: e.masked,
+            withheld_lines: e.withheld_lines,
+        })
         .collect();
     let id = uuid::Uuid::new_v4().to_string();
-    let date = crate::mcp::audit_time(about.at_ms).get(..10).unwrap_or("today").to_string();
+    let date = crate::mcp::audit_time(about.at_ms)
+        .get(..10)
+        .unwrap_or("today")
+        .to_string();
     *prepared().lock().map_err(|e| e.to_string())? = Some((id.clone(), entries));
     Ok(Preview {
         id,
@@ -545,22 +680,41 @@ pub fn diagnostic_bundle_preview(state: State<'_, AppState>) -> Result<Preview, 
 /// Writes the bundle the preview `id` showed where the save dialog behind
 /// `token` pointed. Each is spent by this.
 #[tauri::command(async)]
-pub fn diagnostic_bundle_save(state: State<'_, AppState>, token: String, id: String) -> Result<Saved, String> {
+pub fn diagnostic_bundle_save(
+    state: State<'_, AppState>,
+    token: String,
+    id: String,
+) -> Result<Saved, String> {
     let entries = {
         let mut slot = prepared().lock().map_err(|e| e.to_string())?;
         match slot.take() {
             Some((kept, entries)) if kept == id => entries,
             other => {
                 *slot = other;
-                return Err("That bundle is no longer prepared. Open Export diagnostic bundle again.".into());
+                return Err(
+                    "That bundle is no longer prepared. Open Export diagnostic bundle again."
+                        .into(),
+                );
             }
         }
     };
     let path = state.export_targets.take(&token)?;
     let bytes = zip(&entries)?;
-    std::fs::write(&path, &bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-    crate::applog::info("support", &format!("diagnostic bundle saved: {} files, {} bytes", entries.len(), bytes.len()));
-    Ok(Saved { path: path.to_string_lossy().into_owned(), files: entries.len(), bytes: bytes.len() as u64 })
+    std::fs::write(&path, &bytes)
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    crate::applog::info(
+        "support",
+        &format!(
+            "diagnostic bundle saved: {} files, {} bytes",
+            entries.len(),
+            bytes.len()
+        ),
+    );
+    Ok(Saved {
+        path: path.to_string_lossy().into_owned(),
+        files: entries.len(),
+        bytes: bytes.len() as u64,
+    })
 }
 
 // ------------------------------------------- a report passed on as text
@@ -618,24 +772,35 @@ pub fn pending_in(dir: &Path, seen: Option<&str>) -> Option<PendingCrash> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    Some(PendingCrash { name: file_name(newest), written_ms, unseen: unseen.len() })
+    Some(PendingCrash {
+        name: file_name(newest),
+        written_ms,
+        unseen: unseen.len(),
+    })
 }
 
 /// The crash report `name` in `dir`, before it is made safe to pass on.
 pub fn crash_report_raw(dir: &Path, name: &str) -> Result<String, String> {
     let path = crate::crashreport::by_name(dir, name)?;
-    read_tail(&path, CRASH_REPORT_LIMIT).map(|(text, _)| text).ok_or_else(|| "That crash report could not be read as text.".to_string())
+    read_tail(&path, CRASH_REPORT_LIMIT)
+        .map(|(text, _)| text)
+        .ok_or_else(|| "That crash report could not be read as text.".to_string())
 }
 
 /// The last `n` lines of the app's own log, across its rotations, oldest
 /// first.
 fn last_log_lines(data_dir: &Path, n: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for p in log_files(data_dir).into_iter().filter(|p| file_name(p).starts_with(crate::applog::FILE_NAME)) {
+    for p in log_files(data_dir)
+        .into_iter()
+        .filter(|p| file_name(p).starts_with(crate::applog::FILE_NAME))
+    {
         if out.len() >= n {
             break;
         }
-        let Some((text, _)) = read_tail(&p, LOG_LIMIT) else { continue };
+        let Some((text, _)) = read_tail(&p, LOG_LIMIT) else {
+            continue;
+        };
         let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
         let older = lines.split_off(lines.len().saturating_sub(n - out.len()));
         out.splice(0..0, older);
@@ -650,7 +815,11 @@ pub fn problem_report_raw(data_dir: &Path, setting_names: &[String], about: &Abo
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "Corelens Desktop AI problem report");
-    let _ = writeln!(out, "Made {} on this computer. Corelens sends it nowhere; it leaves only if you pass it on.", crate::mcp::audit_time(about.at_ms));
+    let _ = writeln!(
+        out,
+        "Made {} on this computer. Corelens sends it nowhere; it leaves only if you pass it on.",
+        crate::mcp::audit_time(about.at_ms)
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "Version: {}", about.version);
     let _ = writeln!(out, "Edition: {}", about.edition);
@@ -659,7 +828,11 @@ pub fn problem_report_raw(data_dir: &Path, setting_names: &[String], about: &Abo
     let _ = writeln!(out);
     let mut names: Vec<&String> = setting_names.iter().collect();
     names.sort();
-    let _ = writeln!(out, "Settings on this computer ({}), by name only, without their values:", names.len());
+    let _ = writeln!(
+        out,
+        "Settings on this computer ({}), by name only, without their values:",
+        names.len()
+    );
     for n in names {
         let _ = writeln!(out, "  {n}");
     }
@@ -673,7 +846,11 @@ pub fn problem_report_raw(data_dir: &Path, setting_names: &[String], about: &Abo
     let mut ignored = Vec::new();
     let crashes = crash_files(data_dir, &mut ignored);
     let shown = crashes.len().min(PROBLEM_CRASHES);
-    let _ = writeln!(out, "Crash reports: the newest {shown} of {}", crashes.len());
+    let _ = writeln!(
+        out,
+        "Crash reports: the newest {shown} of {}",
+        crashes.len()
+    );
     for p in crashes.iter().take(PROBLEM_CRASHES) {
         let _ = writeln!(out);
         let _ = writeln!(out, "----- {} -----", file_name(p));
@@ -694,17 +871,33 @@ fn prepared_text() -> &'static Mutex<Option<(String, String)>> {
 
 /// Keeps `raw`, made safe, as the report to save, and returns what the
 /// person is shown.
-fn prepare_text(state: &AppState, raw: &str, mask: bool, names: &[String], suggested_name: String) -> Result<TextReport, String> {
+fn prepare_text(
+    state: &AppState,
+    raw: &str,
+    mask: bool,
+    names: &[String],
+    suggested_name: String,
+) -> Result<TextReport, String> {
     let secrets = secrets_now(state);
     let (c, mask_counts) = finish(raw, &secrets, mask.then_some(names));
     let id = uuid::Uuid::new_v4().to_string();
     *prepared_text().lock().map_err(|e| e.to_string())? = Some((id.clone(), c.text.clone()));
-    Ok(TextReport { id, text: c.text, suggested_name, masked: mask, mask_counts, removed: c.removed, withheld_lines: c.withheld_lines })
+    Ok(TextReport {
+        id,
+        text: c.text,
+        suggested_name,
+        masked: mask,
+        mask_counts,
+        removed: c.removed,
+        withheld_lines: c.withheld_lines,
+    })
 }
 
 fn seen_report(state: &AppState) -> Result<Option<String>, String> {
     let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
-    Ok(crate::db::all_settings(&conn).map_err(crate::vault_commands::db_err)?.remove(crate::crashreport::SEEN_SETTING))
+    Ok(crate::db::all_settings(&conn)
+        .map_err(crate::vault_commands::db_err)?
+        .remove(crate::crashreport::SEEN_SETTING))
 }
 
 fn crash_dir() -> PathBuf {
@@ -723,30 +916,61 @@ pub fn crash_report_pending(state: State<'_, AppState>) -> Result<Option<Pending
 /// and `names` (the open project's devices) masked: exactly what Copy and
 /// Save pass on.
 #[tauri::command(async)]
-pub fn crash_report_preview(state: State<'_, AppState>, name: String, mask: bool, names: Vec<String>) -> Result<TextReport, String> {
+pub fn crash_report_preview(
+    state: State<'_, AppState>,
+    name: String,
+    mask: bool,
+    names: Vec<String>,
+) -> Result<TextReport, String> {
     let raw = crash_report_raw(&crash_dir(), &name)?;
     let stem = name.trim_end_matches(".txt");
-    prepare_text(&state, &raw, mask, &names, format!("corelens-crash-{stem}.txt"))
+    prepare_text(
+        &state,
+        &raw,
+        mask,
+        &names,
+        format!("corelens-crash-{stem}.txt"),
+    )
 }
 
 /// A problem report, made safe and, with `mask`, masked: exactly what Copy
 /// and Save pass on.
 #[tauri::command(async)]
-pub fn problem_report_preview(state: State<'_, AppState>, mask: bool, names: Vec<String>) -> Result<TextReport, String> {
+pub fn problem_report_preview(
+    state: State<'_, AppState>,
+    mask: bool,
+    names: Vec<String>,
+) -> Result<TextReport, String> {
     let setting_names: Vec<String> = {
         let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
-        crate::db::all_settings(&conn).map_err(crate::vault_commands::db_err)?.into_keys().collect()
+        crate::db::all_settings(&conn)
+            .map_err(crate::vault_commands::db_err)?
+            .into_keys()
+            .collect()
     };
     let about = About::here(crate::mcp::now_ms());
     let raw = problem_report_raw(&data_dir(), &setting_names, &about);
-    let date = crate::mcp::audit_time(about.at_ms).get(..10).unwrap_or("today").to_string();
-    prepare_text(&state, &raw, mask, &names, format!("corelens-problem-report-{date}.txt"))
+    let date = crate::mcp::audit_time(about.at_ms)
+        .get(..10)
+        .unwrap_or("today")
+        .to_string();
+    prepare_text(
+        &state,
+        &raw,
+        mask,
+        &names,
+        format!("corelens-problem-report-{date}.txt"),
+    )
 }
 
 /// Writes the report the preview `id` showed where the save dialog behind
 /// `token` pointed. Each is spent by this.
 #[tauri::command(async)]
-pub fn text_report_save(state: State<'_, AppState>, token: String, id: String) -> Result<Saved, String> {
+pub fn text_report_save(
+    state: State<'_, AppState>,
+    token: String,
+    id: String,
+) -> Result<Saved, String> {
     let text = {
         let mut slot = prepared_text().lock().map_err(|e| e.to_string())?;
         match slot.take() {
@@ -760,14 +984,19 @@ pub fn text_report_save(state: State<'_, AppState>, token: String, id: String) -
     let path = state.export_targets.take(&token)?;
     std::fs::write(&path, &text).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     crate::applog::info("support", &format!("report saved: {} bytes", text.len()));
-    Ok(Saved { path: path.to_string_lossy().into_owned(), files: 1, bytes: text.len() as u64 })
+    Ok(Saved {
+        path: path.to_string_lossy().into_owned(),
+        files: 1,
+        bytes: text.len() as u64,
+    })
 }
 
 /// Deletes the crash report `name` from this computer.
 #[tauri::command(async)]
 pub fn crash_report_delete(name: String) -> Result<(), String> {
     let path = crate::crashreport::by_name(&crash_dir(), &name)?;
-    std::fs::remove_file(&path).map_err(|e| format!("The crash report could not be deleted: {e}"))?;
+    std::fs::remove_file(&path)
+        .map_err(|e| format!("The crash report could not be deleted: {e}"))?;
     crate::applog::info("support", "a crash report was deleted");
     Ok(())
 }
@@ -778,9 +1007,12 @@ pub fn crash_report_delete(name: String) -> Result<(), String> {
 pub fn crash_report_dismiss(state: State<'_, AppState>, name: String) -> Result<(), String> {
     crate::crashreport::by_name(&crash_dir(), &name)?;
     let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
-    let seen = crate::db::all_settings(&conn).map_err(crate::vault_commands::db_err)?.remove(crate::crashreport::SEEN_SETTING);
+    let seen = crate::db::all_settings(&conn)
+        .map_err(crate::vault_commands::db_err)?
+        .remove(crate::crashreport::SEEN_SETTING);
     if seen.as_deref().is_none_or(|s| name.as_str() > s) {
-        crate::db::set_setting(&conn, crate::crashreport::SEEN_SETTING, Some(&name)).map_err(crate::vault_commands::db_err)?;
+        crate::db::set_setting(&conn, crate::crashreport::SEEN_SETTING, Some(&name))
+            .map_err(crate::vault_commands::db_err)?;
     }
     Ok(())
 }
@@ -808,7 +1040,14 @@ mod tests {
     const API_KEY: &str = "sk-ant-api03-FIXTUREfixtureFIXTUREfixture";
 
     fn about() -> About {
-        About { version: "9.9.9".into(), edition: "direct".into(), schema_version: 1, document_version: 1, os: "testos x".into(), at_ms: 1_764_806_400_000 }
+        About {
+            version: "9.9.9".into(),
+            edition: "direct".into(),
+            schema_version: 1,
+            document_version: 1,
+            os: "testos x".into(),
+            at_ms: 1_764_806_400_000,
+        }
     }
 
     fn unzip(bytes: &[u8]) -> BTreeMap<String, String> {
@@ -840,14 +1079,22 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::write(d.join("logs/corelens.log.1"), "2026-12-03 09:00:00 UTC INFO [ai] older line from 2001:db8::7\n").unwrap();
+        std::fs::write(
+            d.join("logs/corelens.log.1"),
+            "2026-12-03 09:00:00 UTC INFO [ai] older line from 2001:db8::7\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(d.join("crash")).unwrap();
         std::fs::write(d.join("crash/1764806400000.txt"), format!("Corelens Desktop AI crash report\nMessage: {CRASH_TEXT} and {VAULT_CANARY} at 198.51.100.9\n")).unwrap();
         std::fs::write(d.join("crash/core.dmp"), b"\0\0binary memory").unwrap();
         // What is in a data folder and never goes in a bundle.
         std::fs::write(d.join("corelens.db"), format!("SQLite {VAULT_CANARY}")).unwrap();
         std::fs::create_dir_all(d.join("diagnostics/crawl-1/replies/192.0.2.10")).unwrap();
-        std::fs::write(d.join("diagnostics/crawl-1/replies/192.0.2.10/001-show-run.txt"), format!("enable secret {VAULT_CANARY}\n")).unwrap();
+        std::fs::write(
+            d.join("diagnostics/crawl-1/replies/192.0.2.10/001-show-run.txt"),
+            format!("enable secret {VAULT_CANARY}\n"),
+        )
+        .unwrap();
         std::fs::create_dir_all(d.join("sessions")).unwrap();
         std::fs::write(d.join("sessions/term.log"), format!("{VAULT_CANARY}\n")).unwrap();
         tmp
@@ -856,18 +1103,32 @@ mod tests {
     fn settings() -> HashMap<String, String> {
         HashMap::from([
             ("aiProvider".to_string(), "anthropic".to_string()),
-            ("aiOllamaBaseUrl".to_string(), "http://192.0.2.5:11434".to_string()),
+            (
+                "aiOllamaBaseUrl".to_string(),
+                "http://192.0.2.5:11434".to_string(),
+            ),
             ("aiExampleToken".to_string(), SETTING_CANARY.to_string()),
-            ("aiSnowflakeAccount".to_string(), "fixture-account-0006".to_string()),
-            ("sshExternalCommand".to_string(), format!("putty -pw {VAULT_CANARY} {{host}}")),
-            ("iconLibraryDir".to_string(), "/home/someone/icons".to_string()),
+            (
+                "aiSnowflakeAccount".to_string(),
+                "fixture-account-0006".to_string(),
+            ),
+            (
+                "sshExternalCommand".to_string(),
+                format!("putty -pw {VAULT_CANARY} {{host}}"),
+            ),
+            (
+                "iconLibraryDir".to_string(),
+                "/home/someone/icons".to_string(),
+            ),
             ("scanSubnets".to_string(), "192.0.2.0/24".to_string()),
             ("backupShowCommands".to_string(), "show run".to_string()),
         ])
     }
 
     fn bundle(dir: &Path) -> (BTreeMap<String, String>, Vec<String>) {
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::applog::remember_secret(REMEMBERED_CANARY);
         let secrets = Secrets::new(vec![VAULT_CANARY.into()]);
         let (entries, left_out) = gather(dir, &settings(), &secrets, &about());
@@ -879,22 +1140,61 @@ mod tests {
         let tmp = data_folder();
         let (files, _) = bundle(tmp.path());
         let all: String = files.iter().map(|(n, t)| format!("{n}\n{t}\n")).collect();
-        for canary in [VAULT_CANARY, REMEMBERED_CANARY, KEYWORD_CANARY, SETTING_CANARY, API_KEY, "fixture-account-0006"] {
+        for canary in [
+            VAULT_CANARY,
+            REMEMBERED_CANARY,
+            KEYWORD_CANARY,
+            SETTING_CANARY,
+            API_KEY,
+            "fixture-account-0006",
+        ] {
             assert!(!all.contains(canary), "{canary} reached the bundle:\n{all}");
         }
-        for address in ["192.0.2.44", "00:11:22:33:44:55", "2001:db8::7", "198.51.100.9", "192.0.2.5"] {
-            assert!(!all.contains(address), "{address} reached the bundle:\n{all}");
+        for address in [
+            "192.0.2.44",
+            "00:11:22:33:44:55",
+            "2001:db8::7",
+            "198.51.100.9",
+            "192.0.2.5",
+        ] {
+            assert!(
+                !all.contains(address),
+                "{address} reached the bundle:\n{all}"
+            );
         }
-        assert!(!all.contains("/home/someone"), "a home folder reached the bundle:\n{all}");
+        assert!(
+            !all.contains("/home/someone"),
+            "a home folder reached the bundle:\n{all}"
+        );
         // What is not a secret stays, so the bundle is still worth reading.
         let log = &files["logs/corelens.log"];
-        assert!(log.contains("[ai] started") && log.contains("refused by <address>") && log.contains(MARK), "{log}");
+        assert!(
+            log.contains("[ai] started")
+                && log.contains("refused by <address>")
+                && log.contains(MARK),
+            "{log}"
+        );
         let crash = &files["crash/1764806400000.txt"];
-        assert!(crash.contains("crash report") && crash.contains(CRASH_TEXT) && !crash.contains(VAULT_CANARY), "{crash}");
+        assert!(
+            crash.contains("crash report")
+                && crash.contains(CRASH_TEXT)
+                && !crash.contains(VAULT_CANARY),
+            "{crash}"
+        );
         let settings = &files["settings.json"];
-        assert!(settings.contains("\"aiProvider\": \"anthropic\"") && settings.contains("http://<address>:11434"), "{settings}");
-        assert!(settings.contains(&format!("\"aiExampleToken\": \"{MARK}\"")), "a secret by its name keeps its name, not its value: {settings}");
-        assert!(!settings.contains("scanSubnets") && !settings.contains("backupShowCommands"), "a project's settings stay out: {settings}");
+        assert!(
+            settings.contains("\"aiProvider\": \"anthropic\"")
+                && settings.contains("http://<address>:11434"),
+            "{settings}"
+        );
+        assert!(
+            settings.contains(&format!("\"aiExampleToken\": \"{MARK}\"")),
+            "a secret by its name keeps its name, not its value: {settings}"
+        );
+        assert!(
+            !settings.contains("scanSubnets") && !settings.contains("backupShowCommands"),
+            "a project's settings stay out: {settings}"
+        );
     }
 
     #[test]
@@ -902,12 +1202,37 @@ mod tests {
         let tmp = data_folder();
         let (files, left_out) = bundle(tmp.path());
         let names: Vec<&str> = files.keys().map(String::as_str).collect();
-        assert_eq!(names, ["README.txt", "crash/1764806400000.txt", "logs/corelens.log", "logs/corelens.log.1", "settings.json", "system.txt"]);
-        assert!(left_out.iter().any(|l| l.starts_with("core.dmp: not a text file")), "{left_out:?}");
+        assert_eq!(
+            names,
+            [
+                "README.txt",
+                "crash/1764806400000.txt",
+                "logs/corelens.log",
+                "logs/corelens.log.1",
+                "settings.json",
+                "system.txt"
+            ]
+        );
+        assert!(
+            left_out
+                .iter()
+                .any(|l| l.starts_with("core.dmp: not a text file")),
+            "{left_out:?}"
+        );
         let readme = &files["README.txt"];
-        assert!(readme.contains("did not send it anywhere") && readme.contains("logs/corelens.log") && readme.contains("core.dmp"), "{readme}");
+        assert!(
+            readme.contains("did not send it anywhere")
+                && readme.contains("logs/corelens.log")
+                && readme.contains("core.dmp"),
+            "{readme}"
+        );
         let system = &files["system.txt"];
-        assert!(system.contains("Corelens Desktop AI 9.9.9") && system.contains("Edition: direct") && system.contains("testos x"), "{system}");
+        assert!(
+            system.contains("Corelens Desktop AI 9.9.9")
+                && system.contains("Edition: direct")
+                && system.contains("testos x"),
+            "{system}"
+        );
     }
 
     #[test]
@@ -917,7 +1242,10 @@ mod tests {
         let (files, _) = bundle(&gone);
         let names: Vec<&str> = files.keys().map(String::as_str).collect();
         assert_eq!(names, ["README.txt", "settings.json", "system.txt"]);
-        assert!(files["README.txt"].contains("(no log files were found)") && files["README.txt"].contains("(no crash reports were found)"));
+        assert!(
+            files["README.txt"].contains("(no log files were found)")
+                && files["README.txt"].contains("(no crash reports were found)")
+        );
     }
 
     #[test]
@@ -940,7 +1268,13 @@ mod tests {
         std::fs::write(tmp.path().join("app.crash"), "crashed\n").unwrap();
         std::fs::write(tmp.path().join("notes.txt"), "not a crash\n").unwrap();
         let (files, _) = bundle(tmp.path());
-        assert!(files.contains_key("crash/panic-1.log") && files.contains_key("crash/app.crash") && !files.keys().any(|k| k.contains("notes")), "{:?}", files.keys());
+        assert!(
+            files.contains_key("crash/panic-1.log")
+                && files.contains_key("crash/app.crash")
+                && !files.keys().any(|k| k.contains("notes")),
+            "{:?}",
+            files.keys()
+        );
     }
 
     #[test]
@@ -948,11 +1282,23 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join(crate::crashreport::FOLDER);
         let at = 1_764_806_400_123;
-        let written = crate::crashreport::write_report(&dir, &format!("Corelens Desktop AI crash report\nMessage: {CRASH_TEXT} at 192.0.2.9:443\n"), at).unwrap();
+        let written = crate::crashreport::write_report(
+            &dir,
+            &format!("Corelens Desktop AI crash report\nMessage: {CRASH_TEXT} at 192.0.2.9:443\n"),
+            at,
+        )
+        .unwrap();
         let name = format!("crash/{}", written.file_name().unwrap().to_string_lossy());
         let (files, _) = bundle(tmp.path());
-        let report = files.get(&name).unwrap_or_else(|| panic!("{name} not in {:?}", files.keys()));
-        assert!(report.contains(CRASH_TEXT) && report.contains("<address>:443") && !report.contains("192.0.2.9"), "{report}");
+        let report = files
+            .get(&name)
+            .unwrap_or_else(|| panic!("{name} not in {:?}", files.keys()));
+        assert!(
+            report.contains(CRASH_TEXT)
+                && report.contains("<address>:443")
+                && !report.contains("192.0.2.9"),
+            "{report}"
+        );
     }
 
     // ------------------------------------------- reports passed on as text
@@ -972,12 +1318,18 @@ mod tests {
     }
 
     fn problem_report(dir: &Path, mask: bool) -> (Cleaned, MaskCounts) {
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::applog::remember_secret(REMEMBERED_CANARY);
         let names: Vec<String> = settings().into_keys().collect();
         let raw = problem_report_raw(dir, &names, &about());
         let devices = vec![HOSTNAME_CANARY.to_string(), "x".to_string()];
-        finish(&raw, &Secrets::new(vec![VAULT_CANARY.into()]), mask.then_some(devices.as_slice()))
+        finish(
+            &raw,
+            &Secrets::new(vec![VAULT_CANARY.into()]),
+            mask.then_some(devices.as_slice()),
+        )
     }
 
     #[test]
@@ -985,22 +1337,72 @@ mod tests {
         let tmp = data_folder_with_a_device();
         let (c, counts) = problem_report(tmp.path(), true);
         let text = &c.text;
-        for want in ["problem report", "sends it nowhere", "Version: 9.9.9", "Edition: direct", "System: testos x", "aiProvider", "scanSubnets", "iconLibraryDir", "Last log lines (", "[ai] started", "Crash reports: the newest 1 of 1", "----- 1764806400000.txt -----", CRASH_TEXT] {
+        for want in [
+            "problem report",
+            "sends it nowhere",
+            "Version: 9.9.9",
+            "Edition: direct",
+            "System: testos x",
+            "aiProvider",
+            "scanSubnets",
+            "iconLibraryDir",
+            "Last log lines (",
+            "[ai] started",
+            "Crash reports: the newest 1 of 1",
+            "----- 1764806400000.txt -----",
+            CRASH_TEXT,
+        ] {
             assert!(text.contains(want), "{want} missing:\n{text}");
         }
-        for canary in [VAULT_CANARY, REMEMBERED_CANARY, KEYWORD_CANARY, SETTING_CANARY, API_KEY] {
-            assert!(!text.contains(canary), "{canary} reached the report:\n{text}");
+        for canary in [
+            VAULT_CANARY,
+            REMEMBERED_CANARY,
+            KEYWORD_CANARY,
+            SETTING_CANARY,
+            API_KEY,
+        ] {
+            assert!(
+                !text.contains(canary),
+                "{canary} reached the report:\n{text}"
+            );
         }
         // A setting's value, whatever it is, is never in it.
-        for value in ["fixture-account-0006", "putty", "/home/someone/icons", "192.0.2.0/24", "show run", "11434"] {
-            assert!(!text.contains(value), "the value {value} reached the report:\n{text}");
+        for value in [
+            "fixture-account-0006",
+            "putty",
+            "/home/someone/icons",
+            "192.0.2.0/24",
+            "show run",
+            "11434",
+        ] {
+            assert!(
+                !text.contains(value),
+                "the value {value} reached the report:\n{text}"
+            );
         }
         // With the mask on, no address and no device's name.
-        for gone in [HOSTNAME_CANARY, DEVICE_ADDRESS, "192.0.2.44", "00:11:22:33:44:55", "2001:db8::7", "198.51.100.9", "/home/someone"] {
-            assert!(!text.contains(gone), "{gone} reached the masked report:\n{text}");
+        for gone in [
+            HOSTNAME_CANARY,
+            DEVICE_ADDRESS,
+            "192.0.2.44",
+            "00:11:22:33:44:55",
+            "2001:db8::7",
+            "198.51.100.9",
+            "/home/someone",
+        ] {
+            assert!(
+                !text.contains(gone),
+                "{gone} reached the masked report:\n{text}"
+            );
         }
-        assert!(text.contains("<device-1> at <address-") && text.contains("hostname <device-1>"), "one name, one placeholder:\n{text}");
-        assert!(counts.names == 1 && counts.macs == 1 && counts.addresses >= 3, "{counts:?}");
+        assert!(
+            text.contains("<device-1> at <address-") && text.contains("hostname <device-1>"),
+            "one name, one placeholder:\n{text}"
+        );
+        assert!(
+            counts.names == 1 && counts.macs == 1 && counts.addresses >= 3,
+            "{counts:?}"
+        );
         assert!(c.removed > 0, "the secrets were taken out and counted");
     }
 
@@ -1009,12 +1411,38 @@ mod tests {
         let tmp = data_folder_with_a_device();
         let (c, counts) = problem_report(tmp.path(), false);
         assert_eq!(counts, MaskCounts::default());
-        assert!(c.text.contains(DEVICE_ADDRESS) && c.text.contains(HOSTNAME_CANARY), "{}", c.text);
-        for canary in [VAULT_CANARY, REMEMBERED_CANARY, KEYWORD_CANARY, SETTING_CANARY, API_KEY] {
-            assert!(!c.text.contains(canary), "{canary} reached the report:\n{}", c.text);
+        assert!(
+            c.text.contains(DEVICE_ADDRESS) && c.text.contains(HOSTNAME_CANARY),
+            "{}",
+            c.text
+        );
+        for canary in [
+            VAULT_CANARY,
+            REMEMBERED_CANARY,
+            KEYWORD_CANARY,
+            SETTING_CANARY,
+            API_KEY,
+        ] {
+            assert!(
+                !c.text.contains(canary),
+                "{canary} reached the report:\n{}",
+                c.text
+            );
         }
-        for value in ["fixture-account-0006", "putty", "/home/someone/icons", "192.0.2.0/24", "192.0.2.5", "show run", "11434"] {
-            assert!(!c.text.contains(value), "the value {value} reached the report:\n{}", c.text);
+        for value in [
+            "fixture-account-0006",
+            "putty",
+            "/home/someone/icons",
+            "192.0.2.0/24",
+            "192.0.2.5",
+            "show run",
+            "11434",
+        ] {
+            assert!(
+                !c.text.contains(value),
+                "the value {value} reached the report:\n{}",
+                c.text
+            );
         }
         assert!(!c.text.contains("/home/someone"), "{}", c.text);
     }
@@ -1033,12 +1461,33 @@ mod tests {
         .unwrap();
         let name = written.file_name().unwrap().to_string_lossy().into_owned();
         let raw = crash_report_raw(&dir, &name).unwrap();
-        let (c, counts) = finish(&raw, &Secrets::new(vec![VAULT_CANARY.into()]), Some(vec![HOSTNAME_CANARY.to_string()].as_slice()));
-        assert!(c.text.contains("<device-1> at <address-1>") && c.text.contains("<address-1> again, then <address-2>/24"), "{}", c.text);
-        for gone in [HOSTNAME_CANARY, DEVICE_ADDRESS, "198.51.100.7", VAULT_CANARY] {
+        let (c, counts) = finish(
+            &raw,
+            &Secrets::new(vec![VAULT_CANARY.into()]),
+            Some(vec![HOSTNAME_CANARY.to_string()].as_slice()),
+        );
+        assert!(
+            c.text.contains("<device-1> at <address-1>")
+                && c.text.contains("<address-1> again, then <address-2>/24"),
+            "{}",
+            c.text
+        );
+        for gone in [
+            HOSTNAME_CANARY,
+            DEVICE_ADDRESS,
+            "198.51.100.7",
+            VAULT_CANARY,
+        ] {
             assert!(!c.text.contains(gone), "{gone} in {}", c.text);
         }
-        assert_eq!(counts, MaskCounts { addresses: 2, macs: 0, names: 1 });
+        assert_eq!(
+            counts,
+            MaskCounts {
+                addresses: 2,
+                macs: 0,
+                names: 1
+            }
+        );
         // Only a report in the folder, by its own name.
         for bad in ["../logs/corelens.log", "missing.txt", "", "."] {
             assert!(crash_report_raw(&dir, bad).is_err(), "{bad}");
@@ -1052,14 +1501,25 @@ mod tests {
         assert_eq!(pending_in(&dir, None), None, "no folder, nothing offered");
         let start = 1_764_806_400_000;
         let names: Vec<String> = (0..3)
-            .map(|i| crate::crashreport::write_report(&dir, &format!("report {i}"), start + i * 60_000).unwrap().file_name().unwrap().to_string_lossy().into_owned())
+            .map(|i| {
+                crate::crashreport::write_report(&dir, &format!("report {i}"), start + i * 60_000)
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         let p = pending_in(&dir, None).unwrap();
         assert_eq!((p.name.as_str(), p.unseen), (names[2].as_str(), 3));
         assert!(p.written_ms > 0);
         let p = pending_in(&dir, Some(names[1].as_str())).unwrap();
         assert_eq!((p.name.as_str(), p.unseen), (names[2].as_str(), 1));
-        assert_eq!(pending_in(&dir, Some(names[2].as_str())), None, "every report seen");
+        assert_eq!(
+            pending_in(&dir, Some(names[2].as_str())),
+            None,
+            "every report seen"
+        );
         // A seen report deleted since still marks where the person was.
         std::fs::remove_file(dir.join(&names[2])).unwrap();
         assert_eq!(pending_in(&dir, Some(names[2].as_str())), None);
@@ -1069,13 +1529,20 @@ mod tests {
     fn the_last_log_lines_reach_back_into_the_older_file() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("logs")).unwrap();
-        let lines = |from: usize, to: usize| (from..to).map(|i| format!("line {i:03}\n")).collect::<String>();
+        let lines = |from: usize, to: usize| {
+            (from..to)
+                .map(|i| format!("line {i:03}\n"))
+                .collect::<String>()
+        };
         std::fs::write(tmp.path().join("logs/corelens.log.1"), lines(0, 100)).unwrap();
         std::fs::write(tmp.path().join("logs/corelens.log"), lines(100, 250)).unwrap();
         std::fs::write(tmp.path().join("logs/other.log"), "not the app's own\n").unwrap();
         let got = last_log_lines(tmp.path(), 200);
         assert_eq!(got.len(), 200);
-        assert_eq!((got[0].as_str(), got[199].as_str()), ("line 050", "line 249"));
+        assert_eq!(
+            (got[0].as_str(), got[199].as_str()),
+            ("line 050", "line 249")
+        );
         assert!(!got.iter().any(|l| l.contains("not the app's own")));
     }
 }

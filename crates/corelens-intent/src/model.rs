@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-pub use corelens_query::cite::{AtKind, Cite, Coverage};
 use corelens_query::cite::row_handle;
+pub use corelens_query::cite::{AtKind, Cite, Coverage};
 use corelens_topology::{DeviceIn, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::expand::Representative;
 use crate::expand::Endpoint;
+use crate::expand::Representative;
 use crate::path::Via;
 
 /// The version of the assertions document this build writes and reads.
@@ -26,7 +26,10 @@ pub struct Document {
 
 impl Default for Document {
     fn default() -> Self {
-        Document { version: VERSION, assertions: Vec::new() }
+        Document {
+            version: VERSION,
+            assertions: Vec::new(),
+        }
     }
 }
 
@@ -36,19 +39,34 @@ impl Document {
     /// does not know is kept as [`Check::Unknown`] and judged unjudged, so
     /// one unknown kind leaves the rest readable.
     pub fn from_value(v: &Value) -> Result<Document, String> {
-        let version = v.get("version").and_then(Value::as_u64).ok_or("The assertions carry no version.")?;
+        let version = v
+            .get("version")
+            .and_then(Value::as_u64)
+            .ok_or("The assertions carry no version.")?;
         if version > u64::from(VERSION) {
             return Err(format!("These assertions were written by a newer Corelens (version {version}); this one reads version {VERSION}."));
         }
         let mut assertions = Vec::new();
-        for (i, a) in v.get("assertions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
-            assertions.push(Assertion::from_value(a).map_err(|e| format!("Assertion {}: {e}", i + 1))?);
+        for (i, a) in v
+            .get("assertions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+        {
+            assertions
+                .push(Assertion::from_value(a).map_err(|e| format!("Assertion {}: {e}", i + 1))?);
         }
-        Ok(Document { version: VERSION, assertions })
+        Ok(Document {
+            version: VERSION,
+            assertions,
+        })
     }
 
     pub fn parse(text: &str) -> Result<Document, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("The assertions are not JSON: {e}"))?;
+        let v: Value =
+            serde_json::from_str(text).map_err(|e| format!("The assertions are not JSON: {e}"))?;
         Document::from_value(&v)
     }
 }
@@ -73,9 +91,19 @@ impl Assertion {
             Err(e) => {
                 let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
                 if !kind.is_empty() && !KINDS.contains(&kind) {
-                    let id = v.get("id").and_then(Value::as_str).ok_or("it has no id")?.to_string();
+                    let id = v
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .ok_or("it has no id")?
+                        .to_string();
                     let name = v.get("name").and_then(Value::as_str).map(str::to_string);
-                    return Ok(Assertion { id, name, check: Check::Unknown { kind: kind.to_string() } });
+                    return Ok(Assertion {
+                        id,
+                        name,
+                        check: Check::Unknown {
+                            kind: kind.to_string(),
+                        },
+                    });
                 }
                 Err(e.to_string())
             }
@@ -84,12 +112,27 @@ impl Assertion {
 }
 
 /// Every kind this build judges.
-pub const KINDS: &[&str] = &["vlan_defined_where_carried", "trunk_ends_agree", "native_vlan_agrees", "no_half_duplex", "link_ends_agree", "fact", "reachable", "isolated", "only_through"];
+pub const KINDS: &[&str] = &[
+    "vlan_defined_where_carried",
+    "trunk_ends_agree",
+    "native_vlan_agrees",
+    "no_half_duplex",
+    "link_ends_agree",
+    "fact",
+    "reachable",
+    "isolated",
+    "only_through",
+];
 
 /// What is asserted. A list of devices narrows a consistency kind to
 /// those devices (and the links they are an end of); empty is the whole run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum Check {
     /// Every VLAN a trunk names in its allowed list is defined on the
     /// switch the trunk is on.
@@ -207,7 +250,10 @@ impl Check {
             | Check::NoHalfDuplex { devices }
             | Check::LinkEndsAgree { devices }
             | Check::Fact { devices, .. } => devices,
-            Check::Reachable { .. } | Check::Isolated { .. } | Check::OnlyThrough { .. } | Check::Unknown { .. } => &[],
+            Check::Reachable { .. }
+            | Check::Isolated { .. }
+            | Check::OnlyThrough { .. }
+            | Check::Unknown { .. } => &[],
         }
     }
 }
@@ -305,12 +351,23 @@ fn coverage_words(c: &Coverage) -> String {
     match c {
         Coverage::Collected { rows } => format!("{rows} rows collected"),
         Coverage::RanEmpty { command, .. } => format!("none found by `{command}`"),
-        Coverage::Failed { command, status, error } => match error {
+        Coverage::Failed {
+            command,
+            status,
+            error,
+        } => match error {
             Some(e) if !e.is_empty() => format!("`{command}` failed ({status}: {e})"),
             _ => format!("`{command}` failed ({status})"),
         },
-        Coverage::NotRun { command, status, reason } => {
-            let what = command.as_deref().map(|c| format!("`{c}` was not run")).unwrap_or_else(|| "not run".into());
+        Coverage::NotRun {
+            command,
+            status,
+            reason,
+        } => {
+            let what = command
+                .as_deref()
+                .map(|c| format!("`{c}` was not run"))
+                .unwrap_or_else(|| "not run".into());
             match reason {
                 Some(r) if !r.is_empty() => format!("{what} ({status}: {r})"),
                 _ => format!("{what} ({status})"),
@@ -348,22 +405,44 @@ impl Run {
 
     /// Why `table` holds what it does for the device `device_id`.
     pub fn coverage_of(&self, device_id: &str, table: &str) -> Coverage {
-        let rows = self.devices.iter().find(|d| d.device_id == device_id).map(|d| d.rows(table).len()).unwrap_or(0);
+        let rows = self
+            .devices
+            .iter()
+            .find(|d| d.device_id == device_id)
+            .map(|d| d.rows(table).len())
+            .unwrap_or(0);
         if rows > 0 {
             return Coverage::Collected { rows: rows as i64 };
         }
-        self.coverage.get(&(device_id.to_string(), table.to_string())).cloned().unwrap_or(Coverage::NotPlanned)
+        self.coverage
+            .get(&(device_id.to_string(), table.to_string()))
+            .cloned()
+            .unwrap_or(Coverage::NotPlanned)
     }
 
     /// Where one row of `device` came from.
     pub fn cite(&self, device: &DeviceIn, name: &str, table: &str, row: &Row) -> Cite {
-        let seq = row.extra.get("_seq").and_then(Value::as_i64).filter(|s| *s > 0);
-        let command = row.columns.get("_cmd").filter(|c| !c.trim().is_empty()).cloned().or_else(|| (!row.command.is_empty()).then(|| row.command.clone()));
+        let seq = row
+            .extra
+            .get("_seq")
+            .and_then(Value::as_i64)
+            .filter(|s| *s > 0);
+        let command = row
+            .columns
+            .get("_cmd")
+            .filter(|c| !c.trim().is_empty())
+            .cloned()
+            .or_else(|| (!row.command.is_empty()).then(|| row.command.clone()));
         let at = match self.source {
             RunSource::Live => row.at,
             RunSource::Import => Some(self.started_ms),
         };
-        let handle = row.extra.get("_h").and_then(Value::as_str).map(|h| row_handle(&self.id, &device.device_id, seq, table, h)).unwrap_or_default();
+        let handle = row
+            .extra
+            .get("_h")
+            .and_then(Value::as_str)
+            .map(|h| row_handle(&self.id, &device.device_id, seq, table, h))
+            .unwrap_or_default();
         Cite {
             run: self.id.clone(),
             run_source: self.source.as_str().to_string(),
@@ -392,7 +471,12 @@ pub struct Gap {
 
 impl Gap {
     pub fn words(&self) -> String {
-        format!("{} {}: {}", self.name, self.table, coverage_words(&self.coverage))
+        format!(
+            "{} {}: {}",
+            self.name,
+            self.table,
+            coverage_words(&self.coverage)
+        )
     }
 }
 
@@ -408,7 +492,11 @@ pub struct Failure {
 
 /// What an assertion came to over a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "verdict", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "verdict",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Verdict {
     /// It holds; `evidence` is what was read to say so.
     Pass { says: String, evidence: Vec<Cite> },

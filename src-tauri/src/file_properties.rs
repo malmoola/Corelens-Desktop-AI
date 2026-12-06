@@ -65,6 +65,19 @@ proptest! {
 
 #[test]
 fn the_samples_are_read() {
-    assert_eq!(corelens_formats::drawio_import::import_drawio(DRAWIO).unwrap().pages[0].links.len(), 1);
-    assert_eq!(corelens_formats::nmap_import::read_nmap_xml(NMAP).unwrap().hosts.len(), 1);
+    assert_eq!(
+        corelens_formats::drawio_import::import_drawio(DRAWIO)
+            .unwrap()
+            .pages[0]
+            .links
+            .len(),
+        1
+    );
+    assert_eq!(
+        corelens_formats::nmap_import::read_nmap_xml(NMAP)
+            .unwrap()
+            .hosts
+            .len(),
+        1
+    );
 }

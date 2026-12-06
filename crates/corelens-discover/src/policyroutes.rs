@@ -42,7 +42,10 @@ pub fn parse_ip_policy(out: &str) -> Vec<PolicyRoute> {
             if f.len() < 2 || f[0].eq_ignore_ascii_case("interface") || f[0].starts_with('%') {
                 return None;
             }
-            Some(PolicyRoute { interface: Some(f[0].to_string()), name: f[1..].join(" ") })
+            Some(PolicyRoute {
+                interface: Some(f[0].to_string()),
+                name: f[1..].join(" "),
+            })
         })
         .collect()
 }
@@ -64,10 +67,20 @@ pub fn parse_fortios_policy(out: &str) -> Vec<PolicyRoute> {
     for line in out.lines() {
         let t = line.trim();
         if let Some(n) = t.strip_prefix("edit ") {
-            found.push(PolicyRoute { interface: None, name: format!("policy {}", n.trim()) });
+            found.push(PolicyRoute {
+                interface: None,
+                name: format!("policy {}", n.trim()),
+            });
         } else if let Some(dev) = t.strip_prefix("set input-device ") {
             if let Some(cur) = found.last_mut() {
-                cur.interface = Some(dev.split_whitespace().next().unwrap_or("").trim_matches('"').to_string()).filter(|s| !s.is_empty());
+                cur.interface = Some(
+                    dev.split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_matches('"')
+                        .to_string(),
+                )
+                .filter(|s| !s.is_empty());
             }
         }
     }
@@ -80,8 +93,22 @@ mod tests {
 
     #[test]
     fn ios_names_an_interface_and_a_map_per_row() {
-        let got = parse_ip_policy("Interface      Route map\nGi0/1          PBR-TO-WAN2\nVlan50         PBR-GUEST\n");
-        assert_eq!(got, [PolicyRoute { interface: Some("Gi0/1".into()), name: "PBR-TO-WAN2".into() }, PolicyRoute { interface: Some("Vlan50".into()), name: "PBR-GUEST".into() }]);
+        let got = parse_ip_policy(
+            "Interface      Route map\nGi0/1          PBR-TO-WAN2\nVlan50         PBR-GUEST\n",
+        );
+        assert_eq!(
+            got,
+            [
+                PolicyRoute {
+                    interface: Some("Gi0/1".into()),
+                    name: "PBR-TO-WAN2".into()
+                },
+                PolicyRoute {
+                    interface: Some("Vlan50".into()),
+                    name: "PBR-GUEST".into()
+                }
+            ]
+        );
         assert!(parse_ip_policy("% Invalid input detected at '^' marker.").is_empty());
         assert!(!verified_against_hardware());
     }
@@ -89,6 +116,18 @@ mod tests {
     #[test]
     fn fortios_names_a_policy_and_its_input_device() {
         let got = parse_fortios_policy("config router policy\n    edit 1\n        set input-device \"port2\"\n        set src \"10.0.50.0/255.255.255.0\"\n        set gateway 203.0.113.9\n        set output-device \"wan2\"\n    next\n    edit 2\n        set gateway 203.0.113.1\n    next\nend\n");
-        assert_eq!(got, [PolicyRoute { interface: Some("port2".into()), name: "policy 1".into() }, PolicyRoute { interface: None, name: "policy 2".into() }]);
+        assert_eq!(
+            got,
+            [
+                PolicyRoute {
+                    interface: Some("port2".into()),
+                    name: "policy 1".into()
+                },
+                PolicyRoute {
+                    interface: None,
+                    name: "policy 2".into()
+                }
+            ]
+        );
     }
 }

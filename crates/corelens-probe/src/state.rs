@@ -53,7 +53,10 @@ impl ProbeState {
             // and not one towards down for the misses that may follow.
             self.consecutive_successes = 0;
             self.consecutive_failures = 0;
-            self.last_error = result.error_message.clone().or_else(|| Some(result.summary.clone()));
+            self.last_error = result
+                .error_message
+                .clone()
+                .or_else(|| Some(result.summary.clone()));
             self.status = HealthStatus::Unknown;
         } else if result.outcome.is_success() {
             self.consecutive_failures = 0;
@@ -267,19 +270,30 @@ mod tests {
     #[test]
     fn a_check_that_could_not_be_carried_out_is_not_a_device_that_is_down() {
         let c = cfg();
-        let not_made = |t: i64| ProbeResult::failed("p1", t, Outcome::InvalidTarget, "target is empty");
+        let not_made =
+            |t: i64| ProbeResult::failed("p1", t, Outcome::InvalidTarget, "target is empty");
         let mut s = ProbeState::default();
         for t in 1..=6 {
-            assert!(s.apply(&c, &not_made(t)).is_none(), "attempt {t} reported a change of status");
+            assert!(
+                s.apply(&c, &not_made(t)).is_none(),
+                "attempt {t} reported a change of status"
+            );
             assert_eq!(s.status, HealthStatus::Unknown, "attempt {t}");
         }
-        assert_eq!(s.last_error.as_deref(), Some("target is empty"), "the reason is kept to be shown");
+        assert_eq!(
+            s.last_error.as_deref(),
+            Some("target is empty"),
+            "the reason is kept to be shown"
+        );
         // A device that was answering, whose check can no longer be made,
         // is not checked; it is not down, and it says why.
         s.apply(&c, &ok(7, 2.0));
         assert_eq!(s.status, HealthStatus::Healthy);
         let t = s.apply(&c, &not_made(8)).expect("the status changed");
-        assert_eq!((t.previous, t.current), (HealthStatus::Healthy, HealthStatus::Unknown));
+        assert_eq!(
+            (t.previous, t.current),
+            (HealthStatus::Healthy, HealthStatus::Unknown)
+        );
         assert!(t.message.contains("target is empty"), "{}", t.message);
         // Attempts that were not made do not count towards down either:
         // two real misses after them are still two.
@@ -287,7 +301,11 @@ mod tests {
         s.apply(&c, &not_made(10));
         s.apply(&c, &fail(11));
         s.apply(&c, &fail(12));
-        assert_ne!(s.status, HealthStatus::Down, "attempts not made were counted as misses");
+        assert_ne!(
+            s.status,
+            HealthStatus::Down,
+            "attempts not made were counted as misses"
+        );
         s.apply(&c, &fail(13));
         assert_eq!(s.status, HealthStatus::Down);
     }

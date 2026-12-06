@@ -113,7 +113,11 @@ const FACES: [(&str, &str); 3] = [
 fn character_row(ix: usize, f: &VisioFont) -> String {
     let mut cells = String::new();
     if let Some((face, _)) = FACES.iter().find(|(name, _)| *name == f.face) {
-        let _ = writeln!(cells, r#"          <Cell N="Font" V="{}"/>"#, esc_attr(face));
+        let _ = writeln!(
+            cells,
+            r#"          <Cell N="Font" V="{}"/>"#,
+            esc_attr(face)
+        );
     }
     if let Some(c) = colour(&f.color) {
         let _ = writeln!(cells, r#"          <Cell N="Color" V="{c}"/>"#);
@@ -124,7 +128,11 @@ fn character_row(ix: usize, f: &VisioFont) -> String {
     }
     if f.size.is_finite() && f.size > 0.0 {
         let size = f.size.clamp(4.0, 96.0);
-        let _ = writeln!(cells, r#"          <Cell N="Size" V="{}" U="PT"/>"#, frac(inches(size)));
+        let _ = writeln!(
+            cells,
+            r#"          <Cell N="Size" V="{}" U="PT"/>"#,
+            frac(inches(size))
+        );
     }
     if cells.is_empty() {
         return String::new();
@@ -141,11 +149,18 @@ fn styled_text(font: Option<&VisioFont>, lines: &[&str]) -> (String, String) {
         return (String::new(), plain);
     };
     if lines.len() <= 1 {
-        return (format!("      <Section N=\"Character\">\n{row}      </Section>\n"), plain);
+        return (
+            format!("      <Section N=\"Character\">\n{row}      </Section>\n"),
+            plain,
+        );
     }
     // The rest in a row of its own that sets nothing, which is the default.
     let section = format!("      <Section N=\"Character\">\n{row}        <Row IX=\"1\">\n        </Row>\n      </Section>\n");
-    let text = format!("<cp IX=\"0\"/>{}\n<cp IX=\"1\"/>{}", esc(lines[0]), esc(&lines[1..].join("\n")));
+    let text = format!(
+        "<cp IX=\"0\"/>{}\n<cp IX=\"1\"/>{}",
+        esc(lines[0]),
+        esc(&lines[1..].join("\n"))
+    );
     (section, text)
 }
 
@@ -317,7 +332,10 @@ fn esc(s: &str) -> String {
 /// Escaped for an attribute value. A parser turns a raw line break inside
 /// an attribute into a space, so breaks and tabs are written as references.
 fn esc_attr(s: &str) -> String {
-    esc(s).replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
+    esc(s)
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;")
 }
 
 /// `#rrggbb` (or `#rgb`, widened), lower case; `None` for anything else, so
@@ -419,7 +437,9 @@ const CONNECTOR_MASTER: &str = "Dynamic connector";
 /// the same way twice. Two FNV-1a passes give the 128 bits.
 fn guid(seed: &str) -> String {
     let fnv = |basis: u64| {
-        seed.bytes().fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+        seed.bytes().fold(basis, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
     };
     let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
     format!(
@@ -452,7 +472,11 @@ impl Masters {
         Masters { devices }
     }
     fn id_of(&self, name: &str) -> usize {
-        self.devices.iter().position(|n| n == name).map(|i| i + 1).unwrap_or(self.connector())
+        self.devices
+            .iter()
+            .position(|n| n == name)
+            .map(|i| i + 1)
+            .unwrap_or(self.connector())
     }
     fn connector(&self) -> usize {
         self.devices.len() + 1
@@ -461,7 +485,10 @@ impl Masters {
         self.devices.len() + 1
     }
     fn name(&self, id: usize) -> &str {
-        self.devices.get(id - 1).map(String::as_str).unwrap_or(CONNECTOR_MASTER)
+        self.devices
+            .get(id - 1)
+            .map(String::as_str)
+            .unwrap_or(CONNECTOR_MASTER)
     }
 }
 
@@ -469,7 +496,11 @@ impl Masters {
 fn content_types(pages: usize, masters: usize, pictures: bool) -> String {
     let mut parts = String::new();
     // Pictures are typed by their extension, as Visio types them.
-    let png = if pictures { "\n  <Default Extension=\"png\" ContentType=\"image/png\"/>" } else { "" };
+    let png = if pictures {
+        "\n  <Default Extension=\"png\" ContentType=\"image/png\"/>"
+    } else {
+        ""
+    };
     for n in 1..=masters {
         let _ = write!(parts, "\n  <Override PartName=\"/visio/masters/master{n}.xml\" ContentType=\"application/vnd.ms-visio.master+xml\"/>");
     }
@@ -688,7 +719,11 @@ fn masters_xml(m: &Masters) -> String {
     </PageSheet>
     <Rel r:id="rId{id}"/>
   </Master>"#,
-            prompt = if connector { "This connector automatically routes between the shapes it connects." } else { "" },
+            prompt = if connector {
+                "This connector automatically routes between the shapes it connects."
+            } else {
+                ""
+            },
             by_name = u8::from(connector),
             unique = guid(&format!("corelens-visio-master-unique:{}", m.name(id))),
             base = guid(&format!("corelens-visio-master-base:{}", m.name(id))),
@@ -705,7 +740,16 @@ fn masters_xml(m: &Masters) -> String {
 /// height from the bottom left: the midpoints of the four sides, then the
 /// corners. The first four are what an end without a point of its own is
 /// glued to.
-const STANDARD_POINTS: [(f64, f64); 8] = [(0.5, 1.0), (1.0, 0.5), (0.5, 0.0), (0.0, 0.5), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+const STANDARD_POINTS: [(f64, f64); 8] = [
+    (0.5, 1.0),
+    (1.0, 0.5),
+    (0.5, 0.0),
+    (0.0, 0.5),
+    (0.0, 0.0),
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (0.0, 1.0),
+];
 const SIDE_POINTS: usize = 4;
 
 /// A box's outline, relative to its size so it follows the box.
@@ -745,7 +789,12 @@ fn property_section(data: &[VisioDatum]) -> String {
     let mut used: Vec<String> = Vec::new();
     let mut out = String::from("      <Section N=\"Property\">\n");
     for (i, d) in rows.iter().enumerate() {
-        let mut base: String = d.label.trim().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let mut base: String = d
+            .label
+            .trim()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
         if !base.starts_with(|c: char| c.is_ascii_alphabetic()) {
             base = format!("Row_{base}");
         }
@@ -833,10 +882,24 @@ fn with_namespace(svg: &str) -> String {
 /// A cubic from `p0` to `p3` as the points after `p0`, each line within
 /// `tol` of the curve: a piece is cut in two until its control points lie
 /// that close to its chord, which bounds the curve's distance from it.
-fn flatten_cubic(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), tol: f64, out: &mut Vec<(f64, f64)>, depth: u32) {
+fn flatten_cubic(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    p3: (f64, f64),
+    tol: f64,
+    out: &mut Vec<(f64, f64)>,
+    depth: u32,
+) {
     let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
     let len = dx.hypot(dy);
-    let off = |p: (f64, f64)| if len < 1e-12 { (p.0 - p0.0).hypot(p.1 - p0.1) } else { ((p.0 - p0.0) * dy - (p.1 - p0.1) * dx).abs() / len };
+    let off = |p: (f64, f64)| {
+        if len < 1e-12 {
+            (p.0 - p0.0).hypot(p.1 - p0.1)
+        } else {
+            ((p.0 - p0.0) * dy - (p.1 - p0.1) * dx).abs() / len
+        }
+    };
     if depth >= 16 || off(p1).max(off(p2)) <= tol {
         out.push(p3);
         return;
@@ -867,7 +930,10 @@ fn glyph_drawing(svg: &str) -> Option<Drawing> {
     }
 
     let tree = usvg::Tree::from_str(&with_namespace(svg), &svg_options()).ok()?;
-    let (w, h) = (f64::from(tree.size().width()), f64::from(tree.size().height()));
+    let (w, h) = (
+        f64::from(tree.size().width()),
+        f64::from(tree.size().height()),
+    );
     if !(w > 0.0 && h > 0.0) {
         return None;
     }
@@ -879,14 +945,23 @@ fn glyph_drawing(svg: &str) -> Option<Drawing> {
             return;
         }
         let t = p.abs_transform();
-        let (sx, kx, ky, sy, tx, ty) = (f64::from(t.sx), f64::from(t.kx), f64::from(t.ky), f64::from(t.sy), f64::from(t.tx), f64::from(t.ty));
+        let (sx, kx, ky, sy, tx, ty) = (
+            f64::from(t.sx),
+            f64::from(t.kx),
+            f64::from(t.ky),
+            f64::from(t.sy),
+            f64::from(t.tx),
+            f64::from(t.ty),
+        );
         let map = |pt: resvg::tiny_skia::Point| {
             let (x, y) = (f64::from(pt.x), f64::from(pt.y));
             (sx * x + kx * y + tx, ky * x + sy * y + ty)
         };
         if let Some(stroke) = p.stroke() {
             let scale = (sx * sy - kx * ky).abs().sqrt();
-            out.stroke = out.stroke.max(f64::from(stroke.width().get()) * scale / side);
+            out.stroke = out
+                .stroke
+                .max(f64::from(stroke.width().get()) * scale / side);
         }
         let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut run: Vec<(f64, f64)> = Vec::new();
@@ -911,8 +986,14 @@ fn glyph_drawing(svg: &str) -> Option<Drawing> {
                     }
                     let (q, end) = (map(q), map(pt));
                     // The same curve as a cubic.
-                    let c1 = (at.0 + (q.0 - at.0) * 2.0 / 3.0, at.1 + (q.1 - at.1) * 2.0 / 3.0);
-                    let c2 = (end.0 + (q.0 - end.0) * 2.0 / 3.0, end.1 + (q.1 - end.1) * 2.0 / 3.0);
+                    let c1 = (
+                        at.0 + (q.0 - at.0) * 2.0 / 3.0,
+                        at.1 + (q.1 - at.1) * 2.0 / 3.0,
+                    );
+                    let c2 = (
+                        end.0 + (q.0 - end.0) * 2.0 / 3.0,
+                        end.1 + (q.1 - end.1) * 2.0 / 3.0,
+                    );
                     flatten_cubic(at, c1, c2, end, tol, &mut run, 0);
                 }
                 PathSegment::CubicTo(c1, c2, pt) => {
@@ -933,7 +1014,10 @@ fn glyph_drawing(svg: &str) -> Option<Drawing> {
         for points in runs.into_iter().filter(|r| r.len() >= 2) {
             let closed = points.first() == points.last();
             out.runs.push(Run {
-                points: points.into_iter().map(|(x, y)| (x / w, 1.0 - y / h)).collect(),
+                points: points
+                    .into_iter()
+                    .map(|(x, y)| (x / w, 1.0 - y / h))
+                    .collect(),
                 filled: p.fill().is_some() && closed,
                 stroked: p.stroke().is_some(),
             });
@@ -945,7 +1029,11 @@ fn glyph_drawing(svg: &str) -> Option<Drawing> {
 /// The drawing's runs as `Geometry` sections numbered from `first_ix`, each
 /// point placed on the shape by `place` and written as a fraction of the
 /// shape's size, so the drawing follows the shape when it is resized.
-fn drawing_sections(d: &Drawing, first_ix: usize, place: impl Fn((f64, f64)) -> (f64, f64)) -> String {
+fn drawing_sections(
+    d: &Drawing,
+    first_ix: usize,
+    place: impl Fn((f64, f64)) -> (f64, f64),
+) -> String {
     let mut out = String::new();
     for (i, run) in d.runs.iter().enumerate() {
         let _ = writeln!(
@@ -978,7 +1066,9 @@ fn drawing_sections(d: &Drawing, first_ix: usize, place: impl Fn((f64, f64)) -> 
 /// Sections a master has that this shape does not draw: deleted, or the
 /// shape would inherit them.
 fn deleted_sections(count: usize, first_ix: usize) -> String {
-    (first_ix..first_ix + count).map(|ix| format!("      <Section N=\"Geometry\" IX=\"{ix}\" Del=\"1\"/>\n")).collect()
+    (first_ix..first_ix + count)
+        .map(|ix| format!("      <Section N=\"Geometry\" IX=\"{ix}\" Del=\"1\"/>\n"))
+        .collect()
 }
 
 /// The size pictures are painted at, in pixels a side: four times the
@@ -996,14 +1086,23 @@ fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
     let base64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
     let bytes = if base64 {
         let clean: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        base64::engine::general_purpose::STANDARD.decode(&clean).or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(clean.trim_end_matches('='))).ok()?
+        base64::engine::general_purpose::STANDARD
+            .decode(&clean)
+            .or_else(|_| {
+                base64::engine::general_purpose::STANDARD_NO_PAD.decode(clean.trim_end_matches('='))
+            })
+            .ok()?
     } else {
         let raw = body.as_bytes();
         let mut out = Vec::with_capacity(raw.len());
         let mut i = 0;
         while i < raw.len() {
             let hex = |b: u8| (b as char).to_digit(16);
-            match (raw[i], raw.get(i + 1).copied().and_then(hex), raw.get(i + 2).copied().and_then(hex)) {
+            match (
+                raw[i],
+                raw.get(i + 1).copied().and_then(hex),
+                raw.get(i + 2).copied().and_then(hex),
+            ) {
                 (b'%', Some(a), Some(b)) => {
                     out.push((a * 16 + b) as u8);
                     i += 3;
@@ -1044,7 +1143,14 @@ fn picture_png(url: &str) -> Option<Vec<u8>> {
         return None;
     }
     let scale = n as f32 / w.max(h);
-    let at = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, (n as f32 - w * scale) / 2.0, (n as f32 - h * scale) / 2.0);
+    let at = tiny_skia::Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        (n as f32 - w * scale) / 2.0,
+        (n as f32 - h * scale) / 2.0,
+    );
     let mut pixmap = tiny_skia::Pixmap::new(n, n)?;
     resvg::render(&tree, at, &mut pixmap.as_mut());
     if pixmap.pixels().iter().all(|p| p.alpha() == 0) {
@@ -1078,11 +1184,20 @@ impl Art {
             }
         }
         // Only the pictures a device on a page is drawn with, each once.
-        for s in d.pages.iter().flat_map(|p| &p.shapes).filter(|s| s.icon.is_some() && !s.image.is_empty()) {
+        for s in d
+            .pages
+            .iter()
+            .flat_map(|p| &p.shapes)
+            .filter(|s| s.icon.is_some() && !s.image.is_empty())
+        {
             if art.media_of.contains_key(&s.image) {
                 continue;
             }
-            let png = d.images.iter().find(|i| i.id == s.image).and_then(|i| picture_png(&i.data_url));
+            let png = d
+                .images
+                .iter()
+                .find(|i| i.id == s.image)
+                .and_then(|i| picture_png(&i.data_url));
             if let Some(png) = png {
                 art.media_of.insert(s.image.clone(), art.media.len());
                 art.media.push(png);
@@ -1101,8 +1216,18 @@ impl Art {
 /// type's glyph filling it where there is one.
 fn device_master_xml(glyph: Option<&Drawing>) -> String {
     let (w, h): (f64, f64) = (0.75, 0.75);
-    let weight = glyph.filter(|g| g.stroke > 0.0).map(|g| format!("      <Cell N=\"LineWeight\" V=\"{}\" U=\"PT\"/>\n", frac(g.stroke * w.min(h)))).unwrap_or_default();
-    let drawn = glyph.map(|g| drawing_sections(g, 1, |p| p)).unwrap_or_default();
+    let weight = glyph
+        .filter(|g| g.stroke > 0.0)
+        .map(|g| {
+            format!(
+                "      <Cell N=\"LineWeight\" V=\"{}\" U=\"PT\"/>\n",
+                frac(g.stroke * w.min(h))
+            )
+        })
+        .unwrap_or_default();
+    let drawn = glyph
+        .map(|g| drawing_sections(g, 1, |p| p))
+        .unwrap_or_default();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <MasterContents xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
@@ -1224,10 +1349,18 @@ fn app_xml(d: &VisioDrawing, m: &Masters) -> String {
 
 /// Now, as the W3C date and time the core properties take.
 fn w3c_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
     let (y, mo, d) = crate::terminal::civil_from_days((secs / 86_400) as i64);
     let rem = secs % 86_400;
-    format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// `docProps/core.xml`: the title and when it was made. No author: the file
@@ -1258,7 +1391,12 @@ struct Placed {
 impl Placed {
     fn new(page_h: f64, x: f64, y: f64, width: f64, height: f64) -> Self {
         let (w, h) = (inches(width), inches(height));
-        Placed { left: inches(x), bottom: page_h - inches(y) - h, w, h }
+        Placed {
+            left: inches(x),
+            bottom: page_h - inches(y) - h,
+            w,
+            h,
+        }
     }
     fn centre(&self) -> (f64, f64) {
         (self.left + self.w / 2.0, self.bottom + self.h / 2.0)
@@ -1270,7 +1408,13 @@ impl Placed {
     /// A page point as fractions of the box. A box with no width or height
     /// puts the point on its middle along that axis.
     fn fraction_of(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        let f = |v: f64, from: f64, size: f64| if size.abs() > 1e-9 { (v - from) / size } else { 0.5 };
+        let f = |v: f64, from: f64, size: f64| {
+            if size.abs() > 1e-9 {
+                (v - from) / size
+            } else {
+                0.5
+            }
+        };
         (f(x, self.left, self.w), f(y, self.bottom, self.h))
     }
     /// The transform cells and a box outline every page shape starts with.
@@ -1321,12 +1465,26 @@ fn facing_side(b: &Placed, toward: (f64, f64), avoid: Option<usize>) -> usize {
 /// only those with text.
 fn link_runs(l: &VisioLink) -> Vec<(String, Option<&VisioFont>)> {
     let (a, b) = (l.source_port.trim(), l.target_port.trim());
-    let ports = if a.is_empty() && b.is_empty() { String::new() } else { format!("{a} <> {b}").trim().to_string() };
-    [(ports, l.port_font.as_ref()), (l.label.clone(), l.label_font.as_ref())].into_iter().filter(|(t, _)| !t.is_empty()).collect()
+    let ports = if a.is_empty() && b.is_empty() {
+        String::new()
+    } else {
+        format!("{a} <> {b}").trim().to_string()
+    };
+    [
+        (ports, l.port_font.as_ref()),
+        (l.label.clone(), l.label_font.as_ref()),
+    ]
+    .into_iter()
+    .filter(|(t, _)| !t.is_empty())
+    .collect()
 }
 
 fn link_text(l: &VisioLink) -> String {
-    link_runs(l).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n")
+    link_runs(l)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The Character section and the text for a link: the ports and the label
@@ -1334,8 +1492,16 @@ fn link_text(l: &VisioLink) -> String {
 /// written as it always was; with one run it needs no marks in the text.
 fn link_styled_text(l: &VisioLink) -> (String, String) {
     let runs = link_runs(l);
-    let rows: Vec<String> = runs.iter().enumerate().map(|(ix, (_, f))| f.map(|f| character_row(ix, f)).unwrap_or_default()).collect();
-    let plain = esc(&runs.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("\n"));
+    let rows: Vec<String> = runs
+        .iter()
+        .enumerate()
+        .map(|(ix, (_, f))| f.map(|f| character_row(ix, f)).unwrap_or_default())
+        .collect();
+    let plain = esc(&runs
+        .iter()
+        .map(|(t, _)| t.as_str())
+        .collect::<Vec<_>>()
+        .join("\n"));
     if rows.iter().all(String::is_empty) {
         return (String::new(), plain);
     }
@@ -1343,13 +1509,24 @@ fn link_styled_text(l: &VisioLink) -> (String, String) {
     let section: String = rows
         .iter()
         .enumerate()
-        .map(|(ix, r)| if r.is_empty() { format!("        <Row IX=\"{ix}\">\n        </Row>\n") } else { r.clone() })
+        .map(|(ix, r)| {
+            if r.is_empty() {
+                format!("        <Row IX=\"{ix}\">\n        </Row>\n")
+            } else {
+                r.clone()
+            }
+        })
         .collect();
     let section = format!("      <Section N=\"Character\">\n{section}      </Section>\n");
     if runs.len() == 1 {
         return (section, plain);
     }
-    let text = runs.iter().enumerate().map(|(ix, (t, _))| format!("<cp IX=\"{ix}\"/>{}", esc(t))).collect::<Vec<_>>().join("\n");
+    let text = runs
+        .iter()
+        .enumerate()
+        .map(|(ix, (t, _))| format!("<cp IX=\"{ix}\"/>{}", esc(t)))
+        .collect::<Vec<_>>()
+        .join("\n");
     (section, text)
 }
 
@@ -1360,7 +1537,11 @@ fn line_cells(l: &VisioLink) -> String {
         let _ = writeln!(out, r#"      <Cell N="LineColor" V="{c}"/>"#);
     }
     if let Some(w) = l.weight.filter(|w| w.is_finite() && *w > 0.0) {
-        let _ = writeln!(out, r#"      <Cell N="LineWeight" V="{}" U="PT"/>"#, frac(inches(w.min(48.0))));
+        let _ = writeln!(
+            out,
+            r#"      <Cell N="LineWeight" V="{}" U="PT"/>"#,
+            frac(inches(w.min(48.0)))
+        );
     }
     // Visio's own line patterns: 1 solid, 2 dashes, 3 dots, 4 dash and dot.
     let pattern = match l.pattern.trim() {
@@ -1415,12 +1596,22 @@ fn text_cells(icon: [f64; 4], outline: bool, b: &Placed) -> String {
     let (pin_x, pin_y, tw, th) = if outline {
         // Right of the drawing, the full height of the card.
         let left = (ix + iw + inches(9.0)).min(b.w);
-        ((left + b.w) / 2.0, b.h / 2.0, (b.w - left).max(inches(20.0)), b.h)
+        (
+            (left + b.w) / 2.0,
+            b.h / 2.0,
+            (b.w - left).max(inches(20.0)),
+            b.h,
+        )
     } else {
         // Under the drawing, as wide as the canvas lets a name run.
         let top = (iy + ih).min(b.h);
         let room = (b.h - top).max(inches(14.0));
-        (b.w / 2.0, b.h - top - room / 2.0, b.w.max(inches(170.0)), room)
+        (
+            b.w / 2.0,
+            b.h - top - room / 2.0,
+            b.w.max(inches(170.0)),
+            room,
+        )
     };
     format!(
         r#"      <Cell N="TxtPinX" V="{px}"/>
@@ -1450,8 +1641,16 @@ fn picture_shape(id: usize, device: usize, icon: [f64; 4], b: &Placed, rel: usiz
     let [ix, iy, iw, ih] = icon.map(inches);
     // The picture's centre and size as fractions of the device, from its
     // bottom left.
-    let fx = if b.w > 1e-9 { (ix + iw / 2.0) / b.w } else { 0.5 };
-    let fy = if b.h > 1e-9 { 1.0 - (iy + ih / 2.0) / b.h } else { 0.5 };
+    let fx = if b.w > 1e-9 {
+        (ix + iw / 2.0) / b.w
+    } else {
+        0.5
+    };
+    let fy = if b.h > 1e-9 {
+        1.0 - (iy + ih / 2.0) / b.h
+    } else {
+        0.5
+    };
     let fw = if b.w > 1e-9 { iw / b.w } else { 1.0 };
     let fh = if b.h > 1e-9 { ih / b.h } else { 1.0 };
     format!(
@@ -1501,9 +1700,17 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
     for z in &d.zones {
         let b = Placed::new(page_h, z.x, z.y, z.width, z.height);
         let mut cells = b.cells();
-        cells.push_str(&format!("      <Cell N=\"LineColor\" V=\"{}\"/>\n", colour(&z.line).unwrap_or_else(|| "#7f7f7f".into())));
-        cells.push_str(&format!("      <Cell N=\"FillForegnd\" V=\"{}\"/>\n", colour(&z.fill).unwrap_or_else(|| "#f2f2f2".into())));
-        cells.push_str("      <Cell N=\"LinePattern\" V=\"2\"/>\n      <Cell N=\"VerticalAlign\" V=\"0\"/>\n");
+        cells.push_str(&format!(
+            "      <Cell N=\"LineColor\" V=\"{}\"/>\n",
+            colour(&z.line).unwrap_or_else(|| "#7f7f7f".into())
+        ));
+        cells.push_str(&format!(
+            "      <Cell N=\"FillForegnd\" V=\"{}\"/>\n",
+            colour(&z.fill).unwrap_or_else(|| "#f2f2f2".into())
+        ));
+        cells.push_str(
+            "      <Cell N=\"LinePattern\" V=\"2\"/>\n      <Cell N=\"VerticalAlign\" V=\"0\"/>\n",
+        );
         let _ = write!(
             shapes,
             r#"    <Shape ID="{next_id}" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0">
@@ -1521,14 +1728,19 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
 
     // Visio ids start at 1, and connectors reference shapes by id.
     let first_device = next_id;
-    let placed: Vec<Placed> = d.shapes.iter().map(|s| Placed::new(page_h, s.x, s.y, s.width, s.height)).collect();
+    let placed: Vec<Placed> = d
+        .shapes
+        .iter()
+        .map(|s| Placed::new(page_h, s.x, s.y, s.width, s.height))
+        .collect();
     let mut id_of: HashMap<&str, usize> = HashMap::new();
     for (i, s) in d.shapes.iter().enumerate() {
         id_of.insert(s.id.as_str(), i);
     }
     // Each device's connection points: the standard eight, then every point
     // a link is drawn to that is not one of them already.
-    let mut points: Vec<Vec<(f64, f64)>> = d.shapes.iter().map(|_| STANDARD_POINTS.to_vec()).collect();
+    let mut points: Vec<Vec<(f64, f64)>> =
+        d.shapes.iter().map(|_| STANDARD_POINTS.to_vec()).collect();
     let mut point_for = |shape: usize, at: [f64; 2]| -> usize {
         let b = &placed[shape];
         let f = b.fraction_of((inches(at[0]), page_h - inches(at[1])));
@@ -1547,24 +1759,45 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
     let page_pt = |p: &[f64; 2]| (inches(p[0]), page_h - inches(p[1]));
     let mut glued: Vec<(usize, Glue, Glue)> = Vec::new();
     for (j, l) in d.links.iter().enumerate() {
-        let (Some(&from), Some(&to)) = (id_of.get(l.from.as_str()), id_of.get(l.to.as_str())) else {
+        let (Some(&from), Some(&to)) = (id_of.get(l.from.as_str()), id_of.get(l.to.as_str()))
+        else {
             continue;
         };
         let begin_row = match l.source_point {
             Some(p) => point_for(from, p),
             None => {
-                let toward = l.points.first().map(page_pt).or(l.target_point.as_ref().map(page_pt)).unwrap_or_else(|| placed[to].centre());
+                let toward = l
+                    .points
+                    .first()
+                    .map(page_pt)
+                    .or(l.target_point.as_ref().map(page_pt))
+                    .unwrap_or_else(|| placed[to].centre());
                 facing_side(&placed[from], toward, None)
             }
         };
         let end_row = match l.target_point {
             Some(p) => point_for(to, p),
             None => {
-                let toward = l.points.last().map(page_pt).or(l.source_point.as_ref().map(page_pt)).unwrap_or_else(|| placed[from].centre());
+                let toward = l
+                    .points
+                    .last()
+                    .map(page_pt)
+                    .or(l.source_point.as_ref().map(page_pt))
+                    .unwrap_or_else(|| placed[from].centre());
                 facing_side(&placed[to], toward, (from == to).then_some(begin_row))
             }
         };
-        glued.push((j, Glue { shape: from, row: begin_row }, Glue { shape: to, row: end_row }));
+        glued.push((
+            j,
+            Glue {
+                shape: from,
+                row: begin_row,
+            },
+            Glue {
+                shape: to,
+                row: end_row,
+            },
+        ));
     }
 
     // Zones go at the back; each device's own XML is kept apart until its
@@ -1587,9 +1820,15 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
                 let [ix, iy, iw, ih] = icon;
                 let (sw, sh) = (s.width.max(1e-9), s.height.max(1e-9));
                 if g.stroke > 0.0 {
-                    let _ = writeln!(cells, r#"      <Cell N="LineWeight" V="{}" U="PT"/>"#, frac(g.stroke * inches(iw.min(ih))));
+                    let _ = writeln!(
+                        cells,
+                        r#"      <Cell N="LineWeight" V="{}" U="PT"/>"#,
+                        frac(g.stroke * inches(iw.min(ih)))
+                    );
                 }
-                drawing_sections(g, 1, |(fx, fy)| ((ix + fx * iw) / sw, 1.0 - (iy + (1.0 - fy) * ih) / sh))
+                drawing_sections(g, 1, |(fx, fy)| {
+                    ((ix + fx * iw) / sw, 1.0 - (iy + (1.0 - fy) * ih) / sh)
+                })
             }
             (_, Some(g)) => deleted_sections(g.runs.len(), 1),
             _ => String::new(),
@@ -1622,7 +1861,10 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         if let Some(c) = colour(&s.fill) {
             cells.push_str(&format!("      <Cell N=\"FillForegnd\" V=\"{c}\"/>\n"));
         }
-        let text: Vec<&str> = std::iter::once(s.name.as_str()).chain(s.caption.iter().map(String::as_str)).filter(|t| !t.trim().is_empty()).collect();
+        let text: Vec<&str> = std::iter::once(s.name.as_str())
+            .chain(s.caption.iter().map(String::as_str))
+            .filter(|t| !t.trim().is_empty())
+            .collect();
         // The name in its own style when it has one; a name left empty has
         // no line of its own to style.
         let named = !s.name.trim().is_empty();
@@ -1669,10 +1911,20 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         let mut ix = 2;
         for p in &l.points {
             let (x, y) = page_pt(p);
-            let _ = writeln!(rows, r#"        <Row T="LineTo" IX="{ix}"><Cell N="X" V="{}"/><Cell N="Y" V="{}"/></Row>"#, num(x - ax), num(y - ay));
+            let _ = writeln!(
+                rows,
+                r#"        <Row T="LineTo" IX="{ix}"><Cell N="X" V="{}"/><Cell N="Y" V="{}"/></Row>"#,
+                num(x - ax),
+                num(y - ay)
+            );
             ix += 1;
         }
-        let _ = writeln!(rows, r#"        <Row T="LineTo" IX="{ix}"><Cell N="X" V="{}"/><Cell N="Y" V="{}"/></Row>"#, num(w), num(h));
+        let _ = writeln!(
+            rows,
+            r#"        <Row T="LineTo" IX="{ix}"><Cell N="X" V="{}"/><Cell N="Y" V="{}"/></Row>"#,
+            num(w),
+            num(h)
+        );
         let text = link_text(l);
         let (link_chars, link_label) = link_styled_text(l);
         let longest = text.lines().map(|t| t.chars().count()).max().unwrap_or(0) as f64;
@@ -1763,7 +2015,9 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
                 media.len()
             }
         };
-        let icon = d.shapes[i].icon.unwrap_or([0.0, 0.0, d.shapes[i].width, d.shapes[i].height]);
+        let icon = d.shapes[i]
+            .icon
+            .unwrap_or([0.0, 0.0, d.shapes[i].width, d.shapes[i].height]);
         let xml = picture_shape(next_id, first_device + i, icon, &placed[i], rel);
         if d.shapes[i].outline.unwrap_or(true) {
             in_front[i] = xml;
@@ -1800,8 +2054,16 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
     }
 
     // An empty collection is left out rather than written empty.
-    let shapes = if shapes.is_empty() { String::new() } else { format!("  <Shapes>\n{shapes}  </Shapes>\n") };
-    let connects = if connects.is_empty() { String::new() } else { format!("  <Connects>\n{connects}  </Connects>\n") };
+    let shapes = if shapes.is_empty() {
+        String::new()
+    } else {
+        format!("  <Shapes>\n{shapes}  </Shapes>\n")
+    };
+    let connects = if connects.is_empty() {
+        String::new()
+    } else {
+        format!("  <Connects>\n{connects}  </Connects>\n")
+    };
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
@@ -1840,32 +2102,48 @@ pub fn to_vsdx(d: &VisioDrawing) -> Result<Vec<u8>, String> {
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
-        let opts = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut put_bytes = |name: &str, body: &[u8]| -> Result<(), String> {
             zip.start_file(name, opts).map_err(|e| e.to_string())?;
             zip.write_all(body).map_err(|e| e.to_string())
         };
         let mut put = |name: &str, body: String| put_bytes(name, body.as_bytes());
-        put("[Content_Types].xml", content_types(d.pages.len(), masters.count(), !art.media.is_empty()))?;
+        put(
+            "[Content_Types].xml",
+            content_types(d.pages.len(), masters.count(), !art.media.is_empty()),
+        )?;
         put("_rels/.rels", package_rels())?;
         put("docProps/app.xml", app_xml(d, &masters))?;
         put("docProps/core.xml", core_xml(d))?;
         put("visio/document.xml", document_xml())?;
         put("visio/_rels/document.xml.rels", document_rels())?;
         put("visio/masters/masters.xml", masters_xml(&masters))?;
-        put("visio/masters/_rels/masters.xml.rels", masters_rels(masters.count()))?;
+        put(
+            "visio/masters/_rels/masters.xml.rels",
+            masters_rels(masters.count()),
+        )?;
         for id in 1..=masters.count() {
-            let body = if id == masters.connector() { connector_master_xml() } else { device_master_xml(art.glyphs.get(masters.name(id))) };
+            let body = if id == masters.connector() {
+                connector_master_xml()
+            } else {
+                device_master_xml(art.glyphs.get(masters.name(id)))
+            };
             put(&format!("visio/masters/master{id}.xml"), body)?;
         }
         put("visio/pages/pages.xml", pages_xml(d))?;
-        put("visio/pages/_rels/pages.xml.rels", pages_rels(d.pages.len()))?;
+        put(
+            "visio/pages/_rels/pages.xml.rels",
+            pages_rels(d.pages.len()),
+        )?;
         for (i, page) in d.pages.iter().enumerate() {
             let (xml, media) = page_xml(page, &masters, &art);
             put(&format!("visio/pages/page{}.xml", i + 1), xml)?;
             if !media.is_empty() {
-                put(&format!("visio/pages/_rels/page{}.xml.rels", i + 1), page_rels(&media))?;
+                put(
+                    &format!("visio/pages/_rels/page{}.xml.rels", i + 1),
+                    page_rels(&media),
+                )?;
             }
         }
         for (m, png) in art.media.iter().enumerate() {
@@ -1882,11 +2160,24 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     fn shape(id: &str, name: &str, x: f64, y: f64) -> VisioShape {
-        VisioShape { id: id.into(), name: name.into(), x, y, width: 192.0, height: 96.0, ..Default::default() }
+        VisioShape {
+            id: id.into(),
+            name: name.into(),
+            x,
+            y,
+            width: 192.0,
+            height: 96.0,
+            ..Default::default()
+        }
     }
 
     fn link(from: &str, to: &str, label: &str) -> VisioLink {
-        VisioLink { from: from.into(), to: to.into(), label: label.into(), ..Default::default() }
+        VisioLink {
+            from: from.into(),
+            to: to.into(),
+            label: label.into(),
+            ..Default::default()
+        }
     }
 
     fn lab() -> VisioDrawing {
@@ -1896,7 +2187,10 @@ mod tests {
                 name: String::new(),
                 width: 1584.0,
                 height: 1224.0,
-                shapes: vec![shape("a", "9300-LAB", 96.0, 96.0), shape("b", "Cisco-Rack1-3850", 768.0, 480.0)],
+                shapes: vec![
+                    shape("a", "9300-LAB", 96.0, 96.0),
+                    shape("b", "Cisco-Rack1-3850", 768.0, 480.0),
+                ],
                 links: vec![link("a", "b", "Po1")],
                 ..Default::default()
             }],
@@ -1914,8 +2208,14 @@ mod tests {
         core.fill = "#FFEEDD".into();
         core.line = "#c00".into();
         core.data = vec![
-            VisioDatum { label: "Serial".into(), value: "FAKE-SERIAL-0001".into() },
-            VisioDatum { label: "Site".into(), value: "Lab\nrow 2".into() },
+            VisioDatum {
+                label: "Serial".into(),
+                value: "FAKE-SERIAL-0001".into(),
+            },
+            VisioDatum {
+                label: "Site".into(),
+                value: "Lab\nrow 2".into(),
+            },
         ];
         // Drawn as a glyph standing on the page, the name under it.
         core.icon = Some([73.0, 4.0, 46.0, 46.0]);
@@ -1943,7 +2243,10 @@ mod tests {
         uplink.pattern = "dashed".into();
         uplink.arrows = "forward".into();
         uplink.double = true;
-        uplink.data = vec![VisioDatum { label: "Circuit".into(), value: "LAB-CIRCUIT-1".into() }];
+        uplink.data = vec![VisioDatum {
+            label: "Circuit".into(),
+            value: "LAB-CIRCUIT-1".into(),
+        }];
         let mut wifi = link("sw", "ap", "");
         wifi.source_port = "Gi1/0/2".into();
         wifi.target_port = "Gi0".into();
@@ -1956,8 +2259,23 @@ mod tests {
             height: 1224.0,
             shapes: vec![core, sw, ap],
             links: vec![uplink, wifi],
-            zones: vec![VisioZone { name: "DMZ".into(), x: 48.0, y: 48.0, width: 320.0, height: 240.0, fill: "#eef".into(), line: String::new() }],
-            notes: vec![VisioNote { text: "Change window: Saturday".into(), x: 1000.0, y: 96.0, width: 300.0, height: 60.0, font: None }],
+            zones: vec![VisioZone {
+                name: "DMZ".into(),
+                x: 48.0,
+                y: 48.0,
+                width: 320.0,
+                height: 240.0,
+                fill: "#eef".into(),
+                line: String::new(),
+            }],
+            notes: vec![VisioNote {
+                text: "Change window: Saturday".into(),
+                x: 1000.0,
+                y: 96.0,
+                width: 300.0,
+                height: 60.0,
+                font: None,
+            }],
         };
         let mut second = lab();
         second.pages[0].name = "Branch".into();
@@ -1965,8 +2283,14 @@ mod tests {
             title: "Lab".into(),
             pages: vec![first, second.pages.remove(0)],
             glyphs: vec![
-                VisioGlyph { device_type: "firewall".into(), svg: FIREWALL_GLYPH.into() },
-                VisioGlyph { device_type: "core-switch".into(), svg: SWITCH_GLYPH.into() },
+                VisioGlyph {
+                    device_type: "firewall".into(),
+                    svg: FIREWALL_GLYPH.into(),
+                },
+                VisioGlyph {
+                    device_type: "core-switch".into(),
+                    svg: SWITCH_GLYPH.into(),
+                },
             ],
             images: Vec::new(),
         }
@@ -1983,19 +2307,28 @@ mod tests {
     fn picture_url() -> String {
         use base64::Engine as _;
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect x="1" y="1" width="38" height="18" fill="#c00000"/><circle cx="10" cy="10" r="4" fill="#ffffff"/></svg>"##;
-        format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        )
     }
 
     /// The fullest drawing with the firewall drawn from a picture.
     fn pictured() -> VisioDrawing {
         let mut d = full();
-        d.images = vec![VisioImage { id: "art-1".into(), data_url: picture_url() }];
+        d.images = vec![VisioImage {
+            id: "art-1".into(),
+            data_url: picture_url(),
+        }];
         d.pages[0].shapes[0].image = "art-1".into();
         d
     }
 
     fn sections<'a, 'i>(shape: roxmltree::Node<'a, 'i>) -> Vec<roxmltree::Node<'a, 'i>> {
-        shape.children().filter(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Geometry")).collect()
+        shape
+            .children()
+            .filter(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Geometry"))
+            .collect()
     }
 
     /// Every `X` and `Y` of a section's rows.
@@ -2004,7 +2337,13 @@ mod tests {
             .children()
             .filter(|r| r.has_tag_name("Row"))
             .map(|r| {
-                let v = |n: &str| cell_of(r, n).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
+                let v = |n: &str| {
+                    cell_of(r, n)
+                        .and_then(|c| c.attribute("V"))
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap()
+                };
                 (v("X"), v("Y"))
             })
             .collect()
@@ -2024,7 +2363,12 @@ mod tests {
 
     fn part(bytes: &[u8], name: &str) -> String {
         let all = parts(bytes);
-        String::from_utf8(all.get(name).unwrap_or_else(|| panic!("missing part {name}")).clone()).expect("utf-8")
+        String::from_utf8(
+            all.get(name)
+                .unwrap_or_else(|| panic!("missing part {name}"))
+                .clone(),
+        )
+        .expect("utf-8")
     }
 
     /// `visio/pages/_rels/pages.xml.rels` → `visio/pages/pages.xml`.
@@ -2032,7 +2376,11 @@ mod tests {
         let (dir, file) = rels.rsplit_once('/').unwrap_or(("", rels));
         let dir = dir.trim_end_matches("_rels").trim_end_matches('/');
         let file = file.trim_end_matches(".rels");
-        if dir.is_empty() { file.to_string() } else { format!("{dir}/{file}") }
+        if dir.is_empty() {
+            file.to_string()
+        } else {
+            format!("{dir}/{file}")
+        }
     }
 
     /// A relationship's target, from the folder of the part it belongs to.
@@ -2054,8 +2402,12 @@ mod tests {
         segs.join("/")
     }
 
-    fn cell_of<'a, 'i>(node: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
-        node.children().find(|c| c.has_tag_name("Cell") && c.attribute("N") == Some(name))
+    fn cell_of<'a, 'i>(
+        node: roxmltree::Node<'a, 'i>,
+        name: &str,
+    ) -> Option<roxmltree::Node<'a, 'i>> {
+        node.children()
+            .find(|c| c.has_tag_name("Cell") && c.attribute("N") == Some(name))
     }
 
     /// Every sheet reference in a formula: `Sheet.4!Connections.X2` gives
@@ -2068,7 +2420,10 @@ mod tests {
             let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
             let after = &rest[id.len()..];
             if let Some(cell) = after.strip_prefix('!') {
-                let name: String = cell.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect();
+                let name: String = cell
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_')
+                    .collect();
                 out.push((id, name));
             }
         }
@@ -2078,13 +2433,28 @@ mod tests {
     /// Each kind of relationship, by the end of its type, and the content
     /// type its target must have.
     const PART_TYPES: &[(&str, &str)] = &[
-        ("/relationships/document", "application/vnd.ms-visio.drawing.main+xml"),
+        (
+            "/relationships/document",
+            "application/vnd.ms-visio.drawing.main+xml",
+        ),
         ("/relationships/pages", "application/vnd.ms-visio.pages+xml"),
         ("/relationships/page", "application/vnd.ms-visio.page+xml"),
-        ("/relationships/masters", "application/vnd.ms-visio.masters+xml"),
-        ("/relationships/master", "application/vnd.ms-visio.master+xml"),
-        ("/metadata/core-properties", "application/vnd.openxmlformats-package.core-properties+xml"),
-        ("/relationships/extended-properties", "application/vnd.openxmlformats-officedocument.extended-properties+xml"),
+        (
+            "/relationships/masters",
+            "application/vnd.ms-visio.masters+xml",
+        ),
+        (
+            "/relationships/master",
+            "application/vnd.ms-visio.master+xml",
+        ),
+        (
+            "/metadata/core-properties",
+            "application/vnd.openxmlformats-package.core-properties+xml",
+        ),
+        (
+            "/relationships/extended-properties",
+            "application/vnd.openxmlformats-officedocument.extended-properties+xml",
+        ),
     ];
 
     /// The package is complete and agrees with itself, which is what Visio
@@ -2102,110 +2472,217 @@ mod tests {
     ///   that is there, and every sheet a formula names is on the page.
     fn assert_consistent(bytes: &[u8]) {
         let all = parts(bytes);
-        let text = |name: &str| String::from_utf8(all[name].clone()).unwrap_or_else(|e| panic!("{name} is not UTF-8: {e}"));
-        for name in all.keys().filter(|n| n.ends_with(".xml") || n.ends_with(".rels")) {
-            roxmltree::Document::parse(&text(name)).unwrap_or_else(|e| panic!("{name} does not parse: {e}"));
+        let text = |name: &str| {
+            String::from_utf8(all[name].clone())
+                .unwrap_or_else(|e| panic!("{name} is not UTF-8: {e}"))
+        };
+        for name in all
+            .keys()
+            .filter(|n| n.ends_with(".xml") || n.ends_with(".rels"))
+        {
+            roxmltree::Document::parse(&text(name))
+                .unwrap_or_else(|e| panic!("{name} does not parse: {e}"));
         }
 
         let types = text("[Content_Types].xml");
         let types = roxmltree::Document::parse(&types).unwrap();
-        let defaults: BTreeMap<String, String> = types.descendants().filter(|n| n.has_tag_name("Default")).map(|n| (n.attribute("Extension").unwrap().to_ascii_lowercase(), n.attribute("ContentType").unwrap().to_string())).collect();
-        let overrides: BTreeMap<String, String> = types.descendants().filter(|n| n.has_tag_name("Override")).map(|n| (n.attribute("PartName").unwrap().trim_start_matches('/').to_string(), n.attribute("ContentType").unwrap().to_string())).collect();
+        let defaults: BTreeMap<String, String> = types
+            .descendants()
+            .filter(|n| n.has_tag_name("Default"))
+            .map(|n| {
+                (
+                    n.attribute("Extension").unwrap().to_ascii_lowercase(),
+                    n.attribute("ContentType").unwrap().to_string(),
+                )
+            })
+            .collect();
+        let overrides: BTreeMap<String, String> = types
+            .descendants()
+            .filter(|n| n.has_tag_name("Override"))
+            .map(|n| {
+                (
+                    n.attribute("PartName")
+                        .unwrap()
+                        .trim_start_matches('/')
+                        .to_string(),
+                    n.attribute("ContentType").unwrap().to_string(),
+                )
+            })
+            .collect();
         for name in overrides.keys() {
-            assert!(all.contains_key(name), "an Override names {name}, which is not in the package");
+            assert!(
+                all.contains_key(name),
+                "an Override names {name}, which is not in the package"
+            );
         }
         for name in all.keys().filter(|n| *n != "[Content_Types].xml") {
             let ext = name.rsplit('.').next().unwrap().to_ascii_lowercase();
-            assert!(overrides.contains_key(name) || defaults.contains_key(&ext), "{name} has no content type");
+            assert!(
+                overrides.contains_key(name) || defaults.contains_key(&ext),
+                "{name} has no content type"
+            );
         }
 
         let mut reached: BTreeSet<String> = BTreeSet::new();
         let mut rels_of: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for name in all.keys().filter(|n| n.ends_with(".rels")) {
             let source = source_of(name);
-            assert!(source.is_empty() || all.contains_key(&source), "{name} belongs to {source}, which is not there");
+            assert!(
+                source.is_empty() || all.contains_key(&source),
+                "{name} belongs to {source}, which is not there"
+            );
             let body = text(name);
             let doc = roxmltree::Document::parse(&body).unwrap();
             let mut ids = BTreeMap::new();
             for r in doc.descendants().filter(|n| n.has_tag_name("Relationship")) {
                 let id = r.attribute("Id").unwrap().to_string();
                 let target = resolve(&source, r.attribute("Target").unwrap());
-                assert!(all.contains_key(&target), "{name}: {id} points at {target}, which is not there");
-                assert!(ids.insert(id.clone(), target.clone()).is_none(), "{name}: {id} is used twice");
+                assert!(
+                    all.contains_key(&target),
+                    "{name}: {id} points at {target}, which is not there"
+                );
+                assert!(
+                    ids.insert(id.clone(), target.clone()).is_none(),
+                    "{name}: {id} is used twice"
+                );
                 let kind = r.attribute("Type").unwrap();
                 if let Some((_, want)) = PART_TYPES.iter().find(|(rel, _)| kind.ends_with(rel)) {
-                    assert_eq!(overrides.get(&target).map(String::as_str), Some(*want), "{name}: {id} is a {kind} whose part is not typed as one");
+                    assert_eq!(
+                        overrides.get(&target).map(String::as_str),
+                        Some(*want),
+                        "{name}: {id} is a {kind} whose part is not typed as one"
+                    );
                 }
                 reached.insert(target);
             }
             rels_of.insert(source, ids);
         }
-        for name in all.keys().filter(|n| *n != "[Content_Types].xml" && !n.ends_with(".rels")) {
+        for name in all
+            .keys()
+            .filter(|n| *n != "[Content_Types].xml" && !n.ends_with(".rels"))
+        {
             assert!(reached.contains(name), "nothing points at {name}");
         }
 
         const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-        for name in all.keys().filter(|n| n.ends_with(".xml") && !n.starts_with('[')) {
+        for name in all
+            .keys()
+            .filter(|n| n.ends_with(".xml") && !n.starts_with('['))
+        {
             let body = text(name);
             let doc = roxmltree::Document::parse(&body).unwrap();
             for n in doc.descendants().filter(|n| n.is_element()) {
                 if let Some(id) = n.attribute((R, "id")) {
-                    assert!(rels_of.get(name).is_some_and(|r| r.contains_key(id)), "{name} uses {id}, which is not one of its relationships");
+                    assert!(
+                        rels_of.get(name).is_some_and(|r| r.contains_key(id)),
+                        "{name} uses {id}, which is not one of its relationships"
+                    );
                 }
             }
         }
 
         let document = text("visio/document.xml");
         let document = roxmltree::Document::parse(&document).unwrap();
-        let styles: BTreeSet<&str> = document.descendants().filter(|n| n.has_tag_name("StyleSheet")).filter_map(|n| n.attribute("ID")).collect();
+        let styles: BTreeSet<&str> = document
+            .descendants()
+            .filter(|n| n.has_tag_name("StyleSheet"))
+            .filter_map(|n| n.attribute("ID"))
+            .collect();
         let masters = text("visio/masters/masters.xml");
         let masters = roxmltree::Document::parse(&masters).unwrap();
-        let master_ids: BTreeSet<&str> = masters.descendants().filter(|n| n.has_tag_name("Master")).filter_map(|n| n.attribute("ID")).collect();
+        let master_ids: BTreeSet<&str> = masters
+            .descendants()
+            .filter(|n| n.has_tag_name("Master"))
+            .filter_map(|n| n.attribute("ID"))
+            .collect();
 
-        for name in all.keys().filter(|n| (n.starts_with("visio/pages/page") || n.starts_with("visio/masters/master")) && n.ends_with(".xml")) {
+        for name in all.keys().filter(|n| {
+            (n.starts_with("visio/pages/page") || n.starts_with("visio/masters/master"))
+                && n.ends_with(".xml")
+        }) {
             let body = text(name);
             let doc = roxmltree::Document::parse(&body).unwrap();
             for n in doc.descendants().filter(|n| n.is_element()) {
                 for attr in ["LineStyle", "FillStyle", "TextStyle"] {
                     if let Some(s) = n.attribute(attr) {
-                        assert!(styles.contains(s), "{name}: {attr} {s} is not in the style sheet");
+                        assert!(
+                            styles.contains(s),
+                            "{name}: {attr} {s} is not in the style sheet"
+                        );
                     }
                 }
             }
             if !name.starts_with("visio/pages/page") || name.ends_with("pages.xml") {
                 continue;
             }
-            let shapes: Vec<roxmltree::Node> = doc.descendants().filter(|n| n.has_tag_name("Shape")).collect();
+            let shapes: Vec<roxmltree::Node> = doc
+                .descendants()
+                .filter(|n| n.has_tag_name("Shape"))
+                .collect();
             let mut by_id: BTreeMap<&str, roxmltree::Node> = BTreeMap::new();
             for s in &shapes {
                 let id = s.attribute("ID").expect("a shape has an id");
                 assert!(by_id.insert(id, *s).is_none(), "{name}: shape {id} twice");
                 if let Some(m) = s.attribute("Master") {
-                    assert!(master_ids.contains(m), "{name}: shape {id} is drawn from master {m}, which is not there");
+                    assert!(
+                        master_ids.contains(m),
+                        "{name}: shape {id} is drawn from master {m}, which is not there"
+                    );
                 }
             }
             let has_point = |sheet: &str, cell: &str| -> bool {
-                let Some(s) = by_id.get(sheet) else { return false };
-                let Some(n) = cell.strip_prefix("Connections.X").or_else(|| cell.strip_prefix("Connections.Y")) else {
+                let Some(s) = by_id.get(sheet) else {
+                    return false;
+                };
+                let Some(n) = cell
+                    .strip_prefix("Connections.X")
+                    .or_else(|| cell.strip_prefix("Connections.Y"))
+                else {
                     return true;
                 };
-                let Ok(n) = n.parse::<usize>() else { return false };
+                let Ok(n) = n.parse::<usize>() else {
+                    return false;
+                };
                 let ix = n.saturating_sub(1).to_string();
-                n >= 1 && s.children().filter(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Connection")).flat_map(|c| c.children()).any(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix.as_str()))
+                n >= 1
+                    && s.children()
+                        .filter(|c| {
+                            c.has_tag_name("Section") && c.attribute("N") == Some("Connection")
+                        })
+                        .flat_map(|c| c.children())
+                        .any(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix.as_str()))
             };
             for c in doc.descendants().filter(|n| n.has_tag_name("Connect")) {
-                let (from, to, cell) = (c.attribute("FromSheet").unwrap(), c.attribute("ToSheet").unwrap(), c.attribute("ToCell").unwrap());
-                assert!(by_id.contains_key(from), "{name}: a Connect from {from}, which is not there");
-                assert!(has_point(to, cell), "{name}: a Connect to {to}!{cell}, which is not there");
+                let (from, to, cell) = (
+                    c.attribute("FromSheet").unwrap(),
+                    c.attribute("ToSheet").unwrap(),
+                    c.attribute("ToCell").unwrap(),
+                );
+                assert!(
+                    by_id.contains_key(from),
+                    "{name}: a Connect from {from}, which is not there"
+                );
+                assert!(
+                    has_point(to, cell),
+                    "{name}: a Connect to {to}!{cell}, which is not there"
+                );
                 if let Some(n) = cell.strip_prefix("Connections.X") {
                     let n: usize = n.parse().unwrap();
-                    assert_eq!(c.attribute("ToPart"), Some((99 + n).to_string().as_str()), "{name}: the part of {to}!{cell}");
+                    assert_eq!(
+                        c.attribute("ToPart"),
+                        Some((99 + n).to_string().as_str()),
+                        "{name}: the part of {to}!{cell}"
+                    );
                 }
             }
             for s in &shapes {
                 for c in s.descendants().filter(|n| n.has_tag_name("Cell")) {
                     for (sheet, cell) in c.attribute("F").map(sheet_refs).unwrap_or_default() {
-                        assert!(has_point(&sheet, &cell), "{name}: shape {} refers to Sheet.{sheet}!{cell}, which is not there", s.attribute("ID").unwrap());
+                        assert!(
+                            has_point(&sheet, &cell),
+                            "{name}: shape {} refers to Sheet.{sheet}!{cell}, which is not there",
+                            s.attribute("ID").unwrap()
+                        );
                     }
                 }
             }
@@ -2220,11 +2697,21 @@ mod tests {
         let mut rels = BTreeSet::new();
         for (name, body) in &all {
             let body = String::from_utf8_lossy(body);
-            let Ok(doc) = roxmltree::Document::parse(&body) else { continue };
+            let Ok(doc) = roxmltree::Document::parse(&body) else {
+                continue;
+            };
             if name == "[Content_Types].xml" {
-                types.extend(doc.descendants().filter_map(|n| n.attribute("ContentType")).map(str::to_string));
+                types.extend(
+                    doc.descendants()
+                        .filter_map(|n| n.attribute("ContentType"))
+                        .map(str::to_string),
+                );
             } else if name.ends_with(".rels") {
-                rels.extend(doc.descendants().filter_map(|n| n.attribute("Type")).map(str::to_string));
+                rels.extend(
+                    doc.descendants()
+                        .filter_map(|n| n.attribute("Type"))
+                        .map(str::to_string),
+                );
             }
         }
         (types, rels)
@@ -2249,7 +2736,8 @@ mod tests {
                 } else {
                     body
                 };
-                zip.start_file(n.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+                zip.start_file(n.as_str(), zip::write::SimpleFileOptions::default())
+                    .unwrap();
                 zip.write_all(&body).unwrap();
             }
             zip.finish().unwrap();
@@ -2263,15 +2751,62 @@ mod tests {
         let good = to_vsdx(&full()).expect("vsdx");
         assert_consistent(&good);
         let broken: Vec<(&str, Vec<u8>)> = vec![
-            ("a master's content type", with_part(&good, "[Content_Types].xml", |s| Some(s.replace(r#"<Override PartName="/visio/masters/master1.xml" ContentType="application/vnd.ms-visio.master+xml"/>"#, "")))),
-            ("a relationship's target", with_part(&good, "visio/masters/master2.xml", |_| None)),
-            ("an id used twice", with_part(&good, "_rels/.rels", |s| Some(s.replace(r#"Id="rId3""#, r#"Id="rId2""#)))),
-            ("a part nothing points at", with_part(&good, "visio/_rels/document.xml.rels", |s| Some(s.replace(r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/>"#, "")))),
-            ("a connection point", with_part(&good, "visio/pages/page1.xml", |s| Some(s.replacen(r#"ToCell="Connections.X9" ToPart="108""#, r#"ToCell="Connections.X40" ToPart="139""#, 1)))),
-            ("a sheet in a formula", with_part(&good, "visio/pages/page1.xml", |s| Some(s.replacen("_XFTRIGGER(Sheet.2!", "_XFTRIGGER(Sheet.99!", 1)))),
-            ("a master", with_part(&good, "visio/pages/page1.xml", |s| Some(s.replacen(r#"Master="1""#, r#"Master="77""#, 1)))),
-            ("a style", with_part(&good, "visio/pages/page1.xml", |s| Some(s.replacen(r#"LineStyle="0""#, r#"LineStyle="3""#, 1)))),
-            ("well-formed XML", with_part(&good, "docProps/app.xml", |s| Some(s.replace("</Properties>", "")))),
+            (
+                "a master's content type",
+                with_part(&good, "[Content_Types].xml", |s| {
+                    Some(s.replace(r#"<Override PartName="/visio/masters/master1.xml" ContentType="application/vnd.ms-visio.master+xml"/>"#, ""))
+                }),
+            ),
+            (
+                "a relationship's target",
+                with_part(&good, "visio/masters/master2.xml", |_| None),
+            ),
+            (
+                "an id used twice",
+                with_part(&good, "_rels/.rels", |s| {
+                    Some(s.replace(r#"Id="rId3""#, r#"Id="rId2""#))
+                }),
+            ),
+            (
+                "a part nothing points at",
+                with_part(&good, "visio/_rels/document.xml.rels", |s| {
+                    Some(s.replace(r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/>"#, ""))
+                }),
+            ),
+            (
+                "a connection point",
+                with_part(&good, "visio/pages/page1.xml", |s| {
+                    Some(s.replacen(
+                        r#"ToCell="Connections.X9" ToPart="108""#,
+                        r#"ToCell="Connections.X40" ToPart="139""#,
+                        1,
+                    ))
+                }),
+            ),
+            (
+                "a sheet in a formula",
+                with_part(&good, "visio/pages/page1.xml", |s| {
+                    Some(s.replacen("_XFTRIGGER(Sheet.2!", "_XFTRIGGER(Sheet.99!", 1))
+                }),
+            ),
+            (
+                "a master",
+                with_part(&good, "visio/pages/page1.xml", |s| {
+                    Some(s.replacen(r#"Master="1""#, r#"Master="77""#, 1))
+                }),
+            ),
+            (
+                "a style",
+                with_part(&good, "visio/pages/page1.xml", |s| {
+                    Some(s.replacen(r#"LineStyle="0""#, r#"LineStyle="3""#, 1))
+                }),
+            ),
+            (
+                "well-formed XML",
+                with_part(&good, "docProps/app.xml", |s| {
+                    Some(s.replace("</Properties>", ""))
+                }),
+            ),
         ];
         for (what, bytes) in broken {
             let caught = std::panic::catch_unwind(|| assert_consistent(&bytes)).is_err();
@@ -2280,7 +2815,10 @@ mod tests {
     }
 
     fn visios_own() -> Vec<u8> {
-        std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx")).expect("the Visio-saved fixture")
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx"),
+        )
+        .expect("the Visio-saved fixture")
     }
 
     /// A link's ports and its label, written and read back. The export
@@ -2290,13 +2828,32 @@ mod tests {
     #[test]
     fn a_links_ports_and_label_survive_the_file() {
         let mut d = lab();
-        d.pages[0].links = vec![link("a", "b", "Gi0/1 <> Gi0/2\nTrunk VLAN 10,20,30"), link("a", "b", "Gi0/3 \u{2194} Gi0/4")];
-        let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&d).expect("vsdx")).expect("reads back");
+        d.pages[0].links = vec![
+            link("a", "b", "Gi0/1 <> Gi0/2\nTrunk VLAN 10,20,30"),
+            link("a", "b", "Gi0/3 \u{2194} Gi0/4"),
+        ];
+        let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&d).expect("vsdx"))
+            .expect("reads back");
         let links = &read.pages[0].links;
         assert_eq!(links.len(), 2);
-        let with = |port: &str| links.iter().find(|l| l.source_port == port).unwrap_or_else(|| panic!("a link from {port}: {links:?}"));
-        assert_eq!((with("Gi0/1").target_port.as_str(), with("Gi0/1").label.as_str()), ("Gi0/2", "Trunk VLAN 10,20,30"));
-        assert_eq!(with("Gi0/3").target_port, "Gi0/4", "the arrow an earlier version wrote between two ports");
+        let with = |port: &str| {
+            links
+                .iter()
+                .find(|l| l.source_port == port)
+                .unwrap_or_else(|| panic!("a link from {port}: {links:?}"))
+        };
+        assert_eq!(
+            (
+                with("Gi0/1").target_port.as_str(),
+                with("Gi0/1").label.as_str()
+            ),
+            ("Gi0/2", "Trunk VLAN 10,20,30")
+        );
+        assert_eq!(
+            with("Gi0/3").target_port,
+            "Gi0/4",
+            "the arrow an earlier version wrote between two ports"
+        );
     }
 
     #[test]
@@ -2338,7 +2895,14 @@ mod tests {
         .expect("the payload without the newer fields still reads");
         assert_consistent(&to_vsdx(&old).expect("vsdx"));
         // And what the app sends now, every field set.
-        let now: VisioDrawing = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ipc/visio_drawing.json")).unwrap()).expect("the app's payload reads");
+        let now: VisioDrawing = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures/ipc/visio_drawing.json"),
+            )
+            .unwrap(),
+        )
+        .expect("the app's payload reads");
         assert_consistent(&to_vsdx(&now).expect("vsdx"));
         // A page with nothing on it writes no empty collections.
         let mut empty = lab();
@@ -2347,7 +2911,10 @@ mod tests {
         let bytes = to_vsdx(&empty).expect("vsdx");
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
-        assert!(!page.contains("<Shapes>") && !page.contains("<Connects>"), "{page}");
+        assert!(
+            !page.contains("<Shapes>") && !page.contains("<Connects>"),
+            "{page}"
+        );
     }
 
     /// The same kinds of part, with the same content types and relationship
@@ -2359,12 +2926,28 @@ mod tests {
         let (types, rels) = kinds(&to_vsdx(&full()).expect("vsdx"));
         let (visio_types, visio_rels) = kinds(&visios_own());
         for t in &types {
-            assert!(visio_types.contains(t), "content type {t} is not one Visio wrote");
+            assert!(
+                visio_types.contains(t),
+                "content type {t} is not one Visio wrote"
+            );
         }
         for r in &rels {
-            assert!(visio_rels.contains(r), "relationship {r} is not one Visio wrote");
+            assert!(
+                visio_rels.contains(r),
+                "relationship {r} is not one Visio wrote"
+            );
         }
-        let optional = |s: &str| ["windows", "theme", "custom-properties", "thumbnail", "image/"].iter().any(|o| s.contains(o));
+        let optional = |s: &str| {
+            [
+                "windows",
+                "theme",
+                "custom-properties",
+                "thumbnail",
+                "image/",
+            ]
+            .iter()
+            .any(|o| s.contains(o))
+        };
         for t in visio_types.iter().filter(|t| !optional(t)) {
             assert!(types.contains(t), "Visio's {t} is missing");
         }
@@ -2382,43 +2965,102 @@ mod tests {
         let visio = parts(&visios_own());
         let theirs = String::from_utf8(visio["visio/masters/master1.xml"].clone()).unwrap();
         let theirs = roxmltree::Document::parse(&theirs).unwrap();
-        let their_shape = theirs.descendants().find(|n| n.has_tag_name("Shape")).unwrap();
-        assert_eq!(cell_of(their_shape, "ObjType").and_then(|c| c.attribute("V")), Some("2"), "the fixture is a connector");
+        let their_shape = theirs
+            .descendants()
+            .find(|n| n.has_tag_name("Shape"))
+            .unwrap();
+        assert_eq!(
+            cell_of(their_shape, "ObjType").and_then(|c| c.attribute("V")),
+            Some("2"),
+            "the fixture is a connector"
+        );
 
         let bytes = to_vsdx(&full()).expect("vsdx");
         let masters = part(&bytes, "visio/masters/masters.xml");
         let masters = roxmltree::Document::parse(&masters).unwrap();
-        let connector = masters.descendants().find(|n| n.attribute("NameU") == Some("Dynamic connector")).expect("a Dynamic connector master");
+        let connector = masters
+            .descendants()
+            .find(|n| n.attribute("NameU") == Some("Dynamic connector"))
+            .expect("a Dynamic connector master");
         let id = connector.attribute("ID").unwrap();
         let ours = part(&bytes, &format!("visio/masters/master{id}.xml"));
         let ours = roxmltree::Document::parse(&ours).unwrap();
-        let our_shape = ours.descendants().find(|n| n.has_tag_name("Shape")).unwrap();
-        for name in ["PinX", "PinY", "Width", "Height", "LocPinX", "LocPinY", "Angle", "FlipX", "FlipY", "TxtWidth", "TxtHeight"] {
-            assert_eq!(cell_of(our_shape, name).and_then(|c| c.attribute("F")), cell_of(their_shape, name).and_then(|c| c.attribute("F")), "{name}'s formula");
+        let our_shape = ours
+            .descendants()
+            .find(|n| n.has_tag_name("Shape"))
+            .unwrap();
+        for name in [
+            "PinX",
+            "PinY",
+            "Width",
+            "Height",
+            "LocPinX",
+            "LocPinY",
+            "Angle",
+            "FlipX",
+            "FlipY",
+            "TxtWidth",
+            "TxtHeight",
+        ] {
+            assert_eq!(
+                cell_of(our_shape, name).and_then(|c| c.attribute("F")),
+                cell_of(their_shape, name).and_then(|c| c.attribute("F")),
+                "{name}'s formula"
+            );
         }
-        for name in ["ObjType", "GlueType", "DynFeedback", "LockHeight", "LockCalcWH", "NoAlignBox", "NoLiveDynamics", "ShapeSplittable"] {
-            assert_eq!(cell_of(our_shape, name).and_then(|c| c.attribute("V")), cell_of(their_shape, name).and_then(|c| c.attribute("V")), "{name}");
+        for name in [
+            "ObjType",
+            "GlueType",
+            "DynFeedback",
+            "LockHeight",
+            "LockCalcWH",
+            "NoAlignBox",
+            "NoLiveDynamics",
+            "ShapeSplittable",
+        ] {
+            assert_eq!(
+                cell_of(our_shape, name).and_then(|c| c.attribute("V")),
+                cell_of(their_shape, name).and_then(|c| c.attribute("V")),
+                "{name}"
+            );
         }
 
         let page = part(&bytes, "visio/pages/page1.xml");
         let page = roxmltree::Document::parse(&page).unwrap();
-        let connectors: Vec<_> = page.descendants().filter(|n| n.has_tag_name("Shape") && n.attribute("Master") == Some(id)).collect();
+        let connectors: Vec<_> = page
+            .descendants()
+            .filter(|n| n.has_tag_name("Shape") && n.attribute("Master") == Some(id))
+            .collect();
         assert_eq!(connectors.len(), 2);
         for c in connectors {
             for name in ["PinX", "PinY", "Width", "Height", "LocPinX", "LocPinY"] {
-                assert_eq!(cell_of(c, name).and_then(|n| n.attribute("F")), cell_of(their_shape, name).and_then(|n| n.attribute("F")), "{name} on the page");
+                assert_eq!(
+                    cell_of(c, name).and_then(|n| n.attribute("F")),
+                    cell_of(their_shape, name).and_then(|n| n.attribute("F")),
+                    "{name} on the page"
+                );
             }
             for (end, trigger) in [("Begin", "BegTrigger"), ("End", "EndTrigger")] {
-                let x = cell_of(c, &format!("{end}X")).and_then(|n| n.attribute("F")).unwrap();
-                let y = cell_of(c, &format!("{end}Y")).and_then(|n| n.attribute("F")).unwrap();
-                assert!(x.starts_with("PAR(PNT(") && x.contains("!Connections.X") && x == y, "{x} / {y}");
+                let x = cell_of(c, &format!("{end}X"))
+                    .and_then(|n| n.attribute("F"))
+                    .unwrap();
+                let y = cell_of(c, &format!("{end}Y"))
+                    .and_then(|n| n.attribute("F"))
+                    .unwrap();
+                assert!(
+                    x.starts_with("PAR(PNT(") && x.contains("!Connections.X") && x == y,
+                    "{x} / {y}"
+                );
                 let t = cell_of(c, trigger).and_then(|n| n.attribute("F")).unwrap();
                 let sheet = &sheet_refs(x)[0].0;
                 assert_eq!(t, format!("_XFTRIGGER(Sheet.{sheet}!EventXFMod)"));
             }
             // Rerouted only when it must be: the route written is kept until
             // a device it is glued to moves.
-            assert_eq!(cell_of(c, "ConFixedCode").and_then(|n| n.attribute("V")), Some("1"));
+            assert_eq!(
+                cell_of(c, "ConFixedCode").and_then(|n| n.attribute("V")),
+                Some("1")
+            );
         }
     }
 
@@ -2427,32 +3069,82 @@ mod tests {
     /// ports from `A <> B`, the bends, and glue at both ends.
     #[test]
     fn everything_the_importer_reads_survives_the_round_trip() {
-        let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&full()).expect("vsdx")).expect("reads back");
+        let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&full()).expect("vsdx"))
+            .expect("reads back");
         assert_eq!(read.pages.len(), 2);
         let core = &read.pages[0];
         assert_eq!(core.name, "Core");
-        assert_eq!(core.devices.len(), 3, "the zone and the note are not devices: {:?}", core.devices);
-        let device = |label: &str| core.devices.iter().find(|d| d.label == label).unwrap_or_else(|| panic!("{label} in {:?}", core.devices));
+        assert_eq!(
+            core.devices.len(),
+            3,
+            "the zone and the note are not devices: {:?}",
+            core.devices
+        );
+        let device = |label: &str| {
+            core.devices
+                .iter()
+                .find(|d| d.label == label)
+                .unwrap_or_else(|| panic!("{label} in {:?}", core.devices))
+        };
         let fw = device("EDGE-FW1");
         assert_eq!(fw.device_type, "firewall");
-        assert_eq!(fw.addresses, vec!["192.0.2.1".to_string()], "the caption's address");
-        assert_eq!(fw.properties.get("Serial").map(String::as_str), Some("FAKE-SERIAL-0001"));
-        assert_eq!(fw.properties.get("Site").map(String::as_str), Some("Lab\nrow 2"), "a line break in Shape Data");
+        assert_eq!(
+            fw.addresses,
+            vec!["192.0.2.1".to_string()],
+            "the caption's address"
+        );
+        assert_eq!(
+            fw.properties.get("Serial").map(String::as_str),
+            Some("FAKE-SERIAL-0001")
+        );
+        assert_eq!(
+            fw.properties.get("Site").map(String::as_str),
+            Some("Lab\nrow 2"),
+            "a line break in Shape Data"
+        );
         assert_eq!(device("CORE-SW1").device_type, "core-switch");
         assert_eq!(device("AP-1").device_type, "access-point");
-        assert!(read.pages[1].devices.iter().all(|d| d.device_type == "generic"), "no type is a generic device");
+        assert!(
+            read.pages[1]
+                .devices
+                .iter()
+                .all(|d| d.device_type == "generic"),
+            "no type is a generic device"
+        );
 
-        let uplink = core.links.iter().find(|l| l.source_port == "Gi0/1").expect("the uplink");
+        let uplink = core
+            .links
+            .iter()
+            .find(|l| l.source_port == "Gi0/1")
+            .expect("the uplink");
         assert!(uplink.glued);
-        assert_eq!((uplink.source.as_str(), uplink.target.as_str()), (fw.id.as_str(), device("CORE-SW1").id.as_str()));
-        assert_eq!((uplink.target_port.as_str(), uplink.label.as_str()), ("Te1/0/1", "Uplink"));
+        assert_eq!(
+            (uplink.source.as_str(), uplink.target.as_str()),
+            (fw.id.as_str(), device("CORE-SW1").id.as_str())
+        );
+        assert_eq!(
+            (uplink.target_port.as_str(), uplink.label.as_str()),
+            ("Te1/0/1", "Uplink")
+        );
         assert_eq!(uplink.color, "#0070c0");
         // 528px = 5.5in; 120px down a 12.75in page is 11.5in up.
         assert_eq!(uplink.waypoints.len(), 3, "{:?}", uplink.waypoints);
-        for (got, want) in uplink.waypoints.iter().zip([[5.5, 11.5], [5.5, 12.75 - 400.0 / 96.0], [832.0 / 96.0, 12.75 - 400.0 / 96.0]]) {
-            assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3, "{:?} against {want:?}", uplink.waypoints);
+        for (got, want) in uplink.waypoints.iter().zip([
+            [5.5, 11.5],
+            [5.5, 12.75 - 400.0 / 96.0],
+            [832.0 / 96.0, 12.75 - 400.0 / 96.0],
+        ]) {
+            assert!(
+                (got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3,
+                "{:?} against {want:?}",
+                uplink.waypoints
+            );
         }
-        let wifi = core.links.iter().find(|l| l.source_port == "Gi1/0/2").expect("the second link");
+        let wifi = core
+            .links
+            .iter()
+            .find(|l| l.source_port == "Gi1/0/2")
+            .expect("the second link");
         assert_eq!((wifi.target_port.as_str(), wifi.glued), ("Gi0", true));
     }
 
@@ -2463,26 +3155,83 @@ mod tests {
         let bytes = to_vsdx(&full()).expect("vsdx");
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let shape_by_id = |id: &str| doc.descendants().find(|n| n.has_tag_name("Shape") && n.attribute("ID") == Some(id)).unwrap();
-        let v = |n: roxmltree::Node, name: &str| cell_of(n, name).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
-        let uplink = doc.descendants().find(|n| n.has_tag_name("Shape") && n.descendants().any(|t| t.has_tag_name("Text") && t.text().is_some_and(|t| t.contains("Uplink")))).unwrap();
+        let shape_by_id = |id: &str| {
+            doc.descendants()
+                .find(|n| n.has_tag_name("Shape") && n.attribute("ID") == Some(id))
+                .unwrap()
+        };
+        let v = |n: roxmltree::Node, name: &str| {
+            cell_of(n, name)
+                .and_then(|c| c.attribute("V"))
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        let uplink = doc
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("Shape")
+                    && n.descendants().any(|t| {
+                        t.has_tag_name("Text") && t.text().is_some_and(|t| t.contains("Uplink"))
+                    })
+            })
+            .unwrap();
         let uplink_id = uplink.attribute("ID").unwrap();
-        for (from_cell, want) in [("BeginX", (3.0, 12.75 - 1.25)), ("EndX", (832.0 / 96.0, 12.75 - 5.0))] {
-            let connect = doc.descendants().find(|n| n.has_tag_name("Connect") && n.attribute("FromSheet") == Some(uplink_id) && n.attribute("FromCell") == Some(from_cell)).unwrap();
+        for (from_cell, want) in [
+            ("BeginX", (3.0, 12.75 - 1.25)),
+            ("EndX", (832.0 / 96.0, 12.75 - 5.0)),
+        ] {
+            let connect = doc
+                .descendants()
+                .find(|n| {
+                    n.has_tag_name("Connect")
+                        && n.attribute("FromSheet") == Some(uplink_id)
+                        && n.attribute("FromCell") == Some(from_cell)
+                })
+                .unwrap();
             let device = shape_by_id(connect.attribute("ToSheet").unwrap());
-            let row: usize = connect.attribute("ToCell").unwrap().trim_start_matches("Connections.X").parse::<usize>().unwrap() - 1;
-            assert!(row >= STANDARD_POINTS.len(), "a point of its own, not one of the standard eight");
+            let row: usize = connect
+                .attribute("ToCell")
+                .unwrap()
+                .trim_start_matches("Connections.X")
+                .parse::<usize>()
+                .unwrap()
+                - 1;
+            assert!(
+                row >= STANDARD_POINTS.len(),
+                "a point of its own, not one of the standard eight"
+            );
             let ix = row.to_string();
-            let point = device.descendants().find(|n| n.has_tag_name("Row") && n.parent().is_some_and(|p| p.attribute("N") == Some("Connection")) && n.attribute("IX") == Some(ix.as_str())).unwrap();
-            let (left, bottom) = (v(device, "PinX") - v(device, "LocPinX"), v(device, "PinY") - v(device, "LocPinY"));
+            let point = device
+                .descendants()
+                .find(|n| {
+                    n.has_tag_name("Row")
+                        && n.parent()
+                            .is_some_and(|p| p.attribute("N") == Some("Connection"))
+                        && n.attribute("IX") == Some(ix.as_str())
+                })
+                .unwrap();
+            let (left, bottom) = (
+                v(device, "PinX") - v(device, "LocPinX"),
+                v(device, "PinY") - v(device, "LocPinY"),
+            );
             let at = (left + v(point, "X"), bottom + v(point, "Y"));
-            assert!((at.0 - want.0).abs() < 1e-3 && (at.1 - want.1).abs() < 1e-3, "{from_cell}: the point is at {at:?}, not {want:?}");
+            assert!(
+                (at.0 - want.0).abs() < 1e-3 && (at.1 - want.1).abs() < 1e-3,
+                "{from_cell}: the point is at {at:?}, not {want:?}"
+            );
             let end = from_cell.trim_end_matches('X');
             let (ex, ey) = (v(uplink, &format!("{end}X")), v(uplink, &format!("{end}Y")));
-            assert!((ex - want.0).abs() < 1e-3 && (ey - want.1).abs() < 1e-3, "{end} is at ({ex}, {ey})");
+            assert!(
+                (ex - want.0).abs() < 1e-3 && (ey - want.1).abs() < 1e-3,
+                "{end} is at ({ex}, {ey})"
+            );
         }
         // Its formula follows the box: a quarter of the way down the right side.
-        assert!(page.contains(r#"F="Width*1"/><Cell N="Y" V="0.7500" F="Height*0.75"/>"#), "{page}");
+        assert!(
+            page.contains(r#"F="Width*1"/><Cell N="Y" V="0.7500" F="Height*0.75"/>"#),
+            "{page}"
+        );
     }
 
     /// An end with no point of its own is glued to the side facing the way
@@ -2493,8 +3242,18 @@ mod tests {
         d.pages[0].shapes[1].y = 96.0;
         let page = part(&to_vsdx(&d).expect("vsdx"), "visio/pages/page1.xml");
         // Row 2 is the right side's midpoint, row 4 the left's.
-        assert!(page.contains(r#"FromCell="BeginX" FromPart="9" ToSheet="1" ToCell="Connections.X2" ToPart="101""#), "{page}");
-        assert!(page.contains(r#"FromCell="EndX" FromPart="12" ToSheet="2" ToCell="Connections.X4" ToPart="103""#), "{page}");
+        assert!(
+            page.contains(
+                r#"FromCell="BeginX" FromPart="9" ToSheet="1" ToCell="Connections.X2" ToPart="101""#
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                r#"FromCell="EndX" FromPart="12" ToSheet="2" ToCell="Connections.X4" ToPart="103""#
+            ),
+            "{page}"
+        );
         // And a link from a device to itself leaves and returns by two sides.
         let mut lp = lab();
         lp.pages[0].links = vec![link("a", "a", "")];
@@ -2502,7 +3261,11 @@ mod tests {
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let cells: Vec<&str> = doc.descendants().filter(|n| n.has_tag_name("Connect")).filter_map(|n| n.attribute("ToCell")).collect();
+        let cells: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Connect"))
+            .filter_map(|n| n.attribute("ToCell"))
+            .collect();
         assert_eq!(cells.len(), 2);
         assert_ne!(cells[0], cells[1], "{page}");
     }
@@ -2553,14 +3316,29 @@ mod tests {
             r##"<Cell N="LineColor" V="#123456"/>"##,
             "<Text>Lab only</Text>",
         ] {
-            assert!(page.contains(expected), "{expected} is not on the page:\n{page}");
+            assert!(
+                page.contains(expected),
+                "{expected} is not on the page:\n{page}"
+            );
         }
-        assert!(!page.contains(r#"N="EndArrow""#), "reverse is an arrow at the start only");
+        assert!(
+            !page.contains(r#"N="EndArrow""#),
+            "reverse is an arrow at the start only"
+        );
         let masters = part(&bytes, "visio/masters/masters.xml");
-        assert!(masters.contains(r#"NameU="Router""#) && masters.contains(r#"NameU="Access switch""#) && masters.contains(r#"NameU="Dynamic connector""#), "{masters}");
+        assert!(
+            masters.contains(r#"NameU="Router""#)
+                && masters.contains(r#"NameU="Access switch""#)
+                && masters.contains(r#"NameU="Dynamic connector""#),
+            "{masters}"
+        );
 
         // Each new object refuses a field it does not have, like the old ones.
-        for (path, field) in [(&["pages", "0", "zones", "0"][..], "colour"), (&["pages", "0", "notes", "0"][..], "font"), (&["pages", "0", "shapes", "0", "data", "0"][..], "kind")] {
+        for (path, field) in [
+            (&["pages", "0", "zones", "0"][..], "colour"),
+            (&["pages", "0", "notes", "0"][..], "font"),
+            (&["pages", "0", "shapes", "0", "data", "0"][..], "kind"),
+        ] {
             let mut bad = json.clone();
             let mut at = &mut bad;
             for k in path {
@@ -2570,7 +3348,10 @@ mod tests {
                 };
             }
             at[field] = serde_json::json!(1);
-            assert!(serde_json::from_value::<VisioDrawing>(bad).is_err(), "{field} at {path:?} was accepted");
+            assert!(
+                serde_json::from_value::<VisioDrawing>(bad).is_err(),
+                "{field} at {path:?} was accepted"
+            );
         }
     }
 
@@ -2579,30 +3360,85 @@ mod tests {
     #[test]
     fn each_types_master_reads_back_as_that_type() {
         use corelens_formats::visio_import::device_type_for;
-        for t in ["firewall", "router", "core-switch", "distribution-switch", "access-switch", "wireless-controller", "access-point", "server", "storage", "printer", "camera", "internet", "endpoint", "generic"] {
-            assert_eq!(device_type_for(&master_name(t)), t, "{t} is drawn from {}", master_name(t));
+        for t in [
+            "firewall",
+            "router",
+            "core-switch",
+            "distribution-switch",
+            "access-switch",
+            "wireless-controller",
+            "access-point",
+            "server",
+            "storage",
+            "printer",
+            "camera",
+            "internet",
+            "endpoint",
+            "generic",
+        ] {
+            assert_eq!(
+                device_type_for(&master_name(t)),
+                t,
+                "{t} is drawn from {}",
+                master_name(t)
+            );
         }
         // Types the importer has no word for come back as the nearest it has.
-        for (t, back) in [("l3-switch", "core-switch"), ("l2-switch", "access-switch"), ("waf", "firewall"), ("ip-phone", "endpoint"), ("blade-chassis", "server"), ("load-balancer", "generic"), ("database", "generic"), ("vpn", "generic")] {
+        for (t, back) in [
+            ("l3-switch", "core-switch"),
+            ("l2-switch", "access-switch"),
+            ("waf", "firewall"),
+            ("ip-phone", "endpoint"),
+            ("blade-chassis", "server"),
+            ("load-balancer", "generic"),
+            ("database", "generic"),
+            ("vpn", "generic"),
+        ] {
             assert_eq!(device_type_for(&master_name(t)), back, "{t}");
         }
         assert_eq!(master_name("some new-type"), "Some new type");
-        assert_eq!(master_name("\"/>"), "Device", "nothing but words reaches a name");
+        assert_eq!(
+            master_name("\"/>"),
+            "Device",
+            "nothing but words reaches a name"
+        );
     }
 
     /// Shape Data rows get names a formula can use, each different from the
     /// rest, while the labels are shown as given.
     #[test]
     fn shape_data_rows_have_usable_unique_names() {
-        let datum = |label: &str| VisioDatum { label: label.into(), value: "x".into() };
-        let rows = property_section(&[datum("Serial no."), datum("serial no."), datum("Serial_no__2"), datum("2nd"), datum(&"Long".repeat(20)), datum("  ")]);
+        let datum = |label: &str| VisioDatum {
+            label: label.into(),
+            value: "x".into(),
+        };
+        let rows = property_section(&[
+            datum("Serial no."),
+            datum("serial no."),
+            datum("Serial_no__2"),
+            datum("2nd"),
+            datum(&"Long".repeat(20)),
+            datum("  "),
+        ]);
         let doc = roxmltree::Document::parse(&rows).unwrap();
-        let names: Vec<&str> = doc.descendants().filter(|n| n.has_tag_name("Row")).filter_map(|n| n.attribute("N")).collect();
+        let names: Vec<&str> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Row"))
+            .filter_map(|n| n.attribute("N"))
+            .collect();
         assert_eq!(names.len(), 5, "a row with no label is left out: {names:?}");
         let unique: BTreeSet<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
-        assert!(names.iter().all(|n| n.len() <= 31 && n.starts_with(|c: char| c.is_ascii_alphabetic()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')), "{names:?}");
-        assert!(rows.contains(r#"<Cell N="Label" V="Serial no."/>"#), "{rows}");
+        assert!(
+            names.iter().all(|n| n.len() <= 31
+                && n.starts_with(|c: char| c.is_ascii_alphabetic())
+                && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
+            "{names:?}"
+        );
+        assert!(
+            rows.contains(r#"<Cell N="Label" V="Serial no."/>"#),
+            "{rows}"
+        );
     }
 
     #[test]
@@ -2619,15 +3455,25 @@ mod tests {
         let page = part(&to_vsdx(&lab()).expect("vsdx"), "visio/pages/page1.xml");
         assert!(page.contains("<Text>9300-LAB</Text>"), "{page}");
         assert!(page.contains("<Text>Cisco-Rack1-3850</Text>"));
-        assert_eq!(page.matches("Type=\"Shape\"").count(), 3, "two devices and one link");
+        assert_eq!(
+            page.matches("Type=\"Shape\"").count(),
+            3,
+            "two devices and one link"
+        );
     }
 
     #[test]
     fn the_link_is_glued_to_both_devices() {
         let page = part(&to_vsdx(&lab()).expect("vsdx"), "visio/pages/page1.xml");
-        assert!(page.contains(r#"FromCell="BeginX""#), "no glue at the start");
+        assert!(
+            page.contains(r#"FromCell="BeginX""#),
+            "no glue at the start"
+        );
         assert!(page.contains(r#"FromCell="EndX""#), "no glue at the end");
-        assert!(page.contains("<Text>Po1</Text>"), "the port label is missing");
+        assert!(
+            page.contains("<Text>Po1</Text>"),
+            "the port label is missing"
+        );
     }
 
     #[test]
@@ -2647,11 +3493,21 @@ mod tests {
     fn each_types_glyph_is_drawn_in_its_master() {
         let bytes = to_vsdx(&full()).expect("vsdx");
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
-        assert_eq!(read.pages[0].devices.len(), 3, "{:?}", read.pages[0].devices);
+        assert_eq!(
+            read.pages[0].devices.len(),
+            3,
+            "{:?}",
+            read.pages[0].devices
+        );
         let masters = part(&bytes, "visio/masters/masters.xml");
         let masters = roxmltree::Document::parse(&masters).unwrap();
         let master_of = |name: &str| {
-            let id = masters.descendants().find(|n| n.attribute("NameU") == Some(name)).unwrap_or_else(|| panic!("a {name} master")).attribute("ID").unwrap();
+            let id = masters
+                .descendants()
+                .find(|n| n.attribute("NameU") == Some(name))
+                .unwrap_or_else(|| panic!("a {name} master"))
+                .attribute("ID")
+                .unwrap();
             part(&bytes, &format!("visio/masters/master{id}.xml"))
         };
         for name in ["Firewall", "Core switch"] {
@@ -2664,17 +3520,39 @@ mod tests {
             for (i, section) in geometry.iter().enumerate().skip(1) {
                 assert_eq!(section.attribute("IX"), Some(i.to_string().as_str()));
                 let points = row_points(*section);
-                assert!(points.len() >= 2, "{name}: a run has a start and somewhere to go");
-                let kinds: Vec<&str> = section.children().filter(|r| r.has_tag_name("Row")).filter_map(|r| r.attribute("T")).collect();
+                assert!(
+                    points.len() >= 2,
+                    "{name}: a run has a start and somewhere to go"
+                );
+                let kinds: Vec<&str> = section
+                    .children()
+                    .filter(|r| r.has_tag_name("Row"))
+                    .filter_map(|r| r.attribute("T"))
+                    .collect();
                 assert_eq!(kinds[0], "RelMoveTo");
                 assert!(kinds[1..].iter().all(|k| *k == "RelLineTo"), "{kinds:?}");
-                assert!(points.iter().all(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)), "{name}: inside the box: {points:?}");
+                assert!(
+                    points
+                        .iter()
+                        .all(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)),
+                    "{name}: inside the box: {points:?}"
+                );
                 // Stroked, as the glyph is, and only a closed outline can be filled.
-                assert_eq!(cell_of(*section, "NoLine").and_then(|c| c.attribute("V")), Some("0"));
-                assert_eq!(cell_of(*section, "NoFill").and_then(|c| c.attribute("V")), Some("1"));
+                assert_eq!(
+                    cell_of(*section, "NoLine").and_then(|c| c.attribute("V")),
+                    Some("0")
+                );
+                assert_eq!(
+                    cell_of(*section, "NoFill").and_then(|c| c.attribute("V")),
+                    Some("1")
+                );
             }
             // 1.6 on a 24-unit grid across the master's 0.75 in.
-            let weight: f64 = cell_of(shape, "LineWeight").and_then(|c| c.attribute("V")).unwrap().parse().unwrap();
+            let weight: f64 = cell_of(shape, "LineWeight")
+                .and_then(|c| c.attribute("V"))
+                .unwrap()
+                .parse()
+                .unwrap();
             assert!((weight - 1.6 / 24.0 * 0.75).abs() < 1e-4, "{weight}");
         }
         // The firewall's outline: its frame from 3 to 21 across and 4 to 20
@@ -2682,13 +3560,37 @@ mod tests {
         let body = master_of("Firewall");
         let doc = roxmltree::Document::parse(&body).unwrap();
         let shape = doc.descendants().find(|n| n.has_tag_name("Shape")).unwrap();
-        let all: Vec<(f64, f64)> = sections(shape).iter().skip(1).flat_map(|s| row_points(*s)).collect();
-        let (min_x, max_x) = all.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
-        let (min_y, max_y) = all.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
-        for (got, want) in [(min_x, 3.0 / 24.0), (max_x, 21.0 / 24.0), (min_y, 1.0 - 20.0 / 24.0), (max_y, 1.0 - 4.0 / 24.0)] {
+        let all: Vec<(f64, f64)> = sections(shape)
+            .iter()
+            .skip(1)
+            .flat_map(|s| row_points(*s))
+            .collect();
+        let (min_x, max_x) = all.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.0), hi.max(p.0))
+        });
+        let (min_y, max_y) = all.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.1), hi.max(p.1))
+        });
+        for (got, want) in [
+            (min_x, 3.0 / 24.0),
+            (max_x, 21.0 / 24.0),
+            (min_y, 1.0 - 20.0 / 24.0),
+            (max_y, 1.0 - 4.0 / 24.0),
+        ] {
             assert!((got - want).abs() < 1e-3, "{got} against {want}");
         }
-        assert_eq!(sections(roxmltree::Document::parse(&master_of("Access point")).unwrap().descendants().find(|n| n.has_tag_name("Shape")).unwrap()).len(), 1, "no glyph was sent for it");
+        assert_eq!(
+            sections(
+                roxmltree::Document::parse(&master_of("Access point"))
+                    .unwrap()
+                    .descendants()
+                    .find(|n| n.has_tag_name("Shape"))
+                    .unwrap()
+            )
+            .len(),
+            1,
+            "no glyph was sent for it"
+        );
     }
 
     /// A curve in a glyph is written as lines that keep to it: every point of
@@ -2700,13 +3602,19 @@ mod tests {
         let circle = d.runs.iter().max_by_key(|r| r.points.len()).unwrap();
         assert!(circle.points.len() >= 24, "{} points", circle.points.len());
         let (first, last) = (circle.points[0], *circle.points.last().unwrap());
-        assert!((first.0 - last.0).abs() < 1e-6 && (first.1 - last.1).abs() < 1e-6, "a circle is closed");
+        assert!(
+            (first.0 - last.0).abs() < 1e-6 && (first.1 - last.1).abs() < 1e-6,
+            "a circle is closed"
+        );
         let r = 9.0 / 24.0;
         // The SVG reader itself draws an arc as cubics within a tenth of a
         // grid unit; the lines are held to the tolerance on top of that.
         let arc = 0.1 / 24.0;
         for (x, y) in &circle.points {
-            assert!(((x - 0.5).hypot(y - 0.5) - r).abs() < arc, "({x}, {y}) is off the circle");
+            assert!(
+                ((x - 0.5).hypot(y - 0.5) - r).abs() < arc,
+                "({x}, {y}) is off the circle"
+            );
         }
         for w in circle.points.windows(2) {
             let mid = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
@@ -2714,28 +3622,58 @@ mod tests {
         }
         // And each cubic is cut until its lines keep to it.
         let mut cut = vec![(0.0, 0.0)];
-        flatten_cubic((0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), 0.001, &mut cut, 0);
+        flatten_cubic(
+            (0.0, 0.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 0.0),
+            0.001,
+            &mut cut,
+            0,
+        );
         let bezier = |t: f64| {
             let u = 1.0 - t;
-            (3.0 * u * t * t + t * t * t, 3.0 * u * u * t + 3.0 * u * t * t)
+            (
+                3.0 * u * t * t + t * t * t,
+                3.0 * u * u * t + 3.0 * u * t * t,
+            )
         };
         for i in 0..=200 {
             let p = bezier(f64::from(i) / 200.0);
             let near = cut.windows(2).map(|w| {
                 let (a, b) = (w[0], w[1]);
                 let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                let t =
+                    (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
                 (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dy * t)
             });
-            assert!(near.fold(f64::MAX, f64::min) <= 0.001 + 1e-9, "the curve at {i}/200 strays from its lines");
+            assert!(
+                near.fold(f64::MAX, f64::min) <= 0.001 + 1e-9,
+                "the curve at {i}/200 strays from its lines"
+            );
         }
         // `M7 10h10l-2-2`: one open run of three points, in the grid's
         // fractions with y running up.
-        let arrow = d.runs.iter().find(|r| r.points.len() == 3 && (r.points[0].0 - 7.0 / 24.0).abs() < 1e-6).expect("the arrow's run");
-        for (got, want) in arrow.points.iter().zip([(7.0 / 24.0, 1.0 - 10.0 / 24.0), (17.0 / 24.0, 1.0 - 10.0 / 24.0), (15.0 / 24.0, 1.0 - 8.0 / 24.0)]) {
-            assert!((got.0 - want.0).abs() < 1e-5 && (got.1 - want.1).abs() < 1e-5, "{:?}", arrow.points);
+        let arrow = d
+            .runs
+            .iter()
+            .find(|r| r.points.len() == 3 && (r.points[0].0 - 7.0 / 24.0).abs() < 1e-6)
+            .expect("the arrow's run");
+        for (got, want) in arrow.points.iter().zip([
+            (7.0 / 24.0, 1.0 - 10.0 / 24.0),
+            (17.0 / 24.0, 1.0 - 10.0 / 24.0),
+            (15.0 / 24.0, 1.0 - 8.0 / 24.0),
+        ]) {
+            assert!(
+                (got.0 - want.0).abs() < 1e-5 && (got.1 - want.1).abs() < 1e-5,
+                "{:?}",
+                arrow.points
+            );
         }
-        assert!(glyph_drawing("not svg").is_none() && glyph_drawing(r#"<svg viewBox="0 0 24 24"></svg>"#).is_none());
+        assert!(
+            glyph_drawing("not svg").is_none()
+                && glyph_drawing(r#"<svg viewBox="0 0 24 24"></svg>"#).is_none()
+        );
     }
 
     /// A device draws its glyph where the canvas draws it: in its place on
@@ -2745,39 +3683,88 @@ mod tests {
     #[test]
     fn a_device_draws_its_glyph_in_its_place() {
         let mut d = full();
-        d.pages[0].shapes.push(VisioShape { device_type: "firewall".into(), ..shape("bare", "EDGE-FW2", 600.0, 96.0) });
+        d.pages[0].shapes.push(VisioShape {
+            device_type: "firewall".into(),
+            ..shape("bare", "EDGE-FW2", 600.0, 96.0)
+        });
         let bytes = to_vsdx(&d).expect("vsdx");
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let by_name = |prefix: &str, n: usize| doc.descendants().filter(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))).nth(n).unwrap_or_else(|| panic!("{prefix} {n}"));
+        let by_name = |prefix: &str, n: usize| {
+            doc.descendants()
+                .filter(|s| {
+                    s.has_tag_name("Shape")
+                        && s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))
+                })
+                .nth(n)
+                .unwrap_or_else(|| panic!("{prefix} {n}"))
+        };
         let runs = glyph_drawing(FIREWALL_GLYPH).unwrap().runs.len();
 
         let fw = by_name("Firewall.", 0);
         let geometry = sections(fw);
         assert_eq!(geometry.len(), 1 + runs);
-        assert_eq!(cell_of(geometry[0], "NoLine").and_then(|c| c.attribute("V")), Some("1"), "a glyph has no box");
+        assert_eq!(
+            cell_of(geometry[0], "NoLine").and_then(|c| c.attribute("V")),
+            Some("1"),
+            "a glyph has no box"
+        );
         // The glyph's place: 73 to 119 across a 192 px shape, 4 to 50 down a
         // 96 px one.
         for (x, y) in geometry.iter().skip(1).flat_map(|s| row_points(*s)) {
-            assert!((73.0 / 192.0 - 1e-3..=119.0 / 192.0 + 1e-3).contains(&x), "x {x}");
-            assert!((1.0 - 50.0 / 96.0 - 1e-3..=1.0 - 4.0 / 96.0 + 1e-3).contains(&y), "y {y}");
+            assert!(
+                (73.0 / 192.0 - 1e-3..=119.0 / 192.0 + 1e-3).contains(&x),
+                "x {x}"
+            );
+            assert!(
+                (1.0 - 50.0 / 96.0 - 1e-3..=1.0 - 4.0 / 96.0 + 1e-3).contains(&y),
+                "y {y}"
+            );
         }
         // The name under it.
-        let v = |n: roxmltree::Node, c: &str| cell_of(n, c).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
-        assert!(v(fw, "TxtPinY") + v(fw, "TxtHeight") / 2.0 <= v(fw, "Height") - inches(50.0) + 1e-4);
-        assert_eq!(cell_of(fw, "VerticalAlign").and_then(|c| c.attribute("V")), Some("0"));
+        let v = |n: roxmltree::Node, c: &str| {
+            cell_of(n, c)
+                .and_then(|c| c.attribute("V"))
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert!(
+            v(fw, "TxtPinY") + v(fw, "TxtHeight") / 2.0 <= v(fw, "Height") - inches(50.0) + 1e-4
+        );
+        assert_eq!(
+            cell_of(fw, "VerticalAlign").and_then(|c| c.attribute("V")),
+            Some("0")
+        );
         assert!((v(fw, "LineWeight") - 1.6 / 24.0 * inches(46.0)).abs() < 1e-4);
 
         let sw = by_name("Core switch.", 0);
-        assert_eq!(cell_of(sections(sw)[0], "NoLine").and_then(|c| c.attribute("V")), Some("0"), "a card keeps its box");
-        assert!(v(sw, "TxtPinX") - v(sw, "TxtWidth") / 2.0 >= inches(40.0) - 1e-4, "the name beside the glyph");
+        assert_eq!(
+            cell_of(sections(sw)[0], "NoLine").and_then(|c| c.attribute("V")),
+            Some("0"),
+            "a card keeps its box"
+        );
+        assert!(
+            v(sw, "TxtPinX") - v(sw, "TxtWidth") / 2.0 >= inches(40.0) - 1e-4,
+            "the name beside the glyph"
+        );
 
         let bare = by_name("Firewall.", 1);
         let deleted = sections(bare);
         assert_eq!(deleted.len(), 1 + runs);
-        assert!(deleted.iter().skip(1).all(|s| s.attribute("Del") == Some("1") && s.children().all(|c| !c.is_element())), "the master's glyph is deleted");
-        assert_eq!(cell_of(deleted[0], "NoLine").and_then(|c| c.attribute("V")), Some("0"), "absent is a box, as before");
+        assert!(
+            deleted
+                .iter()
+                .skip(1)
+                .all(|s| s.attribute("Del") == Some("1") && s.children().all(|c| !c.is_element())),
+            "the master's glyph is deleted"
+        );
+        assert_eq!(
+            cell_of(deleted[0], "NoLine").and_then(|c| c.attribute("V")),
+            Some("0"),
+            "absent is a box, as before"
+        );
     }
 
     /// Imported artwork is painted to a PNG once, put in `visio/media`, and
@@ -2793,43 +3780,105 @@ mod tests {
         let bytes = to_vsdx(&d).expect("vsdx");
         assert_consistent(&bytes);
         let all = parts(&bytes);
-        let media: Vec<&String> = all.keys().filter(|k| k.starts_with("visio/media/")).collect();
+        let media: Vec<&String> = all
+            .keys()
+            .filter(|k| k.starts_with("visio/media/"))
+            .collect();
         assert_eq!(media, vec!["visio/media/image1.png"]);
         let png = &all["visio/media/image1.png"];
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         let picture = resvg::tiny_skia::Pixmap::decode_png(png).expect("a PNG");
-        assert_eq!((picture.width(), picture.height()), (PICTURE_PX, PICTURE_PX));
+        assert_eq!(
+            (picture.width(), picture.height()),
+            (PICTURE_PX, PICTURE_PX)
+        );
         // Fitted and centred: a 2:1 picture leaves a quarter clear above
         // and below, and is red in the middle.
         let at = |x: u32, y: u32| picture.pixel(x, y).unwrap();
         assert_eq!(at(128, 10).alpha(), 0);
-        assert_eq!((at(128, 72).red(), at(128, 72).green(), at(128, 72).alpha()), (192, 0, 255));
-        assert!(part(&bytes, "[Content_Types].xml").contains(r#"<Default Extension="png" ContentType="image/png"/>"#));
+        assert_eq!(
+            (at(128, 72).red(), at(128, 72).green(), at(128, 72).alpha()),
+            (192, 0, 255)
+        );
+        assert!(part(&bytes, "[Content_Types].xml")
+            .contains(r#"<Default Extension="png" ContentType="image/png"/>"#));
         for page in [1, 2] {
             let rels = part(&bytes, &format!("visio/pages/_rels/page{page}.xml.rels"));
-            assert!(rels.contains(&format!(r#"Type="{IMAGE_REL}" Target="../media/image1.png""#)), "{rels}");
+            assert!(
+                rels.contains(&format!(
+                    r#"Type="{IMAGE_REL}" Target="../media/image1.png""#
+                )),
+                "{rels}"
+            );
         }
 
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let fw = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with("Firewall."))).unwrap();
-        assert!(sections(fw).iter().skip(1).all(|s| s.attribute("Del") == Some("1")), "no glyph under the picture");
+        let fw = doc
+            .descendants()
+            .find(|s| {
+                s.has_tag_name("Shape")
+                    && s.attribute("NameU")
+                        .is_some_and(|v| v.starts_with("Firewall."))
+            })
+            .unwrap();
+        assert!(
+            sections(fw)
+                .iter()
+                .skip(1)
+                .all(|s| s.attribute("Del") == Some("1")),
+            "no glyph under the picture"
+        );
         let fw_id = fw.attribute("ID").unwrap();
-        let pic = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("Type") == Some("Foreign")).expect("the picture");
-        let foreign = pic.children().find(|c| c.has_tag_name("ForeignData")).unwrap();
-        assert_eq!((foreign.attribute("ForeignType"), foreign.attribute("CompressionType")), (Some("Bitmap"), Some("PNG")));
+        let pic = doc
+            .descendants()
+            .find(|s| s.has_tag_name("Shape") && s.attribute("Type") == Some("Foreign"))
+            .expect("the picture");
+        let foreign = pic
+            .children()
+            .find(|c| c.has_tag_name("ForeignData"))
+            .unwrap();
+        assert_eq!(
+            (
+                foreign.attribute("ForeignType"),
+                foreign.attribute("CompressionType")
+            ),
+            (Some("Bitmap"), Some("PNG"))
+        );
         // It follows the device.
         for cell in ["PinX", "PinY", "Width", "Height"] {
             let f = cell_of(pic, cell).and_then(|c| c.attribute("F")).unwrap();
-            assert!(sheet_refs(f).iter().all(|(sheet, _)| sheet == fw_id) && !sheet_refs(f).is_empty(), "{cell}: {f}");
+            assert!(
+                sheet_refs(f).iter().all(|(sheet, _)| sheet == fw_id) && !sheet_refs(f).is_empty(),
+                "{cell}: {f}"
+            );
         }
-        let v = |n: roxmltree::Node, c: &str| cell_of(n, c).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
+        let v = |n: roxmltree::Node, c: &str| {
+            cell_of(n, c)
+                .and_then(|c| c.attribute("V"))
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
         assert!((v(pic, "Width") - inches(46.0)).abs() < 1e-4);
-        assert!((v(pic, "PinX") - (v(fw, "PinX") - v(fw, "Width") / 2.0 + inches(96.0))).abs() < 1e-4, "centred on the device's glyph place");
+        assert!(
+            (v(pic, "PinX") - (v(fw, "PinX") - v(fw, "Width") / 2.0 + inches(96.0))).abs() < 1e-4,
+            "centred on the device's glyph place"
+        );
 
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
-        assert_eq!(read.pages[0].devices.len(), 3, "{:?}", read.pages[0].devices);
-        assert_eq!(read.pages[1].devices.len(), 2, "{:?}", read.pages[1].devices);
+        assert_eq!(
+            read.pages[0].devices.len(),
+            3,
+            "{:?}",
+            read.pages[0].devices
+        );
+        assert_eq!(
+            read.pages[1].devices.len(),
+            2,
+            "{:?}",
+            read.pages[1].devices
+        );
     }
 
     /// A bitmap is painted too, scaled into the square.
@@ -2838,11 +3887,17 @@ mod tests {
         use base64::Engine as _;
         let mut tile = resvg::tiny_skia::Pixmap::new(4, 4).unwrap();
         tile.fill(resvg::tiny_skia::Color::from_rgba8(0, 112, 192, 255));
-        let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(tile.encode_png().unwrap()));
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(tile.encode_png().unwrap())
+        );
         let png = picture_png(&url).expect("painted");
         let painted = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
         let mid = painted.pixel(PICTURE_PX / 2, PICTURE_PX / 2).unwrap();
-        assert_eq!((mid.red(), mid.green(), mid.blue(), mid.alpha()), (0, 112, 192, 255));
+        assert_eq!(
+            (mid.red(), mid.green(), mid.blue(), mid.alpha()),
+            (0, 112, 192, 255)
+        );
         // SVG written into the URL as text, not base64.
         let svg = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23000'/%3E%3C/svg%3E";
         assert!(picture_png(svg).is_some());
@@ -2858,8 +3913,15 @@ mod tests {
             let bytes = to_vsdx(d).expect("vsdx");
             assert_consistent(&bytes);
             let all = parts(&bytes);
-            let page_rels = |k: &str| k.starts_with("visio/pages/_rels/page") && k != "visio/pages/_rels/pages.xml.rels";
-            assert!(all.keys().all(|k| !k.starts_with("visio/media/") && !page_rels(k)), "{:?}", all.keys().collect::<Vec<_>>());
+            let page_rels = |k: &str| {
+                k.starts_with("visio/pages/_rels/page") && k != "visio/pages/_rels/pages.xml.rels"
+            };
+            assert!(
+                all.keys()
+                    .all(|k| !k.starts_with("visio/media/") && !page_rels(k)),
+                "{:?}",
+                all.keys().collect::<Vec<_>>()
+            );
             assert!(!part(&bytes, "[Content_Types].xml").contains("image/png"));
             bytes
         };
@@ -2870,8 +3932,21 @@ mod tests {
         let bytes = no_media(&missing);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let fw = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with("Firewall."))).unwrap();
-        assert!(sections(fw).iter().skip(1).all(|s| s.attribute("Del").is_none()), "its glyph instead");
+        let fw = doc
+            .descendants()
+            .find(|s| {
+                s.has_tag_name("Shape")
+                    && s.attribute("NameU")
+                        .is_some_and(|v| v.starts_with("Firewall."))
+            })
+            .unwrap();
+        assert!(
+            sections(fw)
+                .iter()
+                .skip(1)
+                .all(|s| s.attribute("Del").is_none()),
+            "its glyph instead"
+        );
         for url in [
             "data:image/png;base64,bm90IGEgcGljdHVyZQ==".to_string(),
             "data:text/html,<b>no</b>".to_string(),
@@ -2896,12 +3971,30 @@ mod tests {
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let fw = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with("Firewall."))).unwrap();
+        let fw = doc
+            .descendants()
+            .find(|s| {
+                s.has_tag_name("Shape")
+                    && s.attribute("NameU")
+                        .is_some_and(|v| v.starts_with("Firewall."))
+            })
+            .unwrap();
         let geometry = sections(fw);
         assert_eq!(geometry.len(), 1);
-        assert_eq!(cell_of(geometry[0], "NoLine").and_then(|c| c.attribute("V")), Some("0"), "its box is drawn");
-        assert_eq!(cell_of(geometry[0], "NoFill").and_then(|c| c.attribute("V")), Some("0"), "and filled");
-        assert!(cell_of(fw, "TxtPinY").is_none(), "its name in the box, not under a drawing that is not there");
+        assert_eq!(
+            cell_of(geometry[0], "NoLine").and_then(|c| c.attribute("V")),
+            Some("0"),
+            "its box is drawn"
+        );
+        assert_eq!(
+            cell_of(geometry[0], "NoFill").and_then(|c| c.attribute("V")),
+            Some("0"),
+            "and filled"
+        );
+        assert!(
+            cell_of(fw, "TxtPinY").is_none(),
+            "its name in the box, not under a drawing that is not there"
+        );
     }
 
     /// A picture cannot be pulled off its device: its place and size are
@@ -2917,14 +4010,27 @@ mod tests {
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let order: Vec<roxmltree::Node> = doc.descendants().filter(|s| s.has_tag_name("Shape")).collect();
+        let order: Vec<roxmltree::Node> = doc
+            .descendants()
+            .filter(|s| s.has_tag_name("Shape"))
+            .collect();
         let at = |n: roxmltree::Node| order.iter().position(|s| *s == n).unwrap();
-        let named = |prefix: &str| *order.iter().find(|s| s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))).unwrap();
+        let named = |prefix: &str| {
+            *order
+                .iter()
+                .find(|s| s.attribute("NameU").is_some_and(|v| v.starts_with(prefix)))
+                .unwrap()
+        };
         let picture_of = |device: roxmltree::Node| {
             let id = device.attribute("ID").unwrap();
             *order
                 .iter()
-                .find(|s| s.attribute("Type") == Some("Foreign") && cell_of(**s, "PinX").and_then(|c| c.attribute("F")).is_some_and(|f| sheet_refs(f).iter().any(|(sheet, _)| sheet == id)))
+                .find(|s| {
+                    s.attribute("Type") == Some("Foreign")
+                        && cell_of(**s, "PinX")
+                            .and_then(|c| c.attribute("F"))
+                            .is_some_and(|f| sheet_refs(f).iter().any(|(sheet, _)| sheet == id))
+                })
                 .unwrap_or_else(|| panic!("a picture on {id}"))
         };
         let (fw, sw) = (named("Firewall."), named("Core switch."));
@@ -2938,11 +4044,27 @@ mod tests {
         assert!(at(fw_pic) < at(fw), "behind the glyph's device");
         assert!(at(sw_pic) > at(sw), "in front of the card");
         let box_of = sections(fw)[0];
-        assert_eq!(cell_of(box_of, "NoFill").and_then(|c| c.attribute("V")), Some("0"), "filled, so a click there is the device's");
-        assert_eq!(cell_of(box_of, "NoLine").and_then(|c| c.attribute("V")), Some("1"));
-        assert_eq!(cell_of(fw, "FillForegndTrans").and_then(|c| c.attribute("V")), Some("1"), "and the fill is not seen");
+        assert_eq!(
+            cell_of(box_of, "NoFill").and_then(|c| c.attribute("V")),
+            Some("0"),
+            "filled, so a click there is the device's"
+        );
+        assert_eq!(
+            cell_of(box_of, "NoLine").and_then(|c| c.attribute("V")),
+            Some("1")
+        );
+        assert_eq!(
+            cell_of(fw, "FillForegndTrans").and_then(|c| c.attribute("V")),
+            Some("1"),
+            "and the fill is not seen"
+        );
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
-        assert_eq!(read.pages[0].devices.len(), 3, "{:?}", read.pages[0].devices);
+        assert_eq!(
+            read.pages[0].devices.len(),
+            3,
+            "{:?}",
+            read.pages[0].devices
+        );
     }
 
     /// Text in imported artwork is painted with the machine's fonts, as the
@@ -2951,7 +4073,10 @@ mod tests {
     fn text_in_a_picture_is_painted() {
         use base64::Engine as _;
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40"><text x="4" y="30" font-family="sans-serif" font-size="28" fill="#000000">MX-1</text></svg>"##;
-        let url = format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg));
+        let url = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        );
         let png = picture_png(&url).expect("text alone paints");
         let painted = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
         assert!(painted.pixels().iter().filter(|p| p.alpha() > 0).count() > 100);
@@ -2966,7 +4091,14 @@ mod tests {
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).unwrap();
-        let named = |prefix: &str| doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))).unwrap();
+        let named = |prefix: &str| {
+            doc.descendants()
+                .find(|s| {
+                    s.has_tag_name("Shape")
+                        && s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))
+                })
+                .unwrap()
+        };
         let align = |shape: roxmltree::Node| {
             shape
                 .children()
@@ -2976,7 +4108,11 @@ mod tests {
                 .and_then(|c| c.attribute("V").map(str::to_string))
         };
         assert_eq!(align(named("Core switch.")).as_deref(), Some("0"), "left");
-        assert_eq!(align(named("Firewall.")), None, "centred, as the style sheet has it");
+        assert_eq!(
+            align(named("Firewall.")),
+            None,
+            "centred, as the style sheet has it"
+        );
     }
 
     /// Written out so the package can be unzipped and looked at, and — on a
@@ -3009,19 +4145,32 @@ mod tests {
         d.pages.push(second);
         let bytes = to_vsdx(&d).expect("vsdx");
         let pages = part(&bytes, "visio/pages/pages.xml");
-        assert!(pages.contains(r#"Name="Core""#) && pages.contains(r#"Name="Branch""#), "{pages}");
+        assert!(
+            pages.contains(r#"Name="Core""#) && pages.contains(r#"Name="Branch""#),
+            "{pages}"
+        );
         assert!(part(&bytes, "[Content_Types].xml").contains("/visio/pages/page2.xml"));
         assert!(part(&bytes, "visio/pages/_rels/pages.xml.rels").contains(r#"Target="page2.xml""#));
 
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
         assert_eq!(read.pages.len(), 2);
         assert_eq!(read.pages[1].name, "Branch");
-        assert_eq!(read.pages[0].links[0].waypoints, Vec::<[f64; 2]>::new(), "a straight link stays straight");
+        assert_eq!(
+            read.pages[0].links[0].waypoints,
+            Vec::<[f64; 2]>::new(),
+            "a straight link stays straight"
+        );
         let bends = &read.pages[1].links[0].waypoints;
         assert_eq!(bends.len(), 2, "{bends:?}");
         // 192px = 2in; 336px down a 12.75in page is 9.25in up.
-        assert!((bends[0][0] - 2.0).abs() < 1e-3 && (bends[0][1] - 9.25).abs() < 1e-3, "{bends:?}");
-        assert!((bends[1][0] - 9.0).abs() < 1e-3 && (bends[1][1] - 9.25).abs() < 1e-3, "{bends:?}");
+        assert!(
+            (bends[0][0] - 2.0).abs() < 1e-3 && (bends[0][1] - 9.25).abs() < 1e-3,
+            "{bends:?}"
+        );
+        assert!(
+            (bends[1][0] - 9.0).abs() < 1e-3 && (bends[1][1] - 9.25).abs() < 1e-3,
+            "{bends:?}"
+        );
     }
 
     /// A curve is written as the short straight pieces it is drawn with, and
@@ -3046,8 +4195,17 @@ mod tests {
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
         let links = &read.pages[0].links;
         assert_eq!(links.len(), 2);
-        assert_eq!(links[0].waypoints, Vec::<[f64; 2]>::new(), "the curve has no bends");
-        assert_eq!(links[1].waypoints.len(), 2, "a square route keeps its bends: {:?}", links[1].waypoints);
+        assert_eq!(
+            links[0].waypoints,
+            Vec::<[f64; 2]>::new(),
+            "the curve has no bends"
+        );
+        assert_eq!(
+            links[1].waypoints.len(),
+            2,
+            "a square route keeps its bends: {:?}",
+            links[1].waypoints
+        );
     }
 
     /// Widened it: `]]>` may not appear in character data at all, and
@@ -3058,7 +4216,10 @@ mod tests {
     fn a_name_with_xml_in_it_cannot_break_the_file() {
         let mut d = lab();
         d.pages[0].shapes[0].name = "SW <core> & \"edge\" ]]> it's\u{1}\u{b}".into();
-        d.pages[0].shapes[0].data = vec![VisioDatum { label: "Notes\u{0}".into(), value: "two\nlines".into() }];
+        d.pages[0].shapes[0].data = vec![VisioDatum {
+            label: "Notes\u{0}".into(),
+            value: "two\nlines".into(),
+        }];
         d.pages[0].name = "Core \"1\"\u{1f}".into();
         if let Some(link) = d.pages[0].links.first_mut() {
             link.label = "Gi0/1 <-> Gi0/2 & \"trunk\"".into();
@@ -3066,10 +4227,19 @@ mod tests {
         let bytes = to_vsdx(&d).expect("vsdx");
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
-        assert!(page.contains("SW &lt;core&gt; &amp; &quot;edge&quot; ]]&gt; it&apos;s</Text>"), "{page}");
+        assert!(
+            page.contains("SW &lt;core&gt; &amp; &quot;edge&quot; ]]&gt; it&apos;s</Text>"),
+            "{page}"
+        );
         assert!(!page.contains("<core>"));
-        assert!(!page.contains("]]>"), "the CDATA terminator never reaches character data");
-        assert!(page.contains("Gi0/1 &lt;-&gt; Gi0/2 &amp; &quot;trunk&quot;"), "{page}");
+        assert!(
+            !page.contains("]]>"),
+            "the CDATA terminator never reaches character data"
+        );
+        assert!(
+            page.contains("Gi0/1 &lt;-&gt; Gi0/2 &amp; &quot;trunk&quot;"),
+            "{page}"
+        );
         assert!(page.contains(r#"V="two&#10;lines""#), "{page}");
         roxmltree::Document::parse(&page).expect("the page is well-formed XML");
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
@@ -3082,7 +4252,11 @@ mod tests {
         d.pages[0].links.push(link("a", "ghost", ""));
         let bytes = to_vsdx(&d).expect("vsdx");
         let page = part(&bytes, "visio/pages/page1.xml");
-        assert_eq!(page.matches("Type=\"Shape\"").count(), 3, "the ghost link must not be drawn");
+        assert_eq!(
+            page.matches("Type=\"Shape\"").count(),
+            3,
+            "the ghost link must not be drawn"
+        );
         assert_consistent(&bytes);
     }
     /// A styled name is written in its face, size, weight, slant and colour,
@@ -3091,8 +4265,18 @@ mod tests {
     #[test]
     fn a_styled_name_is_written_in_its_font() {
         let mut d = full();
-        d.pages[0].shapes[0].font = Some(VisioFont { face: "Times New Roman".into(), size: 24.0, bold: true, italic: true, color: "#112233".into() });
-        d.pages[0].notes[0].font = Some(VisioFont { face: "Consolas".into(), size: 18.0, ..Default::default() });
+        d.pages[0].shapes[0].font = Some(VisioFont {
+            face: "Times New Roman".into(),
+            size: 24.0,
+            bold: true,
+            italic: true,
+            color: "#112233".into(),
+        });
+        d.pages[0].notes[0].font = Some(VisioFont {
+            face: "Consolas".into(),
+            size: 18.0,
+            ..Default::default()
+        });
         let bytes = to_vsdx(&d).expect("vsdx");
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
@@ -3100,26 +4284,65 @@ mod tests {
         let doc = roxmltree::Document::parse(&page).unwrap();
         let shape_with = |text: &str| {
             doc.descendants()
-                .find(|n| n.has_tag_name("Shape") && n.children().any(|t| t.has_tag_name("Text") && t.descendants().filter(|x| x.is_text()).any(|x| x.text().is_some_and(|x| x.contains(text)))))
+                .find(|n| {
+                    n.has_tag_name("Shape")
+                        && n.children().any(|t| {
+                            t.has_tag_name("Text")
+                                && t.descendants()
+                                    .filter(|x| x.is_text())
+                                    .any(|x| x.text().is_some_and(|x| x.contains(text)))
+                        })
+                })
                 .unwrap_or_else(|| panic!("a shape with {text}"))
         };
-        let row_cells = |shape: roxmltree::Node, ix: &str| -> BTreeMap<String, (String, Option<String>)> {
-            let section = shape.children().find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character")).expect("a Character section");
-            let row = section.children().find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix)).expect("the row");
-            row.children()
-                .filter(|c| c.has_tag_name("Cell"))
-                .map(|c| (c.attribute("N").unwrap().to_string(), (c.attribute("V").unwrap().to_string(), c.attribute("U").map(str::to_string))))
-                .collect()
-        };
+        let row_cells =
+            |shape: roxmltree::Node, ix: &str| -> BTreeMap<String, (String, Option<String>)> {
+                let section = shape
+                    .children()
+                    .find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character"))
+                    .expect("a Character section");
+                let row = section
+                    .children()
+                    .find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix))
+                    .expect("the row");
+                row.children()
+                    .filter(|c| c.has_tag_name("Cell"))
+                    .map(|c| {
+                        (
+                            c.attribute("N").unwrap().to_string(),
+                            (
+                                c.attribute("V").unwrap().to_string(),
+                                c.attribute("U").map(str::to_string),
+                            ),
+                        )
+                    })
+                    .collect()
+            };
         let fw = shape_with("EDGE-FW1");
         let name = row_cells(fw, "0");
-        assert_eq!(name.get("Font").map(|v| v.0.as_str()), Some("Times New Roman"));
+        assert_eq!(
+            name.get("Font").map(|v| v.0.as_str()),
+            Some("Times New Roman")
+        );
         assert_eq!(name.get("Color").map(|v| v.0.as_str()), Some("#112233"));
-        assert_eq!(name.get("Style").map(|v| v.0.as_str()), Some("3"), "bold and italic");
+        assert_eq!(
+            name.get("Style").map(|v| v.0.as_str()),
+            Some("3"),
+            "bold and italic"
+        );
         // 24px is a quarter of an inch, shown as 18pt.
-        assert_eq!(name.get("Size"), Some(&("0.25".to_string(), Some("PT".to_string()))));
-        assert!(row_cells(fw, "1").is_empty(), "the address under the name keeps the default");
-        assert!(page.contains("<cp IX=\"0\"/>EDGE-FW1\n<cp IX=\"1\"/>192.0.2.1</Text>"), "{page}");
+        assert_eq!(
+            name.get("Size"),
+            Some(&("0.25".to_string(), Some("PT".to_string())))
+        );
+        assert!(
+            row_cells(fw, "1").is_empty(),
+            "the address under the name keeps the default"
+        );
+        assert!(
+            page.contains("<cp IX=\"0\"/>EDGE-FW1\n<cp IX=\"1\"/>192.0.2.1</Text>"),
+            "{page}"
+        );
 
         let note = shape_with("Change window");
         let cells = row_cells(note, "0");
@@ -3130,12 +4353,23 @@ mod tests {
         // Every face named is in the document's table of faces.
         let document = part(&bytes, "visio/document.xml");
         for (face, _) in FACES {
-            assert!(document.contains(&format!("<FaceName NameU=\"{face}\"")), "{face} in {document}");
+            assert!(
+                document.contains(&format!("<FaceName NameU=\"{face}\"")),
+                "{face} in {document}"
+            );
         }
 
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
-        let fw = read.pages[0].devices.iter().find(|d| d.label == "EDGE-FW1").expect("the firewall, by its name");
-        assert_eq!(fw.addresses, vec!["192.0.2.1".to_string()], "the caption still reads as the address");
+        let fw = read.pages[0]
+            .devices
+            .iter()
+            .find(|d| d.label == "EDGE-FW1")
+            .expect("the firewall, by its name");
+        assert_eq!(
+            fw.addresses,
+            vec!["192.0.2.1".to_string()],
+            "the caption still reads as the address"
+        );
     }
 
     /// A link's ports are written in their style and its label under them
@@ -3144,41 +4378,85 @@ mod tests {
     #[test]
     fn a_styled_link_label_is_written_in_its_font() {
         let mut d = full();
-        d.pages[0].links[0].port_font = Some(VisioFont { face: "Consolas".into(), bold: true, ..Default::default() });
-        d.pages[0].links[0].label_font = Some(VisioFont { face: "Times New Roman".into(), size: 16.0, color: "#112233".into(), ..Default::default() });
+        d.pages[0].links[0].port_font = Some(VisioFont {
+            face: "Consolas".into(),
+            bold: true,
+            ..Default::default()
+        });
+        d.pages[0].links[0].label_font = Some(VisioFont {
+            face: "Times New Roman".into(),
+            size: 16.0,
+            color: "#112233".into(),
+            ..Default::default()
+        });
         // Only the label styled, on a link with no ports.
         d.pages[0].links[1].source_port = String::new();
         d.pages[0].links[1].target_port = String::new();
         d.pages[0].links[1].label = "Air".into();
-        d.pages[0].links[1].label_font = Some(VisioFont { face: "Arial".into(), ..Default::default() });
+        d.pages[0].links[1].label_font = Some(VisioFont {
+            face: "Arial".into(),
+            ..Default::default()
+        });
         let bytes = to_vsdx(&d).expect("vsdx");
         assert_consistent(&bytes);
         let page = part(&bytes, "visio/pages/page1.xml");
         let doc = roxmltree::Document::parse(&page).expect("the page is well-formed XML");
         let shape_with = |text: &str| {
             doc.descendants()
-                .find(|n| n.has_tag_name("Shape") && n.children().any(|t| t.has_tag_name("Text") && t.descendants().filter(|x| x.is_text()).any(|x| x.text().is_some_and(|x| x.contains(text)))))
+                .find(|n| {
+                    n.has_tag_name("Shape")
+                        && n.children().any(|t| {
+                            t.has_tag_name("Text")
+                                && t.descendants()
+                                    .filter(|x| x.is_text())
+                                    .any(|x| x.text().is_some_and(|x| x.contains(text)))
+                        })
+                })
                 .unwrap_or_else(|| panic!("a shape with {text}"))
         };
         let row = |shape: roxmltree::Node, ix: &str| -> BTreeMap<String, String> {
-            let section = shape.children().find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character")).expect("a Character section");
-            let row = section.children().find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix)).expect("the row");
-            row.children().filter(|c| c.has_tag_name("Cell")).map(|c| (c.attribute("N").unwrap().to_string(), c.attribute("V").unwrap().to_string())).collect()
+            let section = shape
+                .children()
+                .find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character"))
+                .expect("a Character section");
+            let row = section
+                .children()
+                .find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix))
+                .expect("the row");
+            row.children()
+                .filter(|c| c.has_tag_name("Cell"))
+                .map(|c| {
+                    (
+                        c.attribute("N").unwrap().to_string(),
+                        c.attribute("V").unwrap().to_string(),
+                    )
+                })
+                .collect()
         };
         let uplink = shape_with("Uplink");
         let ports = row(uplink, "0");
         assert_eq!(ports.get("Font").map(String::as_str), Some("Consolas"));
         assert_eq!(ports.get("Style").map(String::as_str), Some("1"));
         let label = row(uplink, "1");
-        assert_eq!(label.get("Font").map(String::as_str), Some("Times New Roman"));
+        assert_eq!(
+            label.get("Font").map(String::as_str),
+            Some("Times New Roman")
+        );
         assert_eq!(label.get("Color").map(String::as_str), Some("#112233"));
-        assert!(page.contains("<cp IX=\"0\"/>Gi0/1 &lt;&gt; Te1/0/1\n<cp IX=\"1\"/>Uplink</Text>"), "{page}");
+        assert!(
+            page.contains("<cp IX=\"0\"/>Gi0/1 &lt;&gt; Te1/0/1\n<cp IX=\"1\"/>Uplink</Text>"),
+            "{page}"
+        );
         let air = shape_with("Air");
         assert_eq!(row(air, "0").get("Font").map(String::as_str), Some("Arial"));
         assert!(page.contains("<Text>Air</Text>"), "{page}");
 
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
-        let uplink = read.pages[0].links.iter().find(|l| l.source_port == "Gi0/1").expect("the uplink, by its port");
+        let uplink = read.pages[0]
+            .links
+            .iter()
+            .find(|l| l.source_port == "Gi0/1")
+            .expect("the uplink, by its port");
         assert_eq!(uplink.target_port, "Te1/0/1");
     }
 
@@ -3186,7 +4464,10 @@ mod tests {
     #[test]
     fn an_unstyled_link_has_no_character_section() {
         let page = part(&to_vsdx(&full()).expect("vsdx"), "visio/pages/page1.xml");
-        assert!(page.contains("<Text>Gi0/1 &lt;&gt; Te1/0/1\nUplink</Text>"), "{page}");
+        assert!(
+            page.contains("<Text>Gi0/1 &lt;&gt; Te1/0/1\nUplink</Text>"),
+            "{page}"
+        );
     }
 
     /// A face not on the list, a colour that is not one and a size of
@@ -3195,7 +4476,13 @@ mod tests {
     fn a_font_outside_the_list_changes_nothing() {
         let plain = part(&to_vsdx(&lab()).expect("vsdx"), "visio/pages/page1.xml");
         let mut d = lab();
-        d.pages[0].shapes[0].font = Some(VisioFont { face: "Comic Sans MS\" onload=\"x".into(), size: 0.0, bold: false, italic: false, color: "red".into() });
+        d.pages[0].shapes[0].font = Some(VisioFont {
+            face: "Comic Sans MS\" onload=\"x".into(),
+            size: 0.0,
+            bold: false,
+            italic: false,
+            color: "red".into(),
+        });
         let page = part(&to_vsdx(&d).expect("vsdx"), "visio/pages/page1.xml");
         assert_eq!(page, plain);
         assert!(!page.contains("Comic Sans"));

@@ -47,11 +47,23 @@ mod tests {
     #[test]
     fn a_missing_converter_is_installed_or_explained() {
         use crate::shapeconv::Advice;
-        assert_eq!(advice_for(false, Advice::InstallLibreofficeDraw), Advice::InstallLibreofficeDraw);
-        assert_eq!(advice_for(false, Advice::ReinstallCorelens), Advice::ReinstallCorelens);
+        assert_eq!(
+            advice_for(false, Advice::InstallLibreofficeDraw),
+            Advice::InstallLibreofficeDraw
+        );
+        assert_eq!(
+            advice_for(false, Advice::ReinstallCorelens),
+            Advice::ReinstallCorelens
+        );
         // In the sandbox installing would not help, whatever the system
         // would have said; the page words this one (iconLibrary.advice.storeEdition).
-        for direct in [Advice::InstallLibreofficeDraw, Advice::InstallLibreoffice, Advice::InstallLibvisioTools, Advice::BrewLibvisio, Advice::ReinstallCorelens] {
+        for direct in [
+            Advice::InstallLibreofficeDraw,
+            Advice::InstallLibreoffice,
+            Advice::InstallLibvisioTools,
+            Advice::BrewLibvisio,
+            Advice::ReinstallCorelens,
+        ] {
             assert_eq!(advice_for(true, direct), Advice::StoreEdition);
         }
     }

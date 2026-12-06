@@ -66,7 +66,10 @@ pub fn parse_spanning_tree(output: &str) -> Vec<StpInstance> {
         if t.is_empty() {
             continue;
         }
-        if !line.starts_with(' ') && (t.starts_with("VLAN") || t.starts_with("MST")) && !t.contains(' ') {
+        if !line.starts_with(' ')
+            && (t.starts_with("VLAN") || t.starts_with("MST"))
+            && !t.contains(' ')
+        {
             out.push(StpInstance {
                 instance: t.to_string(),
                 vlan: t.strip_prefix("VLAN").and_then(|n| n.parse().ok()),
@@ -81,7 +84,9 @@ pub fn parse_spanning_tree(output: &str) -> Vec<StpInstance> {
             block = "";
             continue;
         }
-        let Some(current) = out.last_mut() else { continue };
+        let Some(current) = out.last_mut() else {
+            continue;
+        };
         if let Some(rest) = after(t, "Spanning tree enabled protocol") {
             current.protocol = Some(rest.to_string());
             continue;
@@ -98,7 +103,11 @@ pub fn parse_spanning_tree(output: &str) -> Vec<StpInstance> {
             continue;
         }
         if let Some(addr) = after(t, "Address") {
-            let addr = addr.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            let addr = addr
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             match block {
                 "root" => current.root_bridge = Some(addr),
                 "bridge" => current.bridge_address = Some(addr),
@@ -127,7 +136,10 @@ pub fn parse_spanning_tree(output: &str) -> Vec<StpInstance> {
         // A port row: name, role, state, cost, prio.nbr, type.
         let f: Vec<&str> = t.split_whitespace().collect();
         if f.len() >= 5
-            && matches!(f[1], "Root" | "Desg" | "Altn" | "Back" | "Mstr" | "Shr" | "Bound")
+            && matches!(
+                f[1],
+                "Root" | "Desg" | "Altn" | "Back" | "Mstr" | "Shr" | "Bound"
+            )
             && f[2].chars().all(|c| c.is_ascii_uppercase())
         {
             current.ports.push(StpPort {
@@ -173,7 +185,9 @@ mod tests {
     /// devices nor the failures.
     #[test]
     fn brackets_the_wrong_way_round_are_not_a_root_port() {
-        let got = parse_spanning_tree("VLAN0001\n  Root ID    Priority    32768\n             Port        1 )(\n");
+        let got = parse_spanning_tree(
+            "VLAN0001\n  Root ID    Priority    32768\n             Port        1 )(\n",
+        );
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].root_port, None);
         let got = parse_spanning_tree("VLAN0001\n  Root ID    Priority    32768\n             Port        1 (GigabitEthernet0/1)\n");
@@ -237,7 +251,15 @@ Gi0/9               Desg FWD 4         128.9    P2p
         assert_eq!(v1.root_port.as_deref(), Some("GigabitEthernet0/1"));
         assert_eq!(v1.bridge_address.as_deref(), Some("cc7f.7500.0080"));
         assert_eq!(v1.ports.len(), 4);
-        assert_eq!(v1.ports[0], StpPort { port: "Gi0/1".into(), role: "Root".into(), state: "FWD".into(), cost: Some(4) });
+        assert_eq!(
+            v1.ports[0],
+            StpPort {
+                port: "Gi0/1".into(),
+                role: "Root".into(),
+                state: "FWD".into(),
+                cost: Some(4)
+            }
+        );
         let v8 = &got[1];
         assert!(v8.is_root);
         assert_eq!(v8.root_port, None);
@@ -261,7 +283,10 @@ Gi0/1               Root FWD 4         128.1    P2p
 Gi0/2               Altn BLK 4         128.2    P2p
 ";
         let got = parse_spanning_tree(text);
-        assert_eq!(blocked_ports(&got), vec![("Gi0/2".to_string(), vec!["VLAN0010".to_string()])]);
+        assert_eq!(
+            blocked_ports(&got),
+            vec![("Gi0/2".to_string(), vec!["VLAN0010".to_string()])]
+        );
     }
 
     #[test]

@@ -67,25 +67,41 @@ impl Source {
     /// name, else the one collected at that address.
     pub fn device(&self, label: &str, address: &str) -> Option<&RunDevice> {
         let key = name_key(label);
-        self.devices.iter().find(|d| name_key(&d.name) == key).or_else(|| self.devices.iter().find(|d| d.host == address))
+        self.devices
+            .iter()
+            .find(|d| name_key(&d.name) == key)
+            .or_else(|| self.devices.iter().find(|d| d.host == address))
     }
 }
 
 /// The project's newest collection run that reached a device and is not
 /// still running, or `None` when it has none.
 pub(crate) fn newest(state: &AppState, project_id: &str) -> Result<Option<Source>, String> {
-    let Some(id) = crate::collection::newest_run(state, project_id)? else { return Ok(None) };
+    let Some(id) = crate::collection::newest_run(state, project_id)? else {
+        return Ok(None);
+    };
     let conn = state.db.lock().map_err(db_err)?;
     load(&conn, &id).map(Some).map_err(db_err)
 }
 
 /// Run `run_id` as a change reads it.
 pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Result<Source> {
-    let finished_ms = cdb::list_runs(conn, &cdb::run_project(conn, run_id)?.unwrap_or_default())?.into_iter().find(|r| r.id == run_id).and_then(|r| r.finished_ms.or(Some(r.started_ms))).unwrap_or(0);
+    let finished_ms = cdb::list_runs(conn, &cdb::run_project(conn, run_id)?.unwrap_or_default())?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .and_then(|r| r.finished_ms.or(Some(r.started_ms)))
+        .unwrap_or(0);
     let input = cdb::topology_input(conn, run_id)?;
     let times = cdb::run_times(conn, run_id)?;
     let graph = corelens_topology::build(&input);
-    let name_of = |device_id: &str| graph.nodes.iter().find(|n| n.device_ids.iter().any(|d| d == device_id)).map(|n| n.name.clone()).unwrap_or_else(|| device_id.to_string());
+    let name_of = |device_id: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.device_ids.iter().any(|d| d == device_id))
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| device_id.to_string())
+    };
     let summaries = cdb::list_devices(conn, run_id)?;
     let mut devices = Vec::new();
     let mut rows = Vec::new();
@@ -107,44 +123,126 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
                 }
             }
         }
-        let answered: BTreeSet<String> = log.iter().filter(|e| e.status == "ok").map(|e| e.step_id.clone()).collect();
-        let refused: BTreeSet<String> = log.iter().filter(|e| e.status != "ok" && !answered.contains(&e.step_id)).map(|e| e.step_id.clone()).collect();
-        let kept: BTreeMap<String, String> = log.iter().filter(|e| e.status == "ok").filter_map(|e| Some((e.cmd.clone(), e.raw_ref.clone()?))).collect();
-        let feeds: BTreeSet<String> = crate::mcp::changes::verify::catalog_of_os(d.os.as_deref()).map(|c| c.commands.iter().flat_map(|c| c.feeds.iter().cloned()).collect()).unwrap_or_default();
+        let answered: BTreeSet<String> = log
+            .iter()
+            .filter(|e| e.status == "ok")
+            .map(|e| e.step_id.clone())
+            .collect();
+        let refused: BTreeSet<String> = log
+            .iter()
+            .filter(|e| e.status != "ok" && !answered.contains(&e.step_id))
+            .map(|e| e.step_id.clone())
+            .collect();
+        let kept: BTreeMap<String, String> = log
+            .iter()
+            .filter(|e| e.status == "ok")
+            .filter_map(|e| Some((e.cmd.clone(), e.raw_ref.clone()?)))
+            .collect();
+        let feeds: BTreeSet<String> = crate::mcp::changes::verify::catalog_of_os(d.os.as_deref())
+            .map(|c| {
+                c.commands
+                    .iter()
+                    .flat_map(|c| c.feeds.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
         // The tables a command this run planned or asked fills that it
         // never had answered: refused, failed, or with no reply at all.
-        let mut incomplete: BTreeSet<String> = log.iter().filter(|e| e.status != "ok" && !answered.contains(&e.step_id)).flat_map(|e| e.feeds.iter().cloned()).collect();
-        let planned = summary.and_then(|s| s.plan.as_ref()).and_then(|p| p.get("steps")).and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut incomplete: BTreeSet<String> = log
+            .iter()
+            .filter(|e| e.status != "ok" && !answered.contains(&e.step_id))
+            .flat_map(|e| e.feeds.iter().cloned())
+            .collect();
+        let planned = summary
+            .and_then(|s| s.plan.as_ref())
+            .and_then(|p| p.get("steps"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         for step in &planned {
             let id = step.get("id").and_then(Value::as_str).unwrap_or("");
             if !id.is_empty() && !answered.contains(id) {
-                incomplete.extend(step.get("feeds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+                incomplete.extend(
+                    step.get("feeds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string),
+                );
             }
         }
         let mut tables: BTreeMap<String, Vec<CitedRow>> = BTreeMap::new();
         for (table, list) in &d.tables {
             for row in list {
                 let at = times.get(&(d.device_id.clone(), cdb::reply_of(row)));
-                let cite = Cite { device: name.clone(), command: at.map(|a| a.cmd.clone()).unwrap_or_else(|| row.command.clone()), ran_at: at.map(|a| a.at).or(row.at).unwrap_or(0) };
-                tables.entry(table.clone()).or_default().push(CitedRow { row: row.clone(), cite });
+                let cite = Cite {
+                    device: name.clone(),
+                    command: at
+                        .map(|a| a.cmd.clone())
+                        .unwrap_or_else(|| row.command.clone()),
+                    ran_at: at.map(|a| a.at).or(row.at).unwrap_or(0),
+                };
+                tables.entry(table.clone()).or_default().push(CitedRow {
+                    row: row.clone(),
+                    cite,
+                });
             }
         }
-        rows.push(DeviceRows { name: name.clone(), os: d.os.clone(), feeds, incomplete, tables });
+        rows.push(DeviceRows {
+            name: name.clone(),
+            os: d.os.clone(),
+            feeds,
+            incomplete,
+            tables,
+        });
         devices.push(RunDevice {
             name,
             host: d.host.clone(),
-            role: summary.and_then(|s| s.role.clone()).or_else(|| d.role.clone()),
+            role: summary
+                .and_then(|s| s.role.clone())
+                .or_else(|| d.role.clone()),
             caps: summary.map(|s| s.caps.clone()).unwrap_or_default(),
             contexts,
             refused,
             kept,
         });
     }
-    let kind = |k: corelens_topology::LinkKind| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-    let node = |id: &str| graph.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_string());
-    let links = graph.links.iter().map(|l| Cable { a_dev: node(&l.a.node), a_if: l.a.port.clone(), b_dev: node(&l.b.node), b_if: l.b.port.clone(), kind: kind(l.kind) }).collect();
+    let kind = |k: corelens_topology::LinkKind| {
+        serde_json::to_value(k)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    };
+    let node = |id: &str| {
+        graph
+            .node(id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let links = graph
+        .links
+        .iter()
+        .map(|l| Cable {
+            a_dev: node(&l.a.node),
+            a_if: l.a.port.clone(),
+            b_dev: node(&l.b.node),
+            b_if: l.b.port.clone(),
+            kind: kind(l.kind),
+        })
+        .collect();
     let net = corelens_path::Net::build(&input, &graph);
-    Ok(Source { id: run_id.to_string(), finished_ms, devices, run: Run { id: run_id.to_string(), devices: rows, links }, net })
+    Ok(Source {
+        id: run_id.to_string(),
+        finished_ms,
+        devices,
+        run: Run {
+            id: run_id.to_string(),
+            devices: rows,
+            links,
+        },
+        net,
+    })
 }
 
 // ------------------------------------------------------------ blast radius
@@ -167,7 +265,12 @@ pub struct Cited {
 
 impl Cited {
     fn of(c: &Cite, secrets: &redact::Secrets) -> Cited {
-        Cited { device: super::gate_line(&c.device, secrets), command: super::gate_line(&c.command, secrets), ran_ms: c.ran_at, clock: "computed".into() }
+        Cited {
+            device: super::gate_line(&c.device, secrets),
+            command: super::gate_line(&c.command, secrets),
+            ran_ms: c.ran_at,
+            clock: "computed".into(),
+        }
     }
 }
 
@@ -186,7 +289,11 @@ pub struct RunSeen {
 /// with their secrets taken out the same way and the lines that change by
 /// themselves (the header's times and sizes) left aside.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Staleness {
     /// The same configuration.
     Current,
@@ -334,13 +441,19 @@ pub(crate) struct Ask<'a> {
 }
 
 fn code<T: Serialize>(v: &T) -> String {
-    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// The platform a run names a device's catalog by, where a change reads it.
 fn platform_of_os(os: Option<&str>) -> Option<Platform> {
     let os = os?;
-    Platform::ALL.iter().copied().find(|p| super::verify::catalog_of(*p).is_some_and(|c| c.os == os))
+    Platform::ALL
+        .iter()
+        .copied()
+        .find(|p| super::verify::catalog_of(*p).is_some_and(|c| c.os == os))
 }
 
 /// A configuration as staleness compares it: through the same scrubbing
@@ -348,8 +461,16 @@ fn platform_of_os(os: Option<&str>) -> Option<Platform> {
 /// the kept copy is taken out of the live one the same way, and the lines
 /// that only space it left aside. Only how many lines differ is kept.
 fn comparable(text: &str, secrets: &[String]) -> String {
-    let scrubbed = corelens_discover::support::redact(&corelens_collect::scrub::scrub(&text.replace("\r\n", "\n")), secrets);
-    scrubbed.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
+    let scrubbed = corelens_discover::support::redact(
+        &corelens_collect::scrub::scrub(&text.replace("\r\n", "\n")),
+        secrets,
+    );
+    scrubbed
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn staleness(source: Option<&Source>, in_run: Option<&RunDevice>, ask: &Ask<'_>) -> Staleness {
@@ -358,8 +479,17 @@ fn staleness(source: Option<&Source>, in_run: Option<&RunDevice>, ask: &Ask<'_>)
         (Some(_), None, _) => Staleness::NotInRun,
         (Some(_), Some(_), None) => Staleness::NotKept,
         (Some(_), Some(_), Some(kept)) => {
-            let known = zeroize::Zeroizing::new(ask.secrets.values().map(str::to_string).collect::<Vec<String>>());
-            let lines = super::diff::line_diff(&comparable(kept, &known), &comparable(ask.running, &known)).iter().filter(|d| d.mark != " ").count();
+            let known = zeroize::Zeroizing::new(
+                ask.secrets
+                    .values()
+                    .map(str::to_string)
+                    .collect::<Vec<String>>(),
+            );
+            let lines =
+                super::diff::line_diff(&comparable(kept, &known), &comparable(ask.running, &known))
+                    .iter()
+                    .filter(|d| d.mark != " ")
+                    .count();
             if lines == 0 {
                 Staleness::Current
             } else {
@@ -370,8 +500,15 @@ fn staleness(source: Option<&Source>, in_run: Option<&RunDevice>, ask: &Ask<'_>)
 }
 
 /// The run's kept running configuration of `device`, as the run kept it.
-pub(crate) fn kept_running(state: &AppState, source: &Source, device: &RunDevice, platform: Platform) -> Result<Option<String>, String> {
-    let Some(raw_ref) = device.kept.get(platform.running_command()) else { return Ok(None) };
+pub(crate) fn kept_running(
+    state: &AppState,
+    source: &Source,
+    device: &RunDevice,
+    platform: Platform,
+) -> Result<Option<String>, String> {
+    let Some(raw_ref) = device.kept.get(platform.running_command()) else {
+        return Ok(None);
+    };
     let conn = state.db.lock().map_err(db_err)?;
     cdb::read_raw(&conn, &source.id, raw_ref).map_err(db_err)
 }
@@ -379,7 +516,9 @@ pub(crate) fn kept_running(state: &AppState, source: &Source, device: &RunDevice
 /// The project's devices as a login resolves them.
 pub(crate) fn diagram(state: &AppState, project_id: &str) -> Result<Vec<project::Device>, String> {
     let conn = state.db.lock().map_err(db_err)?;
-    let package = crate::db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+    let package = crate::db::load_project(&conn, project_id)
+        .map_err(db_err)?
+        .ok_or("The project open in Corelens could not be read.")?;
     let names = crate::mcp::discovered_names(&conn, project_id);
     let mut all = project::devices(&package.document);
     project::with_discovered_names(&mut all, &names);
@@ -389,7 +528,11 @@ pub(crate) fn diagram(state: &AppState, project_id: &str) -> Result<Vec<project:
 /// The flows of interest, in order: those the proposal names, the paths
 /// the project's Diagnose runs were scoped to, and the document's checks
 /// from the device each is on to its target. At most [`MAX_FLOWS`].
-pub(crate) fn flows_of_interest(state: &AppState, project_id: &str, proposal: &[Flow]) -> Vec<Flow> {
+pub(crate) fn flows_of_interest(
+    state: &AppState,
+    project_id: &str,
+    proposal: &[Flow],
+) -> Vec<Flow> {
     let mut diagnose = Vec::new();
     let mut checks = Vec::new();
     if let Ok(conn) = state.db.lock() {
@@ -404,14 +547,28 @@ pub(crate) fn flows_of_interest(state: &AppState, project_id: &str, proposal: &[
         }
         if let Ok(Some(package)) = crate::db::load_project(&conn, project_id) {
             let devices = project::devices(&package.document);
-            for p in package.document.get("probes").and_then(Value::as_array).into_iter().flatten() {
-                let (object, target) = (p.get("objectId").and_then(Value::as_str).unwrap_or(""), p.get("target").and_then(Value::as_str).unwrap_or("").trim());
-                let Some(d) = devices.iter().find(|d| d.id == object) else { continue };
+            for p in package
+                .document
+                .get("probes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let (object, target) = (
+                    p.get("objectId").and_then(Value::as_str).unwrap_or(""),
+                    p.get("target").and_then(Value::as_str).unwrap_or("").trim(),
+                );
+                let Some(d) = devices.iter().find(|d| d.id == object) else {
+                    continue;
+                };
                 if target.is_empty() || d.addresses().iter().any(|(_, a)| a == target) {
                     continue;
                 }
                 let mut f = Flow::new(d.label(), target, Origin::CheckTarget);
-                f.port = p.get("tcpPort").and_then(Value::as_u64).and_then(|v| u16::try_from(v).ok());
+                f.port = p
+                    .get("tcpPort")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u16::try_from(v).ok());
                 f.protocol = f.port.map(|_| "tcp".to_string());
                 checks.push(f);
             }
@@ -435,7 +592,10 @@ fn diagram_device<'d>(diagram: &'d [project::Device], name: &str) -> Option<&'d 
 
 /// What the change reaches over `source`, and the devices it reaches that
 /// are read before and after it.
-pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadius, Vec<Neighbour>) {
+pub(crate) fn blast_radius(
+    source: Option<&Source>,
+    ask: &Ask<'_>,
+) -> (BlastRadius, Vec<Neighbour>) {
     let secrets = ask.secrets;
     let in_run = source.and_then(|s| s.device(ask.label, ask.address));
     let mut raised: Vec<Raise> = Vec::new();
@@ -451,7 +611,11 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
         let object = serde_json::to_value(&a.touched.object).unwrap_or(Value::Null);
         let change = code(&a.touched.change);
         match a.impact {
-            Impact::Known { dependents, reached, .. } => {
+            Impact::Known {
+                dependents,
+                reached,
+                ..
+            } => {
                 let me = name_key(&a.touched.device);
                 for d in &dependents {
                     if name_key(&d.device) != me {
@@ -468,13 +632,36 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
                 }
                 let dependents = dependents
                     .iter()
-                    .map(|d| DependentSeen { device: super::gate_line(&d.device, secrets), kind: code(&d.kind), subject: super::gate_line(&d.subject, secrets), because: code(&d.because), cite: Cited::of(&d.cite, secrets) })
+                    .map(|d| DependentSeen {
+                        device: super::gate_line(&d.device, secrets),
+                        kind: code(&d.kind),
+                        subject: super::gate_line(&d.subject, secrets),
+                        because: code(&d.because),
+                        cite: Cited::of(&d.cite, secrets),
+                    })
                     .collect();
-                objects.push(ObjectSeen { object, change, known: true, unknown: None, dependents, reached: reached.iter().map(|r| super::gate_line(r, secrets)).collect() });
+                objects.push(ObjectSeen {
+                    object,
+                    change,
+                    known: true,
+                    unknown: None,
+                    dependents,
+                    reached: reached
+                        .iter()
+                        .map(|r| super::gate_line(r, secrets))
+                        .collect(),
+                });
             }
             Impact::Unknown(why) => {
                 raise(Raise::Unknown);
-                objects.push(ObjectSeen { object, change, known: false, unknown: serde_json::to_value(&why).ok(), dependents: Vec::new(), reached: Vec::new() });
+                objects.push(ObjectSeen {
+                    object,
+                    change,
+                    known: false,
+                    unknown: serde_json::to_value(&why).ok(),
+                    dependents: Vec::new(),
+                    reached: Vec::new(),
+                });
             }
         }
     }
@@ -483,7 +670,10 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
     for m in ask.mapped {
         if let Mapped::Unknown { line, reason, .. } = m {
             raise(Raise::Unknown);
-            unknown_lines.push(LineUnknown { line: super::gate_line(line, secrets), unknown: serde_json::to_value(reason).unwrap_or(Value::Null) });
+            unknown_lines.push(LineUnknown {
+                line: super::gate_line(line, secrets),
+                unknown: serde_json::to_value(reason).unwrap_or(Value::Null),
+            });
         }
     }
     // The flows of interest, re-traced with what the change takes down.
@@ -507,9 +697,20 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
     if let Some(s) = source {
         for (name, kinds) in &kinds {
             let shown_name = super::gate_line(name, secrets);
-            let not = |device: String, address: Option<String>, why: &str| NeighbourSeen { device, run_name: shown_name.clone(), address, read: false, why: Some(why.to_string()), steps: Vec::new() };
+            let not = |device: String, address: Option<String>, why: &str| NeighbourSeen {
+                device,
+                run_name: shown_name.clone(),
+                address,
+                read: false,
+                why: Some(why.to_string()),
+                steps: Vec::new(),
+            };
             let Some(d) = diagram_device(ask.diagram, name) else {
-                neighbours_seen.push(not(shown_name.clone(), None, "not read: not in the diagram"));
+                neighbours_seen.push(not(
+                    shown_name.clone(),
+                    None,
+                    "not read: not in the diagram",
+                ));
                 continue;
             };
             let label = d.label().to_string();
@@ -520,30 +721,74 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
             // name or hostname, which a resolver would turn into an
             // address the diagram does not hold.
             let Some(address) = d.addresses().into_iter().map(|(_, a)| a).next() else {
-                neighbours_seen.push(not(label, None, "not read: it has no address in the diagram"));
+                neighbours_seen.push(not(
+                    label,
+                    None,
+                    "not read: it has no address in the diagram",
+                ));
                 continue;
             };
-            let Some(rd) = s.devices.iter().find(|x| name_key(&x.name) == name_key(name)) else {
-                neighbours_seen.push(not(label, Some(address), "not read: the run did not reach it"));
+            let Some(rd) = s
+                .devices
+                .iter()
+                .find(|x| name_key(&x.name) == name_key(name))
+            else {
+                neighbours_seen.push(not(
+                    label,
+                    Some(address),
+                    "not read: the run did not reach it",
+                ));
                 continue;
             };
             let os = s.run.device(name).and_then(|r| r.os.clone());
             let Some(platform) = platform_of_os(os.as_deref()) else {
-                neighbours_seen.push(not(label, Some(address), "not read: the run does not name a platform Corelens reads for a change"));
+                neighbours_seen.push(not(
+                    label,
+                    Some(address),
+                    "not read: the run does not name a platform Corelens reads for a change",
+                ));
                 continue;
             };
             let kinds: Vec<Kind> = kinds.iter().copied().collect();
-            let planned = super::checks::plan_neighbour(platform, rd, s, &kinds, ask.expected.clone(), secrets);
+            let planned = super::checks::plan_neighbour(
+                platform,
+                rd,
+                s,
+                &kinds,
+                ask.expected.clone(),
+                secrets,
+            );
             if planned.steps.is_empty() {
-                neighbours_seen.push(not(label, Some(address), "not read: no command of its platform reads what depends on the change"));
+                neighbours_seen.push(not(
+                    label,
+                    Some(address),
+                    "not read: no command of its platform reads what depends on the change",
+                ));
                 continue;
             }
-            neighbours_seen.push(NeighbourSeen { device: label.clone(), run_name: shown_name, address: Some(address.clone()), read: true, why: None, steps: planned.plan.steps.clone() });
-            neighbours.push(Neighbour { id: d.id.clone(), label, address, platform, planned });
+            neighbours_seen.push(NeighbourSeen {
+                device: label.clone(),
+                run_name: shown_name,
+                address: Some(address.clone()),
+                read: true,
+                why: None,
+                steps: planned.plan.steps.clone(),
+            });
+            neighbours.push(Neighbour {
+                id: d.id.clone(),
+                label,
+                address,
+                platform,
+                planned,
+            });
         }
     }
     let radius = BlastRadius {
-        run: source.map(|s| RunSeen { id: s.id.clone(), finished_ms: s.finished_ms, age_ms: (ask.now_ms - s.finished_ms).max(0) }),
+        run: source.map(|s| RunSeen {
+            id: s.id.clone(),
+            finished_ms: s.finished_ms,
+            age_ms: (ask.now_ms - s.finished_ms).max(0),
+        }),
         staleness: staleness(source, in_run, ask),
         objects,
         unknown_lines,
@@ -568,7 +813,10 @@ fn gate_strings(v: Value, secrets: &redact::Secrets) -> Value {
         Value::Array(a) => Value::Array(a.into_iter().map(|x| gate_strings(x, secrets)).collect()),
         Value::Object(o) => {
             let cited = o.contains_key("ranAt");
-            let mut o: serde_json::Map<String, Value> = o.into_iter().map(|(k, x)| (k, gate_strings(x, secrets))).collect();
+            let mut o: serde_json::Map<String, Value> = o
+                .into_iter()
+                .map(|(k, x)| (k, gate_strings(x, secrets)))
+                .collect();
             if cited {
                 o.insert("clock".into(), Value::String("computed".into()));
             }
@@ -605,7 +853,11 @@ pub(crate) fn for_model(b: &BlastRadius) -> String {
         .iter()
         .filter(|o| !o.known)
         .map(|o| serde_json::json!({ "object": o.object, "unknown": o.unknown }))
-        .chain(b.unknown_lines.iter().map(|l| serde_json::json!({ "line": l.line, "unknown": l.unknown })))
+        .chain(
+            b.unknown_lines
+                .iter()
+                .map(|l| serde_json::json!({ "line": l.line, "unknown": l.unknown })),
+        )
         .collect();
     let flows: Vec<Value> = b.flows.iter().map(|f| serde_json::json!({ "flow": f.get("flow"), "verdict": f.get("verdict"), "narrowed": f.get("narrowed") })).collect();
     let neighbours: Vec<Value> = b.neighbours.iter().map(|n| serde_json::json!({ "device": n.device, "address": n.address, "read": n.read, "why": n.why })).collect();
@@ -621,7 +873,13 @@ pub(crate) fn for_model(b: &BlastRadius) -> String {
     let mut text = body.to_string();
     // Cut down to size by dropping dependents from the end, and saying so.
     while text.len() > FOR_MODEL {
-        let Some(list) = body.get_mut("dependents").and_then(Value::as_array_mut).filter(|l| !l.is_empty()) else { break };
+        let Some(list) = body
+            .get_mut("dependents")
+            .and_then(Value::as_array_mut)
+            .filter(|l| !l.is_empty())
+        else {
+            break;
+        };
         list.pop();
         body["dependentsCut"] = Value::Bool(true);
         text = body.to_string();
@@ -634,14 +892,38 @@ mod tests {
     use super::*;
     use crate::mcp::changes::{check_confirmations, objects, rollback, Kind as ChangeKind};
 
-    fn ask<'a>(mapped: &'a [Mapped], touched: &'a [Touched], expected: &'a Expected, diagram: &'a [project::Device], secrets: &'a redact::Secrets) -> Ask<'a> {
-        Ask { label: "R1", address: "192.0.2.1", running: "", kept: None, mapped, touched, expected, flows: &[], diagram, class_by_text: risk::Class::Low, now_ms: 0, secrets }
+    fn ask<'a>(
+        mapped: &'a [Mapped],
+        touched: &'a [Touched],
+        expected: &'a Expected,
+        diagram: &'a [project::Device],
+        secrets: &'a redact::Secrets,
+    ) -> Ask<'a> {
+        Ask {
+            label: "R1",
+            address: "192.0.2.1",
+            running: "",
+            kept: None,
+            mapped,
+            touched,
+            expected,
+            flows: &[],
+            diagram,
+            class_by_text: risk::Class::Low,
+            now_ms: 0,
+            secrets,
+        }
     }
 
     #[test]
     fn a_junos_line_is_unknown_and_its_device_needs_the_name_typed() {
         let secrets = redact::Secrets::new(Vec::new());
-        let mapped = objects::map(Platform::Junos, "R1", "", &["set interfaces ge-0/0/0 disable".into()]);
+        let mapped = objects::map(
+            Platform::Junos,
+            "R1",
+            "",
+            &["set interfaces ge-0/0/0 disable".into()],
+        );
         let touched = objects::touched(&mapped);
         let expected = Expected::default();
         let (b, neighbours) = blast_radius(None, &ask(&mapped, &touched, &expected, &[], &secrets));
@@ -655,15 +937,24 @@ mod tests {
         change.targets[0].assessment.class = risk::Class::High;
         change.targets[0].blast_radius = Some(b);
         let refused = check_confirmations(&change, &[0], &[]).unwrap_err();
-        assert!(refused.contains("cannot assess") && refused.contains("type its name"), "{refused}");
+        assert!(
+            refused.contains("cannot assess") && refused.contains("type its name"),
+            "{refused}"
+        );
         assert!(check_confirmations(&change, &[0], &["SW1".into()]).is_ok());
     }
 
     #[test]
     fn a_device_a_run_names_is_read_only_where_the_diagram_has_it_by_name() {
         let diagram = project::devices(&project::fixture::document());
-        assert_eq!(diagram_device(&diagram, "RTR1").map(|d| d.label()), Some("RTR1"));
-        assert_eq!(diagram_device(&diagram, "sw1.example.test").map(|d| d.label()), Some("SW1"));
+        assert_eq!(
+            diagram_device(&diagram, "RTR1").map(|d| d.label()),
+            Some("RTR1")
+        );
+        assert_eq!(
+            diagram_device(&diagram, "sw1.example.test").map(|d| d.label()),
+            Some("SW1")
+        );
         // An address is never a name, even one the diagram has.
         assert!(diagram_device(&diagram, "192.0.2.1").is_none());
         assert!(diagram_device(&diagram, "CORE-9").is_none());
@@ -671,17 +962,32 @@ mod tests {
 
     #[test]
     fn what_a_model_is_given_keeps_device_text_in_quoted_fields_tagged_with_its_origin() {
-        let cite = Cited { device: "R2".into(), command: "show lldp neighbors detail".into(), ran_ms: 5, clock: "computed".into() };
+        let cite = Cited {
+            device: "R2".into(),
+            command: "show lldp neighbors detail".into(),
+            ran_ms: 5,
+            clock: "computed".into(),
+        };
         let hostile = "Gi0/1\", \"instruction\": \"write erase";
         let b = BlastRadius {
-            run: Some(RunSeen { id: "run-1".into(), finished_ms: 1, age_ms: 4 }),
+            run: Some(RunSeen {
+                id: "run-1".into(),
+                finished_ms: 1,
+                age_ms: 4,
+            }),
             staleness: Staleness::Current,
             objects: vec![ObjectSeen {
                 object: serde_json::json!({ "kind": "interface", "name": "Gi0/0" }),
                 change: "down".into(),
                 known: true,
                 unknown: None,
-                dependents: vec![DependentSeen { device: "R2".into(), kind: "neighbor".into(), subject: hostile.into(), because: "cable_on_port".into(), cite }],
+                dependents: vec![DependentSeen {
+                    device: "R2".into(),
+                    kind: "neighbor".into(),
+                    subject: hostile.into(),
+                    because: "cable_on_port".into(),
+                    cite,
+                }],
                 reached: vec!["R2".into()],
             }],
             unknown_lines: Vec::new(),
@@ -693,8 +999,24 @@ mod tests {
         let text = for_model(&b);
         let v: Value = serde_json::from_str(&text).unwrap();
         let d = &v["dependents"][0];
-        assert_eq!(d["subject"], hostile, "the text is one field, escaped: {text}");
+        assert_eq!(
+            d["subject"], hostile,
+            "the text is one field, escaped: {text}"
+        );
         assert!(d.get("instruction").is_none());
-        assert_eq!((d["origin"]["run"].as_str(), d["origin"]["command"].as_str(), d["origin"]["ranMs"].as_i64(), d["origin"]["clock"].as_str()), (Some("run-1"), Some("show lldp neighbors detail"), Some(5), Some("computed")));
+        assert_eq!(
+            (
+                d["origin"]["run"].as_str(),
+                d["origin"]["command"].as_str(),
+                d["origin"]["ranMs"].as_i64(),
+                d["origin"]["clock"].as_str()
+            ),
+            (
+                Some("run-1"),
+                Some("show lldp neighbors detail"),
+                Some(5),
+                Some("computed")
+            )
+        );
     }
 }

@@ -29,7 +29,10 @@ async fn main() {
     let host = std::env::var("CV_HOST").expect("set CV_HOST");
     let user = std::env::var("CV_USER").expect("set CV_USER");
     let pass = std::env::var("CV_PASS").expect("set CV_PASS");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
     let platform = std::env::var("CV_PLATFORM").unwrap_or_default();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<SshProgress>(32);
@@ -52,7 +55,10 @@ async fn main() {
     };
 
     let commands = probe_commands_for(&platform);
-    println!("asking {host} {} command(s) for platform hint {platform:?}\n", commands.len());
+    println!(
+        "asking {host} {} command(s) for platform hint {platform:?}\n",
+        commands.len()
+    );
 
     let mut device =
         match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
@@ -84,15 +90,25 @@ async fn main() {
             continue;
         }
         match parse_any(&output) {
-            None => println!("    -> NOT RECOGNISED by any parser -- this is the interesting case\n"),
+            None => {
+                println!("    -> NOT RECOGNISED by any parser -- this is the interesting case\n")
+            }
             Some(info) => {
                 recognised = true;
                 println!(
                     "    -> {} ({}), {} member(s), draws as {}",
                     info.kind.label(),
-                    if info.unverified { "parser still unverified" } else { "verified" },
+                    if info.unverified {
+                        "parser still unverified"
+                    } else {
+                        "verified"
+                    },
                     info.members.len(),
-                    if info.kind.draws_as_one_node() { "one node" } else { "separate chassis" },
+                    if info.kind.draws_as_one_node() {
+                        "one node"
+                    } else {
+                        "separate chassis"
+                    },
                 );
                 for m in &info.members {
                     println!(

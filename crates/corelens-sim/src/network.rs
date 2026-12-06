@@ -247,9 +247,14 @@ pub fn rewrite_addresses(text: &str, pairs: &[(String, String)]) -> String {
             let after = rest[i + from.len()..].chars().next();
             let after2 = rest[i + from.len()..].chars().nth(1);
             let joined_before = before.is_some_and(|c| c.is_ascii_digit() || c == '.');
-            let joined_after = after.is_some_and(|c| c.is_ascii_digit()) || (after == Some('.') && after2.is_some_and(|c| c.is_ascii_digit()));
+            let joined_after = after.is_some_and(|c| c.is_ascii_digit())
+                || (after == Some('.') && after2.is_some_and(|c| c.is_ascii_digit()));
             result.push_str(&rest[..i]);
-            result.push_str(if joined_before || joined_after { from } else { to });
+            result.push_str(if joined_before || joined_after {
+                from
+            } else {
+                to
+            });
             rest = &rest[i + from.len()..];
         }
         result.push_str(rest);
@@ -265,13 +270,21 @@ fn read(path: &Path) -> Result<String, LoadError> {
 fn replies_in(dir: &Path) -> Result<BTreeMap<String, String>, LoadError> {
     let mut replies = BTreeMap::new();
     let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io(dir.to_path_buf(), e))?;
-    let mut files: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .collect();
     files.sort();
     for path in files {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         let Some(key) = file_slug(name) else { continue };
         if replies.insert(key.clone(), read(&path)?).is_some() {
-            return Err(LoadError::Invalid(format!("{}: two files answer `{key}`", dir.display())));
+            return Err(LoadError::Invalid(format!(
+                "{}: two files answer `{key}`",
+                dir.display()
+            )));
         }
     }
     Ok(replies)
@@ -281,20 +294,36 @@ impl Network {
     pub fn load(root: impl AsRef<Path>) -> Result<Network, LoadError> {
         let root = root.as_ref().to_path_buf();
         let path = root.join("network.yaml");
-        let spec: NetworkSpec = serde_yaml_ng::from_str(&read(&path)?).map_err(|e| LoadError::Yaml(path.clone(), e.to_string()))?;
+        let spec: NetworkSpec = serde_yaml_ng::from_str(&read(&path)?)
+            .map_err(|e| LoadError::Yaml(path.clone(), e.to_string()))?;
         if spec.source != "authored" && spec.source != "captured" {
-            return Err(LoadError::Invalid(format!("{}: source is `authored` or `captured`", path.display())));
+            return Err(LoadError::Invalid(format!(
+                "{}: source is `authored` or `captured`",
+                path.display()
+            )));
         }
         let mut devices = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for d in &spec.devices {
             if !seen.insert(d.name.clone()) || !seen.insert(format!("@{}", d.address)) {
-                return Err(LoadError::Invalid(format!("{}: `{}` or its address is listed twice", path.display(), d.name)));
+                return Err(LoadError::Invalid(format!(
+                    "{}: `{}` or its address is listed twice",
+                    path.display(),
+                    d.name
+                )));
             }
             let dir = root.join(d.dir.clone().unwrap_or_else(|| d.name.to_lowercase()));
-            devices.push(Device { spec: d.clone(), login: d.login.clone().unwrap_or_else(|| spec.login.clone()), replies: replies_in(&dir)? });
+            devices.push(Device {
+                spec: d.clone(),
+                login: d.login.clone().unwrap_or_else(|| spec.login.clone()),
+                replies: replies_in(&dir)?,
+            });
         }
-        let mut net = Network { root, spec, devices };
+        let mut net = Network {
+            root,
+            spec,
+            devices,
+        };
         net.rewrite_management();
         Ok(net)
     }
@@ -316,7 +345,10 @@ impl Network {
     /// (management address, loopback address) of every device that names
     /// one: the rewrite every reply goes through.
     pub fn management_pairs(&self) -> Vec<(String, String)> {
-        self.devices.iter().filter_map(|d| d.spec.mgmt.clone().map(|m| (m, d.spec.address.clone()))).collect()
+        self.devices
+            .iter()
+            .filter_map(|d| d.spec.mgmt.clone().map(|m| (m, d.spec.address.clone())))
+            .collect()
     }
 
     /// The network with every device paging as its platform does by
@@ -340,8 +372,13 @@ impl Network {
     /// The scenarios beside the network, by name.
     pub fn scenarios(&self) -> Result<Vec<Scenario>, LoadError> {
         let dir = self.root.join("scenarios");
-        let Ok(entries) = std::fs::read_dir(&dir) else { return Ok(Vec::new()) };
-        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "yaml")).collect();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
+            .collect();
         paths.sort();
         paths.iter().map(|p| self.scenario_at(p)).collect()
     }
@@ -351,16 +388,24 @@ impl Network {
     }
 
     fn scenario_at(&self, path: &Path) -> Result<Scenario, LoadError> {
-        let mut s: Scenario = serde_yaml_ng::from_str(&read(path)?).map_err(|e| LoadError::Yaml(path.to_path_buf(), e.to_string()))?;
+        let mut s: Scenario = serde_yaml_ng::from_str(&read(path)?)
+            .map_err(|e| LoadError::Yaml(path.to_path_buf(), e.to_string()))?;
         s.dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         for o in &s.overrides {
             if self.device(&o.device).is_none() {
-                return Err(LoadError::Invalid(format!("{}: no device `{}` in the network", path.display(), o.device)));
+                return Err(LoadError::Invalid(format!(
+                    "{}: no device `{}` in the network",
+                    path.display(),
+                    o.device
+                )));
             }
         }
         for d in &s.expect.devices {
             if self.device(d).is_none() {
-                return Err(LoadError::Invalid(format!("{}: expects a device `{d}` the network does not have", path.display())));
+                return Err(LoadError::Invalid(format!(
+                    "{}: expects a device `{d}` the network does not have",
+                    path.display()
+                )));
             }
         }
         Ok(s)
@@ -370,24 +415,44 @@ impl Network {
     pub fn with(&self, scenario: &Scenario) -> Result<Network, LoadError> {
         let mut net = self.clone();
         for o in &scenario.overrides {
-            let device = net.devices.iter_mut().find(|d| d.spec.name == o.device).expect("checked on load");
+            let device = net
+                .devices
+                .iter_mut()
+                .find(|d| d.spec.name == o.device)
+                .expect("checked on load");
             let Some(command) = &o.command else { continue };
             let key = slug(command);
             if o.remove {
                 if device.replies.remove(&key).is_none() {
-                    return Err(LoadError::Invalid(format!("{}: `{}` has no `{command}` to remove", scenario.name, o.device)));
+                    return Err(LoadError::Invalid(format!(
+                        "{}: `{}` has no `{command}` to remove",
+                        scenario.name, o.device
+                    )));
                 }
                 continue;
             }
             let mut reply = match (&o.text, &o.file) {
                 (Some(t), None) => t.clone(),
                 (None, Some(f)) => read(&scenario.dir.join(f))?,
-                (None, None) => device.replies.get(&key).cloned().ok_or_else(|| LoadError::Invalid(format!("{}: `{}` has no `{command}` to edit", scenario.name, o.device)))?,
-                (Some(_), Some(_)) => return Err(LoadError::Invalid(format!("{}: text or file, not both", scenario.name))),
+                (None, None) => device.replies.get(&key).cloned().ok_or_else(|| {
+                    LoadError::Invalid(format!(
+                        "{}: `{}` has no `{command}` to edit",
+                        scenario.name, o.device
+                    ))
+                })?,
+                (Some(_), Some(_)) => {
+                    return Err(LoadError::Invalid(format!(
+                        "{}: text or file, not both",
+                        scenario.name
+                    )))
+                }
             };
             for r in &o.replace {
                 if !reply.contains(&r.from) {
-                    return Err(LoadError::Invalid(format!("{}: `{}`'s `{command}` has no `{}` to replace", scenario.name, o.device, r.from)));
+                    return Err(LoadError::Invalid(format!(
+                        "{}: `{}`'s `{command}` has no `{}` to replace",
+                        scenario.name, o.device, r.from
+                    )));
                 }
                 reply = reply.replace(&r.from, &r.to);
             }
@@ -406,7 +471,9 @@ impl Scenario {
     }
 
     pub fn refuses_login(&self, device: &str) -> bool {
-        self.overrides.iter().any(|o| o.device == device && o.refuse_login)
+        self.overrides
+            .iter()
+            .any(|o| o.device == device && o.refuse_login)
     }
 }
 
@@ -417,8 +484,14 @@ mod tests {
     #[test]
     fn a_command_and_its_capture_file_name_agree() {
         assert_eq!(slug("show ip arp"), "show-ip-arp");
-        assert_eq!(slug("  show interfaces Gi1/0/1 | include MTU "), "show-interfaces-gi1-0-1-include-mtu");
-        assert_eq!(file_slug("004-show-ip-arp.txt").as_deref(), Some("show-ip-arp"));
+        assert_eq!(
+            slug("  show interfaces Gi1/0/1 | include MTU "),
+            "show-interfaces-gi1-0-1-include-mtu"
+        );
+        assert_eq!(
+            file_slug("004-show-ip-arp.txt").as_deref(),
+            Some("show-ip-arp")
+        );
         assert_eq!(file_slug("show ip arp.txt").as_deref(), Some("show-ip-arp"));
         assert_eq!(file_slug("show-ip-arp.txt").as_deref(), Some("show-ip-arp"));
         assert_eq!(file_slug("notes.md"), None);
@@ -428,7 +501,10 @@ mod tests {
     fn a_management_address_is_rewritten_only_where_it_stands_whole() {
         let pairs = vec![("10.255.1.1".to_string(), "127.31.1.1".to_string())];
         assert_eq!(
-            rewrite_addresses("IP address: 10.255.1.1\n10.255.1.11 and 10.255.1.1.\n110.255.1.1 10.255.1.1/32", &pairs),
+            rewrite_addresses(
+                "IP address: 10.255.1.1\n10.255.1.11 and 10.255.1.1.\n110.255.1.1 10.255.1.1/32",
+                &pairs
+            ),
             "IP address: 127.31.1.1\n10.255.1.11 and 127.31.1.1.\n110.255.1.1 127.31.1.1/32"
         );
     }

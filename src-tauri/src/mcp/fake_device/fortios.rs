@@ -65,7 +65,11 @@ impl Session {
         match self.stack.last() {
             None => "FGT-FIXTURE # ".into(),
             Some(head) => {
-                let word = head.split_whitespace().last().unwrap_or("").trim_matches('"');
+                let word = head
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or("")
+                    .trim_matches('"');
                 format!("FGT-FIXTURE ({word}) # ")
             }
         }
@@ -100,7 +104,10 @@ fn parse(lines: &[String]) -> Node {
     for l in lines.iter().map(|l| l.trim()) {
         let first = l.split_whitespace().next().unwrap_or("");
         match first {
-            "config" | "edit" => stack.push(Node { head: canonical(l), ..Node::default() }),
+            "config" | "edit" => stack.push(Node {
+                head: canonical(l),
+                ..Node::default()
+            }),
             "end" | "next" if stack.len() > 1 => {
                 let done = stack.pop().unwrap_or_default();
                 if let Some(top) = stack.last_mut() {
@@ -154,7 +161,10 @@ fn at<'n>(root: &'n mut Node, path: &[String]) -> &'n mut Node {
         let i = match n.children.iter().position(|c| &c.head == head) {
             Some(i) => i,
             None => {
-                n.children.push(Node { head: head.clone(), ..Node::default() });
+                n.children.push(Node {
+                    head: head.clone(),
+                    ..Node::default()
+                });
                 n.children.len() - 1
             }
         };
@@ -171,12 +181,14 @@ fn apply(lines: &[String], path: &[String], line: &str) -> Vec<String> {
     match words.first().copied() {
         Some("set") => {
             let key = words.get(1).copied().unwrap_or("");
-            node.sets.retain(|s| s.split_whitespace().nth(1) != Some(key));
+            node.sets
+                .retain(|s| s.split_whitespace().nth(1) != Some(key));
             node.sets.push(line.trim().to_string());
         }
         Some("unset") => {
             let key = words.get(1).copied().unwrap_or("");
-            node.sets.retain(|s| s.split_whitespace().nth(1) != Some(key));
+            node.sets
+                .retain(|s| s.split_whitespace().nth(1) != Some(key));
         }
         Some("delete") => {
             let gone = canonical(&format!("edit {}", words[1..].join(" ")));
@@ -206,7 +218,10 @@ fn running_moved(s: &mut Shared) {
         Mode::Revert(timeout) => {
             if s.unconfirmed.is_none() && s.running != s.startup {
                 let saved = s.startup.clone();
-                s.start_timer(saved, Duration::from_secs(u64::from(timeout.unwrap_or(600))));
+                s.start_timer(
+                    saved,
+                    Duration::from_secs(u64::from(timeout.unwrap_or(600))),
+                );
             }
         }
     }
@@ -222,8 +237,20 @@ enum Mode {
 /// with its own parser; this one is the fake's).
 fn platform_save_mode(running: &[String]) -> Mode {
     let root = parse(running);
-    let global = root.children.iter().find(|c| c.head == "config system global");
-    let setting = |key: &str| global.and_then(|g| g.sets.iter().find(|s| s.split_whitespace().nth(1) == Some(key))).and_then(|s| s.split_whitespace().nth(2)).map(|v| v.trim_matches('"').to_string());
+    let global = root
+        .children
+        .iter()
+        .find(|c| c.head == "config system global");
+    let setting = |key: &str| {
+        global
+            .and_then(|g| {
+                g.sets
+                    .iter()
+                    .find(|s| s.split_whitespace().nth(1) == Some(key))
+            })
+            .and_then(|s| s.split_whitespace().nth(2))
+            .map(|v| v.trim_matches('"').to_string())
+    };
     match setting("cfg-save").as_deref() {
         Some("manual") => Mode::Manual,
         Some("revert") => Mode::Revert(setting("cfg-revert-timeout").and_then(|t| t.parse().ok())),

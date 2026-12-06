@@ -90,7 +90,10 @@ impl Default for NeighbourCache {
 impl NeighbourCache {
     pub fn new() -> Self {
         Self {
-            inner: std::sync::Mutex::new(Snapshot { taken: None, table: Neighbours::default() }),
+            inner: std::sync::Mutex::new(Snapshot {
+                taken: None,
+                table: Neighbours::default(),
+            }),
         }
     }
 
@@ -116,7 +119,10 @@ impl NeighbourCache {
         }
         // A miss on a snapshot that predates this host's reply is worth one
         // more look; a miss on a fresh one means there is genuinely no entry.
-        let worth_retrying = held.taken.map(|t| t.elapsed() >= MISS_REFRESH_AFTER).unwrap_or(true);
+        let worth_retrying = held
+            .taken
+            .map(|t| t.elapsed() >= MISS_REFRESH_AFTER)
+            .unwrap_or(true);
         if worth_retrying {
             held.table = read_table();
             held.taken = Some(Instant::now());
@@ -129,7 +135,9 @@ impl NeighbourCache {
 /// Reads the platform's neighbour table. An unreadable table is an empty one:
 /// a sweep that cannot name manufacturers is still a sweep.
 pub fn read_table() -> Neighbours {
-    Neighbours { entries: parse_table(&raw_table()) }
+    Neighbours {
+        entries: parse_table(&raw_table()),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -165,7 +173,9 @@ fn raw_table() -> String {
 pub fn parse_table(text: &str) -> HashMap<Ipv4Addr, String> {
     let mut out = HashMap::new();
     for line in text.lines() {
-        let (Some(ip), Some(mac)) = (find_ipv4(line), find_mac(line)) else { continue };
+        let (Some(ip), Some(mac)) = (find_ipv4(line), find_mac(line)) else {
+            continue;
+        };
         if !usable(&ip, &mac) {
             continue;
         }
@@ -236,8 +246,12 @@ fn usable(ip: &Ipv4Addr, mac: &str) -> bool {
 /// result belongs to no manufacturer — looking it up in the IEEE registry
 /// either finds nothing or, worse, finds whoever happens to own that prefix.
 pub fn is_locally_administered(mac: &str) -> bool {
-    let Some(first) = mac.split([':', '-', '.']).next() else { return false };
-    let Ok(byte) = u8::from_str_radix(first, 16) else { return false };
+    let Some(first) = mac.split([':', '-', '.']).next() else {
+        return false;
+    };
+    let Ok(byte) = u8::from_str_radix(first, 16) else {
+        return false;
+    };
     byte & 0b10 != 0
 }
 

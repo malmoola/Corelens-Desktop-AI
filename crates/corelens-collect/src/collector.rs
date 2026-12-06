@@ -21,12 +21,20 @@ pub struct SidecarSlot {
 
 impl SidecarSlot {
     pub fn new(location: SidecarLocation) -> Self {
-        SidecarSlot { location, sidecar: None, lost: false }
+        SidecarSlot {
+            location,
+            sidecar: None,
+            lost: false,
+        }
     }
 
     /// With a sidecar the caller has already started.
     pub fn started(location: SidecarLocation, sidecar: Sidecar) -> Self {
-        SidecarSlot { location, sidecar: Some(sidecar), lost: false }
+        SidecarSlot {
+            location,
+            sidecar: Some(sidecar),
+            lost: false,
+        }
     }
 
     /// Whether a sidecar could not be started: nothing more will be collected.
@@ -37,7 +45,15 @@ impl SidecarSlot {
     /// One device. `None` when the run was cancelled while it was in
     /// progress; a sidecar that could not be started is the device's
     /// failure `sidecar`, with the reason in its log.
-    pub async fn collect(&mut self, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, sink: &dyn RunSink, cancel: &CancellationToken) -> Option<DeviceRun> {
+    pub async fn collect(
+        &mut self,
+        catalogs: &[Catalog],
+        target: &Target,
+        auth: &Auth,
+        options: &RunOptions,
+        sink: &dyn RunSink,
+        cancel: &CancellationToken,
+    ) -> Option<DeviceRun> {
         if cancel.is_cancelled() {
             return None;
         }
@@ -46,8 +62,13 @@ impl SidecarSlot {
                 Ok(s) => self.sidecar = Some(s),
                 Err(e) => {
                     self.lost = true;
-                    let mut run = DeviceRun { host: target.host.clone(), failure: Some("sidecar".into()), ..Default::default() };
-                    run.log.push(format!("the sidecar could not be started: {e}"));
+                    let mut run = DeviceRun {
+                        host: target.host.clone(),
+                        failure: Some("sidecar".into()),
+                        ..Default::default()
+                    };
+                    run.log
+                        .push(format!("the sidecar could not be started: {e}"));
                     return Some(run);
                 }
             }

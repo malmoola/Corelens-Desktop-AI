@@ -81,7 +81,11 @@ pub fn interface_questions(version: &str) -> Vec<String> {
     if crate::fortios::rejected_command(version) {
         return vec![FORTI_INTERFACES.to_string()];
     }
-    let mut asked: Vec<String> = dialect_for(version).interface_readings().iter().map(|r| r.command.to_string()).collect();
+    let mut asked: Vec<String> = dialect_for(version)
+        .interface_readings()
+        .iter()
+        .map(|r| r.command.to_string())
+        .collect();
     if crate::arubasw::is_arubaos_switch(version) {
         asked.push(ARUBA_IP.to_string());
     }
@@ -89,7 +93,12 @@ pub fn interface_questions(version: &str) -> Vec<String> {
 }
 
 /// What an answer to one of [`interface_questions`] says, if it reads.
-fn interfaces_in(version: &str, command: &str, answer: &str, reached_on: &str) -> Vec<crate::types::DeviceAddress> {
+fn interfaces_in(
+    version: &str,
+    command: &str,
+    answer: &str,
+    reached_on: &str,
+) -> Vec<crate::types::DeviceAddress> {
     if command == FORTI_INTERFACES && crate::fortios::rejected_command(version) {
         let mut found = crate::fortios::parse_system_interface(answer);
         for a in &mut found {
@@ -98,7 +107,10 @@ fn interfaces_in(version: &str, command: &str, answer: &str, reached_on: &str) -
         return found;
     }
     if command == ARUBA_IP && crate::arubasw::is_arubaos_switch(version) {
-        return crate::interfaces::addresses_from(&crate::arubasw::parse_show_ip(answer), reached_on);
+        return crate::interfaces::addresses_from(
+            &crate::arubasw::parse_show_ip(answer),
+            reached_on,
+        );
     }
     dialect_for(version)
         .interface_readings()
@@ -160,28 +172,58 @@ pub async fn read(device: &mut Device, reached_on: &str) -> DeviceInfo {
 }
 
 /// Reads what was answered. Pure, so it is tested without a device.
-pub fn from_answers(hostname: &str, reached_on: &str, version: &str, answers: &[(String, String)]) -> DeviceInfo {
+pub fn from_answers(
+    hostname: &str,
+    reached_on: &str,
+    version: &str,
+    answers: &[(String, String)],
+) -> DeviceInfo {
     let dialect = dialect_for(version);
-    let answer = |command: &str| answers.iter().find(|(c, _)| c == command).map(|(_, a)| a.as_str()).unwrap_or("");
-    let identity_answers: Vec<String> = dialect.identity_commands().iter().map(|c| answer(c).to_string()).collect();
+    let answer = |command: &str| {
+        answers
+            .iter()
+            .find(|(c, _)| c == command)
+            .map(|(_, a)| a.as_str())
+            .unwrap_or("")
+    };
+    let identity_answers: Vec<String> = dialect
+        .identity_commands()
+        .iter()
+        .map(|c| answer(c).to_string())
+        .collect();
     let identity = dialect.identity(version, &identity_answers);
 
     let aruba_switch = crate::arubasw::is_arubaos_switch(version);
-    let aruba = if aruba_switch { crate::arubasw::parse_system(answer(ARUBA_SYSTEM)) } else { Default::default() };
-    let forti = crate::fortios::rejected_command(version).then(|| crate::fortios::parse_system_status(answer(FORTI_STATUS)));
+    let aruba = if aruba_switch {
+        crate::arubasw::parse_system(answer(ARUBA_SYSTEM))
+    } else {
+        Default::default()
+    };
+    let forti = crate::fortios::rejected_command(version)
+        .then(|| crate::fortios::parse_system_status(answer(FORTI_STATUS)));
 
     // The first stack table that reads. Kept whole for the model an
     // ArubaOS-Switch states nowhere else; reported as a stack only when it
     // is more than one box.
-    let table = dialect.stack_commands().iter().find_map(|c| crate::stacking::parse_any(answer(c)));
+    let table = dialect
+        .stack_commands()
+        .iter()
+        .find_map(|c| crate::stacking::parse_any(answer(c)));
     let stack = table.clone().filter(StackInfo::is_really_stacked);
 
-    let nvue = (dialect.family() == Family::Cumulus && crate::nvue::is_cumulus(version)).then(|| {
-        let mut replies = vec![version];
-        replies.extend(identity_answers.iter().map(String::as_str));
-        let id = crate::nvue::identity(&replies);
-        format!("{} {}", id.product.unwrap_or_else(|| "Cumulus Linux".into()), id.release.unwrap_or_default()).trim().to_string()
-    });
+    let nvue =
+        (dialect.family() == Family::Cumulus && crate::nvue::is_cumulus(version)).then(|| {
+            let mut replies = vec![version];
+            replies.extend(identity_answers.iter().map(String::as_str));
+            let id = crate::nvue::identity(&replies);
+            format!(
+                "{} {}",
+                id.product.unwrap_or_else(|| "Cumulus Linux".into()),
+                id.release.unwrap_or_default()
+            )
+            .trim()
+            .to_string()
+        });
 
     let model = match &forti {
         Some(s) if s.model.is_some() => s.model.clone(),
@@ -212,7 +254,11 @@ pub fn from_answers(hostname: &str, reached_on: &str, version: &str, answers: &[
         None => crate::uptime::parse_uptime(version),
     };
     DeviceInfo {
-        hostname: forti.as_ref().and_then(|s| s.hostname.clone()).filter(|_| hostname.is_empty()).unwrap_or_else(|| hostname.to_string()),
+        hostname: forti
+            .as_ref()
+            .and_then(|s| s.hostname.clone())
+            .filter(|_| hostname.is_empty())
+            .unwrap_or_else(|| hostname.to_string()),
         family: dialect.name().to_string(),
         model,
         serials,
@@ -224,7 +270,8 @@ pub fn from_answers(hostname: &str, reached_on: &str, version: &str, answers: &[
             .map(|c| interfaces_in(version, c, answer(c), reached_on))
             .find(|found| !found.is_empty())
             .unwrap_or_default(),
-        unverified: !dialect.verified_against_hardware() || stack.as_ref().is_some_and(|s| s.unverified),
+        unverified: !dialect.verified_against_hardware()
+            || stack.as_ref().is_some_and(|s| s.unverified),
         stack,
         commands: Vec::new(),
     }
@@ -235,7 +282,11 @@ pub fn from_answers(hostname: &str, reached_on: &str, version: &str, answers: &[
 fn base_mac(version: &str) -> Option<String> {
     version.lines().find_map(|line| {
         let (label, value) = line.split_once(':')?;
-        label.trim().eq_ignore_ascii_case("Base Ethernet MAC Address").then(|| crate::arp::normalise_mac(value.trim())).flatten()
+        label
+            .trim()
+            .eq_ignore_ascii_case("Base Ethernet MAC Address")
+            .then(|| crate::arp::normalise_mac(value.trim()))
+            .flatten()
     })
 }
 
@@ -266,8 +317,14 @@ System Serial Number            : FOC0001TEST
         assert_eq!(info.model.as_deref(), Some("C9300-48P"));
         assert_eq!(info.serials, vec!["FOC0000TEST", "FOC0001TEST"]);
         assert!(info.software.as_deref().unwrap_or("").contains("16.12.4"));
-        assert_eq!(info.mac.as_deref(), crate::arp::normalise_mac("00:11:22:33:44:55").as_deref());
-        assert_eq!(info.uptime_seconds, Some(((2 * 7 + 1) * 24 + 3) * 3600 + 4 * 60));
+        assert_eq!(
+            info.mac.as_deref(),
+            crate::arp::normalise_mac("00:11:22:33:44:55").as_deref()
+        );
+        assert_eq!(
+            info.uptime_seconds,
+            Some(((2 * 7 + 1) * 24 + 3) * 3600 + 4 * 60)
+        );
         assert_eq!(info.stack, None, "no stack table was answered");
     }
 
@@ -277,7 +334,12 @@ System Serial Number            : FOC0001TEST
         let status = "Version: FortiGate-60F v7.0.0,build0000\nSerial-Number: FGT0000TEST\nHostname: EXAMPLE-FW\n";
         let asked = questions(refused);
         assert_eq!(asked, vec![FORTI_STATUS, FORTI_PERFORMANCE]);
-        let info = from_answers("EXAMPLE-FW", "192.0.2.1", refused, &[(FORTI_STATUS.to_string(), status.to_string())]);
+        let info = from_answers(
+            "EXAMPLE-FW",
+            "192.0.2.1",
+            refused,
+            &[(FORTI_STATUS.to_string(), status.to_string())],
+        );
         assert_eq!(info.serials, vec!["FGT0000TEST"]);
         assert!(info.software.is_some());
     }
@@ -293,10 +355,23 @@ System Serial Number            : FOC0001TEST
             asked.extend(d.paging_off().map(str::to_string));
             asked.extend(d.identity_commands().iter().map(|c| c.to_string()));
             asked.extend(d.stack_commands().iter().map(|c| c.to_string()));
-            asked.extend([ARUBA_SYSTEM, ARUBA_IP, FORTI_STATUS, FORTI_PERFORMANCE, FORTI_INTERFACES].map(str::to_string));
+            asked.extend(
+                [
+                    ARUBA_SYSTEM,
+                    ARUBA_IP,
+                    FORTI_STATUS,
+                    FORTI_PERFORMANCE,
+                    FORTI_INTERFACES,
+                ]
+                .map(str::to_string),
+            );
             // Its own interface table is asked for; that is the one table that is.
             asked.extend(d.interface_readings().iter().map(|r| r.command.to_string()));
-            asked.extend(crate::dialect::VERSION_COMMANDS.iter().map(|c| c.to_string()));
+            asked.extend(
+                crate::dialect::VERSION_COMMANDS
+                    .iter()
+                    .map(|c| c.to_string()),
+            );
 
             let mut never: Vec<&str> = Vec::new();
             never.extend(d.cdp_readings().iter().map(|r| r.command));
@@ -312,12 +387,40 @@ System Serial Number            : FOC0001TEST
             // table is the one that is wanted.
             never.retain(|c| !d.interface_readings().iter().any(|r| r.command == *c));
             for a in &asked {
-                assert!(!never.contains(&a.as_str()), "{}: `{a}` reads a table, not an identity", d.name());
+                assert!(
+                    !never.contains(&a.as_str()),
+                    "{}: `{a}` reads a table, not an identity",
+                    d.name()
+                );
                 // Whole words: `/system routerboard print` names hardware.
                 let l = a.to_ascii_lowercase();
-                let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').collect();
-                for word in ["cdp", "lldp", "neighbor", "neighbors", "neighbour", "neighbours", "arp", "address-table", "mac-address", "route", "routes", "ssh", "telnet", "ping", "traceroute", "configure", "conf"] {
-                    assert!(!words.contains(&word), "{}: `{a}` is not an identity question ({word})", d.name());
+                let words: Vec<&str> = l
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                    .collect();
+                for word in [
+                    "cdp",
+                    "lldp",
+                    "neighbor",
+                    "neighbors",
+                    "neighbour",
+                    "neighbours",
+                    "arp",
+                    "address-table",
+                    "mac-address",
+                    "route",
+                    "routes",
+                    "ssh",
+                    "telnet",
+                    "ping",
+                    "traceroute",
+                    "configure",
+                    "conf",
+                ] {
+                    assert!(
+                        !words.contains(&word),
+                        "{}: `{a}` is not an identity question ({word})",
+                        d.name()
+                    );
                 }
             }
             checked += 1;
@@ -334,10 +437,28 @@ Vlan20                 198.51.100.1    YES NVRAM  up                    up
 Vlan30                 203.0.113.1     YES NVRAM  administratively down down
 GigabitEthernet1/0/1   unassigned      YES unset  up                    up
 ";
-        let command = interface_questions(IOS).into_iter().next().expect("IOS has an interface table");
-        let info = from_answers("EXAMPLE-SW", "192.0.2.1", IOS, &[(command, brief.to_string())]);
-        let got: Vec<(&str, Option<&str>, bool)> = info.addresses.iter().map(|a| (a.ip.as_str(), a.interface.as_deref(), a.is_management)).collect();
-        assert_eq!(got, vec![("192.0.2.1", Some("Vlan10"), true), ("198.51.100.1", Some("Vlan20"), false)]);
+        let command = interface_questions(IOS)
+            .into_iter()
+            .next()
+            .expect("IOS has an interface table");
+        let info = from_answers(
+            "EXAMPLE-SW",
+            "192.0.2.1",
+            IOS,
+            &[(command, brief.to_string())],
+        );
+        let got: Vec<(&str, Option<&str>, bool)> = info
+            .addresses
+            .iter()
+            .map(|a| (a.ip.as_str(), a.interface.as_deref(), a.is_management))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("192.0.2.1", Some("Vlan10"), true),
+                ("198.51.100.1", Some("Vlan20"), false)
+            ]
+        );
     }
 
     #[test]

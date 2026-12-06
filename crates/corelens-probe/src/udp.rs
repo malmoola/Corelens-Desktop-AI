@@ -26,7 +26,9 @@ pub fn payload_bytes(setting: Option<&str>) -> Result<Vec<u8>, String> {
     match text.to_ascii_lowercase().as_str() {
         "" => Ok(Vec::new()),
         // ID 0xC0DE, RD, one question: `.` NS IN.
-        "dns" => Ok(vec![0xC0, 0xDE, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1]),
+        "dns" => Ok(vec![
+            0xC0, 0xDE, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1,
+        ]),
         // LI 0, version 4, mode 3 (client); the rest may be zero.
         "ntp" => {
             let mut p = vec![0u8; 48];
@@ -34,11 +36,22 @@ pub fn payload_bytes(setting: Option<&str>) -> Result<Vec<u8>, String> {
             Ok(p)
         }
         hex => {
-            let digits: String = hex.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
-            if !digits.len().is_multiple_of(2) || digits.len() > 2_048 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err(format!("{text} is not dns, ntp or an even number of hex digits"));
+            let digits: String = hex
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != ':')
+                .collect();
+            if !digits.len().is_multiple_of(2)
+                || digits.len() > 2_048
+                || !digits.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(format!(
+                    "{text} is not dns, ntp or an even number of hex digits"
+                ));
             }
-            Ok((0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap_or(0)).collect())
+            Ok((0..digits.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap_or(0))
+                .collect())
         }
     }
 }
@@ -47,7 +60,10 @@ pub fn payload_bytes(setting: Option<&str>) -> Result<Vec<u8>, String> {
 /// nothing listens on the port: `ConnectionRefused` on Linux and macOS,
 /// `ConnectionReset` on Windows, for the same ICMP port-unreachable.
 pub fn closed_port(e: &std::io::Error) -> bool {
-    matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset)
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset
+    )
 }
 
 pub async fn probe_udp(
@@ -71,9 +87,18 @@ pub async fn probe_udp(
         Ok(b) => b,
         Err(e) => return fail(Outcome::InvalidTarget, &e),
     };
-    let to: SocketAddr = match tokio::net::lookup_host((target.as_str(), port)).await.ok().and_then(|mut a| a.next()) {
+    let to: SocketAddr = match tokio::net::lookup_host((target.as_str(), port))
+        .await
+        .ok()
+        .and_then(|mut a| a.next())
+    {
         Some(a) => a,
-        None => return fail(Outcome::DnsFailure, &format!("{} could not be resolved", target.as_str())),
+        None => {
+            return fail(
+                Outcome::DnsFailure,
+                &format!("{} could not be resolved", target.as_str()),
+            )
+        }
     };
     let socket = match UdpSocket::bind(if to.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await {
         Ok(s) => s,
@@ -109,7 +134,9 @@ pub async fn probe_udp(
         Ok(Err(e)) => fail(Outcome::OsError, &e.to_string()),
         Err(_) => fail(
             Outcome::NoAnswer,
-            &format!("No reply on UDP {port}: the service ignored the request, or a firewall dropped it"),
+            &format!(
+                "No reply on UDP {port}: the service ignored the request, or a firewall dropped it"
+            ),
         ),
     }
 }
@@ -132,7 +159,10 @@ mod tests {
         assert_eq!(payload_bytes(None).unwrap(), Vec::<u8>::new());
         assert_eq!(payload_bytes(Some("ntp")).unwrap().len(), 48);
         assert_eq!(payload_bytes(Some("DNS")).unwrap()[..2], [0xC0, 0xDE]);
-        assert_eq!(payload_bytes(Some("de ad:be ef")).unwrap(), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(
+            payload_bytes(Some("de ad:be ef")).unwrap(),
+            vec![0xDE, 0xAD, 0xBE, 0xEF]
+        );
         assert!(payload_bytes(Some("abc")).is_err());
         assert!(payload_bytes(Some("zz")).is_err());
     }
@@ -169,7 +199,15 @@ mod tests {
     /// listens there unless another program is handed the same port.
     #[cfg(not(unix))]
     async fn a_closed_port() -> ((), u16) {
-        ((), UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port())
+        (
+            (),
+            UdpSocket::bind("127.0.0.1:0")
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port(),
+        )
     }
 
     #[tokio::test]

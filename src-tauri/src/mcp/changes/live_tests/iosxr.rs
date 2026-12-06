@@ -21,11 +21,24 @@ fn label_failing() -> Value {
 
 /// What wrote to the configuration among `asked`.
 fn writes(asked: &[String]) -> Vec<String> {
-    asked.iter().filter(|a| a.starts_with("commit") || a.starts_with("rollback ") || a.starts_with("load ") || a.starts_with("domain ") || a.starts_with("interface ")).cloned().collect()
+    asked
+        .iter()
+        .filter(|a| {
+            a.starts_with("commit")
+                || a.starts_with("rollback ")
+                || a.starts_with("load ")
+                || a.starts_with("domain ")
+                || a.starts_with("interface ")
+        })
+        .cloned()
+        .collect()
 }
 
 fn at(asked: &[String], what: &str) -> usize {
-    asked.iter().position(|a| a == what).unwrap_or_else(|| panic!("{what:?} was not sent: {asked:?}"))
+    asked
+        .iter()
+        .position(|a| a == what)
+        .unwrap_or_else(|| panic!("{what:?} was not sent: {asked:?}"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -38,7 +51,12 @@ async fn ios_xr_is_driven_with_the_xr_procedure_and_confirmed_in_its_own_session
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
     let asked = lab.dev.asked();
     // Nothing of IOS's procedure.
-    assert!(!asked.iter().any(|a| a.starts_with("configure terminal") || a.starts_with("copy ") || a == "write memory"), "{asked:?}");
+    assert!(
+        !asked.iter().any(|a| a.starts_with("configure terminal")
+            || a.starts_with("copy ")
+            || a == "write memory"),
+        "{asked:?}"
+    );
     let timer = t.timer.as_ref().expect("a timer sized at proposal");
     let seconds = timer.minutes * 60;
     let order = [
@@ -53,19 +71,42 @@ async fn ios_xr_is_driven_with_the_xr_procedure_and_confirmed_in_its_own_session
         at(&asked, "commit"),
         at(&asked, "end"),
     ];
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order: {order:?} {asked:?}");
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "in this order: {order:?} {asked:?}"
+    );
     // Between the trial commit and its confirm, every read goes through
     // `do`: the session never leaves configuration mode.
     let between = &asked[order[7] + 1..order[8]];
-    assert!(!between.is_empty() && between.iter().all(|a| a.starts_with("do ")), "{between:?}");
+    assert!(
+        !between.is_empty() && between.iter().all(|a| a.starts_with("do ")),
+        "{between:?}"
+    );
     assert!(!lab.dev.unconfirmed());
     assert!(lab.running_text().contains("domain name LAB-PORT.example"));
-    let Some(Checkpoint::XrCommit { before, ours, confirmed }) = &t.checkpoint else { panic!("{:?}", t.checkpoint) };
+    let Some(Checkpoint::XrCommit {
+        before,
+        ours,
+        confirmed,
+    }) = &t.checkpoint
+    else {
+        panic!("{:?}", t.checkpoint)
+    };
     assert_eq!(before.as_deref(), Some(recorded.as_str()));
-    assert!(*confirmed && !ours.is_empty() && !ours.contains(&recorded), "{ours:?}");
+    assert!(
+        *confirmed && !ours.is_empty() && !ours.contains(&recorded),
+        "{ours:?}"
+    );
     // The card says what undoes it.
-    assert_eq!(t.rollback_plan, nets::sentence(Platform::CiscoIosXr, t.timer.as_ref()));
-    assert!(t.rollback_plan.contains("load") && t.rollback_plan.contains("configure exclusive"), "{}", t.rollback_plan);
+    assert_eq!(
+        t.rollback_plan,
+        nets::sentence(Platform::CiscoIosXr, t.timer.as_ref())
+    );
+    assert!(
+        t.rollback_plan.contains("load") && t.rollback_plan.contains("configure exclusive"),
+        "{}",
+        t.rollback_plan
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -76,11 +117,24 @@ async fn ios_xr_s_timer_stays_within_the_seconds_the_platform_takes() {
     let timer = t.timer.as_ref().expect("a timer");
     let (least, most) = platform::XR_CONFIRM_SECONDS;
     assert!((least..=most).contains(&(timer.minutes * 60)), "{timer:?}");
-    assert_eq!(timer.command, format!("commit confirmed {}", timer.minutes * 60));
-    assert!(lab.dev.asked().contains(&timer.command), "the number shown is the number typed");
+    assert_eq!(
+        timer.command,
+        format!("commit confirmed {}", timer.minutes * 60)
+    );
+    assert!(
+        lab.dev.asked().contains(&timer.command),
+        "the number shown is the number typed"
+    );
     // The work and the margin fit; the time to decide is what is left.
-    assert!(i64::from(timer.minutes) * 60_000 >= timer.estimate_ms + timer.decision_ms + timer.margin_ms, "{timer:?}");
-    assert!(timer.decision_ms <= nets::DECISION_ALLOWANCE_MS, "{timer:?}");
+    assert!(
+        i64::from(timer.minutes) * 60_000
+            >= timer.estimate_ms + timer.decision_ms + timer.margin_ms,
+        "{timer:?}"
+    );
+    assert!(
+        timer.decision_ms <= nets::DECISION_ALLOWANCE_MS,
+        "{timer:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -88,18 +142,37 @@ async fn ios_xr_a_rollback_restores_the_commit_recorded_before_the_push() {
     let lab = lab_as(FakeKind::IosXr).await;
     let before = lab.dev.running();
     let (_, c) = lab.propose_and(label(), all).await;
-    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
-    let Some(Checkpoint::XrCommit { ours, .. }) = &c.targets[0].checkpoint else { panic!() };
+    assert_eq!(
+        c.targets[0].status,
+        TargetStatus::Verified,
+        "{}",
+        c.targets[0].message
+    );
+    let Some(Checkpoint::XrCommit { ours, .. }) = &c.targets[0].checkpoint else {
+        panic!()
+    };
     let own = ours[0].clone();
     let mark = lab.dev.asked().len();
     let back = lab.rollback(&c.id, 0).await;
     let asked = lab.asked_since(mark);
-    assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{} {asked:?}", back.targets[0].message);
-    assert_eq!(lab.dev.running(), before, "the configuration of the commit recorded before the push");
+    assert_eq!(
+        back.targets[0].status,
+        TargetStatus::RolledBack,
+        "{} {asked:?}",
+        back.targets[0].message
+    );
+    assert_eq!(
+        lab.dev.running(),
+        before,
+        "the configuration of the commit recorded before the push"
+    );
     // Previewed, then loaded and committed under `configure exclusive`,
     // the list read again there.
     let order = [
-        at(&asked, &format!("show configuration rollback changes to {own}")),
+        at(
+            &asked,
+            &format!("show configuration rollback changes to {own}"),
+        ),
         at(&asked, "configure exclusive"),
         at(&asked, "do show configuration commit list"),
         at(&asked, &format!("load rollback changes to {own}")),
@@ -107,22 +180,49 @@ async fn ios_xr_a_rollback_restores_the_commit_recorded_before_the_push() {
         at(&asked, "commit"),
         at(&asked, "end"),
     ];
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order: {order:?} {asked:?}");
-    assert_eq!(writes(&asked), [format!("load rollback changes to {own}"), "commit".to_string()], "{asked:?}");
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "in this order: {order:?} {asked:?}"
+    );
+    assert_eq!(
+        writes(&asked),
+        [
+            format!("load rollback changes to {own}"),
+            "commit".to_string()
+        ],
+        "{asked:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ios_xr_another_commit_after_the_change_s_stops_the_rollback() {
     let lab = lab_as(FakeKind::IosXr).await;
     let (_, c) = lab.propose_and(label(), all).await;
-    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
-    lab.dev.xr_commit_elsewhere(&["interface GigabitEthernet0/0/0/0", " description fixture-other"]);
+    assert_eq!(
+        c.targets[0].status,
+        TargetStatus::Verified,
+        "{}",
+        c.targets[0].message
+    );
+    lab.dev.xr_commit_elsewhere(&[
+        "interface GigabitEthernet0/0/0/0",
+        " description fixture-other",
+    ]);
     let theirs = lab.dev.running();
     let mark = lab.dev.asked().len();
     let back = lab.rollback(&c.id, 0).await;
     let asked = lab.asked_since(mark);
-    assert_eq!(back.targets[0].status, TargetStatus::RollbackFailed, "{}", back.targets[0].message);
-    assert!(back.targets[0].message.contains("another"), "{}", back.targets[0].message);
+    assert_eq!(
+        back.targets[0].status,
+        TargetStatus::RollbackFailed,
+        "{}",
+        back.targets[0].message
+    );
+    assert!(
+        back.targets[0].message.contains("another"),
+        "{}",
+        back.targets[0].message
+    );
     assert!(writes(&asked).is_empty(), "nothing was written: {asked:?}");
     assert_eq!(lab.dev.running(), theirs);
 }
@@ -138,21 +238,41 @@ async fn ios_xr_a_commit_after_the_last_list_read_is_never_undone_by_the_rollbac
     let lab = lab_as(FakeKind::IosXr).await;
     let before = lab.dev.running();
     let (_, c) = lab.propose_and(label(), all).await;
-    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    assert_eq!(
+        c.targets[0].status,
+        TargetStatus::Verified,
+        "{}",
+        c.targets[0].message
+    );
     // The list is read twice: once before the preview, and once more
     // right before anything is written.
-    lab.dev.xr_commit_elsewhere_after_list_read(2, &["interface GigabitEthernet0/0/0/0", " description fixture-other"]);
+    lab.dev.xr_commit_elsewhere_after_list_read(
+        2,
+        &[
+            "interface GigabitEthernet0/0/0/0",
+            " description fixture-other",
+        ],
+    );
     let mark = lab.dev.asked().len();
     let back = lab.rollback(&c.id, 0).await;
     let asked = lab.asked_since(mark);
     let t = &back.targets[0];
     match lab.dev.xr_commit_elsewhere_landed() {
         Some(true) => {
-            assert!(lab.running_text().contains("description fixture-other"), "their commit was undone: {} {asked:?}", t.message);
+            assert!(
+                lab.running_text().contains("description fixture-other"),
+                "their commit was undone: {} {asked:?}",
+                t.message
+            );
             assert_ne!(t.status, TargetStatus::RolledBack, "{}", t.message);
         }
         Some(false) => {
-            assert_eq!(t.status, TargetStatus::RolledBack, "{} {asked:?}", t.message);
+            assert_eq!(
+                t.status,
+                TargetStatus::RolledBack,
+                "{} {asked:?}",
+                t.message
+            );
             assert_eq!(lab.dev.running(), before);
         }
         None => panic!("the list was not read twice: {asked:?}"),
@@ -164,19 +284,33 @@ async fn ios_xr_an_inconsistency_alarm_refuses_the_push_and_a_cleared_one_does_n
     let lab = lab_as(FakeKind::IosXr).await;
     let before = lab.dev.running();
     let ids = lab.dev.xr_commit_ids();
-    lab.dev.raise_inconsistency_alarm("Thu Dec  3 14:20:00 2026");
+    lab.dev
+        .raise_inconsistency_alarm("Thu Dec  3 14:20:00 2026");
     let (_, c) = lab.propose_and(label(), all).await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
-    assert!(t.message.contains("inconsistency alarm") && t.message.starts_with("Nothing was changed"), "{}", t.message);
+    assert!(
+        t.message.contains("inconsistency alarm") && t.message.starts_with("Nothing was changed"),
+        "{}",
+        t.message
+    );
     let asked = lab.dev.asked();
-    assert!(!asked.iter().any(|a| a.starts_with("configure")), "{asked:?}");
+    assert!(
+        !asked.iter().any(|a| a.starts_with("configure")),
+        "{asked:?}"
+    );
     assert_eq!(lab.dev.running(), before);
     assert_eq!(lab.dev.xr_commit_ids(), ids);
 
-    lab.dev.clear_inconsistency_alarm("Thu Dec  3 14:25:00 2026");
+    lab.dev
+        .clear_inconsistency_alarm("Thu Dec  3 14:25:00 2026");
     let (_, c) = lab.propose_and(label(), all).await;
-    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    assert_eq!(
+        c.targets[0].status,
+        TargetStatus::Verified,
+        "{}",
+        c.targets[0].message
+    );
 }
 
 // A check that cannot be compared holds the change: nothing confirms it,
@@ -191,16 +325,39 @@ async fn ios_xr_a_held_change_is_never_confirmed_and_the_device_puts_it_back() {
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
     let asked = lab.dev.asked();
-    let trial = asked.iter().position(|a| a.starts_with("commit confirmed")).expect("a trial commit");
-    assert!(!asked[trial + 1..].iter().any(|a| a == "commit" || a == "end" || a == "abort"), "nothing confirmed or left it: {asked:?}");
-    assert!(lab.proposed(&c.id, 0, Kind::Keep).is_empty() && lab.proposed(&c.id, 0, Kind::Rollback).is_empty());
+    let trial = asked
+        .iter()
+        .position(|a| a.starts_with("commit confirmed"))
+        .expect("a trial commit");
+    assert!(
+        !asked[trial + 1..]
+            .iter()
+            .any(|a| a == "commit" || a == "end" || a == "abort"),
+        "nothing confirmed or left it: {asked:?}"
+    );
+    assert!(
+        lab.proposed(&c.id, 0, Kind::Keep).is_empty()
+            && lab.proposed(&c.id, 0, Kind::Rollback).is_empty()
+    );
     assert!(t.message.contains("cannot be kept"), "{}", t.message);
     // The session's end reaches the fake a moment later.
-    let reverted = tokio::time::timeout(Duration::from_secs(120), crate::test_wait::until(|| (!lab.dev.unconfirmed()).then_some(()))).await;
-    assert!(reverted.is_ok(), "the session's end never reverted the trial commit");
+    let reverted = tokio::time::timeout(
+        Duration::from_secs(120),
+        crate::test_wait::until(|| (!lab.dev.unconfirmed()).then_some(())),
+    )
+    .await;
+    assert!(
+        reverted.is_ok(),
+        "the session's end never reverted the trial commit"
+    );
     assert_eq!(lab.dev.running(), before, "the session ended unconfirmed");
     let after = lab.read_back(&c.id, 0).await;
-    assert_eq!(after.targets[0].status, TargetStatus::RolledBack, "{}", after.targets[0].message);
+    assert_eq!(
+        after.targets[0].status,
+        TargetStatus::RolledBack,
+        "{}",
+        after.targets[0].message
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -228,6 +385,10 @@ async fn ios_xr_another_configuration_session_open_stops_the_push_before_anythin
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
     assert!(t.message.contains("configuration session"), "{}", t.message);
-    assert!(!lab.dev.asked().iter().any(|a| a.starts_with("configure")), "{:?}", lab.dev.asked());
+    assert!(
+        !lab.dev.asked().iter().any(|a| a.starts_with("configure")),
+        "{:?}",
+        lab.dev.asked()
+    );
     assert_eq!(lab.dev.running(), before);
 }

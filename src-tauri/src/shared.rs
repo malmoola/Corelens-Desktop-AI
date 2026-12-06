@@ -58,7 +58,12 @@ impl Identity {
             .find_map(|k| std::env::var(k).ok())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| "another computer".into());
         Self { engineer, machine }
     }
@@ -142,7 +147,10 @@ pub struct Written {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn read_lock(dir: &Path) -> Option<Lock> {
@@ -172,11 +180,21 @@ pub fn take_lock(dir: &Path, me: &Identity, now_ms: i64) -> Result<LockView, Str
         if !view.mine && !view.stale {
             return Ok(view);
         }
-        let mine = Lock { engineer: me.engineer.clone(), machine: me.machine.clone(), since_ms: if view.mine { theirs.since_ms } else { now_ms }, seen_ms: now_ms };
+        let mine = Lock {
+            engineer: me.engineer.clone(),
+            machine: me.machine.clone(),
+            since_ms: if view.mine { theirs.since_ms } else { now_ms },
+            seen_ms: now_ms,
+        };
         write_lock(dir, &mine)?;
         return Ok(mine.view(me, now_ms));
     }
-    let mine = Lock { engineer: me.engineer.clone(), machine: me.machine.clone(), since_ms: now_ms, seen_ms: now_ms };
+    let mine = Lock {
+        engineer: me.engineer.clone(),
+        machine: me.machine.clone(),
+        since_ms: now_ms,
+        seen_ms: now_ms,
+    };
     write_lock(dir, &mine)?;
     Ok(mine.view(me, now_ms))
 }
@@ -185,24 +203,40 @@ pub fn take_lock(dir: &Path, me: &Identity, now_ms: i64) -> Result<LockView, Str
 pub fn release_lock(dir: &Path, me: &Identity) -> Result<(), String> {
     if let Some(lock) = read_lock(dir) {
         if lock.view(me, 0).mine {
-            std::fs::remove_file(dir.join(LOCK_FILE)).map_err(|e| format!("Could not remove the lock: {e}"))?;
+            std::fs::remove_file(dir.join(LOCK_FILE))
+                .map_err(|e| format!("Could not remove the lock: {e}"))?;
         }
     }
     Ok(())
 }
 
 fn meta_field(value: &serde_json::Value, key: &str) -> String {
-    value.get("meta").and_then(|m| m.get(key)).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    value
+        .get("meta")
+        .and_then(|m| m.get(key))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn meta_updated_at(value: &serde_json::Value) -> i64 {
-    value.get("meta").and_then(|m| m.get("updatedAt").or_else(|| m.get("updated_at"))).and_then(|v| v.as_i64()).unwrap_or(0)
+    value
+        .get("meta")
+        .and_then(|m| m.get("updatedAt").or_else(|| m.get("updated_at")))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
 }
 
 fn read_capped(path: &Path) -> Result<String, String> {
-    let size = std::fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?.len();
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?
+        .len();
     if size > MAX_FILE {
-        return Err(format!("{} is {} MB, which is larger than any Corelens project.", path.display(), size / (1024 * 1024)));
+        return Err(format!(
+            "{} is {} MB, which is larger than any Corelens project.",
+            path.display(),
+            size / (1024 * 1024)
+        ));
     }
     std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
 }
@@ -215,7 +249,8 @@ pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<Shared
         return Err(format!("{} is not a folder that exists.", root.display()));
     }
     let mut out = Vec::new();
-    let entries = std::fs::read_dir(root).map_err(|e| format!("Could not read {}: {e}", root.display()))?;
+    let entries =
+        std::fs::read_dir(root).map_err(|e| format!("Could not read {}: {e}", root.display()))?;
     for entry in entries.flatten() {
         let dir = entry.path();
         if !dir.is_dir() {
@@ -225,8 +260,12 @@ pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<Shared
         if !file.is_file() {
             continue;
         }
-        let Ok(text) = read_capped(&file) else { continue };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Ok(text) = read_capped(&file) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
         let id = meta_field(&value, "id");
         if id.is_empty() {
             continue;
@@ -244,15 +283,29 @@ pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<Shared
             workspace: crate::workspace_transfer::read_stamp(&value),
         });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    out.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.id.cmp(&b.id))
+    });
     Ok(out)
 }
 
 /// Where a kept project's folder stands.
 pub fn kept_status(dir: &Path, me: &Identity, now_ms: i64) -> KeptStatus {
     let file = dir.join(PROJECT_FILE);
-    let updated_at = read_capped(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| meta_updated_at(&v));
-    KeptStatus { folder: dir.display().to_string(), exists: updated_at.is_some(), updated_at, seen_at: None, lock: read_lock(dir).map(|l| l.view(me, now_ms)) }
+    let updated_at = read_capped(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map(|v| meta_updated_at(&v));
+    KeptStatus {
+        folder: dir.display().to_string(),
+        exists: updated_at.is_some(),
+        updated_at,
+        seen_at: None,
+        lock: read_lock(dir).map(|l| l.view(me, now_ms)),
+    }
 }
 
 /// The shared copy's `project.corelens`, as text for the page to open.
@@ -264,7 +317,14 @@ pub fn read_kept(dir: &Path) -> Result<String, String> {
 /// a copy other than the one this machine last read or wrote
 /// (`known_updated_at`) was replaced: somebody else's save since. Other,
 /// not later: a colleague's clock may be behind this one.
-pub fn write_kept(dir: &Path, json: &str, yaml: &str, me: &Identity, now_ms: i64, known_updated_at: Option<i64>) -> Result<Written, String> {
+pub fn write_kept(
+    dir: &Path,
+    json: &str,
+    yaml: &str,
+    me: &Identity,
+    now_ms: i64,
+    known_updated_at: Option<i64>,
+) -> Result<Written, String> {
     if !dir.is_absolute() {
         return Err(format!("{} is not a folder that exists.", dir.display()));
     }
@@ -277,7 +337,11 @@ pub fn write_kept(dir: &Path, json: &str, yaml: &str, me: &Identity, now_ms: i64
     write_whole(dir, PROJECT_FILE, json)?;
     write_whole(dir, YAML_FILE, yaml)?;
     let lock = take_lock(dir, me, now_ms).ok();
-    Ok(Written { folder: dir.display().to_string(), overwrote, lock })
+    Ok(Written {
+        folder: dir.display().to_string(),
+        overwrote,
+        lock,
+    })
 }
 
 /// What a folder under the shared folder holds.
@@ -293,7 +357,11 @@ fn holds(dir: &Path) -> Holds {
     if !file.exists() {
         return Holds::Nothing;
     }
-    match read_capped(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| meta_field(&v, "id")) {
+    match read_capped(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map(|v| meta_field(&v, "id"))
+    {
         Some(id) if !id.is_empty() => Holds::Project(id),
         _ => Holds::Unreadable,
     }
@@ -325,11 +393,23 @@ pub fn link_folder(root: &Path, name: &str, project_id: &str) -> Result<PathBuf,
     let dir = match own {
         Some(dir) => dir,
         None => (1..=MOST)
-            .map(|n| root.join(if n == 1 { name.to_string() } else { format!("{name}-{n}") }))
+            .map(|n| {
+                root.join(if n == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name}-{n}")
+                })
+            })
             .find(|dir| matches!(holds(dir), Holds::Nothing))
-            .ok_or_else(|| format!("{} already holds {MOST} projects named {name}.", root.display()))?,
+            .ok_or_else(|| {
+                format!(
+                    "{} already holds {MOST} projects named {name}.",
+                    root.display()
+                )
+            })?,
     };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 
@@ -358,17 +438,32 @@ pub fn stamp_of(json: &str) -> Option<i64> {
     struct Project {
         meta: Meta,
     }
-    serde_json::from_str::<Project>(json).ok().map(|p| p.meta.updated_at)
+    serde_json::from_str::<Project>(json)
+        .ok()
+        .map(|p| p.meta.updated_at)
 }
 
 /// The stamp of the shared copy this machine last read or wrote.
 pub fn seen_at(conn: &rusqlite::Connection, project_id: &str) -> Result<Option<i64>, String> {
-    Ok(db::project_settings(conn, project_id).map_err(db_err)?.get(PROJECT_SEEN_KEY).and_then(|s| s.trim().parse::<i64>().ok()))
+    Ok(db::project_settings(conn, project_id)
+        .map_err(db_err)?
+        .get(PROJECT_SEEN_KEY)
+        .and_then(|s| s.trim().parse::<i64>().ok()))
 }
 
 /// Remembers it, or forgets it with `None`.
-pub fn note_seen(conn: &rusqlite::Connection, project_id: &str, stamp: Option<i64>) -> Result<(), String> {
-    db::set_project_setting(conn, project_id, PROJECT_SEEN_KEY, stamp.map(|s| s.to_string()).as_deref()).map_err(db_err)
+pub fn note_seen(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    stamp: Option<i64>,
+) -> Result<(), String> {
+    db::set_project_setting(
+        conn,
+        project_id,
+        PROJECT_SEEN_KEY,
+        stamp.map(|s| s.to_string()).as_deref(),
+    )
+    .map_err(db_err)
 }
 
 /// A folder the page names must be a direct child of the shared folder
@@ -377,7 +472,10 @@ pub fn child_of(root: &Path, folder: &str) -> Result<PathBuf, String> {
     let dir = PathBuf::from(folder);
     let parent_ok = dir.parent().map(|p| p == root).unwrap_or(false);
     if !dir.is_absolute() || !parent_ok || !dir.join(PROJECT_FILE).is_file() {
-        return Err(format!("{folder} is not a project folder inside {}.", root.display()));
+        return Err(format!(
+            "{folder} is not a project folder inside {}.",
+            root.display()
+        ));
     }
     Ok(dir)
 }
@@ -389,14 +487,27 @@ fn db_err(e: impl std::fmt::Display) -> String {
 }
 
 fn shared_root(conn: &rusqlite::Connection) -> Result<Option<PathBuf>, String> {
-    Ok(db::all_settings(conn).map_err(db_err)?.get(SHARED_ROOT_KEY).map(|s| s.trim()).filter(|s| !s.is_empty()).map(PathBuf::from))
+    Ok(db::all_settings(conn)
+        .map_err(db_err)?
+        .get(SHARED_ROOT_KEY)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from))
 }
 
-fn project_folder(conn: &rusqlite::Connection, project_id: &str) -> Result<Option<PathBuf>, String> {
+fn project_folder(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+) -> Result<Option<PathBuf>, String> {
     if project_id.trim().is_empty() {
         return Ok(None);
     }
-    Ok(db::project_settings(conn, project_id).map_err(db_err)?.get(PROJECT_FOLDER_KEY).map(|s| s.trim()).filter(|s| !s.is_empty()).map(PathBuf::from))
+    Ok(db::project_settings(conn, project_id)
+        .map_err(db_err)?
+        .get(PROJECT_FOLDER_KEY)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from))
 }
 
 /// Every project in the shared folder; none when no folder is chosen.
@@ -416,14 +527,25 @@ pub fn list_shared_projects(state: State<'_, AppState>) -> Result<Vec<SharedEntr
 /// and remembered as the project's. The page writes the files with
 /// `keep_project` next.
 #[tauri::command(async)]
-pub fn link_project_folder(state: State<'_, AppState>, project_id: String, name: String) -> Result<String, String> {
+pub fn link_project_folder(
+    state: State<'_, AppState>,
+    project_id: String,
+    name: String,
+) -> Result<String, String> {
     let conn = state.db.lock().map_err(db_err)?;
-    let root = shared_root(&conn)?.ok_or("Choose the shared projects folder first, under Settings → Shared projects.")?;
+    let root = shared_root(&conn)?
+        .ok_or("Choose the shared projects folder first, under Settings → Shared projects.")?;
     if project_id.trim().is_empty() {
         return Err("No project is open.".into());
     }
     let dir = link_folder(&root, &name, &project_id)?;
-    db::set_project_setting(&conn, &project_id, PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).map_err(db_err)?;
+    db::set_project_setting(
+        &conn,
+        &project_id,
+        PROJECT_FOLDER_KEY,
+        Some(&dir.display().to_string()),
+    )
+    .map_err(db_err)?;
     // Nothing of what is in that folder has been read yet.
     note_seen(&conn, &project_id, None)?;
     Ok(dir.display().to_string())
@@ -460,7 +582,13 @@ pub struct Adopted {
 /// The folder is remembered as that project's and must be one the shared
 /// list showed.
 #[tauri::command(async)]
-pub fn adopt_shared_project(app: tauri::AppHandle, state: State<'_, AppState>, folder: String, workspace_id: Option<String>, new_name: Option<String>) -> Result<Adopted, String> {
+pub fn adopt_shared_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    folder: String,
+    workspace_id: Option<String>,
+    new_name: Option<String>,
+) -> Result<Adopted, String> {
     let target = crate::workspace_transfer::Target::from_args(workspace_id, new_name)?;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
@@ -471,13 +599,18 @@ pub fn adopt_shared_project(app: tauri::AppHandle, state: State<'_, AppState>, f
 }
 
 /// [`adopt_shared_project`], without following local only.
-pub(crate) fn adopt_in(state: &AppState, folder: &str, target: &crate::workspace_transfer::Target) -> Result<Adopted, String> {
+pub(crate) fn adopt_in(
+    state: &AppState,
+    folder: &str,
+    target: &crate::workspace_transfer::Target,
+) -> Result<Adopted, String> {
     let (text, value, dir) = {
         let conn = state.db.lock().map_err(db_err)?;
         let root = shared_root(&conn)?.ok_or("No shared projects folder is chosen.")?;
         let dir = child_of(&root, folder)?;
         let text = read_kept(&dir)?;
-        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
         (text, value, dir)
     };
     let id = meta_field(&value, "id");
@@ -487,7 +620,13 @@ pub(crate) fn adopt_in(state: &AppState, folder: &str, target: &crate::workspace
     let from = crate::workspace_transfer::read_stamp(&value);
     let placed = crate::workspace_transfer::place_for(state, target, from.as_ref())?;
     let conn = state.db.lock().map_err(db_err)?;
-    db::set_project_setting(&conn, &id, PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).map_err(db_err)?;
+    db::set_project_setting(
+        &conn,
+        &id,
+        PROJECT_FOLDER_KEY,
+        Some(&dir.display().to_string()),
+    )
+    .map_err(db_err)?;
     // What is brought over is what this machine has now read.
     note_seen(&conn, &id, Some(meta_updated_at(&value)))?;
     Ok(Adopted { text, placed })
@@ -496,18 +635,31 @@ pub(crate) fn adopt_in(state: &AppState, folder: &str, target: &crate::workspace
 /// Where a kept project's shared copy stands; `None` for a project
 /// not kept anywhere.
 #[tauri::command(async)]
-pub fn kept_project_status(state: State<'_, AppState>, project_id: String) -> Result<Option<KeptStatus>, String> {
+pub fn kept_project_status(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Option<KeptStatus>, String> {
     let (dir, seen) = {
         let conn = state.db.lock().map_err(db_err)?;
-        (project_folder(&conn, &project_id)?, seen_at(&conn, &project_id)?)
+        (
+            project_folder(&conn, &project_id)?,
+            seen_at(&conn, &project_id)?,
+        )
     };
-    Ok(dir.map(|d| KeptStatus { seen_at: seen, ..kept_status(&d, &Identity::here(), now_ms()) }))
+    Ok(dir.map(|d| KeptStatus {
+        seen_at: seen,
+        ..kept_status(&d, &Identity::here(), now_ms())
+    }))
 }
 
 /// The page has opened the shared copy with this stamp: it is what this
 /// machine has now read of the folder. Only for a project that is kept.
 #[tauri::command(async)]
-pub fn note_kept_seen(state: State<'_, AppState>, project_id: String, updated_at: i64) -> Result<(), String> {
+pub fn note_kept_seen(
+    state: State<'_, AppState>,
+    project_id: String,
+    updated_at: i64,
+) -> Result<(), String> {
     let conn = state.db.lock().map_err(db_err)?;
     if project_folder(&conn, &project_id)?.is_none() {
         return Err("This project is not kept in a shared folder.".into());
@@ -534,7 +686,11 @@ pub struct KeptCopy {
 /// the copy says it was kept from, read here from the copy itself, as on
 /// the way in from the shared folder; it is never opened up.
 #[tauri::command(async)]
-pub fn read_kept_project(app: tauri::AppHandle, state: State<'_, AppState>, project_id: String) -> Result<KeptCopy, String> {
+pub fn read_kept_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<KeptCopy, String> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
     let read = crate::mcp::forward::saving_local_only(|| read_kept_in(&state, &project_id));
@@ -546,16 +702,27 @@ pub fn read_kept_project(app: tauri::AppHandle, state: State<'_, AppState>, proj
 /// [`read_kept_project`], without following local only.
 pub(crate) fn read_kept_in(state: &AppState, project_id: &str) -> Result<KeptCopy, String> {
     let conn = state.db.lock().map_err(db_err)?;
-    let dir = project_folder(&conn, project_id)?.ok_or("This project is not kept in a shared folder.")?;
+    let dir =
+        project_folder(&conn, project_id)?.ok_or("This project is not kept in a shared folder.")?;
     let text = read_kept(&dir)?;
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
     let from = crate::workspace_transfer::read_stamp(&value);
     // A kept project is stored here; its workspace is the one the copy
     // lands in, Unassigned where none is recorded.
-    let workspace = crate::workspaces::workspace_of(&conn, project_id).map_err(db_err)?.unwrap_or_else(|| crate::workspaces::UNASSIGNED.to_string());
-    let placed = crate::workspace_transfer::place(&conn, &crate::workspace_transfer::Target::Existing(workspace), from.as_ref())?;
+    let workspace = crate::workspaces::workspace_of(&conn, project_id)
+        .map_err(db_err)?
+        .unwrap_or_else(|| crate::workspaces::UNASSIGNED.to_string());
+    let placed = crate::workspace_transfer::place(
+        &conn,
+        &crate::workspace_transfer::Target::Existing(workspace),
+        from.as_ref(),
+    )?;
     if placed.made_local_only || placed.kept_assistants_out {
-        crate::applog::info("workspaces", "a shared copy made its project's workspace stricter");
+        crate::applog::info(
+            "workspaces",
+            "a shared copy made its project's workspace stricter",
+        );
     }
     Ok(KeptCopy { text, placed })
 }
@@ -563,23 +730,45 @@ pub(crate) fn read_kept_in(state: &AppState, project_id: &str) -> Result<KeptCop
 /// Writes the shared copy of a kept project — into the folder stored
 /// for it, never one the page names.
 #[tauri::command(async)]
-pub fn keep_project(state: State<'_, AppState>, project_id: String, json: String, yaml: String, known_updated_at: Option<i64>) -> Result<Written, String> {
+pub fn keep_project(
+    state: State<'_, AppState>,
+    project_id: String,
+    json: String,
+    yaml: String,
+    known_updated_at: Option<i64>,
+) -> Result<Written, String> {
     keep_in(&state, &project_id, json, &yaml, known_updated_at)
 }
 
 /// [`keep_project`].
-pub(crate) fn keep_in(state: &AppState, project_id: &str, json: String, yaml: &str, known_updated_at: Option<i64>) -> Result<Written, String> {
+pub(crate) fn keep_in(
+    state: &AppState,
+    project_id: &str,
+    json: String,
+    yaml: &str,
+    known_updated_at: Option<i64>,
+) -> Result<Written, String> {
     let project_id = project_id.to_string();
     let (dir, stamp) = {
         let conn = state.db.lock().map_err(db_err)?;
-        (project_folder(&conn, &project_id)?, crate::workspace_transfer::stamp_of_project(&conn, &project_id).map_err(db_err)?)
+        (
+            project_folder(&conn, &project_id)?,
+            crate::workspace_transfer::stamp_of_project(&conn, &project_id).map_err(db_err)?,
+        )
     };
     let dir = dir.ok_or("This project is not kept in a shared folder.")?;
     not_anothers(&dir, &project_id)?;
     // The copy says which workspace it is kept from, as this machine holds
     // it now, whatever the page sent.
     let json = crate::workspace_transfer::stamped(&json, stamp.as_ref())?;
-    let written = write_kept(&dir, &json, yaml, &Identity::here(), now_ms(), known_updated_at)?;
+    let written = write_kept(
+        &dir,
+        &json,
+        yaml,
+        &Identity::here(),
+        now_ms(),
+        known_updated_at,
+    )?;
     // What was written is what this machine last saw of the folder.
     if let Some(stamp) = stamp_of(&json) {
         let conn = state.db.lock().map_err(db_err)?;
@@ -591,7 +780,10 @@ pub(crate) fn keep_in(state: &AppState, project_id: &str, json: String, yaml: &s
 /// Takes or refreshes this machine's lock on a kept project; says whose
 /// it is when it is somebody else's.
 #[tauri::command(async)]
-pub fn keep_project_lock(state: State<'_, AppState>, project_id: String) -> Result<Option<LockView>, String> {
+pub fn keep_project_lock(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Option<LockView>, String> {
     let dir = {
         let conn = state.db.lock().map_err(db_err)?;
         project_folder(&conn, &project_id)?
@@ -627,15 +819,23 @@ mod tests {
     }
 
     fn me() -> Identity {
-        Identity { engineer: "sam".into(), machine: "laptop-1".into() }
+        Identity {
+            engineer: "sam".into(),
+            machine: "laptop-1".into(),
+        }
     }
 
     fn other() -> Identity {
-        Identity { engineer: "alex".into(), machine: "desk-7".into() }
+        Identity {
+            engineer: "alex".into(),
+            machine: "desk-7".into(),
+        }
     }
 
     fn project(id: &str, name: &str, updated: i64) -> String {
-        format!(r#"{{"meta":{{"id":"{id}","name":"{name}","customer":"Example Co","site":"HQ","ticket":"","engineer":"","createdAt":1,"updatedAt":{updated},"archived":false}},"documentVersion":1,"document":{{"pages":[]}}}}"#)
+        format!(
+            r#"{{"meta":{{"id":"{id}","name":"{name}","customer":"Example Co","site":"HQ","ticket":"","engineer":"","createdAt":1,"updatedAt":{updated},"archived":false}},"documentVersion":1,"document":{{"pages":[]}}}}"#
+        )
     }
 
     /// A free lock is taken; a fresh one of somebody else's is reported,
@@ -649,11 +849,22 @@ mod tests {
         assert!(first.mine && !first.stale && first.since_ms == t0);
         // Somebody else, a minute later: told it is held.
         let held = take_lock(&dir, &other(), t0 + 60_000).unwrap();
-        assert_eq!((held.engineer.as_str(), held.machine.as_str(), held.mine, held.stale), ("sam", "laptop-1", false, false));
+        assert_eq!(
+            (
+                held.engineer.as_str(),
+                held.machine.as_str(),
+                held.mine,
+                held.stale
+            ),
+            ("sam", "laptop-1", false, false)
+        );
         assert_eq!(read_lock(&dir).unwrap().engineer, "sam", "left in place");
         // The holder refreshes: the start is kept, the seen time moves.
         let again = take_lock(&dir, &me(), t0 + 120_000).unwrap();
-        assert_eq!((again.since_ms, again.seen_ms, again.mine), (t0, t0 + 120_000, true));
+        assert_eq!(
+            (again.since_ms, again.seen_ms, again.mine),
+            (t0, t0 + 120_000, true)
+        );
         // Nobody refreshes it for longer than the stale window: taken over.
         let taken = take_lock(&dir, &other(), t0 + 120_000 + LOCK_STALE_MS + 1).unwrap();
         assert!(taken.mine, "{taken:?}");
@@ -671,7 +882,10 @@ mod tests {
     #[test]
     fn a_shared_folder_lists_its_projects_and_nothing_else() {
         let root = scratch("list");
-        for (sub, body) in [("zeta-site", project("p-z", "Zeta site", 5)), ("alpha-core", project("p-a", "Alpha core", 9))] {
+        for (sub, body) in [
+            ("zeta-site", project("p-z", "Zeta site", 5)),
+            ("alpha-core", project("p-a", "Alpha core", 9)),
+        ] {
             let dir = root.join(sub);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(PROJECT_FILE), body).unwrap();
@@ -683,9 +897,17 @@ mod tests {
         std::fs::write(root.join("stray.corelens"), "{}").unwrap();
         take_lock(&root.join("alpha-core"), &other(), 1_000).unwrap();
         let list = list_shared(&root, &me(), 2_000).unwrap();
-        assert_eq!(list.iter().map(|e| (e.name.as_str(), e.id.as_str(), e.updated_at)).collect::<Vec<_>>(), [("Alpha core", "p-a", 9), ("Zeta site", "p-z", 5)]);
+        assert_eq!(
+            list.iter()
+                .map(|e| (e.name.as_str(), e.id.as_str(), e.updated_at))
+                .collect::<Vec<_>>(),
+            [("Alpha core", "p-a", 9), ("Zeta site", "p-z", 5)]
+        );
         let lock = list[0].lock.as_ref().unwrap();
-        assert_eq!((lock.engineer.as_str(), lock.mine, lock.stale), ("alex", false, false));
+        assert_eq!(
+            (lock.engineer.as_str(), lock.mine, lock.stale),
+            ("alex", false, false)
+        );
         assert!(list[1].lock.is_none());
         assert_eq!(list[0].customer, "Example Co");
         assert!(list_shared(&root.join("missing"), &me(), 0).is_err());
@@ -698,27 +920,66 @@ mod tests {
     #[test]
     fn a_write_keeps_both_files_and_names_what_it_overwrote() {
         let dir = scratch("write").join("kept");
-        let first = write_kept(&dir, &project("p-1", "Kept", 100), "a: 1\n", &me(), 1_000, None).unwrap();
+        let first = write_kept(
+            &dir,
+            &project("p-1", "Kept", 100),
+            "a: 1\n",
+            &me(),
+            1_000,
+            None,
+        )
+        .unwrap();
         assert_eq!(first.overwrote, None);
         assert!(first.lock.as_ref().unwrap().mine);
-        assert_eq!(std::fs::read_to_string(dir.join(YAML_FILE)).unwrap(), "a: 1\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(YAML_FILE)).unwrap(),
+            "a: 1\n"
+        );
         assert!(!dir.join(format!(".{PROJECT_FILE}.part")).exists());
         let status = kept_status(&dir, &me(), 1_000);
         assert_eq!((status.exists, status.updated_at), (true, Some(100)));
         // Somebody else saved 200 while this machine last saw 100.
         std::fs::write(dir.join(PROJECT_FILE), project("p-1", "Kept", 200)).unwrap();
-        let second = write_kept(&dir, &project("p-1", "Kept", 300), "a: 3\n", &me(), 2_000, Some(100)).unwrap();
+        let second = write_kept(
+            &dir,
+            &project("p-1", "Kept", 300),
+            "a: 3\n",
+            &me(),
+            2_000,
+            Some(100),
+        )
+        .unwrap();
         assert_eq!(second.overwrote, Some(200), "the newer copy it replaced");
         // Seen up to date: nothing overwritten.
-        let third = write_kept(&dir, &project("p-1", "Kept", 400), "a: 4\n", &me(), 3_000, Some(300)).unwrap();
+        let third = write_kept(
+            &dir,
+            &project("p-1", "Kept", 400),
+            "a: 4\n",
+            &me(),
+            3_000,
+            Some(300),
+        )
+        .unwrap();
         assert_eq!(third.overwrote, None);
         assert_eq!(read_kept(&dir).unwrap(), project("p-1", "Kept", 400));
         // A colleague whose clock is behind saved since: by its stamp
         // theirs is the older copy, and it is still one this machine never
         // read, replaced. It is said like any other.
         std::fs::write(dir.join(PROJECT_FILE), project("p-1", "Kept", 350)).unwrap();
-        let fourth = write_kept(&dir, &project("p-1", "Kept", 500), "a: 5\n", &me(), 4_000, Some(400)).unwrap();
-        assert_eq!(fourth.overwrote, Some(350), "a copy this machine never read was replaced without a word");
+        let fourth = write_kept(
+            &dir,
+            &project("p-1", "Kept", 500),
+            "a: 5\n",
+            &me(),
+            4_000,
+            Some(400),
+        )
+        .unwrap();
+        assert_eq!(
+            fourth.overwrote,
+            Some(350),
+            "a copy this machine never read was replaced without a word"
+        );
         assert!(write_kept(Path::new("relative/kept"), "{}", "", &me(), 0, None).is_err());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
@@ -735,28 +996,47 @@ mod tests {
         std::fs::write(theirs.join(PROJECT_FILE), project("p-a", "Core upgrade", 5)).unwrap();
         // Another project of the same name gets a folder of its own.
         let mine = link_folder(&root, "core-upgrade", "p-b").unwrap();
-        assert_eq!(mine, root.join("core-upgrade-2"), "a second project was given the first's folder");
+        assert_eq!(
+            mine,
+            root.join("core-upgrade-2"),
+            "a second project was given the first's folder"
+        );
         assert!(mine.is_dir());
-        assert_eq!(read_kept(&theirs).unwrap(), project("p-a", "Core upgrade", 5), "and the first's files were touched");
+        assert_eq!(
+            read_kept(&theirs).unwrap(),
+            project("p-a", "Core upgrade", 5),
+            "and the first's files were touched"
+        );
         std::fs::write(mine.join(PROJECT_FILE), project("p-b", "Core upgrade", 6)).unwrap();
         // A third, and the next free name.
-        assert_eq!(link_folder(&root, "core-upgrade", "p-c").unwrap(), root.join("core-upgrade-3"));
+        assert_eq!(
+            link_folder(&root, "core-upgrade", "p-c").unwrap(),
+            root.join("core-upgrade-3")
+        );
         // Each project comes back to its own folder: kept again after
         // being let go, it is not given another.
         assert_eq!(link_folder(&root, "core-upgrade", "p-a").unwrap(), theirs);
         assert_eq!(link_folder(&root, "core-upgrade", "p-b").unwrap(), mine);
         // Renamed since, it is still the project in its folder.
-        assert_eq!(link_folder(&root, "core-upgrade-phase-two", "p-b").unwrap(), mine);
+        assert_eq!(
+            link_folder(&root, "core-upgrade-phase-two", "p-b").unwrap(),
+            mine
+        );
         // A folder that has come to hold another project is not written to.
         assert!(not_anothers(&theirs, "p-a").is_ok());
-        assert!(not_anothers(&theirs, "p-b").unwrap_err().contains("holds a different project"));
+        assert!(not_anothers(&theirs, "p-b")
+            .unwrap_err()
+            .contains("holds a different project"));
         assert!(not_anothers(&root.join("nothing-here"), "p-b").is_ok());
         // A file there that cannot be read as a project is somebody's,
         // not nobody's.
         let odd = root.join("branch");
         std::fs::create_dir_all(&odd).unwrap();
         std::fs::write(odd.join(PROJECT_FILE), "not a project").unwrap();
-        assert_eq!(link_folder(&root, "branch", "p-d").unwrap(), root.join("branch-2"));
+        assert_eq!(
+            link_folder(&root, "branch", "p-d").unwrap(),
+            root.join("branch-2")
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -768,12 +1048,20 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         db::migrate_for_tests(&conn);
         for id in ["p-a", "p-b"] {
-            conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, 'P', 0, 0)", [id]).unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, 'P', 0, 0)",
+                [id],
+            )
+            .unwrap();
         }
         assert_eq!(seen_at(&conn, "p-a").unwrap(), None);
         note_seen(&conn, "p-a", Some(1_700_000_000_123)).unwrap();
         assert_eq!(seen_at(&conn, "p-a").unwrap(), Some(1_700_000_000_123));
-        assert_eq!(seen_at(&conn, "p-b").unwrap(), None, "one project's is not another's");
+        assert_eq!(
+            seen_at(&conn, "p-b").unwrap(),
+            None,
+            "one project's is not another's"
+        );
         note_seen(&conn, "p-a", None).unwrap();
         assert_eq!(seen_at(&conn, "p-a").unwrap(), None);
         // The stamp of a project as it is written, read without the rest.
@@ -793,13 +1081,19 @@ mod tests {
             assert!(link_folder(&root, bad, "p-b").is_err(), "{bad:?}");
         }
         assert!(link_folder(Path::new("relative"), "x", "p-b").is_err());
-        assert!(child_of(&root, &dir.display().to_string()).is_err(), "no project in it yet");
+        assert!(
+            child_of(&root, &dir.display().to_string()).is_err(),
+            "no project in it yet"
+        );
         std::fs::write(dir.join(PROJECT_FILE), project("p-b", "Branch 12", 1)).unwrap();
         assert_eq!(child_of(&root, &dir.display().to_string()).unwrap(), dir);
         let nested = dir.join("deeper");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join(PROJECT_FILE), project("p-n", "Nested", 1)).unwrap();
-        assert!(child_of(&root, &nested.display().to_string()).is_err(), "not a direct child");
+        assert!(
+            child_of(&root, &nested.display().to_string()).is_err(),
+            "not a direct child"
+        );
         assert!(child_of(&root, &root.parent().unwrap().display().to_string()).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -828,8 +1122,23 @@ mod tests {
     }
 
     fn stored(id: &str, updated: i64) -> db::ProjectPackage {
-        let meta = db::ProjectMeta { id: id.into(), name: "Kept".into(), customer: String::new(), site: String::new(), ticket: String::new(), engineer: String::new(), description: String::new(), created_at: 1, updated_at: updated, archived: false };
-        db::ProjectPackage { meta, document_version: 1, document: serde_json::json!({ "pages": [] }) }
+        let meta = db::ProjectMeta {
+            id: id.into(),
+            name: "Kept".into(),
+            customer: String::new(),
+            site: String::new(),
+            ticket: String::new(),
+            engineer: String::new(),
+            description: String::new(),
+            created_at: 1,
+            updated_at: updated,
+            archived: false,
+        };
+        db::ProjectPackage {
+            meta,
+            document_version: 1,
+            document: serde_json::json!({ "pages": [] }),
+        }
     }
 
     /// Two profiles exchange a project through the shared folder. The copy
@@ -851,11 +1160,21 @@ mod tests {
             crate::workspace_settings::set(&conn, &ws.id, LOCAL_ONLY, Some("1")).unwrap();
             db::save_project_into(&conn, &stored("p-x", 7), None, Some(&ws.id)).unwrap();
             let dir = link_folder(&root, "kept", "p-x").unwrap();
-            db::set_project_setting(&conn, "p-x", PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).unwrap();
+            db::set_project_setting(
+                &conn,
+                "p-x",
+                PROJECT_FOLDER_KEY,
+                Some(&dir.display().to_string()),
+            )
+            .unwrap();
             ws
         };
         // The page sends a stamp of its own; the folder gets this machine's.
-        let page_json = project("p-x", "Kept", 7).replacen('{', r#"{"workspace":{"name":"Elsewhere","localOnly":false,"assistants":true},"#, 1);
+        let page_json = project("p-x", "Kept", 7).replacen(
+            '{',
+            r#"{"workspace":{"name":"Elsewhere","localOnly":false,"assistants":true},"#,
+            1,
+        );
         keep_in(&a, "p-x", page_json, "a: 1\n", None).unwrap();
 
         let (b_ws, open_ws) = {
@@ -868,8 +1187,14 @@ mod tests {
         };
         let listed = list_shared(&root, &other(), 10).unwrap();
         assert_eq!(listed.len(), 1);
-        let stamp = listed[0].workspace.clone().expect("the copy names its workspace");
-        assert_eq!((stamp.name.as_deref(), stamp.local_only, stamp.assistants), (Some("Example Customer"), true, false));
+        let stamp = listed[0]
+            .workspace
+            .clone()
+            .expect("the copy names its workspace");
+        assert_eq!(
+            (stamp.name.as_deref(), stamp.local_only, stamp.assistants),
+            (Some("Example Customer"), true, false)
+        );
         // Offered: the same name, whatever its case.
         let offered = same_named(&b.db.lock().unwrap(), stamp.name.as_deref().unwrap()).unwrap();
         assert_eq!(offered.as_deref(), Some(b_ws.id.as_str()));
@@ -878,13 +1203,36 @@ mod tests {
 
         let adopted = adopt_in(&b, &listed[0].folder, &Target::Existing(b_ws.id.clone())).unwrap();
         assert_eq!(adopted.placed.workspace_id, b_ws.id);
-        assert!(adopted.placed.made_local_only, "a local-only copy does not land as not local only");
+        assert!(
+            adopted.placed.made_local_only,
+            "a local-only copy does not land as not local only"
+        );
         let conn = b.db.lock().unwrap();
         assert!(is_on(&conn, &b_ws.id, LOCAL_ONLY).unwrap());
-        assert!(!is_on(&conn, &open_ws.id, LOCAL_ONLY).unwrap(), "no other workspace is touched");
-        db::save_project_into(&conn, &stored("p-x", 7), None, Some(&adopted.placed.workspace_id)).unwrap();
-        assert_eq!(crate::workspaces::workspace_of(&conn, "p-x").unwrap().as_deref(), Some(b_ws.id.as_str()));
-        assert_eq!(db::project_settings(&conn, "p-x").unwrap().get(PROJECT_FOLDER_KEY).map(String::as_str), Some(listed[0].folder.as_str()));
+        assert!(
+            !is_on(&conn, &open_ws.id, LOCAL_ONLY).unwrap(),
+            "no other workspace is touched"
+        );
+        db::save_project_into(
+            &conn,
+            &stored("p-x", 7),
+            None,
+            Some(&adopted.placed.workspace_id),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::workspaces::workspace_of(&conn, "p-x")
+                .unwrap()
+                .as_deref(),
+            Some(b_ws.id.as_str())
+        );
+        assert_eq!(
+            db::project_settings(&conn, "p-x")
+                .unwrap()
+                .get(PROJECT_FOLDER_KEY)
+                .map(String::as_str),
+            Some(listed[0].folder.as_str())
+        );
         drop(conn);
         // Profile A's own workspace was not changed by any of it.
         assert!(is_on(&a.db.lock().unwrap(), &a_ws.id, LOCAL_ONLY).unwrap());
@@ -908,27 +1256,53 @@ mod tests {
             crate::workspace_settings::set(&conn, &ws.id, MCP_ALLOWED, Some("1")).unwrap();
             db::save_project_into(&conn, &stored("p-x", 7), None, Some(&ws.id)).unwrap();
             let dir = link_folder(&root, "kept", "p-x").unwrap();
-            db::set_project_setting(&conn, "p-x", PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).unwrap();
+            db::set_project_setting(
+                &conn,
+                "p-x",
+                PROJECT_FOLDER_KEY,
+                Some(&dir.display().to_string()),
+            )
+            .unwrap();
             dir
         };
-        let b_ws = crate::workspaces::workspace_of(&b.db.lock().unwrap(), "p-x").unwrap().unwrap();
+        let b_ws = crate::workspaces::workspace_of(&b.db.lock().unwrap(), "p-x")
+            .unwrap()
+            .unwrap();
         keep_in(&b, "p-x", project("p-x", "Kept", 7), "a: 1\n", None).unwrap();
         {
             let conn = a.db.lock().unwrap();
             let ws = crate::workspaces::create(&conn, "Example Customer").unwrap();
             crate::workspace_settings::set(&conn, &ws.id, LOCAL_ONLY, Some("1")).unwrap();
             db::save_project_into(&conn, &stored("p-x", 7), None, Some(&ws.id)).unwrap();
-            db::set_project_setting(&conn, "p-x", PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).unwrap();
+            db::set_project_setting(
+                &conn,
+                "p-x",
+                PROJECT_FOLDER_KEY,
+                Some(&dir.display().to_string()),
+            )
+            .unwrap();
         }
         keep_in(&a, "p-x", project("p-x", "Kept", 9), "a: 2\n", Some(7)).unwrap();
 
         let read = read_kept_in(&b, "p-x").unwrap();
-        assert!(read.text.contains("\"updatedAt\": 9"), "the newer copy is read");
+        assert!(
+            read.text.contains("\"updatedAt\": 9"),
+            "the newer copy is read"
+        );
         assert_eq!(read.placed.workspace_id, b_ws);
-        assert!(read.placed.made_local_only && read.placed.kept_assistants_out, "the page is told, so it can say so");
+        assert!(
+            read.placed.made_local_only && read.placed.kept_assistants_out,
+            "the page is told, so it can say so"
+        );
         let conn = b.db.lock().unwrap();
-        assert!(is_on(&conn, &b_ws, LOCAL_ONLY).unwrap(), "the copy was local only, so its workspace here is now");
-        assert!(!is_on(&conn, &b_ws, MCP_ALLOWED).unwrap(), "assistants were kept out there, so they are here");
+        assert!(
+            is_on(&conn, &b_ws, LOCAL_ONLY).unwrap(),
+            "the copy was local only, so its workspace here is now"
+        );
+        assert!(
+            !is_on(&conn, &b_ws, MCP_ALLOWED).unwrap(),
+            "assistants were kept out there, so they are here"
+        );
         drop(conn);
         // Read again, nothing more changes.
         let again = read_kept_in(&b, "p-x").unwrap();

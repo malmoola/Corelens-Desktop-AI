@@ -15,7 +15,10 @@ use corelens_discover::snmp::{classify_identity, identify, AuthKind, PrivKind, S
 /// Tauri command's worker has tokio's default 2 MiB — so a stack problem is
 /// judged under the app's conditions rather than a stricter artificial one.
 fn main() {
-    let stack_kb: usize = std::env::var("CV_STACK_KB").ok().and_then(|v| v.parse().ok()).unwrap_or(2048);
+    let stack_kb: usize = std::env::var("CV_STACK_KB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2048);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_stack_size(stack_kb * 1024)
@@ -40,10 +43,14 @@ async fn run() {
         println!("\n=== v3 ===");
         let auth = SnmpAuth::V3 {
             username,
-            auth_protocol: AuthKind::parse(&std::env::var("CV_V3_AUTH").unwrap_or_else(|_| "sha".into()))
-                .expect("bad CV_V3_AUTH"),
+            auth_protocol: AuthKind::parse(
+                &std::env::var("CV_V3_AUTH").unwrap_or_else(|_| "sha".into()),
+            )
+            .expect("bad CV_V3_AUTH"),
             auth_password: std::env::var("CV_V3_AUTH_PASS").expect("set CV_V3_AUTH_PASS"),
-            privacy: std::env::var("CV_V3_PRIV").ok().map(|p| PrivKind::parse(&p).expect("bad CV_V3_PRIV")),
+            privacy: std::env::var("CV_V3_PRIV")
+                .ok()
+                .map(|p| PrivKind::parse(&p).expect("bad CV_V3_PRIV")),
             privacy_password: std::env::var("CV_V3_PRIV_PASS").unwrap_or_default(),
         };
         report(&host, &auth, timeout).await;
@@ -55,7 +62,10 @@ async fn report(host: &str, auth: &SnmpAuth, timeout: Duration) {
         Err(e) => println!("  FAILED: {e}"),
         Ok(id) => {
             println!("  name        : {:?}", id.name);
-            println!("  description : {:?}", id.description.as_deref().map(|d| &d[..d.len().min(90)]));
+            println!(
+                "  description : {:?}",
+                id.description.as_deref().map(|d| &d[..d.len().min(90)])
+            );
             println!("  location    : {:?}", id.location);
             println!("  object id   : {:?}", id.object_id);
             println!("  uptime      : {:?} ticks", id.uptime_ticks);

@@ -36,7 +36,10 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
         -- folds case outside ASCII.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_name ON workspaces(name COLLATE NOCASE);",
     )?;
-    conn.execute("INSERT OR IGNORE INTO workspaces (id, name, created_ms) VALUES (?1, ?2, 0)", params![UNASSIGNED, UNASSIGNED_NAME])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO workspaces (id, name, created_ms) VALUES (?1, ?2, 0)",
+        params![UNASSIGNED, UNASSIGNED_NAME],
+    )?;
     Ok(())
 }
 
@@ -48,11 +51,20 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
 /// whose projects already have the column is left alone.
 pub fn schema_20(conn: &Connection) -> rusqlite::Result<()> {
     tables(conn)?;
-    let has_column: bool = conn.query_row("SELECT count(*) FROM pragma_table_info('projects') WHERE name = 'workspace_id'", [], |r| r.get::<_, i64>(0))? > 0;
+    let has_column: bool = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('projects') WHERE name = 'workspace_id'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? > 0;
     if has_column {
         return Ok(());
     }
-    conn.execute(&format!("ALTER TABLE projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '{UNASSIGNED}'"), [])?;
+    conn.execute(
+        &format!(
+            "ALTER TABLE projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '{UNASSIGNED}'"
+        ),
+        [],
+    )?;
     let projects: Vec<(String, String)> = {
         let mut stmt = conn.prepare("SELECT id, customer FROM projects ORDER BY created_at, id")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -70,12 +82,18 @@ pub fn schema_20(conn: &Connection) -> rusqlite::Result<()> {
             Some(id) => id.clone(),
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
-                conn.execute("INSERT INTO workspaces (id, name, created_ms) VALUES (?1, ?2, ?3)", params![id, name, now])?;
+                conn.execute(
+                    "INSERT INTO workspaces (id, name, created_ms) VALUES (?1, ?2, ?3)",
+                    params![id, name, now],
+                )?;
                 made.insert(key, id.clone());
                 id
             }
         };
-        conn.execute("UPDATE projects SET workspace_id = ?2 WHERE id = ?1", params![project, id])?;
+        conn.execute(
+            "UPDATE projects SET workspace_id = ?2 WHERE id = ?1",
+            params![project, id],
+        )?;
     }
     Ok(())
 }
@@ -112,7 +130,9 @@ fn workspace_name(raw: &str) -> Result<String, String> {
         return Err("A workspace needs a name.".into());
     }
     if name.chars().count() > NAME_MAX {
-        return Err(format!("A workspace name can be at most {NAME_MAX} characters."));
+        return Err(format!(
+            "A workspace name can be at most {NAME_MAX} characters."
+        ));
     }
     if name.chars().any(char::is_control) {
         return Err("A workspace name cannot hold control characters.".into());
@@ -133,32 +153,60 @@ fn existing_keys(conn: &Connection) -> rusqlite::Result<BTreeMap<String, String>
 }
 
 fn check_name_free(conn: &Connection, name: &str, except: Option<&str>) -> Result<(), String> {
-    match existing_keys(conn).map_err(|e| e.to_string())?.get(&name_key(name)) {
-        Some(id) if Some(id.as_str()) != except => Err(format!("There is already a workspace called {name}.")),
+    match existing_keys(conn)
+        .map_err(|e| e.to_string())?
+        .get(&name_key(name))
+    {
+        Some(id) if Some(id.as_str()) != except => {
+            Err(format!("There is already a workspace called {name}."))
+        }
         _ => Ok(()),
     }
 }
 
 pub fn exists(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    Ok(conn.query_row("SELECT count(*) FROM workspaces WHERE id = ?1", params![id], |r| r.get::<_, i64>(0))? > 0)
+    Ok(conn.query_row(
+        "SELECT count(*) FROM workspaces WHERE id = ?1",
+        params![id],
+        |r| r.get::<_, i64>(0),
+    )? > 0)
 }
 
 /// The workspace a project is in, or none if there is no such project.
 pub fn workspace_of(conn: &Connection, project: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT workspace_id FROM projects WHERE id = ?1", params![project], |r| r.get(0)).optional()
+    conn.query_row(
+        "SELECT workspace_id FROM projects WHERE id = ?1",
+        params![project],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 pub fn list(conn: &Connection) -> rusqlite::Result<WorkspaceTree> {
     let mut stmt = conn.prepare("SELECT id, name, created_ms FROM workspaces")?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
-        Ok(Workspace { unassigned: id == UNASSIGNED, id, name: r.get(1)?, created_ms: r.get(2)? })
+        Ok(Workspace {
+            unassigned: id == UNASSIGNED,
+            id,
+            name: r.get(1)?,
+            created_ms: r.get(2)?,
+        })
     })?;
     let mut workspaces: Vec<Workspace> = rows.collect::<rusqlite::Result<_>>()?;
-    workspaces.sort_by(|a, b| b.unassigned.cmp(&a.unassigned).then_with(|| name_key(&a.name).cmp(&name_key(&b.name))));
+    workspaces.sort_by(|a, b| {
+        b.unassigned
+            .cmp(&a.unassigned)
+            .then_with(|| name_key(&a.name).cmp(&name_key(&b.name)))
+    });
     let mut stmt = conn.prepare("SELECT id, workspace_id FROM projects")?;
-    let placement = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    Ok(WorkspaceTree { workspaces, placement })
+    let placement = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(WorkspaceTree {
+        workspaces,
+        placement,
+    })
 }
 
 pub fn create(conn: &Connection, name: &str) -> Result<Workspace, String> {
@@ -166,20 +214,35 @@ pub fn create(conn: &Connection, name: &str) -> Result<Workspace, String> {
     check_name_free(conn, &name, None)?;
     let id = uuid::Uuid::new_v4().to_string();
     let created_ms = crate::db::now_ms();
-    conn.execute("INSERT INTO workspaces (id, name, created_ms) VALUES (?1, ?2, ?3)", params![id, name, created_ms]).map_err(|e| e.to_string())?;
-    Ok(Workspace { id, name, created_ms, unassigned: false })
+    conn.execute(
+        "INSERT INTO workspaces (id, name, created_ms) VALUES (?1, ?2, ?3)",
+        params![id, name, created_ms],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Workspace {
+        id,
+        name,
+        created_ms,
+        unassigned: false,
+    })
 }
 
 pub fn rename(conn: &Connection, id: &str, name: &str) -> Result<(), String> {
     if id == UNASSIGNED {
-        return Err("Unassigned is where projects with no customer are kept; it cannot be renamed.".into());
+        return Err(
+            "Unassigned is where projects with no customer are kept; it cannot be renamed.".into(),
+        );
     }
     let name = workspace_name(name)?;
     if !exists(conn, id).map_err(|e| e.to_string())? {
         return Err("That workspace no longer exists.".into());
     }
     check_name_free(conn, &name, Some(id))?;
-    conn.execute("UPDATE workspaces SET name = ?2 WHERE id = ?1", params![id, name]).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE workspaces SET name = ?2 WHERE id = ?1",
+        params![id, name],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -188,7 +251,12 @@ pub fn move_project(conn: &Connection, project: &str, workspace: &str) -> Result
     if !exists(conn, workspace).map_err(|e| e.to_string())? {
         return Err("That workspace no longer exists.".into());
     }
-    let changed = conn.execute("UPDATE projects SET workspace_id = ?2 WHERE id = ?1", params![project, workspace]).map_err(|e| e.to_string())?;
+    let changed = conn
+        .execute(
+            "UPDATE projects SET workspace_id = ?2 WHERE id = ?1",
+            params![project, workspace],
+        )
+        .map_err(|e| e.to_string())?;
     if changed == 0 {
         return Err("That project no longer exists.".into());
     }
@@ -204,19 +272,24 @@ pub fn move_project(conn: &Connection, project: &str, workspace: &str) -> Result
 /// committed.
 pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, String> {
     if id == UNASSIGNED {
-        return Err("Unassigned is where projects with no customer are kept; it cannot be deleted.".into());
+        return Err(
+            "Unassigned is where projects with no customer are kept; it cannot be deleted.".into(),
+        );
     }
     let err = |e: rusqlite::Error| e.to_string();
     // What is deleted here is overwritten as it goes, the workspace's
     // wrapped key first among it; the database is opened this way, and a
     // connection that was not is set so here.
-    conn.pragma_update(None, "secure_delete", "ON").map_err(err)?;
+    conn.pragma_update(None, "secure_delete", "ON")
+        .map_err(err)?;
     let tx = conn.unchecked_transaction().map_err(err)?;
     if !exists(&tx, id).map_err(err)? {
         return Err("That workspace no longer exists.".into());
     }
     let projects: Vec<String> = {
-        let mut stmt = tx.prepare("SELECT id FROM projects WHERE workspace_id = ?1").map_err(err)?;
+        let mut stmt = tx
+            .prepare("SELECT id FROM projects WHERE workspace_id = ?1")
+            .map_err(err)?;
         let rows = stmt.query_map(params![id], |r| r.get(0)).map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)?
     };
@@ -244,7 +317,8 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
     // every workspace while the vault is open; this is what a workspace's
     // own key adds.
     crate::db::delete_workspace_key(&tx, id).map_err(err)?;
-    tx.execute("DELETE FROM workspaces WHERE id = ?1", params![id]).map_err(err)?;
+    tx.execute("DELETE FROM workspaces WHERE id = ?1", params![id])
+        .map_err(err)?;
     tx.commit().map_err(err)?;
     // The write-ahead log still holds the pages as they were before the
     // deletion, the wrapped key in them; they are copied back and the log
@@ -280,7 +354,11 @@ pub fn remove_project_everywhere(conn: &Connection, data: &Path, id: &str) -> ru
 /// The folders are each collection run's diagnostic folder, from when those
 /// were written into one folder for the machine, and the project's own.
 fn forget_project(conn: &Connection, data: &Path, id: &str) -> rusqlite::Result<Vec<PathBuf>> {
-    let mut folders: Vec<PathBuf> = crate::collection_db::list_runs(conn, id)?.into_iter().filter_map(|r| r.diagnostic_dir).map(PathBuf::from).collect();
+    let mut folders: Vec<PathBuf> = crate::collection_db::list_runs(conn, id)?
+        .into_iter()
+        .filter_map(|r| r.diagnostic_dir)
+        .map(PathBuf::from)
+        .collect();
     crate::db::delete_project(conn, id)?;
     crate::mcp::ledger::forget_project(conn, id, crate::db::now_ms())?;
     if !id.trim().is_empty() {
@@ -296,7 +374,11 @@ fn remove_folders(data: &Path, folders: &[PathBuf]) {
     let within = [data.join("diagnostics"), data.join("projects")];
     for dir in folders {
         let climbs = dir.components().any(|c| matches!(c, Component::ParentDir));
-        if !climbs && within.iter().any(|root| dir.starts_with(root) && dir != root) {
+        if !climbs
+            && within
+                .iter()
+                .any(|root| dir.starts_with(root) && dir != root)
+        {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -372,8 +454,15 @@ mod tests {
 
     fn placement(c: &Connection) -> BTreeMap<String, String> {
         let tree = list(c).unwrap();
-        let names: BTreeMap<String, String> = tree.workspaces.into_iter().map(|w| (w.id, w.name)).collect();
-        tree.placement.into_iter().map(|(p, w)| (p, names[&w].clone())).collect()
+        let names: BTreeMap<String, String> = tree
+            .workspaces
+            .into_iter()
+            .map(|w| (w.id, w.name))
+            .collect();
+        tree.placement
+            .into_iter()
+            .map(|(p, w)| (p, names[&w].clone()))
+            .collect()
     }
 
     /// A schema 18 database: one workspace per customer named, trimmed
@@ -382,14 +471,31 @@ mod tests {
     #[test]
     fn a_schema_18_database_is_divided_into_workspaces_once() {
         let c = mem();
-        schema_18(&c, &[("p1", "Example Corp", 1), ("p2", "  example corp ", 2), ("p3", "EXAMPLE CORP", 3), ("p4", "Other Org", 4), ("p5", "", 5), ("p6", "   ", 6), ("p7", "unassigned", 7)]);
+        schema_18(
+            &c,
+            &[
+                ("p1", "Example Corp", 1),
+                ("p2", "  example corp ", 2),
+                ("p3", "EXAMPLE CORP", 3),
+                ("p4", "Other Org", 4),
+                ("p5", "", 5),
+                ("p6", "   ", 6),
+                ("p7", "unassigned", 7),
+            ],
+        );
         db::migrate_for_tests(&c);
-        let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        let version: i64 = c
+            .query_row("SELECT version FROM schema_info", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, db::SCHEMA_VERSION);
 
         let tree = list(&c).unwrap();
         let names: Vec<&str> = tree.workspaces.iter().map(|w| w.name.as_str()).collect();
-        assert_eq!(names, ["Unassigned", "Example Corp", "Other Org"], "spelt as on the earliest project");
+        assert_eq!(
+            names,
+            ["Unassigned", "Example Corp", "Other Org"],
+            "spelt as on the earliest project"
+        );
         assert!(tree.workspaces[0].unassigned);
         let at = placement(&c);
         assert_eq!(at.len(), 7, "every project in a workspace");
@@ -420,18 +526,35 @@ mod tests {
         assert!(create(&c, "example CORP").unwrap_err().contains("already"));
         assert!(create(&c, "unassigned").unwrap_err().contains("already"));
         create(&c, "Ärger GmbH").unwrap();
-        assert!(create(&c, "ärger gmbh").unwrap_err().contains("already"), "case folded beyond ASCII");
+        assert!(
+            create(&c, "ärger gmbh").unwrap_err().contains("already"),
+            "case folded beyond ASCII"
+        );
         assert!(create(&c, "   ").is_err());
         assert!(create(&c, &"x".repeat(81)).is_err());
         assert!(create(&c, "a\nb").is_err());
 
         let b = create(&c, "Other Org").unwrap();
-        assert!(rename(&c, &b.id, "EXAMPLE corp").unwrap_err().contains("already"));
+        assert!(rename(&c, &b.id, "EXAMPLE corp")
+            .unwrap_err()
+            .contains("already"));
         rename(&c, &a.id, "EXAMPLE CORP").unwrap();
-        assert_eq!(list(&c).unwrap().workspaces.iter().find(|w| w.id == a.id).unwrap().name, "EXAMPLE CORP", "its own name in another case");
+        assert_eq!(
+            list(&c)
+                .unwrap()
+                .workspaces
+                .iter()
+                .find(|w| w.id == a.id)
+                .unwrap()
+                .name,
+            "EXAMPLE CORP",
+            "its own name in another case"
+        );
         assert!(rename(&c, UNASSIGNED, "Mine").is_err());
         assert!(delete(&c, &data_folder(), UNASSIGNED).is_err());
-        assert!(rename(&c, "gone", "Gone").unwrap_err().contains("no longer"));
+        assert!(rename(&c, "gone", "Gone")
+            .unwrap_err()
+            .contains("no longer"));
     }
 
     /// A project made by a save goes where the page said, or into
@@ -442,18 +565,36 @@ mod tests {
         let ws = create(&c, "Example Corp").unwrap();
         db::save_project_into(&c, &pkg("p1", "", 1), None, Some(&ws.id)).unwrap();
         db::save_project_over(&c, &pkg("p2", "", 1), None).unwrap();
-        assert_eq!(workspace_of(&c, "p1").unwrap().as_deref(), Some(ws.id.as_str()));
+        assert_eq!(
+            workspace_of(&c, "p1").unwrap().as_deref(),
+            Some(ws.id.as_str())
+        );
         assert_eq!(workspace_of(&c, "p2").unwrap().as_deref(), Some(UNASSIGNED));
 
         db::save_project_over(&c, &pkg("p1", "", 2), Some(1)).unwrap();
         db::save_project_into(&c, &pkg("p2", "", 2), Some(1), Some(&ws.id)).unwrap();
-        assert_eq!(workspace_of(&c, "p1").unwrap().as_deref(), Some(ws.id.as_str()), "a save does not clear it");
-        assert_eq!(workspace_of(&c, "p2").unwrap().as_deref(), Some(UNASSIGNED), "a save does not move it");
+        assert_eq!(
+            workspace_of(&c, "p1").unwrap().as_deref(),
+            Some(ws.id.as_str()),
+            "a save does not clear it"
+        );
+        assert_eq!(
+            workspace_of(&c, "p2").unwrap().as_deref(),
+            Some(UNASSIGNED),
+            "a save does not move it"
+        );
 
         move_project(&c, "p2", &ws.id).unwrap();
-        assert_eq!(workspace_of(&c, "p2").unwrap().as_deref(), Some(ws.id.as_str()));
-        assert!(move_project(&c, "p2", "gone").unwrap_err().contains("workspace"));
-        assert!(move_project(&c, "nobody", &ws.id).unwrap_err().contains("project"));
+        assert_eq!(
+            workspace_of(&c, "p2").unwrap().as_deref(),
+            Some(ws.id.as_str())
+        );
+        assert!(move_project(&c, "p2", "gone")
+            .unwrap_err()
+            .contains("workspace"));
+        assert!(move_project(&c, "nobody", &ws.id)
+            .unwrap_err()
+            .contains("project"));
     }
 
     /// One row in `table` for `project`, whatever its columns: a value of
@@ -461,8 +602,16 @@ mod tests {
     /// unique index refuses it.
     fn fill(c: &Connection, table: &str, project: &str, n: &mut i64) {
         let cols: Vec<(String, String, i64)> = {
-            let mut stmt = c.prepare(&format!("SELECT name, type, pk FROM pragma_table_info('{table}')")).unwrap();
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?.to_uppercase(), r.get(2)?))).unwrap();
+            let mut stmt = c
+                .prepare(&format!(
+                    "SELECT name, type, pk FROM pragma_table_info('{table}')"
+                ))
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get::<_, String>(1)?.to_uppercase(), r.get(2)?))
+                })
+                .unwrap();
             rows.map(Result::unwrap).collect()
         };
         let pk_count = cols.iter().filter(|c| c.2 > 0).count();
@@ -488,16 +637,27 @@ mod tests {
                 match ty.as_str() {
                     t if t.contains("INT") => rusqlite::types::Value::Integer(*n),
                     t if t.contains("REAL") => rusqlite::types::Value::Real(*n as f64),
-                    t if t.contains("BLOB") => rusqlite::types::Value::Blob(n.to_le_bytes().to_vec()),
+                    t if t.contains("BLOB") => {
+                        rusqlite::types::Value::Blob(n.to_le_bytes().to_vec())
+                    }
                     _ => rusqlite::types::Value::Text(format!("{project}-{name}-{n}")),
                 }
             };
             names.push(format!("\"{name}\""));
             values.push(value);
         }
-        let marks = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
-        c.execute(&format!("INSERT INTO \"{table}\" ({}) VALUES ({marks})", names.join(",")), rusqlite::params_from_iter(values))
-            .unwrap_or_else(|e| panic!("a row in {table}: {e}"));
+        let marks = (1..=names.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        c.execute(
+            &format!(
+                "INSERT INTO \"{table}\" ({}) VALUES ({marks})",
+                names.join(",")
+            ),
+            rusqlite::params_from_iter(values),
+        )
+        .unwrap_or_else(|e| panic!("a row in {table}: {e}"));
     }
 
     /// Every table with a `project_id` column.
@@ -534,7 +694,16 @@ mod tests {
             // What hangs off a row by its own key, not by project.
             let diag = data.join("diagnostics").join(format!("run-{project}"));
             std::fs::create_dir_all(&diag).unwrap();
-            crate::collection_db::open_run(&c, &format!("run-{project}"), project, "192.0.2.1", false, Some(&diag.to_string_lossy()), "live").unwrap();
+            crate::collection_db::open_run(
+                &c,
+                &format!("run-{project}"),
+                project,
+                "192.0.2.1",
+                false,
+                Some(&diag.to_string_lossy()),
+                "live",
+            )
+            .unwrap();
             c.execute("INSERT INTO collection_devices (run_id, device_id, host, collected_at) VALUES (?1, 'd1', '192.0.2.1', 1)", params![format!("run-{project}")]).unwrap();
             db::open_session(&c, &format!("s-{project}"), project, "").unwrap();
             c.execute("INSERT INTO probe_samples (session_id, probe_id, timestamp_ms, status, outcome) VALUES (?1, 'probe', 1, 'healthy', 'success')", params![format!("s-{project}")]).unwrap();
@@ -544,32 +713,129 @@ mod tests {
             std::fs::write(db::project_dir_in(&data, project).join("capture.txt"), "x").unwrap();
             // Its chain of the ledger, as the application writes it.
             for i in 0..3 {
-                let record = crate::mcp::ledger::Record { at_ms: 1 + i, kind: "note".into(), project_id: Some(project.into()), actor: "app".into(), body: serde_json::json!({ "device": format!("{project}-SW{i}") }) };
-                crate::mcp::ledger::append(&c, &crate::mcp::ledger::project_chain(project), &record).unwrap();
+                let record = crate::mcp::ledger::Record {
+                    at_ms: 1 + i,
+                    kind: "note".into(),
+                    project_id: Some(project.into()),
+                    actor: "app".into(),
+                    body: serde_json::json!({ "device": format!("{project}-SW{i}") }),
+                };
+                crate::mcp::ledger::append(
+                    &c,
+                    &crate::mcp::ledger::project_chain(project),
+                    &record,
+                )
+                .unwrap();
             }
         }
         // A row that names a folder outside, or climbs out, is not followed.
         std::fs::create_dir_all(outside.join("keep")).unwrap();
-        crate::collection_db::open_run(&c, "run-outside", "pa", "192.0.2.1", false, Some(&outside.join("keep").to_string_lossy()), "live").unwrap();
-        let climbing = data.join("diagnostics").join("..").join("..").join(outside.file_name().unwrap()).join("keep");
-        crate::collection_db::open_run(&c, "run-climbing", "pb", "192.0.2.1", false, Some(&climbing.to_string_lossy()), "live").unwrap();
+        crate::collection_db::open_run(
+            &c,
+            "run-outside",
+            "pa",
+            "192.0.2.1",
+            false,
+            Some(&outside.join("keep").to_string_lossy()),
+            "live",
+        )
+        .unwrap();
+        let climbing = data
+            .join("diagnostics")
+            .join("..")
+            .join("..")
+            .join(outside.file_name().unwrap())
+            .join("keep");
+        crate::collection_db::open_run(
+            &c,
+            "run-climbing",
+            "pb",
+            "192.0.2.1",
+            false,
+            Some(&climbing.to_string_lossy()),
+            "live",
+        )
+        .unwrap();
 
-        let count = |sql: &str, p: &str| -> i64 { c.query_row(sql, params![p], |r| r.get(0)).unwrap() };
+        let count =
+            |sql: &str, p: &str| -> i64 { c.query_row(sql, params![p], |r| r.get(0)).unwrap() };
         // Each workspace keeps a login for all its projects.
-        let shared = |id: &str| db::StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
-        db::save_credential_of(&c, &db::LoginOwner::Workspace(going.id.clone()), &shared("going-login"), 1).unwrap();
-        db::save_credential_of(&c, &db::LoginOwner::Workspace(staying.id.clone()), &shared("staying-login"), 1).unwrap();
+        let shared = |id: &str| db::StoredCredential {
+            id: id.into(),
+            label: id.into(),
+            kind: "ssh".into(),
+            username: "reader".into(),
+            secret: (vec![1], vec![2]),
+            extra: None,
+            detail: String::new(),
+            workspace_key: None,
+        };
+        db::save_credential_of(
+            &c,
+            &db::LoginOwner::Workspace(going.id.clone()),
+            &shared("going-login"),
+            1,
+        )
+        .unwrap();
+        db::save_credential_of(
+            &c,
+            &db::LoginOwner::Workspace(staying.id.clone()),
+            &shared("staying-login"),
+            1,
+        )
+        .unwrap();
         // And settings of its own.
-        crate::workspace_settings::set(&c, &going.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
-        crate::workspace_settings::set(&c, &staying.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+        crate::workspace_settings::set(
+            &c,
+            &going.id,
+            crate::workspace_settings::LOCAL_ONLY,
+            Some("1"),
+        )
+        .unwrap();
+        crate::workspace_settings::set(
+            &c,
+            &staying.id,
+            crate::workspace_settings::LOCAL_ONLY,
+            Some("1"),
+        )
+        .unwrap();
 
         let mut went = delete(&c, &data, &going.id).unwrap();
         went.sort();
         assert_eq!(went, ["pa", "pb"]);
-        assert_eq!(count("SELECT count(*) FROM credentials WHERE workspace_id = ?1", &going.id), 0, "the workspace's logins went with it");
-        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(staying.id.clone()), "staying-login").unwrap().is_some(), "the other's stay");
-        assert!(crate::workspace_settings::settings_of(&c, &going.id).unwrap().is_empty(), "the workspace's settings went with it");
-        assert!(crate::workspace_settings::is_on(&c, &staying.id, crate::workspace_settings::LOCAL_ONLY).unwrap(), "the other's stay");
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM credentials WHERE workspace_id = ?1",
+                &going.id
+            ),
+            0,
+            "the workspace's logins went with it"
+        );
+        assert!(
+            db::credential_of(
+                &c,
+                &db::LoginOwner::Workspace(staying.id.clone()),
+                "staying-login"
+            )
+            .unwrap()
+            .is_some(),
+            "the other's stay"
+        );
+        assert!(
+            crate::workspace_settings::settings_of(&c, &going.id)
+                .unwrap()
+                .is_empty(),
+            "the workspace's settings went with it"
+        );
+        assert!(
+            crate::workspace_settings::is_on(
+                &c,
+                &staying.id,
+                crate::workspace_settings::LOCAL_ONLY
+            )
+            .unwrap(),
+            "the other's stay"
+        );
 
         for t in &tables {
             let col = if t == "projects" { "id" } else { "project_id" };
@@ -584,39 +850,86 @@ mod tests {
                     assert_eq!(kept, 0, "{t} kept {p}");
                 }
             }
-            assert!(count(&format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"), "pc") > 0, "{t} lost the other workspace's");
+            assert!(
+                count(
+                    &format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"),
+                    "pc"
+                ) > 0,
+                "{t} lost the other workspace's"
+            );
         }
         for p in ["pa", "pb"] {
             let chain = crate::mcp::ledger::project_chain(p);
             let v = crate::mcp::ledger::verify(&c, &chain).unwrap();
             assert!(v.ok(), "{p}'s chain still verifies: {v:?}");
-            assert_eq!(v.erased.len(), 3, "every body of {p}'s chain is erased and shown as erased");
-            assert_eq!(count("SELECT count(*) FROM ledger_body WHERE chain = ?1 AND body LIKE '%SW%'", &chain), 0, "nothing of {p}'s content stays");
+            assert_eq!(
+                v.erased.len(),
+                3,
+                "every body of {p}'s chain is erased and shown as erased"
+            );
+            assert_eq!(
+                count(
+                    "SELECT count(*) FROM ledger_body WHERE chain = ?1 AND body LIKE '%SW%'",
+                    &chain
+                ),
+                0,
+                "nothing of {p}'s content stays"
+            );
             assert_eq!(count("SELECT count(*) FROM ledger l JOIN ledger_body b USING (chain, seq) WHERE l.chain = 'app' AND l.kind = 'project_deleted' AND b.body LIKE '%' || ?1 || '%'", &chain), 1, "a tombstone for {p}");
         }
-        let other = crate::mcp::ledger::verify(&c, &crate::mcp::ledger::project_chain("pc")).unwrap();
-        assert!(other.ok() && other.erased.is_empty(), "the other workspace's chain is untouched");
-        assert!(crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN).unwrap().ok());
-        for (child, key) in [("collection_devices", "run_id"), ("probe_samples", "session_id"), ("crawl_run_devices", "run_id")] {
+        let other =
+            crate::mcp::ledger::verify(&c, &crate::mcp::ledger::project_chain("pc")).unwrap();
+        assert!(
+            other.ok() && other.erased.is_empty(),
+            "the other workspace's chain is untouched"
+        );
+        assert!(
+            crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN)
+                .unwrap()
+                .ok()
+        );
+        for (child, key) in [
+            ("collection_devices", "run_id"),
+            ("probe_samples", "session_id"),
+            ("crawl_run_devices", "run_id"),
+        ] {
             for p in ["pa", "pb"] {
                 let prefix = match child {
                     "collection_devices" => "run-",
                     "probe_samples" => "s-",
                     _ => "crawl-",
                 };
-                assert_eq!(count(&format!("SELECT count(*) FROM {child} WHERE {key} = ?1"), &format!("{prefix}{p}")), 0, "{child} kept {p}'s");
+                assert_eq!(
+                    count(
+                        &format!("SELECT count(*) FROM {child} WHERE {key} = ?1"),
+                        &format!("{prefix}{p}")
+                    ),
+                    0,
+                    "{child} kept {p}'s"
+                );
             }
         }
         assert!(!data.join("diagnostics").join("run-pa").exists());
         assert!(!data.join("diagnostics").join("run-pb").exists());
         assert!(!db::project_dir_in(&data, "pa").exists());
         assert!(!db::project_dir_in(&data, "pb").exists());
-        assert!(data.join("diagnostics").join("run-pc").exists(), "the other workspace's folders stay");
+        assert!(
+            data.join("diagnostics").join("run-pc").exists(),
+            "the other workspace's folders stay"
+        );
         assert!(db::project_dir_in(&data, "pc").exists());
-        assert!(outside.join("keep").exists(), "a folder outside the data folder is never removed");
+        assert!(
+            outside.join("keep").exists(),
+            "a folder outside the data folder is never removed"
+        );
         assert!(!exists(&c, &going.id).unwrap());
-        assert_eq!(workspace_of(&c, "pc").unwrap().as_deref(), Some(staying.id.as_str()));
-        assert!(delete(&c, &data, &going.id).unwrap_err().contains("no longer"));
+        assert_eq!(
+            workspace_of(&c, "pc").unwrap().as_deref(),
+            Some(staying.id.as_str())
+        );
+        assert!(delete(&c, &data, &going.id)
+            .unwrap_err()
+            .contains("no longer"));
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&outside);
     }
@@ -630,36 +943,119 @@ mod tests {
         db::save_project_over(&c, &pkg("pa", "", 1), None).unwrap();
         let diag = data.join("diagnostics").join("run-pa");
         std::fs::create_dir_all(&diag).unwrap();
-        crate::collection_db::open_run(&c, "run-pa", "pa", "192.0.2.1", false, Some(&diag.to_string_lossy()), "live").unwrap();
+        crate::collection_db::open_run(
+            &c,
+            "run-pa",
+            "pa",
+            "192.0.2.1",
+            false,
+            Some(&diag.to_string_lossy()),
+            "live",
+        )
+        .unwrap();
         std::fs::create_dir_all(db::project_dir_in(&data, "pa")).unwrap();
         let chain = crate::mcp::ledger::project_chain("pa");
-        let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: Some("pa".into()), actor: "app".into(), body: serde_json::json!({ "note": "SW-EXAMPLE-1" }) };
+        let record = crate::mcp::ledger::Record {
+            at_ms: 1,
+            kind: "note".into(),
+            project_id: Some("pa".into()),
+            actor: "app".into(),
+            body: serde_json::json!({ "note": "SW-EXAMPLE-1" }),
+        };
         crate::mcp::ledger::append(&c, &chain, &record).unwrap();
-        let head: String = c.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = 1", params![chain], |r| r.get(0)).unwrap();
+        let head: String = c
+            .query_row(
+                "SELECT hash FROM ledger WHERE chain = ?1 AND seq = 1",
+                params![chain],
+                |r| r.get(0),
+            )
+            .unwrap();
         remove_project_everywhere(&c, &data, "pa").unwrap();
         assert!(db::load_project(&c, "pa").unwrap().is_none());
         // The ledger keeps the project's chain after it is deleted: the
         // record, whose content is erased, and the erasure that says so.
-        let kept: Vec<(i64, String)> = c.prepare("SELECT seq, kind FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap().query_map(params![chain], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-        assert_eq!(kept, [(1, "note".to_string()), (2, crate::mcp::ledger::ERASED_KIND.to_string())]);
-        assert_eq!(c.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = 1", params![chain], |r| r.get::<_, String>(0)).unwrap(), head, "the record's hash is kept");
+        let kept: Vec<(i64, String)> = c
+            .prepare("SELECT seq, kind FROM ledger WHERE chain = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map(params![chain], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (1, "note".to_string()),
+                (2, crate::mcp::ledger::ERASED_KIND.to_string())
+            ]
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT hash FROM ledger WHERE chain = ?1 AND seq = 1",
+                params![chain],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            head,
+            "the record's hash is kept"
+        );
         let v = crate::mcp::ledger::verify(&c, &chain).unwrap();
         assert!(v.ok(), "the deleted project's chain still verifies: {v:?}");
-        assert_eq!(v.erased, [crate::mcp::ledger::ErasedBody { seq: 1, reason: crate::mcp::ledger::DELETED_REASON.into() }]);
-        let body: String = c.query_row("SELECT body FROM ledger_body WHERE chain = ?1 AND seq = 1", params![chain], |r| r.get(0)).unwrap();
+        assert_eq!(
+            v.erased,
+            [crate::mcp::ledger::ErasedBody {
+                seq: 1,
+                reason: crate::mcp::ledger::DELETED_REASON.into()
+            }]
+        );
+        let body: String = c
+            .query_row(
+                "SELECT body FROM ledger_body WHERE chain = ?1 AND seq = 1",
+                params![chain],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(body, "", "none of its content remains");
         // The tombstone on the application's chain: the chain, its count and
         // its head.
         let records = crate::mcp::ledger::records(&c, crate::mcp::ledger::APP_CHAIN).unwrap();
         let (_, kind, actor, tomb) = records.last().unwrap();
-        assert_eq!((kind.as_str(), actor.as_str()), (crate::mcp::ledger::DELETED_KIND, crate::mcp::ledger::ENGINEER));
-        let new_head: String = c.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = 2", params![chain], |r| r.get(0)).unwrap();
-        assert_eq!((tomb["chain"].as_str(), tomb["records"].as_i64(), tomb["erasedBodies"].as_i64()), (Some(chain.as_str()), Some(2), Some(1)));
-        assert_eq!((tomb["head"]["seq"].as_i64(), tomb["head"]["hash"].as_str()), (Some(2), Some(new_head.as_str())));
-        assert!(crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN).unwrap().ok());
+        assert_eq!(
+            (kind.as_str(), actor.as_str()),
+            (
+                crate::mcp::ledger::DELETED_KIND,
+                crate::mcp::ledger::ENGINEER
+            )
+        );
+        let new_head: String = c
+            .query_row(
+                "SELECT hash FROM ledger WHERE chain = ?1 AND seq = 2",
+                params![chain],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                tomb["chain"].as_str(),
+                tomb["records"].as_i64(),
+                tomb["erasedBodies"].as_i64()
+            ),
+            (Some(chain.as_str()), Some(2), Some(1))
+        );
+        assert_eq!(
+            (tomb["head"]["seq"].as_i64(), tomb["head"]["hash"].as_str()),
+            (Some(2), Some(new_head.as_str()))
+        );
+        assert!(
+            crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN)
+                .unwrap()
+                .ok()
+        );
         assert!(!diag.exists());
         assert!(!db::project_dir_in(&data, "pa").exists());
-        assert!(data.join("projects").exists(), "never the projects folder itself");
+        assert!(
+            data.join("projects").exists(),
+            "never the projects folder itself"
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -673,10 +1069,17 @@ mod tests {
         db::save_project_into(&c, &pkg("pa", "", 1), None, Some(&ws.id)).unwrap();
         db::save_project_over(&c, &pkg("pb", "", 1), None).unwrap();
         c.execute("DELETE FROM workspaces", []).unwrap();
-        assert_eq!(db::purge_orphans(&c).unwrap(), 1, "the one whose workspace went; Unassigned is back for the other");
+        assert_eq!(
+            db::purge_orphans(&c).unwrap(),
+            1,
+            "the one whose workspace went; Unassigned is back for the other"
+        );
         assert_eq!(workspace_of(&c, "pa").unwrap().as_deref(), Some(UNASSIGNED));
         assert!(exists(&c, UNASSIGNED).unwrap());
-        assert!(db::load_project(&c, "pa").unwrap().is_some(), "moved, never deleted");
+        assert!(
+            db::load_project(&c, "pa").unwrap().is_some(),
+            "moved, never deleted"
+        );
         assert_eq!(db::purge_orphans(&c).unwrap(), 0);
     }
 
@@ -687,15 +1090,37 @@ mod tests {
         let c = mem();
         let ws = create(&c, "Example Corp").unwrap();
         let kept = create(&c, "Other Org").unwrap();
-        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
+        let login = db::StoredCredential {
+            id: "x".into(),
+            label: "x".into(),
+            kind: "ssh".into(),
+            username: "u".into(),
+            secret: (vec![1], vec![2]),
+            extra: None,
+            detail: String::new(),
+            workspace_key: None,
+        };
         db::save_credential_of(&c, &db::LoginOwner::Workspace(ws.id.clone()), &login, 1).unwrap();
         db::save_credential_of(&c, &db::LoginOwner::Workspace(kept.id.clone()), &login, 1).unwrap();
         db::save_credential(&c, "pa", &login, 1).unwrap();
-        c.execute("DELETE FROM workspaces WHERE id = ?1", params![ws.id]).unwrap();
+        c.execute("DELETE FROM workspaces WHERE id = ?1", params![ws.id])
+            .unwrap();
         assert_eq!(db::purge_orphans(&c).unwrap(), 1);
-        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(ws.id), "x").unwrap().is_none());
-        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(kept.id), "x").unwrap().is_some());
-        assert!(db::credential_of(&c, &db::LoginOwner::Project("pa".into()), "x").unwrap().is_some());
+        assert!(
+            db::credential_of(&c, &db::LoginOwner::Workspace(ws.id), "x")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db::credential_of(&c, &db::LoginOwner::Workspace(kept.id), "x")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db::credential_of(&c, &db::LoginOwner::Project("pa".into()), "x")
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(db::purge_orphans(&c).unwrap(), 0);
     }
 
@@ -708,24 +1133,68 @@ mod tests {
         let c = mem();
         let ws = create(&c, "Example Corp").unwrap();
         db::save_project_into(&c, &pkg("pa", "", 1), None, Some(&ws.id)).unwrap();
-        crate::workspace_settings::set(&c, &ws.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
-        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
+        crate::workspace_settings::set(
+            &c,
+            &ws.id,
+            crate::workspace_settings::LOCAL_ONLY,
+            Some("1"),
+        )
+        .unwrap();
+        let login = db::StoredCredential {
+            id: "x".into(),
+            label: "x".into(),
+            kind: "ssh".into(),
+            username: "u".into(),
+            secret: (vec![1], vec![2]),
+            extra: None,
+            detail: String::new(),
+            workspace_key: None,
+        };
         db::save_credential_of(&c, &db::LoginOwner::Workspace(ws.id.clone()), &login, 1).unwrap();
         let chain = crate::mcp::ledger::project_chain("pa");
         for i in 0..2 {
-            let record = crate::mcp::ledger::Record { at_ms: 1 + i, kind: "note".into(), project_id: Some("pa".into()), actor: "app".into(), body: serde_json::json!({ "n": i }) };
+            let record = crate::mcp::ledger::Record {
+                at_ms: 1 + i,
+                kind: "note".into(),
+                project_id: Some("pa".into()),
+                actor: "app".into(),
+                body: serde_json::json!({ "n": i }),
+            };
             crate::mcp::ledger::append(&c, &chain, &record).unwrap();
         }
         let ledger = |c: &Connection| -> (i64, i64) {
-            let rows = c.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0)).unwrap();
-            let bodies = c.query_row("SELECT count(*) FROM ledger_body WHERE chain = ?1", params![chain], |r| r.get(0)).unwrap();
+            let rows = c
+                .query_row(
+                    "SELECT count(*) FROM ledger WHERE chain = ?1",
+                    params![chain],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let bodies = c
+                .query_row(
+                    "SELECT count(*) FROM ledger_body WHERE chain = ?1",
+                    params![chain],
+                    |r| r.get(0),
+                )
+                .unwrap();
             (rows, bodies)
         };
         let before = ledger(&c);
-        c.execute("DELETE FROM workspaces WHERE id = ?1", params![ws.id]).unwrap();
-        assert_eq!(db::purge_orphans(&c).unwrap(), 3, "the project moved, its workspace's setting and login gone");
-        assert!(crate::workspace_settings::settings_of(&c, &ws.id).unwrap().is_empty());
-        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(ws.id), "x").unwrap().is_none());
+        c.execute("DELETE FROM workspaces WHERE id = ?1", params![ws.id])
+            .unwrap();
+        assert_eq!(
+            db::purge_orphans(&c).unwrap(),
+            3,
+            "the project moved, its workspace's setting and login gone"
+        );
+        assert!(crate::workspace_settings::settings_of(&c, &ws.id)
+            .unwrap()
+            .is_empty());
+        assert!(
+            db::credential_of(&c, &db::LoginOwner::Workspace(ws.id), "x")
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(ledger(&c), before, "the ledger is left alone");
         assert!(crate::mcp::ledger::verify(&c, &chain).unwrap().ok());
         assert_eq!(db::purge_orphans(&c).unwrap(), 0);
@@ -736,7 +1205,11 @@ mod tests {
     #[test]
     fn a_project_inserted_bare_is_in_unassigned() {
         let c = mem();
-        c.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P', 0, 0)", []).unwrap();
+        c.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P', 0, 0)",
+            [],
+        )
+        .unwrap();
         assert_eq!(workspace_of(&c, "p1").unwrap().as_deref(), Some(UNASSIGNED));
     }
 }

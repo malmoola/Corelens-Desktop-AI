@@ -76,14 +76,23 @@ pub struct BackupFailed {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum BackupEvent {
-    Started { devices: usize },
+    Started {
+        devices: usize,
+    },
     Ssh(SshProgress),
     /// A line about one device worth showing as the run goes: what was
     /// asked over SNMP, and why a device fell back to SSH.
-    Note { address: String, text: String },
+    Note {
+        address: String,
+        text: String,
+    },
     Saved(BackupSaved),
     Failed(BackupFailed),
-    Finished { saved: usize, failed: usize, cancelled: bool },
+    Finished {
+        saved: usize,
+        failed: usize,
+        cancelled: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -204,7 +213,10 @@ pub fn write_capture_named(
     // up at some point.
     looks_like_config(contents)?;
 
-    let path = kept_apart(backup_path_named(root, name, address, site, stamp, kind, pattern).map_err(describe)?, address);
+    let path = kept_apart(
+        backup_path_named(root, name, address, site, stamp, kind, pattern).map_err(describe)?,
+        address,
+    );
     let dir = path.parent().ok_or("the backup path has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
 
@@ -212,9 +224,16 @@ pub fn write_capture_named(
     // another device's of the same name, and that one's is not the last.
     let unchanged = list_captures(root, name, address)
         .into_iter()
-        .filter(|p| p.file_name().is_some_and(|f| f.to_string_lossy().contains(kind.slug())))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|f| f.to_string_lossy().contains(kind.slug()))
+        })
         .find(|p| {
-            let whose = crate::compare::owner_in(&p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+            let whose = crate::compare::owner_in(
+                &p.file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            );
             whose.is_empty() || whose == address
         })
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -247,7 +266,16 @@ pub fn write_show_capture(
         return Err("there was nothing to write".into());
     }
     let path = kept_apart(
-        backup_path_named(root, name, address, site, stamp, BackupKind::ShowCommands, pattern).map_err(describe)?,
+        backup_path_named(
+            root,
+            name,
+            address,
+            site,
+            stamp,
+            BackupKind::ShowCommands,
+            pattern,
+        )
+        .map_err(describe)?,
         address,
     );
     let dir = path.parent().ok_or("the backup path has no folder")?;
@@ -280,8 +308,13 @@ fn kept_apart(path: PathBuf, address: &str) -> PathBuf {
     if !path.exists() {
         return path;
     }
-    let Some(tag) = crate::backup::safe_component(address) else { return path };
-    let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let Some(tag) = crate::backup::safe_component(address) else {
+        return path;
+    };
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
     // Its own name says whose it is: this device, captured again.
     if file.contains(&tag) {
         return path;
@@ -329,7 +362,10 @@ pub fn list_captures(root: &Path, name: &str, address: &str) -> Vec<PathBuf> {
     // — `{site}_{stamp}` must not sort by site. The name breaks ties
     // and orders anything without a stamp.
     let key = |p: &PathBuf| {
-        let f = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        let f = p
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
         (crate::backup::stamp_in(&f).map(str::to_string), f)
     };
     files.sort_by_key(key);
@@ -340,9 +376,14 @@ pub fn list_captures(root: &Path, name: &str, address: &str) -> Vec<PathBuf> {
 /// The kind a capture's file name carries, matched anywhere in the name
 /// because a filename pattern decides where `{kind}` goes.
 fn kind_in(filename: &str) -> Option<BackupKind> {
-    [BackupKind::Running, BackupKind::Startup, BackupKind::ShowCommands, BackupKind::Session]
-        .into_iter()
-        .find(|k| filename.contains(k.slug()))
+    [
+        BackupKind::Running,
+        BackupKind::Startup,
+        BackupKind::ShowCommands,
+        BackupKind::Session,
+    ]
+    .into_iter()
+    .find(|k| filename.contains(k.slug()))
 }
 
 /// One capture in a device's history.
@@ -383,7 +424,11 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
     let owners: Vec<String> = names.iter().map(|n| crate::compare::owner_in(n)).collect();
     let mut out = Vec::with_capacity(files.len());
     for (i, path) in files.iter().enumerate() {
-        let previous = (i + 1..files.len()).find(|&j| kinds[j].is_some() && kinds[j] == kinds[i] && (owners[j] == owners[i] || owners[j].is_empty() || owners[i].is_empty()));
+        let previous = (i + 1..files.len()).find(|&j| {
+            kinds[j].is_some()
+                && kinds[j] == kinds[i]
+                && (owners[j] == owners[i] || owners[j].is_empty() || owners[i].is_empty())
+        });
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let changed = previous.map(|j| {
             let (this, that) = (std::fs::read(path).ok(), std::fs::read(&files[j]).ok());
@@ -393,8 +438,14 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
             // Different bytes. In a configuration they may differ only in
             // what the device writes anew at every read, which is not a
             // change to it; anything else filed here is compared as it is.
-            match (kinds[i], this.as_deref().map(String::from_utf8_lossy), that.as_deref().map(String::from_utf8_lossy)) {
-                (Some(BackupKind::Running | BackupKind::Startup), Some(a), Some(b)) => !same_configuration(&a, &b),
+            match (
+                kinds[i],
+                this.as_deref().map(String::from_utf8_lossy),
+                that.as_deref().map(String::from_utf8_lossy),
+            ) {
+                (Some(BackupKind::Running | BackupKind::Startup), Some(a), Some(b)) => {
+                    !same_configuration(&a, &b)
+                }
                 _ => true,
             }
         });
@@ -442,7 +493,10 @@ pub fn settled(text: &str) -> String {
 
 /// Whether two readings of a configuration are the same configuration.
 pub fn same_configuration(a: &str, b: &str) -> bool {
-    a == b || a.lines().filter(|l| !rewritten_on_read(l)).eq(b.lines().filter(|l| !rewritten_on_read(l)))
+    a == b
+        || a.lines()
+            .filter(|l| !rewritten_on_read(l))
+            .eq(b.lines().filter(|l| !rewritten_on_read(l)))
 }
 
 /// Whether a device's newest configuration differs from the one before it
@@ -467,9 +521,11 @@ pub fn changed_at_latest(root: &Path, name: &str) -> Option<bool> {
 /// filename pattern decides where `{kind}` goes.
 pub fn latest_capture(root: &Path, name: &str, address: &str, kind: BackupKind) -> Option<PathBuf> {
     let slug = kind.slug();
-    list_captures(root, name, address)
-        .into_iter()
-        .find(|p| p.file_name().map(|f| f.to_string_lossy().contains(slug)).unwrap_or(false))
+    list_captures(root, name, address).into_iter().find(|p| {
+        p.file_name()
+            .map(|f| f.to_string_lossy().contains(slug))
+            .unwrap_or(false)
+    })
 }
 
 /// Backs up a list of devices.
@@ -492,7 +548,10 @@ pub async fn run_backups(
     let targets = {
         let mut once: Vec<BackupTarget> = Vec::new();
         for t in targets {
-            match once.iter_mut().find(|k| k.address.trim() == t.address.trim()) {
+            match once
+                .iter_mut()
+                .find(|k| k.address.trim() == t.address.trim())
+            {
                 Some(kept) => {
                     for c in t.commands {
                         if !kept.commands.contains(&c) {
@@ -634,32 +693,68 @@ async fn back_up_one(
     // The commands somebody listed for this device. The device's own
     // tables are read over a shell too, but are an extra: a run that could
     // not read them has still taken everything it was asked for.
-    let commands_wanted =
-        options.show.as_ref().map(|plan| !crate::showcmd::plan_for(&plan.commands, &target.commands).is_empty()).unwrap_or(false);
+    let commands_wanted = options
+        .show
+        .as_ref()
+        .map(|plan| !crate::showcmd::plan_for(&plan.commands, &target.commands).is_empty())
+        .unwrap_or(false);
     let show_wanted = commands_wanted || options.tables;
     if kinds.is_empty() && !show_wanted {
-        return Ok(Taken { saved, missing: Vec::new() });
+        return Ok(Taken {
+            saved,
+            missing: Vec::new(),
+        });
     }
     // The configurations are filed and the shell could not be had: said
     // when commands were listed for it, noted when only the tables were.
     let without_a_shell = |saved: Vec<BackupSaved>, why: String| async move {
         if commands_wanted {
-            return Taken { saved, missing: vec![format!("show-commands: {why}")] };
+            return Taken {
+                saved,
+                missing: vec![format!("show-commands: {why}")],
+            };
         }
-        let _ = events.send(BackupEvent::Note { address: target.address.clone(), text: format!("the device's tables were not read: {why}") }).await;
-        Taken { saved, missing: Vec::new() }
+        let _ = events
+            .send(BackupEvent::Note {
+                address: target.address.clone(),
+                text: format!("the device's tables were not read: {why}"),
+            })
+            .await;
+        Taken {
+            saved,
+            missing: Vec::new(),
+        }
     };
     if credentials.username.is_empty() && options.fallback_credentials.is_empty() {
         let why = match &snmp_problem {
             Some(p) => format!("SNMP: {p}; no SSH login was given to fall back to"),
             None => "no SSH login was given".to_string(),
         };
-        return if saved.is_empty() { Err(why) } else { Ok(without_a_shell(saved, why).await) };
+        return if saved.is_empty() {
+            Err(why)
+        } else {
+            Ok(without_a_shell(saved, why).await)
+        };
     }
-    match back_up_over_ssh(target, credentials, options, &kinds, store, stamp, events, auth_gate, serialise).await {
+    match back_up_over_ssh(
+        target,
+        credentials,
+        options,
+        &kinds,
+        store,
+        stamp,
+        events,
+        auth_gate,
+        serialise,
+    )
+    .await
+    {
         Ok(mut got) => {
             saved.append(&mut got.saved);
-            Ok(Taken { saved, missing: got.missing })
+            Ok(Taken {
+                saved,
+                missing: got.missing,
+            })
         }
         Err(ssh_problem) if saved.is_empty() => Err(match snmp_problem {
             Some(p) => format!("SNMP: {p}; SSH: {ssh_problem}"),
@@ -690,7 +785,11 @@ async fn back_up_over_snmp(
 
     let mut saved = Vec::new();
     let mut problems = Vec::new();
-    for kind in options.kinds.iter().filter(|k| matches!(k, BackupKind::Running | BackupKind::Startup)) {
+    for kind in options
+        .kinds
+        .iter()
+        .filter(|k| matches!(k, BackupKind::Running | BackupKind::Startup))
+    {
         let file = file_name(&name, *kind, stamp);
         if let Some(guard) = &snmp.before_write {
             if let Err(why) = (guard.0)(target, &name, *kind) {
@@ -701,12 +800,21 @@ async fn back_up_over_snmp(
         let _ = events
             .send(BackupEvent::Note {
                 address: target.address.clone(),
-                text: format!("asked over SNMP to send its {} to {}", kind.slug(), snmp.server.host),
+                text: format!(
+                    "asked over SNMP to send its {} to {}",
+                    kind.slug(),
+                    snmp.server.host
+                ),
             })
             .await;
-        let remote = match request_copy(&target.address, &snmp.copy, &snmp.server, *kind, &file).await {
+        let remote = match request_copy(&target.address, &snmp.copy, &snmp.server, *kind, &file)
+            .await
+        {
             Ok(remote) => remote,
-            Err(e @ (CopyError::NoSuchTable { .. } | CopyError::Refused { .. } | CopyError::Snmp(_))) => {
+            Err(
+                e
+                @ (CopyError::NoSuchTable { .. } | CopyError::Refused { .. } | CopyError::Snmp(_)),
+            ) => {
                 problems.push(e.to_string());
                 break;
             }
@@ -755,10 +863,19 @@ async fn back_up_over_snmp(
         }
     }
     if saved.is_empty() {
-        return Err(if problems.is_empty() { "nothing to send over SNMP".to_string() } else { problems.join("; ") });
+        return Err(if problems.is_empty() {
+            "nothing to send over SNMP".to_string()
+        } else {
+            problems.join("; ")
+        });
     }
     for p in problems {
-        let _ = events.send(BackupEvent::Note { address: target.address.clone(), text: p }).await;
+        let _ = events
+            .send(BackupEvent::Note {
+                address: target.address.clone(),
+                text: p,
+            })
+            .await;
     }
     Ok(saved)
 }
@@ -795,8 +912,9 @@ async fn back_up_over_ssh(
         };
         // The run's login first, then every other saved one, until the
         // device accepts one.
-        let logins: Vec<Credentials> =
-            std::iter::once(credentials.clone()).chain(options.fallback_credentials.iter().cloned()).collect();
+        let logins: Vec<Credentials> = std::iter::once(credentials.clone())
+            .chain(options.fallback_credentials.iter().cloned())
+            .collect();
         use crate::crawl::Transport;
         let (device, taken) = match options.transport {
             Transport::Telnet => telnet_first_accepted(&target.address, &logins, options).await,
@@ -811,19 +929,34 @@ async fn back_up_over_ssh(
                 let mut refused = None;
                 let mut reached = None;
                 for (i, login) in logins.iter().enumerate() {
-                    match crate::ssh::Device::connect(&target.address, login, options.ssh.clone(), Arc::clone(&store), Some(tx.clone())).await {
+                    match crate::ssh::Device::connect(
+                        &target.address,
+                        login,
+                        options.ssh.clone(),
+                        Arc::clone(&store),
+                        Some(tx.clone()),
+                    )
+                    .await
+                    {
                         Ok(d) => {
                             reached = Some(Ok((Cli::Ssh(Box::new(d)), i)));
                             break;
                         }
                         Err(e @ SshError::AuthFailed { .. }) => refused = Some(e),
                         Err(SshError::Connect { .. } | SshError::ConnectTimeout { .. })
-                            if options.transport == Transport::SshThenTelnet && refused.is_none() =>
+                            if options.transport == Transport::SshThenTelnet
+                                && refused.is_none() =>
                         {
                             let _ = events
-                                .send(BackupEvent::Note { address: target.address.clone(), text: "nothing answered on SSH; trying telnet, in clear text".into() })
+                                .send(BackupEvent::Note {
+                                    address: target.address.clone(),
+                                    text: "nothing answered on SSH; trying telnet, in clear text"
+                                        .into(),
+                                })
                                 .await;
-                            reached = Some(telnet_first_accepted(&target.address, &logins, options).await);
+                            reached = Some(
+                                telnet_first_accepted(&target.address, &logins, options).await,
+                            );
                             break;
                         }
                         Err(e) => {
@@ -832,11 +965,20 @@ async fn back_up_over_ssh(
                         }
                     }
                 }
-                reached.unwrap_or_else(|| Err(refused.unwrap_or(SshError::AuthFailed { host: target.address.clone() })))
+                reached.unwrap_or_else(|| {
+                    Err(refused.unwrap_or(SshError::AuthFailed {
+                        host: target.address.clone(),
+                    }))
+                })
             }
         }
         .map_err(|e| e.to_string())?;
-        crate::say!(crate::debuglog::Area::Ssh, "{}: backing up over {}", target.address, over(&device));
+        crate::say!(
+            crate::debuglog::Area::Ssh,
+            "{}: backing up over {}",
+            target.address,
+            over(&device)
+        );
         (device, logins[taken].clone())
     };
     let (mut device, credentials) = (device, &accepted);
@@ -859,8 +1001,16 @@ async fn back_up_over_ssh(
     // The commands this device gets, if any were asked for.
     // The device's tables count as something asked for, with or without a list.
     let show = {
-        let commands = options.show.as_ref().map(|plan| crate::showcmd::plan_for(&plan.commands, &target.commands)).unwrap_or_default();
-        let paging = options.show.as_ref().map(|plan| plan.paging).unwrap_or(crate::showcmd::Paging::Auto);
+        let commands = options
+            .show
+            .as_ref()
+            .map(|plan| crate::showcmd::plan_for(&plan.commands, &target.commands))
+            .unwrap_or_default();
+        let paging = options
+            .show
+            .as_ref()
+            .map(|plan| plan.paging)
+            .unwrap_or(crate::showcmd::Paging::Auto);
         (!commands.is_empty() || options.tables).then_some((commands, paging))
     };
 
@@ -878,7 +1028,11 @@ async fn back_up_over_ssh(
     // device calls itself, and it stays the same when an address does not.
     let name = {
         let h = device.hostname();
-        if h.is_empty() { target.name.clone() } else { h.to_string() }
+        if h.is_empty() {
+            target.name.clone()
+        } else {
+            h.to_string()
+        }
     };
 
     let mut saved = Vec::new();
@@ -892,7 +1046,10 @@ async fn back_up_over_ssh(
         let command = match (fortios, kind) {
             (true, BackupKind::Running) => "show full-configuration",
             (true, BackupKind::Startup) => {
-                remarks.push(format!("{}: FortiOS keeps one configuration; the running one is the backup", kind.slug()));
+                remarks.push(format!(
+                    "{}: FortiOS keeps one configuration; the running one is the backup",
+                    kind.slug()
+                ));
                 continue;
             }
             (false, BackupKind::Startup) if ftd => {
@@ -937,7 +1094,18 @@ async fn back_up_over_ssh(
         }
     }
     if let Some((commands, paging)) = show {
-        match capture_show(&mut device, options, &name, target, stamp, &commands, paging, enabled).await {
+        match capture_show(
+            &mut device,
+            options,
+            &name,
+            target,
+            stamp,
+            &commands,
+            paging,
+            enabled,
+        )
+        .await
+        {
             Ok(one) => saved.push(one),
             // The tables alone are an extra, and a platform with none of
             // them is not a device that failed.
@@ -952,9 +1120,17 @@ async fn back_up_over_ssh(
         return Err(problems.join("; "));
     }
     for text in remarks {
-        let _ = events.send(BackupEvent::Note { address: target.address.clone(), text }).await;
+        let _ = events
+            .send(BackupEvent::Note {
+                address: target.address.clone(),
+                text,
+            })
+            .await;
     }
-    Ok(Taken { saved, missing: problems })
+    Ok(Taken {
+        saved,
+        missing: problems,
+    })
 }
 
 /// A device's command line, reached over SSH or over telnet. What is asked
@@ -972,7 +1148,10 @@ impl Cli {
         }
     }
 
-    async fn enable(&mut self, password: Option<&crate::ssh::Secret>) -> Result<bool, crate::ssh::SshError> {
+    async fn enable(
+        &mut self,
+        password: Option<&crate::ssh::Secret>,
+    ) -> Result<bool, crate::ssh::SshError> {
         match self {
             Cli::Ssh(d) => d.enable(password).await,
             Cli::Telnet(d) => d.enable(password).await,
@@ -1004,16 +1183,30 @@ impl Cli {
 /// Logs in over telnet with each login in turn, the next only after the
 /// one before was refused: a device that does not answer is not asked
 /// again with another password in the clear.
-async fn telnet_first_accepted(address: &str, logins: &[Credentials], options: &BackupOptions) -> Result<(Cli, usize), crate::ssh::SshError> {
+async fn telnet_first_accepted(
+    address: &str,
+    logins: &[Credentials],
+    options: &BackupOptions,
+) -> Result<(Cli, usize), crate::ssh::SshError> {
     let mut refused = None;
     for (i, login) in logins.iter().enumerate() {
-        match crate::telnet::TelnetDevice::connect(address, options.telnet_port, login, options.ssh.connect_timeout, options.ssh.command_timeout).await {
+        match crate::telnet::TelnetDevice::connect(
+            address,
+            options.telnet_port,
+            login,
+            options.ssh.connect_timeout,
+            options.ssh.command_timeout,
+        )
+        .await
+        {
             Ok(d) => return Ok((Cli::Telnet(Box::new(d)), i)),
             Err(e @ crate::ssh::SshError::AuthFailed { .. }) => refused = Some(e),
             Err(e) => return Err(e),
         }
     }
-    Err(refused.unwrap_or(crate::ssh::SshError::AuthFailed { host: address.to_string() }))
+    Err(refused.unwrap_or(crate::ssh::SshError::AuthFailed {
+        host: address.to_string(),
+    }))
 }
 
 /// Whether a backup failed because of how it connected or what happened
@@ -1070,9 +1263,21 @@ pub fn table_questions(version: &str) -> Vec<TableQuestion> {
     let own = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
     let tables = if crate::fortios::rejected_command(version) {
         vec![
-            TableQuestion { what: "interfaces", spellings: own(&["get system interface"]), every: false },
-            TableQuestion { what: "arp", spellings: own(&["get system arp"]), every: false },
-            TableQuestion { what: "routes", spellings: own(&["get router info routing-table all"]), every: false },
+            TableQuestion {
+                what: "interfaces",
+                spellings: own(&["get system interface"]),
+                every: false,
+            },
+            TableQuestion {
+                what: "arp",
+                spellings: own(&["get system arp"]),
+                every: false,
+            },
+            TableQuestion {
+                what: "routes",
+                spellings: own(&["get router info routing-table all"]),
+                every: false,
+            },
         ]
     } else {
         let d = crate::dialect::dialect_for(version);
@@ -1082,7 +1287,11 @@ pub fn table_questions(version: &str) -> Vec<TableQuestion> {
         // every tenant's routes in others. Every VRF is asked for first;
         // the plain spelling stays behind it for a release that refuses.
         let nxos = family == crate::dialect::Family::CiscoNxOs;
-        let mut interfaces: Vec<String> = d.interface_readings().iter().map(|r| r.command.to_string()).collect();
+        let mut interfaces: Vec<String> = d
+            .interface_readings()
+            .iter()
+            .map(|r| r.command.to_string())
+            .collect();
         if nxos {
             interfaces.insert(0, "show ip interface brief vrf all".to_string());
         }
@@ -1090,16 +1299,40 @@ pub fn table_questions(version: &str) -> Vec<TableQuestion> {
             interfaces.push("show ip".to_string());
         }
         let mut tables = vec![
-            TableQuestion { what: "interfaces", spellings: interfaces, every: false },
-            TableQuestion { what: "arp", spellings: own(d.arp_commands()), every: false },
-            TableQuestion { what: "mac addresses", spellings: d.mac_table_readings().iter().map(|r| r.command.to_string()).collect(), every: false },
+            TableQuestion {
+                what: "interfaces",
+                spellings: interfaces,
+                every: false,
+            },
+            TableQuestion {
+                what: "arp",
+                spellings: own(d.arp_commands()),
+                every: false,
+            },
+            TableQuestion {
+                what: "mac addresses",
+                spellings: d
+                    .mac_table_readings()
+                    .iter()
+                    .map(|r| r.command.to_string())
+                    .collect(),
+                every: false,
+            },
         ];
         if nxos {
             // IPv4 and IPv6 are two tables, each asked once: all VRFs, or
             // the default alone where that is all the device will give.
             for plain in d.route_commands() {
-                let what = if plain.contains("ipv6") { "ipv6 routes" } else { "routes" };
-                tables.push(TableQuestion { what, spellings: vec![format!("{plain} vrf all"), plain.to_string()], every: false });
+                let what = if plain.contains("ipv6") {
+                    "ipv6 routes"
+                } else {
+                    "routes"
+                };
+                tables.push(TableQuestion {
+                    what,
+                    spellings: vec![format!("{plain} vrf all"), plain.to_string()],
+                    every: false,
+                });
             }
         } else {
             let mut routes = own(d.route_commands());
@@ -1110,13 +1343,20 @@ pub fn table_questions(version: &str) -> Vec<TableQuestion> {
                     routes.push(all.to_string());
                 }
             }
-            tables.push(TableQuestion { what: "routes", spellings: routes, every: true });
+            tables.push(TableQuestion {
+                what: "routes",
+                spellings: routes,
+                every: true,
+            });
         }
         tables
     };
     tables
         .into_iter()
-        .map(|t| TableQuestion { spellings: reads(t.spellings), ..t })
+        .map(|t| TableQuestion {
+            spellings: reads(t.spellings),
+            ..t
+        })
         .filter(|t| !t.spellings.is_empty())
         .collect()
 }
@@ -1161,14 +1401,26 @@ async fn capture_show(
         for table in table_questions(&version) {
             for command in &table.spellings {
                 // One the list below asks anyway is asked once, there.
-                if commands.iter().any(|c| c.trim().eq_ignore_ascii_case(command)) {
+                if commands
+                    .iter()
+                    .any(|c| c.trim().eq_ignore_ascii_case(command))
+                {
                     break;
                 }
-                let Ok(text) = device.run(command).await else { continue };
-                if text.trim().is_empty() || crate::stacking::command_rejected(&text) || crate::fortios::rejected_command(&text) {
+                let Ok(text) = device.run(command).await else {
+                    continue;
+                };
+                if text.trim().is_empty()
+                    || crate::stacking::command_rejected(&text)
+                    || crate::fortios::rejected_command(&text)
+                {
                     continue;
                 }
-                sections.push(Section { command: command.clone(), output: text, rejected: false });
+                sections.push(Section {
+                    command: command.clone(),
+                    output: text,
+                    rejected: false,
+                });
                 if !table.every {
                     break;
                 }
@@ -1266,7 +1518,12 @@ pub fn diff_judged(before: &str, after: &str) -> (Vec<DiffLine>, bool) {
 fn line_up(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>, exact: &mut bool) {
     // What the two share at each end is the same, and is most of both.
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
     out.extend(a[..head].iter().map(|l| DiffLine::Same(l.to_string())));
     let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
     if am.is_empty() || bm.is_empty() {
@@ -1277,7 +1534,11 @@ fn line_up(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>, exact: &mut bool) {
     } else {
         by_anchors(am, bm, out, exact);
     }
-    out.extend(a[a.len() - tail..].iter().map(|l| DiffLine::Same(l.to_string())));
+    out.extend(
+        a[a.len() - tail..]
+            .iter()
+            .map(|l| DiffLine::Same(l.to_string())),
+    );
 }
 
 /// The longest common subsequence, by its table.
@@ -1330,8 +1591,15 @@ fn by_anchors(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>, exact: &mut bool)
         e.3 = j;
     }
     // Where each line that both have once is in `b`, in the order of `a`.
-    let pairs: Vec<(usize, usize)> =
-        a.iter().enumerate().filter_map(|(i, l)| seen.get(l).filter(|e| e.0 == 1 && e.2 == 1).map(|e| (i, e.3))).collect();
+    let pairs: Vec<(usize, usize)> = a
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            seen.get(l)
+                .filter(|e| e.0 == 1 && e.2 == 1)
+                .map(|e| (i, e.3))
+        })
+        .collect();
     // The longest run of them that is in order in `b` as well.
     let mut tails: Vec<usize> = Vec::new();
     let mut before: Vec<Option<usize>> = vec![None; pairs.len()];
@@ -1369,8 +1637,14 @@ fn by_anchors(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>, exact: &mut bool)
 
 /// How many lines differ, for a one-line summary.
 pub fn count_changes(lines: &[DiffLine]) -> (usize, usize) {
-    let added = lines.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
-    let removed = lines.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+    let added = lines
+        .iter()
+        .filter(|l| matches!(l, DiffLine::Added(_)))
+        .count();
+    let removed = lines
+        .iter()
+        .filter(|l| matches!(l, DiffLine::Removed(_)))
+        .count();
     (added, removed)
 }
 
@@ -1387,11 +1661,24 @@ mod tests {
     #[test]
     fn a_backups_tables_are_the_platforms_own_and_only_ever_read() {
         let ios = table_questions("Cisco IOS Software, Version 15.2");
-        assert_eq!(ios.iter().map(|t| t.what).collect::<Vec<_>>(), vec!["interfaces", "arp", "mac addresses", "routes"]);
-        for version in ["Cisco IOS Software", "Arista vEOS", "JUNOS 21.4R1", "Command fail. Return code -61", "Dell EMC Networking OS10", ""] {
+        assert_eq!(
+            ios.iter().map(|t| t.what).collect::<Vec<_>>(),
+            vec!["interfaces", "arp", "mac addresses", "routes"]
+        );
+        for version in [
+            "Cisco IOS Software",
+            "Arista vEOS",
+            "JUNOS 21.4R1",
+            "Command fail. Return code -61",
+            "Dell EMC Networking OS10",
+            "",
+        ] {
             for table in table_questions(version) {
                 for c in &table.spellings {
-                    assert!(crate::showcmd::check_read_only(c).is_ok(), "{version:?}: `{c}`");
+                    assert!(
+                        crate::showcmd::check_read_only(c).is_ok(),
+                        "{version:?}: `{c}`"
+                    );
                 }
             }
         }
@@ -1404,21 +1691,59 @@ mod tests {
     /// platform refuses.
     #[test]
     fn a_nexus_is_asked_for_every_vrfs_tables_and_ios_for_its_vrf_routes_too() {
-        let nxos = table_questions("Cisco Nexus Operating System (NX-OS) Software\n  NXOS: version 10.3(1)");
+        let nxos = table_questions(
+            "Cisco Nexus Operating System (NX-OS) Software\n  NXOS: version 10.3(1)",
+        );
         let of = |tables: &[TableQuestion], what: &str| {
-            let t = tables.iter().find(|t| t.what == what).unwrap_or_else(|| panic!("no `{what}` among {:?}", tables.iter().map(|t| t.what).collect::<Vec<_>>()));
+            let t = tables.iter().find(|t| t.what == what).unwrap_or_else(|| {
+                panic!(
+                    "no `{what}` among {:?}",
+                    tables.iter().map(|t| t.what).collect::<Vec<_>>()
+                )
+            });
             (t.spellings.clone(), t.every)
         };
         let (interfaces, _) = of(&nxos, "interfaces");
-        assert_eq!(interfaces[..2], ["show ip interface brief vrf all", "show ip interface brief"]);
-        assert_eq!(of(&nxos, "routes"), (vec!["show ip route vrf all".to_string(), "show ip route".to_string()], false));
-        assert_eq!(of(&nxos, "ipv6 routes"), (vec!["show ipv6 route vrf all".to_string(), "show ipv6 route".to_string()], false));
+        assert_eq!(
+            interfaces[..2],
+            ["show ip interface brief vrf all", "show ip interface brief"]
+        );
+        assert_eq!(
+            of(&nxos, "routes"),
+            (
+                vec![
+                    "show ip route vrf all".to_string(),
+                    "show ip route".to_string()
+                ],
+                false
+            )
+        );
+        assert_eq!(
+            of(&nxos, "ipv6 routes"),
+            (
+                vec![
+                    "show ipv6 route vrf all".to_string(),
+                    "show ipv6 route".to_string()
+                ],
+                false
+            )
+        );
         assert_eq!(of(&nxos, "arp").0[0], "show ip arp vrf all");
 
         // IOS lists every interface whatever its VRF; its VRF routes are
         // one more table, after the global ones.
         let ios = table_questions("Cisco IOS Software, Version 15.2");
-        assert_eq!(of(&ios, "routes"), (vec!["show ip route".to_string(), "show ipv6 route".to_string(), "show ip route vrf *".to_string()], true));
+        assert_eq!(
+            of(&ios, "routes"),
+            (
+                vec![
+                    "show ip route".to_string(),
+                    "show ipv6 route".to_string(),
+                    "show ip route vrf *".to_string()
+                ],
+                true
+            )
+        );
         assert_eq!(of(&ios, "interfaces").0, ["show ip interface brief"]);
     }
 
@@ -1441,7 +1766,8 @@ mod tests {
     use super::*;
 
     fn temp_root(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("corelens-backup-{label}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("corelens-backup-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1456,18 +1782,60 @@ mod tests {
     fn a_devices_history_flags_what_changed_against_the_previous_of_its_kind() {
         let root = temp_root("history");
         let dev = "CORE-SW-01";
-        write_capture(&root, dev, "", "20260901-090000", BackupKind::Running, CONFIG).unwrap();
-        write_capture(&root, dev, "", "20260902-090000", BackupKind::Running, CONFIG).unwrap();
-        write_capture(&root, dev, "", "20260902-090100", BackupKind::Startup, CONFIG).unwrap();
+        write_capture(
+            &root,
+            dev,
+            "",
+            "20260901-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            dev,
+            "",
+            "20260902-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            dev,
+            "",
+            "20260902-090100",
+            BackupKind::Startup,
+            CONFIG,
+        )
+        .unwrap();
         let edited = CONFIG.replace("Gi0/1", "Gi0/2");
-        write_capture(&root, dev, "", "20260903-090000", BackupKind::Running, &edited).unwrap();
+        write_capture(
+            &root,
+            dev,
+            "",
+            "20260903-090000",
+            BackupKind::Running,
+            &edited,
+        )
+        .unwrap();
         // Same length, different bytes: the size shortcut must not say "same".
         let swapped = CONFIG.replace("SW1", "SW2");
-        write_capture(&root, dev, "", "20260904-090000", BackupKind::Startup, &swapped).unwrap();
+        write_capture(
+            &root,
+            dev,
+            "",
+            "20260904-090000",
+            BackupKind::Startup,
+            &swapped,
+        )
+        .unwrap();
 
         let rows = history(&root, dev);
-        let seen: Vec<(Option<&str>, Option<&str>, Option<bool>)> =
-            rows.iter().map(|r| (r.stamp.as_deref(), r.kind.as_deref(), r.changed)).collect();
+        let seen: Vec<(Option<&str>, Option<&str>, Option<bool>)> = rows
+            .iter()
+            .map(|r| (r.stamp.as_deref(), r.kind.as_deref(), r.changed))
+            .collect();
         assert_eq!(
             seen,
             vec![
@@ -1494,18 +1862,41 @@ mod tests {
         let dev = "CORE-SW-01";
         for stamp in ["20260901-090000", "20260902-090000"] {
             write_capture(&root, dev, "", stamp, BackupKind::Running, CONFIG).unwrap();
-            let section = crate::showcmd::Section { command: "show version".into(), output: "Version 1".into(), rejected: false };
+            let section = crate::showcmd::Section {
+                command: "show version".into(),
+                output: "Version 1".into(),
+                rejected: false,
+            };
             let text = crate::showcmd::render(dev, "192.0.2.10", stamp, &[section]);
             write_show_capture(&root, dev, "192.0.2.10", "", None, stamp, &text).unwrap();
         }
         // The show output is the newest file, and did change: its heading has the stamp.
-        assert_eq!(history(&root, dev)[0].kind.as_deref(), Some("show-commands"));
+        assert_eq!(
+            history(&root, dev)[0].kind.as_deref(),
+            Some("show-commands")
+        );
         assert_eq!(history(&root, dev)[0].changed, Some(true));
         assert_eq!(changed_at_latest(&root, dev), Some(false));
         // A device with only its startup configuration filed is judged by that.
         let other = "EDGE-RTR-01";
-        write_capture(&root, other, "", "20260901-090000", BackupKind::Startup, CONFIG).unwrap();
-        write_capture(&root, other, "", "20260902-090000", BackupKind::Startup, &CONFIG.replace("SW1", "SW2")).unwrap();
+        write_capture(
+            &root,
+            other,
+            "",
+            "20260901-090000",
+            BackupKind::Startup,
+            CONFIG,
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            other,
+            "",
+            "20260902-090000",
+            BackupKind::Startup,
+            &CONFIG.replace("SW1", "SW2"),
+        )
+        .unwrap();
         assert_eq!(changed_at_latest(&root, other), Some(true));
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1521,8 +1912,24 @@ mod tests {
         let read_at = |time: &str| {
             format!("!Command: show running-config\n!Running configuration last done at: Sun Oct 25 09:01:12 2026\n!Time: {time}\n\nversion 10.2(5) Bios:version 05.47\nhostname EXAMPLE-NX\ninterface Ethernet1/1\n  description uplink\n")
         };
-        let (_, first) = write_capture(&root, dev, "", "20261025-101530", BackupKind::Running, &read_at("Sun Oct 25 10:15:30 2026")).unwrap();
-        let (_, second) = write_capture(&root, dev, "", "20261026-101612", BackupKind::Running, &read_at("Mon Oct 26 10:16:12 2026")).unwrap();
+        let (_, first) = write_capture(
+            &root,
+            dev,
+            "",
+            "20261025-101530",
+            BackupKind::Running,
+            &read_at("Sun Oct 25 10:15:30 2026"),
+        )
+        .unwrap();
+        let (_, second) = write_capture(
+            &root,
+            dev,
+            "",
+            "20261026-101612",
+            BackupKind::Running,
+            &read_at("Mon Oct 26 10:16:12 2026"),
+        )
+        .unwrap();
         assert!(!first, "there was nothing before the first");
         assert!(second, "the second is the first, read a day later");
         assert_eq!(history(&root, dev)[0].changed, Some(false));
@@ -1531,13 +1938,35 @@ mod tests {
         let kept = std::fs::read_to_string(&list_captures(&root, dev, "")[0]).unwrap();
         assert!(kept.contains("!Time: Mon Oct 26 10:16:12 2026"), "{kept}");
         // And a change to the configuration is still one.
-        let changed = read_at("Tue Oct 27 10:15:30 2026").replace("description uplink", "description downlink");
-        let (_, third) = write_capture(&root, dev, "", "20261027-101530", BackupKind::Running, &changed).unwrap();
+        let changed = read_at("Tue Oct 27 10:15:30 2026")
+            .replace("description uplink", "description downlink");
+        let (_, third) = write_capture(
+            &root,
+            dev,
+            "",
+            "20261027-101530",
+            BackupKind::Running,
+            &changed,
+        )
+        .unwrap();
         assert!(!third);
         assert_eq!(changed_at_latest(&root, dev), Some(true));
         // So is the line that says when the configuration itself was last changed.
-        let touched = read_at("Wed Oct 28 10:15:30 2026").replace("last done at: Sun Oct 25 09:01:12", "last done at: Wed Oct 28 08:00:00").replace("description uplink", "description downlink");
-        write_capture(&root, dev, "", "20261028-101530", BackupKind::Running, &touched).unwrap();
+        let touched = read_at("Wed Oct 28 10:15:30 2026")
+            .replace(
+                "last done at: Sun Oct 25 09:01:12",
+                "last done at: Wed Oct 28 08:00:00",
+            )
+            .replace("description uplink", "description downlink");
+        write_capture(
+            &root,
+            dev,
+            "",
+            "20261028-101530",
+            BackupKind::Running,
+            &touched,
+        )
+        .unwrap();
         assert_eq!(changed_at_latest(&root, dev), Some(true));
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1551,29 +1980,100 @@ mod tests {
         let pattern = Some("{stamp}-{kind}-{device}");
         let stamp = "20260901-090000";
         let other = CONFIG.replace("Gi0/1", "Gi0/9");
-        let (first, _) = write_capture_named(&root, "Switch", "192.0.2.1", "", pattern, stamp, BackupKind::Running, CONFIG).unwrap();
-        let (second, _) = write_capture_named(&root, "Switch", "192.0.2.2", "", pattern, stamp, BackupKind::Running, &other).unwrap();
+        let (first, _) = write_capture_named(
+            &root,
+            "Switch",
+            "192.0.2.1",
+            "",
+            pattern,
+            stamp,
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        let (second, _) = write_capture_named(
+            &root,
+            "Switch",
+            "192.0.2.2",
+            "",
+            pattern,
+            stamp,
+            BackupKind::Running,
+            &other,
+        )
+        .unwrap();
         assert_ne!(first, second, "each has a file of its own");
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), CONFIG, "the first device's backup is still its own");
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            CONFIG,
+            "the first device's backup is still its own"
+        );
         assert_eq!(std::fs::read_to_string(&second).unwrap(), other);
-        assert!(second.file_name().unwrap().to_string_lossy().contains("192.0.2.2"), "{second:?}");
+        assert!(
+            second
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("192.0.2.2"),
+            "{second:?}"
+        );
         // The second device again, in the same run, replaces its own and no other.
-        let (again, _) = write_capture_named(&root, "Switch", "192.0.2.2", "", pattern, stamp, BackupKind::Running, &other).unwrap();
+        let (again, _) = write_capture_named(
+            &root,
+            "Switch",
+            "192.0.2.2",
+            "",
+            pattern,
+            stamp,
+            BackupKind::Running,
+            &other,
+        )
+        .unwrap();
         assert_eq!(again, second);
         // The show output beside them is kept apart the same way.
-        let a = write_show_capture(&root, "Switch", "192.0.2.1", "", pattern, stamp, "one").unwrap();
-        let b = write_show_capture(&root, "Switch", "192.0.2.2", "", pattern, stamp, "two").unwrap();
+        let a =
+            write_show_capture(&root, "Switch", "192.0.2.1", "", pattern, stamp, "one").unwrap();
+        let b =
+            write_show_capture(&root, "Switch", "192.0.2.2", "", pattern, stamp, "two").unwrap();
         assert_ne!(a.path, b.path);
         assert_eq!(std::fs::read_to_string(&a.path).unwrap(), "one");
         // Each is flagged against its own last capture, under the default name.
         let root2 = temp_root("same-name-history");
         for (stamp, text) in [("20260901-090000", CONFIG), ("20260902-090000", CONFIG)] {
-            write_capture_named(&root2, "Switch", "192.0.2.1", "", None, stamp, BackupKind::Running, text).unwrap();
-            write_capture_named(&root2, "Switch", "192.0.2.2", "", None, stamp, BackupKind::Running, &other).unwrap();
+            write_capture_named(
+                &root2,
+                "Switch",
+                "192.0.2.1",
+                "",
+                None,
+                stamp,
+                BackupKind::Running,
+                text,
+            )
+            .unwrap();
+            write_capture_named(
+                &root2,
+                "Switch",
+                "192.0.2.2",
+                "",
+                None,
+                stamp,
+                BackupKind::Running,
+                &other,
+            )
+            .unwrap();
         }
         let rows = history(&root2, "Switch");
-        assert_eq!(rows.iter().filter(|r| r.changed == Some(false)).count(), 2, "neither changed: {rows:?}");
-        assert_eq!(rows.iter().filter(|r| r.changed == Some(true)).count(), 0, "{rows:?}");
+        assert_eq!(
+            rows.iter().filter(|r| r.changed == Some(false)).count(),
+            2,
+            "neither changed: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.changed == Some(true)).count(),
+            0,
+            "{rows:?}"
+        );
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&root2).ok();
     }
@@ -1581,14 +2081,22 @@ mod tests {
     #[test]
     fn a_capture_lands_in_a_folder_named_after_the_device() {
         let root = temp_root("basic");
-        let (path, unchanged) =
-            write_capture(&root, "CORE-SW-01", "10.1.1.1", "20260828-101530", BackupKind::Running, CONFIG)
-                .unwrap();
+        let (path, unchanged) = write_capture(
+            &root,
+            "CORE-SW-01",
+            "10.1.1.1",
+            "20260828-101530",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
 
         // The folder names the device and now so does the file, for
         // when a capture is copied out of the folder.
         assert!(
-            path.ends_with("CORE-SW-01/20260828-101530-running-config-CORE-SW-01-10.1.1.1-2026-08-28.txt"),
+            path.ends_with(
+                "CORE-SW-01/20260828-101530-running-config-CORE-SW-01-10.1.1.1-2026-08-28.txt"
+            ),
             "got {path:?}",
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), CONFIG);
@@ -1613,15 +2121,34 @@ mod tests {
         assert!(err.contains("rejected"), "got: {err}");
 
         // And it left no folder behind suggesting the device was ever backed up.
-        assert!(!root.join("SW1").exists(), "an empty device folder was created");
+        assert!(
+            !root.join("SW1").exists(),
+            "an empty device folder was created"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
     fn an_empty_capture_is_refused() {
         let root = temp_root("empty");
-        assert!(write_capture(&root, "SW1", "10.1.1.1", "20260828-101530", BackupKind::Running, "").is_err());
-        assert!(write_capture(&root, "SW1", "10.1.1.1", "20260828-101530", BackupKind::Running, "   \n ").is_err());
+        assert!(write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-101530",
+            BackupKind::Running,
+            ""
+        )
+        .is_err());
+        assert!(write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-101530",
+            BackupKind::Running,
+            "   \n "
+        )
+        .is_err());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1630,9 +2157,24 @@ mod tests {
         // Still written, because a backup that silently skips is one you
         // cannot prove you took.
         let root = temp_root("unchanged");
-        write_capture(&root, "SW1", "10.1.1.1", "20260828-100000", BackupKind::Running, CONFIG).unwrap();
-        let (path, unchanged) =
-            write_capture(&root, "SW1", "10.1.1.1", "20260828-110000", BackupKind::Running, CONFIG).unwrap();
+        write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-100000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        let (path, unchanged) = write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-110000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
 
         assert!(unchanged, "an identical capture should be recognised");
         assert!(path.exists(), "it should still have been written");
@@ -1643,10 +2185,25 @@ mod tests {
     #[test]
     fn a_changed_capture_is_not_flagged_as_unchanged() {
         let root = temp_root("changed");
-        write_capture(&root, "SW1", "10.1.1.1", "20260828-100000", BackupKind::Running, CONFIG).unwrap();
+        write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-100000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
         let changed = CONFIG.replace("hostname SW1", "hostname SW1-RENAMED");
-        let (_, unchanged) =
-            write_capture(&root, "SW1", "10.1.1.1", "20260828-110000", BackupKind::Running, &changed).unwrap();
+        let (_, unchanged) = write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-110000",
+            BackupKind::Running,
+            &changed,
+        )
+        .unwrap();
         assert!(!unchanged);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1679,8 +2236,24 @@ mod tests {
     #[test]
     fn running_and_startup_are_kept_apart() {
         let root = temp_root("kinds");
-        write_capture(&root, "SW1", "10.1.1.1", "20260828-090000", BackupKind::Running, CONFIG).unwrap();
-        write_capture(&root, "SW1", "10.1.1.1", "20260828-090000", BackupKind::Startup, CONFIG).unwrap();
+        write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-090000",
+            BackupKind::Startup,
+            CONFIG,
+        )
+        .unwrap();
 
         let running = latest_capture(&root, "SW1", "10.1.1.1", BackupKind::Running).unwrap();
         let startup = latest_capture(&root, "SW1", "10.1.1.1", BackupKind::Startup).unwrap();
@@ -1696,8 +2269,15 @@ mod tests {
         // Configurations carry SNMP communities and hashed passwords.
         use std::os::unix::fs::PermissionsExt;
         let root = temp_root("perms");
-        let (path, _) =
-            write_capture(&root, "SW1", "10.1.1.1", "20260828-090000", BackupKind::Running, CONFIG).unwrap();
+        let (path, _) = write_capture(
+            &root,
+            "SW1",
+            "10.1.1.1",
+            "20260828-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "got {mode:o}");
         std::fs::remove_dir_all(&root).ok();
@@ -1717,7 +2297,10 @@ mod tests {
             CONFIG,
         )
         .unwrap();
-        assert!(crate::backup::is_inside(&root, &path), "escaped to {path:?}");
+        assert!(
+            crate::backup::is_inside(&root, &path),
+            "escaped to {path:?}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1751,19 +2334,51 @@ mod tests {
     /// each side has once, and the result is still the least that changed.
     #[test]
     fn changes_far_apart_in_long_captures_are_still_found_exactly() {
-        let before: String = (0..9000).map(|i| format!("interface Vlan{i}\n shutdown\n")).collect();
+        let before: String = (0..9000)
+            .map(|i| format!("interface Vlan{i}\n shutdown\n"))
+            .collect();
         let after = before
-            .replace("interface Vlan5\n shutdown\n", "interface Vlan5\n no shutdown\n")
-            .replace("interface Vlan8990\n", "interface Vlan8990\n description uplink\n")
-            .replace("interface Vlan4000\n shutdown\ninterface Vlan4001\n", "interface Vlan4001\n");
+            .replace(
+                "interface Vlan5\n shutdown\n",
+                "interface Vlan5\n no shutdown\n",
+            )
+            .replace(
+                "interface Vlan8990\n",
+                "interface Vlan8990\n description uplink\n",
+            )
+            .replace(
+                "interface Vlan4000\n shutdown\ninterface Vlan4001\n",
+                "interface Vlan4001\n",
+            );
         let (lines, exact) = diff_judged(&before, &after);
         assert!(exact);
-        let changed: Vec<&DiffLine> = lines.iter().filter(|l| !matches!(l, DiffLine::Same(_))).collect();
+        let changed: Vec<&DiffLine> = lines
+            .iter()
+            .filter(|l| !matches!(l, DiffLine::Same(_)))
+            .collect();
         assert_eq!(count_changes(&lines), (2, 3), "{changed:?}");
         // Put back together, the lines are the two texts.
-        let rebuilt = |keep: fn(&DiffLine) -> Option<&String>| lines.iter().filter_map(keep).map(|l| format!("{l}\n")).collect::<String>();
-        assert_eq!(rebuilt(|l| match l { DiffLine::Same(t) | DiffLine::Removed(t) => Some(t), DiffLine::Added(_) => None }), before);
-        assert_eq!(rebuilt(|l| match l { DiffLine::Same(t) | DiffLine::Added(t) => Some(t), DiffLine::Removed(_) => None }), after);
+        let rebuilt = |keep: fn(&DiffLine) -> Option<&String>| {
+            lines
+                .iter()
+                .filter_map(keep)
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        assert_eq!(
+            rebuilt(|l| match l {
+                DiffLine::Same(t) | DiffLine::Removed(t) => Some(t),
+                DiffLine::Added(_) => None,
+            }),
+            before
+        );
+        assert_eq!(
+            rebuilt(|l| match l {
+                DiffLine::Same(t) | DiffLine::Added(t) => Some(t),
+                DiffLine::Removed(_) => None,
+            }),
+            after
+        );
     }
 
     /// Two long texts with no line in common once cannot be lined up, and
@@ -1822,14 +2437,43 @@ mod tests {
         let root = temp_root("pattern");
         let pat = Some("{site}_{device}_{stamp}_{kind}");
         // Older capture under a site that sorts last by name.
-        write_capture_named(&root, "SW1", "192.0.2.1", "ZZ", pat, "20260828-090000", BackupKind::Running, CONFIG)
-            .unwrap();
-        write_capture_named(&root, "SW1", "192.0.2.1", "ZZ", pat, "20260829-090000", BackupKind::Startup, CONFIG)
-            .unwrap();
-        let (newest, unchanged) =
-            write_capture_named(&root, "SW1", "192.0.2.1", "AA", pat, "20260830-090000", BackupKind::Running, CONFIG)
-                .unwrap();
-        assert!(unchanged, "the previous running-config was found under the other name");
+        write_capture_named(
+            &root,
+            "SW1",
+            "192.0.2.1",
+            "ZZ",
+            pat,
+            "20260828-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        write_capture_named(
+            &root,
+            "SW1",
+            "192.0.2.1",
+            "ZZ",
+            pat,
+            "20260829-090000",
+            BackupKind::Startup,
+            CONFIG,
+        )
+        .unwrap();
+        let (newest, unchanged) = write_capture_named(
+            &root,
+            "SW1",
+            "192.0.2.1",
+            "AA",
+            pat,
+            "20260830-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        assert!(
+            unchanged,
+            "the previous running-config was found under the other name"
+        );
         assert_eq!(
             newest.file_name().unwrap().to_string_lossy(),
             "AA_SW1_20260830-090000_running-config.txt"
@@ -1847,18 +2491,29 @@ mod tests {
                 "ZZ_SW1_20260828-090000_running-config.txt",
             ]
         );
-        assert!(latest_capture(&root, "SW1", "192.0.2.1", BackupKind::Startup)
-            .unwrap()
-            .to_string_lossy()
-            .contains("20260829"));
+        assert!(
+            latest_capture(&root, "SW1", "192.0.2.1", BackupKind::Startup)
+                .unwrap()
+                .to_string_lossy()
+                .contains("20260829")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_bad_pattern_writes_nothing() {
         let root = temp_root("badpattern");
-        let err = write_capture_named(&root, "SW1", "", "", Some("{device}"), "20260828-090000", BackupKind::Running, CONFIG)
-            .unwrap_err();
+        let err = write_capture_named(
+            &root,
+            "SW1",
+            "",
+            "",
+            Some("{device}"),
+            "20260828-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap_err();
         assert!(err.contains("{stamp}"), "{err}");
         assert!(list_captures(&root, "SW1", "").is_empty());
         let _ = std::fs::remove_dir_all(&root);

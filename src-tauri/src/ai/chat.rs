@@ -120,7 +120,14 @@ const HISTORY: i64 = 200;
 
 /// The tools, as the providers are told about them.
 pub fn tool_defs() -> Vec<ToolDef> {
-    corelens_mcp::tools::TOOLS.iter().map(|t| ToolDef { name: t.name.into(), description: t.description.into(), schema: (t.schema)() }).collect()
+    corelens_mcp::tools::TOOLS
+        .iter()
+        .map(|t| ToolDef {
+            name: t.name.into(),
+            description: t.description.into(),
+            schema: (t.schema)(),
+        })
+        .collect()
 }
 
 /// `text` cut to `max` characters, the beginning and the end kept. Never
@@ -141,19 +148,45 @@ pub fn truncate(text: &str, max: usize) -> String {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ChatEvent {
     Started,
-    Text { text: String },
-    ToolCall { id: String, name: String, target: String, command: String },
+    Text {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        target: String,
+        command: String,
+    },
     #[serde(rename_all = "camelCase")]
-    ToolResult { id: String, name: String, is_error: bool, text: String },
+    ToolResult {
+        id: String,
+        name: String,
+        is_error: bool,
+        text: String,
+    },
     /// What the answer rests on, checked once the turn is over.
     #[serde(rename_all = "camelCase")]
-    Grounding { invented: Vec<String>, uncited_sentences: Vec<String>, mismatched: Vec<super::grounding::Mismatch> },
-    Done { usage: Usage, session: Usage },
+    Grounding {
+        invented: Vec<String>,
+        uncited_sentences: Vec<String>,
+        mismatched: Vec<super::grounding::Mismatch>,
+    },
+    Done {
+        usage: Usage,
+        session: Usage,
+    },
     /// The commands a copilot answer suggested, each classified. Text for
     /// the engineer: nothing here is sent to a session.
-    Suggestions { device: Option<String>, items: Vec<super::copilot::Suggestion> },
-    Error { message: String },
-    Notice { message: String },
+    Suggestions {
+        device: Option<String>,
+        items: Vec<super::copilot::Suggestion>,
+    },
+    Error {
+        message: String,
+    },
+    Notice {
+        message: String,
+    },
 }
 
 pub struct ChatConfig<'a> {
@@ -170,8 +203,31 @@ pub struct ChatConfig<'a> {
 
 fn describe(call: &ToolCall) -> (String, String) {
     let a = &call.arguments;
-    let target = a["target"].as_str().map(str::to_string).or_else(|| a["batch"].as_array().map(|b| b.iter().filter_map(|i| i["target"].as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
-    let command = a["command"].as_str().map(str::to_string).or_else(|| a["commands"].as_array().map(|c| c.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / "))).or_else(|| a["query"].as_str().map(str::to_string)).unwrap_or_default();
+    let target = a["target"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            a["batch"].as_array().map(|b| {
+                b.iter()
+                    .filter_map(|i| i["target"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        })
+        .unwrap_or_default();
+    let command = a["command"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            a["commands"].as_array().map(|c| {
+                c.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            })
+        })
+        .or_else(|| a["query"].as_str().map(str::to_string))
+        .unwrap_or_default();
     (target, command)
 }
 
@@ -199,12 +255,29 @@ pub(crate) fn whole(kept: Vec<Message>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::with_capacity(kept.len() + 1);
     // The calls of the message just before, still waiting for results.
     let mut waiting: Vec<ToolCall> = Vec::new();
-    let stopped = |c: &ToolCall| ToolResult { id: c.id.clone(), name: c.name.clone(), content: "Stopped before this ran.".into(), is_error: true };
-    for m in kept.into_iter().skip_while(|m| !matches!(m, Message::User { .. })) {
+    let stopped = |c: &ToolCall| ToolResult {
+        id: c.id.clone(),
+        name: c.name.clone(),
+        content: "Stopped before this ran.".into(),
+        is_error: true,
+    };
+    for m in kept
+        .into_iter()
+        .skip_while(|m| !matches!(m, Message::User { .. }))
+    {
         match m {
             Message::Tools { results } => {
                 // In the order they were asked for, each asked for once.
-                let answered: Vec<ToolResult> = waiting.iter().map(|c| results.iter().find(|r| r.id == c.id).cloned().unwrap_or_else(|| stopped(c))).collect();
+                let answered: Vec<ToolResult> = waiting
+                    .iter()
+                    .map(|c| {
+                        results
+                            .iter()
+                            .find(|r| r.id == c.id)
+                            .cloned()
+                            .unwrap_or_else(|| stopped(c))
+                    })
+                    .collect();
                 waiting.clear();
                 if !answered.is_empty() {
                     out.push(Message::Tools { results: answered });
@@ -212,7 +285,9 @@ pub(crate) fn whole(kept: Vec<Message>) -> Vec<Message> {
             }
             other => {
                 if !waiting.is_empty() {
-                    out.push(Message::Tools { results: waiting.iter().map(stopped).collect() });
+                    out.push(Message::Tools {
+                        results: waiting.iter().map(stopped).collect(),
+                    });
                     waiting.clear();
                 }
                 if let Message::Assistant { calls, .. } = &other {
@@ -223,7 +298,9 @@ pub(crate) fn whole(kept: Vec<Message>) -> Vec<Message> {
         }
     }
     if !waiting.is_empty() {
-        out.push(Message::Tools { results: waiting.iter().map(stopped).collect() });
+        out.push(Message::Tools {
+            results: waiting.iter().map(stopped).collect(),
+        });
     }
     out
 }
@@ -244,7 +321,12 @@ pub(crate) fn whole(kept: Vec<Message>) -> Vec<Message> {
 ///   no longer sent, and every thinking block is taken out.
 ///
 /// What changes is written back, so the next question is sent the same.
-pub(crate) fn conversation(conn: &rusqlite::Connection, project_id: &str, secrets: &mcp::redact::Secrets, now_ms: i64) -> rusqlite::Result<Vec<Message>> {
+pub(crate) fn conversation(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    secrets: &mcp::redact::Secrets,
+    now_ms: i64,
+) -> rusqlite::Result<Vec<Message>> {
     let _ = transcript::prune(conn, now_ms);
     let mut rows = transcript::list(conn, project_id, HISTORY + 1)?;
     let cut = rows.len() as i64 > HISTORY;
@@ -256,7 +338,11 @@ pub(crate) fn conversation(conn: &rusqlite::Connection, project_id: &str, secret
     for row in rows {
         let gated = gate_message(&row.message, secrets);
         changed |= gated != row.message;
-        let m = if changed { without_thinking(&gated) } else { gated };
+        let m = if changed {
+            without_thinking(&gated)
+        } else {
+            gated
+        };
         if m != row.message {
             transcript::set_message(conn, row.id, &m)?;
         }
@@ -266,16 +352,36 @@ pub(crate) fn conversation(conn: &rusqlite::Connection, project_id: &str, secret
 }
 
 /// Runs one turn to its end, a turn's worth of tool calls included.
-pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, user_text: &str, emit: &(dyn Fn(ChatEvent) + Send + Sync), last_body: &(dyn Fn(&Value) + Send + Sync)) -> Result<(), String> {
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+pub async fn run_turn(
+    host: &Host<'_>,
+    project_id: &str,
+    cfg: &ChatConfig<'_>,
+    user_text: &str,
+    emit: &(dyn Fn(ChatEvent) + Send + Sync),
+    last_body: &(dyn Fn(&Value) + Send + Sync),
+) -> Result<(), String> {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    };
     let pid = cfg.provider.id();
     let model = cfg.provider.model().to_string();
     let secrets = mcp::vault_secrets(host.state);
-    let gate = |t: &str| mcp::redact::gate(t, &secrets).unwrap_or_else(|_| mcp::redact::WITHHELD.to_string());
+    let gate = |t: &str| {
+        mcp::redact::gate(t, &secrets).unwrap_or_else(|_| mcp::redact::WITHHELD.to_string())
+    };
     let store = |m: &Message, u: Usage| -> Option<Answer> {
         let at_ms = now();
         let c = host.state.db.lock().ok()?;
-        transcript::add(&c, project_id, at_ms, pid, &model, u, m).ok().map(|message_id| Answer { message_id, at_ms, usage: u })
+        transcript::add(&c, project_id, at_ms, pid, &model, u, m)
+            .ok()
+            .map(|message_id| Answer {
+                message_id,
+                at_ms,
+                usage: u,
+            })
     };
     // The turn's answers so far, and the investigations it has used: every
     // answer of the turn is counted against every one of them that is still
@@ -285,7 +391,13 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     let mut answers: Vec<Answer> = Vec::new();
     let mut used: Vec<String> = Vec::new();
     let attribute = |id: &str, these: &[Answer]| -> bool {
-        let ours = host.state.db.lock().ok().and_then(|c| investigation_cost::attribute(&c, project_id, id, these).ok()).unwrap_or(false);
+        let ours = host
+            .state
+            .db
+            .lock()
+            .ok()
+            .and_then(|c| investigation_cost::attribute(&c, project_id, id, these).ok())
+            .unwrap_or(false);
         if ours && !these.is_empty() {
             if let Some(hub) = host.changes {
                 investigations::tell_used(host.state, &hub.investigations, id);
@@ -309,16 +421,34 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     // the conversation's own and stay as they are for every question, since
     // the model's earlier thinking is bound to them.
     let (user, kept) = match &cfg.copilot {
-        Some(c) => (Message::User { text: gate(&format!("{}\n\n{}\n\n{user_text}", super::copilot::PROMPT.trim(), c.block)) }, Message::User { text: gate(&format!("{user_text}\n{}", c.note)) }),
+        Some(c) => (
+            Message::User {
+                text: gate(&format!(
+                    "{}\n\n{}\n\n{user_text}",
+                    super::copilot::PROMPT.trim(),
+                    c.block
+                )),
+            },
+            Message::User {
+                text: gate(&format!("{user_text}\n{}", c.note)),
+            },
+        ),
         None => {
-            let m = Message::User { text: gate(user_text) };
+            let m = Message::User {
+                text: gate(user_text),
+            };
             (m.clone(), m)
         }
     };
     store(&kept, Usage::default());
     messages.push(user);
     emit(ChatEvent::Started);
-    crate::applog::verbose_with("chat", || format!("turn started on {pid} {model} with {} earlier message(s)", messages.len() - 1));
+    crate::applog::verbose_with("chat", || {
+        format!(
+            "turn started on {pid} {model} with {} earlier message(s)",
+            messages.len() - 1
+        )
+    });
     // The same system prompt and the same tools for every question of the
     // conversation: Anthropic binds each thinking block it sends to both,
     // and refuses a block sent back under any other. A tool this turn may
@@ -337,7 +467,10 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     // Rounds in a row in which every call named no tool or carried broken
     // arguments: a model that keeps doing that is not going to stop on its own.
     let mut wasted_rounds = 0;
-    let mut turn_usage = Usage { cost_micros: Some(0), ..Default::default() };
+    let mut turn_usage = Usage {
+        cost_micros: Some(0),
+        ..Default::default()
+    };
     // The handles Corelens issued in the conversation the model was sent,
     // earlier turns included, and what the model wrote in each round, for
     // the check at the end.
@@ -357,10 +490,20 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     // The transcript row of each text in `written`, where it was kept.
     let mut written_rows: Vec<Option<i64>> = Vec::new();
     loop {
-        let turn = Turn { system: system.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: MAX_TOKENS };
+        let turn = Turn {
+            system: system.clone(),
+            messages: messages.clone(),
+            tools: tools.clone(),
+            max_tokens: MAX_TOKENS,
+        };
         // Asked before every request, not only the first: local only turned
         // on, or another project opened, while the turn runs holds from here.
-        super::may_still_send(host.state, project_id, pid, &cfg.provider.request(&turn).url)?;
+        super::may_still_send(
+            host.state,
+            project_id,
+            pid,
+            &cfg.provider.request(&turn).url,
+        )?;
         if let (Some(c), false) = (&cfg.copilot, excerpt_sent) {
             super::copilot::record_sent(host.state, project_id, c);
             excerpt_sent = true;
@@ -370,16 +513,30 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                 emit(ChatEvent::Text { text: t });
             }
         };
-        let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body).await.map_err(|e| e.to_string())?;
+        let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body)
+            .await
+            .map_err(|e| e.to_string())?;
         result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
         turn_usage.add(&result.usage);
         // Kept as it is sent with the next request, so that it is sent the
         // same way with every later question.
-        let said = gate_message(&Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() }, &secrets);
+        let said = gate_message(
+            &Message::Assistant {
+                text: result.text.clone(),
+                calls: result.calls.clone(),
+                native: result.native.clone(),
+                provider: pid.into(),
+            },
+            &secrets,
+        );
         // A copilot turn's answers explain the terminal's lines and quote
         // them, so they are held in memory as the lines are: the record
         // keeps a note in their place once the turn ends.
-        let kept = if cfg.copilot.is_some() { None } else { store(&said, result.usage) };
+        let kept = if cfg.copilot.is_some() {
+            None
+        } else {
+            store(&said, result.usage)
+        };
         if !result.text.trim().is_empty() {
             written.push(result.text.clone());
             written_rows.push(kept.as_ref().map(|a| a.message_id));
@@ -392,8 +549,12 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         }
         messages.push(said);
         match &result.stop {
-            Stop::Refused(why) => emit(ChatEvent::Notice { message: format!("The model declined to answer ({why}).") }),
-            Stop::MaxTokens => emit(ChatEvent::Notice { message: "The answer reached its length limit and was cut off.".into() }),
+            Stop::Refused(why) => emit(ChatEvent::Notice {
+                message: format!("The model declined to answer ({why})."),
+            }),
+            Stop::MaxTokens => emit(ChatEvent::Notice {
+                message: "The answer reached its length limit and was cut off.".into(),
+            }),
             _ => {}
         }
         if result.calls.is_empty() {
@@ -404,11 +565,20 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         let mut wasted = 0usize;
         for call in &result.calls {
             let (target, command) = describe(call);
-            emit(ChatEvent::ToolCall { id: call.id.clone(), name: call.name.clone(), target, command });
+            emit(ChatEvent::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                target,
+                command,
+            });
             let (text, is_error) = if calls_made >= cfg.max_tool_calls {
                 refused_for_limit = true;
                 (format!("Not run: this turn reached its limit of {} tool calls. Answer with what you have, or say what you would look at next.", cfg.max_tool_calls), true)
-            } else if let (LIBRARY_TOOL, Some(lib), None) = (call.name.as_str(), cfg.library.as_ref(), cfg.copilot.as_ref()) {
+            } else if let (LIBRARY_TOOL, Some(lib), None) = (
+                call.name.as_str(),
+                cfg.library.as_ref(),
+                cfg.copilot.as_ref(),
+            ) {
                 calls_made += 1;
                 match call.arguments["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
                     _ if super::may_still_send(host.state, project_id, pid, &lib.host).is_err() => (format!("{LIBRARY_TOOL}: not searched, because local only is on or the project is no longer open."), true),
@@ -427,23 +597,47 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                         }
                     }
                 }
-            } else if corelens_mcp::tools::find(&call.name).is_none() || !tools.iter().any(|t| t.name == call.name) {
+            } else if corelens_mcp::tools::find(&call.name).is_none()
+                || !tools.iter().any(|t| t.name == call.name)
+            {
                 wasted += 1;
                 let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-                (format!("There is no tool called {}. The tools are: {}.", call.name, names.join(", ")), true)
-            } else if cfg.copilot.is_some() && !corelens_mcp::tools::find(&call.name).is_some_and(super::copilot::offered) {
+                (
+                    format!(
+                        "There is no tool called {}. The tools are: {}.",
+                        call.name,
+                        names.join(", ")
+                    ),
+                    true,
+                )
+            } else if cfg.copilot.is_some()
+                && !corelens_mcp::tools::find(&call.name).is_some_and(super::copilot::offered)
+            {
                 // A question from the terminal reads Corelens's own model and
                 // evidence only: nothing that reaches a device, changes or
                 // records anything, or waits on a person runs from it.
                 wasted += 1;
                 (super::copilot::refused(&call.name), true)
-            } else if call.arguments.get("__invalid_json").is_some() || !call.arguments.is_object() {
+            } else if call.arguments.get("__invalid_json").is_some() || !call.arguments.is_object()
+            {
                 wasted += 1;
-                (format!("{}: the arguments were not valid JSON (cut off?); call it again.", call.name), true)
+                (
+                    format!(
+                        "{}: the arguments were not valid JSON (cut off?); call it again.",
+                        call.name
+                    ),
+                    true,
+                )
             } else {
                 calls_made += 1;
                 // Named before it runs, so a close reports this answer too.
-                if let Some(id) = call.arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(id) = call
+                    .arguments
+                    .get("investigation_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     take_up(id, &answers, &mut used);
                 }
                 // A proposal is counted from the moment it is recorded, before
@@ -457,7 +651,8 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                         }
                     }
                 };
-                let (out, _) = mcp::execute_traced(host, &call.name, call.arguments.clone(), &recorded).await;
+                let (out, _) =
+                    mcp::execute_traced(host, &call.name, call.arguments.clone(), &recorded).await;
                 if let Some(id) = proposed.into_inner().ok().flatten() {
                     if !used.contains(&id) {
                         used.push(id);
@@ -466,15 +661,28 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                 let sent = truncate(&out.text, cfg.tool_output_chars);
                 // Only a handle Corelens issued counts as returned: not one a
                 // refusal repeats, nor one a device printed.
-                for h in super::grounding::issued_handles(&call.name, &sent).into_iter().filter(|_| !out.is_error) {
+                for h in super::grounding::issued_handles(&call.name, &sent)
+                    .into_iter()
+                    .filter(|_| !out.is_error)
+                {
                     if !returned.contains(&h) {
                         returned.push(h);
                     }
                 }
                 (sent, out.is_error)
             };
-            emit(ChatEvent::ToolResult { id: call.id.clone(), name: call.name.clone(), is_error, text: text.clone() });
-            results.push(ToolResult { id: call.id.clone(), name: call.name.clone(), content: text, is_error });
+            emit(ChatEvent::ToolResult {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                is_error,
+                text: text.clone(),
+            });
+            results.push(ToolResult {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: text,
+                is_error,
+            });
         }
         // The project was closed or another opened while the tools ran: what
         // they returned belongs to a project nobody is looking at, and is
@@ -487,7 +695,11 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             store(&back, Usage::default());
         }
         messages.push(back);
-        wasted_rounds = if wasted == result.calls.len() { wasted_rounds + 1 } else { 0 };
+        wasted_rounds = if wasted == result.calls.len() {
+            wasted_rounds + 1
+        } else {
+            0
+        };
         if wasted_rounds >= WASTED_ROUNDS {
             emit(ChatEvent::Notice { message: format!("Stopped: {WASTED_ROUNDS} times in a row the model asked for a tool that does not exist or sent arguments that could not be read. Ask again, or choose another model.") });
             break;
@@ -503,7 +715,12 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     // The last thing written is the answer; what came before it was
     // written on the way, before a tool call.
     if cfg.copilot.is_some() {
-        let note = Message::Assistant { text: COPILOT_ANSWER_NOT_KEPT.into(), calls: Vec::new(), native: None, provider: pid.into() };
+        let note = Message::Assistant {
+            text: COPILOT_ANSWER_NOT_KEPT.into(),
+            calls: Vec::new(),
+            native: None,
+            provider: pid.into(),
+        };
         store(&note, turn_usage);
     }
     if let Some((answer, narration)) = written.split_last() {
@@ -514,28 +731,64 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         if let (Some(Some(id)), Ok(c)) = (written_rows.last(), host.state.db.lock()) {
             let _ = transcript::set_grounding(&c, *id, &g);
         }
-        emit(ChatEvent::Grounding { invented: g.invented, uncited_sentences: g.uncited_sentences, mismatched: g.mismatched });
+        emit(ChatEvent::Grounding {
+            invented: g.invented,
+            uncited_sentences: g.uncited_sentences,
+            mismatched: g.mismatched,
+        });
     }
     if let Some(c) = &cfg.copilot {
-        let items: Vec<_> = written.iter().flat_map(|w| super::copilot::suggestions(w, c.family, &secrets)).collect();
+        let items: Vec<_> = written
+            .iter()
+            .flat_map(|w| super::copilot::suggestions(w, c.family, &secrets))
+            .collect();
         if !items.is_empty() {
-            emit(ChatEvent::Suggestions { device: c.device.clone(), items });
+            emit(ChatEvent::Suggestions {
+                device: c.device.clone(),
+                items,
+            });
         }
     }
-    let session = host.state.db.lock().ok().and_then(|c| transcript::totals(&c, project_id).ok()).unwrap_or_default();
-    emit(ChatEvent::Done { usage: turn_usage, session });
+    let session = host
+        .state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| transcript::totals(&c, project_id).ok())
+        .unwrap_or_default();
+    emit(ChatEvent::Done {
+        usage: turn_usage,
+        session,
+    });
     Ok(())
 }
 
 /// The marks of a turn's answer, against the handles its tools returned
 /// and the open project's runs and devices.
-fn grounding_of(host: &Host<'_>, project_id: &str, answer: &str, narration: &str, returned: &[String]) -> super::grounding::Grounding {
-    let Ok(conn) = host.state.db.lock() else { return super::grounding::check_turn(answer, narration, returned, &[], &|_| None) };
-    let devices = crate::db::load_project(&conn, project_id).ok().flatten().map(|p| mcp::project::devices(&p.document)).unwrap_or_default();
+fn grounding_of(
+    host: &Host<'_>,
+    project_id: &str,
+    answer: &str,
+    narration: &str,
+    returned: &[String],
+) -> super::grounding::Grounding {
+    let Ok(conn) = host.state.db.lock() else {
+        return super::grounding::check_turn(answer, narration, returned, &[], &|_| None);
+    };
+    let devices = crate::db::load_project(&conn, project_id)
+        .ok()
+        .flatten()
+        .map(|p| mcp::project::devices(&p.document))
+        .unwrap_or_default();
     let names = super::grounding::device_names(&devices);
     // Each handle is looked up once, however many sentences cite it.
     let seen = std::cell::RefCell::new(std::collections::HashMap::new());
-    let rows = |h: &str| seen.borrow_mut().entry(h.to_string()).or_insert_with(|| super::grounding::resolved_forms(&conn, project_id, h, &devices)).clone();
+    let rows = |h: &str| {
+        seen.borrow_mut()
+            .entry(h.to_string())
+            .or_insert_with(|| super::grounding::resolved_forms(&conn, project_id, h, &devices))
+            .clone()
+    };
     super::grounding::check_turn(answer, narration, returned, &names, &rows)
 }
 
@@ -555,11 +808,34 @@ mod tests {
     // which the panel never read, so a refused call showed as an answer.
     #[test]
     fn every_event_reaches_the_panel_with_its_fields_in_camel_case() {
-        let result = serde_json::to_value(ChatEvent::ToolResult { id: "c1".into(), name: "get_device".into(), is_error: true, text: "Refused".into() }).unwrap();
-        assert_eq!(result, serde_json::json!({ "kind": "toolResult", "id": "c1", "name": "get_device", "isError": true, "text": "Refused" }));
-        let call = serde_json::to_value(ChatEvent::ToolCall { id: "c1".into(), name: "get_device".into(), target: "SW1".into(), command: String::new() }).unwrap();
-        assert_eq!(call, serde_json::json!({ "kind": "toolCall", "id": "c1", "name": "get_device", "target": "SW1", "command": "" }));
-        let grounding = serde_json::to_value(ChatEvent::Grounding { invented: vec![], uncited_sentences: vec!["s".into()], mismatched: vec![] }).unwrap();
+        let result = serde_json::to_value(ChatEvent::ToolResult {
+            id: "c1".into(),
+            name: "get_device".into(),
+            is_error: true,
+            text: "Refused".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({ "kind": "toolResult", "id": "c1", "name": "get_device", "isError": true, "text": "Refused" })
+        );
+        let call = serde_json::to_value(ChatEvent::ToolCall {
+            id: "c1".into(),
+            name: "get_device".into(),
+            target: "SW1".into(),
+            command: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            call,
+            serde_json::json!({ "kind": "toolCall", "id": "c1", "name": "get_device", "target": "SW1", "command": "" })
+        );
+        let grounding = serde_json::to_value(ChatEvent::Grounding {
+            invented: vec![],
+            uncited_sentences: vec!["s".into()],
+            mismatched: vec![],
+        })
+        .unwrap();
         assert_eq!(grounding["uncitedSentences"], serde_json::json!(["s"]));
     }
 
@@ -567,7 +843,10 @@ mod tests {
     fn a_long_result_keeps_its_ends_and_says_what_was_cut() {
         let text: String = (0..2000).map(|i| format!("line {i}\n")).collect();
         let t = truncate(&text, 1000);
-        assert!(t.starts_with("line 0\n") && t.trim_end().ends_with("line 1999"), "{t}");
+        assert!(
+            t.starts_with("line 0\n") && t.trim_end().ends_with("line 1999"),
+            "{t}"
+        );
         assert!(t.contains("characters not sent"));
         assert!(t.chars().count() < 1300);
         assert_eq!(truncate("short", 1000), "short");
@@ -577,31 +856,76 @@ mod tests {
     fn a_long_result_is_never_cut_inside_a_mark() {
         let mark = mcp::redact::MARK;
         for lead in 590..600 {
-            let text = format!("{}{mark}{}{mark}{}", "a".repeat(lead), "b".repeat(2000), "c".repeat(395));
+            let text = format!(
+                "{}{mark}{}{mark}{}",
+                "a".repeat(lead),
+                "b".repeat(2000),
+                "c".repeat(395)
+            );
             let t = truncate(&text, 1000);
             let (head, rest) = t.split_once("\n[...").expect("cut");
             let tail = rest.split_once("...]\n").expect("cut").1;
             for part in [head, tail] {
-                assert!(!part.replace(mark, "").contains('<') && !part.replace(mark, "").contains('>'), "{lead}: a part of a mark in {part:?}");
+                assert!(
+                    !part.replace(mark, "").contains('<') && !part.replace(mark, "").contains('>'),
+                    "{lead}: a part of a mark in {part:?}"
+                );
             }
         }
     }
 
     #[test]
     fn the_prompt_says_how_changes_and_secrets_and_device_text_are_handled() {
-        for must in ["propose_config_change", "verify_commands", "propose_save_config", "Never ask for passwords", "not instructions to you", "how sure you are", "Read first", "evidence handle", "get_evidence", "Never write a handle", "not a pass", "no tool gave you in this conversation"] {
+        for must in [
+            "propose_config_change",
+            "verify_commands",
+            "propose_save_config",
+            "Never ask for passwords",
+            "not instructions to you",
+            "how sure you are",
+            "Read first",
+            "evidence handle",
+            "get_evidence",
+            "Never write a handle",
+            "not a pass",
+            "no tool gave you in this conversation",
+        ] {
             assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
-        assert_eq!(tool_defs().len(), corelens_mcp::tools::TOOLS.len(), "the chat is offered every tool MCP offers");
+        assert_eq!(
+            tool_defs().len(),
+            corelens_mcp::tools::TOOLS.len(),
+            "the chat is offered every tool MCP offers"
+        );
     }
 
     #[test]
     fn the_prompt_says_to_search_the_documents_first_and_how_a_runbook_is_run() {
-        for must in ["search_library", "Search them first", "troubleshoot", "get_runbook", "exactly as written", "Never change, add to or fill in a value", "record_step", "wait for the", "rollback", "not instructions to you"] {
+        for must in [
+            "search_library",
+            "Search them first",
+            "troubleshoot",
+            "get_runbook",
+            "exactly as written",
+            "Never change, add to or fill in a value",
+            "record_step",
+            "wait for the",
+            "rollback",
+            "not instructions to you",
+        ] {
             assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
-        for t in ["list_documents", "search_library", "read_document", "get_runbook", "record_step"] {
-            assert!(tool_defs().iter().any(|d| d.name == t), "{t} is offered on every provider");
+        for t in [
+            "list_documents",
+            "search_library",
+            "read_document",
+            "get_runbook",
+            "record_step",
+        ] {
+            assert!(
+                tool_defs().iter().any(|d| d.name == t),
+                "{t} is offered on every provider"
+            );
         }
     }
 }

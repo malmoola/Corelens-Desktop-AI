@@ -28,27 +28,44 @@ async fn fake_provider(content_type: &'static str, replies: Vec<String>) -> Fake
 
 /// [`fake_provider`], keeping each reply back until `hold` is notified
 /// when it is given.
-async fn fake_provider_held(content_type: &'static str, replies: Vec<String>, hold: Option<Arc<tokio::sync::Notify>>) -> FakeProvider {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+async fn fake_provider_held(
+    content_type: &'static str,
+    replies: Vec<String>,
+    hold: Option<Arc<tokio::sync::Notify>>,
+) -> FakeProvider {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&bodies);
     tokio::spawn(async move {
         let mut n = 0usize;
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else { break };
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
             let mut buf = Vec::new();
             let mut chunk = [0u8; 8192];
             // Headers, then as much body as Content-Length says.
             let body = loop {
-                let Ok(k) = sock.read(&mut chunk).await else { break String::new() };
+                let Ok(k) = sock.read(&mut chunk).await else {
+                    break String::new();
+                };
                 if k == 0 {
                     break String::new();
                 }
                 buf.extend_from_slice(&chunk[..k]);
                 let text = String::from_utf8_lossy(&buf).to_string();
                 if let Some(end) = text.find("\r\n\r\n") {
-                    let len = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
                     if buf.len() >= end + 4 + len {
                         break String::from_utf8_lossy(&buf[end + 4..end + 4 + len]).to_string();
                     }
@@ -58,10 +75,18 @@ async fn fake_provider_held(content_type: &'static str, replies: Vec<String>, ho
             if let Some(hold) = &hold {
                 hold.notified().await;
             }
-            let reply = replies.get(n).or(replies.last()).cloned().unwrap_or_default();
+            let reply = replies
+                .get(n)
+                .or(replies.last())
+                .cloned()
+                .unwrap_or_default();
             n += 1;
             // A reply that is a whole response, status line and all, goes as it is.
-            let whole = if reply.starts_with("HTTP/1.1 ") { reply } else { format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{reply}") };
+            let whole = if reply.starts_with("HTTP/1.1 ") {
+                reply
+            } else {
+                format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{reply}")
+            };
             let _ = sock.write_all(whole.as_bytes()).await;
             let _ = sock.shutdown().await;
         }
@@ -70,7 +95,15 @@ async fn fake_provider_held(content_type: &'static str, replies: Vec<String>, ho
 }
 
 fn sse(events: &[Value]) -> String {
-    events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap_or("message"))).collect()
+    events
+        .iter()
+        .map(|e| {
+            format!(
+                "event: {}\ndata: {e}\n\n",
+                e["type"].as_str().unwrap_or("message")
+            )
+        })
+        .collect()
 }
 
 /// Anthropic: a call to read the running configuration, then an answer.
@@ -116,14 +149,25 @@ fn chat_completions_replies(tool: &str, input: Value) -> Vec<String> {
             json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": tool, "arguments": input.to_string() } }] }, "finish_reason": "tool_calls" }] }),
             json!({ "choices": [], "usage": { "prompt_tokens": 100, "completion_tokens": 20 } })
         ),
-        format!("data: {}\n\ndata: [DONE]\n\n", json!({ "choices": [{ "index": 0, "delta": { "content": "SW1 is fine." }, "finish_reason": "stop" }] })),
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({ "choices": [{ "index": 0, "delta": { "content": "SW1 is fine." }, "finish_reason": "stop" }] })
+        ),
     ]
 }
 
 fn ollama_replies(tool: &str, input: Value) -> Vec<String> {
     vec![
-        format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": tool, "arguments": input } }] }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 100, "eval_count": 20 })),
-        format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": "SW1 is fine." }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "prompt_eval_count": 300, "eval_count": 5 })),
+        format!(
+            "{}\n{}\n",
+            json!({ "message": { "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": tool, "arguments": input } }] }, "done": false }),
+            json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 100, "eval_count": 20 })
+        ),
+        format!(
+            "{}\n{}\n",
+            json!({ "message": { "role": "assistant", "content": "SW1 is fine." }, "done": false }),
+            json!({ "message": { "role": "assistant", "content": "" }, "done": true, "prompt_eval_count": 300, "eval_count": 5 })
+        ),
     ]
 }
 
@@ -141,31 +185,105 @@ struct Desk {
 }
 
 async fn desk() -> Desk {
-    Desk { dev: FakeDevice::start().await, state: crate::mcp::roundtrip::app_state_as("SW1", true), hub: ChangeHub::default(), events: Arc::new(Mutex::new(Vec::new())) }
+    Desk {
+        dev: FakeDevice::start().await,
+        state: crate::mcp::roundtrip::app_state_as("SW1", true),
+        hub: ChangeHub::default(),
+        events: Arc::new(Mutex::new(Vec::new())),
+    }
 }
 
 impl Desk {
-    async fn turn(&self, p: &dyn Provider, text: &str, max_tool_calls: usize) -> Result<(), String> {
+    async fn turn(
+        &self,
+        p: &dyn Provider,
+        text: &str,
+        max_tool_calls: usize,
+    ) -> Result<(), String> {
         let activity = |_: &Activity| {};
         let hub = &self.hub;
         let emit_change = move |c: &crate::mcp::changes::Change| {
             if c.status == ChangeStatus::Pending && hub.is_waiting(&c.id) {
-                let _ = crate::mcp::changes::decide_as_operator(&self.state, hub, &c.id, vec![0], &[c.targets[0].device.clone()], None);
+                let _ = crate::mcp::changes::decide_as_operator(
+                    &self.state,
+                    hub,
+                    &c.id,
+                    vec![0],
+                    &[c.targets[0].device.clone()],
+                    None,
+                );
             }
         };
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &activity,
+            changes: Some(&self.hub),
+            emit_change: &emit_change,
+            source: Source::Chat {
+                provider: p.id().into(),
+                model: p.model().into(),
+            },
+            app: None,
+        };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
-        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls, tool_output_chars: 12_000, library: None, copilot: None }, text, &emit, &|_| {}).await
+        chat::run_turn(
+            &host,
+            "p1",
+            &ChatConfig {
+                provider: p,
+                max_tool_calls,
+                tool_output_chars: 12_000,
+                library: None,
+                copilot: None,
+            },
+            text,
+            &emit,
+            &|_| {},
+        )
+        .await
     }
 
-    async fn turn_with_library(&self, p: &dyn Provider, text: &str, library: snowflake::Library) -> Result<(), String> {
+    async fn turn_with_library(
+        &self,
+        p: &dyn Provider,
+        text: &str,
+        library: snowflake::Library,
+    ) -> Result<(), String> {
         let activity = |_: &Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &activity,
+            changes: Some(&self.hub),
+            emit_change: &emit_change,
+            source: Source::Chat {
+                provider: p.id().into(),
+                model: p.model().into(),
+            },
+            app: None,
+        };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
-        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls: 15, tool_output_chars: 12_000, library: Some(library), copilot: None }, text, &emit, &|_| {}).await
+        chat::run_turn(
+            &host,
+            "p1",
+            &ChatConfig {
+                provider: p,
+                max_tool_calls: 15,
+                tool_output_chars: 12_000,
+                library: Some(library),
+                copilot: None,
+            },
+            text,
+            &emit,
+            &|_| {},
+        )
+        .await
     }
 }
 
@@ -175,16 +293,41 @@ fn config_with_secrets() -> String {
     )
 }
 
-const SECRETS: &[&str] = &[PASSWORD, COMMUNITY, ENABLE_SECRET, "$9$fixture", "MIIfixturefixture", "sk-ant-api03-FIXTURE"];
+const SECRETS: &[&str] = &[
+    PASSWORD,
+    COMMUNITY,
+    ENABLE_SECRET,
+    "$9$fixture",
+    "MIIfixturefixture",
+    "sk-ant-api03-FIXTURE",
+];
 
 #[test]
 fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
     let turn = Turn {
         system: chat::SYSTEM_PROMPT.into(),
         messages: vec![
-            Message::User { text: format!("why does SW1 reject {PASSWORD}?") },
-            Message::Assistant { text: String::new(), calls: vec![ToolCall { id: "c1".into(), name: "get_config".into(), arguments: json!({ "target": "SW1" }) }], native: None, provider: "x".into() },
-            Message::Tools { results: vec![ToolResult { id: "c1".into(), name: "get_config".into(), content: config_with_secrets(), is_error: false }] },
+            Message::User {
+                text: format!("why does SW1 reject {PASSWORD}?"),
+            },
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "get_config".into(),
+                    arguments: json!({ "target": "SW1" }),
+                }],
+                native: None,
+                provider: "x".into(),
+            },
+            Message::Tools {
+                results: vec![ToolResult {
+                    id: "c1".into(),
+                    name: "get_config".into(),
+                    content: config_with_secrets(),
+                    is_error: false,
+                }],
+            },
         ],
         tools: chat::tool_defs(),
         max_tokens: 16_000,
@@ -192,19 +335,49 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
     let secrets = redact::Secrets::new(vec![PASSWORD.into(), ENABLE_SECRET.into()]);
     let key = || zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".to_string());
     let providers: Vec<Box<dyn Provider>> = vec![
-        Box::new(anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into())),
-        Box::new(openai::OpenAi { key: key(), model: "gpt-6-astra".into(), base: openai::API.into(), style: openai::Style::Responses }),
-        Box::new(openai::OpenAi { key: key(), model: "a-compatible-model".into(), base: "http://127.0.0.1:8000/v1".into(), style: openai::Style::Chat }),
-        Box::new(ollama::Ollama { model: "qwen3".into(), base: ollama::DEFAULT_BASE.into() }),
-        Box::new(snowflake::Snowflake::new(zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()), "claude-sonnet-5-5".into(), "https://myorg-myaccount.snowflakecomputing.com")),
+        Box::new(anthropic::Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+            "claude-opus-5-5".into(),
+        )),
+        Box::new(openai::OpenAi {
+            key: key(),
+            model: "gpt-6-astra".into(),
+            base: openai::API.into(),
+            style: openai::Style::Responses,
+        }),
+        Box::new(openai::OpenAi {
+            key: key(),
+            model: "a-compatible-model".into(),
+            base: "http://127.0.0.1:8000/v1".into(),
+            style: openai::Style::Chat,
+        }),
+        Box::new(ollama::Ollama {
+            model: "qwen3".into(),
+            base: ollama::DEFAULT_BASE.into(),
+        }),
+        Box::new(snowflake::Snowflake::new(
+            zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()),
+            "claude-sonnet-5-5".into(),
+            "https://myorg-myaccount.snowflakecomputing.com",
+        )),
     ];
     for p in &providers {
-        let body = outbound_request(p.as_ref(), &turn, &secrets).body.to_string();
+        let body = outbound_request(p.as_ref(), &turn, &secrets)
+            .body
+            .to_string();
         for s in SECRETS {
             assert!(!body.contains(s), "{}: {s} is in the request body", p.id());
         }
-        assert!(body.contains("hostname SW1"), "{}: the configuration itself is still sent", p.id());
-        assert!(!body.contains("sk-proj-FIXTURE"), "{}: no key in a body", p.id());
+        assert!(
+            body.contains("hostname SW1"),
+            "{}: the configuration itself is still sent",
+            p.id()
+        );
+        assert!(
+            !body.contains("sk-proj-FIXTURE"),
+            "{}: no key in a body",
+            p.id()
+        );
     }
 }
 
@@ -212,11 +385,31 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
 fn every_provider() -> Vec<Box<dyn Provider>> {
     let key = || zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".to_string());
     vec![
-        Box::new(anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into())),
-        Box::new(openai::OpenAi { key: key(), model: "gpt-6-astra".into(), base: openai::API.into(), style: openai::Style::Responses }),
-        Box::new(openai::OpenAi { key: key(), model: "a-compatible-model".into(), base: "http://127.0.0.1:8000/v1".into(), style: openai::Style::Chat }),
-        Box::new(ollama::Ollama { model: "qwen3".into(), base: ollama::DEFAULT_BASE.into() }),
-        Box::new(snowflake::Snowflake::new(key(), "claude-sonnet-5-5".into(), "https://myorg-myaccount.snowflakecomputing.com")),
+        Box::new(anthropic::Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+            "claude-opus-5-5".into(),
+        )),
+        Box::new(openai::OpenAi {
+            key: key(),
+            model: "gpt-6-astra".into(),
+            base: openai::API.into(),
+            style: openai::Style::Responses,
+        }),
+        Box::new(openai::OpenAi {
+            key: key(),
+            model: "a-compatible-model".into(),
+            base: "http://127.0.0.1:8000/v1".into(),
+            style: openai::Style::Chat,
+        }),
+        Box::new(ollama::Ollama {
+            model: "qwen3".into(),
+            base: ollama::DEFAULT_BASE.into(),
+        }),
+        Box::new(snowflake::Snowflake::new(
+            key(),
+            "claude-sonnet-5-5".into(),
+            "https://myorg-myaccount.snowflakecomputing.com",
+        )),
     ]
 }
 
@@ -238,21 +431,49 @@ fn what_a_model_wrote_into_a_call_passes_the_gate_before_it_is_sent_again() {
     let turn = Turn {
         system: chat::SYSTEM_PROMPT.into(),
         messages: vec![
-            Message::User { text: "set the community and the ops user".into() },
-            Message::Assistant { text: String::new(), calls: vec![a_call_with_secrets()], native: None, provider: "x".into() },
-            Message::Tools { results: vec![ToolResult { id: "c1".into(), name: "propose_config_change".into(), content: "Proposed as change 1.".into(), is_error: false }] },
+            Message::User {
+                text: "set the community and the ops user".into(),
+            },
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![a_call_with_secrets()],
+                native: None,
+                provider: "x".into(),
+            },
+            Message::Tools {
+                results: vec![ToolResult {
+                    id: "c1".into(),
+                    name: "propose_config_change".into(),
+                    content: "Proposed as change 1.".into(),
+                    is_error: false,
+                }],
+            },
         ],
         tools: chat::tool_defs(),
         max_tokens: 16_000,
     };
     let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
     for p in &every_provider() {
-        let body = outbound_request(p.as_ref(), &turn, &secrets).body.to_string();
+        let body = outbound_request(p.as_ref(), &turn, &secrets)
+            .body
+            .to_string();
         for s in [COMMUNITY, PASSWORD] {
-            assert!(!body.contains(s), "{}: {s} went back in a call's arguments", p.id());
+            assert!(
+                !body.contains(s),
+                "{}: {s} went back in a call's arguments",
+                p.id()
+            );
         }
-        assert!(body.contains("ntp server 192.0.2.1") && body.contains("propose_config_change"), "{}: the call itself is still sent", p.id());
-        assert!(body.contains(redact::MARK), "{}: what was removed is marked", p.id());
+        assert!(
+            body.contains("ntp server 192.0.2.1") && body.contains("propose_config_change"),
+            "{}: the call itself is still sent",
+            p.id()
+        );
+        assert!(
+            body.contains(redact::MARK),
+            "{}: what was removed is marked",
+            p.id()
+        );
     }
 }
 
@@ -273,12 +494,29 @@ fn own_blocks(provider: &str, call: &ToolCall) -> Value {
 
 #[test]
 fn a_provider_s_own_blocks_go_back_as_they_came_while_nothing_in_them_is_a_secret() {
-    let call = ToolCall { id: "c1".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) };
-    for p in every_provider().iter().filter(|p| matches!(p.id(), "anthropic" | "openai")) {
+    let call = ToolCall {
+        id: "c1".into(),
+        name: "get_device".into(),
+        arguments: json!({ "target": "SW1" }),
+    };
+    for p in every_provider()
+        .iter()
+        .filter(|p| matches!(p.id(), "anthropic" | "openai"))
+    {
         let native = own_blocks(p.id(), &call);
         let turn = Turn {
             system: String::new(),
-            messages: vec![Message::User { text: "what is SW1?".into() }, Message::Assistant { text: String::new(), calls: vec![call.clone()], native: Some(native.clone()), provider: p.id().into() }],
+            messages: vec![
+                Message::User {
+                    text: "what is SW1?".into(),
+                },
+                Message::Assistant {
+                    text: String::new(),
+                    calls: vec![call.clone()],
+                    native: Some(native.clone()),
+                    provider: p.id().into(),
+                },
+            ],
             tools: vec![],
             max_tokens: 1,
         };
@@ -286,7 +524,12 @@ fn a_provider_s_own_blocks_go_back_as_they_came_while_nothing_in_them_is_a_secre
         // signature is not something the model said.
         let secrets = redact::Secrets::new(vec!["signatureAAAA".into(), "encryptedAAAA".into()]);
         let sent = outbound(&turn, &secrets);
-        assert!(matches!(&sent.messages[1], Message::Assistant { native: Some(n), .. } if *n == native), "{}: {:?}", p.id(), sent.messages[1]);
+        assert!(
+            matches!(&sent.messages[1], Message::Assistant { native: Some(n), .. } if *n == native),
+            "{}: {:?}",
+            p.id(),
+            sent.messages[1]
+        );
     }
 }
 
@@ -297,42 +540,96 @@ fn a_provider_s_own_blocks_are_not_sent_back_where_the_gate_would_change_them() 
     // calls, which is what the gate has been through.
     let call = a_call_with_secrets();
     let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
-    for p in every_provider().iter().filter(|p| matches!(p.id(), "anthropic" | "openai")) {
+    for p in every_provider()
+        .iter()
+        .filter(|p| matches!(p.id(), "anthropic" | "openai"))
+    {
         let turn = Turn {
             system: String::new(),
             messages: vec![
-                Message::User { text: "set the community and the ops user".into() },
-                Message::Assistant { text: String::new(), calls: vec![call.clone()], native: Some(own_blocks(p.id(), &call)), provider: p.id().into() },
-                Message::Tools { results: vec![ToolResult { id: "c1".into(), name: call.name.clone(), content: "Proposed as change 1.".into(), is_error: false }] },
+                Message::User {
+                    text: "set the community and the ops user".into(),
+                },
+                Message::Assistant {
+                    text: String::new(),
+                    calls: vec![call.clone()],
+                    native: Some(own_blocks(p.id(), &call)),
+                    provider: p.id().into(),
+                },
+                Message::Tools {
+                    results: vec![ToolResult {
+                        id: "c1".into(),
+                        name: call.name.clone(),
+                        content: "Proposed as change 1.".into(),
+                        is_error: false,
+                    }],
+                },
             ],
             tools: vec![],
             max_tokens: 1,
         };
-        assert!(matches!(&outbound(&turn, &secrets).messages[1], Message::Assistant { native: None, .. }), "{}", p.id());
-        let body = outbound_request(p.as_ref(), &turn, &secrets).body.to_string();
+        assert!(
+            matches!(
+                &outbound(&turn, &secrets).messages[1],
+                Message::Assistant { native: None, .. }
+            ),
+            "{}",
+            p.id()
+        );
+        let body = outbound_request(p.as_ref(), &turn, &secrets)
+            .body
+            .to_string();
         for s in [COMMUNITY, PASSWORD] {
-            assert!(!body.contains(s), "{}: {s} went back in the provider's own blocks", p.id());
+            assert!(
+                !body.contains(s),
+                "{}: {s} went back in the provider's own blocks",
+                p.id()
+            );
         }
-        assert!(body.contains("ntp server 192.0.2.1"), "{}: the call is still sent, in the plain form", p.id());
-        assert!(!body.contains("FIXTUREsignature") && !body.contains("FIXTUREencrypted"), "{}: no part of the edited blocks is sent", p.id());
+        assert!(
+            body.contains("ntp server 192.0.2.1"),
+            "{}: the call is still sent, in the plain form",
+            p.id()
+        );
+        assert!(
+            !body.contains("FIXTUREsignature") && !body.contains("FIXTUREencrypted"),
+            "{}: no part of the edited blocks is sent",
+            p.id()
+        );
     }
 }
 
 #[test]
 fn a_secret_in_what_a_model_thought_keeps_its_blocks_from_going_back() {
-    let call = ToolCall { id: "c1".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) };
+    let call = ToolCall {
+        id: "c1".into(),
+        name: "get_device".into(),
+        arguments: json!({ "target": "SW1" }),
+    };
     let native = json!([
         { "type": "thinking", "thinking": format!("The login they gave is {PASSWORD}."), "signature": "FIXTUREsignatureAAAA" },
         { "type": "tool_use", "id": "c1", "name": "get_device", "input": { "target": "SW1" } },
     ]);
     let turn = Turn {
         system: String::new(),
-        messages: vec![Message::User { text: "what is SW1?".into() }, Message::Assistant { text: String::new(), calls: vec![call], native: Some(native), provider: "anthropic".into() }],
+        messages: vec![
+            Message::User {
+                text: "what is SW1?".into(),
+            },
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![call],
+                native: Some(native),
+                provider: "anthropic".into(),
+            },
+        ],
         tools: vec![],
         max_tokens: 1,
     };
     let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
-    let body = outbound_request(every_provider()[0].as_ref(), &turn, &secrets).body.to_string();
+    let body = outbound_request(every_provider()[0].as_ref(), &turn, &secrets)
+        .body
+        .to_string();
     assert!(!body.contains(PASSWORD), "{body}");
     assert!(body.contains("get_device"), "{body}");
 }
@@ -349,43 +646,85 @@ async fn whole_turn(p: &dyn Provider, fake: &FakeProvider, desk: &Desk) {
             assert!(!b.contains(s), "{}: {s} reached the provider", p.id());
         }
     }
-    assert!(bodies[1].contains("hostname SW1"), "{}: the tool's output went back to the model", p.id());
+    assert!(
+        bodies[1].contains("hostname SW1"),
+        "{}: the tool's output went back to the model",
+        p.id()
+    );
     let events = desk.events.lock().unwrap().clone();
     assert!(events.iter().any(|e| matches!(e, ChatEvent::ToolCall { name, target, command, .. } if name == "run_show_command" && target == "SW1" && command == "show running-config")), "{events:?}");
-    assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text.contains("SW1 is fine"))), "{events:?}");
-    assert!(matches!(events.last(), Some(ChatEvent::Done { .. })), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Text { text } if text.contains("SW1 is fine"))),
+        "{events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(ChatEvent::Done { .. })),
+        "{events:?}"
+    );
     let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
-    assert_eq!(rows.len(), 4, "the question, the call, the result, the answer");
-    assert!(desk.dev.asked().contains(&"show running-config".to_string()));
+    assert_eq!(
+        rows.len(),
+        4,
+        "the question, the call, the result, the answer"
+    );
+    assert!(desk
+        .dev
+        .asked()
+        .contains(&"show running-config".to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_anthropic_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     whole_turn(&p, &fake, &desk).await;
     let second: Value = serde_json::from_str(&fake.bodies.lock().unwrap()[1]).unwrap();
-    assert_eq!(second["messages"][1]["content"][0]["type"], "tool_use", "its own blocks sent back");
-    assert_eq!(second["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
+    assert_eq!(
+        second["messages"][1]["content"][0]["type"], "tool_use",
+        "its own blocks sent back"
+    );
+    assert_eq!(
+        second["messages"][2]["content"][0]["tool_use_id"],
+        "toolu_1"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_openai_responses_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", openai_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    let p = openai::OpenAi { key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()), model: "gpt-6-astra".into(), base: format!("{}/v1", fake.base), style: openai::Style::Responses };
+    let p = openai::OpenAi {
+        key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()),
+        model: "gpt-6-astra".into(),
+        base: format!("{}/v1", fake.base),
+        style: openai::Style::Responses,
+    };
     whole_turn(&p, &fake, &desk).await;
     let second: Value = serde_json::from_str(&fake.bodies.lock().unwrap()[1]).unwrap();
-    assert!(second["input"].as_array().unwrap().iter().any(|i| i["type"] == "function_call_output" && i["call_id"] == "call_1"));
+    assert!(second["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["type"] == "function_call_output" && i["call_id"] == "call_1"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_an_openai_compatible_server_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    let p = openai::OpenAi { key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()), model: "local".into(), base: format!("{}/v1", fake.base), style: openai::Style::Chat };
+    let p = openai::OpenAi {
+        key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()),
+        model: "local".into(),
+        base: format!("{}/v1", fake.base),
+        style: openai::Style::Chat,
+    };
     whole_turn(&p, &fake, &desk).await;
 }
 
@@ -393,17 +732,27 @@ async fn a_turn_on_an_openai_compatible_server_reads_a_config_and_sends_back_not
 async fn a_turn_on_snowflake_cortex_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    let p = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &fake.base);
+    let p = snowflake::Snowflake::new(
+        zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
+        "claude-sonnet-5-5".into(),
+        &fake.base,
+    );
     whole_turn(&p, &fake, &desk).await;
     let first = fake.bodies.lock().unwrap()[0].clone();
-    assert!(first.contains("max_completion_tokens") && !first.contains("FIXTURE-pat"), "{first}");
+    assert!(
+        first.contains("max_completion_tokens") && !first.contains("FIXTURE-pat"),
+        "{first}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_ollama_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
     let fake = fake_provider("application/x-ndjson", ollama_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    let p = ollama::Ollama { model: "qwen3".into(), base: fake.base.clone() };
+    let p = ollama::Ollama {
+        model: "qwen3".into(),
+        base: fake.base.clone(),
+    };
     whole_turn(&p, &fake, &desk).await;
 }
 
@@ -411,13 +760,36 @@ async fn a_turn_on_ollama_reads_a_config_and_sends_back_nothing_secret() {
 async fn a_turn_stops_at_its_tool_call_limit() {
     let desk = desk().await;
     // A model that never stops asking.
-    let fake = fake_provider("application/x-ndjson", vec![ollama_replies("get_device", json!({ "target": "SW1" })).remove(0)]).await;
-    let p = ollama::Ollama { model: "qwen3".into(), base: fake.base.clone() };
+    let fake = fake_provider(
+        "application/x-ndjson",
+        vec![ollama_replies("get_device", json!({ "target": "SW1" })).remove(0)],
+    )
+    .await;
+    let p = ollama::Ollama {
+        model: "qwen3".into(),
+        base: fake.base.clone(),
+    };
     desk.turn(&p, "loop", 2).await.unwrap();
     let events = desk.events.lock().unwrap().clone();
-    let ran = events.iter().filter(|e| matches!(e, ChatEvent::ToolResult { is_error: false, .. })).count();
+    let ran = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                ChatEvent::ToolResult {
+                    is_error: false,
+                    ..
+                }
+            )
+        })
+        .count();
     assert_eq!(ran, 2, "{events:?}");
-    assert!(events.iter().any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("limit of 2"))), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("limit of 2"))),
+        "{events:?}"
+    );
     assert!(fake.bodies.lock().unwrap().len() <= 4, "bounded");
 }
 
@@ -425,14 +797,27 @@ async fn a_turn_stops_at_its_tool_call_limit() {
 async fn a_change_proposed_in_the_chat_waits_for_the_same_approval_and_says_who_asked() {
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", anthropic_replies("propose_config_change", json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description FROM-CHAT"], "reason": "label it" }))).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     desk.turn(&p, "label the spare port", 15).await.unwrap();
     let changes = store::list(&desk.state.db.lock().unwrap(), None, 10).unwrap();
-    assert_eq!(changes.len(), 1, "verified by its checks, so no rollback or keep was proposed for it: {changes:?}");
+    assert_eq!(
+        changes.len(),
+        1,
+        "verified by its checks, so no rollback or keep was proposed for it: {changes:?}"
+    );
     assert_eq!(changes[0].source, "chat");
-    assert_eq!(changes[0].proposer, "Corelens chat (anthropic, claude-opus-5-5)");
-    assert!(desk.dev.running().iter().any(|l| l.contains("FROM-CHAT")), "approved in the test the way the window approves");
+    assert_eq!(
+        changes[0].proposer,
+        "Corelens chat (anthropic, claude-opus-5-5)"
+    );
+    assert!(
+        desk.dev.running().iter().any(|l| l.contains("FROM-CHAT")),
+        "approved in the test the way the window approves"
+    );
 }
 
 #[test]
@@ -451,7 +836,10 @@ fn nothing_is_built_while_the_chat_is_off() {
 /// them, and a value stored some other way is not read.
 #[test]
 fn the_tool_limits_are_fixed() {
-    let s = super::settings_from(&kept(&[("aiMaxToolCalls", "3"), ("aiToolOutputChars", "24000")]), Default::default());
+    let s = super::settings_from(
+        &kept(&[("aiMaxToolCalls", "3"), ("aiToolOutputChars", "24000")]),
+        Default::default(),
+    );
     assert_eq!(s.max_tool_calls, chat::DEFAULT_MAX_TOOL_CALLS);
     assert_eq!(s.tool_output_chars, chat::DEFAULT_TOOL_OUTPUT_CHARS);
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
@@ -463,7 +851,10 @@ fn the_tool_limits_are_fixed() {
 
 /// The settings as the database would hold them after these were set.
 fn kept(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 #[test]
@@ -473,33 +864,90 @@ fn a_question_is_sent_only_where_the_person_agreed_to_send_it() {
     let on = super::settings_from(&kept(&[("aiChatEnabled", "1")]), Default::default());
     assert!(on.chat_enabled && !on.agreed);
     let refused = super::may_send(&on).unwrap_err();
-    assert!(refused.contains("Anthropic") && refused.contains("agree"), "{refused}");
+    assert!(
+        refused.contains("Anthropic") && refused.contains("agree"),
+        "{refused}"
+    );
 
     // Agreed to the provider that is chosen: sent.
     let agreed = super::agreement(&on);
-    let s = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed)]), Default::default());
+    let s = super::settings_from(
+        &kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed)]),
+        Default::default(),
+    );
     assert!(s.agreed);
     assert!(super::may_send(&s).is_ok());
 
     // Another provider chosen since: what was agreed was the first one.
-    let s = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed), ("aiProvider", "openai")]), Default::default());
-    assert!(!s.agreed, "agreeing to one provider is not agreeing to the next");
+    let s = super::settings_from(
+        &kept(&[
+            ("aiChatEnabled", "1"),
+            ("aiChatAgreed", &agreed),
+            ("aiProvider", "openai"),
+        ]),
+        Default::default(),
+    );
+    assert!(
+        !s.agreed,
+        "agreeing to one provider is not agreeing to the next"
+    );
     assert!(super::may_send(&s).unwrap_err().contains("OpenAI"));
 }
 
 #[test]
 fn an_agreement_is_to_an_address_and_a_new_address_is_asked_again() {
     for (provider, key, first, second) in [
-        ("openai", "aiOpenAiBaseUrl", "https://api.openai.com/v1", "https://lab.example.test/v1"),
-        ("ollama", "aiOllamaBaseUrl", "http://127.0.0.1:11434", "http://192.0.2.10:11434"),
-        ("snowflake", "aiSnowflakeAccount", "myorg-myaccount", "myorg-other"),
+        (
+            "openai",
+            "aiOpenAiBaseUrl",
+            "https://api.openai.com/v1",
+            "https://lab.example.test/v1",
+        ),
+        (
+            "ollama",
+            "aiOllamaBaseUrl",
+            "http://127.0.0.1:11434",
+            "http://192.0.2.10:11434",
+        ),
+        (
+            "snowflake",
+            "aiSnowflakeAccount",
+            "myorg-myaccount",
+            "myorg-other",
+        ),
     ] {
-        let at_first = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", provider), (key, first)]), Default::default());
+        let at_first = super::settings_from(
+            &kept(&[
+                ("aiChatEnabled", "1"),
+                ("aiProvider", provider),
+                (key, first),
+            ]),
+            Default::default(),
+        );
         let agreed = super::agreement(&at_first);
-        let same = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", provider), (key, first), ("aiChatAgreed", &agreed)]), Default::default());
+        let same = super::settings_from(
+            &kept(&[
+                ("aiChatEnabled", "1"),
+                ("aiProvider", provider),
+                (key, first),
+                ("aiChatAgreed", &agreed),
+            ]),
+            Default::default(),
+        );
         assert!(same.agreed, "{provider}");
-        let moved = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", provider), (key, second), ("aiChatAgreed", &agreed)]), Default::default());
-        assert!(!moved.agreed, "{provider}: the address changed, so the question is asked again");
+        let moved = super::settings_from(
+            &kept(&[
+                ("aiChatEnabled", "1"),
+                ("aiProvider", provider),
+                (key, second),
+                ("aiChatAgreed", &agreed),
+            ]),
+            Default::default(),
+        );
+        assert!(
+            !moved.agreed,
+            "{provider}: the address changed, so the question is asked again"
+        );
         assert!(super::may_send(&moved).is_err());
     }
 }
@@ -509,9 +957,24 @@ fn an_agreement_is_kept_only_for_what_the_question_named() {
     // The question is drawn from what the page last read. Where an address
     // was saved, or another provider chosen, between that and the answer,
     // what the person agreed to is not what is chosen now: nothing is kept.
-    let chosen = super::settings_from(&kept(&[("aiProvider", "ollama"), ("aiOllamaBaseUrl", "http://192.0.2.10:11434")]), Default::default());
-    assert_eq!(super::agreed_to("ollama http://192.0.2.10:11434", &chosen).unwrap(), "ollama http://192.0.2.10:11434");
-    for named in ["ollama http://localhost:11434", "anthropic", "ollama", "1", ""] {
+    let chosen = super::settings_from(
+        &kept(&[
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", "http://192.0.2.10:11434"),
+        ]),
+        Default::default(),
+    );
+    assert_eq!(
+        super::agreed_to("ollama http://192.0.2.10:11434", &chosen).unwrap(),
+        "ollama http://192.0.2.10:11434"
+    );
+    for named in [
+        "ollama http://localhost:11434",
+        "anthropic",
+        "ollama",
+        "1",
+        "",
+    ] {
         let refused = super::agreed_to(named, &chosen).unwrap_err();
         assert!(refused.contains("nothing was agreed"), "{named}: {refused}");
     }
@@ -521,16 +984,27 @@ fn an_agreement_is_kept_only_for_what_the_question_named() {
 fn the_page_and_the_backend_keep_an_agreement_as_the_same_text() {
     // The cases the page's own test reads: what it sends for a question
     // has to be what is kept here for the same settings.
-    let cases: serde_json::Value = serde_json::from_str(include_str!("../../fixtures/ai-agreement-cases.json")).unwrap();
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/ai-agreement-cases.json")).unwrap();
     let cases = cases["cases"].as_array().unwrap();
     assert!(cases.len() >= 8);
     for c in cases {
         let text = |k: &str| c[k].as_str().unwrap().to_string();
-        let mut pairs = vec![("aiProvider", text("provider")), ("aiOpenAiBaseUrl", text("openaiBaseUrl")), ("aiOllamaBaseUrl", text("ollamaBaseUrl"))];
+        let mut pairs = vec![
+            ("aiProvider", text("provider")),
+            ("aiOpenAiBaseUrl", text("openaiBaseUrl")),
+            ("aiOllamaBaseUrl", text("ollamaBaseUrl")),
+        ];
         if !text("snowflakeAccount").is_empty() {
             pairs.push(("aiSnowflakeAccount", text("snowflakeAccount")));
         }
-        let settings = super::settings_from(&pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(), Default::default());
+        let settings = super::settings_from(
+            &pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            Default::default(),
+        );
         assert_eq!(super::agreement(&settings), text("kept"), "{c}");
     }
 }
@@ -544,7 +1018,10 @@ fn a_chat_that_is_off_is_said_to_be_off_and_not_to_lack_an_agreement() {
 
 #[test]
 fn a_base_url_is_http_and_carries_no_credentials() {
-    assert_eq!(super::check_url("https://lab.example.test/v1/").unwrap(), "https://lab.example.test/v1");
+    assert_eq!(
+        super::check_url("https://lab.example.test/v1/").unwrap(),
+        "https://lab.example.test/v1"
+    );
     assert!(super::check_url("ftp://x").is_err());
     assert!(super::check_url("https://user:pass@lab.example.test").is_err());
 }
@@ -554,7 +1031,9 @@ fn a_base_url_is_http_and_carries_no_credentials() {
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_turn_with_verbose_logging_on_leaves_no_secret_in_any_log() {
-    let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = crate::applog::tests::TURN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let logs = tempfile::tempdir().unwrap();
     crate::applog::tests::into(logs.path());
     crate::applog::set_verbose_until(i64::MAX);
@@ -562,14 +1041,25 @@ async fn a_whole_turn_with_verbose_logging_on_leaves_no_secret_in_any_log() {
     crate::applog::remember_secret(key);
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new(key.into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new(key.into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
-    desk.turn(&p, &format!("is {PASSWORD} the problem?"), 15).await.unwrap();
+    desk.turn(&p, &format!("is {PASSWORD} the problem?"), 15)
+        .await
+        .unwrap();
     // A failure, with the key and a secret in the error the code passes on.
-    crate::applog::warn("ai", &format!("request failed for key {key} and login {PASSWORD}"));
+    crate::applog::warn(
+        "ai",
+        &format!("request failed for key {key} and login {PASSWORD}"),
+    );
     crate::applog::set_verbose_until(0);
     let all = crate::applog::tests::everything_written(logs.path());
-    assert!(all.contains("anthropic claude-opus-5-5"), "verbose lines were written: {all}");
+    assert!(
+        all.contains("anthropic claude-opus-5-5"),
+        "verbose lines were written: {all}"
+    );
     for s in [PASSWORD, COMMUNITY, "$9$fixture", key] {
         assert!(!all.contains(s), "{s} reached the log:\n{all}");
     }
@@ -585,14 +1075,22 @@ async fn every_turn_is_ended_when_the_project_changes() {
         let _keep = tx;
         std::future::pending::<()>().await;
     });
-    ai.running.lock().unwrap().insert("project-a".into(), handle);
+    ai.running
+        .lock()
+        .unwrap()
+        .insert("project-a".into(), handle);
     let hub = ChangeHub::default();
     assert_eq!(ai.answering(), vec!["project-a".to_string()]);
     assert_eq!(ai.end_now(Some(&hub), "project-a"), Some(true));
     // The task is gone, and with it the sender it held.
     // The wait is on the turn's end; the limit only stops a turn that is
     // never ended from hanging the run.
-    assert!(tokio::time::timeout(std::time::Duration::from_secs(120), rx).await.expect("the turn did not end within two minutes").is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(120), rx)
+            .await
+            .expect("the turn did not end within two minutes")
+            .is_err()
+    );
     assert!(ai.answering().is_empty(), "and nothing is left to stop");
     assert_eq!(ai.end_now(Some(&hub), "project-a"), None);
 }
@@ -624,17 +1122,34 @@ async fn a_turn_carrying_out_an_approved_change_is_ended_only_when_the_change_ha
         // The rest of the turn, which Stop is free to end.
         std::future::pending::<()>().await;
     });
-    ai.running.lock().unwrap().insert("project-a".into(), handle);
+    ai.running
+        .lock()
+        .unwrap()
+        .insert("project-a".into(), handle);
     pushing_now.await.expect("the turn started its push");
     assert!(hub.is_pushing("project-a"));
-    assert_eq!(ai.end_now(Some(&hub), "project-a"), Some(false), "not ended in the middle of the push");
+    assert_eq!(
+        ai.end_now(Some(&hub), "project-a"),
+        Some(false),
+        "not ended in the middle of the push"
+    );
     assert!(!whole.load(Ordering::SeqCst));
     // Another project's turn is no concern of this change.
     assert!(!hub.is_pushing("project-b"));
     // Stop waits for the push, which ends while it waits.
-    let ((), _) = tokio::join!(ai.end_after_the_push(&hub, "project-a"), async { let_it_end.send(()) });
-    assert!(whole.load(Ordering::SeqCst), "the change was carried out whole before the turn was ended");
-    assert!(tokio::time::timeout(std::time::Duration::from_secs(120), rx).await.expect("and then the turn ends, which it did not within two minutes").is_err());
+    let ((), _) = tokio::join!(ai.end_after_the_push(&hub, "project-a"), async {
+        let_it_end.send(())
+    });
+    assert!(
+        whole.load(Ordering::SeqCst),
+        "the change was carried out whole before the turn was ended"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(120), rx)
+            .await
+            .expect("and then the turn ends, which it did not within two minutes")
+            .is_err()
+    );
     assert!(!hub.is_pushing("project-a"));
 }
 
@@ -642,20 +1157,65 @@ async fn a_turn_carrying_out_an_approved_change_is_ended_only_when_the_change_ha
 async fn a_model_that_keeps_calling_a_tool_that_does_not_exist_is_stopped() {
     let desk = desk().await;
     // Every answer asks for the same name that is no tool.
-    let fake = fake_provider("text/event-stream", vec![chat_completions_replies("run_show_commandrun_show_command", json!({ "target": "SW1", "command": "show clock" })).remove(0)]).await;
-    let p = openai::OpenAi { key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()), model: "local".into(), base: format!("{}/v1", fake.base), style: openai::Style::Chat };
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![chat_completions_replies(
+            "run_show_commandrun_show_command",
+            json!({ "target": "SW1", "command": "show clock" }),
+        )
+        .remove(0)],
+    )
+    .await;
+    let p = openai::OpenAi {
+        key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()),
+        model: "local".into(),
+        base: format!("{}/v1", fake.base),
+        style: openai::Style::Chat,
+    };
     // Three rounds against a fake provider and a fake device, which take a
     // while on a busy machine: the limit only tells a turn that never ends
     // from a slow one.
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(120), desk.turn(&p, "What is the time on SW1?", 1000)).await;
-    assert!(matches!(ended, Ok(Ok(()))), "the turn did not end on its own within two minutes: {ended:?}");
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        desk.turn(&p, "What is the time on SW1?", 1000),
+    )
+    .await;
+    assert!(
+        matches!(ended, Ok(Ok(()))),
+        "the turn did not end on its own within two minutes: {ended:?}"
+    );
     let asked = fake.bodies.lock().unwrap().len();
-    assert_eq!(asked, 3, "three rounds of nothing but failed calls, then stopped");
+    assert_eq!(
+        asked, 3,
+        "three rounds of nothing but failed calls, then stopped"
+    );
     let events = desk.events.lock().unwrap().clone();
-    let told: Vec<&str> = events.iter().filter_map(|e| if let ChatEvent::ToolResult { text, .. } = e { Some(text.as_str()) } else { None }).collect();
-    assert!(told.iter().all(|t| t.starts_with("There is no tool called run_show_commandrun_show_command.") && t.contains("run_show_command,")), "{told:?}");
-    assert!(events.iter().any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("Stopped"))), "{events:?}");
-    assert!(desk.dev.asked().iter().all(|c| c != "show clock"), "nothing was run");
+    let told: Vec<&str> = events
+        .iter()
+        .filter_map(|e| {
+            if let ChatEvent::ToolResult { text, .. } = e {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        told.iter().all(|t| t
+            .starts_with("There is no tool called run_show_commandrun_show_command.")
+            && t.contains("run_show_command,")),
+        "{told:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("Stopped"))),
+        "{events:?}"
+    );
+    assert!(
+        desk.dev.asked().iter().all(|c| c != "show clock"),
+        "nothing was run"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -665,19 +1225,42 @@ async fn a_snowflake_turn_searches_the_plan_library_and_sends_back_nothing_secre
     let found = json!({ "results": [
         { "@scores": { "cosine_similarity": 0.5 }, "chunk": format!("# A5. Verify\n| Check | Expected |\n| ping core | replies |\nlogin with {PASSWORD}"), "plan": "EXAMPLE_Firewall_Runbook.docx" }
     ] });
-    let mut replies = chat_completions_replies(chat::LIBRARY_TOOL, json!({ "query": "rollback steps" }));
+    let mut replies =
+        chat_completions_replies(chat::LIBRARY_TOOL, json!({ "query": "rollback steps" }));
     replies.insert(1, found.to_string());
     let fake = fake_provider("text/event-stream", replies).await;
-    let p = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &fake.base);
-    let lib = snowflake::Library { host: fake.base.clone(), service: "EXAMPLE_DB.LIBRARY.PLAN_SEARCH".into(), token: zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()) };
-    desk.turn_with_library(&p, "write a cutover plan for SW1", lib).await.unwrap();
+    let p = snowflake::Snowflake::new(
+        zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
+        "claude-sonnet-5-5".into(),
+        &fake.base,
+    );
+    let lib = snowflake::Library {
+        host: fake.base.clone(),
+        service: "EXAMPLE_DB.LIBRARY.PLAN_SEARCH".into(),
+        token: zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
+    };
+    desk.turn_with_library(&p, "write a cutover plan for SW1", lib)
+        .await
+        .unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 3, "turn, search, turn: {bodies:#?}");
-    assert!(bodies[0].contains(chat::LIBRARY_TOOL) && bodies[0].contains("shape their plans use"), "the tool and the prompt are offered");
+    assert!(
+        bodies[0].contains(chat::LIBRARY_TOOL) && bodies[0].contains("shape their plans use"),
+        "the tool and the prompt are offered"
+    );
     let search: Value = serde_json::from_str(&bodies[1]).unwrap();
-    assert_eq!(search, json!({ "query": "rollback steps", "limit": 5, "columns": ["chunk", "plan"] }));
-    assert!(bodies[2].contains("A5. Verify") && bodies[2].contains("EXAMPLE_Firewall_Runbook.docx"), "the section goes back with its document");
-    assert!(!bodies[2].contains(PASSWORD), "a secret in a plan is removed before it goes back");
+    assert_eq!(
+        search,
+        json!({ "query": "rollback steps", "limit": 5, "columns": ["chunk", "plan"] })
+    );
+    assert!(
+        bodies[2].contains("A5. Verify") && bodies[2].contains("EXAMPLE_Firewall_Runbook.docx"),
+        "the section goes back with its document"
+    );
+    assert!(
+        !bodies[2].contains(PASSWORD),
+        "a secret in a plan is removed before it goes back"
+    );
     for b in &bodies {
         assert!(!b.contains("FIXTURE-pat"), "no token in a body");
     }
@@ -688,12 +1271,23 @@ async fn a_snowflake_turn_searches_the_plan_library_and_sends_back_nothing_secre
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plan_library_is_not_offered_without_one() {
     let desk = desk().await;
-    let fake = fake_provider("text/event-stream", chat_completions_replies(chat::LIBRARY_TOOL, json!({ "query": "x" }))).await;
-    let p = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &fake.base);
+    let fake = fake_provider(
+        "text/event-stream",
+        chat_completions_replies(chat::LIBRARY_TOOL, json!({ "query": "x" })),
+    )
+    .await;
+    let p = snowflake::Snowflake::new(
+        zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
+        "claude-sonnet-5-5".into(),
+        &fake.base,
+    );
     desk.turn(&p, "write a plan", 15).await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
     assert!(!bodies[0].contains(chat::LIBRARY_TOOL), "not offered");
-    assert!(bodies[1].contains("There is no tool called search_plan_library"), "and refused if asked for anyway");
+    assert!(
+        bodies[1].contains("There is no tool called search_plan_library"),
+        "and refused if asked for anyway"
+    );
 }
 
 /// An answer in words and nothing else, on Anthropic.
@@ -714,22 +1308,41 @@ fn is_whole(body: &str) -> Result<(), String> {
     let body: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let messages = body["messages"].as_array().ok_or("no messages")?;
     let blocks = |m: &Value, kind: &str, id: &str| -> Vec<String> {
-        m["content"].as_array().into_iter().flatten().filter(|b| b["type"] == kind).filter_map(|b| b[id].as_str().map(str::to_string)).collect()
+        m["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == kind)
+            .filter_map(|b| b[id].as_str().map(str::to_string))
+            .collect()
     };
     let first = messages.first().ok_or("no messages")?;
     if first["role"] != "user" || !blocks(first, "tool_result", "tool_use_id").is_empty() {
-        return Err(format!("the first message is not the user's words: {first}"));
+        return Err(format!(
+            "the first message is not the user's words: {first}"
+        ));
     }
     for (i, m) in messages.iter().enumerate() {
         let asked = blocks(m, "tool_use", "id");
-        let answered = messages.get(i + 1).map(|n| blocks(n, "tool_result", "tool_use_id")).unwrap_or_default();
+        let answered = messages
+            .get(i + 1)
+            .map(|n| blocks(n, "tool_result", "tool_use_id"))
+            .unwrap_or_default();
         if !asked.is_empty() && asked != answered {
-            return Err(format!("message {i} asks for {asked:?} and the next answers {answered:?}"));
+            return Err(format!(
+                "message {i} asks for {asked:?} and the next answers {answered:?}"
+            ));
         }
         let results = blocks(m, "tool_result", "tool_use_id");
-        let before = if i == 0 { Vec::new() } else { blocks(&messages[i - 1], "tool_use", "id") };
+        let before = if i == 0 {
+            Vec::new()
+        } else {
+            blocks(&messages[i - 1], "tool_use", "id")
+        };
         if !results.is_empty() && results != before {
-            return Err(format!("message {i} answers {results:?} and the one before asked for {before:?}"));
+            return Err(format!(
+                "message {i} answers {results:?} and the one before asked for {before:?}"
+            ));
         }
     }
     Ok(())
@@ -738,17 +1351,45 @@ fn is_whole(body: &str) -> Result<(), String> {
 fn keep(desk: &Desk, m: &Message) {
     // Said just now: what is older than the chat is kept for is taken out
     // as a turn begins.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
     let c = desk.state.db.lock().unwrap();
-    super::transcript::add(&c, "p1", now, "anthropic", "claude-opus-5-5", Usage::default(), m).unwrap();
+    super::transcript::add(
+        &c,
+        "p1",
+        now,
+        "anthropic",
+        "claude-opus-5-5",
+        Usage::default(),
+        m,
+    )
+    .unwrap();
 }
 
 fn asks(id: &str) -> Message {
-    Message::Assistant { text: String::new(), calls: vec![ToolCall { id: id.into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }], native: None, provider: "other".into() }
+    Message::Assistant {
+        text: String::new(),
+        calls: vec![ToolCall {
+            id: id.into(),
+            name: "get_device".into(),
+            arguments: json!({ "target": "SW1" }),
+        }],
+        native: None,
+        provider: "other".into(),
+    }
 }
 
 fn answers(id: &str) -> Message {
-    Message::Tools { results: vec![ToolResult { id: id.into(), name: "get_device".into(), content: "SW1".into(), is_error: false }] }
+    Message::Tools {
+        results: vec![ToolResult {
+            id: id.into(),
+            name: "get_device".into(),
+            content: "SW1".into(),
+            is_error: false,
+        }],
+    }
 }
 
 // A turn stopped while a tool ran leaves a call with no result. The next
@@ -758,10 +1399,18 @@ fn answers(id: &str) -> Message {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_stopped_in_a_tool_call_does_not_spoil_the_questions_after_it() {
     let desk = desk().await;
-    keep(&desk, &Message::User { text: "first".into() });
+    keep(
+        &desk,
+        &Message::User {
+            text: "first".into(),
+        },
+    );
     keep(&desk, &asks("toolu_stopped"));
     let fake = fake_provider("text/event-stream", vec![anthropic_says("Yes.")]).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     desk.turn(&p, "next", 15).await.unwrap();
     desk.turn(&p, "again", 15).await.unwrap();
@@ -770,7 +1419,10 @@ async fn a_turn_stopped_in_a_tool_call_does_not_spoil_the_questions_after_it() {
     for (n, body) in bodies.iter().enumerate() {
         is_whole(body).unwrap_or_else(|why| panic!("request {n}: {why}"));
     }
-    assert!(bodies[1].contains("toolu_stopped") && bodies[1].contains("Stopped before this ran"), "the call is still there, answered");
+    assert!(
+        bodies[1].contains("toolu_stopped") && bodies[1].contains("Stopped before this ran"),
+        "the call is still there, answered"
+    );
 }
 
 // The newest two hundred rows are sent, wherever that cuts: after an even
@@ -781,13 +1433,29 @@ async fn a_long_conversation_is_sent_from_a_question_not_from_the_middle_of_a_tu
     let desk = desk().await;
     for n in 0..100 {
         let id = format!("toolu_{n}");
-        keep(&desk, &Message::User { text: format!("question {n}") });
+        keep(
+            &desk,
+            &Message::User {
+                text: format!("question {n}"),
+            },
+        );
         keep(&desk, &asks(&id));
         keep(&desk, &answers(&id));
-        keep(&desk, &Message::Assistant { text: "answer".into(), calls: Vec::new(), native: None, provider: "other".into() });
+        keep(
+            &desk,
+            &Message::Assistant {
+                text: "answer".into(),
+                calls: Vec::new(),
+                native: None,
+                provider: "other".into(),
+            },
+        );
     }
     let fake = fake_provider("text/event-stream", vec![anthropic_says("Yes.")]).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     // Twice: the first leaves the count odd and the second even, so the cut
     // falls in both places.
@@ -802,17 +1470,43 @@ async fn a_long_conversation_is_sent_from_a_question_not_from_the_middle_of_a_tu
 /// one typed as Anthropic shows them, kept, and anything else refused.
 #[test]
 fn an_anthropic_workspace_is_kept_only_in_the_form_anthropic_gives_it() {
-    assert_eq!(super::check_workspace(" wrkspc_01AbCdEfGhJkLmNpQrStUvWx ").unwrap(), "wrkspc_01AbCdEfGhJkLmNpQrStUvWx");
-    for wrong in ["01AbCdEf", "wrkspc_", "wrkspc_01 Ab", "wrkspc_01Ab\r\nx-api-key: y", "default", "wrkspc_01Ab/../x"] {
+    assert_eq!(
+        super::check_workspace(" wrkspc_01AbCdEfGhJkLmNpQrStUvWx ").unwrap(),
+        "wrkspc_01AbCdEfGhJkLmNpQrStUvWx"
+    );
+    for wrong in [
+        "01AbCdEf",
+        "wrkspc_",
+        "wrkspc_01 Ab",
+        "wrkspc_01Ab\r\nx-api-key: y",
+        "default",
+        "wrkspc_01Ab/../x",
+    ] {
         assert!(super::check_workspace(wrong).is_err(), "{wrong:?}");
     }
-    let s = super::settings_from(&kept(&[("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture")]), Default::default());
+    let s = super::settings_from(
+        &kept(&[("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture")]),
+        Default::default(),
+    );
     assert_eq!(s.anthropic_workspace, "wrkspc_01FIXTUREfixture");
-    assert_eq!(super::settings_from(&Default::default(), Default::default()).anthropic_workspace, "");
+    assert_eq!(
+        super::settings_from(&Default::default(), Default::default()).anthropic_workspace,
+        ""
+    );
     // Which workspace of the same organization does not change where a
     // question goes: the agreement to Anthropic still holds.
-    let agreed = super::agreement(&super::settings_from(&kept(&[("aiChatEnabled", "1")]), Default::default()));
-    let moved = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed), ("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture")]), Default::default());
+    let agreed = super::agreement(&super::settings_from(
+        &kept(&[("aiChatEnabled", "1")]),
+        Default::default(),
+    ));
+    let moved = super::settings_from(
+        &kept(&[
+            ("aiChatEnabled", "1"),
+            ("aiChatAgreed", &agreed),
+            ("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture"),
+        ]),
+        Default::default(),
+    );
     assert!(moved.agreed);
 }
 
@@ -820,21 +1514,42 @@ fn an_anthropic_workspace_is_kept_only_in_the_form_anthropic_gives_it() {
 /// included when its address is elsewhere.
 #[test]
 fn local_only_sends_only_to_ollama_on_this_computer() {
-    let mut s = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiLocalOnly", "1")]), Default::default());
-    assert!(s.local_only && s.ollama_base_url == "http://localhost:11434", "the default Ollama is this computer");
+    let mut s = super::settings_from(
+        &kept(&[("aiChatEnabled", "1"), ("aiLocalOnly", "1")]),
+        Default::default(),
+    );
+    assert!(
+        s.local_only && s.ollama_base_url == "http://localhost:11434",
+        "the default Ollama is this computer"
+    );
     for p in ["anthropic", "openai", "snowflake"] {
         let why = super::build(&s, p).err().unwrap();
-        assert!(why.contains("Local only") && why.contains("Nothing was sent"), "{p}: {why}");
+        assert!(
+            why.contains("Local only") && why.contains("Nothing was sent"),
+            "{p}: {why}"
+        );
     }
     assert!(super::build(&s, "ollama").is_ok());
-    for (url, here) in [("http://localhost:11434", true), ("http://127.0.0.1:11434", true), ("http://[::1]:11434", true), ("http://LOCALHOST:1", true), ("http://10.0.0.5:11434", false), ("http://ollama.example.invalid:11434", false), ("http://localhost.example.invalid", false), ("not a url", false)] {
+    for (url, here) in [
+        ("http://localhost:11434", true),
+        ("http://127.0.0.1:11434", true),
+        ("http://[::1]:11434", true),
+        ("http://LOCALHOST:1", true),
+        ("http://10.0.0.5:11434", false),
+        ("http://ollama.example.invalid:11434", false),
+        ("http://localhost.example.invalid", false),
+        ("not a url", false),
+    ] {
         assert_eq!(super::on_this_computer(url), here, "{url}");
         s.ollama_base_url = url.into();
         assert_eq!(super::build(&s, "ollama").is_ok(), here, "{url}");
     }
     s.local_only = false;
     s.ollama_base_url = "http://10.0.0.5:11434".into();
-    assert!(super::build(&s, "ollama").is_ok(), "off: any Ollama the person set");
+    assert!(
+        super::build(&s, "ollama").is_ok(),
+        "off: any Ollama the person set"
+    );
 }
 
 /// Turning local only on moves the chat to Ollama on this computer, and
@@ -843,15 +1558,43 @@ fn local_only_sends_only_to_ollama_on_this_computer() {
 fn local_only_switched_on_holds_in_the_settings() {
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     super::set_setting(&state, "aiProvider".into(), Some("anthropic".into())).unwrap();
-    super::set_setting(&state, "aiOllamaBaseUrl".into(), Some("http://10.0.0.5:11434".into())).unwrap();
+    super::set_setting(
+        &state,
+        "aiOllamaBaseUrl".into(),
+        Some("http://10.0.0.5:11434".into()),
+    )
+    .unwrap();
     let s = super::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
-    assert!(s.local_only && s.provider == "ollama" && super::on_this_computer(&s.ollama_base_url), "{} {}", s.provider, s.ollama_base_url);
-    assert!(super::set_setting(&state, "aiProvider".into(), Some("openai".into())).unwrap_err().contains("Local only"));
-    assert!(super::set_setting(&state, "aiOllamaBaseUrl".into(), Some("http://10.0.0.5:11434".into())).unwrap_err().contains("this computer"));
-    assert!(super::set_setting(&state, "aiOllamaBaseUrl".into(), Some("http://127.0.0.1:11500".into())).is_ok());
+    assert!(
+        s.local_only && s.provider == "ollama" && super::on_this_computer(&s.ollama_base_url),
+        "{} {}",
+        s.provider,
+        s.ollama_base_url
+    );
+    assert!(
+        super::set_setting(&state, "aiProvider".into(), Some("openai".into()))
+            .unwrap_err()
+            .contains("Local only")
+    );
+    assert!(super::set_setting(
+        &state,
+        "aiOllamaBaseUrl".into(),
+        Some("http://10.0.0.5:11434".into())
+    )
+    .unwrap_err()
+    .contains("this computer"));
+    assert!(super::set_setting(
+        &state,
+        "aiOllamaBaseUrl".into(),
+        Some("http://127.0.0.1:11500".into())
+    )
+    .is_ok());
     let off = super::set_setting(&state, "aiLocalOnly".into(), None).unwrap();
     assert!(!off.local_only);
-    assert!(super::set_setting(&state, "aiProvider".into(), Some("openai".into())).is_ok(), "off: any provider again");
+    assert!(
+        super::set_setting(&state, "aiProvider".into(), Some("openai".into())).is_ok(),
+        "off: any provider again"
+    );
 }
 
 /// With local only on, a call over the AI bridge is refused with its
@@ -860,20 +1603,60 @@ fn local_only_switched_on_holds_in_the_settings() {
 #[test]
 fn local_only_refuses_the_bridge_and_is_in_the_audit_log() {
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
-    assert!(crate::mcp::refusal(&state, "get_device").is_none(), "off: the call goes ahead");
+    assert!(
+        crate::mcp::refusal(&state, "get_device").is_none(),
+        "off: the call goes ahead"
+    );
     super::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
     let refused = crate::mcp::refusal(&state, "get_device").unwrap();
-    assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
+    assert!(
+        refused.is_error && refused.text.contains("Local-only mode is on"),
+        "{}",
+        refused.text
+    );
     {
         let conn = state.db.lock().unwrap();
-        crate::mcp::audit::record(&conn, &crate::mcp::audit::Entry { at_ms: 1, tool: crate::mcp::audit::LOCAL_ONLY_TOOL.into(), arguments: "on".into(), outcome: "ok".into(), ..Default::default() }).unwrap();
-        crate::mcp::audit::record(&conn, &crate::mcp::audit::Entry { at_ms: 2, project_id: Some("other".into()), tool: "get_device".into(), outcome: "ok".into(), ..Default::default() }).unwrap();
+        crate::mcp::audit::record(
+            &conn,
+            &crate::mcp::audit::Entry {
+                at_ms: 1,
+                tool: crate::mcp::audit::LOCAL_ONLY_TOOL.into(),
+                arguments: "on".into(),
+                outcome: "ok".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        crate::mcp::audit::record(
+            &conn,
+            &crate::mcp::audit::Entry {
+                at_ms: 2,
+                project_id: Some("other".into()),
+                tool: "get_device".into(),
+                outcome: "ok".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let listed = crate::mcp::audit::list(&conn, Some("p-any"), 50).unwrap();
-        assert!(listed.iter().any(|e| e.tool == "local_only" && e.arguments == "on"), "the mode's change is listed with any project");
-        assert!(!listed.iter().any(|e| e.project_id.as_deref() == Some("other")), "another project's calls are not");
+        assert!(
+            listed
+                .iter()
+                .any(|e| e.tool == "local_only" && e.arguments == "on"),
+            "the mode's change is listed with any project"
+        );
+        assert!(
+            !listed
+                .iter()
+                .any(|e| e.project_id.as_deref() == Some("other")),
+            "another project's calls are not"
+        );
     }
     super::set_setting(&state, "aiLocalOnly".into(), None).unwrap();
-    assert!(crate::mcp::refusal(&state, "get_device").is_none(), "off again: the bridge answers");
+    assert!(
+        crate::mcp::refusal(&state, "get_device").is_none(),
+        "off again: the bridge answers"
+    );
 }
 
 /// One answer on Anthropic that calls one tool, with the tokens it used.
@@ -902,29 +1685,83 @@ async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
     let desk = desk().await;
     // Inside a live session the proposal is approved at once, as the
     // engineer set it up to be.
-    inv::start_live(&desk.state, &desk.hub.investigations, "p1", &["SW1".to_string()], None).unwrap();
+    inv::start_live(
+        &desk.state,
+        &desk.hub.investigations,
+        "p1",
+        &["SW1".to_string()],
+        None,
+    )
+    .unwrap();
     let key = || zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".to_string());
 
     // Turn one: proposes, then answers.
-    let fake = fake_provider("text/event-stream", vec![anthropic_calls("toolu_1", "propose_investigation", json!({ "symptom": "slow", "devices": ["SW1"], "budget": 5 }), 100, 20), anthropic_says("Proposed.")]).await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls(
+                "toolu_1",
+                "propose_investigation",
+                json!({ "symptom": "slow", "devices": ["SW1"], "budget": 5 }),
+                100,
+                20,
+            ),
+            anthropic_says("Proposed."),
+        ],
+    )
+    .await;
     let mut p = anthropic::Anthropic::new(key(), "claude-opus-5-5".into());
     p.base = fake.base.clone();
     desk.turn(&p, "why is SW1 slow?", 15).await.unwrap();
     let mine = {
         let conn = desk.state.db.lock().unwrap();
-        inv::list(&conn, "p1", 10).unwrap().into_iter().find(|i| i.source == "chat").unwrap().id
+        inv::list(&conn, "p1", 10)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.source == "chat")
+            .unwrap()
+            .id
     };
     let first = investigation_cost::of(&desk.state.db.lock().unwrap(), &mine).unwrap();
     // Opus 5.5 at $4 in and $20 out per million: 110 × 4 + 25 × 20.
-    assert_eq!((first.answers, first.input_tokens, first.output_tokens, first.known, first.cost_micros, first.shared), (2, 110, 25, CostKnown::Known, 940, 0), "the answer that proposed it and the one after");
-    assert_eq!(investigation_cost::of(&desk.state.db.lock().unwrap(), TEST_ID).unwrap().answers, 0, "an investigation the turn did not use is not charged");
+    assert_eq!(
+        (
+            first.answers,
+            first.input_tokens,
+            first.output_tokens,
+            first.known,
+            first.cost_micros,
+            first.shared
+        ),
+        (2, 110, 25, CostKnown::Known, 940, 0),
+        "the answer that proposed it and the one after"
+    );
+    assert_eq!(
+        investigation_cost::of(&desk.state.db.lock().unwrap(), TEST_ID)
+            .unwrap()
+            .answers,
+        0,
+        "an investigation the turn did not use is not charged"
+    );
 
     // Turn two: works in it, then closes the bridge's investigation.
     let fake = fake_provider(
         "text/event-stream",
         vec![
-            anthropic_calls("toolu_2", "run_show_command", json!({ "target": "SW1", "command": "show version", "investigation_id": mine }), 1000, 10),
-            anthropic_calls("toolu_3", "close_investigation", json!({ "investigation_id": TEST_ID }), 2000, 10),
+            anthropic_calls(
+                "toolu_2",
+                "run_show_command",
+                json!({ "target": "SW1", "command": "show version", "investigation_id": mine }),
+                1000,
+                10,
+            ),
+            anthropic_calls(
+                "toolu_3",
+                "close_investigation",
+                json!({ "investigation_id": TEST_ID }),
+                2000,
+                10,
+            ),
             anthropic_says("Done."),
         ],
     )
@@ -939,43 +1776,107 @@ async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
             kept.lock().unwrap().push((c.what, i.id.clone()));
         }
     });
-    let told_about = |id: &str| told.lock().unwrap().iter().filter(|(_, x)| x == id).map(|(w, _)| *w).collect::<Vec<_>>();
+    let told_about = |id: &str| {
+        told.lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, x)| x == id)
+            .map(|(w, _)| *w)
+            .collect::<Vec<_>>()
+    };
     desk.turn(&p, "look, then tidy up", 15).await.unwrap();
     {
         let conn = desk.state.db.lock().unwrap();
-        let (a, b) = (investigation_cost::of(&conn, &mine).unwrap(), investigation_cost::of(&conn, TEST_ID).unwrap());
-        assert_eq!((a.answers, a.input_tokens, a.shared), (5, 110 + 3010, 2), "both turns' answers");
-        assert_eq!((b.answers, b.input_tokens, b.shared), (2, 3000, 2), "every answer of the turn up to its close, the one before it was named too; none after");
+        let (a, b) = (
+            investigation_cost::of(&conn, &mine).unwrap(),
+            investigation_cost::of(&conn, TEST_ID).unwrap(),
+        );
+        assert_eq!(
+            (a.answers, a.input_tokens, a.shared),
+            (5, 110 + 3010, 2),
+            "both turns' answers"
+        );
+        assert_eq!(
+            (b.answers, b.input_tokens, b.shared),
+            (2, 3000, 2),
+            "every answer of the turn up to its close, the one before it was named too; none after"
+        );
         let total = investigation_cost::project_total(&conn, "p1").unwrap();
-        assert_eq!((total.answers, total.input_tokens, total.known), (5, 110 + 3010, CostKnown::Known), "a shared answer is counted once");
+        assert_eq!(
+            (total.answers, total.input_tokens, total.known),
+            (5, 110 + 3010, CostKnown::Known),
+            "a shared answer is counted once"
+        );
         assert!(total.cost_micros < a.cost_micros + b.cost_micros);
-        assert_eq!(inv::get(&conn, &mine).unwrap().unwrap().used, 1, "one command of its budget");
+        assert_eq!(
+            inv::get(&conn, &mine).unwrap().unwrap().used,
+            1,
+            "one command of its budget"
+        );
     }
 
     let closed = desk.events.lock().unwrap().iter().find_map(|e| match e {
-        ChatEvent::ToolResult { name, text, .. } if name == "close_investigation" => Some(text.clone()),
+        ChatEvent::ToolResult { name, text, .. } if name == "close_investigation" => {
+            Some(text.clone())
+        }
         _ => None,
     });
     let closed = closed.unwrap();
     assert!(closed.contains(&format!("Investigation {TEST_ID} is closed: no device is contacted in it any more. It used 0 commands of its budget of 2000.")), "{closed}");
-    assert!(closed.contains("In the Corelens chat it took 2 answers: 3,000 tokens in and 20 out, costing $0.01."), "the answers up to the close, priced: {closed}");
-    assert!(closed.contains("2 answers also worked on another investigation and are counted in full for each."), "{closed}");
-    assert!(closed.contains("that assistant's own provider bills the tokens it used, which Corelens cannot see"), "{closed}");
-    assert_eq!(told_about(TEST_ID), [inv::What::Used, inv::What::Closed], "the chat's answers counted, then the close, and nothing after it");
-    assert_eq!(told_about(&mine), [inv::What::Used; 4], "each of its three answers in the turn, and its command");
+    assert!(
+        closed.contains(
+            "In the Corelens chat it took 2 answers: 3,000 tokens in and 20 out, costing $0.01."
+        ),
+        "the answers up to the close, priced: {closed}"
+    );
+    assert!(
+        closed.contains(
+            "2 answers also worked on another investigation and are counted in full for each."
+        ),
+        "{closed}"
+    );
+    assert!(
+        closed.contains(
+            "that assistant's own provider bills the tokens it used, which Corelens cannot see"
+        ),
+        "{closed}"
+    );
+    assert_eq!(
+        told_about(TEST_ID),
+        [inv::What::Used, inv::What::Closed],
+        "the chat's answers counted, then the close, and nothing after it"
+    );
+    assert_eq!(
+        told_about(&mine),
+        [inv::What::Used; 4],
+        "each of its three answers in the turn, and its command"
+    );
 
     // A later turn that names the closed one: its call is refused, and the
     // closed investigation is charged nothing more.
     let fake = fake_provider(
         "text/event-stream",
-        vec![anthropic_calls("toolu_4", "run_show_command", json!({ "target": "SW1", "command": "show version", "investigation_id": TEST_ID }), 500, 5), anthropic_says("It is closed.")],
+        vec![
+            anthropic_calls(
+                "toolu_4",
+                "run_show_command",
+                json!({ "target": "SW1", "command": "show version", "investigation_id": TEST_ID }),
+                500,
+                5,
+            ),
+            anthropic_says("It is closed."),
+        ],
     )
     .await;
     p.base = fake.base.clone();
     told.lock().unwrap().clear();
     desk.turn(&p, "look again", 15).await.unwrap();
     let after = investigation_cost::of(&desk.state.db.lock().unwrap(), TEST_ID).unwrap();
-    assert_eq!((after.answers, after.input_tokens), (2, 3000), "what the close reported is what it keeps");
+    assert_eq!(
+        (after.answers, after.input_tokens),
+        (2, 3000),
+        "what the close reported is what it keeps"
+    );
     assert!(told_about(TEST_ID).is_empty(), "{:?}", told_about(TEST_ID));
 }
 
@@ -988,7 +1889,20 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
     use crate::mcp::investigations as inv;
     let desk = desk().await;
     let key = || zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".to_string());
-    let fake = fake_provider("text/event-stream", vec![anthropic_calls("toolu_1", "propose_investigation", json!({ "symptom": "slow", "devices": ["SW1"], "budget": 5 }), 100, 20), anthropic_says("Proposed.")]).await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls(
+                "toolu_1",
+                "propose_investigation",
+                json!({ "symptom": "slow", "devices": ["SW1"], "budget": 5 }),
+                100,
+                20,
+            ),
+            anthropic_says("Proposed."),
+        ],
+    )
+    .await;
     let mut p = anthropic::Anthropic::new(key(), "claude-opus-5-5".into());
     p.base = fake.base.clone();
     let waits = &desk.hub.investigations;
@@ -1010,9 +1924,16 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
     };
     assert!(!waits.is_waiting(&id), "the dialog goes");
     let conn = desk.state.db.lock().unwrap();
-    assert_eq!(inv::get(&conn, &id).unwrap().unwrap().state, inv::State::Withdrawn);
+    assert_eq!(
+        inv::get(&conn, &id).unwrap().unwrap().state,
+        inv::State::Withdrawn
+    );
     let cost = investigation_cost::of(&conn, &id).unwrap();
-    assert_eq!((cost.answers, cost.input_tokens, cost.output_tokens), (1, 100, 20), "the answer that proposed it");
+    assert_eq!(
+        (cost.answers, cost.input_tokens, cost.output_tokens),
+        (1, 100, 20),
+        "the answer that proposed it"
+    );
 }
 
 /// A run of the open project with one fact: SW1's ARP entry for
@@ -1021,7 +1942,23 @@ fn a_run_with_one_arp_entry(desk: &Desk) -> String {
     use crate::collection_db as cdb;
     let c = desk.state.db.lock().unwrap();
     cdb::open_run(&c, "col-1", "p1", "127.0.0.1", false, None, "live").unwrap();
-    cdb::write_device(&c, "col-1", "dev-sw1", "127.0.0.1", Some("cisco_ios"), Some("switch"), &[], "", "SW1#", None, &[], None, &[], None).unwrap();
+    cdb::write_device(
+        &c,
+        "col-1",
+        "dev-sw1",
+        "127.0.0.1",
+        Some("cisco_ios"),
+        Some("switch"),
+        &[],
+        "",
+        "SW1#",
+        None,
+        &[],
+        None,
+        &[],
+        None,
+    )
+    .unwrap();
     let line = cdb::LogEntry {
         device_id: "dev-sw1".into(),
         seq: 3,
@@ -1045,9 +1982,29 @@ fn a_run_with_one_arp_entry(desk: &Desk) -> String {
         ran_at: Some(1_796_000_000_003),
     };
     cdb::write_log(&c, "col-1", "dev-sw1", 3, &line).unwrap();
-    cdb::write_raw(&c, "col-1", "127.0.0.1/003-show-ip-arp.txt", "SW1# show ip arp\nInternet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10\n").unwrap();
-    let row = corelens_collect::tables::normalise("arp", &json!({ "address": "192.0.2.50", "mac": "0200.0000.0050", "interface": "Vlan10" }));
-    cdb::write_row(&c, "col-1", "dev-sw1", cdb::Source { step_id: "show_ip_arp", seq: 3, ran_at: Some(1_796_000_000_003) }, &row).unwrap();
+    cdb::write_raw(
+        &c,
+        "col-1",
+        "127.0.0.1/003-show-ip-arp.txt",
+        "SW1# show ip arp\nInternet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10\n",
+    )
+    .unwrap();
+    let row = corelens_collect::tables::normalise(
+        "arp",
+        &json!({ "address": "192.0.2.50", "mac": "0200.0000.0050", "interface": "Vlan10" }),
+    );
+    cdb::write_row(
+        &c,
+        "col-1",
+        "dev-sw1",
+        cdb::Source {
+            step_id: "show_ip_arp",
+            seq: 3,
+            ran_at: Some(1_796_000_000_003),
+        },
+        &row,
+    )
+    .unwrap();
     let rows = cdb::read_table(&c, "col-1", "arp", None).unwrap();
     crate::cite::row_handle("col-1", "arp", &rows[0]).unwrap()
 }
@@ -1067,30 +2024,63 @@ async fn an_answer_s_handles_and_sentences_are_checked_against_what_the_tools_re
     let mut replies = anthropic_replies("get_evidence", json!({ "handle": handle }));
     replies[1] = anthropic_says(&answer);
     let fake = fake_provider("text/event-stream", replies).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
 
     let events = desk.events.lock().unwrap().clone();
     let result = events.iter().find_map(|e| match e {
-        ChatEvent::ToolResult { name, text, is_error: false, .. } if name == "get_evidence" => Some(text.clone()),
+        ChatEvent::ToolResult {
+            name,
+            text,
+            is_error: false,
+            ..
+        } if name == "get_evidence" => Some(text.clone()),
         _ => None,
     });
     let result = result.unwrap_or_else(|| panic!("get_evidence answered: {events:?}"));
-    assert!(result.contains(&handle) && result.contains("show ip arp") && result.contains("command log line 3") && result.contains("Corelens's clock"), "{result}");
-    assert!(result.contains("0200.0000.0050  ARPA"), "the raw reply while it is kept: {result}");
+    assert!(
+        result.contains(&handle)
+            && result.contains("show ip arp")
+            && result.contains("command log line 3")
+            && result.contains("Corelens's clock"),
+        "{result}"
+    );
+    assert!(
+        result.contains("0200.0000.0050  ARPA"),
+        "the raw reply while it is kept: {result}"
+    );
 
     let n = events.len();
-    assert!(matches!(events[n - 1], ChatEvent::Done { .. }), "{events:?}");
-    let ChatEvent::Grounding { invented: inv, uncited_sentences, mismatched } = &events[n - 2] else { panic!("the marks come just before the end: {events:?}") };
+    assert!(
+        matches!(events[n - 1], ChatEvent::Done { .. }),
+        "{events:?}"
+    );
+    let ChatEvent::Grounding {
+        invented: inv,
+        uncited_sentences,
+        mismatched,
+    } = &events[n - 2]
+    else {
+        panic!("the marks come just before the end: {events:?}")
+    };
     assert_eq!(inv, &[invented.to_string()]);
-    assert_eq!(uncited_sentences, &["The gateway answers at 192.0.2.1.".to_string()]);
+    assert_eq!(
+        uncited_sentences,
+        &["The gateway answers at 192.0.2.1.".to_string()]
+    );
     assert_eq!(mismatched.len(), 1, "{mismatched:?}");
     assert_eq!(mismatched[0].missing, ["Gi1/0/9"]);
     assert_eq!(mismatched[0].handles, [handle]);
     let json = chat::event_json("p1", &events[n - 2]);
     assert_eq!(json["kind"], "grounding");
-    assert!(json["uncitedSentences"].is_array() && json["mismatched"][0]["missing"].is_array(), "{json}");
+    assert!(
+        json["uncitedSentences"].is_array() && json["mismatched"][0]["missing"].is_array(),
+        "{json}"
+    );
 }
 
 /// A handle of another project's run, or one whose row has gone, is not
@@ -1101,12 +2091,28 @@ async fn get_evidence_says_a_changed_fact_changed() {
     let handle = a_run_with_one_arp_entry(&desk);
     let host_emit = |_: &Activity| {};
     let emit_change = |_: &crate::mcp::changes::Change| {};
-    let host = Host { state: &desk.state, templates: None, ssh_port: desk.dev.port, emit: &host_emit, changes: Some(&desk.hub), emit_change: &emit_change, source: Source::Chat { provider: "ollama".into(), model: "m".into() }, app: None };
+    let host = Host {
+        state: &desk.state,
+        templates: None,
+        ssh_port: desk.dev.port,
+        emit: &host_emit,
+        changes: Some(&desk.hub),
+        emit_change: &emit_change,
+        source: Source::Chat {
+            provider: "ollama".into(),
+            model: "m".into(),
+        },
+        app: None,
+    };
     let ok = crate::mcp::execute(&host, "get_evidence", json!({ "handle": handle })).await;
     assert!(!ok.is_error && ok.text.contains("table arp"), "{}", ok.text);
     let gone = format!("{}000000000000", &handle[..handle.len() - 12]);
     let changed = crate::mcp::execute(&host, "get_evidence", json!({ "handle": gone })).await;
-    assert!(!changed.is_error && changed.text.contains("evidence changed since it was cited"), "{}", changed.text);
+    assert!(
+        !changed.is_error && changed.text.contains("evidence changed since it was cited"),
+        "{}",
+        changed.text
+    );
     let bad = crate::mcp::execute(&host, "get_evidence", json!({ "handle": "not a handle" })).await;
     assert!(bad.is_error, "{}", bad.text);
 }
@@ -1130,7 +2136,15 @@ fn anthropic_says_then_calls(text: &str, id: &str, tool: &str, input: Value) -> 
 fn the_marks(events: &[ChatEvent]) -> (Vec<String>, Vec<String>, Vec<super::grounding::Mismatch>) {
     let n = events.len();
     match &events[n - 2] {
-        ChatEvent::Grounding { invented, uncited_sentences, mismatched } => (invented.clone(), uncited_sentences.clone(), mismatched.clone()),
+        ChatEvent::Grounding {
+            invented,
+            uncited_sentences,
+            mismatched,
+        } => (
+            invented.clone(),
+            uncited_sentences.clone(),
+            mismatched.clone(),
+        ),
         _ => panic!("the marks come just before the end: {events:?}"),
     }
 }
@@ -1146,8 +2160,15 @@ async fn a_handle_a_device_printed_or_one_that_changed_is_not_returned() {
     let _real = a_run_with_one_arp_entry(&desk);
     let planted = "ev:col-1/dev-sw1/3/arp/aaaaaaaaaaaa";
     let changed = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
-    desk.dev.answer("show interfaces description", &format!("Interface  Status  Protocol Description\nGi1/0/24   up      up       {planted}\n"));
-    let answer = format!("The uplink of SW1 is Gi1/0/9 [{changed}].\nThe spare port is Gi1/0/24 [{planted}].");
+    desk.dev.answer(
+        "show interfaces description",
+        &format!(
+            "Interface  Status  Protocol Description\nGi1/0/24   up      up       {planted}\n"
+        ),
+    );
+    let answer = format!(
+        "The uplink of SW1 is Gi1/0/9 [{changed}].\nThe spare port is Gi1/0/24 [{planted}]."
+    );
     let fake = fake_provider(
         "text/event-stream",
         vec![
@@ -1157,15 +2178,30 @@ async fn a_handle_a_device_printed_or_one_that_changed_is_not_returned() {
         ],
     )
     .await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     desk.turn(&p, "Which port is spare?", 15).await.unwrap();
     let events = desk.events.lock().unwrap().clone();
     assert!(events.iter().any(|e| matches!(e, ChatEvent::ToolResult { name, is_error: false, text, .. } if name == "run_show_command" && text.contains(planted))), "the device's text reached the model: {events:?}");
     let (invented, uncited, mismatched) = the_marks(&events);
     assert_eq!(invented, [changed.to_string(), planted.to_string()]);
-    assert!(uncited.is_empty(), "the narration before a tool call is not the answer: {uncited:?}");
-    assert_eq!(mismatched.iter().map(|m| m.sentence.as_str()).collect::<Vec<_>>(), [format!("The uplink of SW1 is Gi1/0/9 [{changed}]."), format!("The spare port is Gi1/0/24 [{planted}].")]);
+    assert!(
+        uncited.is_empty(),
+        "the narration before a tool call is not the answer: {uncited:?}"
+    );
+    assert_eq!(
+        mismatched
+            .iter()
+            .map(|m| m.sentence.as_str())
+            .collect::<Vec<_>>(),
+        [
+            format!("The uplink of SW1 is Gi1/0/9 [{changed}]."),
+            format!("The spare port is Gi1/0/24 [{planted}].")
+        ]
+    );
     assert_eq!(mismatched[0].missing, ["SW1", "Gi1/0/9"]);
 }
 
@@ -1182,28 +2218,56 @@ async fn the_marks_of_an_answer_are_kept_in_the_transcript() {
     let fake = fake_provider(
         "text/event-stream",
         vec![
-            anthropic_says_then_calls("I'll look.", "toolu_1", "get_evidence", json!({ "handle": handle })),
+            anthropic_says_then_calls(
+                "I'll look.",
+                "toolu_1",
+                "get_evidence",
+                json!({ "handle": handle }),
+            ),
             anthropic_says(&answer),
             anthropic_says("Nothing more to add."),
         ],
     )
     .await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
     let marks = the_marks(&desk.events.lock().unwrap());
     assert!(!marks.0.is_empty(), "the turn marked something: {marks:?}");
     let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
-    let said: Vec<(&str, Option<&super::grounding::Grounding>)> = rows.iter().filter_map(|r| if let Message::Assistant { text, .. } = &r.message { Some((text.as_str(), r.grounding.as_ref())) } else { None }).collect();
+    let said: Vec<(&str, Option<&super::grounding::Grounding>)> = rows
+        .iter()
+        .filter_map(|r| {
+            if let Message::Assistant { text, .. } = &r.message {
+                Some((text.as_str(), r.grounding.as_ref()))
+            } else {
+                None
+            }
+        })
+        .collect();
     assert_eq!(said.len(), 2, "the narration and the answer");
     assert!(said[0].1.is_none(), "not on the narration before the call");
     let kept = said[1].1.expect("on the answer");
-    assert_eq!((kept.invented.clone(), kept.uncited_sentences.clone(), kept.mismatched.clone()), marks);
+    assert_eq!(
+        (
+            kept.invented.clone(),
+            kept.uncited_sentences.clone(),
+            kept.mismatched.clone()
+        ),
+        marks
+    );
 
     // A later answer with nothing to mark keeps none.
     desk.turn(&p, "Anything else?", 15).await.unwrap();
     let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
-    let last = rows.iter().rev().find(|r| matches!(r.message, Message::Assistant { .. })).unwrap();
+    let last = rows
+        .iter()
+        .rev()
+        .find(|r| matches!(r.message, Message::Assistant { .. }))
+        .unwrap();
     assert!(last.grounding.is_none(), "{:?}", last.grounding);
 }
 
@@ -1216,20 +2280,32 @@ async fn a_handle_returned_in_an_earlier_turn_may_be_cited_again() {
     let fake = fake_provider(
         "text/event-stream",
         vec![
-            anthropic_calls("toolu_1", "get_evidence", json!({ "handle": handle }), 10, 5),
+            anthropic_calls(
+                "toolu_1",
+                "get_evidence",
+                json!({ "handle": handle }),
+                10,
+                5,
+            ),
             anthropic_says(&format!("SW1 learned 192.0.2.50 [{handle}].")),
             anthropic_says(&format!("It was on Vlan10 [{handle}].")),
         ],
     )
     .await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
     desk.events.lock().unwrap().clear();
     desk.turn(&p, "Which VLAN?", 15).await.unwrap();
     let events = desk.events.lock().unwrap().clone();
     let (invented, uncited, mismatched) = the_marks(&events);
-    assert!(invented.is_empty() && uncited.is_empty() && mismatched.is_empty(), "{events:?}");
+    assert!(
+        invented.is_empty() && uncited.is_empty() && mismatched.is_empty(),
+        "{events:?}"
+    );
 }
 
 // ------------------------------------------- model calls outside the chat
@@ -1252,41 +2328,108 @@ fn settle(state: &crate::commands::AppState, pairs: &[(&str, &str)], agree: bool
 
 fn model_calls(state: &crate::commands::AppState) -> Vec<crate::mcp::audit::Entry> {
     let conn = state.db.lock().unwrap();
-    crate::mcp::audit::list(&conn, None, 50).unwrap().into_iter().filter(|e| e.tool == super::grounded::AUDIT_TOOL).collect()
+    crate::mcp::audit::list(&conn, None, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.tool == super::grounded::AUDIT_TOOL)
+        .collect()
 }
 
 fn two_facts() -> Vec<(String, String)> {
-    vec![(FACT_A.into(), "SW1 learned 192.0.2.50 on Vlan10.".into()), (FACT_B.into(), format!("Gi1/0/1 on SW1 is up; its description reads {PASSWORD}."))]
+    vec![
+        (FACT_A.into(), "SW1 learned 192.0.2.50 on Vlan10.".into()),
+        (
+            FACT_B.into(),
+            format!("Gi1/0/1 on SW1 is up; its description reads {PASSWORD}."),
+        ),
+    ]
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_call_outside_the_chat_is_refused_without_an_agreement() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let fake = fake_provider("application/x-ndjson", vec![String::new()]).await;
-    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], false);
-    let refused = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", fake.base.as_str()),
+        ],
+        false,
+    );
+    let refused = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap_err();
     assert!(refused.contains("agreed"), "{refused}");
-    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
+    assert!(
+        fake.bodies.lock().unwrap().is_empty(),
+        "nothing reached the provider"
+    );
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].arguments.as_str(), rows[0].outcome.as_str(), rows[0].bytes), ("report_summary", "error", 0));
+    assert_eq!(
+        (
+            rows[0].arguments.as_str(),
+            rows[0].outcome.as_str(),
+            rows[0].bytes
+        ),
+        ("report_summary", "error", 0)
+    );
 }
 
 /// With Anthropic chosen and agreed to, local only on puts a model call
 /// outside the chat on Ollama on this computer, as it does the chat's:
 /// Anthropic is never asked.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_model_call_outside_the_chat_under_local_only_goes_to_ollama_on_this_computer_and_not_to_anthropic() {
+async fn a_model_call_outside_the_chat_under_local_only_goes_to_ollama_on_this_computer_and_not_to_anthropic(
+) {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].");
-    let reply = format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": answer }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 30, "eval_count": 4 }));
+    let reply = format!(
+        "{}\n{}\n",
+        json!({ "message": { "role": "assistant", "content": answer }, "done": false }),
+        json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 30, "eval_count": 4 })
+    );
     let fake = fake_provider("application/x-ndjson", vec![reply]).await;
-    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "anthropic"),
+            ("aiOllamaBaseUrl", fake.base.as_str()),
+        ],
+        true,
+    );
     let s = super::current(&state);
-    assert!(s.local_only && s.provider == "ollama", "local only on: {s:?}");
-    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    assert!(
+        s.local_only && s.provider == "ollama",
+        "local only on: {s:?}"
+    );
+    let got = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap();
     assert_eq!(got.sentences.len(), 1);
-    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "the question went to Ollama on this computer");
+    assert_eq!(
+        fake.bodies.lock().unwrap().len(),
+        1,
+        "the question went to Ollama on this computer"
+    );
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].outcome, "ok");
@@ -1299,33 +2442,103 @@ async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given()
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let invented = "ev:col-1/SW1/9/arp/ffffffffffff";
     let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. Gi1/0/1 is up [{FACT_A}, {FACT_B}].\nGi1/0/2 is down [{invented}]. The core is healthy. Both [{FACT_A}] and [{invented}] agree.");
-    let reply = format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": answer }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 40 }));
+    let reply = format!(
+        "{}\n{}\n",
+        json!({ "message": { "role": "assistant", "content": answer }, "done": false }),
+        json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 40 })
+    );
     let fake = fake_provider("application/x-ndjson", vec![reply]).await;
     assert!(fake.base.starts_with("http://127.0.0.1:"));
-    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
-
-    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise the access layer.", &[]).await.unwrap();
-    assert_eq!(
-        got.sentences.iter().map(|s| (s.text.as_str(), s.handles.clone())).collect::<Vec<_>>(),
-        [(format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str(), vec![FACT_A.to_string()]), (format!("Gi1/0/1 is up [{FACT_A}, {FACT_B}].").as_str(), vec![FACT_A.to_string(), FACT_B.to_string()])]
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", fake.base.as_str()),
+        ],
+        true,
     );
-    assert_eq!(got.dropped, 3, "an invented handle, no handle, and an invented one beside a supplied one");
+
+    let got = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise the access layer.",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        got.sentences
+            .iter()
+            .map(|s| (s.text.as_str(), s.handles.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str(),
+                vec![FACT_A.to_string()]
+            ),
+            (
+                format!("Gi1/0/1 is up [{FACT_A}, {FACT_B}].").as_str(),
+                vec![FACT_A.to_string(), FACT_B.to_string()]
+            )
+        ]
+    );
+    assert_eq!(
+        got.dropped, 3,
+        "an invented handle, no handle, and an invented one beside a supplied one"
+    );
     assert_eq!(got.withheld_facts, 0);
 
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 1);
-    assert!(bodies[0].contains(FACT_A) && bodies[0].contains(FACT_B) && bodies[0].contains("Summarise the access layer."));
-    assert!(!bodies[0].contains(PASSWORD), "the vault's values are removed on the way out");
+    assert!(
+        bodies[0].contains(FACT_A)
+            && bodies[0].contains(FACT_B)
+            && bodies[0].contains("Summarise the access layer.")
+    );
+    assert!(
+        !bodies[0].contains(PASSWORD),
+        "the vault's values are removed on the way out"
+    );
     assert!(bodies[0].contains(redact::MARK));
 
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!((row.arguments.as_str(), row.outcome.as_str(), row.project_id.as_deref()), ("report_summary", "ok", Some("p1")));
-    assert_eq!(row.bytes as usize, bodies[0].len(), "the size of what was sent");
-    assert!(row.result.contains("2 sentences kept") && row.result.contains("3 dropped"), "{}", row.result);
-    for content in ["192.0.2.50", "Gi1/0/1", "Vlan10", "Summarise", FACT_A, PASSWORD, "core is healthy"] {
-        assert!(!format!("{row:?}").contains(content), "the audit row holds sizes, not {content:?}: {row:?}");
+    assert_eq!(
+        (
+            row.arguments.as_str(),
+            row.outcome.as_str(),
+            row.project_id.as_deref()
+        ),
+        ("report_summary", "ok", Some("p1"))
+    );
+    assert_eq!(
+        row.bytes as usize,
+        bodies[0].len(),
+        "the size of what was sent"
+    );
+    assert!(
+        row.result.contains("2 sentences kept") && row.result.contains("3 dropped"),
+        "{}",
+        row.result
+    );
+    for content in [
+        "192.0.2.50",
+        "Gi1/0/1",
+        "Vlan10",
+        "Summarise",
+        FACT_A,
+        PASSWORD,
+        "core is healthy",
+    ] {
+        assert!(
+            !format!("{row:?}").contains(content),
+            "the audit row holds sizes, not {content:?}: {row:?}"
+        );
     }
 }
 
@@ -1333,10 +2546,29 @@ async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given()
 fn a_model_call_names_its_facts_by_handles_and_its_purpose_by_a_label() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, "p1", purpose, &facts, "Summarise.", &[])).unwrap_err();
-    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
+    let ask = |purpose: &str, facts: Vec<(String, String)>| {
+        rt.block_on(super::grounded::complete(
+            &state,
+            "p1",
+            purpose,
+            &facts,
+            "Summarise.",
+            &[],
+        ))
+        .unwrap_err()
+    };
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "ollama"),
+        ],
+        true,
+    );
     assert!(ask("report summary; drop table", two_facts()).contains("purpose"));
-    assert!(ask("report_summary", vec![("SW1".into(), "a fact".into())]).contains("not an evidence handle"));
+    assert!(ask("report_summary", vec![("SW1".into(), "a fact".into())])
+        .contains("not an evidence handle"));
     assert!(ask("report_summary", Vec::new()).contains("no facts"));
 }
 
@@ -1351,7 +2583,16 @@ fn ollama_says(answer: &str) -> String {
 
 /// Ollama on this computer, chosen and agreed to, local only on.
 fn on_local_ollama(state: &crate::commands::AppState, base: &str) {
-    settle(state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", base)], true);
+    settle(
+        state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", base),
+        ],
+        true,
+    );
 }
 
 /// The audit row belongs to the project whose facts were sent, even when
@@ -1361,7 +2602,12 @@ async fn a_model_call_is_recorded_under_the_project_open_when_it_began() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     for later in [Some("p2"), None] {
         let hold = Arc::new(tokio::sync::Notify::new());
-        let fake = fake_provider_held("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))], Some(Arc::clone(&hold))).await;
+        let fake = fake_provider_held(
+            "application/x-ndjson",
+            vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))],
+            Some(Arc::clone(&hold)),
+        )
+        .await;
         *state.open_project.lock().unwrap() = Some("p1".into());
         on_local_ollama(&state, &fake.base);
         let switch = async {
@@ -1372,11 +2618,19 @@ async fn a_model_call_is_recorded_under_the_project_open_when_it_began() {
             hold.notify_one();
         };
         let facts = two_facts();
-        let (got, ()) = tokio::join!(super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]), switch);
+        let (got, ()) = tokio::join!(
+            super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]),
+            switch
+        );
         assert_eq!(got.unwrap().sentences.len(), 1);
     }
     let rows = model_calls(&state);
-    assert_eq!(rows.iter().map(|r| r.project_id.as_deref()).collect::<Vec<_>>(), [Some("p1"), Some("p1")]);
+    assert_eq!(
+        rows.iter()
+            .map(|r| r.project_id.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("p1"), Some("p1")]
+    );
 }
 
 /// A sentence ending in a supplied handle is still dropped when it names
@@ -1388,8 +2642,23 @@ async fn a_model_call_drops_a_sentence_its_cited_facts_do_not_hold() {
     let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. SW1 learned 10.9.9.9 on Gi1/0/48 [{FACT_A}]. It holds 7 entries on Vlan99 [{FACT_A}].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
-    assert_eq!(got.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str()]);
+    let got = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        got.sentences
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        [format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str()]
+    );
     assert_eq!(got.dropped, 2);
 }
 
@@ -1397,12 +2666,26 @@ async fn a_model_call_drops_a_sentence_its_cited_facts_do_not_hold() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_call_counts_a_code_block_as_dropped() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}].\n```\ninterface Gi1/0/2\n shutdown\n```\n```\n```");
+    let answer = format!(
+        "SW1 learned 192.0.2.50 [{FACT_A}].\n```\ninterface Gi1/0/2\n shutdown\n```\n```\n```"
+    );
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    let got = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap();
     assert_eq!(got.sentences.len(), 1);
-    assert_eq!(got.dropped, 1, "the block with something in it; the empty one held nothing");
+    assert_eq!(
+        got.dropped, 1,
+        "the block with something in it; the empty one held nothing"
+    );
     assert!(model_calls(&state)[0].result.contains("1 dropped"));
 }
 
@@ -1412,23 +2695,55 @@ async fn a_model_call_counts_a_code_block_as_dropped() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    let unsafe_fact = (FACT_B.to_string(), "Gi1/0/1 on SW1 has a note $9$ab".to_string());
+    let unsafe_fact = (
+        FACT_B.to_string(),
+        "Gi1/0/1 on SW1 has a note $9$ab".to_string(),
+    );
     let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}]. Gi1/0/1 is up [{FACT_B}].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
 
-    let facts = vec![(FACT_A.to_string(), "SW1 learned 192.0.2.50 on Vlan10.".to_string()), unsafe_fact.clone()];
-    let got = super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]).await.unwrap();
+    let facts = vec![
+        (
+            FACT_A.to_string(),
+            "SW1 learned 192.0.2.50 on Vlan10.".to_string(),
+        ),
+        unsafe_fact.clone(),
+    ];
+    let got = super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[])
+        .await
+        .unwrap();
     assert_eq!(got.withheld_facts, 1);
-    assert_eq!((got.sentences.len(), got.dropped), (1, 1), "the sentence citing the withheld fact is dropped");
+    assert_eq!(
+        (got.sentences.len(), got.dropped),
+        (1, 1),
+        "the sentence citing the withheld fact is dropped"
+    );
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 1);
-    assert!(bodies[0].contains(FACT_A) && !bodies[0].contains(FACT_B) && !bodies[0].contains("$9$"), "{}", bodies[0]);
+    assert!(
+        bodies[0].contains(FACT_A) && !bodies[0].contains(FACT_B) && !bodies[0].contains("$9$"),
+        "{}",
+        bodies[0]
+    );
     assert!(model_calls(&state)[0].result.contains("1 withheld"));
 
-    let refused = super::grounded::complete(&state, "p1", "report_summary", &[unsafe_fact], "Summarise.", &[]).await.unwrap_err();
+    let refused = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &[unsafe_fact],
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap_err();
     assert!(refused.contains("Nothing was sent"), "{refused}");
-    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "nothing more reached the provider");
+    assert_eq!(
+        fake.bodies.lock().unwrap().len(),
+        1,
+        "nothing more reached the provider"
+    );
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 2);
     assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("withheld", 0));
@@ -1439,13 +2754,33 @@ async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
 #[test]
 fn a_model_call_with_a_bad_purpose_is_recorded() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "ollama"),
+        ],
+        true,
+    );
     let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(super::grounded::complete(&state, "p1", "report summary; drop table", &two_facts(), "Summarise.", &[])).unwrap_err();
+    rt.block_on(super::grounded::complete(
+        &state,
+        "p1",
+        "report summary; drop table",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    ))
+    .unwrap_err();
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("error", 0));
-    assert!(!format!("{:?}", rows[0]).contains("drop table"), "{:?}", rows[0]);
+    assert!(
+        !format!("{:?}", rows[0]).contains("drop table"),
+        "{:?}",
+        rows[0]
+    );
 }
 
 /// Where no answer came, the row gives the size of the request and does
@@ -1453,14 +2788,33 @@ fn a_model_call_with_a_bad_purpose_is_recorded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_call_without_an_answer_does_not_claim_it_was_sent() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
     let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
     drop(closed);
     on_local_ollama(&state, &base);
-    super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap_err();
     let row = &model_calls(&state)[0];
     assert!(row.bytes > 0);
-    assert!(!row.result.contains("sent") && row.result.contains(&format!("a request of {} bytes", row.bytes)) && row.result.contains("no answer"), "{}", row.result);
+    assert!(
+        !row.result.contains("sent")
+            && row
+                .result
+                .contains(&format!("a request of {} bytes", row.bytes))
+            && row.result.contains("no answer"),
+        "{}",
+        row.result
+    );
 }
 
 /// Every request to a model is built and sent by the provider files, so
@@ -1470,8 +2824,21 @@ async fn a_model_call_without_an_answer_does_not_claim_it_was_sent() {
 #[test]
 fn no_file_in_ai_but_the_providers_opens_a_connection() {
     // Spelled in pieces so this file does not name them itself.
-    let needles = [concat!("req", "west"), concat!("client", "("), concat!(".po", "st("), concat!("Tcp", "Stream"), concat!("hy", "per::"), concat!("ur", "eq::")];
-    let providers = ["provider.rs", "anthropic.rs", "openai.rs", "ollama.rs", "snowflake.rs"];
+    let needles = [
+        concat!("req", "west"),
+        concat!("client", "("),
+        concat!(".po", "st("),
+        concat!("Tcp", "Stream"),
+        concat!("hy", "per::"),
+        concat!("ur", "eq::"),
+    ];
+    let providers = [
+        "provider.rs",
+        "anthropic.rs",
+        "openai.rs",
+        "ollama.rs",
+        "snowflake.rs",
+    ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai");
     let mut read = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
@@ -1504,11 +2871,25 @@ async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
         asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap()
     };
     let inventory = a.parts.iter().find(|p| p.key == "inventory").unwrap();
-    let sw_a = &inventory.rows.iter().find(|r| r.cells[0] == "SW-A").unwrap().cites[0].handle;
+    let sw_a = &inventory
+        .rows
+        .iter()
+        .find(|r| r.cells[0] == "SW-A")
+        .unwrap()
+        .cites[0]
+        .handle;
     let (facts, left_out) = asbuilt::summary_facts(&a);
     assert_eq!(left_out, 0);
-    assert!(facts.iter().all(|(h, t)| h.starts_with("ev:col-1/") && !t.is_empty()), "{facts:?}");
-    assert!(!facts.iter().any(|(_, t)| t.starts_with("Citations")), "the citations are not facts to summarise");
+    assert!(
+        facts
+            .iter()
+            .all(|(h, t)| h.starts_with("ev:col-1/") && !t.is_empty()),
+        "{facts:?}"
+    );
+    assert!(
+        !facts.iter().any(|(_, t)| t.starts_with("Citations")),
+        "the citations are not facts to summarise"
+    );
 
     let kept = format!("SW-A runs version 17.9.4a [{sw_a}].");
     let answer = format!("{kept} SW-A is reached on 10.9.9.9 [{sw_a}]. The core is healthy [ev:col-1/dev-z/9/device/ffffffffffff].");
@@ -1516,25 +2897,71 @@ async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
     on_local_ollama(&state, &fake.base);
     let summary = asbuilt::summarise(&state, "p1", &a).await.unwrap();
     assert_eq!(summary.model, "Ollama qwen3");
-    assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
-    assert_eq!(summary.dropped, 2, "an invented handle, and an address the cited row does not hold");
+    assert_eq!(
+        summary
+            .sentences
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        [kept.as_str()]
+    );
+    assert_eq!(
+        summary.dropped, 2,
+        "an invented handle, and an address the cited row does not hold"
+    );
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 1);
-    assert!(bodies[0].contains(sw_a.as_str()) && bodies[0].contains("Inventory: Device: SW-A"), "{}", bodies[0]);
+    assert!(
+        bodies[0].contains(sw_a.as_str()) && bodies[0].contains("Inventory: Device: SW-A"),
+        "{}",
+        bodies[0]
+    );
     let row = model_calls(&state).pop().unwrap();
-    assert_eq!((row.arguments.as_str(), row.outcome.as_str()), ("asbuilt_summary", "ok"));
+    assert_eq!(
+        (row.arguments.as_str(), row.outcome.as_str()),
+        ("asbuilt_summary", "ok")
+    );
 
     let md = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, true))).unwrap();
-    let section = md.split("## Summary\n\n").nth(1).unwrap().split("\n## ").next().unwrap();
-    assert!(section.starts_with("*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"), "{section}");
+    let section = md
+        .split("## Summary\n\n")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    assert!(
+        section.starts_with(
+            "*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"
+        ),
+        "{section}"
+    );
     assert!(section.contains(&format!("- {kept}")), "{section}");
-    assert!(!md.contains("10.9.9.9") && !md.contains("core is healthy"), "{md}");
-    assert!(md.contains("A model wrote the Summary, and nothing else") && !md.contains("no model wrote any of it"), "{md}");
+    assert!(
+        !md.contains("10.9.9.9") && !md.contains("core is healthy"),
+        "{md}"
+    );
+    assert!(
+        md.contains("A model wrote the Summary, and nothing else")
+            && !md.contains("no model wrote any of it"),
+        "{md}"
+    );
 
     let plain = asbuilt::markdown(&a, "Example project", &secrets, None).unwrap();
-    assert!(!plain.contains("Written by") && !plain.contains("## Summary") && plain.contains("no model wrote any of it"));
-    let other = asbuilt::Summary { run_id: "col-2".into(), ..summary };
-    assert!(asbuilt::markdown(&a, "Example project", &secrets, Some((&other, true))).unwrap_err().contains("col-2"));
+    assert!(
+        !plain.contains("Written by")
+            && !plain.contains("## Summary")
+            && plain.contains("no model wrote any of it")
+    );
+    let other = asbuilt::Summary {
+        run_id: "col-2".into(),
+        ..summary
+    };
+    assert!(
+        asbuilt::markdown(&a, "Example project", &secrets, Some((&other, true)))
+            .unwrap_err()
+            .contains("col-2")
+    );
 }
 
 /// A summary of an investigation's incident is written from its facts by
@@ -1550,9 +2977,26 @@ async fn an_incident_summary_keeps_only_what_the_investigation_holds_and_is_labe
     let i = {
         let conn = state.db.lock().unwrap();
         crate::mcp::investigations::seed_approved(&conn, "p1");
-        let row = crate::mcp::audit::Entry { at_ms: 1_756_000_000_000, project_id: Some("p1".into()), tool: "run_show_command".into(), device: "SW1".into(), command: "show vlan brief".into(), outcome: "ok".into(), result: "20   voice   active".into(), investigation_id: Some(crate::mcp::investigations::TEST_ID.into()), ..Default::default() };
+        let row = crate::mcp::audit::Entry {
+            at_ms: 1_756_000_000_000,
+            project_id: Some("p1".into()),
+            tool: "run_show_command".into(),
+            device: "SW1".into(),
+            command: "show vlan brief".into(),
+            outcome: "ok".into(),
+            result: "20   voice   active".into(),
+            investigation_id: Some(crate::mcp::investigations::TEST_ID.into()),
+            ..Default::default()
+        };
         crate::mcp::audit::record(&conn, &row).unwrap();
-        incident::build(&conn, "p1", crate::mcp::investigations::TEST_ID, &secrets, 1_756_000_100_000).unwrap()
+        incident::build(
+            &conn,
+            "p1",
+            crate::mcp::investigations::TEST_ID,
+            &secrets,
+            1_756_000_100_000,
+        )
+        .unwrap()
     };
     let facts = incident::summary_facts(&i);
     assert_eq!(facts.len(), 1, "{facts:?}");
@@ -1564,20 +3008,51 @@ async fn an_incident_summary_keeps_only_what_the_investigation_holds_and_is_labe
     let summary = incident::summarise(&state, "p1", &i).await.unwrap();
     assert_eq!(summary.model, "Ollama qwen3");
     assert_eq!(summary.sentences, std::slice::from_ref(&kept));
-    assert_eq!(summary.dropped, 2, "an invented handle, and an address its fact does not hold");
+    assert_eq!(
+        summary.dropped, 2,
+        "an invented handle, and an address its fact does not hold"
+    );
     let row = model_calls(&state).pop().unwrap();
-    assert_eq!((row.arguments.as_str(), row.outcome.as_str()), ("incident_summary", "ok"));
+    assert_eq!(
+        (row.arguments.as_str(), row.outcome.as_str()),
+        ("incident_summary", "ok")
+    );
 
     let md = incident::markdown(&i, Audience::Customer, &secrets, Some((&summary, true))).unwrap();
-    let section = md.split("## Summary\n\n").nth(1).unwrap().split("\n## ").next().unwrap();
-    assert!(section.starts_with("*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"), "{section}");
+    let section = md
+        .split("## Summary\n\n")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    assert!(
+        section.starts_with(
+            "*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"
+        ),
+        "{section}"
+    );
     assert!(section.contains("- SW1 was sent show vlan brief and answered (SW1, `show vlan brief`, 2025-08-24 01:46:40 UTC)."), "{section}");
-    assert!(!md.contains("ev:") && !md.contains("10.9.9.9") && md.contains("A model wrote the Summary, and nothing else"), "{md}");
+    assert!(
+        !md.contains("ev:")
+            && !md.contains("10.9.9.9")
+            && md.contains("A model wrote the Summary, and nothing else"),
+        "{md}"
+    );
     let eng = incident::markdown(&i, Audience::Engineer, &secrets, Some((&summary, true))).unwrap();
-    assert!(eng.contains(h.as_str()) && eng.contains("Written by Ollama qwen3"), "{eng}");
-    assert!(incident::markdown(&i, Audience::Customer, &secrets, Some((&summary, false))).is_err(), "unread, it goes nowhere");
+    assert!(
+        eng.contains(h.as_str()) && eng.contains("Written by Ollama qwen3"),
+        "{eng}"
+    );
+    assert!(
+        incident::markdown(&i, Audience::Customer, &secrets, Some((&summary, false))).is_err(),
+        "unread, it goes nowhere"
+    );
     let plain = incident::markdown(&i, Audience::Customer, &secrets, None).unwrap();
-    assert!(!plain.contains("## Summary") && plain.contains("No model wrote any of it."), "{plain}");
+    assert!(
+        !plain.contains("## Summary") && plain.contains("No model wrote any of it."),
+        "{plain}"
+    );
 }
 
 /// A summary of a run's as-built knows the run's own device names, drawn
@@ -1594,13 +3069,26 @@ async fn an_as_built_summary_drops_a_device_named_against_another_devices_fact()
         asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap()
     };
     let inventory = a.parts.iter().find(|p| p.key == "inventory").unwrap();
-    let sw_a = &inventory.rows.iter().find(|r| r.cells[0] == "SW-A").unwrap().cites[0].handle;
+    let sw_a = &inventory
+        .rows
+        .iter()
+        .find(|r| r.cells[0] == "SW-A")
+        .unwrap()
+        .cites[0]
+        .handle;
     let kept = format!("SW-A runs version 17.9.4a [{sw_a}].");
     let answer = format!("{kept} FW-1 runs version 17.9.4a [{sw_a}].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
     let summary = asbuilt::summarise(&state, "p1", &a).await.unwrap();
-    assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+    assert_eq!(
+        summary
+            .sentences
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        [kept.as_str()]
+    );
     assert_eq!(summary.dropped, 1, "FW-1 named against SW-A's fact");
 }
 
@@ -1614,31 +3102,78 @@ fn the_markdown_as_built_refuses_a_summary_nobody_has_read() {
     let conn = state.db.lock().unwrap();
     asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
     let a = asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap();
-    let handle = a.parts.iter().find(|p| p.key == "inventory").unwrap().rows[0].cites[0].handle.clone();
+    let handle = a.parts.iter().find(|p| p.key == "inventory").unwrap().rows[0].cites[0]
+        .handle
+        .clone();
     let summary = asbuilt::Summary {
         run_id: "col-1".into(),
         model: "Ollama qwen3".into(),
-        sentences: vec![super::grounded::Sentence { text: format!("FW-1 is a firewall [{handle}]."), handles: vec![handle] }],
+        sentences: vec![super::grounded::Sentence {
+            text: format!("FW-1 is a firewall [{handle}]."),
+            handles: vec![handle],
+        }],
         dropped: 0,
         withheld_facts: 0,
         left_out_facts: 0,
     };
-    let unread = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, false))).unwrap_err();
+    let unread =
+        asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, false))).unwrap_err();
     assert!(unread.contains("read"), "{unread}");
     let read = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, true))).unwrap();
     assert!(read.contains("FW-1 is a firewall"), "{read}");
 }
 
 /// One turn of the chat in `project`, the window told as each call starts.
-async fn turn_in(state: &crate::commands::AppState, project: &str, p: &dyn Provider, emit: &(dyn Fn(&Activity) + Send + Sync)) -> Result<(), String> {
+async fn turn_in(
+    state: &crate::commands::AppState,
+    project: &str,
+    p: &dyn Provider,
+    emit: &(dyn Fn(&Activity) + Send + Sync),
+) -> Result<(), String> {
     let no_change = |_: &crate::mcp::changes::Change| {};
-    let host = Host { state, templates: Some(ntc()), ssh_port: 9, emit, changes: None, emit_change: &no_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
-    chat::run_turn(&host, project, &ChatConfig { provider: p, max_tool_calls: 5, tool_output_chars: 12_000, library: None, copilot: None }, "What is SW1?", &|_| {}, &|_| {}).await
+    let host = Host {
+        state,
+        templates: Some(ntc()),
+        ssh_port: 9,
+        emit,
+        changes: None,
+        emit_change: &no_change,
+        source: Source::Chat {
+            provider: p.id().into(),
+            model: p.model().into(),
+        },
+        app: None,
+    };
+    chat::run_turn(
+        &host,
+        project,
+        &ChatConfig {
+            provider: p,
+            max_tool_calls: 5,
+            tool_output_chars: 12_000,
+            library: None,
+            copilot: None,
+        },
+        "What is SW1?",
+        &|_| {},
+        &|_| {},
+    )
+    .await
 }
 
 fn tool_results(state: &crate::commands::AppState, project: &str) -> Vec<ToolResult> {
     let conn = state.db.lock().unwrap();
-    super::transcript::list(&conn, project, 100).unwrap().into_iter().flat_map(|r| if let Message::Tools { results } = r.message { results } else { Vec::new() }).collect()
+    super::transcript::list(&conn, project, 100)
+        .unwrap()
+        .into_iter()
+        .flat_map(|r| {
+            if let Message::Tools { results } = r.message {
+                results
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
 }
 
 /// Each provider off this computer, as the chat would build it, served
@@ -1646,18 +3181,51 @@ fn tool_results(state: &crate::commands::AppState, project: &str) -> Vec<ToolRes
 /// none of them is sent anything.
 async fn refused_off_this_computer(state: &crate::commands::AppState, project: &str) {
     let quiet = |_: &Activity| {};
-    let a = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
-    let o = fake_provider("text/event-stream", openai_replies("get_device", json!({ "target": "SW1" }))).await;
-    let sf = fake_provider("text/event-stream", chat_completions_replies("get_device", json!({ "target": "SW1" }))).await;
-    let mut anthropic = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let a = fake_provider(
+        "text/event-stream",
+        anthropic_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    let o = fake_provider(
+        "text/event-stream",
+        openai_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    let sf = fake_provider(
+        "text/event-stream",
+        chat_completions_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    let mut anthropic = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     anthropic.base = a.base.clone();
-    let openai = openai::OpenAi { key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()), model: "gpt-6-astra".into(), base: format!("{}/v1", o.base), style: openai::Style::Responses };
-    let snowflake = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &sf.base);
-    let providers: [(&dyn Provider, &FakeProvider); 3] = [(&anthropic, &a), (&openai, &o), (&snowflake, &sf)];
+    let openai = openai::OpenAi {
+        key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()),
+        model: "gpt-6-astra".into(),
+        base: format!("{}/v1", o.base),
+        style: openai::Style::Responses,
+    };
+    let snowflake = snowflake::Snowflake::new(
+        zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
+        "claude-sonnet-5-5".into(),
+        &sf.base,
+    );
+    let providers: [(&dyn Provider, &FakeProvider); 3] =
+        [(&anthropic, &a), (&openai, &o), (&snowflake, &sf)];
     for (p, fake) in providers {
         let why = turn_in(state, project, p, &quiet).await.unwrap_err();
-        assert!(why.contains("Local only is on") && why.contains("nothing more is sent"), "{}: {why}", p.id());
-        assert!(fake.bodies.lock().unwrap().is_empty(), "{}: a request reached it", p.id());
+        assert!(
+            why.contains("Local only is on") && why.contains("nothing more is sent"),
+            "{}: {why}",
+            p.id()
+        );
+        assert!(
+            fake.bodies.lock().unwrap().is_empty(),
+            "{}: a request reached it",
+            p.id()
+        );
     }
 }
 
@@ -1675,8 +3243,16 @@ async fn no_question_reaches_a_remote_provider_while_either_switch_is_on() {
     let t = two_workspaces();
     {
         let conn = t.state.db.lock().unwrap();
-        let agreed = super::agreement(&super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", "anthropic")]), Default::default()));
-        for (k, v) in [("aiChatEnabled", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", "http://192.0.2.10:11434"), ("aiChatAgreed", agreed.as_str())] {
+        let agreed = super::agreement(&super::settings_from(
+            &kept(&[("aiChatEnabled", "1"), ("aiProvider", "anthropic")]),
+            Default::default(),
+        ));
+        for (k, v) in [
+            ("aiChatEnabled", "1"),
+            ("aiProvider", "anthropic"),
+            ("aiOllamaBaseUrl", "http://192.0.2.10:11434"),
+            ("aiChatAgreed", agreed.as_str()),
+        ] {
             crate::db::set_setting(&conn, k, Some(v)).unwrap();
         }
     }
@@ -1684,41 +3260,101 @@ async fn no_question_reaches_a_remote_provider_while_either_switch_is_on() {
 
     // A, local only by its workspace's switch.
     let s = super::current(&t.state);
-    assert!(s.local_only && s.local_only_workspace && !s.local_only_app, "{s:?}");
-    assert_eq!(s.provider, "ollama", "the chat runs on Ollama, though this computer's choice is Anthropic");
-    assert!(super::may_send(&s).is_err(), "agreeing to Anthropic is not agreeing to Ollama");
+    assert!(
+        s.local_only && s.local_only_workspace && !s.local_only_app,
+        "{s:?}"
+    );
+    assert_eq!(
+        s.provider, "ollama",
+        "the chat runs on Ollama, though this computer's choice is Anthropic"
+    );
+    assert!(
+        super::may_send(&s).is_err(),
+        "agreeing to Anthropic is not agreeing to Ollama"
+    );
     for p in ["anthropic", "openai", "snowflake"] {
         let why = super::build(&s, p).err().unwrap();
-        assert!(why.contains("Local only is on for the workspace") && why.contains("Nothing was sent"), "{p}: {why}");
+        assert!(
+            why.contains("Local only is on for the workspace") && why.contains("Nothing was sent"),
+            "{p}: {why}"
+        );
     }
     let why = super::build(&s, "ollama").err().unwrap();
-    assert!(why.contains("192.0.2.10") && why.contains("http://localhost:11434") && why.contains("turn local only off for the workspace"), "an Ollama elsewhere is refused, saying how to fix it: {why}");
-    assert!(super::set_setting(&t.state, "aiProvider".into(), Some("anthropic".into())).unwrap_err().contains("for the workspace"));
-    assert!(super::set_setting(&t.state, "aiOllamaBaseUrl".into(), Some("http://192.0.2.11:11434".into())).unwrap_err().contains("this computer"));
-    assert_eq!(crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap(), kept_settings, "this computer's settings are as they were");
+    assert!(
+        why.contains("192.0.2.10")
+            && why.contains("http://localhost:11434")
+            && why.contains("turn local only off for the workspace"),
+        "an Ollama elsewhere is refused, saying how to fix it: {why}"
+    );
+    assert!(
+        super::set_setting(&t.state, "aiProvider".into(), Some("anthropic".into()))
+            .unwrap_err()
+            .contains("for the workspace")
+    );
+    assert!(super::set_setting(
+        &t.state,
+        "aiOllamaBaseUrl".into(),
+        Some("http://192.0.2.11:11434".into())
+    )
+    .unwrap_err()
+    .contains("this computer"));
+    assert_eq!(
+        crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap(),
+        kept_settings,
+        "this computer's settings are as they were"
+    );
 
     // Each provider off this computer, as the chat would build it, served
     // from loopback: the turn stops before its first request.
     let quiet = |_: &Activity| {};
     refused_off_this_computer(&t.state, "p1").await;
     // Ollama on this computer answers.
-    let here = fake_provider("application/x-ndjson", ollama_replies("get_device", json!({ "target": "SW1" }))).await;
-    turn_in(&t.state, "p1", &ollama::Ollama { model: "qwen3".into(), base: here.base.clone() }, &quiet).await.unwrap();
+    let here = fake_provider(
+        "application/x-ndjson",
+        ollama_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    turn_in(
+        &t.state,
+        "p1",
+        &ollama::Ollama {
+            model: "qwen3".into(),
+            base: here.base.clone(),
+        },
+        &quiet,
+    )
+    .await
+    .unwrap();
     assert_eq!(here.bodies.lock().unwrap().len(), 2);
 
     // B is not local only: Anthropic, as chosen and agreed to.
     open(&t.state, Some("p2"));
     let s = super::current(&t.state);
-    assert!(!s.local_only && s.provider == "anthropic" && s.agreed && super::not_local(&s, "anthropic").is_none(), "{s:?}");
+    assert!(
+        !s.local_only
+            && s.provider == "anthropic"
+            && s.agreed
+            && super::not_local(&s, "anthropic").is_none(),
+        "{s:?}"
+    );
 
     // This computer's switch on, B still open: every workspace is local only.
     crate::db::set_setting(&t.state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
     let s = super::current(&t.state);
-    assert!(s.local_only && s.local_only_app && !s.local_only_workspace && s.provider == "ollama", "{s:?}");
-    assert!(super::build(&s, "anthropic").err().unwrap().contains("Local only is on in Settings → AI"));
+    assert!(
+        s.local_only && s.local_only_app && !s.local_only_workspace && s.provider == "ollama",
+        "{s:?}"
+    );
+    assert!(super::build(&s, "anthropic")
+        .err()
+        .unwrap()
+        .contains("Local only is on in Settings → AI"));
     refused_off_this_computer(&t.state, "p2").await;
     open(&t.state, None);
-    assert!(super::current(&t.state).local_only, "the start screen: this computer's switch");
+    assert!(
+        super::current(&t.state).local_only,
+        "the start screen: this computer's switch"
+    );
 }
 
 /// Local only turned on for the workspace while a turn on Anthropic is
@@ -1729,21 +3365,52 @@ async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
     use crate::mcp::local_only_tests::{open, two_workspaces};
     let t = two_workspaces();
     open(&t.state, Some("p2"));
-    let fake = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let fake = fake_provider(
+        "text/event-stream",
+        anthropic_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     let b_on = |a: &Activity| {
         if a.running {
-            crate::workspace_settings::set(&t.state.db.lock().unwrap(), &t.b, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+            crate::workspace_settings::set(
+                &t.state.db.lock().unwrap(),
+                &t.b,
+                crate::workspace_settings::LOCAL_ONLY,
+                Some("1"),
+            )
+            .unwrap();
         }
     };
     let why = turn_in(&t.state, "p2", &p, &b_on).await.unwrap_err();
-    assert!(why.contains("Local only is on for the workspace") && why.contains("nothing more is sent to Anthropic"), "{why}");
-    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "only the request made before local only was on");
+    assert!(
+        why.contains("Local only is on for the workspace")
+            && why.contains("nothing more is sent to Anthropic"),
+        "{why}"
+    );
+    assert_eq!(
+        fake.bodies.lock().unwrap().len(),
+        1,
+        "only the request made before local only was on"
+    );
     let results = tool_results(&t.state, "p2");
     assert_eq!(results.len(), 1);
-    assert!(results[0].content.starts_with("Refused: local only was turned on while this call ran"), "{}", results[0].content);
-    assert_ne!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "the chat is not given the bridge's words");
+    assert!(
+        results[0]
+            .content
+            .starts_with("Refused: local only was turned on while this call ran"),
+        "{}",
+        results[0].content
+    );
+    assert_ne!(
+        results[0].content,
+        corelens_mcp::bridge::LOCAL_ONLY,
+        "the chat is not given the bridge's words"
+    );
 }
 
 /// Another project opened while a turn's tool runs: the tool's result is
@@ -1753,10 +3420,23 @@ async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
 async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
     use crate::mcp::local_only_tests::{open, two_workspaces};
     let t = two_workspaces();
-    crate::workspace_settings::set(&t.state.db.lock().unwrap(), &t.a, crate::workspace_settings::LOCAL_ONLY, None).unwrap();
+    crate::workspace_settings::set(
+        &t.state.db.lock().unwrap(),
+        &t.a,
+        crate::workspace_settings::LOCAL_ONLY,
+        None,
+    )
+    .unwrap();
     open(&t.state, Some("p2"));
-    let fake = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let fake = fake_provider(
+        "text/event-stream",
+        anthropic_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = fake.base.clone();
     let to_p1 = |a: &Activity| {
         if a.running {
@@ -1766,11 +3446,28 @@ async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
     let why = turn_in(&t.state, "p2", &p, &to_p1).await.unwrap_err();
     assert!(why.contains("no longer open"), "{why}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1);
-    assert!(tool_results(&t.state, "p2").is_empty(), "no tool result kept in the old project's conversation");
-    assert!(tool_results(&t.state, "p1").is_empty(), "nor in the new one's");
+    assert!(
+        tool_results(&t.state, "p2").is_empty(),
+        "no tool result kept in the old project's conversation"
+    );
+    assert!(
+        tool_results(&t.state, "p1").is_empty(),
+        "nor in the new one's"
+    );
     let conn = t.state.db.lock().unwrap();
-    let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
-    assert!(row.outcome == "refused" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+    let row = crate::mcp::audit::list(&conn, Some("p2"), 50)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.tool == "get_device")
+        .unwrap();
+    assert!(
+        row.outcome == "refused"
+            && row
+                .result
+                .starts_with("Refused: the project open in Corelens changed"),
+        "{}",
+        row.result
+    );
 }
 
 /// A model call outside the chat is held to local only as it stands for
@@ -1782,26 +3479,77 @@ async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
 async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends() {
     use crate::mcp::local_only_tests::{open, two_workspaces};
     let t = two_workspaces();
-    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))]).await;
+    let fake = fake_provider(
+        "application/x-ndjson",
+        vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))],
+    )
+    .await;
     // 0.0.0.0 is not an address of this computer as local only reads one,
     // and reaches the fake on loopback where the system lets it be dialled
     // (Windows does not): a call let through by mistake would be seen there.
     let remote = fake.base.replace("127.0.0.1", "0.0.0.0");
-    let pairs = [("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", remote.as_str())];
+    let pairs = [
+        ("aiChatEnabled", "1"),
+        ("aiProvider", "ollama"),
+        ("aiOllamaBaseUrl", remote.as_str()),
+    ];
     settle(&t.state, &pairs, true);
-    let refused = super::grounded::complete(&t.state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    let refused = super::grounded::complete(
+        &t.state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await
+    .unwrap_err();
     assert!(refused.contains("Local only"), "{refused}");
     for later in [None, Some("p2")] {
         open(&t.state, later);
-        let refused = super::grounded::complete(&t.state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await;
-        assert!(refused.is_err(), "p1's facts with {later:?} open: {refused:?}");
+        let refused = super::grounded::complete(
+            &t.state,
+            "p1",
+            "report_summary",
+            &two_facts(),
+            "Summarise.",
+            &[],
+        )
+        .await;
+        assert!(
+            refused.is_err(),
+            "p1's facts with {later:?} open: {refused:?}"
+        );
     }
-    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
+    assert!(
+        fake.bodies.lock().unwrap().is_empty(),
+        "nothing reached the provider"
+    );
     // In B, B's own facts go: local only does not hold them back from an
     // Ollama off this computer, and they reach one, dialled on loopback.
-    assert_eq!(super::not_local(&super::current_for(&t.state, "p2"), "ollama"), None, "B's facts are not held to A's local only");
-    settle(&t.state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
-    let got = super::grounded::complete(&t.state, "p2", "report_summary", &two_facts(), "Summarise.", &[]).await;
+    assert_eq!(
+        super::not_local(&super::current_for(&t.state, "p2"), "ollama"),
+        None,
+        "B's facts are not held to A's local only"
+    );
+    settle(
+        &t.state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", fake.base.as_str()),
+        ],
+        true,
+    );
+    let got = super::grounded::complete(
+        &t.state,
+        "p2",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await;
     assert!(got.is_ok(), "{got:?}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1);
 }
@@ -1815,16 +3563,30 @@ fn copilot_session(state: &crate::commands::AppState, id: &str) {
     let text = format!(
         "SW1#show ip interface brief\r\nInterface              IP-Address      OK? Method Status                Protocol\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#conf t\r\nEnter configuration commands, one per line.  End with CNTL/Z.\r\nSW1(config)#username x secret 0 NotAVaultValue\r\nSW1(config)#snmp-server community {COMMUNITY} RO\r\nSW1(config)#end\r\nSW1#show banner motd\r\nAuthorised use only. Ask {PASSWORD} for access.\r\nSW1#"
     );
-    state.sessions.hold_for_test("p1", id, "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), &text);
+    state.sessions.hold_for_test(
+        "p1",
+        id,
+        "127.0.0.1",
+        Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")),
+        &text,
+    );
 }
 
 fn attachment(id: &str) -> super::copilot::Attachment {
-    super::copilot::Attachment { session_id: id.into(), from_line: None, to_line: None }
+    super::copilot::Attachment {
+        session_id: id.into(),
+        from_line: None,
+        to_line: None,
+    }
 }
 
 fn copilot_rows(state: &crate::commands::AppState) -> Vec<crate::mcp::audit::Entry> {
     let conn = state.db.lock().unwrap();
-    crate::mcp::audit::list(&conn, None, 50).unwrap().into_iter().filter(|e| e.tool == crate::mcp::audit::COPILOT_TOOL).collect()
+    crate::mcp::audit::list(&conn, None, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.tool == crate::mcp::audit::COPILOT_TOOL)
+        .collect()
 }
 
 impl Desk {
@@ -1833,15 +3595,44 @@ impl Desk {
         let c = super::copilot::prepare(&self.state, "p1", &attachment(id))?;
         let activity = |_: &Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &activity,
+            changes: Some(&self.hub),
+            emit_change: &emit_change,
+            source: Source::Chat {
+                provider: p.id().into(),
+                model: p.model().into(),
+            },
+            app: None,
+        };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
-        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls: 15, tool_output_chars: 12_000, library: None, copilot: Some(c) }, "Explain these lines.", &emit, &|_| {}).await
+        chat::run_turn(
+            &host,
+            "p1",
+            &ChatConfig {
+                provider: p,
+                max_tool_calls: 15,
+                tool_output_chars: 12_000,
+                library: None,
+                copilot: Some(c),
+            },
+            "Explain these lines.",
+            &emit,
+            &|_| {},
+        )
+        .await
     }
 }
 
 fn anthropic_at(base: &str) -> anthropic::Anthropic {
-    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
     p.base = base.to_string();
     p
 }
@@ -1863,41 +3654,109 @@ async fn a_copilot_turn_sends_cleaned_lines_offers_no_device_tool_and_classifies
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 1);
     let body = &bodies[0];
-    assert!(body.contains("<terminal_output>") && body.contains("Terminal output from SW1") && body.contains("as opened by the engineer"), "{body}");
-    assert!(body.contains("Vlan10                 192.0.2.10      YES manual up"), "the lines went with the question");
+    assert!(
+        body.contains("<terminal_output>")
+            && body.contains("Terminal output from SW1")
+            && body.contains("as opened by the engineer"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Vlan10                 192.0.2.10      YES manual up"),
+        "the lines went with the question"
+    );
     for s in [PASSWORD, COMMUNITY, "NotAVaultValue"] {
         assert!(!body.contains(s), "{s} reached the provider");
     }
     let sent: Value = serde_json::from_str(body).unwrap();
-    let names: Vec<String> = sent["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    let names: Vec<String> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect();
     // Every tool is listed, as in every other turn of the conversation, so
     // that the model's earlier thinking stays bound to the same tools; one
     // that reaches a device is refused when it is called (below, and in
     // a_copilot_turn_cannot_run_a_command_on_a_device).
     let every: Vec<String> = chat::tool_defs().into_iter().map(|d| d.name).collect();
     assert_eq!(names, every, "the conversation's own tools");
-    assert_eq!(sent["system"].as_str(), Some(chat::SYSTEM_PROMPT), "the conversation's own system prompt");
-    let asked = sent["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    assert!(asked.starts_with("This question comes from the terminal.") && asked.contains("You cannot run a command on a device"), "the turn's instructions go with its question: {asked}");
+    assert_eq!(
+        sent["system"].as_str(),
+        Some(chat::SYSTEM_PROMPT),
+        "the conversation's own system prompt"
+    );
+    let asked = sent["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        asked.starts_with("This question comes from the terminal.")
+            && asked.contains("You cannot run a command on a device"),
+        "the turn's instructions go with its question: {asked}"
+    );
 
     let events = desk.events.lock().unwrap().clone();
-    let (device, items) = events.iter().find_map(|e| if let ChatEvent::Suggestions { device, items } = e { Some((device.clone(), items.clone())) } else { None }).expect("suggestions");
+    let (device, items) = events
+        .iter()
+        .find_map(|e| {
+            if let ChatEvent::Suggestions { device, items } = e {
+                Some((device.clone(), items.clone()))
+            } else {
+                None
+            }
+        })
+        .expect("suggestions");
     assert_eq!(device.as_deref(), Some("SW1"));
     use super::copilot::Class;
-    let got: Vec<(&str, Class)> = items.iter().map(|s| (s.command.as_str(), s.class)).collect();
-    assert_eq!(got, [("show ip route", Class::ReadOnly), ("conf t", Class::Configuration), ("foo", Class::Unknown)]);
+    let got: Vec<(&str, Class)> = items
+        .iter()
+        .map(|s| (s.command.as_str(), s.class))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("show ip route", Class::ReadOnly),
+            ("conf t", Class::Configuration),
+            ("foo", Class::Unknown)
+        ]
+    );
 
     let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
-    let Message::User { text } = &rows[0].message else { panic!("the question first") };
-    assert!(text.starts_with("Explain these lines.") && text.contains("[Terminal: SW1, lines 1–10, sent with this question and not kept]"), "{text}");
-    assert!(!text.contains("192.0.2.10") && !text.contains("Interface"), "the lines are not kept: {text}");
+    let Message::User { text } = &rows[0].message else {
+        panic!("the question first")
+    };
+    assert!(
+        text.starts_with("Explain these lines.")
+            && text.contains("[Terminal: SW1, lines 1–10, sent with this question and not kept]"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("192.0.2.10") && !text.contains("Interface"),
+        "the lines are not kept: {text}"
+    );
 
     let audit = copilot_rows(&desk.state);
     assert_eq!(audit.len(), 1);
     let row = &audit[0];
-    assert_eq!((row.device.as_str(), row.outcome.as_str(), row.project_id.as_deref()), ("SW1", "ok", Some("p1")));
-    assert!(row.arguments.starts_with("lines 1–10, ") && row.arguments.ends_with(" characters") && row.bytes > 0, "{}", row.arguments);
-    assert!(row.result.is_empty() && !row.arguments.contains("Vlan10"), "{row:?}");
+    assert_eq!(
+        (
+            row.device.as_str(),
+            row.outcome.as_str(),
+            row.project_id.as_deref()
+        ),
+        ("SW1", "ok", Some("p1"))
+    );
+    assert!(
+        row.arguments.starts_with("lines 1–10, ")
+            && row.arguments.ends_with(" characters")
+            && row.bytes > 0,
+        "{}",
+        row.arguments
+    );
+    assert!(
+        row.result.is_empty() && !row.arguments.contains("Vlan10"),
+        "{row:?}"
+    );
 }
 
 /// A copilot answer explains the lines and quotes them, so it is held in
@@ -1908,11 +3767,19 @@ async fn a_copilot_turn_sends_cleaned_lines_offers_no_device_tool_and_classifies
 async fn a_copilot_answer_that_quotes_the_lines_is_not_kept() {
     let desk = desk().await;
     copilot_session(&desk.state, "ssh-1");
-    let answer = "The line `Vlan10                 192.0.2.10      YES manual up` says Vlan10 is up.";
+    let answer =
+        "The line `Vlan10                 192.0.2.10      YES manual up` says Vlan10 is up.";
     let fake = fake_provider("text/event-stream", vec![anthropic_says(answer)]).await;
-    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap();
+    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1")
+        .await
+        .unwrap();
     let events = desk.events.lock().unwrap().clone();
-    assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text.contains("192.0.2.10"))), "the engineer is shown the answer");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Text { text } if text.contains("192.0.2.10"))),
+        "the engineer is shown the answer"
+    );
     let conn = desk.state.db.lock().unwrap();
     let mut q = conn.prepare("SELECT * FROM ai_chat").unwrap();
     let n = q.column_count();
@@ -1920,7 +3787,9 @@ async fn a_copilot_answer_that_quotes_the_lines_is_not_kept() {
         .query_map([], |r| {
             Ok((0..n)
                 .map(|i| match r.get_ref(i) {
-                    Ok(rusqlite::types::ValueRef::Text(t)) => String::from_utf8_lossy(t).into_owned(),
+                    Ok(rusqlite::types::ValueRef::Text(t)) => {
+                        String::from_utf8_lossy(t).into_owned()
+                    }
                     _ => String::new(),
                 })
                 .collect::<Vec<_>>()
@@ -1930,12 +3799,26 @@ async fn a_copilot_answer_that_quotes_the_lines_is_not_kept() {
         .map(Result::unwrap)
         .collect();
     let all = cells.join("\n");
-    assert!(!all.contains("192.0.2.10") && !all.contains("YES manual"), "the terminal's lines were written down: {all}");
+    assert!(
+        !all.contains("192.0.2.10") && !all.contains("YES manual"),
+        "the terminal's lines were written down: {all}"
+    );
     let rows = super::transcript::list(&conn, "p1", 100).unwrap();
-    assert_eq!(rows.len(), 2, "the question and the note: {:?}", rows.iter().map(|r| &r.message).collect::<Vec<_>>());
-    assert!(matches!(&rows[1].message, Message::Assistant { text, calls, .. } if text == chat::COPILOT_ANSWER_NOT_KEPT && calls.is_empty()));
+    assert_eq!(
+        rows.len(),
+        2,
+        "the question and the note: {:?}",
+        rows.iter().map(|r| &r.message).collect::<Vec<_>>()
+    );
+    assert!(
+        matches!(&rows[1].message, Message::Assistant { text, calls, .. } if text == chat::COPILOT_ANSWER_NOT_KEPT && calls.is_empty())
+    );
     let fresh = super::transcript::list(&conn, "p1", 100).unwrap();
-    assert!(fresh[1].usage.input_tokens + fresh[1].usage.output_tokens > 0, "what the turn cost is kept with the note: {:?}", fresh[1].usage);
+    assert!(
+        fresh[1].usage.input_tokens + fresh[1].usage.output_tokens > 0,
+        "what the turn cost is kept with the note: {:?}",
+        fresh[1].usage
+    );
 }
 
 /// A session opened in another project, still in the registry because
@@ -1946,13 +3829,25 @@ async fn a_copilot_question_about_a_session_of_another_project_is_refused() {
     let desk = desk().await;
     desk.state.sessions.hold_for_test("p0", "ssh-9", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show ip interface brief\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#");
     let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
-    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-9").await.unwrap_err();
+    let why = desk
+        .copilot_turn(&anthropic_at(&fake.base), "ssh-9")
+        .await
+        .unwrap_err();
     assert!(why.contains("not opened in this project"), "{why}");
     assert!(fake.bodies.lock().unwrap().is_empty(), "nothing was sent");
-    assert!(copilot_rows(&desk.state).is_empty(), "its lines were never read");
+    assert!(
+        copilot_rows(&desk.state).is_empty(),
+        "its lines were never read"
+    );
     assert!(crate::terminal::excerpt_for(&desk.state, Some("p1"), "ssh-9", None, None).is_err());
-    assert!(crate::terminal::excerpt_for(&desk.state, None, "ssh-9", None, None).is_err(), "nor with no project open");
-    assert!(crate::terminal::excerpt_for(&desk.state, Some("p0"), "ssh-9", None, None).is_ok(), "in its own project it is read");
+    assert!(
+        crate::terminal::excerpt_for(&desk.state, None, "ssh-9", None, None).is_err(),
+        "nor with no project open"
+    );
+    assert!(
+        crate::terminal::excerpt_for(&desk.state, Some("p0"), "ssh-9", None, None).is_ok(),
+        "in its own project it is read"
+    );
 }
 
 /// A copilot turn's model asking for a tool that reaches a device is told
@@ -1962,13 +3857,30 @@ async fn a_copilot_turn_cannot_run_a_command_on_a_device() {
     let desk = desk().await;
     copilot_session(&desk.state, "ssh-1");
     let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
-    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap();
+    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1")
+        .await
+        .unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 2);
-    assert!(bodies[1].contains("Not run: run_show_command cannot be used for a question about the terminal's lines"), "{}", bodies[1]);
-    assert!(desk.dev.asked().is_empty(), "nothing reached the device: {:?}", desk.dev.asked());
+    assert!(
+        bodies[1].contains(
+            "Not run: run_show_command cannot be used for a question about the terminal's lines"
+        ),
+        "{}",
+        bodies[1]
+    );
+    assert!(
+        desk.dev.asked().is_empty(),
+        "nothing reached the device: {:?}",
+        desk.dev.asked()
+    );
     let events = desk.events.lock().unwrap().clone();
-    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Suggestions { .. })), "no suggestion block, no suggestions");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Suggestions { .. })),
+        "no suggestion block, no suggestions"
+    );
 }
 
 /// Lines that still look like a secret after cleaning refuse the question
@@ -1977,10 +3889,22 @@ async fn a_copilot_turn_cannot_run_a_command_on_a_device() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copilot_question_about_withheld_lines_is_refused() {
     let desk = desk().await;
-    desk.state.sessions.hold_for_test("p1", "ssh-2", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show tech | include hash\r\n  stored hash $9$x\r\nSW1#\r\n");
+    desk.state.sessions.hold_for_test(
+        "p1",
+        "ssh-2",
+        "127.0.0.1",
+        Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")),
+        "SW1#show tech | include hash\r\n  stored hash $9$x\r\nSW1#\r\n",
+    );
     let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
-    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-2").await.unwrap_err();
-    assert!(why.contains("withheld") && why.contains("Nothing was sent"), "{why}");
+    let why = desk
+        .copilot_turn(&anthropic_at(&fake.base), "ssh-2")
+        .await
+        .unwrap_err();
+    assert!(
+        why.contains("withheld") && why.contains("Nothing was sent"),
+        "{why}"
+    );
     assert!(fake.bodies.lock().unwrap().is_empty());
     let audit = copilot_rows(&desk.state);
     assert_eq!(audit.len(), 1);
@@ -1993,25 +3917,50 @@ async fn a_copilot_question_about_withheld_lines_is_refused() {
 /// lines are read; and a copilot turn on a provider off this computer
 /// under local only sends nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copilot_question_is_refused_before_anything_is_sent_without_an_agreement_or_under_local_only() {
+async fn a_copilot_question_is_refused_before_anything_is_sent_without_an_agreement_or_under_local_only(
+) {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     copilot_session(&state, "ssh-1");
-    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "anthropic")], false);
-    let why = super::ready(&state, "Explain these lines.", Some(&attachment("ssh-1"))).err().unwrap();
+    settle(
+        &state,
+        &[("aiChatEnabled", "1"), ("aiProvider", "anthropic")],
+        false,
+    );
+    let why = super::ready(&state, "Explain these lines.", Some(&attachment("ssh-1")))
+        .err()
+        .unwrap();
     assert!(why.contains("agreed"), "{why}");
-    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "anthropic")], true);
+    settle(
+        &state,
+        &[("aiChatEnabled", "1"), ("aiProvider", "anthropic")],
+        true,
+    );
     crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
-    let why = super::ready(&state, "Explain these lines.", Some(&attachment("ssh-1"))).err().unwrap();
-    assert!(why.contains("agreed") || why.contains("Local only"), "{why}");
-    assert!(copilot_rows(&state).is_empty(), "the session's lines were never read");
+    let why = super::ready(&state, "Explain these lines.", Some(&attachment("ssh-1")))
+        .err()
+        .unwrap();
+    assert!(
+        why.contains("agreed") || why.contains("Local only"),
+        "{why}"
+    );
+    assert!(
+        copilot_rows(&state).is_empty(),
+        "the session's lines were never read"
+    );
 
     let desk = desk().await;
     copilot_session(&desk.state, "ssh-1");
     crate::db::set_setting(&desk.state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
     let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
-    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap_err();
+    let why = desk
+        .copilot_turn(&anthropic_at(&fake.base), "ssh-1")
+        .await
+        .unwrap_err();
     assert!(why.contains("Local only is on"), "{why}");
-    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached Anthropic");
+    assert!(
+        fake.bodies.lock().unwrap().is_empty(),
+        "nothing reached Anthropic"
+    );
     assert!(copilot_rows(&desk.state).is_empty(), "no excerpt went out");
 }
 
@@ -2027,7 +3976,14 @@ fn anthropic_thinks(signature: &str, rest: &[Value]) -> String {
         json!({ "type": "content_block_stop", "index": 0 }),
     ];
     events.extend(rest.iter().cloned());
-    let stop = if rest.iter().any(|e| e["content_block"]["type"] == "tool_use") { "tool_use" } else { "end_turn" };
+    let stop = if rest
+        .iter()
+        .any(|e| e["content_block"]["type"] == "tool_use")
+    {
+        "tool_use"
+    } else {
+        "end_turn"
+    };
     events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop }, "usage": { "output_tokens": 5 } }));
     events.push(json!({ "type": "message_stop" }));
     sse(&events)
@@ -2053,7 +4009,11 @@ struct Prefix {
 fn prefix_of(body: &Value, upto: usize) -> Prefix {
     let mut tools = body["tools"].as_array().cloned().unwrap_or_default();
     tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Prefix { system: body["system"].clone(), tools, messages: body["messages"].as_array().unwrap()[..upto].to_vec() }
+    Prefix {
+        system: body["system"].clone(),
+        tools,
+        messages: body["messages"].as_array().unwrap()[..upto].to_vec(),
+    }
 }
 
 /// The thinking blocks of a request: (message index, block index, signature).
@@ -2075,32 +4035,63 @@ fn thinking_in(body: &Value) -> Vec<(usize, usize, String)> {
 /// "the block is bound to a different conversation".
 fn binding_holds(bodies: &[Value], signatures: &[&str]) -> Result<(), String> {
     // A signature is written by the request of the same index.
-    let mut written: std::collections::HashMap<String, (Prefix, Option<String>)> = Default::default();
+    let mut written: std::collections::HashMap<String, (Prefix, Option<String>)> =
+        Default::default();
     for (r, body) in bodies.iter().enumerate() {
         let sent = thinking_in(body);
         for (k, (i, j, sig)) in sent.iter().enumerate() {
-            let Some((prefix, before)) = written.get(sig) else { return Err(format!("request {r}: {sig} was never written")) };
+            let Some((prefix, before)) = written.get(sig) else {
+                return Err(format!("request {r}: {sig} was never written"));
+            };
             if *j != 0 {
-                return Err(format!("request {r}: {sig} is not the first block of its message"));
+                return Err(format!(
+                    "request {r}: {sig} is not the first block of its message"
+                ));
             }
             let now = prefix_of(body, *i);
             if now.system != prefix.system {
-                return Err(format!("request {r}: {sig} at messages.{i}: the system prompt changed"));
+                return Err(format!(
+                    "request {r}: {sig} at messages.{i}: the system prompt changed"
+                ));
             }
             if now.tools != prefix.tools {
-                let names = |t: &[Value]| t.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect::<Vec<_>>();
-                return Err(format!("request {r}: {sig} at messages.{i}: the tools changed ({:?} then {:?})", names(&prefix.tools), names(&now.tools)));
+                let names = |t: &[Value]| {
+                    t.iter()
+                        .filter_map(|t| t["name"].as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                };
+                return Err(format!(
+                    "request {r}: {sig} at messages.{i}: the tools changed ({:?} then {:?})",
+                    names(&prefix.tools),
+                    names(&now.tools)
+                ));
             }
             if now.messages != prefix.messages {
-                let at = now.messages.iter().zip(&prefix.messages).position(|(a, b)| a != b).unwrap_or(now.messages.len().min(prefix.messages.len()));
-                return Err(format!("request {r}: {sig} at messages.{i}: an earlier message changed at {at}"));
+                let at = now
+                    .messages
+                    .iter()
+                    .zip(&prefix.messages)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(now.messages.len().min(prefix.messages.len()));
+                return Err(format!(
+                    "request {r}: {sig} at messages.{i}: an earlier message changed at {at}"
+                ));
             }
             if k > 0 && sent[k - 1].2 != before.clone().unwrap_or_default() {
-                return Err(format!("request {r}: {sig} follows {} where it was written after {before:?}", sent[k - 1].2));
+                return Err(format!(
+                    "request {r}: {sig} follows {} where it was written after {before:?}",
+                    sent[k - 1].2
+                ));
             }
         }
         if let Some(sig) = signatures.get(r) {
-            written.insert(sig.to_string(), (prefix_of(body, body["messages"].as_array().unwrap().len()), sent.last().map(|s| s.2.clone())));
+            written.insert(
+                sig.to_string(),
+                (
+                    prefix_of(body, body["messages"].as_array().unwrap().len()),
+                    sent.last().map(|s| s.2.clone()),
+                ),
+            );
         }
     }
     Ok(())
@@ -2117,7 +4108,13 @@ fn binding_holds(bodies: &[Value], signatures: &[&str]) -> Result<(), String> {
 async fn a_conversation_s_thinking_is_always_sent_back_under_the_prefix_it_was_written_under() {
     let desk = desk().await;
     copilot_session(&desk.state, "ssh-1");
-    let vault = desk.state.vault_key.lock().unwrap().take().expect("the vault was open");
+    let vault = desk
+        .state
+        .vault_key
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the vault was open");
     let call = [
         json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_A", "name": "get_device", "input": {} } }),
         json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"target\":\"SW1\"}" } }),
@@ -2128,46 +4125,108 @@ async fn a_conversation_s_thinking_is_always_sent_back_under_the_prefix_it_was_w
         "text/event-stream",
         vec![
             anthropic_thinks("SIG-A1", &call),
-            anthropic_thinks("SIG-A2", &text_block(1, &format!("SW1 is up; the reader login ({PASSWORD}) still works."))),
+            anthropic_thinks(
+                "SIG-A2",
+                &text_block(
+                    1,
+                    &format!("SW1 is up; the reader login ({PASSWORD}) still works."),
+                ),
+            ),
             anthropic_thinks("SIG-B", &text_block(1, "The firewall is fine.")),
             anthropic_thinks("SIG-T", &text_block(1, "Vlan10 is up.")),
-            anthropic_thinks("SIG-C", &text_block(1, "The cause is confirmed by the interface counters.")),
+            anthropic_thinks(
+                "SIG-C",
+                &text_block(1, "The cause is confirmed by the interface counters."),
+            ),
         ],
     )
     .await;
     let p = anthropic_at(&fake.base);
 
-    desk.turn(&p, "how is the firewall doing?", 15).await.unwrap();
+    desk.turn(&p, "how is the firewall doing?", 15)
+        .await
+        .unwrap();
     // The same question again: the first attempt never reached the provider.
     let down = anthropic_at("http://127.0.0.1:9");
-    assert!(desk.turn(&down, "how is the firewall doing?", 15).await.is_err());
-    desk.turn(&p, "how is the firewall doing?", 15).await.unwrap();
+    assert!(desk
+        .turn(&down, "how is the firewall doing?", 15)
+        .await
+        .is_err());
+    desk.turn(&p, "how is the firewall doing?", 15)
+        .await
+        .unwrap();
     desk.copilot_turn(&p, "ssh-1").await.unwrap();
     *desk.state.vault_key.lock().unwrap() = Some(vault);
     desk.turn(&p, "[About: diagnosis]\nExplain diagnosis d255689f of the whole project: is \"Uplink errors on SW1\" the cause, and what would confirm it?", 15).await.unwrap();
 
-    let bodies: Vec<Value> = fake.bodies.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
-    assert_eq!(bodies.len(), 5, "two rounds, the retry, the terminal's question, the explanation");
+    let bodies: Vec<Value> = fake
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(
+        bodies.len(),
+        5,
+        "two rounds, the retry, the terminal's question, the explanation"
+    );
     for n in 1..4 {
         let (before, after) = (&bodies[n - 1], &bodies[n]);
-        assert_eq!(after["system"], before["system"], "request {n}: the system prompt is the conversation's own");
-        assert_eq!(prefix_of(after, 0).tools, prefix_of(before, 0).tools, "request {n}: the same tools");
+        assert_eq!(
+            after["system"], before["system"],
+            "request {n}: the system prompt is the conversation's own"
+        );
+        assert_eq!(
+            prefix_of(after, 0).tools,
+            prefix_of(before, 0).tools,
+            "request {n}: the same tools"
+        );
         let had = before["messages"].as_array().unwrap();
-        assert_eq!(&after["messages"].as_array().unwrap()[..had.len()], &had[..], "request {n}: what was sent before is sent again unchanged");
+        assert_eq!(
+            &after["messages"].as_array().unwrap()[..had.len()],
+            &had[..],
+            "request {n}: what was sent before is sent again unchanged"
+        );
     }
     binding_holds(&bodies, &signatures).unwrap();
-    assert!(!bodies[4].to_string().contains(PASSWORD), "the login, now known, is not sent");
-    assert!(thinking_in(&bodies[4]).iter().any(|(_, _, s)| s == "SIG-A1"), "thinking before the change still goes back");
+    assert!(
+        !bodies[4].to_string().contains(PASSWORD),
+        "the login, now known, is not sent"
+    );
+    assert!(
+        thinking_in(&bodies[4])
+            .iter()
+            .any(|(_, _, s)| s == "SIG-A1"),
+        "thinking before the change still goes back"
+    );
 }
 
 fn thought(signature: &str, text: &str) -> Message {
-    Message::Assistant { text: text.into(), calls: vec![], native: Some(json!([{ "type": "thinking", "thinking": "", "signature": signature }, { "type": "text", "text": text }])), provider: "anthropic".into() }
+    Message::Assistant {
+        text: text.into(),
+        calls: vec![],
+        native: Some(
+            json!([{ "type": "thinking", "thinking": "", "signature": signature }, { "type": "text", "text": text }]),
+        ),
+        provider: "anthropic".into(),
+    }
 }
 
 fn signatures(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
-        .filter_map(|m| if let Message::Assistant { native: Some(Value::Array(b)), .. } = m { Some(b.clone()) } else { None })
+        .filter_map(|m| {
+            if let Message::Assistant {
+                native: Some(Value::Array(b)),
+                ..
+            } = m
+            {
+                Some(b.clone())
+            } else {
+                None
+            }
+        })
         .flatten()
         .filter(is_thinking)
         .map(|b| b["signature"].as_str().unwrap_or("").to_string())
@@ -2185,17 +4244,51 @@ fn a_secret_learnt_later_leaves_out_the_thinking_from_where_it_was_written_on() 
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let c = state.db.lock().unwrap();
     let word = "fixture-learnt-later-0003";
-    for (i, m) in [Message::User { text: "q1".into() }, thought("SIG-1", "fine"), Message::User { text: "q2".into() }, thought("SIG-2", &format!("the login {word} works")), Message::User { text: "q3".into() }, thought("SIG-3", "still fine")].iter().enumerate() {
-        super::transcript::add(&c, "p1", i as i64, "anthropic", "claude-sonnet-5-5", Usage::default(), m).unwrap();
+    for (i, m) in [
+        Message::User { text: "q1".into() },
+        thought("SIG-1", "fine"),
+        Message::User { text: "q2".into() },
+        thought("SIG-2", &format!("the login {word} works")),
+        Message::User { text: "q3".into() },
+        thought("SIG-3", "still fine"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        super::transcript::add(
+            &c,
+            "p1",
+            i as i64,
+            "anthropic",
+            "claude-sonnet-5-5",
+            Usage::default(),
+            m,
+        )
+        .unwrap();
     }
     let before = chat::conversation(&c, "p1", &redact::Secrets::default(), 10).unwrap();
-    assert_eq!(signatures(&before), ["SIG-1", "SIG-2", "SIG-3"], "nothing changed, nothing left out");
+    assert_eq!(
+        signatures(&before),
+        ["SIG-1", "SIG-2", "SIG-3"],
+        "nothing changed, nothing left out"
+    );
     let after = chat::conversation(&c, "p1", &redact::Secrets::new(vec![word.into()]), 10).unwrap();
-    assert_eq!(signatures(&after), ["SIG-1"], "the thinking before the change goes back; from it on, none");
-    assert_eq!(after[..3], before[..3], "what came before is sent as it was");
+    assert_eq!(
+        signatures(&after),
+        ["SIG-1"],
+        "the thinking before the change goes back; from it on, none"
+    );
+    assert_eq!(
+        after[..3],
+        before[..3],
+        "what came before is sent as it was"
+    );
     assert!(!format!("{after:?}").contains(word));
     let again = chat::conversation(&c, "p1", &redact::Secrets::default(), 10).unwrap();
-    assert_eq!(again, after, "written down: the same with the vault locked again");
+    assert_eq!(
+        again, after,
+        "written down: the same with the vault locked again"
+    );
 }
 
 /// A conversation longer than what is sent loses its beginning with each
@@ -2208,24 +4301,100 @@ fn a_conversation_that_loses_its_beginning_sends_no_thinking() {
     let c = state.db.lock().unwrap();
     let none = redact::Secrets::default();
     for i in 0..100 {
-        super::transcript::add(&c, "p1", 1, "anthropic", "claude-sonnet-5-5", Usage::default(), &Message::User { text: format!("q{i}") }).unwrap();
-        super::transcript::add(&c, "p1", 1, "anthropic", "claude-sonnet-5-5", Usage::default(), &thought(&format!("SIG-{i}"), "ok")).unwrap();
+        super::transcript::add(
+            &c,
+            "p1",
+            1,
+            "anthropic",
+            "claude-sonnet-5-5",
+            Usage::default(),
+            &Message::User {
+                text: format!("q{i}"),
+            },
+        )
+        .unwrap();
+        super::transcript::add(
+            &c,
+            "p1",
+            1,
+            "anthropic",
+            "claude-sonnet-5-5",
+            Usage::default(),
+            &thought(&format!("SIG-{i}"), "ok"),
+        )
+        .unwrap();
     }
-    assert_eq!(signatures(&chat::conversation(&c, "p1", &none, 2).unwrap()).len(), 100, "all of it is sent, thinking and all");
-    super::transcript::add(&c, "p1", 1, "anthropic", "claude-sonnet-5-5", Usage::default(), &Message::User { text: "one more".into() }).unwrap();
+    assert_eq!(
+        signatures(&chat::conversation(&c, "p1", &none, 2).unwrap()).len(),
+        100,
+        "all of it is sent, thinking and all"
+    );
+    super::transcript::add(
+        &c,
+        "p1",
+        1,
+        "anthropic",
+        "claude-sonnet-5-5",
+        Usage::default(),
+        &Message::User {
+            text: "one more".into(),
+        },
+    )
+    .unwrap();
     let cut = chat::conversation(&c, "p1", &none, 2).unwrap();
     assert!(signatures(&cut).is_empty(), "{:?}", signatures(&cut));
-    assert!(matches!(&cut[0], Message::User { .. }), "it begins at a question");
+    assert!(
+        matches!(&cut[0], Message::User { .. }),
+        "it begins at a question"
+    );
 
     let day = 86_400_000;
     for (project, at) in [("p2", day), ("p2", 200 * day), ("p3", 200 * day)] {
-        super::transcript::add(&c, project, at, "anthropic", "claude-sonnet-5-5", Usage::default(), &Message::User { text: "q".into() }).unwrap();
-        super::transcript::add(&c, project, at, "anthropic", "claude-sonnet-5-5", Usage::default(), &thought(&format!("SIG-{project}-{at}"), "ok")).unwrap();
+        super::transcript::add(
+            &c,
+            project,
+            at,
+            "anthropic",
+            "claude-sonnet-5-5",
+            Usage::default(),
+            &Message::User { text: "q".into() },
+        )
+        .unwrap();
+        super::transcript::add(
+            &c,
+            project,
+            at,
+            "anthropic",
+            "claude-sonnet-5-5",
+            Usage::default(),
+            &thought(&format!("SIG-{project}-{at}"), "ok"),
+        )
+        .unwrap();
     }
-    assert_eq!(super::transcript::prune(&c, 201 * day).unwrap(), 2 + 201, "the old rows, p1's among them");
-    let kept = |p: &str| signatures(&super::transcript::list(&c, p, 100).unwrap().into_iter().map(|r| r.message).collect::<Vec<_>>());
-    assert!(kept("p2").is_empty(), "p2 lost its beginning: {:?}", kept("p2"));
-    assert_eq!(kept("p3"), [format!("SIG-p3-{}", 200 * day)], "p3 lost nothing");
+    assert_eq!(
+        super::transcript::prune(&c, 201 * day).unwrap(),
+        2 + 201,
+        "the old rows, p1's among them"
+    );
+    let kept = |p: &str| {
+        signatures(
+            &super::transcript::list(&c, p, 100)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.message)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(
+        kept("p2").is_empty(),
+        "p2 lost its beginning: {:?}",
+        kept("p2")
+    );
+    assert_eq!(
+        kept("p3"),
+        [format!("SIG-p3-{}", 200 * day)],
+        "p3 lost nothing"
+    );
 }
 
 /// A request Anthropic refuses for a thinking block bound to another
@@ -2235,15 +4404,35 @@ fn a_conversation_that_loses_its_beginning_sends_no_thinking() {
 async fn a_refused_thinking_block_does_not_end_the_conversation() {
     let desk = desk().await;
     let refusal = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.\"}}";
-    let fake = fake_provider("text/event-stream", vec![refusal.to_string(), anthropic_says("Answered.")]).await;
-    desk.turn(&anthropic_at(&fake.base), "how is the firewall doing?", 15).await.unwrap();
-    let bodies: Vec<Value> = fake.bodies.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![refusal.to_string(), anthropic_says("Answered.")],
+    )
+    .await;
+    desk.turn(&anthropic_at(&fake.base), "how is the firewall doing?", 15)
+        .await
+        .unwrap();
+    let bodies: Vec<Value> = fake
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| serde_json::from_str(b).unwrap())
+        .collect();
     assert_eq!(bodies.len(), 2);
     assert!(bodies[0].get("thinking").is_none());
-    assert_eq!(bodies[1]["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
+    assert_eq!(
+        bodies[1]["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+        "drop_block"
+    );
     assert_eq!(bodies[1]["messages"], bodies[0]["messages"]);
     let events = desk.events.lock().unwrap().clone();
-    assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text == "Answered.")), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Text { text } if text == "Answered.")),
+        "{events:?}"
+    );
 }
 
 /// A context longer than what is sent, with a secret across the place it
@@ -2260,13 +4449,20 @@ async fn a_secret_across_the_end_of_a_long_context_never_reaches_the_provider() 
     for (lead, secret, whole) in [
         // 490 characters before it: ten of the login's are left at the cut.
         ("x".repeat(490), PASSWORD, PASSWORD.to_string()),
-        ("y".repeat(500 - "<pre-shared-key>".len() - 11), psk, format!("<pre-shared-key>{psk}</pre-shared-key>")),
+        (
+            "y".repeat(500 - "<pre-shared-key>".len() - 11),
+            psk,
+            format!("<pre-shared-key>{psk}</pre-shared-key>"),
+        ),
     ] {
         let context = format!("{lead}{whole} and the rest of what the panel shows about SW1");
         let fragment: String = secret.chars().take(8).collect();
         let message = super::question("Why is this tunnel down?", Some(&context), &secrets);
         let fake = fake_provider("text/event-stream", vec![reply.clone()]).await;
-        let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+        let mut p = anthropic::Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+            "claude-opus-5-5".into(),
+        );
         p.base = fake.base.clone();
         desk.turn(&p, &message, 15).await.unwrap();
         let bodies = fake.bodies.lock().unwrap().clone();
@@ -2276,10 +4472,19 @@ async fn a_secret_across_the_end_of_a_long_context_never_reaches_the_provider() 
         }
         sent.push(message);
     }
-    assert!(leaked.is_empty(), "a part of a secret reached the provider:\n{}", leaked.join("\n"));
+    assert!(
+        leaked.is_empty(),
+        "a part of a secret reached the provider:\n{}",
+        leaked.join("\n")
+    );
     for message in sent {
         // The cut falls inside the mark the secret became, which is left out whole.
-        assert!(message.ends_with("]\nWhy is this tunnel down?") && !message.contains("<removed") && message.chars().count() <= 500 + 40, "{message}");
+        assert!(
+            message.ends_with("]\nWhy is this tunnel down?")
+                && !message.contains("<removed")
+                && message.chars().count() <= 500 + 40,
+            "{message}"
+        );
     }
 }
 
@@ -2291,9 +4496,15 @@ fn a_context_is_never_cut_inside_a_mark() {
     for lead in 480..500 {
         let context = format!("{}{PASSWORD} more", "z".repeat(lead));
         let message = super::question("q", Some(&context), &secrets);
-        let about = message.strip_prefix("[About: ").and_then(|m| m.strip_suffix("]\nq")).expect("the context in front");
+        let about = message
+            .strip_prefix("[About: ")
+            .and_then(|m| m.strip_suffix("]\nq"))
+            .expect("the context in front");
         let rest = about.trim_start_matches('z');
-        assert!(rest.is_empty() || rest == redact::MARK || rest.starts_with(redact::MARK), "{lead}: {about:?}");
+        assert!(
+            rest.is_empty() || rest == redact::MARK || rest.starts_with(redact::MARK),
+            "{lead}: {about:?}"
+        );
         assert!(about.chars().count() <= 500);
     }
 }
@@ -2305,11 +4516,23 @@ fn a_context_is_never_cut_inside_a_mark_written_inside_xml() {
     let escaped = "&lt;removed-by-corelens&gt;";
     let open = "<pre-shared-key>";
     for lead in 500 - open.len() - escaped.len()..500 - open.len() {
-        let context = format!("{}{open}fixture-psk-value-0007</pre-shared-key> more", "z".repeat(lead));
+        let context = format!(
+            "{}{open}fixture-psk-value-0007</pre-shared-key> more",
+            "z".repeat(lead)
+        );
         let message = super::question("q", Some(&context), &redact::Secrets::default());
-        let about = message.strip_prefix("[About: ").and_then(|m| m.strip_suffix("]\nq")).expect("the context in front");
-        let rest = about.trim_start_matches('z').strip_prefix(open).unwrap_or("");
-        assert!(rest.is_empty() || rest.starts_with(escaped), "{lead}: {about:?}");
+        let about = message
+            .strip_prefix("[About: ")
+            .and_then(|m| m.strip_suffix("]\nq"))
+            .expect("the context in front");
+        let rest = about
+            .trim_start_matches('z')
+            .strip_prefix(open)
+            .unwrap_or("");
+        assert!(
+            rest.is_empty() || rest.starts_with(escaped),
+            "{lead}: {about:?}"
+        );
         assert!(about.chars().count() <= 500);
     }
 }
@@ -2321,9 +4544,18 @@ fn a_context_is_never_cut_inside_a_mark_written_inside_xml() {
 fn a_failed_turn_s_error_cut_for_the_log_never_carries_a_part_of_a_secret() {
     let secret = "fixture-log-secret-0005";
     crate::applog::remember_secret(secret);
-    let line = super::turn_failed("anthropic", &format!("{}{secret} and more", "e".repeat(190)));
-    assert!(!crate::applog::scrub(&line).contains("fixture-lo"), "{line}");
-    assert!(line.ends_with(redact::MARK) || !line.contains('<'), "{line}");
+    let line = super::turn_failed(
+        "anthropic",
+        &format!("{}{secret} and more", "e".repeat(190)),
+    );
+    assert!(
+        !crate::applog::scrub(&line).contains("fixture-lo"),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(redact::MARK) || !line.contains('<'),
+        "{line}"
+    );
 }
 
 /// What Show last request keeps of a streamed answer, with the provider's
@@ -2347,19 +4579,34 @@ async fn a_streamed_answer_kept_for_show_last_request_never_carries_a_part_of_th
         let n = (KEPT - back - prefix) / pad.len_utf8();
         let reply = stream(format!("{}{key} and more", pad.to_string().repeat(n)));
         let at = reply.find(key).unwrap();
-        assert!(at < KEPT && KEPT < at + key.len(), "the key is across byte {KEPT}");
+        assert!(
+            at < KEPT && KEPT < at + key.len(),
+            "the key is across byte {KEPT}"
+        );
         let fake = fake_provider("text/event-stream", vec![reply]).await;
-        let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new(key.into()), "claude-opus-5-5".into());
+        let mut p = anthropic::Anthropic::new(
+            zeroize::Zeroizing::new(key.into()),
+            "claude-opus-5-5".into(),
+        );
         p.base = fake.base.clone();
         let _ = desk.turn(&p, "Say something long.", 15).await;
         let url = format!("{}/v1/messages", fake.base);
         let shown = last_exchange_to(&url).unwrap_or_else(|| panic!("nothing kept for {url}"));
         let response = shown["response"].as_str().unwrap();
         let end = &response[response.char_indices().nth_back(80).map_or(0, |(i, _)| i)..];
-        assert!(!response.contains("sk-ant"), "{pad} {back}: a part of the key kept: {end}");
-        assert!(!response.contains('\u{fffd}'), "{pad} {back}: a character split: {end}");
+        assert!(
+            !response.contains("sk-ant"),
+            "{pad} {back}: a part of the key kept: {end}"
+        );
+        assert!(
+            !response.contains('\u{fffd}'),
+            "{pad} {back}: a character split: {end}"
+        );
         if pad == 'a' {
-            assert!(response.ends_with(&format!("(cut at {KEPT} characters)")), "{back}: {end}");
+            assert!(
+                response.ends_with(&format!("(cut at {KEPT} characters)")),
+                "{back}: {end}"
+            );
         }
     }
 }

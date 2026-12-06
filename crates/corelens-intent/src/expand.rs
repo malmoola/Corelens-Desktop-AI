@@ -109,7 +109,9 @@ fn within(ip: Ipv4Addr, net: Ipv4Addr, len: u8) -> bool {
 }
 
 fn addr(r: &Row, col: &str) -> Option<Ipv4Addr> {
-    r.get(col).and_then(|v| v.split('/').next()).and_then(|v| v.trim().parse().ok())
+    r.get(col)
+        .and_then(|v| v.split('/').next())
+        .and_then(|v| v.trim().parse().ok())
 }
 
 /// A prefix length written as `24` or as a dotted mask.
@@ -126,24 +128,53 @@ fn length(v: &str) -> Option<u8> {
 impl Over<'_> {
     /// Every address a device of the run holds itself.
     fn own_addresses(&self) -> BTreeSet<Ipv4Addr> {
-        self.run.devices.iter().flat_map(|d| d.rows("ip_address").iter().filter_map(|r| addr(r, "ip"))).collect()
+        self.run
+            .devices
+            .iter()
+            .flat_map(|d| d.rows("ip_address").iter().filter_map(|r| addr(r, "ip")))
+            .collect()
     }
 
     /// The subnet an interface address is in: its own row's length, or the
     /// connected route the device holds over that interface.
-    fn subnet_of(&self, i: usize, interface: &str, ip: Ipv4Addr) -> Option<(Ipv4Addr, u8, Vec<Cite>)> {
+    fn subnet_of(
+        &self,
+        i: usize,
+        interface: &str,
+        ip: Ipv4Addr,
+    ) -> Option<(Ipv4Addr, u8, Vec<Cite>)> {
         let d = &self.run.devices[i];
         let port = canon_port(interface);
-        for r in d.rows("ip_address").iter().filter(|r| r.get("interface").is_some_and(|x| canon_port(x) == port) && addr(r, "ip") == Some(ip)) {
-            let len = r.get("prefixlen").and_then(length).or_else(|| r.get("ip").and_then(|v| v.split_once('/')).and_then(|(_, l)| length(l)));
+        for r in d.rows("ip_address").iter().filter(|r| {
+            r.get("interface").is_some_and(|x| canon_port(x) == port) && addr(r, "ip") == Some(ip)
+        }) {
+            let len = r.get("prefixlen").and_then(length).or_else(|| {
+                r.get("ip")
+                    .and_then(|v| v.split_once('/'))
+                    .and_then(|(_, l)| length(l))
+            });
             if let Some(len) = len {
-                return Some((ip, len, vec![self.run.cite(d, &self.names[i], "ip_address", r)]));
+                return Some((
+                    ip,
+                    len,
+                    vec![self.run.cite(d, &self.names[i], "ip_address", r)],
+                ));
             }
         }
         for table in ["route", "fib"] {
-            for r in d.rows(table).iter().filter(|r| r.get("interface").is_some_and(|x| canon_port(x) == port)) {
-                let Some(net) = addr(r, "prefix") else { continue };
-                let len = r.get("mask").and_then(length).or_else(|| r.get("prefix").and_then(|v| v.split_once('/')).and_then(|(_, l)| length(l)));
+            for r in d
+                .rows(table)
+                .iter()
+                .filter(|r| r.get("interface").is_some_and(|x| canon_port(x) == port))
+            {
+                let Some(net) = addr(r, "prefix") else {
+                    continue;
+                };
+                let len = r.get("mask").and_then(length).or_else(|| {
+                    r.get("prefix")
+                        .and_then(|v| v.split_once('/'))
+                        .and_then(|(_, l)| length(l))
+                });
                 if let Some(len) = len.filter(|l| *l < 32) {
                     if within(ip, net, len) {
                         return Some((ip, len, vec![self.run.cite(d, &self.names[i], table, r)]));
@@ -163,7 +194,12 @@ impl Over<'_> {
             for r in d.rows("arp") {
                 let Some(ip) = addr(r, "ip") else { continue };
                 let mac = r.get("mac").unwrap_or("").to_ascii_lowercase();
-                if !within(ip, net, len) || own.contains(&ip) || mac.is_empty() || mac.contains("incomplete") || found.iter().any(|(a, _)| *a == ip) {
+                if !within(ip, net, len)
+                    || own.contains(&ip)
+                    || mac.is_empty()
+                    || mac.contains("incomplete")
+                    || found.iter().any(|(a, _)| *a == ip)
+                {
                     continue;
                 }
                 let rep = Representative {
@@ -178,7 +214,11 @@ impl Over<'_> {
             }
         }
         found.sort_by_key(|(ip, _)| *ip);
-        found.into_iter().take(HOSTS_PER_PREFIX).map(|(_, r)| r).collect()
+        found
+            .into_iter()
+            .take(HOSTS_PER_PREFIX)
+            .map(|(_, r)| r)
+            .collect()
     }
 
     /// The addresses (or device) traced for `e`; why nothing can stand for
@@ -187,20 +227,41 @@ impl Over<'_> {
         let words = e.words();
         match e {
             Endpoint::Device(name) => match self.device(name) {
-                Some(i) => Ok(vec![Representative { target: self.names[i].clone(), stands_for: words, what: Stands::Device, device: None, interface: None, cites: Vec::new() }]),
-                None => Err(format!("Run {} has no device called {name}. Its devices: {}.", self.run.id, self.names.join(", "))),
+                Some(i) => Ok(vec![Representative {
+                    target: self.names[i].clone(),
+                    stands_for: words,
+                    what: Stands::Device,
+                    device: None,
+                    interface: None,
+                    cites: Vec::new(),
+                }]),
+                None => Err(format!(
+                    "Run {} has no device called {name}. Its devices: {}.",
+                    self.run.id,
+                    self.names.join(", ")
+                )),
             },
             Endpoint::Address(a) => match a.trim().parse::<std::net::IpAddr>() {
-                Ok(ip) => Ok(vec![Representative { target: ip.to_string(), stands_for: words, what: Stands::Address, device: None, interface: None, cites: Vec::new() }]),
+                Ok(ip) => Ok(vec![Representative {
+                    target: ip.to_string(),
+                    stands_for: words,
+                    what: Stands::Address,
+                    device: None,
+                    interface: None,
+                    cites: Vec::new(),
+                }]),
                 Err(_) => Err(format!("{a} is not an address.")),
             },
             Endpoint::Prefix(p) => {
-                let (net, len) = parse_prefix(p).ok_or_else(|| format!("{p} is not an IPv4 prefix such as 10.50.10.0/24."))?;
+                let (net, len) = parse_prefix(p)
+                    .ok_or_else(|| format!("{p} is not an IPv4 prefix such as 10.50.10.0/24."))?;
                 let mut out: Vec<Representative> = Vec::new();
                 let mut ifaces: Vec<(Ipv4Addr, Representative)> = Vec::new();
                 for (i, d) in self.run.devices.iter().enumerate() {
                     for r in d.rows("ip_address") {
-                        let Some(ip) = addr(r, "ip").filter(|ip| within(*ip, net, len)) else { continue };
+                        let Some(ip) = addr(r, "ip").filter(|ip| within(*ip, net, len)) else {
+                            continue;
+                        };
                         if ifaces.iter().any(|(a, _)| *a == ip) {
                             continue;
                         }
@@ -228,7 +289,11 @@ impl Over<'_> {
                 let mut out: Vec<Representative> = Vec::new();
                 let mut subnets: Vec<(Ipv4Addr, u8)> = Vec::new();
                 for (i, d) in self.run.devices.iter().enumerate() {
-                    for r in d.rows("ip_address").iter().filter(|r| r.get("interface").is_some_and(|x| canon_port(x) == svi)) {
+                    for r in d
+                        .rows("ip_address")
+                        .iter()
+                        .filter(|r| r.get("interface").is_some_and(|x| canon_port(x) == svi))
+                    {
                         let Some(ip) = addr(r, "ip") else { continue };
                         if out.iter().any(|o| o.target == ip.to_string()) {
                             continue;
@@ -236,21 +301,40 @@ impl Over<'_> {
                         let interface = r.get("interface").unwrap_or_default().to_string();
                         let mut cites = vec![self.run.cite(d, &self.names[i], "ip_address", r)];
                         if let Some((ip, len, more)) = self.subnet_of(i, &interface, ip) {
-                            cites.extend(more.into_iter().filter(|c| !cites.contains(c)).collect::<Vec<_>>());
-                            if !subnets.iter().any(|(n, l)| *l == len && within(ip, *n, len)) {
+                            cites.extend(
+                                more.into_iter()
+                                    .filter(|c| !cites.contains(c))
+                                    .collect::<Vec<_>>(),
+                            );
+                            if !subnets
+                                .iter()
+                                .any(|(n, l)| *l == len && within(ip, *n, len))
+                            {
                                 subnets.push((ip, len));
                             }
                         }
-                        out.push(Representative { target: ip.to_string(), stands_for: words.clone(), what: Stands::Svi, device: Some(self.names[i].clone()), interface: Some(interface), cites });
+                        out.push(Representative {
+                            target: ip.to_string(),
+                            stands_for: words.clone(),
+                            what: Stands::Svi,
+                            device: Some(self.names[i].clone()),
+                            interface: Some(interface),
+                            cites,
+                        });
                     }
                 }
                 if out.is_empty() {
-                    return Err(format!("VLAN {v} has no SVI with an address in run {}, so nothing stands for it.", self.run.id));
+                    return Err(format!(
+                        "VLAN {v} has no SVI with an address in run {}, so nothing stands for it.",
+                        self.run.id
+                    ));
                 }
                 let mut hosts: Vec<Representative> = Vec::new();
                 for (net, len) in subnets {
                     for h in self.hosts_in(net, len, &words) {
-                        if hosts.len() < HOSTS_PER_PREFIX && !hosts.iter().any(|x| x.target == h.target) {
+                        if hosts.len() < HOSTS_PER_PREFIX
+                            && !hosts.iter().any(|x| x.target == h.target)
+                        {
                             hosts.push(h);
                         }
                     }
@@ -272,14 +356,33 @@ mod tests {
         assert_eq!(length("/30"), Some(30));
         assert_eq!(length("255.255.255.0"), Some(24));
         assert_eq!(length("255.0.255.0"), None);
-        assert!(within("10.50.10.21".parse().unwrap(), "10.50.10.0".parse().unwrap(), 24));
-        assert!(!within("10.50.20.21".parse().unwrap(), "10.50.10.0".parse().unwrap(), 24));
-        assert!(within("192.0.2.1".parse().unwrap(), "0.0.0.0".parse().unwrap(), 0));
+        assert!(within(
+            "10.50.10.21".parse().unwrap(),
+            "10.50.10.0".parse().unwrap(),
+            24
+        ));
+        assert!(!within(
+            "10.50.20.21".parse().unwrap(),
+            "10.50.10.0".parse().unwrap(),
+            24
+        ));
+        assert!(within(
+            "192.0.2.1".parse().unwrap(),
+            "0.0.0.0".parse().unwrap(),
+            0
+        ));
     }
 
     #[test]
     fn an_endpoint_is_written_as_one_key() {
-        assert_eq!(serde_json::to_value(Endpoint::Vlan(10)).unwrap(), serde_json::json!({"vlan": 10}));
-        assert_eq!(serde_json::from_value::<Endpoint>(serde_json::json!({"address": "172.20.50.10"})).unwrap(), Endpoint::Address("172.20.50.10".into()));
+        assert_eq!(
+            serde_json::to_value(Endpoint::Vlan(10)).unwrap(),
+            serde_json::json!({"vlan": 10})
+        );
+        assert_eq!(
+            serde_json::from_value::<Endpoint>(serde_json::json!({"address": "172.20.50.10"}))
+                .unwrap(),
+            Endpoint::Address("172.20.50.10".into())
+        );
     }
 }

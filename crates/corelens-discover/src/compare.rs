@@ -20,7 +20,11 @@ use crate::backup::{stamp_in, BackupKind};
 use crate::capture::{diff_judged, DiffLine};
 use crate::showcmd::{sections, Section};
 
-const KINDS: [BackupKind; 3] = [BackupKind::Running, BackupKind::Startup, BackupKind::ShowCommands];
+const KINDS: [BackupKind; 3] = [
+    BackupKind::Running,
+    BackupKind::Startup,
+    BackupKind::ShowCommands,
+];
 
 /// Most changed lines returned for one part. A window that rewrote a whole
 /// routing table is summarised by its counts; the interface does not need ten
@@ -130,7 +134,10 @@ pub(crate) fn captures_in(dir: &Path) -> Vec<Capture> {
 /// not, unless the address was added to keep it apart from another's.
 pub(crate) fn owner_in(file: &str) -> String {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    stem.split(['-', '_']).find(|part| part.parse::<std::net::Ipv4Addr>().is_ok()).unwrap_or("").to_string()
+    stem.split(['-', '_'])
+        .find(|part| part.parse::<std::net::Ipv4Addr>().is_ok())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The devices whose captures one folder holds, each under the name it is
@@ -145,11 +152,18 @@ pub(crate) fn owner_in(file: &str) -> String {
 /// one, as it always was.
 pub(crate) fn devices_in(folder: &str, dir: &Path) -> Vec<(String, Vec<Capture>)> {
     let caps = captures_in(dir);
-    let owner = |p: &Path| owner_in(&p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    let owner = |p: &Path| {
+        owner_in(
+            &p.file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        )
+    };
     let mut seen: HashMap<(&str, &str), String> = HashMap::new();
     let shared = caps.iter().any(|(stamp, kind, path)| {
         let who = owner(path);
-        seen.insert((stamp.as_str(), kind.slug()), who.clone()).is_some_and(|other| other != who)
+        seen.insert((stamp.as_str(), kind.slug()), who.clone())
+            .is_some_and(|other| other != who)
     });
     if !shared {
         return vec![(folder.to_string(), caps)];
@@ -157,7 +171,13 @@ pub(crate) fn devices_in(folder: &str, dir: &Path) -> Vec<(String, Vec<Capture>)
     let mut by: BTreeMap<String, Vec<Capture>> = BTreeMap::new();
     for cap in caps {
         let who = owner(&cap.2);
-        by.entry(if who.is_empty() { folder.to_string() } else { format!("{folder} ({who})") }).or_default().push(cap);
+        by.entry(if who.is_empty() {
+            folder.to_string()
+        } else {
+            format!("{folder} ({who})")
+        })
+        .or_default()
+        .push(cap);
     }
     by.into_iter().collect()
 }
@@ -180,7 +200,11 @@ pub fn list_runs(root: &Path) -> Vec<RunSummary> {
         .rev()
         .map(|(stamp, (devices, mut kinds))| {
             kinds.sort_by_key(|k| KINDS.iter().position(|x| x == k));
-            RunSummary { stamp, devices: devices.len(), kinds }
+            RunSummary {
+                stamp,
+                devices: devices.len(),
+                kinds,
+            }
         })
         .collect()
 }
@@ -191,15 +215,28 @@ fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
     // What a device writes anew at every read is not a difference: the time
     // a Nexus puts at the top of its configuration listed every Nexus as
     // changed between any two runs.
-    let (before, after) = (crate::capture::settled(before), crate::capture::settled(after));
+    let (before, after) = (
+        crate::capture::settled(before),
+        crate::capture::settled(after),
+    );
     let (all, exact) = diff_judged(&before, &after);
     let approximate = !exact;
-    let changes: Vec<DiffLine> = all.into_iter().filter(|l| !matches!(l, DiffLine::Same(_))).collect();
-    let added = changes.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
+    let changes: Vec<DiffLine> = all
+        .into_iter()
+        .filter(|l| !matches!(l, DiffLine::Same(_)))
+        .collect();
+    let added = changes
+        .iter()
+        .filter(|l| matches!(l, DiffLine::Added(_)))
+        .count();
     let removed = changes.len() - added;
     PartComparison {
         name,
-        status: if changes.is_empty() { PartStatus::Same } else { PartStatus::Changed },
+        status: if changes.is_empty() {
+            PartStatus::Same
+        } else {
+            PartStatus::Changed
+        },
         added,
         removed,
         truncated: changes.len() > MAX_LINES,
@@ -209,7 +246,15 @@ fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
 }
 
 fn only(name: String, status: PartStatus) -> PartComparison {
-    PartComparison { name, status, added: 0, removed: 0, lines: Vec::new(), truncated: false, approximate: false }
+    PartComparison {
+        name,
+        status,
+        added: 0,
+        removed: 0,
+        lines: Vec::new(),
+        truncated: false,
+        approximate: false,
+    }
 }
 
 fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
@@ -217,7 +262,11 @@ fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
     // A file with no headings was not written by `render`; compare it whole
     // rather than report nothing.
     if b.is_empty() && a.is_empty() {
-        return vec![compare_text(BackupKind::ShowCommands.slug().to_string(), before, after)];
+        return vec![compare_text(
+            BackupKind::ShowCommands.slug().to_string(),
+            before,
+            after,
+        )];
     }
     let mut names: Vec<&str> = b.iter().map(|s| s.command.as_str()).collect();
     for s in &a {
@@ -226,7 +275,9 @@ fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
         }
     }
     let find = |list: &[Section], name: &str| {
-        list.iter().find(|s| s.command == name).map(|s| s.output.clone())
+        list.iter()
+            .find(|s| s.command == name)
+            .map(|s| s.output.clone())
     };
     names
         .into_iter()
@@ -242,7 +293,11 @@ fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
 /// for show commands. A device in only one run is listed as such rather than
 /// left out — a switch that was backed up before a change and not after is
 /// exactly what a window review needs to notice.
-pub fn compare_runs(root: &Path, before: &str, after: &str) -> Result<Vec<DeviceComparison>, String> {
+pub fn compare_runs(
+    root: &Path,
+    before: &str,
+    after: &str,
+) -> Result<Vec<DeviceComparison>, String> {
     valid_stamp(before)?;
     valid_stamp(after)?;
     if before == after {
@@ -250,18 +305,28 @@ pub fn compare_runs(root: &Path, before: &str, after: &str) -> Result<Vec<Device
     }
     let read = |p: &Option<PathBuf>| {
         p.as_ref()
-            .map(|p| std::fs::read_to_string(p).map_err(|e| format!("could not read {}: {e}", p.display())))
+            .map(|p| {
+                std::fs::read_to_string(p)
+                    .map_err(|e| format!("could not read {}: {e}", p.display()))
+            })
             .transpose()
     };
     let file_name = |p: &Option<PathBuf>| {
-        p.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string())
+        p.as_ref()
+            .and_then(|p| p.file_name())
+            .map(|f| f.to_string_lossy().to_string())
     };
 
     let mut out = Vec::new();
-    for (device, caps) in device_dirs(root).into_iter().flat_map(|(folder, dir)| devices_in(&folder, &dir)) {
+    for (device, caps) in device_dirs(root)
+        .into_iter()
+        .flat_map(|(folder, dir)| devices_in(&folder, &dir))
+    {
         for kind in KINDS {
             let find = |stamp: &str| {
-                caps.iter().find(|(s, k, _)| s == stamp && *k == kind).map(|(_, _, p)| p.clone())
+                caps.iter()
+                    .find(|(s, k, _)| s == stamp && *k == kind)
+                    .map(|(_, _, p)| p.clone())
             };
             let (b, a) = (find(before), find(after));
             let parts = match (read(&b)?, read(&a)?) {
@@ -271,7 +336,10 @@ pub fn compare_runs(root: &Path, before: &str, after: &str) -> Result<Vec<Device
                 (None, Some(_)) => vec![only(kind.slug().to_string(), PartStatus::OnlyAfter)],
                 (None, None) => continue,
             };
-            let changed = parts.iter().filter(|p| p.status != PartStatus::Same).count();
+            let changed = parts
+                .iter()
+                .filter(|p| p.status != PartStatus::Same)
+                .count();
             out.push(DeviceComparison {
                 device: device.clone(),
                 kind,
@@ -292,7 +360,8 @@ mod tests {
     use crate::showcmd::render;
 
     fn temp_root(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("corelens-compare-{label}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("corelens-compare-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -305,10 +374,22 @@ mod tests {
     fn show(root: &Path, device: &str, stamp: &str, parts: &[(&str, &str)]) {
         let secs: Vec<Section> = parts
             .iter()
-            .map(|(c, o)| Section { command: c.to_string(), output: o.to_string(), rejected: false })
+            .map(|(c, o)| Section {
+                command: c.to_string(),
+                output: o.to_string(),
+                rejected: false,
+            })
             .collect();
-        write_show_capture(root, device, "192.0.2.1", "", None, stamp, &render(device, "192.0.2.1", stamp, &secs))
-            .unwrap();
+        write_show_capture(
+            root,
+            device,
+            "192.0.2.1",
+            "",
+            None,
+            stamp,
+            &render(device, "192.0.2.1", stamp, &secs),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -321,11 +402,14 @@ mod tests {
 
         let runs = list_runs(&root);
         assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0], RunSummary {
-            stamp: A.into(),
-            devices: 1,
-            kinds: vec![BackupKind::Startup, BackupKind::ShowCommands],
-        });
+        assert_eq!(
+            runs[0],
+            RunSummary {
+                stamp: A.into(),
+                devices: 1,
+                kinds: vec![BackupKind::Startup, BackupKind::ShowCommands],
+            }
+        );
         assert_eq!(runs[1].devices, 2);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -333,27 +417,52 @@ mod tests {
     #[test]
     fn show_commands_are_compared_command_by_command() {
         let root = temp_root("sections");
-        show(&root, "SW1", B, &[
-            ("show clock", "09:00"),
-            ("show ip route", "S 0.0.0.0/0 via 192.0.2.254\nC 192.0.2.0/24"),
-            ("show cdp neighbors", "SW2 Gi0/1"),
-        ]);
-        show(&root, "SW1", A, &[
-            ("show clock", "11:00"),
-            ("show ip route", "S 0.0.0.0/0 via 192.0.2.254\nC 192.0.2.0/24\nC 198.51.100.0/24"),
-            ("show cdp neighbors", "SW2 Gi0/1"),
-            ("show vlan brief", "1 default"),
-        ]);
+        show(
+            &root,
+            "SW1",
+            B,
+            &[
+                ("show clock", "09:00"),
+                (
+                    "show ip route",
+                    "S 0.0.0.0/0 via 192.0.2.254\nC 192.0.2.0/24",
+                ),
+                ("show cdp neighbors", "SW2 Gi0/1"),
+            ],
+        );
+        show(
+            &root,
+            "SW1",
+            A,
+            &[
+                ("show clock", "11:00"),
+                (
+                    "show ip route",
+                    "S 0.0.0.0/0 via 192.0.2.254\nC 192.0.2.0/24\nC 198.51.100.0/24",
+                ),
+                ("show cdp neighbors", "SW2 Gi0/1"),
+                ("show vlan brief", "1 default"),
+            ],
+        );
 
         let got = compare_runs(&root, B, A).unwrap();
         assert_eq!(got.len(), 1);
         let d = &got[0];
-        assert_eq!((d.device.as_str(), d.kind), ("SW1", BackupKind::ShowCommands));
+        assert_eq!(
+            (d.device.as_str(), d.kind),
+            ("SW1", BackupKind::ShowCommands)
+        );
         let by = |n: &str| d.parts.iter().find(|p| p.name == n).unwrap();
         assert_eq!(by("show clock").status, PartStatus::Changed);
         let route = by("show ip route");
-        assert_eq!((route.status, route.added, route.removed), (PartStatus::Changed, 1, 0));
-        assert_eq!(route.lines, vec![DiffLine::Added("C 198.51.100.0/24".into())]);
+        assert_eq!(
+            (route.status, route.added, route.removed),
+            (PartStatus::Changed, 1, 0)
+        );
+        assert_eq!(
+            route.lines,
+            vec![DiffLine::Added("C 198.51.100.0/24".into())]
+        );
         assert_eq!(by("show cdp neighbors").status, PartStatus::Same);
         assert_eq!(by("show vlan brief").status, PartStatus::OnlyAfter);
         assert_eq!(d.changed, 3);
@@ -366,14 +475,25 @@ mod tests {
     fn configurations_compare_whole_and_a_device_in_one_run_is_still_listed() {
         let root = temp_root("configs");
         write_capture(&root, "SW1", "", B, BackupKind::Running, CONFIG).unwrap();
-        write_capture(&root, "SW1", "", A, BackupKind::Running, &CONFIG.replace("Gi0/1", "Gi0/2")).unwrap();
+        write_capture(
+            &root,
+            "SW1",
+            "",
+            A,
+            BackupKind::Running,
+            &CONFIG.replace("Gi0/1", "Gi0/2"),
+        )
+        .unwrap();
         write_capture(&root, "SW-GONE", "", B, BackupKind::Running, CONFIG).unwrap();
         write_capture(&root, "SW-NEW", "", A, BackupKind::Running, CONFIG).unwrap();
 
         let got = compare_runs(&root, B, A).unwrap();
         let find = |n: &str| got.iter().find(|d| d.device == n).unwrap();
         let sw1 = &find("SW1").parts[0];
-        assert_eq!((sw1.status, sw1.added, sw1.removed), (PartStatus::Changed, 1, 1));
+        assert_eq!(
+            (sw1.status, sw1.added, sw1.removed),
+            (PartStatus::Changed, 1, 1)
+        );
         assert_eq!(find("SW-GONE").parts[0].status, PartStatus::OnlyBefore);
         assert_eq!(find("SW-NEW").parts[0].status, PartStatus::OnlyAfter);
         assert_eq!(find("SW-NEW").before, None);
@@ -386,18 +506,58 @@ mod tests {
     #[test]
     fn the_time_a_configuration_was_read_is_not_a_difference_between_two_runs() {
         let root = temp_root("read-time");
-        let read_at = |time: &str| format!("!Command: show running-config\n!Time: {time}\n\nversion 10.2(5)\nhostname EXAMPLE-NX\ninterface Ethernet1/1\n");
-        write_capture(&root, "EXAMPLE-NX", "", B, BackupKind::Running, &read_at("Sun Oct 25 10:15:30 2026")).unwrap();
-        write_capture(&root, "EXAMPLE-NX", "", A, BackupKind::Running, &read_at("Mon Oct 26 10:16:12 2026")).unwrap();
+        let read_at = |time: &str| {
+            format!("!Command: show running-config\n!Time: {time}\n\nversion 10.2(5)\nhostname EXAMPLE-NX\ninterface Ethernet1/1\n")
+        };
+        write_capture(
+            &root,
+            "EXAMPLE-NX",
+            "",
+            B,
+            BackupKind::Running,
+            &read_at("Sun Oct 25 10:15:30 2026"),
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            "EXAMPLE-NX",
+            "",
+            A,
+            BackupKind::Running,
+            &read_at("Mon Oct 26 10:16:12 2026"),
+        )
+        .unwrap();
         let got = compare_runs(&root, B, A).unwrap();
         let part = &got.iter().find(|d| d.device == "EXAMPLE-NX").unwrap().parts[0];
-        assert_eq!((part.status, part.added, part.removed), (PartStatus::Same, 0, 0));
+        assert_eq!(
+            (part.status, part.added, part.removed),
+            (PartStatus::Same, 0, 0)
+        );
         // A real change beside it is still counted, and only it.
-        write_capture(&root, "OTHER-NX", "", B, BackupKind::Running, &read_at("Sun Oct 25 10:15:30 2026")).unwrap();
-        write_capture(&root, "OTHER-NX", "", A, BackupKind::Running, &read_at("Mon Oct 26 10:16:12 2026").replace("Ethernet1/1", "Ethernet1/2")).unwrap();
+        write_capture(
+            &root,
+            "OTHER-NX",
+            "",
+            B,
+            BackupKind::Running,
+            &read_at("Sun Oct 25 10:15:30 2026"),
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            "OTHER-NX",
+            "",
+            A,
+            BackupKind::Running,
+            &read_at("Mon Oct 26 10:16:12 2026").replace("Ethernet1/1", "Ethernet1/2"),
+        )
+        .unwrap();
         let got = compare_runs(&root, B, A).unwrap();
         let part = &got.iter().find(|d| d.device == "OTHER-NX").unwrap().parts[0];
-        assert_eq!((part.status, part.added, part.removed), (PartStatus::Changed, 1, 1));
+        assert_eq!(
+            (part.status, part.added, part.removed),
+            (PartStatus::Changed, 1, 1)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -411,22 +571,91 @@ mod tests {
         let (one, two) = ("192.0.2.1", "192.0.2.2");
         let other = CONFIG.replace("Gi0/1", "Gi0/9");
         for stamp in [B, A] {
-            crate::capture::write_capture_named(&root, "Switch", one, "", None, stamp, BackupKind::Running, CONFIG).unwrap();
+            crate::capture::write_capture_named(
+                &root,
+                "Switch",
+                one,
+                "",
+                None,
+                stamp,
+                BackupKind::Running,
+                CONFIG,
+            )
+            .unwrap();
         }
-        crate::capture::write_capture_named(&root, "Switch", two, "", None, B, BackupKind::Running, &other).unwrap();
-        crate::capture::write_capture_named(&root, "Switch", two, "", None, A, BackupKind::Running, &other.replace("version 15.2", "version 15.3")).unwrap();
+        crate::capture::write_capture_named(
+            &root,
+            "Switch",
+            two,
+            "",
+            None,
+            B,
+            BackupKind::Running,
+            &other,
+        )
+        .unwrap();
+        crate::capture::write_capture_named(
+            &root,
+            "Switch",
+            two,
+            "",
+            None,
+            A,
+            BackupKind::Running,
+            &other.replace("version 15.2", "version 15.3"),
+        )
+        .unwrap();
         // A device alone in its folder is named as it always was.
-        write_capture(&root, "SW-ALONE", "192.0.2.3", B, BackupKind::Running, CONFIG).unwrap();
-        write_capture(&root, "SW-ALONE", "192.0.2.3", A, BackupKind::Running, CONFIG).unwrap();
+        write_capture(
+            &root,
+            "SW-ALONE",
+            "192.0.2.3",
+            B,
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            "SW-ALONE",
+            "192.0.2.3",
+            A,
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
 
         let got = compare_runs(&root, B, A).unwrap();
-        let of = |d: &str| got.iter().find(|c| c.device == d).unwrap_or_else(|| panic!("{d} is compared: {:?}", got.iter().map(|c| &c.device).collect::<Vec<_>>()));
+        let of = |d: &str| {
+            got.iter().find(|c| c.device == d).unwrap_or_else(|| {
+                panic!(
+                    "{d} is compared: {:?}",
+                    got.iter().map(|c| &c.device).collect::<Vec<_>>()
+                )
+            })
+        };
         assert_eq!(got.len(), 3);
-        assert_eq!(of("Switch (192.0.2.1)").changed, 0, "the first is compared with itself, and did not change");
-        assert_eq!(of("Switch (192.0.2.2)").changed, 1, "and the second with itself, which did");
-        assert!(of("Switch (192.0.2.2)").before.as_deref().unwrap().contains(two));
+        assert_eq!(
+            of("Switch (192.0.2.1)").changed,
+            0,
+            "the first is compared with itself, and did not change"
+        );
+        assert_eq!(
+            of("Switch (192.0.2.2)").changed,
+            1,
+            "and the second with itself, which did"
+        );
+        assert!(of("Switch (192.0.2.2)")
+            .before
+            .as_deref()
+            .unwrap()
+            .contains(two));
         assert_eq!(of("SW-ALONE").changed, 0);
-        assert_eq!(list_runs(&root)[0].devices, 3, "three devices were backed up, in two folders");
+        assert_eq!(
+            list_runs(&root)[0].devices,
+            3,
+            "three devices were backed up, in two folders"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -436,7 +665,9 @@ mod tests {
         for bad in ["../../etc", "20260828-090000/../x", "", "latest"] {
             assert!(compare_runs(&root, bad, A).is_err(), "{bad} accepted");
         }
-        assert!(compare_runs(&root, A, A).unwrap_err().contains("two different"));
+        assert!(compare_runs(&root, A, A)
+            .unwrap_err()
+            .contains("two different"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -449,7 +680,13 @@ mod tests {
         let part = compare_text("show ip route".into(), &before, &after);
         assert!(!part.approximate);
         assert_eq!((part.added, part.removed), (1, 1));
-        assert_eq!(part.lines, vec![DiffLine::Removed("route 7".into()), DiffLine::Added("route new".into())]);
+        assert_eq!(
+            part.lines,
+            vec![
+                DiffLine::Removed("route 7".into()),
+                DiffLine::Added("route new".into())
+            ]
+        );
     }
 
     /// What cannot be lined up says so, and is never the same.

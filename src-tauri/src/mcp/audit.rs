@@ -46,7 +46,10 @@ pub fn investigation_column(conn: &Connection) -> rusqlite::Result<()> {
     if !has {
         conn.execute("ALTER TABLE mcp_audit ADD COLUMN investigation_id TEXT", [])?;
     }
-    conn.execute("CREATE INDEX IF NOT EXISTS mcp_audit_investigation ON mcp_audit (investigation_id, at_ms)", [])?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS mcp_audit_investigation ON mcp_audit (investigation_id, at_ms)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -122,7 +125,11 @@ fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 }
 
 /// Newest first; one project's when named.
-pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Entry>> {
+pub fn list(
+    conn: &Connection,
+    project_id: Option<&str>,
+    limit: i64,
+) -> rusqlite::Result<Vec<Entry>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1 OR (project_id IS NULL AND tool = 'local_only')) ORDER BY at_ms DESC, id DESC LIMIT ?2"
     ))?;
@@ -133,7 +140,11 @@ pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite
 /// The rows of one investigation of a project, oldest first: the calls
 /// made inside it and what happened to it. Nothing else written in the
 /// same minutes is among them.
-pub fn of_investigation(conn: &Connection, project_id: &str, investigation_id: &str) -> rusqlite::Result<Vec<Entry>> {
+pub fn of_investigation(
+    conn: &Connection,
+    project_id: &str,
+    investigation_id: &str,
+) -> rusqlite::Result<Vec<Entry>> {
     if investigation_id.is_empty() {
         return Ok(Vec::new());
     }
@@ -167,7 +178,11 @@ pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     let days = retention_days(conn);
     let before = now_ms - days * 86_400_000;
     let mut removed = conn.execute("DELETE FROM mcp_audit WHERE at_ms < ?1", params![before])?;
-    let total: i64 = conn.query_row("SELECT COALESCE(SUM(LENGTH(result) + LENGTH(arguments) + 256), 0) FROM mcp_audit", [], |r| r.get(0))?;
+    let total: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(LENGTH(result) + LENGTH(arguments) + 256), 0) FROM mcp_audit",
+        [],
+        |r| r.get(0),
+    )?;
     if total > SIZE_CAP {
         // The newest rows that fit, by a running total from the newest.
         removed += conn.execute(
@@ -187,7 +202,10 @@ pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
 /// Empties the activity list of one project, or of every project. Only
 /// the list: the ledger keeps its records of the same calls.
 pub fn clear(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1)", params![project_id])
+    conn.execute(
+        "DELETE FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1)",
+        params![project_id],
+    )
 }
 
 /// Rows of projects that no longer exist.
@@ -210,7 +228,12 @@ pub fn when(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// The rows, oldest first, as a change record a person can read and file.
@@ -221,7 +244,16 @@ pub fn change_record(project: &str, entries: &[Entry]) -> String {
         entries.len()
     );
     for e in entries.iter().rev() {
-        out.push_str(&format!("## {} — {}{}\n\n", when(e.at_ms), e.tool, if e.device.is_empty() { String::new() } else { format!(" on {}", e.device) }));
+        out.push_str(&format!(
+            "## {} — {}{}\n\n",
+            when(e.at_ms),
+            e.tool,
+            if e.device.is_empty() {
+                String::new()
+            } else {
+                format!(" on {}", e.device)
+            }
+        ));
         if !e.address.is_empty() {
             out.push_str(&format!("- Address: {}\n", e.address));
         }
@@ -231,7 +263,13 @@ pub fn change_record(project: &str, entries: &[Entry]) -> String {
         if !e.investigation().is_empty() {
             out.push_str(&format!("- Investigation: {}\n", e.investigation()));
         }
-        out.push_str(&format!("- Arguments: `{}`\n- Outcome: {} ({} bytes, {} ms)\n\n", e.arguments.replace('`', "'"), e.outcome, e.bytes, e.duration_ms));
+        out.push_str(&format!(
+            "- Arguments: `{}`\n- Outcome: {} ({} bytes, {} ms)\n\n",
+            e.arguments.replace('`', "'"),
+            e.outcome,
+            e.bytes,
+            e.duration_ms
+        ));
         if !e.result.is_empty() {
             out.push_str("```text\n");
             out.push_str(&e.result.replace("```", "'''"));
@@ -245,8 +283,22 @@ pub fn change_record(project: &str, entries: &[Entry]) -> String {
 }
 
 /// The columns of [`export_csv`], in order.
-pub const CSV_COLUMNS: [&str; 14] =
-    ["id", "time", "at_ms", "project_id", "tool", "arguments", "device", "address", "command", "outcome", "result", "bytes", "duration_ms", "investigation"];
+pub const CSV_COLUMNS: [&str; 14] = [
+    "id",
+    "time",
+    "at_ms",
+    "project_id",
+    "tool",
+    "arguments",
+    "device",
+    "address",
+    "command",
+    "outcome",
+    "result",
+    "bytes",
+    "duration_ms",
+    "investigation",
+];
 
 /// One line of [`export_jsonl`]: the row as the record keeps it, and its
 /// time as ISO 8601.
@@ -261,7 +313,11 @@ struct Line<'a> {
 pub fn export_jsonl(entries: &[Entry]) -> String {
     let mut out = String::new();
     for e in entries.iter().rev() {
-        let line = serde_json::to_string(&Line { time: crate::tabular::iso_utc(e.at_ms), entry: e }).unwrap_or_default();
+        let line = serde_json::to_string(&Line {
+            time: crate::tabular::iso_utc(e.at_ms),
+            entry: e,
+        })
+        .unwrap_or_default();
         out.push_str(&line);
         out.push('\n');
     }
@@ -305,7 +361,13 @@ mod retention_tests {
     }
 
     fn row(at_ms: i64, result: &str) -> Entry {
-        Entry { at_ms, tool: "get_device".into(), outcome: "ok".into(), result: result.into(), ..Default::default() }
+        Entry {
+            at_ms,
+            tool: "get_device".into(),
+            outcome: "ok".into(),
+            result: result.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -316,13 +378,21 @@ mod retention_tests {
         record(&c, &row(now - 40 * 86_400_000, "middle")).unwrap();
         record(&c, &row(now - 86_400_000, "new")).unwrap();
         prune(&c, now).unwrap();
-        let left: Vec<String> = list(&c, None, 10).unwrap().into_iter().map(|e| e.result).collect();
+        let left: Vec<String> = list(&c, None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.result)
+            .collect();
         assert_eq!(left, ["new", "middle"], "90 days by default");
         crate::db::set_setting(&c, RETENTION_SETTING, Some("30")).unwrap();
         prune(&c, now).unwrap();
         assert_eq!(list(&c, None, 10).unwrap().len(), 1);
         crate::db::set_setting(&c, RETENTION_SETTING, Some("7")).unwrap();
-        assert_eq!(retention_days(&c), DEFAULT_RETENTION_DAYS, "only 30, 90 or 365");
+        assert_eq!(
+            retention_days(&c),
+            DEFAULT_RETENTION_DAYS,
+            "only 30, 90 or 365"
+        );
     }
 
     #[test]
@@ -337,7 +407,11 @@ mod retention_tests {
         let total: i64 = left.iter().map(|e| e.result.len() as i64 + 256 + 2).sum();
         assert!(total <= SIZE_CAP, "{total}");
         assert_eq!(left.len(), 12);
-        assert_eq!(left.last().unwrap().at_ms, 1_008, "the newest are what is kept");
+        assert_eq!(
+            left.last().unwrap().at_ms,
+            1_008,
+            "the newest are what is kept"
+        );
     }
 }
 
@@ -347,7 +421,8 @@ mod tests {
 
     fn conn() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE projects (id TEXT PRIMARY KEY);").unwrap();
+        c.execute_batch("CREATE TABLE projects (id TEXT PRIMARY KEY);")
+            .unwrap();
         tables(&c).unwrap();
         investigation_column(&c).unwrap();
         c
@@ -356,11 +431,29 @@ mod tests {
     #[test]
     fn calls_are_kept_newest_first_per_project_and_cleared() {
         let c = conn();
-        c.execute("INSERT INTO projects (id) VALUES ('p1')", []).unwrap();
+        c.execute("INSERT INTO projects (id) VALUES ('p1')", [])
+            .unwrap();
         for (i, p) in [(1, "p1"), (2, "p1"), (3, "gone")] {
-            record(&c, &Entry { at_ms: i * 1000, project_id: Some(p.into()), tool: format!("t{i}"), outcome: "ok".into(), ..Default::default() }).unwrap();
+            record(
+                &c,
+                &Entry {
+                    at_ms: i * 1000,
+                    project_id: Some(p.into()),
+                    tool: format!("t{i}"),
+                    outcome: "ok".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         }
-        assert_eq!(list(&c, Some("p1"), 10).unwrap().iter().map(|e| e.tool.as_str()).collect::<Vec<_>>(), ["t2", "t1"]);
+        assert_eq!(
+            list(&c, Some("p1"), 10)
+                .unwrap()
+                .iter()
+                .map(|e| e.tool.as_str())
+                .collect::<Vec<_>>(),
+            ["t2", "t1"]
+        );
         assert_eq!(purge_orphans(&c).unwrap(), 1);
         assert_eq!(clear(&c, Some("p1")).unwrap(), 2);
         assert!(list(&c, None, 10).unwrap().is_empty());
@@ -369,20 +462,44 @@ mod tests {
     #[test]
     fn the_change_record_reads_oldest_first_and_cannot_be_broken_by_a_result() {
         let entries = vec![
-            Entry { at_ms: 1_761_264_000_000, tool: "run_show_command".into(), device: "SW1".into(), address: "192.0.2.10".into(), command: "show ip arp".into(), outcome: "ok".into(), result: "a ``` fence\n".into(), arguments: "{}".into(), ..Default::default() },
-            Entry { at_ms: 1_761_260_400_000, tool: "list_devices".into(), outcome: "ok".into(), arguments: "{}".into(), ..Default::default() },
+            Entry {
+                at_ms: 1_761_264_000_000,
+                tool: "run_show_command".into(),
+                device: "SW1".into(),
+                address: "192.0.2.10".into(),
+                command: "show ip arp".into(),
+                outcome: "ok".into(),
+                result: "a ``` fence\n".into(),
+                arguments: "{}".into(),
+                ..Default::default()
+            },
+            Entry {
+                at_ms: 1_761_260_400_000,
+                tool: "list_devices".into(),
+                outcome: "ok".into(),
+                arguments: "{}".into(),
+                ..Default::default()
+            },
         ];
         let md = change_record("Example project", &entries);
         assert!(md.find("list_devices").unwrap() < md.find("run_show_command").unwrap());
-        assert!(md.contains("## 2025-10-24 00:00:00 UTC — run_show_command on SW1"), "{md}");
+        assert!(
+            md.contains("## 2025-10-24 00:00:00 UTC — run_show_command on SW1"),
+            "{md}"
+        );
         assert!(md.contains("- Command: `show ip arp`"));
-        assert_eq!(md.matches("```").count(), 2, "a fence in a result does not end the block: {md}");
+        assert_eq!(
+            md.matches("```").count(),
+            2,
+            "a fence in a result does not end the block: {md}"
+        );
     }
 
     /// Rows of two projects and a local-only change, in the database.
     fn three_rows() -> Connection {
         let c = conn();
-        c.execute("INSERT INTO projects (id) VALUES ('p1'), ('p2')", []).unwrap();
+        c.execute("INSERT INTO projects (id) VALUES ('p1'), ('p2')", [])
+            .unwrap();
         let rows = [
             Entry {
                 at_ms: 1_761_260_400_000,
@@ -393,14 +510,40 @@ mod tests {
                 address: "192.0.2.10".into(),
                 command: "show running-config".into(),
                 outcome: "ok".into(),
-                result: "hostname SW1\ninterface Gi1/0/1\n description \"uplink, to core\"\n=1+1\n".into(),
+                result: "hostname SW1\ninterface Gi1/0/1\n description \"uplink, to core\"\n=1+1\n"
+                    .into(),
                 bytes: 64,
                 duration_ms: 120,
                 ..Default::default()
             },
-            Entry { at_ms: 1_761_260_500_000, project_id: Some("p2".into()), tool: "list_devices".into(), device: "OTHER-CUSTOMER".into(), outcome: "ok".into(), result: "OTHER-CUSTOMER".into(), ..Default::default() },
-            Entry { at_ms: 1_761_260_600_000, project_id: None, tool: LOCAL_ONLY_TOOL.into(), outcome: "ok".into(), result: "Local only turned on".into(), ..Default::default() },
-            Entry { at_ms: 1_761_264_000_000, project_id: Some("p1".into()), tool: "get_device".into(), arguments: "{}".into(), device: "-SW2".into(), address: "@host".into(), outcome: "error".into(), result: "+no such device".into(), ..Default::default() },
+            Entry {
+                at_ms: 1_761_260_500_000,
+                project_id: Some("p2".into()),
+                tool: "list_devices".into(),
+                device: "OTHER-CUSTOMER".into(),
+                outcome: "ok".into(),
+                result: "OTHER-CUSTOMER".into(),
+                ..Default::default()
+            },
+            Entry {
+                at_ms: 1_761_260_600_000,
+                project_id: None,
+                tool: LOCAL_ONLY_TOOL.into(),
+                outcome: "ok".into(),
+                result: "Local only turned on".into(),
+                ..Default::default()
+            },
+            Entry {
+                at_ms: 1_761_264_000_000,
+                project_id: Some("p1".into()),
+                tool: "get_device".into(),
+                arguments: "{}".into(),
+                device: "-SW2".into(),
+                address: "@host".into(),
+                outcome: "error".into(),
+                result: "+no such device".into(),
+                ..Default::default()
+            },
         ];
         for e in &rows {
             record(&c, e).unwrap();
@@ -413,15 +556,28 @@ mod tests {
         let c = three_rows();
         let entries = list(&c, Some("p1"), 100).unwrap();
         let text = export_jsonl(&entries);
-        assert!(!text.contains("OTHER-CUSTOMER"), "another project's row is not exported: {text}");
-        let back: Vec<Entry> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert!(
+            !text.contains("OTHER-CUSTOMER"),
+            "another project's row is not exported: {text}"
+        );
+        let back: Vec<Entry> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         let mut expected = entries.clone();
         expected.reverse();
         assert_eq!(back, expected, "every field of every row comes back");
-        assert_eq!(back.iter().map(|e| e.tool.as_str()).collect::<Vec<_>>(), ["run_show_command", LOCAL_ONLY_TOOL, "get_device"]);
+        assert_eq!(
+            back.iter().map(|e| e.tool.as_str()).collect::<Vec<_>>(),
+            ["run_show_command", LOCAL_ONLY_TOOL, "get_device"]
+        );
         let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(first["time"], "2025-10-23T23:00:00Z");
-        assert_eq!(text.lines().count(), 3, "one line per row, a result's line breaks escaped");
+        assert_eq!(
+            text.lines().count(),
+            3,
+            "one line per row, a result's line breaks escaped"
+        );
     }
 
     #[test]
@@ -429,13 +585,24 @@ mod tests {
         let c = three_rows();
         let entries = list(&c, Some("p1"), 100).unwrap();
         let text = export_csv(&entries);
-        assert!(!text.contains("OTHER-CUSTOMER"), "another project's row is not exported: {text}");
+        assert!(
+            !text.contains("OTHER-CUSTOMER"),
+            "another project's row is not exported: {text}"
+        );
         // A spreadsheet reads only the start of a cell as a formula; a line
         // inside a quoted cell is left as it was.
-        assert!(text.contains(",'-SW2,'@host,") && text.contains(",'+no such device,") && text.contains("\n=1+1\n"), "{text}");
+        assert!(
+            text.contains(",'-SW2,'@host,")
+                && text.contains(",'+no such device,")
+                && text.contains("\n=1+1\n"),
+            "{text}"
+        );
         for line in text.split("\r\n") {
             for cell in line.split(',') {
-                assert!(!cell.starts_with(['=', '+', '-', '@']), "a formula cell {cell:?} in {line:?}");
+                assert!(
+                    !cell.starts_with(['=', '+', '-', '@']),
+                    "a formula cell {cell:?} in {line:?}"
+                );
             }
         }
         let rows = crate::tabular::parse_csv(&text);
@@ -472,7 +639,18 @@ mod tests {
         let c = conn();
         let at = |i: i64| 1_761_264_000_000 + i * 1_000;
         let write = |i: i64, project: &str, tool: &str, inv: Option<&str>| {
-            record(&c, &Entry { at_ms: at(i), project_id: Some(project.into()), tool: tool.into(), outcome: "ok".into(), investigation_id: inv.map(String::from), ..Default::default() }).unwrap()
+            record(
+                &c,
+                &Entry {
+                    at_ms: at(i),
+                    project_id: Some(project.into()),
+                    tool: tool.into(),
+                    outcome: "ok".into(),
+                    investigation_id: inv.map(String::from),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
         };
         write(1, "p1", "propose_investigation", Some("inv-a"));
         write(2, "p1", "run_show_command", None);
@@ -483,15 +661,43 @@ mod tests {
         c.execute("INSERT INTO mcp_audit (at_ms, project_id, tool, outcome) VALUES (?1, 'p1', 'run_show_command', 'ok')", params![at(7)]).unwrap();
 
         let found = of_investigation(&c, "p1", "inv-a").unwrap();
-        assert_eq!(found.iter().map(|e| (e.at_ms, e.tool.as_str())).collect::<Vec<_>>(), [(at(1), "propose_investigation"), (at(3), "run_show_command"), (at(6), "close_investigation")]);
-        assert!(of_investigation(&c, "p1", "").unwrap().is_empty(), "no id finds no rows, not every row outside one");
+        assert_eq!(
+            found
+                .iter()
+                .map(|e| (e.at_ms, e.tool.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (at(1), "propose_investigation"),
+                (at(3), "run_show_command"),
+                (at(6), "close_investigation")
+            ]
+        );
+        assert!(
+            of_investigation(&c, "p1", "").unwrap().is_empty(),
+            "no id finds no rows, not every row outside one"
+        );
 
         let all = list(&c, Some("p1"), 10).unwrap();
         let by_time = |i: i64| all.iter().find(|e| e.at_ms == at(i)).unwrap();
-        assert_eq!(by_time(2).investigation(), "", "a call outside every investigation says so");
-        assert_eq!(by_time(7).investigation(), NOT_RECORDED, "an older row says it was not recorded");
+        assert_eq!(
+            by_time(2).investigation(),
+            "",
+            "a call outside every investigation says so"
+        );
+        assert_eq!(
+            by_time(7).investigation(),
+            NOT_RECORDED,
+            "an older row says it was not recorded"
+        );
         let md = change_record("Example project", &all);
-        assert!(md.contains("- Investigation: inv-a") && md.contains("- Investigation: not recorded"), "{md}");
-        assert_eq!(md.matches("- Investigation:").count(), 5, "a row outside every investigation names none: {md}");
+        assert!(
+            md.contains("- Investigation: inv-a") && md.contains("- Investigation: not recorded"),
+            "{md}"
+        );
+        assert_eq!(
+            md.matches("- Investigation:").count(),
+            5,
+            "a row outside every investigation names none: {md}"
+        );
     }
 }

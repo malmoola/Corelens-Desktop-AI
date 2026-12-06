@@ -88,8 +88,12 @@ pub fn parse_system_interface(out: &str) -> Vec<DeviceAddress> {
             .nth(1)
             .filter(|n| !n.is_empty())
             .map(str::to_string);
-        let Some(rest) = t.split("ip:").nth(1) else { continue };
-        let Some(ip) = rest.split_whitespace().next() else { continue };
+        let Some(rest) = t.split("ip:").nth(1) else {
+            continue;
+        };
+        let Some(ip) = rest.split_whitespace().next() else {
+            continue;
+        };
         if ip == "0.0.0.0" || ip.parse::<std::net::Ipv4Addr>().is_err() {
             continue;
         }
@@ -119,7 +123,15 @@ pub fn parse_lldp_summary(out: &str) -> Vec<Neighbor> {
                 // values contain spaces and splitting on whitespace merges
                 // them into the wrong columns.
                 let mut cols = Vec::new();
-                for name in ["Portname", "Status", "Device-name", "TTL", "Capability", "MED-type", "Port-ID"] {
+                for name in [
+                    "Portname",
+                    "Status",
+                    "Device-name",
+                    "TTL",
+                    "Capability",
+                    "MED-type",
+                    "Port-ID",
+                ] {
                     if let Some(at) = t.find(name) {
                         cols.push((at, name.to_string()));
                     }
@@ -135,10 +147,15 @@ pub fn parse_lldp_summary(out: &str) -> Vec<Neighbor> {
         }
 
         let cut = |name: &str| -> String {
-            let Some(i) = cols.iter().position(|c| c.1 == name) else { return String::new() };
+            let Some(i) = cols.iter().position(|c| c.1 == name) else {
+                return String::new();
+            };
             let start = cols[i].0;
             let end = cols.get(i + 1).map(|c| c.0).unwrap_or(t.len());
-            t.get(start..end.min(t.len())).unwrap_or("").trim().to_string()
+            t.get(start..end.min(t.len()))
+                .unwrap_or("")
+                .trim()
+                .to_string()
         };
 
         let port = cut("Portname");
@@ -182,8 +199,13 @@ pub fn parse_lldp_summary(out: &str) -> Vec<Neighbor> {
 /// and the summary did not is still a neighbour.
 pub fn merge_lldp(mut summary: Vec<Neighbor>, detail: Vec<Neighbor>) -> Vec<Neighbor> {
     for d in detail {
-        let Some(port) = d.local_interface.as_deref() else { continue };
-        match summary.iter_mut().find(|n| n.local_interface.as_deref() == Some(port)) {
+        let Some(port) = d.local_interface.as_deref() else {
+            continue;
+        };
+        match summary
+            .iter_mut()
+            .find(|n| n.local_interface.as_deref() == Some(port))
+        {
             Some(n) => {
                 if n.chassis_id.is_none() {
                     n.chassis_id = d.chassis_id;
@@ -261,19 +283,27 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
             })
         };
 
-        let Some(name) = field("System Name") else { continue };
+        let Some(name) = field("System Name") else {
+            continue;
+        };
         // `cc:7f:75:00:00:01 (mac)` — the parenthesised subtype is not part of
         // the identifier.
         let chassis = field("Chassis ID")
             .and_then(|v| crate::arp::normalise_mac(v.split_whitespace().next().unwrap_or("")));
-        let management = field("Management IP Address")
-            .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok());
+        let management =
+            field("Management IP Address").filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok());
         let capabilities: Vec<String> = field("Enabled Capabilities")
             .or_else(|| field("System Capabilities"))
-            .map(|c| c.chars().filter(|c| c.is_ascii_alphabetic()).map(|c| c.to_string()).collect())
+            .map(|c| {
+                c.chars()
+                    .filter(|c| c.is_ascii_alphabetic())
+                    .map(|c| c.to_string())
+                    .collect()
+            })
             .unwrap_or_default();
         // `Gi0/9 (ifname)` — same shape as the chassis id.
-        let remote = field("Port ID").map(|v| v.split_whitespace().next().unwrap_or("").to_string());
+        let remote =
+            field("Port ID").map(|v| v.split_whitespace().next().unwrap_or("").to_string());
         // The description runs on for several lines; the first is the useful
         // one and the rest is a copyright notice.
         let version = block
@@ -291,7 +321,13 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
             short_name: name.split('.').next().unwrap_or(&name).to_string(),
             addresses: management
                 .clone()
-                .map(|ip| vec![DeviceAddress { ip, interface: None, is_management: true }])
+                .map(|ip| {
+                    vec![DeviceAddress {
+                        ip,
+                        interface: None,
+                        is_management: true,
+                    }]
+                })
                 .unwrap_or_default(),
             local_interface: local,
             remote_interface: remote.filter(|r| !r.is_empty()),
@@ -371,14 +407,28 @@ IEEE802.1, Port VLAN ID: 1
     /// seen in the field.
     #[test]
     fn a_neighbour_with_no_capability_codes_is_classified_from_its_description() {
-        let blank = DETAIL.replace("System Capabilities: BR", "System Capabilities:").replace("Enabled Capabilities: BR", "Enabled Capabilities:");
+        let blank = DETAIL
+            .replace("System Capabilities: BR", "System Capabilities:")
+            .replace("Enabled Capabilities: BR", "Enabled Capabilities:");
         let n = super::parse_lldp_detail(&blank);
         assert_eq!(n.len(), 1, "{n:?}");
-        assert_eq!(n[0].class, crate::types::DeviceClass::Switch, "C2960CX in the description is a switch");
+        assert_eq!(
+            n[0].class,
+            crate::types::DeviceClass::Switch,
+            "C2960CX in the description is a switch"
+        );
         // Codes that are there still decide, as before.
-        assert_eq!(super::parse_lldp_detail(DETAIL)[0].class, crate::types::DeviceClass::Switch);
-        let router = DETAIL.replace("BR", "R").replace("C2960CX Software (C2960CX-UNIVERSALK9-M)", "Software");
-        assert_eq!(super::parse_lldp_detail(&router)[0].class, crate::types::DeviceClass::Router);
+        assert_eq!(
+            super::parse_lldp_detail(DETAIL)[0].class,
+            crate::types::DeviceClass::Switch
+        );
+        let router = DETAIL
+            .replace("BR", "R")
+            .replace("C2960CX Software (C2960CX-UNIVERSALK9-M)", "Software");
+        assert_eq!(
+            super::parse_lldp_detail(&router)[0].class,
+            crate::types::DeviceClass::Router
+        );
     }
 
     /// The real cause: the crawl lists a FortiSwitch's neighbours from
@@ -393,11 +443,18 @@ IEEE802.1, Port VLAN ID: 1
         summary[0].version = None;
         let merged = super::merge_lldp(summary, super::parse_lldp_detail(DETAIL));
         assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].class, crate::types::DeviceClass::Switch, "the detail knew it was a switch");
+        assert_eq!(
+            merged[0].class,
+            crate::types::DeviceClass::Switch,
+            "the detail knew it was a switch"
+        );
         // A kind the summary did know is not overridden.
         let mut known = super::parse_lldp_detail(DETAIL);
         known[0].class = crate::types::DeviceClass::Router;
-        assert_eq!(super::merge_lldp(known, super::parse_lldp_detail(DETAIL))[0].class, crate::types::DeviceClass::Router);
+        assert_eq!(
+            super::merge_lldp(known, super::parse_lldp_detail(DETAIL))[0].class,
+            crate::types::DeviceClass::Router
+        );
     }
 
     #[test]
@@ -408,7 +465,10 @@ IEEE802.1, Port VLAN ID: 1
         assert_eq!(n.len(), 1, "{n:?}");
         let one = &n[0];
         assert_eq!(one.chassis_id.as_deref(), Some("cc7f75000001"));
-        assert_eq!(one.addresses.first().map(|a| a.ip.as_str()), Some("192.0.2.7"));
+        assert_eq!(
+            one.addresses.first().map(|a| a.ip.as_str()),
+            Some("192.0.2.7")
+        );
         assert!(one.addresses[0].is_management);
     }
 
@@ -426,9 +486,17 @@ IEEE802.1, Port VLAN ID: 1
     fn a_bridge_is_classified_as_a_switch_and_described_by_its_first_line() {
         let one = &super::parse_lldp_detail(DETAIL)[0];
         assert_eq!(one.class, super::DeviceClass::Switch);
-        assert!(one.version.as_deref().unwrap_or("").starts_with("Cisco IOS Software"));
+        assert!(one
+            .version
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("Cisco IOS Software"));
         // Not the copyright line that follows it.
-        assert!(!one.version.as_deref().unwrap_or("").contains("Technical Support"));
+        assert!(!one
+            .version
+            .as_deref()
+            .unwrap_or("")
+            .contains("Technical Support"));
     }
 
     #[test]
@@ -493,7 +561,9 @@ MED type codes:
 
     #[test]
     fn an_ios_command_on_fortios_is_recognised_as_a_rejection() {
-        assert!(rejected_command("command parse error before 'cdp'\nCommand fail. Return code -61"));
+        assert!(rejected_command(
+            "command parse error before 'cdp'\nCommand fail. Return code -61"
+        ));
         assert!(!rejected_command("Version: FortiSwitch-224E v7.6.1"));
         // A Cisco rejection is not a FortiOS one; it must not send the crawl
         // down this path.
@@ -538,7 +608,8 @@ MED type codes:
 
     #[test]
     fn a_table_with_nothing_attached_yields_nothing() {
-        let empty = LLDP.replace("LAB-CORE-SW1.lab.local", "-                     ")
+        let empty = LLDP
+            .replace("LAB-CORE-SW1.lab.local", "-                     ")
             .replace("Lab Office AP", "-            ");
         assert!(parse_lldp_summary(&empty).is_empty());
     }
@@ -611,7 +682,9 @@ pub struct Endpoint {
 /// `'os_name'`, so the fields stay distinct without a regex engine.
 fn quoted_field(record: &str, label: &str) -> Option<String> {
     let needle = format!("'{label}'");
-    let mut rest = record.get(record.find(&needle)? + needle.len()..)?.trim_start();
+    let mut rest = record
+        .get(record.find(&needle)? + needle.len()..)?
+        .trim_start();
     rest = rest.strip_prefix('=')?.trim_start();
     let value = rest.strip_prefix('\'')?;
     let end = value.find('\'')?;
@@ -700,7 +773,10 @@ pub fn parse_wtp_status(out: &str) -> Vec<AccessPoint> {
             if name.is_empty() {
                 continue;
             }
-            found.push(AccessPoint { name, ..AccessPoint::default() });
+            found.push(AccessPoint {
+                name,
+                ..AccessPoint::default()
+            });
             continue;
         }
         let Some(ap) = found.last_mut() else {
@@ -779,7 +855,10 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
         ),
         discovered_by: Protocol::Lldp,
         chassis_id: chassis.clone(),
-        vendor: chassis.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+        vendor: chassis
+            .as_deref()
+            .and_then(crate::oui::vendor)
+            .map(str::to_string),
     })
 }
 
@@ -1218,7 +1297,9 @@ mod dhcp_lease_tests {
     #[test]
     fn the_header_row_is_not_read_as_a_lease() {
         let all = parse_dhcp_leases(LEASES);
-        assert!(all.iter().all(|l| l.hostname.as_deref() != Some("Hostname")));
+        assert!(all
+            .iter()
+            .all(|l| l.hostname.as_deref() != Some("Hostname")));
     }
 
     #[test]
@@ -1231,7 +1312,10 @@ mod dhcp_lease_tests {
     #[test]
     fn the_mac_matches_the_arp_table_spelling() {
         let l = &parse_dhcp_leases(LEASES)[0];
-        assert_eq!(l.mac, crate::arp::normalise_mac("AC3D.CB00.00EB").expect("valid"));
+        assert_eq!(
+            l.mac,
+            crate::arp::normalise_mac("AC3D.CB00.00EB").expect("valid")
+        );
     }
 
     #[test]
@@ -1271,7 +1355,10 @@ end
     fn finds_the_switches_it_manages() {
         let found = parse_managed_switches(MANAGED);
         assert_eq!(
-            found.iter().map(|n| n.short_name.as_str()).collect::<Vec<_>>(),
+            found
+                .iter()
+                .map(|n| n.short_name.as_str())
+                .collect::<Vec<_>>(),
             ["S000TESTSERIAL00", "S248EPTF18001234"]
         );
     }
@@ -1304,7 +1391,9 @@ end
 
     #[test]
     fn a_fortigate_that_manages_nothing_reports_nothing() {
-        assert!(parse_managed_switches("config switch-controller managed-switch\nend\n").is_empty());
+        assert!(
+            parse_managed_switches("config switch-controller managed-switch\nend\n").is_empty()
+        );
         assert!(parse_managed_switches("").is_empty());
     }
 
@@ -1314,7 +1403,6 @@ end
         assert!(parse_managed_switches(other).is_empty());
     }
 }
-
 
 /// `get switch vlan` on a FortiSwitch.
 ///
@@ -1340,7 +1428,11 @@ pub fn parse_switch_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
                 None => (rest, ""),
             };
             let id: u16 = id_text.trim().parse().ok()?;
-            let name = if description.eq_ignore_ascii_case("(null)") { "" } else { description };
+            let name = if description.eq_ignore_ascii_case("(null)") {
+                ""
+            } else {
+                description
+            };
             Some(crate::vlans::Vlan {
                 id,
                 name: name.to_string(),
@@ -1518,7 +1610,10 @@ WTP: LAB_AP431F_0002  0-192.168.77.141:5246
         let aps = parse_wtp_status(WTP);
         assert_eq!(aps[0].serial.as_deref(), Some("FP231FTF00000001"));
         assert!(aps[0].connected);
-        assert_eq!(aps[0].software_version.as_deref(), Some("FP231F-v7.4.6-build0771"));
+        assert_eq!(
+            aps[0].software_version.as_deref(),
+            Some("FP231F-v7.4.6-build0771")
+        );
     }
 
     #[test]
@@ -1544,7 +1639,10 @@ WTP: LAB_AP431F_0002  0-192.168.77.141:5246
     #[test]
     fn the_uplink_mac_is_kept_so_arp_can_resolve_it() {
         let up = parse_wtp_status(WTP)[0].uplink.clone().expect("an uplink");
-        assert_eq!(up.chassis_id, crate::arp::normalise_mac("74:ac:b9:00:00:05"));
+        assert_eq!(
+            up.chassis_id,
+            crate::arp::normalise_mac("74:ac:b9:00:00:05")
+        );
         assert_eq!(up.vendor.as_deref(), Some("Ubiquiti"));
     }
 
@@ -1624,7 +1722,10 @@ name: port24    link-status: down   status: down
         let ports = parse_physical_ports(out);
         assert_eq!(ports.len(), 3, "{ports:#?}");
         assert_eq!(ports[0].port, "port1");
-        assert_eq!(ports[0].status, "notconnect", "enabled but nothing plugged in");
+        assert_eq!(
+            ports[0].status, "notconnect",
+            "enabled but nothing plugged in"
+        );
         assert_eq!(ports[1].status, "connected", "enabled and live");
         assert_eq!(ports[2].status, "disabled", "shut down by an administrator");
     }
@@ -1632,6 +1733,9 @@ name: port24    link-status: down   status: down
     #[test]
     fn nothing_is_read_from_output_that_has_no_ports_in_it() {
         assert!(parse_physical_ports("").is_empty());
-        assert!(parse_physical_ports("== [ port1 ]\n").is_empty(), "a banner alone is not a port");
+        assert!(
+            parse_physical_ports("== [ port1 ]\n").is_empty(),
+            "a banner alone is not a port"
+        );
     }
 }

@@ -48,13 +48,22 @@ pub struct ToolResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "role")]
 pub enum Message {
-    User { text: String },
+    User {
+        text: String,
+    },
     /// What the model said. `native` is the provider's own form of it
     /// (Anthropic's content blocks with their thinking and signatures,
     /// OpenAI's output items with their reasoning), sent back as it came
     /// when the conversation goes on with the same provider.
-    Assistant { text: String, calls: Vec<ToolCall>, native: Option<Value>, provider: String },
-    Tools { results: Vec<ToolResult> },
+    Assistant {
+        text: String,
+        calls: Vec<ToolCall>,
+        native: Option<Value>,
+        provider: String,
+    },
+    Tools {
+        results: Vec<ToolResult>,
+    },
 }
 
 /// What one turn asks for.
@@ -123,7 +132,10 @@ pub enum ProviderError {
     Billing(String),
     ModelNotFound(String),
     NotRunning(String),
-    RateLimited { retry_after: Option<u64>, message: String },
+    RateLimited {
+        retry_after: Option<u64>,
+        message: String,
+    },
     Overloaded(String),
     NoTools(String),
     Network(String),
@@ -133,13 +145,30 @@ pub enum ProviderError {
 impl std::fmt::Display for ProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ProviderError::BadKey(m) => write!(f, "The API key was refused: {m} Paste a working key in Settings → AI → AI providers."),
-            ProviderError::Billing(m) => write!(f, "The provider account has no credit or quota left: {m}"),
-            ProviderError::ModelNotFound(m) => write!(f, "That model is not available: {m} Choose another in Settings → AI."),
+            ProviderError::BadKey(m) => write!(
+                f,
+                "The API key was refused: {m} Paste a working key in Settings → AI → AI providers."
+            ),
+            ProviderError::Billing(m) => {
+                write!(f, "The provider account has no credit or quota left: {m}")
+            }
+            ProviderError::ModelNotFound(m) => write!(
+                f,
+                "That model is not available: {m} Choose another in Settings → AI."
+            ),
             ProviderError::NotRunning(m) => write!(f, "{m}"),
-            ProviderError::RateLimited { retry_after: Some(s), message } => write!(f, "Rate limited: {message} Try again in {s} seconds."),
-            ProviderError::RateLimited { retry_after: None, message } => write!(f, "Rate limited: {message} Try again in a minute."),
-            ProviderError::Overloaded(m) => write!(f, "The provider is overloaded or failing right now: {m} Try again shortly."),
+            ProviderError::RateLimited {
+                retry_after: Some(s),
+                message,
+            } => write!(f, "Rate limited: {message} Try again in {s} seconds."),
+            ProviderError::RateLimited {
+                retry_after: None,
+                message,
+            } => write!(f, "Rate limited: {message} Try again in a minute."),
+            ProviderError::Overloaded(m) => write!(
+                f,
+                "The provider is overloaded or failing right now: {m} Try again shortly."
+            ),
             ProviderError::NoTools(m) => write!(f, "{m}"),
             ProviderError::Network(m) => write!(f, "Could not reach the provider: {m}"),
             ProviderError::Other(m) => write!(f, "{m}"),
@@ -202,8 +231,17 @@ pub trait Provider: Send + Sync {
 /// remove in what they say, and where it does the message goes in its
 /// plain form instead, the gated text and calls.
 pub fn outbound(turn: &Turn, secrets: &redact::Secrets) -> Turn {
-    let messages = turn.messages.iter().map(|m| gate_message(m, secrets)).collect();
-    Turn { system: turn.system.clone(), messages, tools: turn.tools.clone(), max_tokens: turn.max_tokens }
+    let messages = turn
+        .messages
+        .iter()
+        .map(|m| gate_message(m, secrets))
+        .collect();
+    Turn {
+        system: turn.system.clone(),
+        messages,
+        tools: turn.tools.clone(),
+        max_tokens: turn.max_tokens,
+    }
 }
 
 /// One message through the gate, as [`outbound`] sends it. A message the
@@ -214,19 +252,41 @@ pub fn gate_message(m: &Message, secrets: &redact::Secrets) -> Message {
     let gate = |t: &str| redact::gate(t, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
     match m {
         Message::User { text } => Message::User { text: gate(text) },
-        Message::Assistant { text, calls, native, provider } => Message::Assistant {
+        Message::Assistant {
+            text,
+            calls,
+            native,
+            provider,
+        } => Message::Assistant {
             text: gate(text),
-            calls: calls.iter().map(|c| ToolCall { arguments: gated(&c.arguments, &gate), ..c.clone() }).collect(),
+            calls: calls
+                .iter()
+                .map(|c| ToolCall {
+                    arguments: gated(&c.arguments, &gate),
+                    ..c.clone()
+                })
+                .collect(),
             native: native.as_ref().filter(|n| unchanged_by(n, &gate)).cloned(),
             provider: provider.clone(),
         },
-        Message::Tools { results } => Message::Tools { results: results.iter().map(|r| ToolResult { content: gate(&r.content), ..r.clone() }).collect() },
+        Message::Tools { results } => Message::Tools {
+            results: results
+                .iter()
+                .map(|r| ToolResult {
+                    content: gate(&r.content),
+                    ..r.clone()
+                })
+                .collect(),
+        },
     }
 }
 
 /// Anthropic's thinking blocks, which are bound to everything before them.
 pub fn is_thinking(block: &Value) -> bool {
-    matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
+    matches!(
+        block["type"].as_str(),
+        Some("thinking" | "redacted_thinking")
+    )
 }
 
 /// `m` without the thinking blocks of Anthropic's own form, where it has
@@ -234,9 +294,19 @@ pub fn is_thinking(block: &Value) -> bool {
 /// left the message goes in its plain form.
 pub fn without_thinking(m: &Message) -> Message {
     match m {
-        Message::Assistant { text, calls, native: Some(Value::Array(blocks)), provider } if provider == "anthropic" && blocks.iter().any(is_thinking) => {
+        Message::Assistant {
+            text,
+            calls,
+            native: Some(Value::Array(blocks)),
+            provider,
+        } if provider == "anthropic" && blocks.iter().any(is_thinking) => {
             let rest: Vec<Value> = blocks.iter().filter(|b| !is_thinking(b)).cloned().collect();
-            Message::Assistant { text: text.clone(), calls: calls.clone(), native: (!rest.is_empty()).then_some(Value::Array(rest)), provider: provider.clone() }
+            Message::Assistant {
+                text: text.clone(),
+                calls: calls.clone(),
+                native: (!rest.is_empty()).then_some(Value::Array(rest)),
+                provider: provider.clone(),
+            }
         }
         other => other.clone(),
     }
@@ -248,7 +318,12 @@ fn gated(value: &Value, gate: &dyn Fn(&str) -> String) -> Value {
     match value {
         Value::String(s) => Value::String(gate(s)),
         Value::Array(items) => Value::Array(items.iter().map(|v| gated(v, gate)).collect()),
-        Value::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), gated(v, gate))).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), gated(v, gate)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -257,7 +332,18 @@ fn gated(value: &Value, gate: &dyn Fn(&str) -> String) -> Value {
 /// said: a signature, encrypted reasoning, identifiers and the block's own
 /// labels. Never read as text, so a signature that happens to hold the
 /// letters of a saved login does not count as one.
-const NOT_TEXT: &[&str] = &["signature", "data", "encrypted_content", "id", "call_id", "tool_use_id", "type", "name", "role", "status"];
+const NOT_TEXT: &[&str] = &[
+    "signature",
+    "data",
+    "encrypted_content",
+    "id",
+    "call_id",
+    "tool_use_id",
+    "type",
+    "name",
+    "role",
+    "status",
+];
 
 /// Whether `gate` leaves every text in a provider's own blocks as it is.
 /// Arguments that arrive as JSON written into a string (OpenAI's) are read
@@ -284,7 +370,11 @@ fn unchanged_by(native: &Value, gate: &dyn Fn(&str) -> String) -> bool {
 
 /// The request a provider would send for `turn`, after the gate. The only
 /// way a request is built.
-pub fn outbound_request(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secrets) -> HttpRequest {
+pub fn outbound_request(
+    provider: &dyn Provider,
+    turn: &Turn,
+    secrets: &redact::Secrets,
+) -> HttpRequest {
     provider.request(&outbound(turn, secrets))
 }
 
@@ -293,10 +383,16 @@ pub fn outbound_request(provider: &dyn Provider, turn: &Turn, secrets: &redact::
 /// where questions may go; `fixtures/this-computer-cases.json` holds the
 /// two to each other.
 pub fn is_this_computer(address: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(address) else { return false };
+    let Ok(url) = reqwest::Url::parse(address) else {
+        return false;
+    };
     match url.host_str() {
         Some("localhost") => true,
-        Some(host) => host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
         None => false,
     }
 }
@@ -320,11 +416,17 @@ pub fn client(address: &str) -> Result<reqwest::Client, ProviderError> {
     if skips_proxies(address) {
         builder = builder.no_proxy();
     }
-    builder.build().map_err(|e| ProviderError::Other(format!("The HTTP client could not start: {e}")))
+    builder
+        .build()
+        .map_err(|e| ProviderError::Other(format!("The HTTP client could not start: {e}")))
 }
 
 fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).map(|s| s.ceil().max(1.0) as u64)
+    headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .map(|s| s.ceil().max(1.0) as u64)
 }
 
 /// The last exchange with each provider, whatever the call — a turn, the
@@ -341,12 +443,23 @@ fn exchanges() -> &'static Mutex<HashMap<String, Value>> {
 pub(super) const KEPT: usize = 20_000;
 
 fn is_secret_header(name: &str) -> bool {
-    matches!(name.to_ascii_lowercase().as_str(), "authorization" | "api-key" | "x-api-key" | "proxy-authorization")
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "api-key" | "x-api-key" | "proxy-authorization"
+    )
 }
 
 /// One call, as Show last request lists it. `status` is `None` while no
 /// answer has come.
-pub fn record(provider: &str, method: &str, url: &str, headers: &[(String, String)], body: Option<&Value>, status: Option<u16>, response: &str) {
+pub fn record(
+    provider: &str,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&Value>,
+    status: Option<u16>,
+    response: &str,
+) {
     let secrets: Vec<&str> = headers
         .iter()
         .filter(|(k, _)| is_secret_header(k))
@@ -357,7 +470,11 @@ pub fn record(provider: &str, method: &str, url: &str, headers: &[(String, Strin
         .iter()
         .map(|(k, v)| {
             let v = if is_secret_header(k) {
-                if v.starts_with("Bearer ") { "Bearer <redacted>".to_string() } else { "<redacted>".to_string() }
+                if v.starts_with("Bearer ") {
+                    "Bearer <redacted>".to_string()
+                } else {
+                    "<redacted>".to_string()
+                }
             } else {
                 v.clone()
             };
@@ -403,12 +520,18 @@ fn exchanges_by_url() -> &'static Mutex<HashMap<String, Value>> {
 /// The last call recorded to `url`, whichever provider made it.
 #[cfg(test)]
 pub fn last_exchange_to(url: &str) -> Option<Value> {
-    exchanges_by_url().lock().ok().and_then(|l| l.get(url).cloned())
+    exchanges_by_url()
+        .lock()
+        .ok()
+        .and_then(|l| l.get(url).cloned())
 }
 
 /// The last call recorded for `provider`.
 pub fn last_exchange(provider: &str) -> Option<Value> {
-    exchanges().lock().ok().and_then(|l| l.get(provider).cloned())
+    exchanges()
+        .lock()
+        .ok()
+        .and_then(|l| l.get(provider).cloned())
 }
 
 /// How long one chunk of a stream may take to arrive.
@@ -417,17 +540,34 @@ const IDLE: Duration = Duration::from_secs(180);
 /// Sends a turn and reads its stream, handing each delta to `on_delta`.
 /// A rate limit or an overload is retried twice, waiting as told (at most
 /// 30 s) before it is reported.
-pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secrets, on_delta: &(dyn Fn(Delta) + Send + Sync), last_body: &(dyn Fn(&Value) + Send + Sync)) -> Result<TurnResult, ProviderError> {
+pub async fn send(
+    provider: &dyn Provider,
+    turn: &Turn,
+    secrets: &redact::Secrets,
+    on_delta: &(dyn Fn(Delta) + Send + Sync),
+    last_body: &(dyn Fn(&Value) + Send + Sync),
+) -> Result<TurnResult, ProviderError> {
     let mut req = outbound_request(provider, turn, secrets);
     last_body(&req.body);
-    record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), None, "(no answer yet)");
+    record(
+        provider.id(),
+        "POST",
+        &req.url,
+        &req.headers,
+        Some(&req.body),
+        None,
+        "(no answer yet)",
+    );
     let http = client(&req.url)?;
-    let mut body = serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
+    let mut body =
+        serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
     let started = std::time::Instant::now();
     let mut attempt = 0;
     let mut recovered = false;
     let response = loop {
-        let mut rb = http.post(&req.url).header("content-type", "application/json");
+        let mut rb = http
+            .post(&req.url)
+            .header("content-type", "application/json");
         for (k, v) in &req.headers {
             rb = rb.header(k.as_str(), v.as_str());
         }
@@ -435,7 +575,15 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
             Ok(r) => r,
             Err(e) => {
                 let why = clean_error(&e);
-                record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), None, &format!("(no answer: {why})"));
+                record(
+                    provider.id(),
+                    "POST",
+                    &req.url,
+                    &req.headers,
+                    Some(&req.body),
+                    None,
+                    &format!("(no answer: {why})"),
+                );
                 return Err(provider.unreachable(&why));
             }
         };
@@ -445,19 +593,37 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
         }
         let wait = retry_after(r.headers());
         let text = r.text().await.unwrap_or_default();
-        record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), Some(status), &text);
+        record(
+            provider.id(),
+            "POST",
+            &req.url,
+            &req.headers,
+            Some(&req.body),
+            Some(status),
+            &text,
+        );
         if !recovered {
             if let Some(again) = provider.recover(status, &text, &req) {
                 recovered = true;
-                crate::applog::warn("ai", &format!("{} answered HTTP {status}; sent again as it allows", provider.id()));
+                crate::applog::warn(
+                    "ai",
+                    &format!(
+                        "{} answered HTTP {status}; sent again as it allows",
+                        provider.id()
+                    ),
+                );
                 req = again;
-                body = serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
+                body = serde_json::to_vec(&req.body)
+                    .map_err(|e| ProviderError::Other(e.to_string()))?;
                 last_body(&req.body);
                 continue;
             }
         }
         let err = provider.error(status, wait, &text);
-        let retryable = matches!(err, ProviderError::RateLimited { .. } | ProviderError::Overloaded(_));
+        let retryable = matches!(
+            err,
+            ProviderError::RateLimited { .. } | ProviderError::Overloaded(_)
+        );
         if retryable && attempt < 2 {
             attempt += 1;
             tokio::time::sleep(Duration::from_secs(wait.unwrap_or(2 * attempt).min(30))).await;
@@ -474,14 +640,36 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
     // is shown: `record` redacts it whole and cuts it after, by characters,
     // so a key across the place it is shown to is still found whole, and
     // a character the bytes end inside lies past the cut.
-    let room = 4 * KEPT + 4096 + req.headers.iter().filter(|(k, _)| is_secret_header(k)).map(|(_, v)| v.len()).max().unwrap_or(0);
+    let room = 4 * KEPT
+        + 4096
+        + req
+            .headers
+            .iter()
+            .filter(|(k, _)| is_secret_header(k))
+            .map(|(_, v)| v.len())
+            .max()
+            .unwrap_or(0);
     let mut head: Vec<u8> = Vec::new();
-    let keep = |head: &[u8], note: &str| record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), Some(status), &format!("{}{note}", String::from_utf8_lossy(head)));
+    let keep = |head: &[u8], note: &str| {
+        record(
+            provider.id(),
+            "POST",
+            &req.url,
+            &req.headers,
+            Some(&req.body),
+            Some(status),
+            &format!("{}{note}", String::from_utf8_lossy(head)),
+        )
+    };
     loop {
         match tokio::time::timeout(IDLE, response.chunk()).await {
             Err(_) => {
                 keep(&head, "\n(the stream stopped)");
-                return Err(ProviderError::Network(format!("{} stopped sending for {} seconds.", provider.id(), IDLE.as_secs())));
+                return Err(ProviderError::Network(format!(
+                    "{} stopped sending for {} seconds.",
+                    provider.id(),
+                    IDLE.as_secs()
+                )));
             }
             Ok(Err(e)) => {
                 keep(&head, "\n(the stream broke)");
@@ -503,7 +691,18 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
         }
     }
     let result = parser.finish()?;
-    crate::applog::verbose_with("ai", || format!("{} {}: {} bytes streamed in {} ms, {} in / {} out tokens, {} tool call(s)", provider.id(), provider.model(), bytes, started.elapsed().as_millis(), result.usage.input_tokens, result.usage.output_tokens, result.calls.len()));
+    crate::applog::verbose_with("ai", || {
+        format!(
+            "{} {}: {} bytes streamed in {} ms, {} in / {} out tokens, {} tool call(s)",
+            provider.id(),
+            provider.model(),
+            bytes,
+            started.elapsed().as_millis(),
+            result.usage.input_tokens,
+            result.usage.output_tokens,
+            result.calls.len()
+        )
+    });
     Ok(result)
 }
 
@@ -514,7 +713,11 @@ pub fn clean_error(e: &reqwest::Error) -> String {
 }
 
 /// A GET to a provider, for its model list or a health check.
-pub async fn get(provider: &dyn Provider, url: &str, headers: &[(String, String)]) -> Result<Value, ProviderError> {
+pub async fn get(
+    provider: &dyn Provider,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<Value, ProviderError> {
     let http = client(url)?;
     let mut rb = http.get(url);
     for (k, v) in headers {
@@ -523,27 +726,57 @@ pub async fn get(provider: &dyn Provider, url: &str, headers: &[(String, String)
     let r = tokio::time::timeout(Duration::from_secs(20), rb.send())
         .await
         .map_err(|_| {
-            record(provider.id(), "GET", url, headers, None, None, "(no answer within 20 seconds)");
+            record(
+                provider.id(),
+                "GET",
+                url,
+                headers,
+                None,
+                None,
+                "(no answer within 20 seconds)",
+            );
             ProviderError::Network("no answer within 20 seconds".into())
         })?
         .map_err(|e| {
             let why = clean_error(&e);
-            record(provider.id(), "GET", url, headers, None, None, &format!("(no answer: {why})"));
+            record(
+                provider.id(),
+                "GET",
+                url,
+                headers,
+                None,
+                None,
+                &format!("(no answer: {why})"),
+            );
             provider.unreachable(&why)
         })?;
     let status = r.status().as_u16();
     let wait = retry_after(r.headers());
     let text = r.text().await.unwrap_or_default();
-    record(provider.id(), "GET", url, headers, None, Some(status), &text);
+    record(
+        provider.id(),
+        "GET",
+        url,
+        headers,
+        None,
+        Some(status),
+        &text,
+    );
     if !(200..300).contains(&status) {
         return Err(provider.error(status, wait, &text));
     }
-    serde_json::from_str(&text).map_err(|e| ProviderError::Other(format!("The provider's answer was not JSON: {e}")))
+    serde_json::from_str(&text)
+        .map_err(|e| ProviderError::Other(format!("The provider's answer was not JSON: {e}")))
 }
 
 /// A POST that is not a turn: Ollama's `/api/show`, a Snowflake plan
 /// library search.
-pub async fn post_json(provider: &dyn Provider, url: &str, headers: &[(String, String)], body: &Value) -> Result<Value, ProviderError> {
+pub async fn post_json(
+    provider: &dyn Provider,
+    url: &str,
+    headers: &[(String, String)],
+    body: &Value,
+) -> Result<Value, ProviderError> {
     let http = client(url)?;
     let mut rb = http.post(url).header("content-type", "application/json");
     for (k, v) in headers {
@@ -552,22 +785,47 @@ pub async fn post_json(provider: &dyn Provider, url: &str, headers: &[(String, S
     let r = tokio::time::timeout(Duration::from_secs(20), rb.body(body.to_string()).send())
         .await
         .map_err(|_| {
-            record(provider.id(), "POST", url, headers, Some(body), None, "(no answer within 20 seconds)");
+            record(
+                provider.id(),
+                "POST",
+                url,
+                headers,
+                Some(body),
+                None,
+                "(no answer within 20 seconds)",
+            );
             ProviderError::Network("no answer within 20 seconds".into())
         })?
         .map_err(|e| {
             let why = clean_error(&e);
-            record(provider.id(), "POST", url, headers, Some(body), None, &format!("(no answer: {why})"));
+            record(
+                provider.id(),
+                "POST",
+                url,
+                headers,
+                Some(body),
+                None,
+                &format!("(no answer: {why})"),
+            );
             provider.unreachable(&why)
         })?;
     let status = r.status().as_u16();
     let wait = retry_after(r.headers());
     let text = r.text().await.unwrap_or_default();
-    record(provider.id(), "POST", url, headers, Some(body), Some(status), &text);
+    record(
+        provider.id(),
+        "POST",
+        url,
+        headers,
+        Some(body),
+        Some(status),
+        &text,
+    );
     if !(200..300).contains(&status) {
         return Err(provider.error(status, wait, &text));
     }
-    serde_json::from_str(&text).map_err(|e| ProviderError::Other(format!("The provider's answer was not JSON: {e}")))
+    serde_json::from_str(&text)
+        .map_err(|e| ProviderError::Other(format!("The provider's answer was not JSON: {e}")))
 }
 
 /// Server-sent events: `event:`/`data:` lines, a blank line between
@@ -590,7 +848,10 @@ impl Sse {
             let line = line.trim_end_matches(['\n', '\r']);
             if line.is_empty() {
                 if !self.data.is_empty() || !self.event.is_empty() {
-                    out.push((std::mem::take(&mut self.event), std::mem::take(&mut self.data)));
+                    out.push((
+                        std::mem::take(&mut self.event),
+                        std::mem::take(&mut self.data),
+                    ));
                 }
             } else if let Some(v) = line.strip_prefix("event:") {
                 self.event = v.trim().to_string();
@@ -628,7 +889,11 @@ impl NdJson {
 /// A provider's error body's message, whatever its shape.
 pub fn error_message(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let m = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).or_else(|| v["message"].as_str()).unwrap_or("");
+    let m = v["error"]["message"]
+        .as_str()
+        .or_else(|| v["error"].as_str())
+        .or_else(|| v["message"].as_str())
+        .unwrap_or("");
     let m = if m.is_empty() { body.trim() } else { m };
     // The shapes are removed from the whole message before it is cut, so
     // that a key across the cut is still known by its shape.
@@ -644,23 +909,53 @@ mod tests {
         let token = "FIXTURE-pat-not-a-real-token-0000";
         let headers = vec![
             ("authorization".to_string(), format!("Bearer {token}")),
-            ("x-snowflake-authorization-token-type".to_string(), "PROGRAMMATIC_ACCESS_TOKEN".to_string()),
+            (
+                "x-snowflake-authorization-token-type".to_string(),
+                "PROGRAMMATIC_ACCESS_TOKEN".to_string(),
+            ),
             ("accept".to_string(), "application/json".to_string()),
         ];
-        record("recorder-test-get", "GET", "https://a.snowflakecomputing.com/api/v2/cortex/models", &headers, None, Some(415), &format!("{{\"message\":\"Invalid input value. null\",\"echo\":\"{token}\"}}"));
+        record(
+            "recorder-test-get",
+            "GET",
+            "https://a.snowflakecomputing.com/api/v2/cortex/models",
+            &headers,
+            None,
+            Some(415),
+            &format!("{{\"message\":\"Invalid input value. null\",\"echo\":\"{token}\"}}"),
+        );
         let got = last_exchange("recorder-test-get").unwrap();
         let text = got.to_string();
         assert!(!text.contains(token), "the token was kept: {text}");
         assert_eq!(got["method"], "GET");
         assert_eq!(got["status"], 415);
         assert!(got["body"].is_null(), "a GET has no body");
-        assert!(!text.contains("content-type"), "a GET has no content type: {text}");
-        assert!(text.contains("Bearer <redacted>") && text.contains("PROGRAMMATIC_ACCESS_TOKEN") && text.contains("Invalid input value. null"), "{text}");
+        assert!(
+            !text.contains("content-type"),
+            "a GET has no content type: {text}"
+        );
+        assert!(
+            text.contains("Bearer <redacted>")
+                && text.contains("PROGRAMMATIC_ACCESS_TOKEN")
+                && text.contains("Invalid input value. null"),
+            "{text}"
+        );
 
-        record("recorder-test-post", "POST", "https://a.snowflakecomputing.com/api/v2/cortex/v1/chat/completions", &headers, Some(&serde_json::json!({ "model": "m" })), None, "(no answer yet)");
+        record(
+            "recorder-test-post",
+            "POST",
+            "https://a.snowflakecomputing.com/api/v2/cortex/v1/chat/completions",
+            &headers,
+            Some(&serde_json::json!({ "model": "m" })),
+            None,
+            "(no answer yet)",
+        );
         let got = last_exchange("recorder-test-post").unwrap();
         assert!(got["status"].is_null() && got["body"]["model"] == "m");
-        assert_eq!(got["headers"][0], serde_json::json!(["content-type", "application/json"]));
+        assert_eq!(
+            got["headers"][0],
+            serde_json::json!(["content-type", "application/json"])
+        );
     }
 
     #[test]
@@ -670,7 +965,14 @@ mod tests {
             let mut sse = Sse::default();
             let mut got = sse.feed(&stream[..cut]);
             got.extend(sse.feed(&stream[cut..]));
-            assert_eq!(got, [("a".to_string(), "{\"x\":1}".to_string()), ("b".to_string(), "line one\nline two".to_string())], "cut at {cut}");
+            assert_eq!(
+                got,
+                [
+                    ("a".to_string(), "{\"x\":1}".to_string()),
+                    ("b".to_string(), "line one\nline two".to_string())
+                ],
+                "cut at {cut}"
+            );
         }
     }
 
@@ -689,12 +991,19 @@ mod tests {
     fn this_computer_is_its_own_names_and_addresses_and_nothing_that_resembles_them() {
         // The cases the page's test reads too: where the question says "on
         // this computer", the request has to stay on it.
-        let cases: Value = serde_json::from_str(include_str!("../../fixtures/this-computer-cases.json")).unwrap();
+        let cases: Value =
+            serde_json::from_str(include_str!("../../fixtures/this-computer-cases.json")).unwrap();
         for here in cases["here"].as_array().unwrap() {
-            assert!(is_this_computer(here.as_str().unwrap()), "{here} is this computer");
+            assert!(
+                is_this_computer(here.as_str().unwrap()),
+                "{here} is this computer"
+            );
         }
         for away in cases["away"].as_array().unwrap() {
-            assert!(!is_this_computer(away.as_str().unwrap()), "{away} is not this computer");
+            assert!(
+                !is_this_computer(away.as_str().unwrap()),
+                "{away} is not this computer"
+            );
         }
     }
 
@@ -705,12 +1014,17 @@ mod tests {
         // Everything else goes the way the system says, a proxy included.
         assert!(!skips_proxies("https://api.anthropic.com/v1/messages"));
         assert!(!skips_proxies("http://192.0.2.10:11434/api/chat"));
-        assert!(client("http://localhost:11434/api/chat").is_ok() && client("https://api.anthropic.com/v1/messages").is_ok());
+        assert!(
+            client("http://localhost:11434/api/chat").is_ok()
+                && client("https://api.anthropic.com/v1/messages").is_ok()
+        );
     }
 
     #[test]
     fn an_error_message_never_carries_a_key() {
-        let m = error_message(r#"{"error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-api03-FIXTUREfixtureFIXTURE"}}"#);
+        let m = error_message(
+            r#"{"error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-api03-FIXTUREfixtureFIXTURE"}}"#,
+        );
         assert!(!m.contains("sk-ant-api03"), "{m}");
     }
 
@@ -718,7 +1032,10 @@ mod tests {
     /// it is too short to be known by its shape.
     #[test]
     fn an_error_message_cut_short_never_carries_a_part_of_a_key() {
-        let body = format!(r#"{{"error":{{"message":"{} sk-ant-api03-FIXTUREfixtureFIXTURE"}}}}"#, "e".repeat(289));
+        let body = format!(
+            r#"{{"error":{{"message":"{} sk-ant-api03-FIXTUREfixtureFIXTURE"}}}}"#,
+            "e".repeat(289)
+        );
         let m = error_message(&body);
         assert!(!m.contains("sk-ant-"), "{m}");
         assert!(m.chars().count() <= 300, "{m}");
@@ -729,13 +1046,28 @@ mod tests {
     #[test]
     fn a_kept_answer_cut_short_never_carries_a_part_of_a_key() {
         let key = "fixture-provider-key-0004";
-        for (pad, secret) in [(KEPT - 8, key), (KEPT - 10, "sk-ant-api03-FIXTUREfixtureFIXTURE")] {
+        for (pad, secret) in [
+            (KEPT - 8, key),
+            (KEPT - 10, "sk-ant-api03-FIXTUREfixtureFIXTURE"),
+        ] {
             let provider = format!("fixture-cut-{pad}");
-            record(&provider, "POST", "https://api.example.invalid/v1", &[("x-api-key".into(), key.into())], None, Some(200), &format!("{}{secret} and more", "r".repeat(pad)));
+            record(
+                &provider,
+                "POST",
+                "https://api.example.invalid/v1",
+                &[("x-api-key".into(), key.into())],
+                None,
+                Some(200),
+                &format!("{}{secret} and more", "r".repeat(pad)),
+            );
             let shown = last_exchange(&provider).expect("kept");
             let response = shown["response"].as_str().unwrap();
             let fragment: String = secret.chars().take(7).collect();
-            assert!(!response.contains(&fragment), "{fragment} kept: {}", &response[response.len().saturating_sub(80)..]);
+            assert!(
+                !response.contains(&fragment),
+                "{fragment} kept: {}",
+                &response[response.len().saturating_sub(80)..]
+            );
             assert!(response.ends_with(&format!("(cut at {KEPT} characters)")));
             assert!(!response.contains("<redacte") || response.contains("<redacted>"));
         }

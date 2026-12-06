@@ -25,18 +25,39 @@ fn save_sw1() -> Value {
 impl Lab {
     /// A tool call through `hub`: a hub of its own is the application
     /// opened again over the same database.
-    async fn call_with(&self, hub: &ChangeHub, tool: &str, arguments: Value) -> corelens_mcp::Outcome {
+    async fn call_with(
+        &self,
+        hub: &ChangeHub,
+        tool: &str,
+        arguments: Value,
+    ) -> corelens_mcp::Outcome {
         let emit = |_: &Activity| {};
         let shown = Arc::clone(&self.shown);
         let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &emit,
+            changes: Some(hub),
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("test-client 1".into()),
+            },
+            app: None,
+        };
         execute(&host, tool, arguments).await
     }
 
     /// Calls `tool`, approving every device of whatever proposal `hub`
     /// shows, until the call ends: a call refused before anything is shown
     /// ends without one.
-    async fn approving_through(&self, hub: &ChangeHub, tool: &str, arguments: Value) -> corelens_mcp::Outcome {
+    async fn approving_through(
+        &self,
+        hub: &ChangeHub,
+        tool: &str,
+        arguments: Value,
+    ) -> corelens_mcp::Outcome {
         let call = self.call_with(hub, tool, arguments);
         tokio::pin!(call);
         let mut decided: Vec<String> = Vec::new();
@@ -56,7 +77,12 @@ impl Lab {
     }
 
     async fn approving(&self, tool: &str, arguments: Value) -> corelens_mcp::Outcome {
-        tokio::time::timeout(Duration::from_secs(60), self.approving_through(&self.hub, tool, arguments)).await.expect("the call ends")
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            self.approving_through(&self.hub, tool, arguments),
+        )
+        .await
+        .expect("the call ends")
     }
 
     /// Waits, while `calls` run, until the stored change's first device
@@ -66,21 +92,49 @@ impl Lab {
         F: Future + Unpin,
         F::Output: std::fmt::Debug,
     {
-        crate::test_wait::while_running(calls, &format!("change {id} to reach {status:?}"), || Some(self.stored(id)).filter(|c| c.targets[0].status == status)).await
+        crate::test_wait::while_running(calls, &format!("change {id} to reach {status:?}"), || {
+            Some(self.stored(id)).filter(|c| c.targets[0].status == status)
+        })
+        .await
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn junos_a_second_change_to_a_device_waiting_on_its_timer_is_refused_at_proposal() {
     let lab = lab_as(FakeKind::Junos).await;
-    let (_, first) = lab.propose_and(junos_label_failing_verification(), all).await;
-    assert_eq!(first.targets[0].status, TargetStatus::DeviceRollingBack, "{}", first.targets[0].message);
+    let (_, first) = lab
+        .propose_and(junos_label_failing_verification(), all)
+        .await;
+    assert_eq!(
+        first.targets[0].status,
+        TargetStatus::DeviceRollingBack,
+        "{}",
+        first.targets[0].message
+    );
     let (shown, mark) = (lab.shown.lock().unwrap().len(), lab.dev.asked().len());
-    let out = lab.approving("propose_config_change", junos_second_change()).await;
-    assert!(out.is_error && out.text.contains(HELD) && out.text.contains(&first.id), "{}", out.text);
-    assert_eq!(lab.dev.asked().len(), mark, "nothing was dialled: {:?}", lab.asked_since(mark));
-    assert!(lab.dev.unconfirmed(), "the waiting commit is confirmed by nobody");
-    assert_eq!(lab.shown.lock().unwrap().len(), shown, "nothing was put to the engineer");
+    let out = lab
+        .approving("propose_config_change", junos_second_change())
+        .await;
+    assert!(
+        out.is_error && out.text.contains(HELD) && out.text.contains(&first.id),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        lab.dev.asked().len(),
+        mark,
+        "nothing was dialled: {:?}",
+        lab.asked_since(mark)
+    );
+    assert!(
+        lab.dev.unconfirmed(),
+        "the waiting commit is confirmed by nobody"
+    );
+    assert_eq!(
+        lab.shown.lock().unwrap().len(),
+        shown,
+        "nothing was put to the engineer"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -88,12 +142,30 @@ async fn ios_a_save_of_a_device_waiting_on_its_revert_timer_is_refused_at_propos
     let lab = lab_as(FakeKind::IosWithArchive).await;
     let startup = lab.dev.startup();
     let (_, first) = lab.propose_and(ios_failing_verification(), all).await;
-    assert_eq!(first.targets[0].status, TargetStatus::DeviceRollingBack, "{}", first.targets[0].message);
+    assert_eq!(
+        first.targets[0].status,
+        TargetStatus::DeviceRollingBack,
+        "{}",
+        first.targets[0].message
+    );
     let mark = lab.dev.asked().len();
     let out = lab.approving("propose_save_config", save_sw1()).await;
-    assert!(out.is_error && out.text.contains(HELD) && out.text.contains(&first.id), "{}", out.text);
-    assert_eq!(lab.dev.asked().len(), mark, "nothing was dialled: {:?}", lab.asked_since(mark));
-    assert_eq!(lab.dev.startup(), startup, "the waiting change is not saved");
+    assert!(
+        out.is_error && out.text.contains(HELD) && out.text.contains(&first.id),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        lab.dev.asked().len(),
+        mark,
+        "nothing was dialled: {:?}",
+        lab.asked_since(mark)
+    );
+    assert_eq!(
+        lab.dev.startup(),
+        startup,
+        "the waiting change is not saved"
+    );
 }
 
 // Held is read from the record, so the application opened again over the
@@ -101,11 +173,23 @@ async fn ios_a_save_of_a_device_waiting_on_its_revert_timer_is_refused_at_propos
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restart_a_device_waiting_on_its_timer_is_still_held() {
     let lab = lab_as(FakeKind::Junos).await;
-    let (_, first) = lab.propose_and(junos_label_failing_verification(), all).await;
-    assert_eq!(first.targets[0].status, TargetStatus::DeviceRollingBack, "{}", first.targets[0].message);
+    let (_, first) = lab
+        .propose_and(junos_label_failing_verification(), all)
+        .await;
+    assert_eq!(
+        first.targets[0].status,
+        TargetStatus::DeviceRollingBack,
+        "{}",
+        first.targets[0].message
+    );
     let reopened = ChangeHub::default();
     let mark = lab.dev.asked().len();
-    let out = tokio::time::timeout(Duration::from_secs(60), lab.approving_through(&reopened, "propose_config_change", junos_second_change())).await.expect("the call ends");
+    let out = tokio::time::timeout(
+        Duration::from_secs(60),
+        lab.approving_through(&reopened, "propose_config_change", junos_second_change()),
+    )
+    .await
+    .expect("the call ends");
     assert!(out.is_error && out.text.contains(HELD), "{}", out.text);
     assert_eq!(lab.dev.asked().len(), mark, "{:?}", lab.asked_since(mark));
     assert!(lab.dev.unconfirmed());
@@ -118,22 +202,54 @@ async fn after_a_restart_a_device_waiting_on_its_timer_is_still_held() {
 async fn a_save_approved_while_the_device_waits_on_its_revert_timer_writes_nothing() {
     let lab = lab_as(FakeKind::IosWithArchive).await;
     let startup = lab.dev.startup();
-    let calls = async { tokio::join!(lab.call("propose_config_change", ios_failing_verification()), lab.call("propose_save_config", save_sw1())) };
+    let calls = async {
+        tokio::join!(
+            lab.call("propose_config_change", ios_failing_verification()),
+            lab.call("propose_save_config", save_sw1())
+        )
+    };
     tokio::pin!(calls);
-    let (change, save) = crate::test_wait::while_running(&mut calls, "the change and the save to be shown", || {
-        let both = lab.shown.lock().unwrap().iter().filter(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id)).cloned().collect::<Vec<_>>();
-        let id = |kind: Kind| both.iter().find(|c| c.kind == kind).map(|c| c.id.clone());
-        id(Kind::Change).zip(id(Kind::Save))
-    })
-    .await;
-    decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &["SW1".into()], None).unwrap();
-    lab.until_stored(&mut calls, &change, TargetStatus::DeviceRollingBack).await;
+    let (change, save) =
+        crate::test_wait::while_running(&mut calls, "the change and the save to be shown", || {
+            let both = lab
+                .shown
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let id = |kind: Kind| both.iter().find(|c| c.kind == kind).map(|c| c.id.clone());
+            id(Kind::Change).zip(id(Kind::Save))
+        })
+        .await;
+    decide_as_operator(
+        &lab.state,
+        &lab.hub,
+        &change,
+        vec![0],
+        &["SW1".into()],
+        None,
+    )
+    .unwrap();
+    lab.until_stored(&mut calls, &change, TargetStatus::DeviceRollingBack)
+        .await;
     let mark = lab.dev.asked().len();
     decide_as_operator(&lab.state, &lab.hub, &save, vec![0], &[], None).unwrap();
     let (_, saved) = calls.await;
-    assert_eq!(lab.dev.startup(), startup, "the waiting change is not saved: {}", saved.text);
+    assert_eq!(
+        lab.dev.startup(),
+        startup,
+        "the waiting change is not saved: {}",
+        saved.text
+    );
     let asked = lab.asked_since(mark);
-    assert!(!asked.iter().any(|a| a == "write memory" || a.contains("startup-config")), "{asked:?}");
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a == "write memory" || a.contains("startup-config")),
+        "{asked:?}"
+    );
     let t = &lab.stored(&save).targets[0];
     assert_eq!(t.status, TargetStatus::SaveFailed, "{}", t.message);
     assert!(t.message.contains(HELD), "{}", t.message);
@@ -146,18 +262,45 @@ async fn a_save_approved_while_the_device_waits_on_its_revert_timer_writes_nothi
 // theirs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confirm_waiting_from_elsewhere_stops_an_approved_change_before_anything_is_written() {
-    for (kind, args, status_read) in [(FakeKind::Junos, junos_second_change(), "show system commit"), (FakeKind::IosWithArchive, description_on_spare(), "show archive config rollback timer")] {
+    for (kind, args, status_read) in [
+        (FakeKind::Junos, junos_second_change(), "show system commit"),
+        (
+            FakeKind::IosWithArchive,
+            description_on_spare(),
+            "show archive config rollback timer",
+        ),
+    ] {
         let lab = lab_as(kind).await;
         lab.dev.pending_confirm_elsewhere();
         let running = lab.dev.running();
         let out = lab.approving("propose_config_change", args).await;
-        let c = store::list(&lab.state.db.lock().unwrap(), None, 1).unwrap().remove(0);
+        let c = store::list(&lab.state.db.lock().unwrap(), None, 1)
+            .unwrap()
+            .remove(0);
         let t = &c.targets[0];
-        assert_eq!(t.status, TargetStatus::PushFailed, "{kind:?}: {} {}", t.message, out.text);
-        assert!(t.message.starts_with("Nothing was changed") && t.message.contains(status_read), "{kind:?}: {}", t.message);
+        assert_eq!(
+            t.status,
+            TargetStatus::PushFailed,
+            "{kind:?}: {} {}",
+            t.message,
+            out.text
+        );
+        assert!(
+            t.message.starts_with("Nothing was changed") && t.message.contains(status_read),
+            "{kind:?}: {}",
+            t.message
+        );
         let asked = lab.dev.asked();
-        assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("commit") || a.starts_with("copy")), "{kind:?}: only reads: {asked:?}");
-        assert!(asked.iter().any(|a| a == status_read), "{kind:?}: {asked:?}");
+        assert!(
+            !asked.iter().any(|a| a.starts_with("configure")
+                || a.starts_with("commit")
+                || a.starts_with("copy")),
+            "{kind:?}: only reads: {asked:?}"
+        );
+        assert!(
+            asked.iter().any(|a| a == status_read),
+            "{kind:?}: {asked:?}"
+        );
         assert_eq!(lab.dev.running(), running);
         assert!(lab.dev.unconfirmed(), "{kind:?}: theirs still waits");
     }
@@ -170,11 +313,27 @@ async fn a_save_with_a_revert_timer_waiting_from_elsewhere_writes_nothing() {
     lab.dev.pending_confirm_elsewhere();
     let startup = lab.dev.startup();
     let out = lab.approving("propose_save_config", save_sw1()).await;
-    let c = store::list(&lab.state.db.lock().unwrap(), None, 1).unwrap().remove(0);
+    let c = store::list(&lab.state.db.lock().unwrap(), None, 1)
+        .unwrap()
+        .remove(0);
     let t = &c.targets[0];
-    assert_eq!(t.status, TargetStatus::SaveFailed, "{} {}", t.message, out.text);
-    assert!(t.message.contains("show archive config rollback timer"), "{}", t.message);
-    assert!(!lab.dev.asked().iter().any(|a| a == "write memory"), "{:?}", lab.dev.asked());
+    assert_eq!(
+        t.status,
+        TargetStatus::SaveFailed,
+        "{} {}",
+        t.message,
+        out.text
+    );
+    assert!(
+        t.message.contains("show archive config rollback timer"),
+        "{}",
+        t.message
+    );
+    assert!(
+        !lab.dev.asked().iter().any(|a| a == "write memory"),
+        "{:?}",
+        lab.dev.asked()
+    );
     assert_eq!(lab.dev.startup(), startup);
 }
 
@@ -184,7 +343,9 @@ async fn a_save_with_a_revert_timer_waiting_from_elsewhere_writes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_cut_off_while_its_timer_ran_keeps_the_device_held_until_it_is_read() {
     let lab = lab_as(FakeKind::Junos).await;
-    let (_, first) = lab.propose_and(junos_label_failing_verification(), all).await;
+    let (_, first) = lab
+        .propose_and(junos_label_failing_verification(), all)
+        .await;
     {
         let conn = lab.state.db.lock().unwrap();
         let mut c = store::get(&conn, &first.id).unwrap().unwrap();
@@ -197,12 +358,24 @@ async fn a_change_cut_off_while_its_timer_ran_keeps_the_device_held_until_it_is_
     assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
     assert!(t.message.contains("Read it now"), "{}", t.message);
     let reopened = ChangeHub::default();
-    let out = tokio::time::timeout(Duration::from_secs(60), lab.approving_through(&reopened, "propose_config_change", junos_second_change())).await.expect("the call ends");
+    let out = tokio::time::timeout(
+        Duration::from_secs(60),
+        lab.approving_through(&reopened, "propose_config_change", junos_second_change()),
+    )
+    .await
+    .expect("the call ends");
     assert!(out.is_error && out.text.contains(HELD), "{}", out.text);
     // Read, the device is settled and takes changes again.
     lab.dev.expire_confirm();
     let read = lab.read_back(&first.id, 0).await;
-    assert_eq!(read.targets[0].status, TargetStatus::RolledBack, "{}", read.targets[0].message);
-    let out = lab.approving("propose_config_change", junos_second_change()).await;
+    assert_eq!(
+        read.targets[0].status,
+        TargetStatus::RolledBack,
+        "{}",
+        read.targets[0].message
+    );
+    let out = lab
+        .approving("propose_config_change", junos_second_change())
+        .await;
     assert!(!out.is_error, "{}", out.text);
 }

@@ -37,8 +37,8 @@ use corelens_impact::edits::{self, ChangeSweep, ProposedLine};
 use corelens_impact::paths::{CitedPath, Down, Flow, FlowImpact, Origin};
 use corelens_impact::sweep::{self, LostPrefix, Sweep};
 use corelens_impact::Cite;
-use corelens_topology::identity::name_key;
 use corelens_path::walk::{DownLink, Ending};
+use corelens_topology::identity::name_key;
 
 use crate::cite::AtKind;
 use crate::collection_db as cdb;
@@ -84,10 +84,22 @@ struct Clock {
 impl Clock {
     fn cite(self, c: &Cite) -> Cited {
         if let Some(line) = c.command.strip_prefix(edits::PROPOSED) {
-            return Cited { device: c.device.clone(), command: line.to_string(), at: None, when: "proposed, not collected".into(), proposed: true };
+            return Cited {
+                device: c.device.clone(),
+                command: line.to_string(),
+                at: None,
+                when: "proposed, not collected".into(),
+                proposed: true,
+            };
         }
         let at = self.imported_at.unwrap_or(c.ran_at);
-        Cited { device: c.device.clone(), command: c.command.clone(), at: Some(at), when: crate::mcp::audit_time(at), proposed: false }
+        Cited {
+            device: c.device.clone(),
+            command: c.command.clone(),
+            at: Some(at),
+            when: crate::mcp::audit_time(at),
+            proposed: false,
+        }
     }
 }
 
@@ -252,16 +264,25 @@ pub(crate) struct Failure {
 }
 
 /// The run asked for, which must be the project's, or its newest.
-fn run_of(state: &AppState, project_id: &str, asked: Option<&str>) -> Result<cdb::RunSummary, String> {
+fn run_of(
+    state: &AppState,
+    project_id: &str,
+    asked: Option<&str>,
+) -> Result<cdb::RunSummary, String> {
     let runs = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         cdb::list_runs(&conn, project_id).map_err(|e| e.to_string())?
     };
     match asked.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => runs.into_iter().find(|r| r.id == id).ok_or_else(|| format!("{id} is not a collection run of the open project.")),
+        Some(id) => runs
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("{id} is not a collection run of the open project.")),
         None => {
             let newest = crate::collection::newest_run(state, project_id)?.ok_or("The open project has no collection run to model a failure over. The engineer collects first (Discover → Collect).")?;
-            runs.into_iter().find(|r| r.id == newest).ok_or_else(|| "The newest collection run could not be read.".to_string())
+            runs.into_iter()
+                .find(|r| r.id == newest)
+                .ok_or_else(|| "The newest collection run could not be read.".to_string())
         }
     }
 }
@@ -269,9 +290,15 @@ fn run_of(state: &AppState, project_id: &str, asked: Option<&str>) -> Result<cdb
 /// The failure swept over the run: names refused with what they could be,
 /// the project's flows of interest and those named re-traced, the answer
 /// made safe part by part.
-pub(crate) fn failure(state: &AppState, project_id: &str, ask: &Failure) -> Result<WhatIfAnswer, String> {
+pub(crate) fn failure(
+    state: &AppState,
+    project_id: &str,
+    ask: &Failure,
+) -> Result<WhatIfAnswer, String> {
     if ask.down_devices.is_empty() && ask.down_links.is_empty() {
-        return Err("A failure needs something taken down: down_devices, down_links or both.".into());
+        return Err(
+            "A failure needs something taken down: down_devices, down_links or both.".into(),
+        );
     }
     // Read before the database is held: it holds the database itself.
     let secrets = crate::mcp::vault_secrets(state);
@@ -281,23 +308,64 @@ pub(crate) fn failure(state: &AppState, project_id: &str, ask: &Failure) -> Resu
         impact_source::load(&conn, &run.id).map_err(|e| e.to_string())?
     };
     if source.net.boxes.is_empty() {
-        return Err(format!("Collection run {} reached no device, so there is nothing to model a failure over.", run.id));
+        return Err(format!(
+            "Collection run {} reached no device, so there is nothing to model a failure over.",
+            run.id
+        ));
     }
-    let request = corelens_path::Request { down_devices: ask.down_devices.clone(), down_links: ask.down_links.clone(), ..Default::default() };
+    let request = corelens_path::Request {
+        down_devices: ask.down_devices.clone(),
+        down_links: ask.down_links.clone(),
+        ..Default::default()
+    };
     crate::collection::known_down(&source.net, &run.id, &request)?;
     // Names as the run gives them.
-    let named = |n: &str| source.net.find_box(n).map(|b| source.net.boxes[b].name.clone()).unwrap_or_else(|| n.trim().to_string());
+    let named = |n: &str| {
+        source
+            .net
+            .find_box(n)
+            .map(|b| source.net.boxes[b].name.clone())
+            .unwrap_or_else(|| n.trim().to_string())
+    };
     let down = Down {
         devices: ask.down_devices.iter().map(|d| named(d)).collect(),
-        links: ask.down_links.iter().map(|l| DownLink { device: named(&l.device), interface: l.interface.trim().to_string() }).collect(),
+        links: ask
+            .down_links
+            .iter()
+            .map(|l| DownLink {
+                device: named(&l.device),
+                interface: l.interface.trim().to_string(),
+            })
+            .collect(),
         not_modelled: Vec::new(),
     };
-    let proposal: Vec<Flow> = ask.flows.iter().map(FlowArg::flow).collect::<Result<_, _>>()?;
+    let proposal: Vec<Flow> = ask
+        .flows
+        .iter()
+        .map(FlowArg::flow)
+        .collect::<Result<_, _>>()?;
     let flows = impact_source::flows_of_interest(state, project_id, &proposal);
     let swept = sweep::sweep(&source.net, &source.run, &down, &flows);
-    let at_kind = if run.source == "import" { AtKind::Import } else { AtKind::Reply };
-    let clock = Clock { imported_at: (at_kind == AtKind::Import).then_some(run.started_ms) };
-    gated(answer(&swept, RunSeen { id: run.id.clone(), source: run.source.clone(), times: crate::timetravel::times_of(at_kind) }, clock), &secrets)
+    let at_kind = if run.source == "import" {
+        AtKind::Import
+    } else {
+        AtKind::Reply
+    };
+    let clock = Clock {
+        imported_at: (at_kind == AtKind::Import).then_some(run.started_ms),
+    };
+    gated(
+        answer(
+            &swept,
+            RunSeen {
+                id: run.id.clone(),
+                source: run.source.clone(),
+                times: crate::timetravel::times_of(at_kind),
+            },
+            clock,
+        ),
+        &secrets,
+    )
 }
 
 /// A proposed change as it is asked: the device, its lines as they would
@@ -316,32 +384,57 @@ const MAX_LINES: usize = 64;
 /// The platform a run names a device's catalog by (`cisco_ios`).
 fn platform_of(os: Option<&str>) -> Option<Platform> {
     let os = os?;
-    Platform::ALL.iter().copied().find(|p| verify::catalog_of(*p).is_some_and(|c| c.os == os))
+    Platform::ALL
+        .iter()
+        .copied()
+        .find(|p| verify::catalog_of(*p).is_some_and(|c| c.os == os))
 }
 
 /// The change's lines applied to the run's model: the device refused with
 /// what it could be, its lines read against the configuration the run kept
 /// of it, the project's flows of interest and those named traced over the
 /// model before and after, the answer made safe part by part.
-pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Result<WhatIfAnswer, String> {
-    let lines: Vec<String> = ask.lines.iter().filter(|l| !l.trim().is_empty()).cloned().collect();
+pub(crate) fn change(
+    state: &AppState,
+    project_id: &str,
+    ask: &Proposed,
+) -> Result<WhatIfAnswer, String> {
+    let lines: Vec<String> = ask
+        .lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .cloned()
+        .collect();
     if ask.device.trim().is_empty() || lines.is_empty() {
         return Err("A change needs the device it is for and its lines.".into());
     }
     if lines.len() > MAX_LINES {
-        return Err(format!("A change is modelled with at most {MAX_LINES} lines."));
+        return Err(format!(
+            "A change is modelled with at most {MAX_LINES} lines."
+        ));
     }
-    if lines.iter().any(|l| l.chars().any(|c| c.is_control() && c != '\t')) {
-        return Err("A change's lines are printable text, one line each, with no control character.".into());
+    if lines
+        .iter()
+        .any(|l| l.chars().any(|c| c.is_control() && c != '\t'))
+    {
+        return Err(
+            "A change's lines are printable text, one line each, with no control character.".into(),
+        );
     }
     let secrets = crate::mcp::vault_secrets(state);
     let run = run_of(state, project_id, ask.run_id.as_deref())?;
     let (source, input) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        (impact_source::load(&conn, &run.id).map_err(|e| e.to_string())?, cdb::topology_input(&conn, &run.id).map_err(|e| e.to_string())?)
+        (
+            impact_source::load(&conn, &run.id).map_err(|e| e.to_string())?,
+            cdb::topology_input(&conn, &run.id).map_err(|e| e.to_string())?,
+        )
     };
     if source.net.boxes.is_empty() {
-        return Err(format!("Collection run {} reached no device, so there is nothing to apply a change to.", run.id));
+        return Err(format!(
+            "Collection run {} reached no device, so there is nothing to apply a change to.",
+            run.id
+        ));
     }
     let Some(b) = source.net.find_box(&ask.device) else {
         let names: Vec<String> = source.net.boxes.iter().map(|b| b.name.clone()).collect();
@@ -349,9 +442,14 @@ pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Resu
     };
     let name = source.net.boxes[b].name.clone();
     let platform = platform_of(source.run.device(&name).and_then(|d| d.os.as_deref()));
-    let in_run = source.devices.iter().find(|d| name_key(&d.name) == name_key(&name));
+    let in_run = source
+        .devices
+        .iter()
+        .find(|d| name_key(&d.name) == name_key(&name));
     let running = match (platform, in_run) {
-        (Some(p), Some(d)) if p != Platform::CiscoAsa => impact_source::kept_running(state, &source, d, p)?,
+        (Some(p), Some(d)) if p != Platform::CiscoAsa => {
+            impact_source::kept_running(state, &source, d, p)?
+        }
         _ => None,
     };
     let proposed: Vec<ProposedLine> = match (platform, running) {
@@ -361,13 +459,20 @@ pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Resu
         (Some(p), Some(running)) => {
             let mapped = objects::map_lines(p, &name, &running, &lines);
             edits::lines_of(mapped.into_iter().map(|m| match m {
-                objects::Mapped::Touched { block, line, touched, .. } => (block, line, Some(touched)),
+                objects::Mapped::Touched {
+                    block,
+                    line,
+                    touched,
+                    ..
+                } => (block, line, Some(touched)),
                 objects::Mapped::Unknown { block, line, .. } => (block, line, None),
             }))
             .into_iter()
             .map(|mut l| {
                 if l.touched.is_empty() {
-                    l.unread = Some("Corelens does not read what this line touches on this platform.".into());
+                    l.unread = Some(
+                        "Corelens does not read what this line touches on this platform.".into(),
+                    );
                 }
                 l
             })
@@ -378,21 +483,52 @@ pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Resu
                 Some(_) => format!("Collection run {} kept no running configuration of {name}, so the lines cannot be read against it.", run.id),
                 None => format!("Corelens reads no configuration lines for {name}'s platform."),
             };
-            lines.iter().map(|l| ProposedLine { line: l.trim().to_string(), unread: Some(why.clone()), ..ProposedLine::default() }).collect()
+            lines
+                .iter()
+                .map(|l| ProposedLine {
+                    line: l.trim().to_string(),
+                    unread: Some(why.clone()),
+                    ..ProposedLine::default()
+                })
+                .collect()
         }
     };
-    let asked: Vec<Flow> = ask.flows.iter().map(FlowArg::flow).collect::<Result<_, _>>()?;
+    let asked: Vec<Flow> = ask
+        .flows
+        .iter()
+        .map(FlowArg::flow)
+        .collect::<Result<_, _>>()?;
     let flows = impact_source::flows_of_interest(state, project_id, &asked);
     let modelled = edits::change(&input, &source.run, &name, &proposed, &flows);
-    let at_kind = if run.source == "import" { AtKind::Import } else { AtKind::Reply };
-    let clock = Clock { imported_at: (at_kind == AtKind::Import).then_some(run.started_ms) };
-    gated(change_answer(&modelled, RunSeen { id: run.id.clone(), source: run.source.clone(), times: crate::timetravel::times_of(at_kind) }, clock), &secrets)
+    let at_kind = if run.source == "import" {
+        AtKind::Import
+    } else {
+        AtKind::Reply
+    };
+    let clock = Clock {
+        imported_at: (at_kind == AtKind::Import).then_some(run.started_ms),
+    };
+    gated(
+        change_answer(
+            &modelled,
+            RunSeen {
+                id: run.id.clone(),
+                source: run.source.clone(),
+                times: crate::timetravel::times_of(at_kind),
+            },
+            clock,
+        ),
+        &secrets,
+    )
 }
 
 /// An access-list entry as the run's own reader of an ASA's access lists
 /// reads it: the columns of its row in the firewall policy table.
 fn read_ace(entry: &str) -> Option<std::collections::BTreeMap<String, String>> {
-    let row = corelens_collect::readers::read("asa_access_list", entry).ok()?.into_iter().next()?;
+    let row = corelens_collect::readers::read("asa_access_list", entry)
+        .ok()?
+        .into_iter()
+        .next()?;
     Some(corelens_collect::tables::normalise("fw_policy", &row).columns)
 }
 
@@ -429,7 +565,10 @@ fn answer(s: &Sweep, run: RunSeen, clock: Clock) -> WhatIfAnswer {
         change: None,
         run,
         cited_to: "command".into(),
-        down: DownSeen { devices: s.down.devices.clone(), links: s.down.links.clone() },
+        down: DownSeen {
+            devices: s.down.devices.clone(),
+            links: s.down.links.clone(),
+        },
         prefixes: s.prefixes.iter().map(|p| prefix_seen(p, clock)).collect(),
         flows: s.flows.iter().map(|f| flow_seen(f, clock)).collect(),
         withheld: Vec::new(),
@@ -461,7 +600,12 @@ fn put_strings(v: &mut Value, it: &mut impl Iterator<Item = String>) {
 
 /// The part's strings made safe together, or the line that says it was
 /// withheld, naming it by `label` made safe or else by `fallback`.
-pub(crate) fn clean(parts: &mut [Value], label: &str, fallback: &str, secrets: &redact::Secrets) -> Option<String> {
+pub(crate) fn clean(
+    parts: &mut [Value],
+    label: &str,
+    fallback: &str,
+    secrets: &redact::Secrets,
+) -> Option<String> {
     let mut texts = Vec::new();
     for p in parts.iter() {
         strings_of(p, &mut texts);
@@ -473,7 +617,9 @@ pub(crate) fn clean(parts: &mut [Value], label: &str, fallback: &str, secrets: &
             Some(s) if !s.withheld => s.text,
             _ => fallback.to_string(),
         };
-        return Some(format!("withheld: {name} held something that looks like a secret"));
+        return Some(format!(
+            "withheld: {name} held something that looks like a secret"
+        ));
     }
     let mut it = out.into_iter().map(|s| s.text);
     for p in parts.iter_mut() {
@@ -491,19 +637,29 @@ fn gated(mut a: WhatIfAnswer, secrets: &redact::Secrets) -> Result<WhatIfAnswer,
     let mut withheld = Vec::new();
     if let Some(c) = a.change.as_mut() {
         let mut head = [Value::String(c.device.clone())];
-        if let Some(line) = clean(&mut head, "the device the change is for", "the device the change is for", secrets) {
+        if let Some(line) = clean(
+            &mut head,
+            "the device the change is for",
+            "the device the change is for",
+            secrets,
+        ) {
             return Err(line);
         }
         c.device = head[0].as_str().unwrap_or_default().to_string();
         // A proposed line is the engineer's own text: one that held anything
         // to take out is withheld whole rather than shown with a hole in it.
-        for (n, part) in [("a line of the change", &mut c.edits), ("a route the change moves", &mut c.routes)] {
+        for (n, part) in [
+            ("a line of the change", &mut c.edits),
+            ("a route the change moves", &mut c.routes),
+        ] {
             let parts = std::mem::take(part);
             for p in parts {
                 let mut one = [p.clone()];
                 match clean(&mut one, n, n, secrets) {
                     None if one[0] == p => part.extend(one),
-                    _ => withheld.push(format!("withheld: {n} held something that looks like a secret")),
+                    _ => withheld.push(format!(
+                        "withheld: {n} held something that looks like a secret"
+                    )),
                 }
             }
         }
@@ -512,7 +668,11 @@ fn gated(mut a: WhatIfAnswer, secrets: &redact::Secrets) -> Result<WhatIfAnswer,
     let mut i = 0;
     while i < a.prefixes.len() {
         let device = a.prefixes[i]["device"].as_str().unwrap_or("").to_string();
-        let n = a.prefixes[i..].iter().take_while(|p| p["device"].as_str() == Some(device.as_str())).count().max(1);
+        let n = a.prefixes[i..]
+            .iter()
+            .take_while(|p| p["device"].as_str() == Some(device.as_str()))
+            .count()
+            .max(1);
         let mut part: Vec<Value> = a.prefixes[i..i + n].to_vec();
         match clean(&mut part, &device, "a device", secrets) {
             Some(line) => withheld.push(line),
@@ -523,7 +683,11 @@ fn gated(mut a: WhatIfAnswer, secrets: &redact::Secrets) -> Result<WhatIfAnswer,
     a.prefixes = prefixes;
     let flows = std::mem::take(&mut a.flows);
     for f in flows {
-        let label = format!("the flow from {} to {}", f["from"].as_str().unwrap_or(""), f["to"].as_str().unwrap_or(""));
+        let label = format!(
+            "the flow from {} to {}",
+            f["from"].as_str().unwrap_or(""),
+            f["to"].as_str().unwrap_or("")
+        );
         let mut part = [f];
         match clean(&mut part, &label, "a flow", secrets) {
             Some(line) => withheld.push(line),
@@ -531,7 +695,12 @@ fn gated(mut a: WhatIfAnswer, secrets: &redact::Secrets) -> Result<WhatIfAnswer,
         }
     }
     let mut down = [serde_json::to_value(&a.down).map_err(|e| e.to_string())?];
-    if let Some(line) = clean(&mut down, "what was taken down", "what was taken down", secrets) {
+    if let Some(line) = clean(
+        &mut down,
+        "what was taken down",
+        "what was taken down",
+        secrets,
+    ) {
         return Err(line);
     }
     a.down = serde_json::from_value(down[0].take()).map_err(|e| e.to_string())?;
@@ -567,16 +736,29 @@ pub struct FlowArg {
 impl FlowArg {
     fn flow(&self) -> Result<Flow, String> {
         let base = Flow::new(self.from.trim(), self.to.trim(), Origin::Proposal);
-        let Some(service) = self.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { return Ok(base) };
+        let Some(service) = self
+            .service
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(base);
+        };
         let (protocol, port) = match service.split_once('/') {
             Some((p, n)) => (p, Some(n.trim().parse::<u16>().map_err(|_| format!("A flow's service is a protocol and a port number, as tcp/443, not \"{service}\"."))?)),
             None => (service, None),
         };
         let protocol = protocol.trim().to_ascii_lowercase();
         if !matches!(protocol.as_str(), "tcp" | "udp" | "icmp" | "sctp") {
-            return Err(format!("A flow's protocol is tcp, udp, icmp or sctp, not \"{protocol}\"."));
+            return Err(format!(
+                "A flow's protocol is tcp, udp, icmp or sctp, not \"{protocol}\"."
+            ));
         }
-        Ok(Flow { protocol: Some(protocol), port, ..base })
+        Ok(Flow {
+            protocol: Some(protocol),
+            port,
+            ..base
+        })
     }
 }
 
@@ -609,7 +791,11 @@ const ANSWER_CHARS: usize = corelens_mcp::tools::MAX_RESULT_CHARS * 5 / 6;
 /// each in its order for as many as fit, with how many there were of each
 /// and how to ask for the rest. What is left out is never a part of one.
 fn fitted(mut a: WhatIfAnswer) -> String {
-    let size = |a: &WhatIfAnswer| serde_json::to_string(a).map(|t| t.len()).unwrap_or(usize::MAX);
+    let size = |a: &WhatIfAnswer| {
+        serde_json::to_string(a)
+            .map(|t| t.len())
+            .unwrap_or(usize::MAX)
+    };
     if size(&a) <= ANSWER_CHARS {
         return serde_json::to_string(&a).unwrap_or_default();
     }
@@ -673,25 +859,66 @@ fn fitted(mut a: WhatIfAnswer) -> String {
 
 /// The `what_if` tool: `failure` or `change` over the open project's
 /// newest collection run, or the one named.
-pub(crate) fn what_if_tool(state: &AppState, project_id: &str, arguments: &Value) -> Result<String, String> {
+pub(crate) fn what_if_tool(
+    state: &AppState,
+    project_id: &str,
+    arguments: &Value,
+) -> Result<String, String> {
     let a: WhatIfArgs = crate::mcp::tools::args("what_if", arguments)?;
-    if a.flows.len() > 12 || a.down_devices.len() > 64 || a.down_links.len() > 64 || a.lines.len() > MAX_LINES {
-        return Err(format!("what_if: at most 64 devices, 64 links, {MAX_LINES} lines and 12 flows."));
+    if a.flows.len() > 12
+        || a.down_devices.len() > 64
+        || a.down_links.len() > 64
+        || a.lines.len() > MAX_LINES
+    {
+        return Err(format!(
+            "what_if: at most 64 devices, 64 links, {MAX_LINES} lines and 12 flows."
+        ));
     }
     match a.op.as_str() {
         "failure" if a.on.is_none() && a.lines.is_empty() => {}
-        "failure" => return Err("what_if: failure takes down_devices and down_links; on and lines are for change.".into()),
+        "failure" => {
+            return Err(
+                "what_if: failure takes down_devices and down_links; on and lines are for change."
+                    .into(),
+            )
+        }
         "change" if a.down_devices.is_empty() && a.down_links.is_empty() => {
-            let ask = Proposed { run_id: a.run_id, device: a.on.unwrap_or_default().trim().to_string(), lines: a.lines, flows: a.flows };
+            let ask = Proposed {
+                run_id: a.run_id,
+                device: a.on.unwrap_or_default().trim().to_string(),
+                lines: a.lines,
+                flows: a.flows,
+            };
             return change(state, project_id, &ask).map(fitted);
         }
-        "change" => return Err("what_if: change takes on and lines; down_devices and down_links are for failure.".into()),
-        other => return Err(format!("what_if: op is failure or change, not \"{other}\".")),
+        "change" => {
+            return Err(
+                "what_if: change takes on and lines; down_devices and down_links are for failure."
+                    .into(),
+            )
+        }
+        other => {
+            return Err(format!(
+                "what_if: op is failure or change, not \"{other}\"."
+            ))
+        }
     }
     let ask = Failure {
         run_id: a.run_id,
-        down_devices: a.down_devices.into_iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect(),
-        down_links: a.down_links.into_iter().map(|l| DownLink { device: l.target.trim().to_string(), interface: l.interface.trim().to_string() }).collect(),
+        down_devices: a
+            .down_devices
+            .into_iter()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect(),
+        down_links: a
+            .down_links
+            .into_iter()
+            .map(|l| DownLink {
+                device: l.target.trim().to_string(),
+                interface: l.interface.trim().to_string(),
+            })
+            .collect(),
         flows: a.flows,
     };
     failure(state, project_id, &ask).map(fitted)
@@ -699,17 +926,49 @@ pub(crate) fn what_if_tool(state: &AppState, project_id: &str, arguments: &Value
 
 /// A failure over a run of the open project, for the page.
 #[tauri::command(async)]
-pub fn whatif_failure(state: State<'_, AppState>, project_id: String, run_id: Option<String>, down_devices: Vec<String>, down_links: Vec<DownLink>, flows: Option<Vec<FlowArg>>) -> Result<WhatIfAnswer, String> {
+pub fn whatif_failure(
+    state: State<'_, AppState>,
+    project_id: String,
+    run_id: Option<String>,
+    down_devices: Vec<String>,
+    down_links: Vec<DownLink>,
+    flows: Option<Vec<FlowArg>>,
+) -> Result<WhatIfAnswer, String> {
     crate::commands::not_another_project(&state, &project_id)?;
-    failure(&state, &project_id, &Failure { run_id, down_devices, down_links, flows: flows.unwrap_or_default() })
+    failure(
+        &state,
+        &project_id,
+        &Failure {
+            run_id,
+            down_devices,
+            down_links,
+            flows: flows.unwrap_or_default(),
+        },
+    )
 }
 
 /// A proposed change applied to a run of the open project's model, for
 /// the page. Nothing is sent to the device.
 #[tauri::command(async)]
-pub fn whatif_change(state: State<'_, AppState>, project_id: String, run_id: Option<String>, device: String, lines: Vec<String>, flows: Option<Vec<FlowArg>>) -> Result<WhatIfAnswer, String> {
+pub fn whatif_change(
+    state: State<'_, AppState>,
+    project_id: String,
+    run_id: Option<String>,
+    device: String,
+    lines: Vec<String>,
+    flows: Option<Vec<FlowArg>>,
+) -> Result<WhatIfAnswer, String> {
     crate::commands::not_another_project(&state, &project_id)?;
-    change(&state, &project_id, &Proposed { run_id, device, lines, flows: flows.unwrap_or_default() })
+    change(
+        &state,
+        &project_id,
+        &Proposed {
+            run_id,
+            device,
+            lines,
+            flows: flows.unwrap_or_default(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -724,15 +983,32 @@ mod tests {
 
     fn campus(at: u64) -> Vec<DeviceRun> {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
-        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
-        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        let net =
+            corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog"))
+            .unwrap()
+            .into_iter()
+            .find(|c| c.os == "cisco_ios")
+            .unwrap();
+        let options = RunOptions {
+            engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
+                repo.join("resources/templates/ntc"),
+            ))),
+            ..Default::default()
+        };
         net.devices
             .iter()
             .enumerate()
             .map(|(i, d)| {
                 let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
-                corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
+                corelens_collect::reply::device_run_from_replies(
+                    &catalog,
+                    &d.spec.address,
+                    &format!("{}#", d.spec.name),
+                    reply,
+                    &options,
+                    at + i as u64 * 1000,
+                )
             })
             .collect()
     }
@@ -740,17 +1016,34 @@ mod tests {
     /// The ASA site's devices as a collection reads them, each with its own platform's catalog.
     fn site_asa(at: u64) -> Vec<DeviceRun> {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/site-asa")).unwrap();
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/site-asa"))
+            .unwrap();
         let catalogs = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap();
-        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        let options = RunOptions {
+            engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
+                repo.join("resources/templates/ntc"),
+            ))),
+            ..Default::default()
+        };
         net.devices
             .iter()
             .enumerate()
             .map(|(i, d)| {
-                let os = if d.spec.platform == corelens_sim::platform::Platform::CiscoAsa { "cisco_asa" } else { "cisco_ios" };
+                let os = if d.spec.platform == corelens_sim::platform::Platform::CiscoAsa {
+                    "cisco_asa"
+                } else {
+                    "cisco_ios"
+                };
                 let catalog = catalogs.iter().find(|c| c.os == os).unwrap();
                 let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
-                corelens_collect::reply::device_run_from_replies(catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
+                corelens_collect::reply::device_run_from_replies(
+                    catalog,
+                    &d.spec.address,
+                    &format!("{}#", d.spec.name),
+                    reply,
+                    &options,
+                    at + i as u64 * 1000,
+                )
             })
             .collect()
     }
@@ -768,10 +1061,24 @@ mod tests {
         (state, run)
     }
 
-    fn call_on(state: &AppState, source: crate::mcp::Source, args: Value, ssh_port: u16) -> corelens_mcp::Outcome {
+    fn call_on(
+        state: &AppState,
+        source: crate::mcp::Source,
+        args: Value,
+        ssh_port: u16,
+    ) -> corelens_mcp::Outcome {
         let emit = |_: &crate::mcp::Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let host = crate::mcp::Host { state, templates: None, ssh_port, emit: &emit, changes: None, emit_change: &emit_change, source, app: None };
+        let host = crate::mcp::Host {
+            state,
+            templates: None,
+            ssh_port,
+            emit: &emit,
+            changes: None,
+            emit_change: &emit_change,
+            source,
+            app: None,
+        };
         tauri::async_runtime::block_on(crate::mcp::execute(&host, "what_if", args))
     }
 
@@ -794,39 +1101,120 @@ mod tests {
     #[test]
     fn dist_1_down_is_answered_with_its_limits_and_cited() {
         let (state, run) = with_run();
-        let out = call(&state, json!({ "op": "failure", "down_devices": ["dist-1"], "flows": [{ "from": "CORE-1", "to": "10.30.0.21" }] }));
+        let out = call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["dist-1"], "flows": [{ "from": "CORE-1", "to": "10.30.0.21" }] }),
+        );
         let text = out.text.clone();
         let a = answer(&out);
-        assert!(text.starts_with("{\"op\":\"failure\",\"limits\":"), "{}", &text[..80.min(text.len())]);
+        assert!(
+            text.starts_with("{\"op\":\"failure\",\"limits\":"),
+            "{}",
+            &text[..80.min(text.len())]
+        );
         assert_eq!(a["limits"], json!(sweep::LIMITS));
         // A run written from replies is opened as an import, and its times say so.
-        assert_eq!((a["run"]["id"].as_str(), a["run"]["source"].as_str()), (Some(run.as_str()), Some("import")));
-        assert_eq!(a["run"]["times"], "when the files were imported, not when the device answered");
-        assert_eq!(a["down"]["devices"], json!(["DIST-1"]), "named as the run names it");
+        assert_eq!(
+            (a["run"]["id"].as_str(), a["run"]["source"].as_str()),
+            (Some(run.as_str()), Some("import"))
+        );
+        assert_eq!(
+            a["run"]["times"],
+            "when the files were imported, not when the device answered"
+        );
+        assert_eq!(
+            a["down"]["devices"],
+            json!(["DIST-1"]),
+            "named as the run names it"
+        );
 
-        let started = cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap().into_iter().find(|r| r.id == run).unwrap().started_ms;
+        let started = cdb::list_runs(&state.db.lock().unwrap(), "p1")
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == run)
+            .unwrap()
+            .started_ms;
         let flows = a["flows"].as_array().unwrap();
-        let origins: Vec<(&str, &str, &str)> = flows.iter().map(|f| (f["from"].as_str().unwrap(), f["to"].as_str().unwrap(), f["origin"].as_str().unwrap())).collect();
-        assert_eq!(origins, vec![("CORE-1", "10.30.0.21", "proposal"), ("10.10.0.101", "10.100.0.20", "diagnose_scope")]);
+        let origins: Vec<(&str, &str, &str)> = flows
+            .iter()
+            .map(|f| {
+                (
+                    f["from"].as_str().unwrap(),
+                    f["to"].as_str().unwrap(),
+                    f["origin"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                ("CORE-1", "10.30.0.21", "proposal"),
+                ("10.10.0.101", "10.100.0.20", "diagnose_scope")
+            ]
+        );
         for f in flows {
-            assert!(["rerouted", "ecmp_narrowed"].contains(&f["result"]["kind"].as_str().unwrap()), "{f}");
-            let after: Vec<&str> = f["after"].as_array().unwrap().iter().flat_map(|p| p["hops"].as_array().unwrap()).map(|h| h["device"].as_str().unwrap()).collect();
-            assert!(after.contains(&"DIST-2") && !after.contains(&"DIST-1"), "{after:?}");
-            for h in f["after"].as_array().unwrap().iter().flat_map(|p| p["hops"].as_array().unwrap()) {
+            assert!(
+                ["rerouted", "ecmp_narrowed"].contains(&f["result"]["kind"].as_str().unwrap()),
+                "{f}"
+            );
+            let after: Vec<&str> = f["after"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|p| p["hops"].as_array().unwrap())
+                .map(|h| h["device"].as_str().unwrap())
+                .collect();
+            assert!(
+                after.contains(&"DIST-2") && !after.contains(&"DIST-1"),
+                "{after:?}"
+            );
+            for h in f["after"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|p| p["hops"].as_array().unwrap())
+            {
                 let cites = h["cites"].as_array().unwrap();
                 assert!(!cites.is_empty(), "{h}");
-                assert!(cites.iter().all(|c| c["command"].as_str().unwrap().starts_with("show ") && c["at"].as_i64() == Some(started) && c["when"].as_str().unwrap().ends_with("UTC")), "{h}");
+                assert!(
+                    cites
+                        .iter()
+                        .all(|c| c["command"].as_str().unwrap().starts_with("show ")
+                            && c["at"].as_i64() == Some(started)
+                            && c["when"].as_str().unwrap().ends_with("UTC")),
+                    "{h}"
+                );
             }
         }
         let prefixes = a["prefixes"].as_array().unwrap();
         assert!(!prefixes.is_empty());
         for p in prefixes {
-            assert!(!["10.10.0.0/24", "10.20.0.0/24", "10.30.0.0/24", "10.100.0.0/24"].contains(&p["prefix"].as_str().unwrap()), "{p}");
+            assert!(
+                ![
+                    "10.10.0.0/24",
+                    "10.20.0.0/24",
+                    "10.30.0.0/24",
+                    "10.100.0.0/24"
+                ]
+                .contains(&p["prefix"].as_str().unwrap()),
+                "{p}"
+            );
             let cites = p["cites"].as_array().unwrap();
             assert!(cites.iter().any(|c| c["device"] == p["device"]), "{p}");
-            assert!(cites.iter().all(|c| c["command"].as_str().unwrap().starts_with("show ") && c["at"].as_i64() == Some(started)), "{p}");
+            assert!(
+                cites
+                    .iter()
+                    .all(|c| c["command"].as_str().unwrap().starts_with("show ")
+                        && c["at"].as_i64() == Some(started)),
+                "{p}"
+            );
         }
-        assert!(prefixes.iter().any(|p| p["device"] == "CORE-1" && p["prefix"] == "10.0.0.11/32" && p["loss"] == "no_next_hop"), "{prefixes:?}");
+        assert!(
+            prefixes.iter().any(|p| p["device"] == "CORE-1"
+                && p["prefix"] == "10.0.0.11/32"
+                && p["loss"] == "no_next_hop"),
+            "{prefixes:?}"
+        );
         assert!(a["withheld"].as_array().unwrap().is_empty());
     }
 
@@ -836,18 +1224,43 @@ mod tests {
     #[test]
     fn the_fhrp_takeover_is_warned_and_cited_by_its_replies() {
         let (state, _) = with_run();
-        let a = answer(&call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"] })));
-        let started = a["flows"][0]["after"][0]["hops"][0]["cites"][0]["at"].as_i64().unwrap();
-        let host = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "10.10.0.101").unwrap_or_else(|| panic!("{}", a["flows"]));
-        let warning = host["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("taken to become active")).unwrap_or_else(|| panic!("{}", host["warnings"]));
+        let a = answer(&call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["DIST-1"] }),
+        ));
+        let started = a["flows"][0]["after"][0]["hops"][0]["cites"][0]["at"]
+            .as_i64()
+            .unwrap();
+        let host = a["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["from"] == "10.10.0.101")
+            .unwrap_or_else(|| panic!("{}", a["flows"]));
+        let warning = host["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|w| w.contains("taken to become active"))
+            .unwrap_or_else(|| panic!("{}", host["warnings"]));
         for d in ["DIST-1", "DIST-2"] {
-            assert!(warning.contains(&format!("{d} `show standby brief` at ")) && warning.contains(" UTC"), "{warning}");
+            assert!(
+                warning.contains(&format!("{d} `show standby brief` at "))
+                    && warning.contains(" UTC"),
+                "{warning}"
+            );
         }
         let first = &host["after"][0]["hops"][0];
         assert_eq!(first["device"], "DIST-2");
         let cites = first["cites"].as_array().unwrap();
         for d in ["DIST-1", "DIST-2"] {
-            assert!(cites.iter().any(|c| c["device"] == d && c["command"] == "show standby brief" && c["at"].as_i64() == Some(started)), "{cites:?}");
+            assert!(
+                cites.iter().any(|c| c["device"] == d
+                    && c["command"] == "show standby brief"
+                    && c["at"].as_i64() == Some(started)),
+                "{cites:?}"
+            );
         }
     }
 
@@ -856,12 +1269,36 @@ mod tests {
     #[test]
     fn a_live_run_cites_when_each_reply_arrived() {
         let (state, run) = with_run();
-        state.db.lock().unwrap().execute("UPDATE collection_runs SET source = 'live' WHERE id = ?1", [&run]).unwrap();
-        let a = answer(&call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"] })));
-        assert_eq!(a["run"]["times"], "Corelens's clock when each reply arrived");
-        let cites: Vec<&Value> = a["prefixes"].as_array().unwrap().iter().flat_map(|p| p["cites"].as_array().unwrap()).collect();
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE collection_runs SET source = 'live' WHERE id = ?1",
+                [&run],
+            )
+            .unwrap();
+        let a = answer(&call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["DIST-1"] }),
+        ));
+        assert_eq!(
+            a["run"]["times"],
+            "Corelens's clock when each reply arrived"
+        );
+        let cites: Vec<&Value> = a["prefixes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["cites"].as_array().unwrap())
+            .collect();
         assert!(!cites.is_empty());
-        assert!(cites.iter().all(|c| (T as i64..T as i64 + 60_000).contains(&c["at"].as_i64().unwrap())), "{cites:?}");
+        assert!(
+            cites
+                .iter()
+                .all(|c| (T as i64..T as i64 + 60_000).contains(&c["at"].as_i64().unwrap())),
+            "{cites:?}"
+        );
     }
 
     /// A name the run does not hold is refused with what it could be;
@@ -869,17 +1306,51 @@ mod tests {
     #[test]
     fn what_the_run_does_not_hold_is_refused_with_what_it_could_be() {
         let (state, _) = with_run();
-        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-9"] }));
-        assert!(out.is_error && out.text.contains("DIST-9") && out.text.contains("DIST-1"), "{}", out.text);
-        let out = call(&state, json!({ "op": "failure", "down_links": [{ "target": "DIST-1", "interface": "Twe9/9/9" }] }));
-        assert!(out.is_error && out.text.contains("Twe9/9/9") && out.text.contains("It could be"), "{}", out.text);
+        let out = call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["DIST-9"] }),
+        );
+        assert!(
+            out.is_error && out.text.contains("DIST-9") && out.text.contains("DIST-1"),
+            "{}",
+            out.text
+        );
+        let out = call(
+            &state,
+            json!({ "op": "failure", "down_links": [{ "target": "DIST-1", "interface": "Twe9/9/9" }] }),
+        );
+        assert!(
+            out.is_error && out.text.contains("Twe9/9/9") && out.text.contains("It could be"),
+            "{}",
+            out.text
+        );
         let out = call(&state, json!({ "op": "failure" }));
-        assert!(out.is_error && out.text.contains("something taken down"), "{}", out.text);
-        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"], "run_id": "col-other" }));
-        assert!(out.is_error && out.text.contains("not a collection run of the open project"), "{}", out.text);
-        let out = call(&state, json!({ "op": "change", "down_devices": ["DIST-1"] }));
+        assert!(
+            out.is_error && out.text.contains("something taken down"),
+            "{}",
+            out.text
+        );
+        let out = call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["DIST-1"], "run_id": "col-other" }),
+        );
+        assert!(
+            out.is_error
+                && out
+                    .text
+                    .contains("not a collection run of the open project"),
+            "{}",
+            out.text
+        );
+        let out = call(
+            &state,
+            json!({ "op": "change", "down_devices": ["DIST-1"] }),
+        );
         assert!(out.is_error, "{}", out.text);
-        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"], "sql": "DELETE FROM collection_runs" }));
+        let out = call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["DIST-1"], "sql": "DELETE FROM collection_runs" }),
+        );
         assert!(out.is_error, "{}", out.text);
     }
 
@@ -892,7 +1363,14 @@ mod tests {
         let once = call(&state, args.clone());
         let again = call(&state, args);
         assert_eq!(answer(&once), answer(&again));
-        let ask = Failure { run_id: Some(run), down_links: vec![DownLink { device: "ACC-1".into(), interface: "Po1".into() }], ..Failure::default() };
+        let ask = Failure {
+            run_id: Some(run),
+            down_links: vec![DownLink {
+                device: "ACC-1".into(),
+                interface: "Po1".into(),
+            }],
+            ..Failure::default()
+        };
         let page = serde_json::to_value(failure(&state, "p1", &ask).unwrap()).unwrap();
         assert_eq!(page, answer(&once));
     }
@@ -902,7 +1380,11 @@ mod tests {
     #[test]
     fn a_part_holding_a_secret_is_withheld_and_the_rest_goes_out() {
         let secrets = redact::Secrets::new(vec!["vault-fixture-secret-0001".into()]);
-        let run = RunSeen { id: "col-1".into(), source: "live".into(), times: "t".into() };
+        let run = RunSeen {
+            id: "col-1".into(),
+            source: "live".into(),
+            times: "t".into(),
+        };
         let prefix = |device: &str, prefix: &str| json!({ "device": device, "vrf": "default", "prefix": prefix, "loss": "no_next_hop", "cites": [] });
         let flow = |from: &str, warning: &str| json!({ "from": from, "to": "10.100.0.20", "result": { "kind": "rerouted" }, "warnings": [warning] });
         let a = WhatIfAnswer {
@@ -911,9 +1393,20 @@ mod tests {
             change: None,
             run,
             cited_to: "command".into(),
-            down: DownSeen { devices: vec!["DIST-1".into()], links: Vec::new() },
-            prefixes: vec![prefix("CORE-1", "10.0.0.11/32"), prefix("CORE-1", "10.0.1.2/31"), prefix("CORE-2", "snmp-server community fixture-kw-0001 RO")],
-            flows: vec![flow("ACC-1", "uplink vault-fixture-secret-0001"), flow("ACC-2", "note $9$ab"), flow("ACC-3", "approximates")],
+            down: DownSeen {
+                devices: vec!["DIST-1".into()],
+                links: Vec::new(),
+            },
+            prefixes: vec![
+                prefix("CORE-1", "10.0.0.11/32"),
+                prefix("CORE-1", "10.0.1.2/31"),
+                prefix("CORE-2", "snmp-server community fixture-kw-0001 RO"),
+            ],
+            flows: vec![
+                flow("ACC-1", "uplink vault-fixture-secret-0001"),
+                flow("ACC-2", "note $9$ab"),
+                flow("ACC-3", "approximates"),
+            ],
             withheld: Vec::new(),
             more: None,
         };
@@ -925,8 +1418,18 @@ mod tests {
         // The keyword secret and the vault's are taken out where they stand;
         // the `$9$` withholds its flow alone.
         assert_eq!(out.prefixes.len(), 3, "{text}");
-        assert!(out.prefixes[2]["prefix"].as_str().unwrap().starts_with("snmp-server community "), "{text}");
-        let from: Vec<&str> = out.flows.iter().map(|f| f["from"].as_str().unwrap()).collect();
+        assert!(
+            out.prefixes[2]["prefix"]
+                .as_str()
+                .unwrap()
+                .starts_with("snmp-server community "),
+            "{text}"
+        );
+        let from: Vec<&str> = out
+            .flows
+            .iter()
+            .map(|f| f["from"].as_str().unwrap())
+            .collect();
         assert_eq!(from, ["ACC-1", "ACC-3"], "{text}");
         assert_eq!(out.withheld, vec!["withheld: the flow from ACC-2 to 10.100.0.20 held something that looks like a secret".to_string()]);
         assert_eq!(out.limits.len(), 4);
@@ -936,7 +1439,10 @@ mod tests {
     /// keeps the bridge from it.
     #[test]
     fn the_chat_is_offered_it_and_local_only_refuses_it_over_the_bridge() {
-        let chat: Vec<String> = crate::ai::chat::tool_defs().into_iter().map(|t| t.name).collect();
+        let chat: Vec<String> = crate::ai::chat::tool_defs()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
         assert!(chat.iter().any(|t| t == "what_if"));
         let t = corelens_mcp::tools::find("what_if").unwrap();
         assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
@@ -944,7 +1450,15 @@ mod tests {
         let (state, _) = with_run();
         let args = json!({ "op": "failure", "down_devices": ["DIST-1"] });
         let by_mcp = call(&state, args.clone());
-        let by_chat = call_on(&state, crate::mcp::Source::Chat { provider: "ollama".into(), model: "m".into() }, args, 22);
+        let by_chat = call_on(
+            &state,
+            crate::mcp::Source::Chat {
+                provider: "ollama".into(),
+                model: "m".into(),
+            },
+            args,
+            22,
+        );
         assert_eq!(answer(&by_mcp), answer(&by_chat));
         assert!(crate::mcp::refusal(&state, "what_if").is_none());
         crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
@@ -957,26 +1471,67 @@ mod tests {
     #[test]
     fn a_change_s_lines_are_applied_to_the_model_and_said_how_much_was_modelled_first() {
         let (state, run) = with_run();
-        let lines = json!(["interface Port-channel13", " switchport trunk allowed vlan remove 30"]);
-        let out = call(&state, json!({ "op": "change", "on": "dist-1", "lines": lines, "flows": [{ "from": "CORE-1", "to": "10.30.0.21" }] }));
+        let lines = json!([
+            "interface Port-channel13",
+            " switchport trunk allowed vlan remove 30"
+        ]);
+        let out = call(
+            &state,
+            json!({ "op": "change", "on": "dist-1", "lines": lines, "flows": [{ "from": "CORE-1", "to": "10.30.0.21" }] }),
+        );
         let text = out.text.clone();
         let a = answer(&out);
-        assert!(text.starts_with("{\"op\":\"change\",\"limits\":"), "{}", &text[..80.min(text.len())]);
-        assert!(text.find("\"change\":{").unwrap() < text.find("\"run\":").unwrap(), "how much was modelled comes before the rest");
+        assert!(
+            text.starts_with("{\"op\":\"change\",\"limits\":"),
+            "{}",
+            &text[..80.min(text.len())]
+        );
+        assert!(
+            text.find("\"change\":{").unwrap() < text.find("\"run\":").unwrap(),
+            "how much was modelled comes before the rest"
+        );
         assert_eq!(a["limits"].as_array().unwrap().len(), 5);
         assert_eq!(a["limits"][4], edits::CHANGE_LIMIT);
         assert_eq!(a["change"]["device"], "DIST-1");
         assert_eq!(a["change"]["summary"], "1 of 1 line modelled.");
-        assert_eq!(a["change"]["edits"][0]["edits"], json!([{ "kind": "trunk_vlan_remove", "interface": "Port-channel13", "vlan": 30 }]));
+        assert_eq!(
+            a["change"]["edits"][0]["edits"],
+            json!([{ "kind": "trunk_vlan_remove", "interface": "Port-channel13", "vlan": 30 }])
+        );
         assert_eq!(a["run"]["id"], run.as_str());
-        let f = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "CORE-1").unwrap();
+        let f = a["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["from"] == "CORE-1")
+            .unwrap();
         assert_eq!(f["result"]["kind"], "rerouted", "{f}");
-        for h in f["after"].as_array().unwrap().iter().flat_map(|p| p["hops"].as_array().unwrap()) {
+        for h in f["after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["hops"].as_array().unwrap())
+        {
             assert!(!h["cites"].as_array().unwrap().is_empty(), "{h}");
         }
         // The page's command gives what the tool gives.
-        let ask = Proposed { run_id: None, device: "dist-1".into(), lines: vec!["interface Port-channel13".into(), " switchport trunk allowed vlan remove 30".into()], flows: vec![FlowArg { from: "CORE-1".into(), to: "10.30.0.21".into(), ..FlowArg::default() }] };
-        assert_eq!(serde_json::to_value(change(&state, "p1", &ask).unwrap()).unwrap(), a);
+        let ask = Proposed {
+            run_id: None,
+            device: "dist-1".into(),
+            lines: vec![
+                "interface Port-channel13".into(),
+                " switchport trunk allowed vlan remove 30".into(),
+            ],
+            flows: vec![FlowArg {
+                from: "CORE-1".into(),
+                to: "10.30.0.21".into(),
+                ..FlowArg::default()
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(change(&state, "p1", &ask).unwrap()).unwrap(),
+            a
+        );
     }
 
     /// A deny put ahead of the DMZ permit on the ASA turns VLAN 10's users
@@ -991,30 +1546,72 @@ mod tests {
         }
         let deny = "access-list inside_access_in line 3 extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https";
         let flow = json!({ "from": "10.50.10.21", "to": "172.20.50.10", "service": "TCP/443" });
-        let a = answer(&call(&state, json!({ "op": "change", "on": "fw-1", "lines": [deny], "flows": [flow] })));
+        let a = answer(&call(
+            &state,
+            json!({ "op": "change", "on": "fw-1", "lines": [deny], "flows": [flow] }),
+        ));
         assert_eq!(a["change"]["summary"], "1 of 1 line modelled.", "{a}");
-        assert_eq!(a["change"]["edits"][0]["edits"], json!([{ "kind": "acl_entry_add", "acl": "inside_access_in", "at": 3, "entry": "access-list inside_access_in extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https" }]));
-        let f = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "10.50.10.21").unwrap();
-        assert_eq!((f["protocol"].as_str(), f["port"].as_u64()), (Some("tcp"), Some(443)));
+        assert_eq!(
+            a["change"]["edits"][0]["edits"],
+            json!([{ "kind": "acl_entry_add", "acl": "inside_access_in", "at": 3, "entry": "access-list inside_access_in extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https" }])
+        );
+        let f = a["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["from"] == "10.50.10.21")
+            .unwrap();
+        assert_eq!(
+            (f["protocol"].as_str(), f["port"].as_u64()),
+            (Some("tcp"), Some(443))
+        );
         assert_eq!(f["result"]["kind"], "verdict_changed", "{f}");
-        let fw = |side: &str| f[side][0]["hops"].as_array().unwrap().iter().find(|h| h["device"] == "FW-1").cloned().unwrap_or_else(|| panic!("{f}"));
+        let fw = |side: &str| {
+            f[side][0]["hops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["device"] == "FW-1")
+                .cloned()
+                .unwrap_or_else(|| panic!("{f}"))
+        };
         assert_eq!(fw("before")["firewall"]["verdict"], "allow");
         assert_eq!(fw("after")["firewall"]["verdict"], "deny");
         assert_eq!(fw("after")["firewall"]["policy"], "inside_access_in (3)");
         let proposed = json!({ "device": "FW-1", "command": deny, "at": null, "when": "proposed, not collected", "proposed": true });
-        assert!(fw("after")["cites"].as_array().unwrap().contains(&proposed), "{}", fw("after"));
+        assert!(
+            fw("after")["cites"].as_array().unwrap().contains(&proposed),
+            "{}",
+            fw("after")
+        );
         assert_eq!(f["after"][0]["ending"]["kind"], "denied");
 
         let undo = "no access-list inside_access_in extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https";
-        let a = answer(&call(&state, json!({ "op": "change", "on": "FW-1", "lines": [deny, undo], "flows": [flow] })));
+        let a = answer(&call(
+            &state,
+            json!({ "op": "change", "on": "FW-1", "lines": [deny, undo], "flows": [flow] }),
+        ));
         assert_eq!(a["change"]["summary"], "2 of 2 lines modelled.");
         assert_eq!(a["flows"][0]["result"]["kind"], "unchanged");
         // A service that is not a protocol and port is refused.
-        let bad = call(&state, json!({ "op": "change", "on": "FW-1", "lines": [deny], "flows": [{ "from": "10.50.10.21", "to": "172.20.50.10", "service": "https" }] }));
-        assert!(bad.is_error && bad.text.contains("tcp, udp, icmp or sctp"), "{}", bad.text);
+        let bad = call(
+            &state,
+            json!({ "op": "change", "on": "FW-1", "lines": [deny], "flows": [{ "from": "10.50.10.21", "to": "172.20.50.10", "service": "https" }] }),
+        );
+        assert!(
+            bad.is_error && bad.text.contains("tcp, udp, icmp or sctp"),
+            "{}",
+            bad.text
+        );
         // A line an ASA's model does not hold is counted and said.
-        let a = answer(&call(&state, json!({ "op": "change", "on": "FW-1", "lines": ["crypto ikev2 enable outside"], "flows": [flow] })));
-        assert_eq!(a["change"]["summary"], "0 of 1 line modelled; the rest not shown.");
+        let a = answer(&call(
+            &state,
+            json!({ "op": "change", "on": "FW-1", "lines": ["crypto ikev2 enable outside"], "flows": [flow] }),
+        ));
+        assert_eq!(
+            a["change"]["summary"],
+            "0 of 1 line modelled; the rest not shown."
+        );
     }
 
     /// A routing process is not modelled: 0 of 1, and no flow is said to
@@ -1022,20 +1619,44 @@ mod tests {
     #[test]
     fn what_is_not_modelled_is_said_and_what_is_proposed_is_cited_as_proposed() {
         let (state, _) = with_run();
-        let a = answer(&call(&state, json!({ "op": "change", "on": "DIST-1", "lines": ["router bgp 65000", " neighbor 10.0.1.2 remote-as 65001"] })));
-        assert_eq!(a["change"]["summary"], "0 of 1 line modelled; the rest not shown.");
+        let a = answer(&call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": ["router bgp 65000", " neighbor 10.0.1.2 remote-as 65001"] }),
+        ));
+        assert_eq!(
+            a["change"]["summary"],
+            "0 of 1 line modelled; the rest not shown."
+        );
         assert_eq!(a["change"]["edits"][0]["edits"][0]["kind"], "unknown");
         for f in a["flows"].as_array().unwrap() {
             assert_ne!(f["result"]["kind"], "unchanged", "{f}");
         }
-        let a = answer(&call(&state, json!({ "op": "change", "on": "DIST-1", "lines": ["ip route 10.100.0.20 255.255.255.255 10.0.1.6"], "flows": [{ "from": "DIST-1", "to": "10.100.0.20" }] })));
+        let a = answer(&call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": ["ip route 10.100.0.20 255.255.255.255 10.0.1.6"], "flows": [{ "from": "DIST-1", "to": "10.100.0.20" }] }),
+        ));
         assert_eq!(a["change"]["summary"], "1 of 1 line modelled.");
         assert_eq!(a["change"]["routes"][0]["change"], "added");
         let proposed = json!({ "device": "DIST-1", "command": "ip route 10.100.0.20 255.255.255.255 10.0.1.6", "at": null, "when": "proposed, not collected", "proposed": true });
         assert_eq!(a["change"]["routes"][0]["cites"], json!([proposed.clone()]));
-        let f = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "DIST-1").unwrap();
-        let first: Vec<&Value> = f["after"].as_array().unwrap().iter().map(|p| &p["hops"][0]).collect();
-        assert!(first.iter().all(|h| h["cites"].as_array().unwrap().contains(&proposed)), "{first:?}");
+        let f = a["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["from"] == "DIST-1")
+            .unwrap();
+        let first: Vec<&Value> = f["after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["hops"][0])
+            .collect();
+        assert!(
+            first
+                .iter()
+                .all(|h| h["cites"].as_array().unwrap().contains(&proposed)),
+            "{first:?}"
+        );
     }
 
     /// A shutdown typed with lines that are not modelled is not folded into
@@ -1044,17 +1665,43 @@ mod tests {
     #[test]
     fn lines_of_a_shut_interface_that_are_not_modelled_are_each_counted() {
         let (state, _) = with_run();
-        let lines = json!(["interface Vlan30", " ip ospf cost 5", " ip address 10.99.0.1 255.255.255.0", " shutdown"]);
-        let a = answer(&call(&state, json!({ "op": "change", "on": "DIST-1", "lines": lines, "flows": [{ "from": "DIST-1", "to": "10.100.0.20" }] })));
+        let lines = json!([
+            "interface Vlan30",
+            " ip ospf cost 5",
+            " ip address 10.99.0.1 255.255.255.0",
+            " shutdown"
+        ]);
+        let a = answer(&call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": lines, "flows": [{ "from": "DIST-1", "to": "10.100.0.20" }] }),
+        ));
         let c = &a["change"];
-        assert!(c["modelled"].as_u64().unwrap() < c["lines"].as_u64().unwrap(), "{c}");
-        assert!(c["summary"].as_str().unwrap().ends_with("the rest not shown."), "{c}");
+        assert!(
+            c["modelled"].as_u64().unwrap() < c["lines"].as_u64().unwrap(),
+            "{c}"
+        );
+        assert!(
+            c["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("the rest not shown."),
+            "{c}"
+        );
         let edits = c["edits"].as_array().unwrap();
-        let shut = edits.iter().find(|l| l["modelled"] == true).unwrap_or_else(|| panic!("{c}"));
+        let shut = edits
+            .iter()
+            .find(|l| l["modelled"] == true)
+            .unwrap_or_else(|| panic!("{c}"));
         assert_eq!(shut["line"], "shutdown", "{c}");
-        assert_eq!(shut["edits"], json!([{ "kind": "interface_shutdown", "interface": "Vlan30" }]));
+        assert_eq!(
+            shut["edits"],
+            json!([{ "kind": "interface_shutdown", "interface": "Vlan30" }])
+        );
         for typed in ["ip ospf cost 5", "ip address 10.99.0.1 255.255.255.0"] {
-            let l = edits.iter().find(|l| l["line"] == typed).unwrap_or_else(|| panic!("{typed}: {c}"));
+            let l = edits
+                .iter()
+                .find(|l| l["line"] == typed)
+                .unwrap_or_else(|| panic!("{typed}: {c}"));
             assert_eq!(l["modelled"], false, "{l}");
             assert_eq!(l["edits"][0]["kind"], "unknown", "{l}");
         }
@@ -1068,18 +1715,55 @@ mod tests {
     #[test]
     fn a_change_on_what_the_run_does_not_hold_or_without_its_lines_is_refused() {
         let (state, _) = with_run();
-        let out = call(&state, json!({ "op": "change", "on": "DIST-9", "lines": ["interface Vlan30", " shutdown"] }));
-        assert!(out.is_error && out.text.contains("DIST-9") && out.text.contains("It could be") && out.text.contains("DIST-1"), "{}", out.text);
-        let out = call(&state, json!({ "op": "change", "on": "DIST-1", "lines": [] }));
-        assert!(out.is_error && out.text.contains("its lines"), "{}", out.text);
-        let out = call(&state, json!({ "op": "change", "on": "DIST-1", "lines": ["interface Vlan30\u{1b}[2J"] }));
-        assert!(out.is_error && out.text.contains("control character"), "{}", out.text);
-        let out = call(&state, json!({ "op": "change", "on": "DIST-1", "lines": ["interface Vlan30"], "down_devices": ["DIST-2"] }));
+        let out = call(
+            &state,
+            json!({ "op": "change", "on": "DIST-9", "lines": ["interface Vlan30", " shutdown"] }),
+        );
+        assert!(
+            out.is_error
+                && out.text.contains("DIST-9")
+                && out.text.contains("It could be")
+                && out.text.contains("DIST-1"),
+            "{}",
+            out.text
+        );
+        let out = call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": [] }),
+        );
+        assert!(
+            out.is_error && out.text.contains("its lines"),
+            "{}",
+            out.text
+        );
+        let out = call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": ["interface Vlan30\u{1b}[2J"] }),
+        );
+        assert!(
+            out.is_error && out.text.contains("control character"),
+            "{}",
+            out.text
+        );
+        let out = call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": ["interface Vlan30"], "down_devices": ["DIST-2"] }),
+        );
         assert!(out.is_error, "{}", out.text);
-        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"], "lines": ["shutdown"] }));
+        let out = call(
+            &state,
+            json!({ "op": "failure", "down_devices": ["DIST-1"], "lines": ["shutdown"] }),
+        );
         assert!(out.is_error, "{}", out.text);
-        let out = call(&state, json!({ "op": "apply", "on": "DIST-1", "lines": ["shutdown"] }));
-        assert!(out.is_error && out.text.contains("failure or change"), "{}", out.text);
+        let out = call(
+            &state,
+            json!({ "op": "apply", "on": "DIST-1", "lines": ["shutdown"] }),
+        );
+        assert!(
+            out.is_error && out.text.contains("failure or change"),
+            "{}",
+            out.text
+        );
     }
 
     /// A line holding a secret never comes back: a keyword secret no vault
@@ -1088,13 +1772,27 @@ mod tests {
     #[test]
     fn a_change_s_secret_never_comes_back() {
         let (state, _) = with_run();
-        let out = call(&state, json!({ "op": "change", "on": "DIST-1", "lines": ["snmp-server community fixture-kw-0001 RO", "username ops secret 0 fixture-kw-0002", "interface Vlan30", " shutdown"] }));
+        let out = call(
+            &state,
+            json!({ "op": "change", "on": "DIST-1", "lines": ["snmp-server community fixture-kw-0001 RO", "username ops secret 0 fixture-kw-0002", "interface Vlan30", " shutdown"] }),
+        );
         let a = answer(&out);
         for gone in ["fixture-kw-0001", "fixture-kw-0002"] {
             assert!(!out.text.contains(gone), "{gone} came back: {}", out.text);
         }
-        assert!(a["change"]["summary"].as_str().unwrap().ends_with("the rest not shown."), "{a}");
-        let shown: Vec<&str> = a["change"]["edits"].as_array().unwrap().iter().map(|e| e["line"].as_str().unwrap()).collect();
+        assert!(
+            a["change"]["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("the rest not shown."),
+            "{a}"
+        );
+        let shown: Vec<&str> = a["change"]["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["line"].as_str().unwrap())
+            .collect();
         assert_eq!(shown, ["shutdown"], "{a}");
         assert_eq!(a["withheld"].as_array().unwrap().len(), 2, "{a}");
 
@@ -1103,10 +1801,28 @@ mod tests {
         let a = WhatIfAnswer {
             op: "change".into(),
             limits: Vec::new(),
-            change: Some(ChangeSeen { device: "DIST-1".into(), summary: "0 of 3 lines modelled; the rest not shown.".into(), modelled: 0, lines: 3, edits: vec![line("tacacs key vault-fixture-secret-0001"), line("set system root-authentication encrypted-password $9$ab"), line("interface Vlan30")], routes: Vec::new() }),
-            run: RunSeen { id: "col-1".into(), source: "live".into(), times: "t".into() },
+            change: Some(ChangeSeen {
+                device: "DIST-1".into(),
+                summary: "0 of 3 lines modelled; the rest not shown.".into(),
+                modelled: 0,
+                lines: 3,
+                edits: vec![
+                    line("tacacs key vault-fixture-secret-0001"),
+                    line("set system root-authentication encrypted-password $9$ab"),
+                    line("interface Vlan30"),
+                ],
+                routes: Vec::new(),
+            }),
+            run: RunSeen {
+                id: "col-1".into(),
+                source: "live".into(),
+                times: "t".into(),
+            },
             cited_to: "command".into(),
-            down: DownSeen { devices: Vec::new(), links: Vec::new() },
+            down: DownSeen {
+                devices: Vec::new(),
+                links: Vec::new(),
+            },
             prefixes: Vec::new(),
             flows: Vec::new(),
             withheld: Vec::new(),
@@ -1118,8 +1834,14 @@ mod tests {
             assert!(!text.contains(gone), "{gone} survived: {text}");
         }
         let c = out.change.unwrap();
-        assert_eq!(c.summary, "0 of 3 lines modelled; the rest not shown.", "the count stands");
-        assert!(c.edits.iter().any(|e| e["line"] == "interface Vlan30"), "{text}");
+        assert_eq!(
+            c.summary, "0 of 3 lines modelled; the rest not shown.",
+            "the count stands"
+        );
+        assert!(
+            c.edits.iter().any(|e| e["line"] == "interface Vlan30"),
+            "{text}"
+        );
         assert!(!out.withheld.is_empty(), "{text}");
     }
 
@@ -1131,7 +1853,12 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let fake = rt.block_on(crate::mcp::fake_device::FakeDevice::start());
         let (state, _) = with_run();
-        let runs_before: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0)).unwrap();
+        let runs_before: i64 = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0))
+            .unwrap();
         for args in [
             json!({ "op": "failure", "down_devices": ["DIST-1", "SW1"] }),
             json!({ "op": "failure", "down_links": [{ "target": "DIST-1", "interface": "Twe1/1/1" }] }),
@@ -1140,15 +1867,47 @@ mod tests {
             call_on(&state, mcp(), args, fake.port);
         }
         assert!(fake.asked_all().is_empty(), "{:?}", fake.asked_all());
-        let rows: Vec<(String, String)> = state.db.lock().unwrap().prepare("SELECT address, command FROM mcp_audit WHERE tool = 'what_if'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        let rows: Vec<(String, String)> = state
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT address, command FROM mcp_audit WHERE tool = 'what_if'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|(a, c)| a.is_empty() && c.is_empty()), "{rows:?}");
-        let runs_after: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0)).unwrap();
+        assert!(
+            rows.iter().all(|(a, c)| a.is_empty() && c.is_empty()),
+            "{rows:?}"
+        );
+        let runs_after: i64 = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(runs_before, runs_after);
 
-        let source = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/whatif.rs")).unwrap();
+        let source = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/whatif.rs"),
+        )
+        .unwrap();
         let body = &source[..source.find("#[cfg(test)]").unwrap()];
-        for never in ["run_show", "Instruction", "ssh_send", "ssh::", "terminal::", "diagnose::tool", "changes::propose", "propose_", "reqwest", "ai::", "execute("] {
+        for never in [
+            "run_show",
+            "Instruction",
+            "ssh_send",
+            "ssh::",
+            "terminal::",
+            "diagnose::tool",
+            "changes::propose",
+            "propose_",
+            "reqwest",
+            "ai::",
+            "execute(",
+        ] {
             assert!(!body.contains(never), "the what-if module names {never}");
         }
     }

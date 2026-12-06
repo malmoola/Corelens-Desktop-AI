@@ -104,7 +104,11 @@ pub fn replace_command(file: &str) -> String {
 /// `Software image version:`, or a product word that is EOS (`vEOS-lab`,
 /// `cEOSLab`).
 pub fn names_eos(lower: &str) -> bool {
-    lower.contains("arista") && (lower.contains("software image version") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.ends_with("eos") || w.starts_with("veos") || w.starts_with("ceos")))
+    lower.contains("arista")
+        && (lower.contains("software image version")
+            || lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w.ends_with("eos") || w.starts_with("veos") || w.starts_with("ceos")))
 }
 
 /// What `show configuration sessions` says.
@@ -121,7 +125,11 @@ pub struct Sessions {
 /// `show configuration sessions` read, or `None` where the answer is not
 /// that read: a refusal, or no table of sessions under its header.
 pub fn read(output: &str) -> Option<Sessions> {
-    if refused(output).is_some() || !output.to_ascii_lowercase().contains("maximum number of pending sessions") {
+    if refused(output).is_some()
+        || !output
+            .to_ascii_lowercase()
+            .contains("maximum number of pending sessions")
+    {
         return None;
     }
     let mut s = Sessions::default();
@@ -211,13 +219,18 @@ pub fn refused_line(line: &str) -> Option<String> {
     let l = line.trim().to_ascii_lowercase();
     let first = l.split_whitespace().next().unwrap_or("");
     let why = match first {
-        "configure" | "commit" | "abort" => "opens, commits or aborts a configuration session, which the procedure does itself",
+        "configure" | "commit" | "abort" => {
+            "opens, commits or aborts a configuration session, which the procedure does itself"
+        }
         "rollback" => "replaces the session's configuration (`rollback clean-config` empties it)",
         "copy" => "copies a configuration over another",
         "bash" | "run" => "runs commands outside the configuration",
         _ => return None,
     };
-    Some(format!("`{}` is not proposed on Arista EOS: it {why}. Propose only configuration lines.", line.trim()))
+    Some(format!(
+        "`{}` is not proposed on Arista EOS: it {why}. Propose only configuration lines.",
+        line.trim()
+    ))
 }
 
 /// The lines `show session-config diffs` marks that the change's lines do
@@ -228,13 +241,24 @@ pub fn refused_line(line: &str) -> Option<String> {
 pub fn beyond_lines(diffs: &str, running: &str, commands: &[String]) -> Vec<String> {
     let before = diff::parse(running);
     let after = diff::apply(&before, commands);
-    let own: Vec<(char, String)> = diff::tree_diff(&before, &after).into_iter().filter_map(|d| d.mark.chars().next().filter(|m| *m == '+' || *m == '-').map(|m| (m, d.text.trim().to_string()))).collect();
+    let own: Vec<(char, String)> = diff::tree_diff(&before, &after)
+        .into_iter()
+        .filter_map(|d| {
+            d.mark
+                .chars()
+                .next()
+                .filter(|m| *m == '+' || *m == '-')
+                .map(|m| (m, d.text.trim().to_string()))
+        })
+        .collect();
     let mut out = Vec::new();
     for line in diffs.lines().map(|l| l.trim_end_matches('\r')) {
         if line.starts_with("---") || line.starts_with("+++") || line.starts_with("@@") {
             continue;
         }
-        let Some(mark) = line.chars().next().filter(|m| *m == '+' || *m == '-') else { continue };
+        let Some(mark) = line.chars().next().filter(|m| *m == '+' || *m == '-') else {
+            continue;
+        };
         let text = line[1..].trim();
         if text.is_empty() || text == "!" {
             continue;
@@ -279,17 +303,34 @@ pub fn as_marked_after_indent(output: &str) -> String {
 /// The push on EOS, as the module says. `running` is the configuration
 /// read before it, which the session's diff is held to; `minutes` the
 /// timer frozen at proposal.
-pub(super) async fn push(cli: &mut Cli<'_, '_>, id: &str, commands: &[String], minutes: u32, running: &str) -> Result<(), String> {
+pub(super) async fn push(
+    cli: &mut Cli<'_, '_>,
+    id: &str,
+    commands: &[String],
+    minutes: u32,
+    running: &str,
+) -> Result<(), String> {
     let name = session(id);
     let out = cli.run(SESSIONS).await.map_err(|e| format!("{UNREAD} (`{SESSIONS}`: {e}), and Corelens opens no session beside ones it cannot see; only reads were sent"))?;
     let Some(sessions) = read(&out) else {
-        let said = out.lines().map(str::trim).filter(|l| !l.is_empty()).take(2).collect::<Vec<_>>().join(" / ");
+        let said = out
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" / ");
         return Err(format!("{UNREAD}: `{SESSIONS}` did not answer with its table of sessions ({said}), and Corelens opens no session beside ones it cannot see; only reads were sent"));
     };
     if !sessions.timers.is_empty() {
         return Err(format!("{}: `{SESSIONS}` shows session {} waiting on its commit timer, which this change did not start", super::WAITING_ELSEWHERE, sessions.timers.join(", ")));
     }
-    let open: Vec<&str> = sessions.rows.iter().filter(|(_, state)| state.eq_ignore_ascii_case("pending")).map(|(n, _)| n.as_str()).collect();
+    let open: Vec<&str> = sessions
+        .rows
+        .iter()
+        .filter(|(_, state)| state.eq_ignore_ascii_case("pending"))
+        .map(|(n, _)| n.as_str())
+        .collect();
     if !open.is_empty() {
         return Err(format!(
             "{LEFT_OPEN}: `{SESSIONS}` shows session {} pending, not committed. A session's commit replaces the running configuration with what that session holds, so committing this change beside it, or it after this change, would undo one of the two. Commit or abort it first, then propose the change again; only reads were sent",
@@ -356,7 +397,10 @@ mod tests {
 
     #[test]
     fn the_procedure_says_it_has_not_met_a_switch() {
-        assert!(!verified_against_hardware(), "built from documentation and secondary sources until a lab switch answers");
+        assert!(
+            !verified_against_hardware(),
+            "built from documentation and secondary sources until a lab switch answers"
+        );
     }
 
     // Both forms Arista prints, as its manual and a later capture show them.
@@ -371,7 +415,16 @@ mod tests {
         assert_eq!(minutes_left(NEW), Some(2));
         assert_eq!(pending(NONE), Some(false));
         assert_eq!(ours(NONE, "ntp_change"), Some(false));
-        assert_eq!(read(OLD).unwrap().rows, [("cfg0".to_string(), "completed".to_string()), ("routingChanges".to_string(), "pendingCommitTimer".to_string())]);
+        assert_eq!(
+            read(OLD).unwrap().rows,
+            [
+                ("cfg0".to_string(), "completed".to_string()),
+                (
+                    "routingChanges".to_string(),
+                    "pendingCommitTimer".to_string()
+                )
+            ]
+        );
     }
 
     // What is not that read says nothing: never "none waiting".
@@ -379,7 +432,11 @@ mod tests {
     fn an_answer_that_is_not_the_sessions_read_says_nothing() {
         assert_eq!(pending("% Invalid input\n"), None);
         assert_eq!(pending(""), None);
-        assert_eq!(pending("Maximum number of pending sessions: 5\n"), None, "no table");
+        assert_eq!(
+            pending("Maximum number of pending sessions: 5\n"),
+            None,
+            "no table"
+        );
         assert_eq!(ours("% Unavailable command\n", "x"), None);
     }
 
@@ -394,7 +451,9 @@ mod tests {
 
     #[test]
     fn eos_is_named_by_arista_and_its_image_or_product() {
-        assert!(names_eos("arista dcs-7050sx3-48yc8\nsoftware image version: 4.28.0f"));
+        assert!(names_eos(
+            "arista dcs-7050sx3-48yc8\nsoftware image version: 4.28.0f"
+        ));
         assert!(names_eos("arista veos-lab"));
         assert!(names_eos("arista ceoslab"));
         assert!(!names_eos("arista cloudvision portal"));
@@ -404,17 +463,26 @@ mod tests {
     #[test]
     fn the_session_diff_is_held_to_the_change_s_own_lines() {
         let running = "hostname SW1\ninterface Ethernet5\n   description spare\n";
-        let commands = vec!["interface Ethernet5".to_string(), "   description LAB".to_string()];
+        let commands = vec![
+            "interface Ethernet5".to_string(),
+            "   description LAB".to_string(),
+        ];
         let diffs = "--- system:/running-config\n+++ session:/corelens-c1-session-config\n@@ -1,3 +1,3 @@\n hostname SW1\n interface Ethernet5\n-   description spare\n+   description LAB\n";
         assert!(beyond_lines(diffs, running, &commands).is_empty());
         let more = format!("{diffs}+snmp-server contact fixture-extra\n-hostname SW1\n");
-        assert_eq!(beyond_lines(&more, running, &commands), ["+snmp-server contact fixture-extra", "-hostname SW1"]);
+        assert_eq!(
+            beyond_lines(&more, running, &commands),
+            ["+snmp-server contact fixture-extra", "-hostname SW1"]
+        );
     }
 
     #[test]
     fn a_unified_diff_is_read_with_each_mark_after_its_indent() {
         let d = "--- system:/running-config\n+++ flash:x\n@@ -1 +1 @@\n interface Ethernet5\n-   description LAB\n+   description spare\n";
-        assert_eq!(as_marked_after_indent(d), "@@ -1 +1 @@\ninterface Ethernet5\n   -description LAB\n   +description spare\n");
+        assert_eq!(
+            as_marked_after_indent(d),
+            "@@ -1 +1 @@\ninterface Ethernet5\n   -description LAB\n   +description spare\n"
+        );
     }
 
     // Each hunk is read on its own: a line in a later hunk whose block
@@ -425,19 +493,46 @@ mod tests {
         let d = "--- system:/running-config\n+++ flash:x\n@@ -1 +1 @@\n interface Ethernet5\n    description spare\n    shutdown\n+   mtu 9000\n    speed forced 10000full\n@@ -1 +1 @@\n    speed forced 10000full\n    load-interval 30\n    logging event link-status\n+   mtu 9000\n !\n";
         let lines = super::super::preview_lines(super::super::Platform::AristaEos, d);
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!(lines[0], ('+', vec!["interface Ethernet5".to_string(), "mtu 9000".to_string()]));
+        assert_eq!(
+            lines[0],
+            (
+                '+',
+                vec!["interface Ethernet5".to_string(), "mtu 9000".to_string()]
+            )
+        );
         assert_eq!(lines[1].0, '+');
-        assert_ne!(lines[1].1.first().map(String::as_str), Some("interface Ethernet5"), "{lines:?}");
+        assert_ne!(
+            lines[1].1.first().map(String::as_str),
+            Some("interface Ethernet5"),
+            "{lines:?}"
+        );
         assert_eq!(lines[1].1.last().map(String::as_str), Some("mtu 9000"));
-        assert!(lines[1].1.len() > 1, "a line set in under a block is never read as a top-level line: {lines:?}");
+        assert!(
+            lines[1].1.len() > 1,
+            "a line set in under a block is never read as a top-level line: {lines:?}"
+        );
     }
 
     #[test]
     fn lines_that_drive_the_session_are_refused() {
-        for l in ["rollback clean-config", "configure session x", "configure replace flash:x", "commit", "commit timer 00:01:00", "abort", "copy flash:x running-config", "bash ls"] {
+        for l in [
+            "rollback clean-config",
+            "configure session x",
+            "configure replace flash:x",
+            "commit",
+            "commit timer 00:01:00",
+            "abort",
+            "copy flash:x running-config",
+            "bash ls",
+        ] {
             assert!(refused_line(l).is_some(), "{l}");
         }
-        for l in ["interface Ethernet5", "   description X", "snmp-server location X", "no shutdown"] {
+        for l in [
+            "interface Ethernet5",
+            "   description X",
+            "snmp-server location X",
+            "no shutdown",
+        ] {
             assert!(refused_line(l).is_none(), "{l}");
         }
     }

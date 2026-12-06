@@ -216,26 +216,45 @@ mod tests {
 
         say!(Area::Ssh, "198.51.100.1:22: connecting as admin");
         say!(Area::Ssh, "198.51.100.1: password accepted");
-        say!(Area::Ssh, "198.51.100.1: ran `show running-config` in 412ms, {} bytes, {} lines",
-             running_config.len(), running_config.lines().count());
+        say!(
+            Area::Ssh,
+            "198.51.100.1: ran `show running-config` in 412ms, {} bytes, {} lines",
+            running_config.len(),
+            running_config.lines().count()
+        );
         say!(Area::Snmp, "198.51.100.1: v2c sysDescr answered in 30ms");
-        say!(Area::Telnet, "198.51.100.1: negotiated echo, suppress-go-ahead");
+        say!(
+            Area::Telnet,
+            "198.51.100.1: negotiated echo, suppress-go-ahead"
+        );
         stop();
 
         let text = read(&path);
-        assert!(!text.contains(password), "the password reached the log:\n{text}");
-        assert!(!text.contains(community), "the community reached the log:\n{text}");
+        assert!(
+            !text.contains(password),
+            "the password reached the log:\n{text}"
+        );
+        assert!(
+            !text.contains(community),
+            "the community reached the log:\n{text}"
+        );
         assert!(
             !text.contains("enable secret"),
             "command output reached the log:\n{text}"
         );
-        assert!(!text.contains("hostname LAB-SW1"), "output reached the log:\n{text}");
+        assert!(
+            !text.contains("hostname LAB-SW1"),
+            "output reached the log:\n{text}"
+        );
         // And it still says the useful things.
         assert!(text.contains("show running-config"), "the command is named");
         assert!(
             text.contains(&format!("{} bytes", running_config.len())),
             "the output is counted, not quoted:\n{text}",
         );
-        assert!(text.contains("password accepted"), "the outcome is recorded");
+        assert!(
+            text.contains("password accepted"),
+            "the outcome is recorded"
+        );
     }
 }

@@ -97,7 +97,8 @@ describe('the pass a copy shows to download its updates', () => {
 
   it('is shown by the application to the installers and to no other address', () => {
     const updater = read('src-tauri/src/updater.rs');
-    expect(updater).toContain(`const INSTALLERS: &str = "https://api.github.com/repos/${INSTALLERS}/releases/assets/";`);
+    // rustfmt wraps the constant after its `=`: read with whitespace runs as one space.
+    expect(updater.replace(/\s+/g, ' ')).toContain(`const INSTALLERS: &str = "https://api.github.com/repos/${INSTALLERS}/releases/assets/";`);
     expect(updater).toContain('option_env!("CORELENS_UPDATE_TOKEN")');
     // For the download alone: the check that asks the update address has no pass.
     expect(updater).toContain('if let Some(shown) = pass_for(&update.download_url, pass()) {');

@@ -118,8 +118,9 @@ const WRITING_PIPES: &[(&str, usize)] = &[
 /// Words after a pipe that run what they are given, on a system whose
 /// command line is a shell.
 const RUNNING_PIPES: &[&str] = &[
-    "sh", "bash", "zsh", "ksh", "csh", "tcsh", "ash", "dash", "sudo", "su", "xargs", "python", "python2", "python3", "perl", "ruby", "php",
-    "lua", "tclsh", "expect", "dd", "vtysh", "eval", "exec", "env", "nohup",
+    "sh", "bash", "zsh", "ksh", "csh", "tcsh", "ash", "dash", "sudo", "su", "xargs", "python",
+    "python2", "python3", "perl", "ruby", "php", "lua", "tclsh", "expect", "dd", "vtysh", "eval",
+    "exec", "env", "nohup",
 ];
 
 /// What makes a line more than one command where the command line is a
@@ -127,10 +128,19 @@ const RUNNING_PIPES: &[&str] = &[
 const SHELL_SYNTAX: &[(&str, &str)] = &[
     (">", "`>` sends output to a file on the device"),
     ("<", "`<` reads a file on the device into the command"),
-    ("&", "`&` starts a second command on a system whose command line is a shell"),
-    ("`", "a backtick runs what is between it and the next as a command of its own"),
+    (
+        "&",
+        "`&` starts a second command on a system whose command line is a shell",
+    ),
+    (
+        "`",
+        "a backtick runs what is between it and the next as a command of its own",
+    ),
     ("$(", "`$(` runs what follows as a command of its own"),
-    ("${", "`${` is filled in by a shell before the command is run"),
+    (
+        "${",
+        "`${` is filled in by a shell before the command is run",
+    ),
 ];
 
 /// Whether a command only reads. `Err` says why not, in words a person can act
@@ -139,7 +149,11 @@ pub fn check_read_only(command: &str) -> Result<(), String> {
     if command.contains('\n') || command.contains('\r') {
         return Err("one command per line".into());
     }
-    let normal = command.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let normal = command
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
     if normal.is_empty() {
         return Err("empty".into());
     }
@@ -148,7 +162,11 @@ pub fn check_read_only(command: &str) -> Result<(), String> {
     }
     // NX-OS and a shell take several commands on one line, with `;` between
     // them: each is judged, and a line is a read only when all of it is.
-    let mut parts = normal.split(';').map(str::trim).filter(|part| !part.is_empty()).peekable();
+    let mut parts = normal
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .peekable();
     if parts.peek().is_none() {
         return Err("empty".into());
     }
@@ -179,7 +197,11 @@ fn one_read(command: &str) -> Result<(), String> {
     }
     // `sh` is `show` on a network device and the shell where the command
     // line is one. A shell is given an option or a file; `show` never is.
-    if verb == "sh" && words.next().is_none_or(|next| next.starts_with(['-', '/', '.', '~'])) {
+    if verb == "sh"
+        && words
+            .next()
+            .is_none_or(|next| next.starts_with(['-', '/', '.', '~']))
+    {
         return Err("`sh` with an option, a file or nothing after it is a shell on some systems — write `show`".into());
     }
     for segment in segments {
@@ -187,7 +209,10 @@ fn one_read(command: &str) -> Result<(), String> {
         if modifier.is_empty() {
             return Err("a `|` with nothing after it".into());
         }
-        if let Some((writer, _)) = WRITING_PIPES.iter().find(|(writer, least)| modifier.len() >= *least && writer.starts_with(modifier)) {
+        if let Some((writer, _)) = WRITING_PIPES
+            .iter()
+            .find(|(writer, least)| modifier.len() >= *least && writer.starts_with(modifier))
+        {
             return Err(if modifier == *writer {
                 format!("`| {modifier}` writes to the device's own storage")
             } else {
@@ -195,7 +220,9 @@ fn one_read(command: &str) -> Result<(), String> {
             });
         }
         if RUNNING_PIPES.contains(&modifier) {
-            return Err(format!("`| {modifier}` hands the output to a program on the device"));
+            return Err(format!(
+                "`| {modifier}` hands the output to a program on the device"
+            ));
         }
     }
     Ok(())
@@ -211,7 +238,11 @@ pub fn refused(commands: &[String]) -> Vec<(String, String)> {
     commands
         .iter()
         .filter(|c| !c.trim().is_empty())
-        .filter_map(|c| check_read_only(c).err().map(|why| (c.trim().to_string(), why)))
+        .filter_map(|c| {
+            check_read_only(c)
+                .err()
+                .map(|why| (c.trim().to_string(), why))
+        })
         .collect()
 }
 
@@ -238,8 +269,7 @@ pub struct Section {
     pub rejected: bool,
 }
 
-const RULE: &str =
-    "==============================================================================";
+const RULE: &str = "==============================================================================";
 
 /// Written after a command the device refused, and read back by `sections`.
 const REJECTED_MARK: &str = "    [not accepted by this device]";
@@ -275,8 +305,16 @@ pub fn sections(text: &str) -> Vec<Section> {
             let end = heads.get(n + 1).copied().unwrap_or(lines.len());
             let start = (h + 3).min(end);
             let body = lines[start..end].join("\n").trim_end().to_string();
-            let output = if body == "(no output)" { String::new() } else { body };
-            Section { command, output, rejected }
+            let output = if body == "(no output)" {
+                String::new()
+            } else {
+                body
+            };
+            Section {
+                command,
+                output,
+                rejected,
+            }
         })
         .collect()
 }
@@ -285,10 +323,15 @@ pub fn sections(text: &str) -> Vec<Section> {
 pub fn render(device: &str, address: &str, stamp: &str, sections: &[Section]) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Show commands — {device} ({address})\n"));
-    out.push_str(&format!("# Captured {stamp}, {} command(s)\n", sections.len()));
+    out.push_str(&format!(
+        "# Captured {stamp}, {} command(s)\n",
+        sections.len()
+    ));
     let rejected = sections.iter().filter(|s| s.rejected).count();
     if rejected > 0 {
-        out.push_str(&format!("# {rejected} not accepted by this device — marked below\n"));
+        out.push_str(&format!(
+            "# {rejected} not accepted by this device — marked below\n"
+        ));
     }
     for s in sections {
         out.push('\n');
@@ -333,7 +376,11 @@ mod tests {
             "get system status",
             "show logging | begin Log Buffer",
         ] {
-            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+            assert!(
+                check_read_only(ok).is_ok(),
+                "{ok} was refused: {:?}",
+                check_read_only(ok)
+            );
         }
     }
 
@@ -392,7 +439,11 @@ mod tests {
         }
         // Several reads on a line are still reads, and a `$` ends a pattern.
         for ok in ["show clock ; show version", "show interfaces | include up$"] {
-            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+            assert!(
+                check_read_only(ok).is_ok(),
+                "{ok} was refused: {:?}",
+                check_read_only(ok)
+            );
         }
     }
 
@@ -400,11 +451,22 @@ mod tests {
     /// system whose command line is one.
     #[test]
     fn sh_as_a_shell_is_not_taken_for_show() {
-        for bad in ["sh -c reboot", "sh -c 'sudo reboot'", "sh /tmp/x.sh", "sh ./x", "sh ~/x", "sh"] {
+        for bad in [
+            "sh -c reboot",
+            "sh -c 'sudo reboot'",
+            "sh /tmp/x.sh",
+            "sh ./x",
+            "sh ~/x",
+            "sh",
+        ] {
             assert!(check_read_only(bad).is_err(), "{bad} was allowed");
         }
         for ok in ["sh ip int brief", "sh run", "sho ver", "sh int gi1/0/1"] {
-            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+            assert!(
+                check_read_only(ok).is_ok(),
+                "{ok} was refused: {:?}",
+                check_read_only(ok)
+            );
         }
     }
 
@@ -456,7 +518,11 @@ mod tests {
             "show configuration | refresh",
             "get system status | grep Version",
         ] {
-            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+            assert!(
+                check_read_only(ok).is_ok(),
+                "{ok} was refused: {:?}",
+                check_read_only(ok)
+            );
         }
         // The reason says which writer a short form can be, and what to type.
         let why = check_read_only("show running-config | s bgp").unwrap_err();
@@ -465,7 +531,12 @@ mod tests {
 
     #[test]
     fn session_paging_commands_are_allowed_in_the_list() {
-        for ok in ["terminal length 0", "Terminal  Length 0", "terminal pager 0", "no page"] {
+        for ok in [
+            "terminal length 0",
+            "Terminal  Length 0",
+            "terminal pager 0",
+            "no page",
+        ] {
             assert!(check_read_only(ok).is_ok(), "{ok} was refused");
         }
     }
@@ -478,7 +549,12 @@ mod tests {
 
     #[test]
     fn refused_lists_each_bad_command_with_its_reason() {
-        let got = refused(&cmds(&["show version", "reload", "", "show run | tee flash:a"]));
+        let got = refused(&cmds(&[
+            "show version",
+            "reload",
+            "",
+            "show run | tee flash:a",
+        ]));
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].0, "reload");
         assert!(got[1].1.contains("tee"));
@@ -490,18 +566,31 @@ mod tests {
             &cmds(&["show version", " show clock ", ""]),
             &cmds(&["show clock", "show interfaces status"]),
         );
-        assert_eq!(plan, cmds(&["show version", "show clock", "show interfaces status"]));
+        assert_eq!(
+            plan,
+            cmds(&["show version", "show clock", "show interfaces status"])
+        );
     }
 
     #[test]
     fn every_paging_choice_parses_and_only_sends_session_commands() {
         for word in [
-            "auto", "cisco-ios", "cisco-asa", "palo-alto", "forti-os", "aruba-hp", "juniper",
-            "huawei-h3c", "none",
+            "auto",
+            "cisco-ios",
+            "cisco-asa",
+            "palo-alto",
+            "forti-os",
+            "aruba-hp",
+            "juniper",
+            "huawei-h3c",
+            "none",
         ] {
             let p = Paging::parse(word).unwrap_or_else(|| panic!("{word} did not parse"));
             for c in p.setup_commands() {
-                assert!(check_read_only(c).is_ok(), "{word} sends {c}, which is not session-only");
+                assert!(
+                    check_read_only(c).is_ok(),
+                    "{word} sends {c}, which is not session-only"
+                );
             }
         }
         assert_eq!(Paging::parse("nonsense"), None);
@@ -521,9 +610,21 @@ mod tests {
             "192.0.2.10",
             "20260101-120000",
             &[
-                Section { command: "show version".into(), output: "Version 1.0\n".into(), rejected: false },
-                Section { command: "show bogus".into(), output: "% Invalid input".into(), rejected: true },
-                Section { command: "show clock".into(), output: "".into(), rejected: false },
+                Section {
+                    command: "show version".into(),
+                    output: "Version 1.0\n".into(),
+                    rejected: false,
+                },
+                Section {
+                    command: "show bogus".into(),
+                    output: "% Invalid input".into(),
+                    rejected: true,
+                },
+                Section {
+                    command: "show clock".into(),
+                    output: "".into(),
+                    rejected: false,
+                },
             ],
         );
         let v = text.find("show version").unwrap();
@@ -542,9 +643,21 @@ mod tests {
     #[test]
     fn a_rendered_file_reads_back_into_the_same_sections() {
         let written = vec![
-            Section { command: "show version".into(), output: "Version 1.0\nuptime 3 days".into(), rejected: false },
-            Section { command: "show bogus".into(), output: "% Invalid input".into(), rejected: true },
-            Section { command: "show clock".into(), output: String::new(), rejected: false },
+            Section {
+                command: "show version".into(),
+                output: "Version 1.0\nuptime 3 days".into(),
+                rejected: false,
+            },
+            Section {
+                command: "show bogus".into(),
+                output: "% Invalid input".into(),
+                rejected: true,
+            },
+            Section {
+                command: "show clock".into(),
+                output: String::new(),
+                rejected: false,
+            },
         ];
         let text = format!(
             "# Ran in user mode — a note that comes first\n{}",
@@ -559,6 +672,13 @@ mod tests {
         assert!(sections("").is_empty());
         // A heading at the very end, with no body at all, still reads.
         let bare = format!("{RULE}\nshow clock\n{RULE}");
-        assert_eq!(sections(&bare), vec![Section { command: "show clock".into(), output: String::new(), rejected: false }]);
+        assert_eq!(
+            sections(&bare),
+            vec![Section {
+                command: "show clock".into(),
+                output: String::new(),
+                rejected: false
+            }]
+        );
     }
 }

@@ -34,7 +34,10 @@ fn p2p_prefix(prefix: &str) -> Option<(IpAddr, u8)> {
 }
 
 fn inside(ip: &str, (net, len): (IpAddr, u8)) -> bool {
-    match (ip.split('/').next().unwrap_or(ip).trim().parse::<IpAddr>(), net) {
+    match (
+        ip.split('/').next().unwrap_or(ip).trim().parse::<IpAddr>(),
+        net,
+    ) {
         (Ok(IpAddr::V4(a)), IpAddr::V4(n)) => {
             let mask = u32::MAX << (32 - len as u32);
             u32::from(a) & mask == u32::from(n) & mask
@@ -53,8 +56,15 @@ fn inside(ip: &str, (net, len): (IpAddr, u8)) -> bool {
 fn is_tunnel(interface: Option<&str>) -> bool {
     let Some(i) = interface else { return false };
     let i = i.trim().to_ascii_lowercase();
-    let numbered = |prefix: &str| i.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ' '));
-    i.starts_with("tunnel") || ["tu", "st", "tun", "gre"].iter().any(|p| numbered(p)) || i.starts_with("gr-") || i.starts_with("ip-")
+    let numbered = |prefix: &str| {
+        i.strip_prefix(prefix).is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ' ')
+        })
+    };
+    i.starts_with("tunnel")
+        || ["tu", "st", "tun", "gre"].iter().any(|p| numbered(p))
+        || i.starts_with("gr-")
+        || i.starts_with("ip-")
 }
 
 fn is_connected(r: &Route) -> bool {
@@ -80,7 +90,9 @@ fn already_joined(d: &CrawledDevice, other: &CrawledDevice) -> bool {
     d.neighbors.iter().any(|n| {
         same_name(&n.short_name, &other.hostname)
             || same_name(&n.device_id, &other.hostname)
-            || n.addresses.iter().any(|a| other.addresses.iter().any(|o| o.ip == a.ip))
+            || n.addresses
+                .iter()
+                .any(|a| other.addresses.iter().any(|o| o.ip == a.ip))
     })
 }
 
@@ -90,14 +102,24 @@ pub fn join_point_to_point(devices: &mut [CrawledDevice]) -> usize {
     // (network) → claims
     let mut claims: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
     for (i, d) in devices.iter().enumerate() {
-        let tables = std::iter::once(("default".to_string(), &d.details.routes)).chain(d.details.vrf_routes.iter().map(|(v, r)| (v.clone(), r)));
+        let tables = std::iter::once(("default".to_string(), &d.details.routes))
+            .chain(d.details.vrf_routes.iter().map(|(v, r)| (v.clone(), r)));
         for (vrf, routes) in tables {
-            for r in routes.iter().filter(|r| is_connected(r) && !is_tunnel(r.interface.as_deref())) {
-                let Some(net) = p2p_prefix(&r.prefix) else { continue };
+            for r in routes
+                .iter()
+                .filter(|r| is_connected(r) && !is_tunnel(r.interface.as_deref()))
+            {
+                let Some(net) = p2p_prefix(&r.prefix) else {
+                    continue;
+                };
                 let key = format!("{}/{}", net.0, net.1);
                 let list = claims.entry(key).or_default();
                 if !list.iter().any(|c| c.device == i) {
-                    list.push(Claim { device: i, interface: r.interface.clone(), vrf: vrf.clone() });
+                    list.push(Claim {
+                        device: i,
+                        interface: r.interface.clone(),
+                        vrf: vrf.clone(),
+                    });
                 }
             }
         }
@@ -118,8 +140,12 @@ pub fn join_point_to_point(devices: &mut [CrawledDevice]) -> usize {
     }
     let mut added = 0;
     for (net, a, b) in pairs {
-        let Some(net_parsed) = p2p_prefix(&net) else { continue };
-        if already_joined(&devices[a.device], &devices[b.device]) || already_joined(&devices[b.device], &devices[a.device]) {
+        let Some(net_parsed) = p2p_prefix(&net) else {
+            continue;
+        };
+        if already_joined(&devices[a.device], &devices[b.device])
+            || already_joined(&devices[b.device], &devices[a.device])
+        {
             continue;
         }
         let to_b = record(&devices[b.device], &a, &b, net_parsed);
@@ -138,7 +164,11 @@ fn record(to: &CrawledDevice, local: &Claim, remote: &Claim, net: (IpAddr, u8)) 
         .addresses
         .iter()
         .find(|x| inside(&x.ip, net))
-        .map(|x| DeviceAddress { ip: x.ip.clone(), interface: x.interface.clone().or_else(|| remote.interface.clone()), is_management: false })
+        .map(|x| DeviceAddress {
+            ip: x.ip.clone(),
+            interface: x.interface.clone().or_else(|| remote.interface.clone()),
+            is_management: false,
+        })
         .unwrap_or_else(|| DeviceAddress::new(to.address.clone()));
     Neighbor {
         device_id: to.hostname.clone(),
@@ -184,7 +214,10 @@ mod tests {
             stack: None,
             dns_name: None,
             evidence: Default::default(),
-            details: DeviceDetails { routes: crate::routes::parse_routes(routes), ..Default::default() },
+            details: DeviceDetails {
+                routes: crate::routes::parse_routes(routes),
+                ..Default::default()
+            },
         }
     }
 
@@ -193,21 +226,63 @@ mod tests {
 
     #[test]
     fn two_routers_on_one_slash_30_are_joined_on_those_interfaces() {
-        let mut d = vec![router("R1", "203.0.113.1", R1), router("R2", "203.0.113.2", R2)];
-        assert!(d[0].details.routes.iter().any(|r| r.prefix == "192.0.2.0/30"), "the test's table reads: {:?}", d[0].details.routes);
+        let mut d = vec![
+            router("R1", "203.0.113.1", R1),
+            router("R2", "203.0.113.2", R2),
+        ];
+        assert!(
+            d[0].details
+                .routes
+                .iter()
+                .any(|r| r.prefix == "192.0.2.0/30"),
+            "the test's table reads: {:?}",
+            d[0].details.routes
+        );
         assert_eq!(join_point_to_point(&mut d), 1);
         let n = &d[0].neighbors[0];
-        assert_eq!((n.short_name.as_str(), n.local_interface.as_deref(), n.remote_interface.as_deref(), n.discovered_by), ("R2", Some("GigabitEthernet0/0/1"), Some("GigabitEthernet0/0/2"), Protocol::Subnet));
+        assert_eq!(
+            (
+                n.short_name.as_str(),
+                n.local_interface.as_deref(),
+                n.remote_interface.as_deref(),
+                n.discovered_by
+            ),
+            (
+                "R2",
+                Some("GigabitEthernet0/0/1"),
+                Some("GigabitEthernet0/0/2"),
+                Protocol::Subnet
+            )
+        );
         let back = &d[1].neighbors[0];
-        assert_eq!((back.short_name.as_str(), back.local_interface.as_deref()), ("R1", Some("GigabitEthernet0/0/2")));
+        assert_eq!(
+            (back.short_name.as_str(), back.local_interface.as_deref()),
+            ("R1", Some("GigabitEthernet0/0/2"))
+        );
         // The shared /24 is a LAN, not a cable between the two: not joined.
         assert_eq!(d[0].neighbors.len(), 1);
     }
 
     #[test]
     fn a_pair_cdp_already_joined_is_not_joined_twice() {
-        let mut d = vec![router("R1", "203.0.113.1", R1), router("R2", "203.0.113.2", R2)];
-        let mut cdp = record(&d[1], &Claim { device: 0, interface: Some("Gi0/0/1".into()), vrf: "default".into() }, &Claim { device: 1, interface: Some("Gi0/0/2".into()), vrf: "default".into() }, (IpAddr::from([192, 0, 2, 0]), 30));
+        let mut d = vec![
+            router("R1", "203.0.113.1", R1),
+            router("R2", "203.0.113.2", R2),
+        ];
+        let mut cdp = record(
+            &d[1],
+            &Claim {
+                device: 0,
+                interface: Some("Gi0/0/1".into()),
+                vrf: "default".into(),
+            },
+            &Claim {
+                device: 1,
+                interface: Some("Gi0/0/2".into()),
+                vrf: "default".into(),
+            },
+            (IpAddr::from([192, 0, 2, 0]), 30),
+        );
         cdp.discovered_by = Protocol::Cdp;
         cdp.short_name = "R2.example.net".into();
         d[0].neighbors.push(cdp);
@@ -219,20 +294,50 @@ mod tests {
     /// its two ends share the subnet without sharing a cable.
     #[test]
     fn a_tunnel_s_slash_30_is_not_a_cable() {
-        let tun = |iface: &str, me: &str| format!("C        192.0.2.12/30 is directly connected, {iface}\nL        {me}/32 is directly connected, {iface}\n");
-        let mut d = vec![router("A", "203.0.113.1", &tun("Tunnel0", "192.0.2.13")), router("B", "203.0.113.2", &tun("Tunnel10", "192.0.2.14"))];
-        assert_eq!(d[0].details.routes.len(), 2, "the test's table reads: {:?}", d[0].details.routes);
+        let tun = |iface: &str, me: &str| {
+            format!("C        192.0.2.12/30 is directly connected, {iface}\nL        {me}/32 is directly connected, {iface}\n")
+        };
+        let mut d = vec![
+            router("A", "203.0.113.1", &tun("Tunnel0", "192.0.2.13")),
+            router("B", "203.0.113.2", &tun("Tunnel10", "192.0.2.14")),
+        ];
+        assert_eq!(
+            d[0].details.routes.len(),
+            2,
+            "the test's table reads: {:?}",
+            d[0].details.routes
+        );
         assert_eq!(join_point_to_point(&mut d), 0);
-        let mut j = vec![router("A", "203.0.113.1", &tun("st0.1", "192.0.2.13")), router("B", "203.0.113.2", &tun("tunnel.1", "192.0.2.14"))];
-        assert_eq!(join_point_to_point(&mut j), 0, "Junos's and PAN-OS's tunnels too");
+        let mut j = vec![
+            router("A", "203.0.113.1", &tun("st0.1", "192.0.2.13")),
+            router("B", "203.0.113.2", &tun("tunnel.1", "192.0.2.14")),
+        ];
+        assert_eq!(
+            join_point_to_point(&mut j),
+            0,
+            "Junos's and PAN-OS's tunnels too"
+        );
     }
 
     #[test]
     fn a_slash_31_counts_and_a_subnet_three_devices_claim_is_left_alone() {
-        let r31 = |iface: &str, me: &str| format!("C        192.0.2.8/31 is directly connected, {iface}\nL        {me}/32 is directly connected, {iface}\n");
-        let mut d = vec![router("A", "203.0.113.1", &r31("Te1/0/1", "192.0.2.8")), router("B", "203.0.113.2", &r31("Te1/0/2", "192.0.2.9"))];
+        let r31 = |iface: &str, me: &str| {
+            format!("C        192.0.2.8/31 is directly connected, {iface}\nL        {me}/32 is directly connected, {iface}\n")
+        };
+        let mut d = vec![
+            router("A", "203.0.113.1", &r31("Te1/0/1", "192.0.2.8")),
+            router("B", "203.0.113.2", &r31("Te1/0/2", "192.0.2.9")),
+        ];
         assert_eq!(join_point_to_point(&mut d), 1);
-        let mut three = vec![router("A", "203.0.113.1", R1), router("B", "203.0.113.2", R2), router("C", "203.0.113.3", R2)];
-        assert_eq!(join_point_to_point(&mut three), 0, "a reused number is not a cable");
+        let mut three = vec![
+            router("A", "203.0.113.1", R1),
+            router("B", "203.0.113.2", R2),
+            router("C", "203.0.113.3", R2),
+        ];
+        assert_eq!(
+            join_point_to_point(&mut three),
+            0,
+            "a reused number is not a cable"
+        );
     }
 }

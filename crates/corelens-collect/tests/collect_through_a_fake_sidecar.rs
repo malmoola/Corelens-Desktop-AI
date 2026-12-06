@@ -91,16 +91,28 @@ fn call_dir() -> PathBuf {
 /// order: `hello`, `open`, `run <cmd>`, `close` and so on. Noted by the fake
 /// as each request arrives, even while it is stuck on a command.
 fn requests(location: &SidecarLocation) -> Vec<String> {
-    std::fs::read_to_string(location.cwd.join("script.requests")).unwrap_or_default().lines().map(str::to_string).collect()
+    std::fs::read_to_string(location.cwd.join("script.requests"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 /// A `python`-shaped location that runs the fake with this script.
 fn fake_location(script: &serde_json::Value, contexts: &str) -> SidecarLocation {
     let wrapper = executables().wrapper.clone();
     let dir = call_dir();
-    std::fs::write(dir.join("script.json"), serde_json::to_string(script).unwrap()).unwrap();
+    std::fs::write(
+        dir.join("script.json"),
+        serde_json::to_string(script).unwrap(),
+    )
+    .unwrap();
     std::fs::write(dir.join("contexts.json"), contexts).unwrap();
-    SidecarLocation { python: wrapper, cwd: dir, templates_dir: repo().join("resources/templates/ntc") }
+    SidecarLocation {
+        python: wrapper,
+        cwd: dir,
+        templates_dir: repo().join("resources/templates/ntc"),
+    }
 }
 
 /// Another test's thread can fork at any moment. Many fake sidecars set up
@@ -127,7 +139,12 @@ async fn start(loc: &SidecarLocation) -> Sidecar {
 }
 
 fn auth() -> Auth {
-    Auth { username: "reader".into(), password: "not-a-real-password-fixture".into(), enable: None, private_key: None }
+    Auth {
+        username: "reader".into(),
+        password: "not-a-real-password-fixture".into(),
+        enable: None,
+        private_key: None,
+    }
 }
 
 fn catalyst_script() -> serde_json::Value {
@@ -149,36 +166,93 @@ async fn a_catalyst_is_recognised_probed_planned_and_run_light_first() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("cisco_ios"));
     assert_eq!(run.identified_by.as_deref(), Some("show version"));
     assert_eq!(run.role.as_deref(), Some("switch"));
     // The probe answered OSPF, so routing and ospf are on and the ospf command ran.
-    assert!(run.caps.contains(&"ospf".to_string()) && run.caps.contains(&"routing".to_string()), "{:?}", run.caps);
-    let probe = run.probes.iter().find(|p| p.id == "show_ip_protocols").unwrap();
+    assert!(
+        run.caps.contains(&"ospf".to_string()) && run.caps.contains(&"routing".to_string()),
+        "{:?}",
+        run.caps
+    );
+    let probe = run
+        .probes
+        .iter()
+        .find(|p| p.id == "show_ip_protocols")
+        .unwrap();
     assert_eq!(probe.flags_set, vec!["ospf", "routing"]);
     let cmds: Vec<&str> = run.results.iter().map(|r| r.step.cmd.as_str()).collect();
     assert!(cmds.contains(&"show ip ospf neighbor"), "{cmds:?}");
     assert!(cmds.contains(&"show cdp neighbors detail"));
     // BGP was never set, so its command was skipped and says why.
     let plan = run.plan.as_ref().unwrap();
-    assert!(plan.skipped.iter().any(|s| s.cmd == "show bgp all summary" && s.reason.contains("cap.bgp")), "{:?}", plan.skipped);
+    assert!(
+        plan.skipped
+            .iter()
+            .any(|s| s.cmd == "show bgp all summary" && s.reason.contains("cap.bgp")),
+        "{:?}",
+        plan.skipped
+    );
     // Light before heavy: the running-config (heavy) comes after every light command.
-    let heavy_at = cmds.iter().position(|c| *c == "show running-config").unwrap();
-    let light_after = run.results[heavy_at..].iter().filter(|r| r.step.weight == corelens_catalog::Weight::Light && r.step.context.is_none()).count();
-    assert_eq!(light_after, 0, "a light command ran after the heavy configuration: {cmds:?}");
+    let heavy_at = cmds
+        .iter()
+        .position(|c| *c == "show running-config")
+        .unwrap();
+    let light_after = run.results[heavy_at..]
+        .iter()
+        .filter(|r| r.step.weight == corelens_catalog::Weight::Light && r.step.context.is_none())
+        .count();
+    assert_eq!(
+        light_after, 0,
+        "a light command ran after the heavy configuration: {cmds:?}"
+    );
     // The VRF the first pass found expanded the second pass.
     assert!(cmds.contains(&"show ip route vrf CUST-A"), "{cmds:?}");
     assert!(cmds.contains(&"show ip arp vrf CUST-A"), "{cmds:?}");
     // The configuration came back scrubbed.
-    let cfg = run.results.iter().find(|r| r.step.cmd == "show running-config").unwrap();
-    assert!(!cfg.outcome.raw.contains("FAKE-COMMUNITY") && !cfg.outcome.raw.contains("$1$FAKE"), "{}", cfg.outcome.raw);
+    let cfg = run
+        .results
+        .iter()
+        .find(|r| r.step.cmd == "show running-config")
+        .unwrap();
+    assert!(
+        !cfg.outcome.raw.contains("FAKE-COMMUNITY") && !cfg.outcome.raw.contains("$1$FAKE"),
+        "{}",
+        cfg.outcome.raw
+    );
     // The type digit stays (it says what kind of hash was there); the hash does not.
-    assert!(cfg.outcome.raw.contains("enable secret 5 <removed-by-corelens>"), "{}", cfg.outcome.raw);
+    assert!(
+        cfg.outcome
+            .raw
+            .contains("enable secret 5 <removed-by-corelens>"),
+        "{}",
+        cfg.outcome.raw
+    );
     // A command the fake does not know is unsupported, not fatal.
-    let unsupported = run.results.iter().filter(|r| r.outcome.status == "unsupported").count();
+    let unsupported = run
+        .results
+        .iter()
+        .filter(|r| r.outcome.status == "unsupported")
+        .count();
     assert!(unsupported > 0);
     sidecar.quit().await;
 }
@@ -193,18 +267,57 @@ async fn a_fortigate_with_vdoms_runs_its_vdom_commands_inside_each_one() {
     });
     let loc = fake_location(&script, r#"["root","dmz"]"#);
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.1".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
+    let target = Target {
+        host: "192.0.2.1".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("fortios"));
     assert_eq!(run.context_kind.as_deref(), Some("vdom"));
     assert_eq!(run.contexts, vec!["root", "dmz"]);
     assert!(run.caps.contains(&"vdom".to_string()));
-    let per_vdom: Vec<(&str, &str)> = run.results.iter().filter_map(|r| r.step.context.as_ref().map(|c| (c.1.as_str(), r.step.cmd.as_str()))).collect();
-    assert!(per_vdom.contains(&("root", "get router info routing-table all")), "{per_vdom:?}");
-    assert!(per_vdom.contains(&("dmz", "get router info routing-table all")), "{per_vdom:?}");
-    let global: Vec<&str> = run.results.iter().filter(|r| r.step.scope.as_deref() == Some("global")).map(|r| r.step.cmd.as_str()).collect();
-    assert!(global.contains(&"get system interface physical"), "{global:?}");
+    let per_vdom: Vec<(&str, &str)> = run
+        .results
+        .iter()
+        .filter_map(|r| {
+            r.step
+                .context
+                .as_ref()
+                .map(|c| (c.1.as_str(), r.step.cmd.as_str()))
+        })
+        .collect();
+    assert!(
+        per_vdom.contains(&("root", "get router info routing-table all")),
+        "{per_vdom:?}"
+    );
+    assert!(
+        per_vdom.contains(&("dmz", "get router info routing-table all")),
+        "{per_vdom:?}"
+    );
+    let global: Vec<&str> = run
+        .results
+        .iter()
+        .filter(|r| r.step.scope.as_deref() == Some("global"))
+        .map(|r| r.step.cmd.as_str())
+        .collect();
+    assert!(
+        global.contains(&"get system interface physical"),
+        "{global:?}"
+    );
     sidecar.quit().await;
 }
 
@@ -217,18 +330,63 @@ async fn a_live_check_asks_inside_the_hops_vdom() {
     let script = json!({"get router info routing-table details 203.0.113.5": {"status": "ok", "raw": "Routing table for VRF=0\nRouting entry for 203.0.113.0/24\n  Known via \"static\", distance 10, metric 0, best\n  * vrf 0 192.0.2.254, via port1\n", "rows": []}});
     let loc = fake_location(&script, r#"["root","dmz"]"#);
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.1".into(), port: 22, os_hint: Some("fortios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let vars: std::collections::BTreeMap<String, String> = [("dst", "203.0.113.5"), ("src", "192.0.2.10"), ("vrf", "default")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let target = Target {
+        host: "192.0.2.1".into(),
+        port: 22,
+        os_hint: Some("fortios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let vars: std::collections::BTreeMap<String, String> = [
+        ("dst", "203.0.113.5"),
+        ("src", "192.0.2.10"),
+        ("vrf", "default"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
     let _ = sidecar.drain_events();
-    let run = corelens_collect::live::ask(&mut sidecar, fortios, &target, &auth(), &RunOptions::default(), &vars, Some(("vdom".into(), "dmz".into()))).await;
+    let run = corelens_collect::live::ask(
+        &mut sidecar,
+        fortios,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &vars,
+        Some(("vdom".into(), "dmz".into())),
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
-    assert!(run.log.iter().any(|l| l == "asked inside vdom dmz"), "{:?}", run.log);
-    let ops: Vec<String> = sidecar.drain_events().iter().filter_map(|e| e.extra.get("msg").and_then(|m| m.as_str()).map(str::to_string)).collect();
+    assert!(
+        run.log.iter().any(|l| l == "asked inside vdom dmz"),
+        "{:?}",
+        run.log
+    );
+    let ops: Vec<String> = sidecar
+        .drain_events()
+        .iter()
+        .filter_map(|e| {
+            e.extra
+                .get("msg")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .collect();
     let first_switch = ops.iter().position(|o| o == "switch").expect("a switch");
     let first_run = ops.iter().position(|o| o == "run").expect("a run");
     assert!(first_switch < first_run, "{ops:?}");
-    assert_eq!(ops.iter().filter(|o| *o == "switch").count(), 2, "in, then back out: {ops:?}");
-    let answer = run.answers.iter().find(|a| a.command == "get router info routing-table details 203.0.113.5").unwrap();
+    assert_eq!(
+        ops.iter().filter(|o| *o == "switch").count(),
+        2,
+        "in, then back out: {ops:?}"
+    );
+    let answer = run
+        .answers
+        .iter()
+        .find(|a| a.command == "get router info routing-table details 203.0.113.5")
+        .unwrap();
     assert!(answer.raw.contains("192.0.2.254"));
     sidecar.quit().await;
 }
@@ -250,23 +408,57 @@ async fn a_proxmox_host_is_recognised_and_read_through_its_readers() {
     });
     let loc = fake_location(&script, "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.40".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
+    let target = Target {
+        host: "192.0.2.40".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("hosts"));
     assert_eq!(run.identified_by.as_deref(), Some("ip -j link"));
     assert_eq!(run.role.as_deref(), Some("host"));
     assert!(run.caps.contains(&"proxmox".to_string()), "{:?}", run.caps);
-    let by = |id: &str| run.results.iter().find(|r| r.step.id == id).unwrap_or_else(|| panic!("{id} not run"));
+    let by = |id: &str| {
+        run.results
+            .iter()
+            .find(|r| r.step.id == id)
+            .unwrap_or_else(|| panic!("{id} not run"))
+    };
     let a = by("ip_j_addr");
-    assert_eq!(a.outcome.engine.as_deref(), Some("rust"), "read by Corelens's reader, not the sidecar");
+    assert_eq!(
+        a.outcome.engine.as_deref(),
+        Some("rust"),
+        "read by Corelens's reader, not the sidecar"
+    );
     assert_eq!(a.outcome.rows[1]["ip_address"], "192.0.2.40");
     let n = by("lldpcli_show_neighbors_f_json");
-    assert_eq!((n.outcome.rows[0]["neighbor_name"].as_str(), n.outcome.rows[0]["neighbor_interface"].as_str()), (Some("SW1"), Some("Gi1/0/5")));
+    assert_eq!(
+        (
+            n.outcome.rows[0]["neighbor_name"].as_str(),
+            n.outcome.rows[0]["neighbor_interface"].as_str()
+        ),
+        (Some("SW1"), Some("Gi1/0/5"))
+    );
     // What is normalised from them is what P2 and P3 read.
     let tables = corelens_collect::tables::normalise_all(&a.step.feeds, &a.outcome.rows);
-    assert!(tables.iter().any(|t| t.table == "ip_address" && t.columns.get("ip").map(String::as_str) == Some("192.0.2.40") && t.columns.get("prefixlen").map(String::as_str) == Some("24")));
-    assert!(tables.iter().any(|t| t.table == "interface" && t.columns.get("mac").map(String::as_str) == Some("00:00:00:00:00:10")));
+    assert!(tables.iter().any(|t| t.table == "ip_address"
+        && t.columns.get("ip").map(String::as_str) == Some("192.0.2.40")
+        && t.columns.get("prefixlen").map(String::as_str) == Some("24")));
+    assert!(tables.iter().any(|t| t.table == "interface"
+        && t.columns.get("mac").map(String::as_str) == Some("00:00:00:00:00:10")));
     sidecar.quit().await;
 }
 
@@ -275,9 +467,30 @@ async fn a_wrong_password_ends_the_run_at_once_with_no_second_try() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let bad = Auth { username: "reader".into(), password: "wrong-password-fixture".into(), enable: None, private_key: None };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &bad, &RunOptions::default(), &Quiet).await;
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let bad = Auth {
+        username: "reader".into(),
+        password: "wrong-password-fixture".into(),
+        enable: None,
+        private_key: None,
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &bad,
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure.as_deref(), Some("auth"));
     assert!(run.results.is_empty() && run.probes.is_empty());
     sidecar.quit().await;
@@ -288,16 +501,60 @@ async fn an_os_hint_skips_the_fingerprint_and_an_unknown_device_says_so() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: Some("router".into()), known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: Some("cisco_ios".into()),
+        role_override: Some("router".into()),
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None);
     assert_eq!(run.role.as_deref(), Some("router"));
-    assert!(run.results.iter().all(|r| r.step.weight == corelens_catalog::Weight::Light));
-    assert!(!run.results.iter().any(|r| r.step.cmd == "show running-config"));
+    assert!(run
+        .results
+        .iter()
+        .all(|r| r.step.weight == corelens_catalog::Weight::Light));
+    assert!(!run
+        .results
+        .iter()
+        .any(|r| r.step.cmd == "show running-config"));
 
-    let unknown = fake_location(&json!({"show version": {"status": "ok", "raw": "Welcome to NoSuchOS 1.0", "rows": []}}), "[]");
+    let unknown = fake_location(
+        &json!({"show version": {"status": "ok", "raw": "Welcome to NoSuchOS 1.0", "rows": []}}),
+        "[]",
+    );
     let mut sidecar2 = start(&unknown).await;
-    let run2 = collect_device(&mut sidecar2, &catalogs, &Target { host: "192.0.2.99".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() }, &auth(), &RunOptions::default(), &Quiet).await;
+    let run2 = collect_device(
+        &mut sidecar2,
+        &catalogs,
+        &Target {
+            host: "192.0.2.99".into(),
+            port: 22,
+            os_hint: None,
+            role_override: None,
+            known_host_key: None,
+            transport: Default::default(),
+            via: Vec::new(),
+        },
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run2.failure.as_deref(), Some("unrecognised"));
     sidecar.quit().await;
     sidecar2.quit().await;
@@ -307,14 +564,30 @@ async fn an_os_hint_skips_the_fingerprint_and_an_unknown_device_says_so() {
 async fn parse_answers_without_a_device_and_a_dead_sidecar_is_an_error_not_a_hang() {
     let loc = fake_location(&json!({}), "[]");
     let mut sidecar = start(&loc).await;
-    let r = sidecar.parse("cisco_ios", "show ip arp", "textfsm:cisco_ios_show_ip_arp", &[], "raw text").await.unwrap();
+    let r = sidecar
+        .parse(
+            "cisco_ios",
+            "show ip arp",
+            "textfsm:cisco_ios_show_ip_arp",
+            &[],
+            "raw text",
+        )
+        .await
+        .unwrap();
     assert_eq!(r.status, "ok");
     assert_eq!(r.rows[0]["parsed"], "textfsm:cisco_ios_show_ip_arp");
     let events = sidecar.drain_events();
     assert!(events.iter().any(|e| e.event == "log"));
     sidecar.quit().await;
-    let missing = SidecarLocation { python: PathBuf::from("/no/such/python"), cwd: std::env::temp_dir(), templates_dir: std::env::temp_dir() };
-    assert!(matches!(Sidecar::spawn(&missing).await, Err(corelens_collect::SidecarError::Spawn(_))));
+    let missing = SidecarLocation {
+        python: PathBuf::from("/no/such/python"),
+        cwd: std::env::temp_dir(),
+        templates_dir: std::env::temp_dir(),
+    };
+    assert!(matches!(
+        Sidecar::spawn(&missing).await,
+        Err(corelens_collect::SidecarError::Spawn(_))
+    ));
 }
 
 /// The guard is in the client, so a write verb never reaches the
@@ -322,23 +595,60 @@ async fn parse_answers_without_a_device_and_a_dead_sidecar_is_an_error_not_a_han
 /// it was ever sent.
 #[tokio::test]
 async fn a_refused_command_never_reaches_the_sidecar_process() {
-    let loc = fake_location(&json!({"show version": {"status": "ok", "raw": "Cisco IOS Software", "rows": []}}), "[]");
+    let loc = fake_location(
+        &json!({"show version": {"status": "ok", "raw": "Cisco IOS Software", "rows": []}}),
+        "[]",
+    );
     let mut sidecar = start(&loc).await;
-    let opened = sidecar.open("s", "192.0.2.10", 22, "cisco_ios", &auth(), &json!({}), 5000, 5000, None, "ssh", &[]).await.unwrap();
+    let opened = sidecar
+        .open(
+            "s",
+            "192.0.2.10",
+            22,
+            "cisco_ios",
+            &auth(),
+            &json!({}),
+            5000,
+            5000,
+            None,
+            "ssh",
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(opened.status, "ok");
-    let ok = sidecar.run("s", "show version", "none", &[], 5000).await.unwrap();
+    let ok = sidecar
+        .run("s", "show version", "none", &[], 5000)
+        .await
+        .unwrap();
     assert_eq!(ok.status, "ok");
-    for bad in ["reload", "configure terminal", "show version ; write memory", "show run | redirect flash:x", "copy running-config startup-config"] {
+    for bad in [
+        "reload",
+        "configure terminal",
+        "show version ; write memory",
+        "show run | redirect flash:x",
+        "copy running-config startup-config",
+    ] {
         let r = sidecar.run("s", bad, "none", &[], 5000).await.unwrap();
         assert_eq!(r.status, "refused", "{bad}");
-        assert!(r.error.as_deref().unwrap_or("").contains("read-only allowlist"), "{bad}: {:?}", r.error);
+        assert!(
+            r.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("read-only allowlist"),
+            "{bad}: {:?}",
+            r.error
+        );
     }
     let closed = sidecar.close("s").await.unwrap();
-    let sent: Vec<String> = closed.extra.get("sent").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let sent: Vec<String> = closed
+        .extra
+        .get("sent")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     assert_eq!(sent, vec!["show version"], "the process saw {sent:?}");
     sidecar.quit().await;
 }
-
 
 /// With the Rust engine and shadow on, every `textfsm:` reply the
 /// sidecar parsed is parsed again in Rust and the rows compared; with the
@@ -349,7 +659,12 @@ async fn shadow_mode_compares_both_parsers_and_a_flipped_os_parses_in_rust() {
     use corelens_catalog::textfsm::Engine;
     let arp_raw = "Protocol  Address          Age (min)  Hardware Addr   Type   Interface\nInternet  192.0.2.1               0   0000.0000.0001  ARPA   Vlan10\n";
     let engine = std::sync::Arc::new(Engine::new(repo().join("resources/templates/ntc")));
-    let rust_arp: Vec<serde_json::Value> = engine.parse("cisco_ios_show_ip_arp", &[], arp_raw).unwrap().into_iter().map(serde_json::Value::Object).collect();
+    let rust_arp: Vec<serde_json::Value> = engine
+        .parse("cisco_ios_show_ip_arp", &[], arp_raw)
+        .unwrap()
+        .into_iter()
+        .map(serde_json::Value::Object)
+        .collect();
     let mut script = catalyst_script();
     // The sidecar agrees on the ARP table …
     script["show ip arp"] = json!({"status": "ok", "raw": arp_raw, "rows": rust_arp});
@@ -357,32 +672,97 @@ async fn shadow_mode_compares_both_parsers_and_a_flipped_os_parses_in_rust() {
     script["show inventory"] = json!({"status": "ok", "raw": "NAME: \"1\", DESCR: \"WS-C2960X-24TS-L\"\nPID: WS-C2960X-24TS-L  , VID: V05  , SN: FAKE0000001\n", "rows": [{"name": "1", "descr": "WRONG", "pid": "WS-C2960X-24TS-L", "vid": "V05", "sn": "FAKE0000001"}]});
     // An OS the sidecar still parses: the shipped catalogs are all flipped.
     let mut catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-    catalogs.iter_mut().find(|c| c.os == "cisco_ios").unwrap().parser_engine = None;
+    catalogs
+        .iter_mut()
+        .find(|c| c.os == "cisco_ios")
+        .unwrap()
+        .parser_engine = None;
     let loc = fake_location(&script, "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let options = RunOptions { engine: Some(engine.clone()), shadow: true, ..Default::default() };
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: Some("cisco_ios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let options = RunOptions {
+        engine: Some(engine.clone()),
+        shadow: true,
+        ..Default::default()
+    };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
-    let by = |cmd: &str| run.results.iter().find(|r| r.step.cmd == cmd).unwrap().outcome.clone();
+    let by = |cmd: &str| {
+        run.results
+            .iter()
+            .find(|r| r.step.cmd == cmd)
+            .unwrap()
+            .outcome
+            .clone()
+    };
     let arp = by("show ip arp");
-    assert_eq!(arp.shadow.as_ref().unwrap().verdict, "match", "{:?}", arp.shadow);
+    assert_eq!(
+        arp.shadow.as_ref().unwrap().verdict,
+        "match",
+        "{:?}",
+        arp.shadow
+    );
     let inv = by("show inventory");
     let s = inv.shadow.as_ref().unwrap();
     assert_eq!(s.verdict, "mismatch");
-    assert!(s.detail.as_deref().unwrap().contains("row 0 field descr"), "{:?}", s.detail);
-    assert_eq!(inv.engine.as_deref(), Some("sidecar"), "shadow mode does not change whose rows are kept");
+    assert!(
+        s.detail.as_deref().unwrap().contains("row 0 field descr"),
+        "{:?}",
+        s.detail
+    );
+    assert_eq!(
+        inv.engine.as_deref(),
+        Some("sidecar"),
+        "shadow mode does not change whose rows are kept"
+    );
     // A command the fake refuses was never parsed, so it has no verdict.
-    assert!(run.results.iter().filter(|r| r.outcome.status == "unsupported").all(|r| r.outcome.shadow.is_none()));
+    assert!(run
+        .results
+        .iter()
+        .filter(|r| r.outcome.status == "unsupported")
+        .all(|r| r.outcome.shadow.is_none()));
     sidecar.quit().await;
 
     // Flipped: the sidecar returns wrong rows, and they are not the ones kept.
     let mut flipped = catalogs.clone();
-    flipped.iter_mut().find(|c| c.os == "cisco_ios").unwrap().parser_engine = Some("rust".into());
+    flipped
+        .iter_mut()
+        .find(|c| c.os == "cisco_ios")
+        .unwrap()
+        .parser_engine = Some("rust".into());
     let mut sidecar = start(&fake_location(&script, "[]")).await;
-    let run = collect_device(&mut sidecar, &flipped, &target, &auth(), &RunOptions { engine: Some(engine), shadow: true, ..Default::default() }, &Quiet).await;
-    let inv = run.results.iter().find(|r| r.step.cmd == "show inventory").unwrap().outcome.clone();
+    let run = collect_device(
+        &mut sidecar,
+        &flipped,
+        &target,
+        &auth(),
+        &RunOptions {
+            engine: Some(engine),
+            shadow: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
+    let inv = run
+        .results
+        .iter()
+        .find(|r| r.step.cmd == "show inventory")
+        .unwrap()
+        .outcome
+        .clone();
     assert_eq!(inv.engine.as_deref(), Some("rust"));
-    assert_eq!(inv.rows[0]["descr"], "WS-C2960X-24TS-L", "the Rust engine's rows, not the sidecar's");
+    assert_eq!(
+        inv.rows[0]["descr"], "WS-C2960X-24TS-L",
+        "the Rust engine's rows, not the sidecar's"
+    );
     assert!(inv.shadow.is_none(), "a flipped OS is not shadowed");
     sidecar.quit().await;
 }
@@ -397,17 +777,63 @@ async fn a_sidecar_that_dies_on_one_device_is_replaced_and_the_next_device_is_st
     script["show cdp neighbors detail"]["crash_once"] = json!(true);
     let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
     let never = tokio_util::sync::CancellationToken::new();
-    let target = |h: &str| Target { host: h.into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let first = slot.collect(&catalogs, &target("192.0.2.10"), &auth(), &RunOptions::default(), &Quiet, &never).await.expect("not cancelled");
+    let target = |h: &str| Target {
+        host: h.into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let first = slot
+        .collect(
+            &catalogs,
+            &target("192.0.2.10"),
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .expect("not cancelled");
     assert_eq!(first.failure.as_deref(), Some("sidecar"), "{:?}", first.log);
     // Not waited on: the device ended because the sidecar was seen to go,
     // not because a wait on it ran out.
     let gone = corelens_collect::SidecarError::Closed.to_string();
-    assert!(first.log.contains(&gone), "the device ends on the sidecar going: {:?}", first.log);
-    assert!(!first.log.iter().any(|l| l.starts_with("the sidecar did not answer within")), "a dead sidecar is not waited on: {:?}", first.log);
-    let second = slot.collect(&catalogs, &target("192.0.2.11"), &auth(), &RunOptions::default(), &Quiet, &never).await.expect("not cancelled");
-    assert_eq!(second.failure, None, "the next device gets a fresh sidecar: {:?}", second.log);
-    assert!(second.results.iter().any(|r| r.step.cmd == "show cdp neighbors detail" && r.outcome.status == "ok"));
+    assert!(
+        first.log.contains(&gone),
+        "the device ends on the sidecar going: {:?}",
+        first.log
+    );
+    assert!(
+        !first
+            .log
+            .iter()
+            .any(|l| l.starts_with("the sidecar did not answer within")),
+        "a dead sidecar is not waited on: {:?}",
+        first.log
+    );
+    let second = slot
+        .collect(
+            &catalogs,
+            &target("192.0.2.11"),
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .expect("not cancelled");
+    assert_eq!(
+        second.failure, None,
+        "the next device gets a fresh sidecar: {:?}",
+        second.log
+    );
+    assert!(second
+        .results
+        .iter()
+        .any(|r| r.step.cmd == "show cdp neighbors detail" && r.outcome.status == "ok"));
     slot.quit().await;
 }
 
@@ -430,13 +856,33 @@ async fn stop_ends_a_device_stuck_on_a_command_at_once() {
     let pressed = tokio::spawn(async move {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while !stalled.exists() {
-            assert!(std::time::Instant::now() < deadline, "the device never reached the stuck command");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the device never reached the stuck command"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         stopper.cancel();
     });
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let out = slot.collect(&catalogs, &target, &auth(), &RunOptions::default(), &Quiet, &stop).await;
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let out = slot
+        .collect(
+            &catalogs,
+            &target,
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &stop,
+        )
+        .await;
     pressed.await.unwrap();
     // Ended by Stop, not by the stuck command's own wait running out: that
     // would have ended the device with a report, failed `sidecar`. A command
@@ -446,7 +892,11 @@ async fn stop_ends_a_device_stuck_on_a_command_at_once() {
     // And nothing is waited on afterwards: the stuck sidecar is asked
     // nothing more (no close, no quit), so there is no answer to wait for.
     let asked = std::fs::read_to_string(&asked).unwrap_or_default();
-    assert_eq!(asked.lines().last(), Some("run show cdp neighbors detail"), "the stuck sidecar was asked something after Stop: {asked}");
+    assert_eq!(
+        asked.lines().last(),
+        Some("run show cdp neighbors detail"),
+        "the stuck sidecar was asked something after Stop: {asked}"
+    );
     slot.quit().await;
 }
 
@@ -456,11 +906,22 @@ async fn stop_ends_a_device_stuck_on_a_command_at_once() {
 async fn the_shipped_waits_are_the_production_ones() {
     use corelens_collect::run::PROBE_MS;
     use corelens_collect::sidecar::REPLY_SLACK;
-    assert_eq!(PROBE_MS, 20_000, "a fingerprint or capability probe may take 20 s");
+    assert_eq!(
+        PROBE_MS, 20_000,
+        "a fingerprint or capability probe may take 20 s"
+    );
     assert_eq!(RunOptions::default().probe_ms, PROBE_MS);
-    assert_eq!(REPLY_SLACK, std::time::Duration::from_secs(15), "the client waits 15 s past a command's own timeout");
+    assert_eq!(
+        REPLY_SLACK,
+        std::time::Duration::from_secs(15),
+        "the client waits 15 s past a command's own timeout"
+    );
     let sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
-    assert_eq!(sidecar.reply_slack(), REPLY_SLACK, "a sidecar starts with the production wait");
+    assert_eq!(
+        sidecar.reply_slack(),
+        REPLY_SLACK,
+        "a sidecar starts with the production wait"
+    );
     sidecar.quit().await;
 }
 
@@ -482,14 +943,37 @@ async fn a_stuck_fingerprint_probe_is_not_followed_by_a_close_wait() {
     let mut sidecar = start(&loc).await;
     let slack = std::time::Duration::from_secs(1);
     sidecar.set_reply_slack(slack);
-    let options = RunOptions { probe_ms: 1_000, ..RunOptions::default() };
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+    let options = RunOptions {
+        probe_ms: 1_000,
+        ..RunOptions::default()
+    };
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
     assert_eq!(run.failure.as_deref(), Some("sidecar"));
-    let waited = corelens_collect::sidecar::SidecarError::Timeout(std::time::Duration::from_millis(options.probe_ms) + slack).to_string();
-    assert_eq!(run.log.last(), Some(&waited), "the device ends on the probe's own wait and the slack: {:?}", run.log);
+    let waited = corelens_collect::sidecar::SidecarError::Timeout(
+        std::time::Duration::from_millis(options.probe_ms) + slack,
+    )
+    .to_string();
+    assert_eq!(
+        run.log.last(),
+        Some(&waited),
+        "the device ends on the probe's own wait and the slack: {:?}",
+        run.log
+    );
     let asked = requests(&loc);
-    assert_eq!(asked.last().map(String::as_str), Some("run show version"), "nothing is asked of a sidecar stuck on the probe: {asked:?}");
+    assert_eq!(
+        asked.last().map(String::as_str),
+        Some("run show version"),
+        "nothing is asked of a sidecar stuck on the probe: {asked:?}"
+    );
 }
 
 /// A sidecar that cannot be started ends the run, rather than
@@ -502,8 +986,26 @@ async fn a_sidecar_that_cannot_start_is_the_runs_end() {
     loc.python = std::path::PathBuf::from("/nonexistent/python-fixture");
     let mut slot = SidecarSlot::new(loc);
     let never = tokio_util::sync::CancellationToken::new();
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = slot.collect(&catalogs, &target, &auth(), &RunOptions::default(), &Quiet, &never).await.expect("a run, failed");
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = slot
+        .collect(
+            &catalogs,
+            &target,
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .expect("a run, failed");
     assert_eq!(run.failure.as_deref(), Some("sidecar"));
     assert!(slot.lost(), "the slot says the sidecar is gone for good");
     slot.quit().await;
@@ -520,13 +1022,55 @@ async fn a_timed_out_command_ends_the_device_and_keeps_the_sidecar() {
     script["show cdp neighbors detail"]["status_once"] = json!("timeout");
     let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
     let never = tokio_util::sync::CancellationToken::new();
-    let target = |h: &str| Target { host: h.into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let first = slot.collect(&catalogs, &target("192.0.2.10"), &auth(), &RunOptions::default(), &Quiet, &never).await.unwrap();
+    let target = |h: &str| Target {
+        host: h.into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let first = slot
+        .collect(
+            &catalogs,
+            &target("192.0.2.10"),
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .unwrap();
     assert_eq!(first.failure.as_deref(), Some("timeout"), "{:?}", first.log);
-    assert!(first.results.iter().any(|r| r.step.cmd == "show version"), "what came before it stands");
-    assert!(!first.results.iter().any(|r| r.step.cmd == "show running-config"), "nothing after it is asked: {:?}", first.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>());
+    assert!(
+        first.results.iter().any(|r| r.step.cmd == "show version"),
+        "what came before it stands"
+    );
+    assert!(
+        !first
+            .results
+            .iter()
+            .any(|r| r.step.cmd == "show running-config"),
+        "nothing after it is asked: {:?}",
+        first
+            .results
+            .iter()
+            .map(|r| &r.step.cmd)
+            .collect::<Vec<_>>()
+    );
     assert!(!slot.lost());
-    let second = slot.collect(&catalogs, &target("192.0.2.11"), &auth(), &RunOptions::default(), &Quiet, &never).await.unwrap();
+    let second = slot
+        .collect(
+            &catalogs,
+            &target("192.0.2.11"),
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .unwrap();
     assert_eq!(second.failure, None, "{:?}", second.log);
     slot.quit().await;
 }
@@ -538,15 +1082,49 @@ async fn a_command_refused_last_time_is_not_asked_again() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: Some("cisco_ios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
     let mut known = std::collections::BTreeMap::new();
-    known.insert("192.0.2.10".to_string(), ["show_version".to_string()].into_iter().collect::<std::collections::BTreeSet<_>>());
-    let options = RunOptions { light_only: true, known_unsupported: known, ..Default::default() };
+    known.insert(
+        "192.0.2.10".to_string(),
+        ["show_version".to_string()]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
+    let options = RunOptions {
+        light_only: true,
+        known_unsupported: known,
+        ..Default::default()
+    };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
-    let skipped: Vec<&corelens_collect::run::StepResult> = run.results.iter().filter(|r| r.outcome.status == "skipped").collect();
-    assert_eq!(skipped.len(), 1, "{:?}", run.results.iter().map(|r| (r.step.id.clone(), r.outcome.status.clone())).collect::<Vec<_>>());
+    let skipped: Vec<&corelens_collect::run::StepResult> = run
+        .results
+        .iter()
+        .filter(|r| r.outcome.status == "skipped")
+        .collect();
+    assert_eq!(
+        skipped.len(),
+        1,
+        "{:?}",
+        run.results
+            .iter()
+            .map(|r| (r.step.id.clone(), r.outcome.status.clone()))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(skipped[0].step.id, "show_version");
-    assert!(skipped[0].outcome.error.as_deref().unwrap_or("").contains("refused on the last run"));
+    assert!(skipped[0]
+        .outcome
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("refused on the last run"));
     assert!(run.log.iter().any(|l| l.contains("not asked again")));
     // Everything else was still asked.
     assert!(run.results.iter().any(|r| r.outcome.status == "ok"));
@@ -561,23 +1139,101 @@ async fn telnet_is_tried_after_ssh_only_when_the_policy_says_so() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
     let mut sidecar = start(&loc).await;
-    let ssh_only = Target { host: "192.0.2.23".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Transport::Ssh, via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &ssh_only, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
+    let ssh_only = Target {
+        host: "192.0.2.23".into(),
+        port: 22,
+        os_hint: Some("cisco_ios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport: Transport::Ssh,
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &ssh_only,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure.as_deref(), Some("timeout"));
-    let then_telnet = Target { transport: Transport::SshThenTelnet, ..ssh_only.clone() };
-    let run = collect_device(&mut sidecar, &catalogs, &then_telnet, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
+    let then_telnet = Target {
+        transport: Transport::SshThenTelnet,
+        ..ssh_only.clone()
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &then_telnet,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
-    assert!(run.log.iter().any(|l| l.contains("trying telnet on port 23")), "{:?}", run.log);
-    let telnet = Target { transport: Transport::Telnet, ..ssh_only.clone() };
-    let run = collect_device(&mut sidecar, &catalogs, &telnet, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("trying telnet on port 23")),
+        "{:?}",
+        run.log
+    );
+    let telnet = Target {
+        transport: Transport::Telnet,
+        ..ssh_only.clone()
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &telnet,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None);
-    assert!(run.log.iter().any(|l| l.contains("over telnet, port 23")), "{:?}", run.log);
+    assert!(
+        run.log.iter().any(|l| l.contains("over telnet, port 23")),
+        "{:?}",
+        run.log
+    );
     // A password rejected over SSH is never retried over telnet.
-    let bad = Auth { username: "reader".into(), password: "wrong-password-fixture".into(), enable: None, private_key: None };
-    let refused = Target { host: "192.0.2.10".into(), transport: Transport::SshThenTelnet, ..ssh_only.clone() };
-    let run = collect_device(&mut sidecar, &catalogs, &refused, &bad, &RunOptions::default(), &Quiet).await;
+    let bad = Auth {
+        username: "reader".into(),
+        password: "wrong-password-fixture".into(),
+        enable: None,
+        private_key: None,
+    };
+    let refused = Target {
+        host: "192.0.2.10".into(),
+        transport: Transport::SshThenTelnet,
+        ..ssh_only.clone()
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &refused,
+        &bad,
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure.as_deref(), Some("auth"));
-    assert!(!run.log.iter().any(|l| l.contains("telnet")), "{:?}", run.log);
+    assert!(
+        !run.log.iter().any(|l| l.contains("telnet")),
+        "{:?}",
+        run.log
+    );
     sidecar.quit().await;
 }
 
@@ -591,7 +1247,11 @@ async fn telnet_is_tried_after_ssh_only_when_the_policy_says_so() {
 async fn a_cumulus_5_switch_is_collected_through_nvue_json_and_its_tables() {
     macro_rules! capture {
         ($f:literal) => {
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../corelens-discover/fixtures/cumulus5/", $f))
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../corelens-discover/fixtures/cumulus5/",
+                $f
+            ))
         };
     }
     let ok = |raw: &str| json!({"status": "ok", "raw": raw, "rows": []});
@@ -625,39 +1285,113 @@ async fn a_cumulus_5_switch_is_collected_through_nvue_json_and_its_tables() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&script, "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "198.51.100.12".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
+    let target = Target {
+        host: "198.51.100.12".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("cumulus_nvue"));
     assert_eq!(run.identified_by.as_deref(), Some("nv show system"));
-    let rows = |id: &str| run.results.iter().find(|r| r.step.id == id).map(|r| (r.step.cmd.clone(), r.outcome.rows.clone())).unwrap_or_else(|| panic!("{id} did not run: {:?}", run.results.iter().map(|r| &r.step.id).collect::<Vec<_>>()));
+    let rows = |id: &str| {
+        run.results
+            .iter()
+            .find(|r| r.step.id == id)
+            .map(|r| (r.step.cmd.clone(), r.outcome.rows.clone()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{id} did not run: {:?}",
+                    run.results.iter().map(|r| &r.step.id).collect::<Vec<_>>()
+                )
+            })
+    };
     // JSON read where it read.
     let (cmd, platform) = rows("nv_show_platform");
     assert_eq!(cmd, "nv show platform -o json");
-    assert_eq!((platform[0]["model"].as_str(), platform[0]["serial"].as_str()), (Some("MSN2010"), Some("MT0000EXMP")));
+    assert_eq!(
+        (
+            platform[0]["model"].as_str(),
+            platform[0]["serial"].as_str()
+        ),
+        (Some("MSN2010"), Some("MT0000EXMP"))
+    );
     let (cmd, vlans) = rows("nv_show_bridge_domain_vlan");
-    assert_eq!((cmd.as_str(), vlans.len()), ("nv show bridge domain br_default vlan -o json", 3));
+    assert_eq!(
+        (cmd.as_str(), vlans.len()),
+        ("nv show bridge domain br_default vlan -o json", 3)
+    );
     assert_eq!(vlans[2]["vni"], "10250");
     let (_, rib) = rows("nv_show_rib_ipv4");
-    assert_eq!((rib[0]["prefix"].as_str(), rib[0]["next_hop"].as_str()), (Some("0.0.0.0/0"), Some("10.66.250.1")));
+    assert_eq!(
+        (rib[0]["prefix"].as_str(), rib[0]["next_hop"].as_str()),
+        (Some("0.0.0.0/0"), Some("10.66.250.1"))
+    );
     let (_, ospf) = rows("nv_show_ospf_neighbor");
-    assert_eq!((ospf[0]["neighbor_id"].as_str(), ospf[0]["address"].as_str(), ospf[0]["state"].as_str()), (Some("10.254.254.254"), Some("10.66.250.1"), Some("full")));
+    assert_eq!(
+        (
+            ospf[0]["neighbor_id"].as_str(),
+            ospf[0]["address"].as_str(),
+            ospf[0]["state"].as_str()
+        ),
+        (Some("10.254.254.254"), Some("10.66.250.1"), Some("full"))
+    );
     // Refused, or JSON it could not read: the captured table, and the step says so.
     let (cmd, version) = rows("nv_show_system_version");
-    assert_eq!((cmd.as_str(), version[0]["os_version"].as_str()), ("nv show system version", Some("5.18.0")));
+    assert_eq!(
+        (cmd.as_str(), version[0]["os_version"].as_str()),
+        ("nv show system version", Some("5.18.0"))
+    );
     let (cmd, ifaces) = rows("nv_show_interface");
-    assert_eq!(cmd, "nv show interface", "a JSON with no address anywhere is a shape not known");
-    assert!(ifaces.iter().any(|r| r["interface"] == "eth0" && r["ip_address"] == "198.51.100.12"));
+    assert_eq!(
+        cmd, "nv show interface",
+        "a JSON with no address anywhere is a shape not known"
+    );
+    assert!(ifaces
+        .iter()
+        .any(|r| r["interface"] == "eth0" && r["ip_address"] == "198.51.100.12"));
     let (cmd, lldp) = rows("nv_show_interface_lldp_detail");
     assert_eq!(cmd, "nv show interface lldp-detail");
-    assert!(lldp.iter().any(|r| r["neighbor_name"] == "cx-1" && r["management_ip"] == "198.51.100.4"));
-    assert_eq!(rows("nv_show_bridge_domain_port").0, "nv show bridge domain br_default port vlan");
-    assert!(rows("nv_show_bridge_domain_stp").1.iter().any(|r| r["interface"] == "peerlink" && r["port_state"] == "FWD"));
-    assert!(rows("nv_show_rib_ipv6").1.iter().any(|r| r["prefix"] == "fe80::/64"));
+    assert!(lldp
+        .iter()
+        .any(|r| r["neighbor_name"] == "cx-1" && r["management_ip"] == "198.51.100.4"));
+    assert_eq!(
+        rows("nv_show_bridge_domain_port").0,
+        "nv show bridge domain br_default port vlan"
+    );
+    assert!(rows("nv_show_bridge_domain_stp")
+        .1
+        .iter()
+        .any(|r| r["interface"] == "peerlink" && r["port_state"] == "FWD"));
+    assert!(rows("nv_show_rib_ipv6")
+        .1
+        .iter()
+        .any(|r| r["prefix"] == "fe80::/64"));
     assert!(rows("nv_show_nve_vxlan").1.is_empty(), "VXLAN is off");
-    assert!(run.log.iter().any(|l| l.contains("asked `nv show interface lldp-detail` instead")), "{:?}", run.log);
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("asked `nv show interface lldp-detail` instead")),
+        "{:?}",
+        run.log
+    );
     // Never sudo, never NCLU.
-    assert!(!run.results.iter().any(|r| r.step.cmd.starts_with("sudo") || r.step.cmd.starts_with("net ")));
+    assert!(!run
+        .results
+        .iter()
+        .any(|r| r.step.cmd.starts_with("sudo") || r.step.cmd.starts_with("net ")));
 }
 
 /// A 6200 on ML.10.18, whose `show
@@ -676,16 +1410,44 @@ async fn an_aruba_cx_on_10_18_is_recognised_and_collected() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&script, "[]");
     let mut sidecar = start(&loc).await;
-    let target = Target { host: "198.51.100.4".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
+    let target = Target {
+        host: "198.51.100.4".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("aoscx"), "{:?}", run.log);
     assert_eq!(run.identified_by.as_deref(), Some("show version"));
     let cmds: Vec<&str> = run.results.iter().map(|r| r.step.cmd.as_str()).collect();
-    for c in ["show system", "show lldp neighbor-info detail", "show arp all-vrfs", "show mac-address-table", "show interface", "show ip route all-vrfs", "show vlan"] {
+    for c in [
+        "show system",
+        "show lldp neighbor-info detail",
+        "show arp all-vrfs",
+        "show mac-address-table",
+        "show interface",
+        "show ip route all-vrfs",
+        "show vlan",
+    ] {
         assert!(cmds.contains(&c), "{c} not asked: {cmds:?}");
     }
-    let lldp = run.results.iter().find(|r| r.step.cmd == "show lldp neighbor-info detail").unwrap();
+    let lldp = run
+        .results
+        .iter()
+        .find(|r| r.step.cmd == "show lldp neighbor-info detail")
+        .unwrap();
     assert_eq!(lldp.outcome.rows[0]["neighbor_sysname"], "leaf-b02");
 }
 
@@ -697,29 +1459,88 @@ async fn a_device_is_reached_through_another_and_a_hop_that_fails_falls_back_to_
     use corelens_collect::run::{hop_command, Transport, ViaHop};
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let through = |jump: &str| Target {
-        host: "198.51.100.40".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Transport::Ssh,
-        via: vec![ViaHop { host: jump.into(), port: 22, known_host_key: None, hop_command: hop_command("cisco_ios", "reader", "198.51.100.40").unwrap() }],
+        host: "198.51.100.40".into(),
+        port: 22,
+        os_hint: Some("cisco_ios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport: Transport::Ssh,
+        via: vec![ViaHop {
+            host: jump.into(),
+            port: 22,
+            known_host_key: None,
+            hop_command: hop_command("cisco_ios", "reader", "198.51.100.40").unwrap(),
+        }],
     };
     let mut sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
-    let run = collect_device(&mut sidecar, &catalogs, &through("192.0.2.1"), &auth(), &RunOptions::default(), &Quiet).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &through("192.0.2.1"),
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert!(run.failure.is_none(), "{:?}", run.log);
-    assert_eq!(run.reached_via, vec!["192.0.2.1".to_string()], "{:?}", run.log);
-    assert!(run.log.iter().any(|l| l.contains("reaching 198.51.100.40 through 192.0.2.1")), "{:?}", run.log);
+    assert_eq!(
+        run.reached_via,
+        vec!["192.0.2.1".to_string()],
+        "{:?}",
+        run.log
+    );
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("reaching 198.51.100.40 through 192.0.2.1")),
+        "{:?}",
+        run.log
+    );
 
     let mut sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
-    let run = collect_device(&mut sidecar, &catalogs, &through("192.0.2.66"), &auth(), &RunOptions::default(), &Quiet).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &through("192.0.2.66"),
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert!(run.failure.is_none(), "{:?}", run.log);
-    assert!(run.reached_via.is_empty(), "the direct session is not a hop: {:?}", run.reached_via);
-    assert!(run.log.iter().any(|l| l.contains("the hop did not land") && l.contains("reaching 198.51.100.40 directly")), "{:?}", run.log);
+    assert!(
+        run.reached_via.is_empty(),
+        "the direct session is not a hop: {:?}",
+        run.reached_via
+    );
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("the hop did not land")
+                && l.contains("reaching 198.51.100.40 directly")),
+        "{:?}",
+        run.log
+    );
 }
 
 #[test]
 fn the_hop_command_is_spelled_for_the_device_it_runs_on() {
     use corelens_collect::run::hop_command;
-    assert_eq!(hop_command("cisco_ios", "ops", "192.0.2.5").as_deref(), Some("ssh -l ops 192.0.2.5"));
-    assert_eq!(hop_command("fortios", "ops", "192.0.2.5").as_deref(), Some("execute ssh ops@192.0.2.5"));
-    assert_eq!(hop_command("arista_eos", "ops", "192.0.2.5").as_deref(), Some("ssh ops@192.0.2.5"));
-    assert!(hop_command("cumulus", "ops", "192.0.2.5").unwrap().contains("UserKnownHostsFile=/dev/null"));
+    assert_eq!(
+        hop_command("cisco_ios", "ops", "192.0.2.5").as_deref(),
+        Some("ssh -l ops 192.0.2.5")
+    );
+    assert_eq!(
+        hop_command("fortios", "ops", "192.0.2.5").as_deref(),
+        Some("execute ssh ops@192.0.2.5")
+    );
+    assert_eq!(
+        hop_command("arista_eos", "ops", "192.0.2.5").as_deref(),
+        Some("ssh ops@192.0.2.5")
+    );
+    assert!(hop_command("cumulus", "ops", "192.0.2.5")
+        .unwrap()
+        .contains("UserKnownHostsFile=/dev/null"));
     // A wireless controller is reached past, never hopped from.
     assert_eq!(hop_command("cisco_wlc_aireos", "ops", "192.0.2.5"), None);
 }
@@ -731,7 +1552,11 @@ fn the_hop_command_is_spelled_for_the_device_it_runs_on() {
 #[tokio::test]
 async fn a_sidecar_that_dies_at_start_says_what_the_interpreter_said() {
     let dir = call_dir();
-    let location = SidecarLocation { python: executables().dies_at_start.clone(), cwd: dir.clone(), templates_dir: dir.clone() };
+    let location = SidecarLocation {
+        python: executables().dies_at_start.clone(),
+        cwd: dir.clone(),
+        templates_dir: dir.clone(),
+    };
     let said = match Sidecar::spawn(&location).await {
         Ok(_) => panic!("a sidecar that exits at once does not start"),
         Err(e) => e.to_string(),

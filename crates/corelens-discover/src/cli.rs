@@ -62,7 +62,9 @@ fn starts_with_the_mark(raw: &str) -> bool {
     while let Some(after) = rest.strip_prefix("\u{1b}[") {
         let end = after.find(|c: char| ('@'..='~').contains(&c));
         match end {
-            Some(i) if matches!(after.as_bytes()[i], b'm' | b'K' | b'J') => rest = after[i + 1..].trim_start_matches('\r'),
+            Some(i) if matches!(after.as_bytes()[i], b'm' | b'K' | b'J') => {
+                rest = after[i + 1..].trim_start_matches('\r')
+            }
             _ => return false,
         }
     }
@@ -97,17 +99,24 @@ pub fn prompt_drawn(screen: &crate::screen::Screen, raw: &str) -> Option<Prompt>
 /// is believed once the device has gone quiet.
 pub fn prompt_is_own(found: &Prompt, known: &[&Prompt], raw: &str) -> bool {
     let tail = visible_text(raw.rsplit('\n').next().unwrap_or(""));
-    let Some(last) = prompt_from_line(&tail) else { return false };
+    let Some(last) = prompt_from_line(&tail) else {
+        return false;
+    };
     if last.hostname != found.hostname {
         return false;
     }
     known.iter().any(|k| {
         if k.hostname.is_empty() || found.hostname.is_empty() {
             // An FTD's bare `>`, which names nothing: the same mark.
-            return !k.text.is_empty() && k.hostname.is_empty() && found.hostname.is_empty() && k.text.trim() == found.text.trim();
+            return !k.text.is_empty()
+                && k.hostname.is_empty()
+                && found.hostname.is_empty()
+                && k.text.trim() == found.text.trim();
         }
         // A long name is cut short in some modes' prompts.
-        k.hostname == found.hostname || k.hostname.starts_with(&found.hostname) || found.hostname.starts_with(&k.hostname)
+        k.hostname == found.hostname
+            || k.hostname.starts_with(&found.hostname)
+            || found.hostname.starts_with(&k.hostname)
     })
 }
 
@@ -125,7 +134,11 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     // there is no `enable` to give there, so it counts as privileged.
     if let Some(name) = line.strip_prefix('<').and_then(|l| l.strip_suffix('>')) {
         if !name.is_empty() && name.len() <= 64 && name.chars().all(is_hostname_char) {
-            return Some(Prompt { text: line.to_string(), hostname: name.to_string(), enabled: true });
+            return Some(Prompt {
+                text: line.to_string(),
+                hostname: name.to_string(),
+                enabled: true,
+            });
         }
     }
     let (head, enabled) = match line.chars().last()? {
@@ -143,7 +156,11 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     // line that is that mark alone is its prompt; with no hostname to judge
     // it by, only the whole line being `>` will do.
     if hostname.is_empty() && line == ">" {
-        return Some(Prompt { text: line.to_string(), hostname: String::new(), enabled: false });
+        return Some(Prompt {
+            text: line.to_string(),
+            hostname: String::new(),
+            enabled: false,
+        });
     }
     if hostname.is_empty() || hostname.len() > 64 {
         return None;
@@ -155,12 +172,23 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
         let (name, after) = rest.split_once(')')?;
         let (name, after) = (name.trim(), after.trim());
         let words: Vec<&str> = name.split(' ').collect();
-        let a_name = !name.is_empty() && words.len() <= 3 && words.iter().all(|w| !w.is_empty() && w.chars().all(is_hostname_char));
-        let a_mode = after.is_empty() || (after.starts_with('(') && after.ends_with(')') && !after[1..after.len() - 1].contains(['(', ')']));
+        let a_name = !name.is_empty()
+            && words.len() <= 3
+            && words
+                .iter()
+                .all(|w| !w.is_empty() && w.chars().all(is_hostname_char));
+        let a_mode = after.is_empty()
+            || (after.starts_with('(')
+                && after.ends_with(')')
+                && !after[1..after.len() - 1].contains(['(', ')']));
         if !a_name || !a_mode {
             return None;
         }
-        return Some(Prompt { text: line.to_string(), hostname: name.to_string(), enabled });
+        return Some(Prompt {
+            text: line.to_string(),
+            hostname: name.to_string(),
+            enabled,
+        });
     }
     // A prompt in a sub-mode looks like `SW1(config-if)#`, and on FortiOS
     // inside a VDOM like `FGT (root) #` — with a space before the bracket.
@@ -171,9 +199,16 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     // RouterOS, `user@host:~$` on EdgeOS and VyOS. The hostname is what
     // follows the `@`, up to a colon that starts a working directory.
     let base = match base.rsplit_once('@') {
-        Some((_, host)) => host.trim_matches(['[', ']', ' ']).split(':').next().unwrap_or("").trim(),
+        Some((_, host)) => host
+            .trim_matches(['[', ']', ' '])
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim(),
         // A shell's prompt that leaves the user out: `leaf01:~$`.
-        None if line.ends_with('$') && !base.contains(char::is_whitespace) => base.split(':').next().unwrap_or(base),
+        None if line.ends_with('$') && !base.contains(char::is_whitespace) => {
+            base.split(':').next().unwrap_or(base)
+        }
         None => base,
     };
     // IOS XR shows the route processor in front of the name:
@@ -187,7 +222,11 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     let base = match base.split_once('/') {
         Some((name, state)) => {
             let parts: Vec<&str> = state.split('/').collect();
-            if parts.len() > 3 || parts.iter().any(|p| p.is_empty() || !p.chars().all(is_hostname_char)) {
+            if parts.len() > 3
+                || parts
+                    .iter()
+                    .any(|p| p.is_empty() || !p.chars().all(is_hostname_char))
+            {
                 return None;
             }
             name
@@ -248,8 +287,13 @@ fn is_route_processor(text: &str) -> bool {
     let parts: Vec<&str> = text.split('/').collect();
     parts.len() >= 3
         && parts[0] == "RP"
-        && parts.last().is_some_and(|p| p.strip_prefix("CPU").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
-        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
+        && parts.last().is_some_and(|p| {
+            p.strip_prefix("CPU")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 fn is_hostname_char(c: char) -> bool {
@@ -685,9 +729,15 @@ pub fn looks_like_config(text: &str) -> Result<(), String> {
 pub fn missing_last_line(config: &str) -> Option<&'static str> {
     let mut lines = config.lines().map(str::trim).filter(|l| !l.is_empty());
     let head: Vec<&str> = lines.by_ref().take(8).collect();
-    let closes_with = if head.iter().any(|l| *l == ": Saved" || l.starts_with("ASA Version") || l.starts_with("NGFW Version")) {
+    let closes_with = if head
+        .iter()
+        .any(|l| *l == ": Saved" || l.starts_with("ASA Version") || l.starts_with("NGFW Version"))
+    {
         ": end"
-    } else if head.iter().any(|l| *l == "Building configuration..." || l.starts_with("Current configuration :")) {
+    } else if head
+        .iter()
+        .any(|l| *l == "Building configuration..." || l.starts_with("Current configuration :"))
+    {
         "end"
     } else {
         return None;
@@ -722,11 +772,18 @@ mod tests {
         let ios = "Building configuration...\n\nCurrent configuration : 2048 bytes\n!\nversion 15.2\n!\nhostname SW1\n!\ninterface Vlan10\n ip address 192.0.2.1 255.255.255.0\n!\n";
         assert_eq!(missing_last_line(ios), Some("end"));
         assert_eq!(missing_last_line(&format!("{ios}end\n")), None);
-        assert_eq!(missing_last_line(&format!("{ios}end\n\n  \n")), None, "blank lines after it are nothing");
+        assert_eq!(
+            missing_last_line(&format!("{ios}end\n\n  \n")),
+            None,
+            "blank lines after it are nothing"
+        );
         let asa = ": Saved\n\n:\nASA Version 9.16(4)\n!\nhostname FW1\n!\ninterface Management1/1\n!\nCryptochecksum:00000000000000000000000000000000\n";
         assert_eq!(missing_last_line(asa), Some(": end"));
         assert_eq!(missing_last_line(&format!("{asa}: end\n")), None);
-        assert_eq!(missing_last_line(": Saved\n:\nNGFW Version 7.4.1\n!\nhostname FTD1\n: end"), None);
+        assert_eq!(
+            missing_last_line(": Saved\n:\nNGFW Version 7.4.1\n!\nhostname FTD1\n: end"),
+            None
+        );
         // A platform with no fixed last line: nothing is said either way.
         assert_eq!(missing_last_line("!Command: show running-config\n\nversion 10.3(1)\nhostname LEAF\nevpn\n  vni 10 l2\n"), None);
         assert_eq!(missing_last_line("#config-version=FGT60F-7.6.7\nconfig system global\n    set hostname \"FW\"\nend\n"), None);
@@ -738,16 +795,40 @@ mod tests {
     /// The prompts of the platforms that put a user in front.
     #[test]
     fn a_user_at_host_prompt_names_the_host() {
-        assert_eq!(prompt_from_line("admin@core-ex1>").unwrap().hostname, "core-ex1");
-        assert_eq!(prompt_from_line("admin@core-ex1# ").unwrap().hostname, "core-ex1");
-        assert_eq!(prompt_from_line("admin@PA-220(active)>").unwrap().hostname, "PA-220");
-        assert_eq!(prompt_from_line("[admin@MikroTik] > ").unwrap().hostname, "MikroTik");
-        assert_eq!(prompt_from_line("ubnt@edge-1:~$").unwrap().hostname, "edge-1");
-        assert!(prompt_from_line("mail@example.com sent").is_none(), "trailing text is still not a prompt");
+        assert_eq!(
+            prompt_from_line("admin@core-ex1>").unwrap().hostname,
+            "core-ex1"
+        );
+        assert_eq!(
+            prompt_from_line("admin@core-ex1# ").unwrap().hostname,
+            "core-ex1"
+        );
+        assert_eq!(
+            prompt_from_line("admin@PA-220(active)>").unwrap().hostname,
+            "PA-220"
+        );
+        assert_eq!(
+            prompt_from_line("[admin@MikroTik] > ").unwrap().hostname,
+            "MikroTik"
+        );
+        assert_eq!(
+            prompt_from_line("ubnt@edge-1:~$").unwrap().hostname,
+            "edge-1"
+        );
+        assert!(
+            prompt_from_line("mail@example.com sent").is_none(),
+            "trailing text is still not a prompt"
+        );
         // A shell that leaves the user out of its prompt.
         assert_eq!(prompt_from_line("leaf01:~$ ").unwrap().hostname, "leaf01");
-        assert_eq!(prompt_from_line("leaf01:/var/log$").unwrap().hostname, "leaf01");
-        assert!(prompt_from_line("Total: 45$").is_none(), "a line with a space in it is output");
+        assert_eq!(
+            prompt_from_line("leaf01:/var/log$").unwrap().hostname,
+            "leaf01"
+        );
+        assert!(
+            prompt_from_line("Total: 45$").is_none(),
+            "a line with a space in it is output"
+        );
     }
 
     /// Three shapes a prompt has that were never read as one, so that the
@@ -770,24 +851,57 @@ mod tests {
             ("(Cisco Controller) >", "Cisco Controller", false),
         ] {
             let p = prompt_from_line(line).unwrap_or_else(|| panic!("{line:?} is a prompt"));
-            assert_eq!((p.hostname.as_str(), p.enabled), (host, enabled), "{line:?}");
+            assert_eq!(
+                (p.hostname.as_str(), p.enabled),
+                (host, enabled),
+                "{line:?}"
+            );
         }
         // What is still not a prompt: markup, a banner's frame, a path, a
         // sentence, and the shapes with nothing where the name should be.
         for line in [
-            "</html>", "<!-- shown when a page is blocked", "<<< WARNING >>>", "<>", "< >", "<a b>", "<html lang=en>",
-            "() #", "( ) >", "(one two three four) #", "(config",
-            "/#", "FW//act#", "/pri/act#", "FW/pri/#", "a/b c#", "http://example.net/a#", "flash:/dir/file>",
+            "</html>",
+            "<!-- shown when a page is blocked",
+            "<<< WARNING >>>",
+            "<>",
+            "< >",
+            "<a b>",
+            "<html lang=en>",
+            "() #",
+            "( ) >",
+            "(one two three four) #",
+            "(config",
+            "/#",
+            "FW//act#",
+            "/pri/act#",
+            "FW/pri/#",
+            "a/b c#",
+            "http://example.net/a#",
+            "flash:/dir/file>",
             "interface GigabitEthernet1/0/1#",
         ] {
-            assert!(prompt_from_line(line).is_none(), "{line:?} was taken for a prompt");
+            assert!(
+                prompt_from_line(line).is_none(),
+                "{line:?} was taken for a prompt"
+            );
         }
         // A session at such a prompt knows it again, mode or no mode.
         let own = prompt_from_line("FW-EDGE/pri/act#").unwrap();
-        assert!(prompt_is_own(&prompt_from_line("FW-EDGE/pri/act(config)#").unwrap(), &[&own], "end\r\nFW-EDGE/pri/act(config)#"));
+        assert!(prompt_is_own(
+            &prompt_from_line("FW-EDGE/pri/act(config)#").unwrap(),
+            &[&own],
+            "end\r\nFW-EDGE/pri/act(config)#"
+        ));
         let own = prompt_from_line("<HPE-5130>").unwrap();
         assert!(prompt_is_own(&own, &[&own], "return\r\n<HPE-5130>"));
-        assert!(!prompt_is_own(&prompt_from_line("<html>").unwrap(), &[&own], "set buffer \"\r\n<html>"), "markup that has the shape is another name");
+        assert!(
+            !prompt_is_own(
+                &prompt_from_line("<html>").unwrap(),
+                &[&own],
+                "set buffer \"\r\n<html>"
+            ),
+            "markup that has the shape is another name"
+        );
     }
 
     /// IOS XR draws the route processor in front of the name,
@@ -795,15 +909,33 @@ mod tests {
     /// and refused: a login to XR waited at its prompt and gave up.
     #[test]
     fn an_ios_xr_prompt_names_the_host_after_its_route_processor() {
-        for (line, host) in [("RP/0/RP0/CPU0:XR-1#", "XR-1"), ("RP/0/RSP0/CPU0:XR-1#", "XR-1"), ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"), ("RP/0/RP0/CPU0:XR-1(config-if)#", "XR-1"), ("RP/0/0/CPU0:ios#", "ios")] {
+        for (line, host) in [
+            ("RP/0/RP0/CPU0:XR-1#", "XR-1"),
+            ("RP/0/RSP0/CPU0:XR-1#", "XR-1"),
+            ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"),
+            ("RP/0/RP0/CPU0:XR-1(config-if)#", "XR-1"),
+            ("RP/0/0/CPU0:ios#", "ios"),
+        ] {
             let p = prompt_from_line(line).unwrap_or_else(|| panic!("{line:?} is a prompt"));
             assert_eq!((p.hostname.as_str(), p.enabled), (host, true), "{line:?}");
         }
-        for line in ["RP/0/RP0/CPU0:#", "RP/0/RP0/CPU0:a b#", "flash:/dir/file>", "harddisk:/x:y#"] {
-            assert!(prompt_from_line(line).is_none(), "{line:?} was taken for a prompt");
+        for line in [
+            "RP/0/RP0/CPU0:#",
+            "RP/0/RP0/CPU0:a b#",
+            "flash:/dir/file>",
+            "harddisk:/x:y#",
+        ] {
+            assert!(
+                prompt_from_line(line).is_none(),
+                "{line:?} was taken for a prompt"
+            );
         }
         let own = prompt_from_line("RP/0/RP0/CPU0:XR-1#").unwrap();
-        assert!(prompt_is_own(&prompt_from_line("RP/0/RP0/CPU0:XR-1(config)#").unwrap(), &[&own], "configure exclusive\r\nRP/0/RP0/CPU0:XR-1(config)#"));
+        assert!(prompt_is_own(
+            &prompt_from_line("RP/0/RP0/CPU0:XR-1(config)#").unwrap(),
+            &[&own],
+            "configure exclusive\r\nRP/0/RP0/CPU0:XR-1(config)#"
+        ));
     }
 
     /// The session's own prompt, left at the end, is believed at once;
@@ -814,22 +946,47 @@ mod tests {
         let known = [&own];
         let sure = |raw: &str| find_prompt(raw).is_some_and(|p| prompt_is_own(&p, &known, raw));
         assert!(sure("end\r\nEDGE-FW-01#"));
-        assert!(sure("end\r\nEDGE-FW-01# "), "a space after it is how it is drawn");
-        assert!(sure("end\r\n\u{1b}[2KEDGE-FW-01#\u{1b}[K"), "painted, it is still the last thing sent");
-        assert!(sure("end\r\nEDGE-FW-01(config)#"), "a mode in brackets is the same host");
+        assert!(
+            sure("end\r\nEDGE-FW-01# "),
+            "a space after it is how it is drawn"
+        );
+        assert!(
+            sure("end\r\n\u{1b}[2KEDGE-FW-01#\u{1b}[K"),
+            "painted, it is still the last thing sent"
+        );
+        assert!(
+            sure("end\r\nEDGE-FW-01(config)#"),
+            "a mode in brackets is the same host"
+        );
         // A line of output that reads like a prompt, with more to come.
-        assert!(find_prompt("<!-- a comment\r\n-->\r\n").is_some(), "(the shape alone is taken for a prompt)");
+        assert!(
+            find_prompt("<!-- a comment\r\n-->\r\n").is_some(),
+            "(the shape alone is taken for a prompt)"
+        );
         assert!(!sure("<!-- a comment\r\n-->\r\n"));
-        assert!(!sure("<!-- a comment\r\n-->"), "nor where the packet ends before its newline");
+        assert!(
+            !sure("<!-- a comment\r\n-->"),
+            "nor where the packet ends before its newline"
+        );
         assert!(!sure("description\r\nBuilding-2#\r\n"));
-        assert!(!sure("description\r\nBuilding-2#"), "another name is not this host's prompt");
+        assert!(
+            !sure("description\r\nBuilding-2#"),
+            "another name is not this host's prompt"
+        );
         // The session's own name inside the output, a line of its own.
-        assert!(!sure("banner\r\nEDGE-FW-01#\r\nmore"), "something followed it");
+        assert!(
+            !sure("banner\r\nEDGE-FW-01#\r\nmore"),
+            "something followed it"
+        );
         assert!(!sure("banner\r\nEDGE-FW-01#\r\n"), "a newline followed it");
         // A name cut short in a mode's prompt.
         let long = prompt_from_line("DISTRIBUTION-SWITCH-BUILDING-A#").unwrap();
         let cut = prompt_from_line("DISTRIBUTION-SWITCH-(config)#").unwrap();
-        assert!(prompt_is_own(&cut, &[&long], "x\r\nDISTRIBUTION-SWITCH-(config)#"));
+        assert!(prompt_is_own(
+            &cut,
+            &[&long],
+            "x\r\nDISTRIBUTION-SWITCH-(config)#"
+        ));
         // An FTD's bare mark names nothing, and is its own only as that mark.
         let ftd = prompt_from_line(">").unwrap();
         assert!(prompt_is_own(&ftd, &[&ftd], ": end\r\n> "));
@@ -837,7 +994,11 @@ mod tests {
         assert!(!prompt_is_own(&own, &[&ftd], "end\r\nEDGE-FW-01#"));
         // Nothing known yet: nothing is plainly anyone's.
         assert!(!prompt_is_own(&own, &[], "end\r\nEDGE-FW-01#"));
-        assert!(!prompt_is_own(&own, &[&Prompt::default()], "end\r\nEDGE-FW-01#"));
+        assert!(!prompt_is_own(
+            &own,
+            &[&Prompt::default()],
+            "end\r\nEDGE-FW-01#"
+        ));
     }
 
     #[test]
@@ -864,7 +1025,11 @@ mod tests {
         let raw = format!("show something\r\n{line}");
         let mut screen = crate::screen::Screen::new(24, 80);
         screen.feed(raw.as_bytes());
-        assert_eq!(screen.cursor_line().trim(), ">", "the fixture wraps as intended");
+        assert_eq!(
+            screen.cursor_line().trim(),
+            ">",
+            "the fixture wraps as intended"
+        );
         assert!(prompt_drawn(&screen, &raw).is_none());
         // The real thing, sent as a line of its own, still is one.
         let raw = "show something\r\nsome output\r\n> ";
@@ -874,27 +1039,49 @@ mod tests {
         // And a prompt with a hostname needs nothing from the raw text.
         let mut screen = crate::screen::Screen::new(24, 80);
         screen.feed(b"output\r\nCORE-SW-01#");
-        assert_eq!(prompt_drawn(&screen, "").map(|p| p.hostname), Some("CORE-SW-01".to_string()));
+        assert_eq!(
+            prompt_drawn(&screen, "").map(|p| p.hostname),
+            Some("CORE-SW-01".to_string())
+        );
     }
 
     #[test]
     fn a_mark_moved_along_its_line_by_an_escape_sequence_is_not_a_prompt() {
-        assert!(find_prompt("route\r\n\u{1b}[20C>").is_none(), "moved right by the cursor");
-        assert!(find_prompt("route\r\n\u{1b}[K   >").is_none(), "erased, then indented");
-        assert!(find_prompt("banner\r\n\u{1b}[0m\u{1b}[K> ").is_some(), "colour and erase in front of it move nothing");
+        assert!(
+            find_prompt("route\r\n\u{1b}[20C>").is_none(),
+            "moved right by the cursor"
+        );
+        assert!(
+            find_prompt("route\r\n\u{1b}[K   >").is_none(),
+            "erased, then indented"
+        );
+        assert!(
+            find_prompt("banner\r\n\u{1b}[0m\u{1b}[K> ").is_some(),
+            "colour and erase in front of it move nothing"
+        );
     }
 
     /// An FTD's command line: `> ` after its banner, with no hostname.
     #[test]
     fn an_ftd_prompt_is_the_mark_alone() {
-        let p = find_prompt("Cisco Firepower 1120 Threat Defense v7.4.1 (build 172)\r\n\r\n> ").unwrap();
+        let p = find_prompt("Cisco Firepower 1120 Threat Defense v7.4.1 (build 172)\r\n\r\n> ")
+            .unwrap();
         assert_eq!(p.hostname, "");
         assert!(!p.enabled);
         assert!(is_ftd_prompt(&p));
-        assert!(!is_ftd_prompt(&find_prompt("EDGE-RTR>").unwrap()), "a router in user mode is not an FTD");
-        assert!(find_prompt("route to > ").is_none(), "text ending in > is still not a prompt");
+        assert!(
+            !is_ftd_prompt(&find_prompt("EDGE-RTR>").unwrap()),
+            "a router in user mode is not an FTD"
+        );
+        assert!(
+            find_prompt("route to > ").is_none(),
+            "text ending in > is still not a prompt"
+        );
         assert!(find_prompt("#").is_none(), "only > stands alone");
-        assert!(find_prompt("10.0.0.0/8  *[Static/5] 1w0d 00:00:01\n                    >").is_none(), "a Junos route's mark, cut off mid-line, is not a prompt");
+        assert!(
+            find_prompt("10.0.0.0/8  *[Static/5] 1w0d 00:00:01\n                    >").is_none(),
+            "a Junos route's mark, cut off mid-line, is not a prompt"
+        );
     }
 
     #[test]
@@ -928,12 +1115,24 @@ mod tests {
     #[test]
     fn a_fortios_prompt_is_told_from_the_others() {
         for fortios in ["Lab_BranchOffice01 $ ", "FSW-224E # ", "FGT-60F (root) # "] {
-            assert!(is_fortios_prompt(&find_prompt(fortios).unwrap()), "{fortios}");
+            assert!(
+                is_fortios_prompt(&find_prompt(fortios).unwrap()),
+                "{fortios}"
+            );
         }
-        for other in ["CORE-SW-01#", "EDGE-RTR>", "ubnt@edge-1:~$", "admin@core-ex1# ", "HP-2530# "] {
+        for other in [
+            "CORE-SW-01#",
+            "EDGE-RTR>",
+            "ubnt@edge-1:~$",
+            "admin@core-ex1# ",
+            "HP-2530# ",
+        ] {
             assert!(!is_fortios_prompt(&find_prompt(other).unwrap()), "{other}");
         }
-        assert!(command_was_rejected("command parse error before 'running-config'\nCommand fail. Return code -61").is_some());
+        assert!(command_was_rejected(
+            "command parse error before 'running-config'\nCommand fail. Return code -61"
+        )
+        .is_some());
     }
 
     #[test]
@@ -992,9 +1191,16 @@ Press any key to continue";
     #[test]
     fn a_banner_dressed_in_escape_sequences_is_still_a_banner() {
         assert!(wants_keypress("legend\n\u{1b}[2KPress any key to continue"));
-        assert!(wants_keypress("legend\n\rPress any key to continue\u{1b}[K"));
-        assert!(wants_keypress("legend\n\u{1b}[0;1mPress any key to continue\u{1b}[0m"));
-        assert_eq!(visible_text("\u{1b}[2KPress any key to continue"), "Press any key to continue");
+        assert!(wants_keypress(
+            "legend\n\rPress any key to continue\u{1b}[K"
+        ));
+        assert!(wants_keypress(
+            "legend\n\u{1b}[0;1mPress any key to continue\u{1b}[0m"
+        ));
+        assert_eq!(
+            visible_text("\u{1b}[2KPress any key to continue"),
+            "Press any key to continue"
+        );
         assert_eq!(visible_text("\rSW1#"), "SW1#");
     }
 
@@ -1011,7 +1217,9 @@ Press any key to continue";
     #[test]
     fn the_same_words_earlier_in_the_output_are_not_a_question() {
         assert!(!wants_keypress("Press any key to continue\nSW1#"));
-        assert!(!wants_keypress("banner motd \"Press any key to continue\"\nSW1#"));
+        assert!(!wants_keypress(
+            "banner motd \"Press any key to continue\"\nSW1#"
+        ));
         assert!(!wants_keypress(""));
         assert!(!wants_keypress("SW1#"));
     }
@@ -1033,8 +1241,14 @@ Press any key to continue";
         assert_eq!(continuation_reply("output\n --More-- "), Some(&b" "[..]));
         // A carriage return: that is the byte Enter sends. A line feed is not
         // what the key does, and a device reading raw keystrokes ignores it.
-        assert_eq!(continuation_reply("legend\nPress any key to continue"), Some(&b"\r"[..]));
-        assert_eq!(continuation_reply("legend\nPress enter to continue"), Some(&b"\r"[..]));
+        assert_eq!(
+            continuation_reply("legend\nPress any key to continue"),
+            Some(&b"\r"[..])
+        );
+        assert_eq!(
+            continuation_reply("legend\nPress enter to continue"),
+            Some(&b"\r"[..])
+        );
         // A FIPS-CC FortiGate waits for a literal `a`, not any key.
         assert_eq!(
             continuation_reply("Welcome\n(Press 'a' to accept)"),
@@ -1060,7 +1274,11 @@ Press any key to continue";
             "Password:",
             "Do you want to erase the configuration? (y/n)",
         ] {
-            assert_eq!(continuation_reply(dangerous), None, "{dangerous} must not be answered");
+            assert_eq!(
+                continuation_reply(dangerous),
+                None,
+                "{dangerous} must not be answered"
+            );
         }
     }
 
@@ -1085,7 +1303,10 @@ Press any key to continue";
             space
         );
         // Extreme EXOS.
-        assert_eq!(continuation_reply("output\nPress <SPACE> to continue or <Q> to quit:"), space);
+        assert_eq!(
+            continuation_reply("output\nPress <SPACE> to continue or <Q> to quit:"),
+            space
+        );
     }
 
     #[test]
@@ -1103,7 +1324,10 @@ Press any key to continue";
     /// reply instead of the table assuming one keystroke fits everything.
     #[test]
     fn a_platform_proven_to_want_a_line_feed_still_gets_one() {
-        assert_eq!(continuation_reply("Welcome\n(Press 'a' to accept)"), Some(&b"a\n"[..]));
+        assert_eq!(
+            continuation_reply("Welcome\n(Press 'a' to accept)"),
+            Some(&b"a\n"[..])
+        );
         assert_eq!(
             continuation_reply("page\nDo you want to continue? (y/n)"),
             Some(&b"y\n"[..])
@@ -1121,7 +1345,11 @@ Press any key to continue";
             "System configuration has been modified. Save? [yes/no]",
             "Proceed with reload? [confirm]",
         ] {
-            assert_eq!(continuation_reply(dangerous), None, "{dangerous} must not be answered");
+            assert_eq!(
+                continuation_reply(dangerous),
+                None,
+                "{dangerous} must not be answered"
+            );
         }
     }
 
@@ -1159,9 +1387,18 @@ end
 CORE-SW-01#";
         let out = extract_output(raw, "show running-config");
         assert!(out.starts_with("Building configuration..."));
-        assert!(out.ends_with("end"), "the prompt should be gone, got: {out:?}");
-        assert!(!out.contains("CORE-SW-01#"), "prompt leaked into the capture");
-        assert!(!out.starts_with("show running-config"), "echo leaked into the capture");
+        assert!(
+            out.ends_with("end"),
+            "the prompt should be gone, got: {out:?}"
+        );
+        assert!(
+            !out.contains("CORE-SW-01#"),
+            "prompt leaked into the capture"
+        );
+        assert!(
+            !out.starts_with("show running-config"),
+            "echo leaked into the capture"
+        );
         assert!(out.contains("hostname CORE-SW-01"));
     }
 
@@ -1212,7 +1449,10 @@ SW1#";
         assert!(looks_like_config("").is_err());
         assert!(looks_like_config("   \n  ").is_err());
         assert!(looks_like_config("% Invalid input detected at '^' marker.").is_err());
-        assert!(looks_like_config("one\ntwo\nthree").is_err(), "too short to be a config");
+        assert!(
+            looks_like_config("one\ntwo\nthree").is_err(),
+            "too short to be a config"
+        );
 
         let real = "version 15.2\n!\nhostname SW1\n!\ninterface Gi0/1\n!\nend";
         assert!(looks_like_config(real).is_ok());
@@ -1329,7 +1569,10 @@ SW1#";
         assert!(!out.contains('\x1b'), "an escape survived: {out:?}");
         assert!(!out.contains("show version"), "the echo survived: {out:?}");
         assert!(!out.contains("LAB-SW-1#"), "the prompt survived: {out:?}");
-        assert!(out.contains("WC.16.10.0009"), "the answer itself is kept: {out:?}");
+        assert!(
+            out.contains("WC.16.10.0009"),
+            "the answer itself is kept: {out:?}"
+        );
     }
 
     #[test]

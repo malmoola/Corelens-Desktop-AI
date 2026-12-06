@@ -101,7 +101,10 @@ impl Dialect {
     }
 
     fn cisco_like(self) -> bool {
-        matches!(self, Dialect::Ios | Dialect::Nxos | Dialect::Iosxr | Dialect::Eos)
+        matches!(
+            self,
+            Dialect::Ios | Dialect::Nxos | Dialect::Iosxr | Dialect::Eos
+        )
     }
 }
 
@@ -126,8 +129,18 @@ struct Kind {
     speed: Option<u32>,
 }
 
-const fn k(long: &'static str, forms: &'static [&'static str], class: Class, speed: Option<u32>) -> Kind {
-    Kind { long, forms, class, speed }
+const fn k(
+    long: &'static str,
+    forms: &'static [&'static str],
+    class: Class,
+    speed: Option<u32>,
+) -> Kind {
+    Kind {
+        long,
+        forms,
+        class,
+        speed,
+    }
 }
 
 use Class::*;
@@ -246,7 +259,11 @@ const ARUBACX: &[Kind] = &[
     k("mgmt", &[], Management, None),
 ];
 
-const PROCURVE: &[Kind] = &[k("Trk", &[], Aggregate, None), k("vlan", &[], Vlan, None), k("lo", &[], Loopback, None)];
+const PROCURVE: &[Kind] = &[
+    k("Trk", &[], Aggregate, None),
+    k("vlan", &[], Vlan, None),
+    k("lo", &[], Loopback, None),
+];
 
 const LINUX: &[Kind] = &[
     k("eth", &[], Ethernet, None),
@@ -323,8 +340,15 @@ pub struct IfName {
 /// `40GE1/0/1` keeps its leading speed in the word.
 fn split(name: &str) -> (&str, &str) {
     let lead = name.len() - name.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let lead = if name[lead..].starts_with(|c: char| c.is_ascii_alphabetic()) { lead } else { 0 };
-    let end = name[lead..].find(|c: char| c.is_ascii_digit()).map(|i| i + lead).unwrap_or(name.len());
+    let lead = if name[lead..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        lead
+    } else {
+        0
+    };
+    let end = name[lead..]
+        .find(|c: char| c.is_ascii_digit())
+        .map(|i| i + lead)
+        .unwrap_or(name.len());
     // `irb.10`, `tunnel.1`: the dot is the number's, not the word's.
     let head = name[..end].trim_end_matches([' ', '.', ':', '/']);
     (head, name[head.len()..].trim_start())
@@ -333,16 +357,22 @@ fn split(name: &str) -> (&str, &str) {
 /// `1/0/1.100:2` → path, sub-unit, channel.
 fn numbers(tail: &str) -> (String, Option<String>, Option<String>) {
     let (rest, channel) = match tail.rsplit_once(':') {
-        Some((r, c)) if !c.is_empty() && c.chars().all(|x| x.is_ascii_digit()) => (r, Some(c.to_string())),
+        Some((r, c)) if !c.is_empty() && c.chars().all(|x| x.is_ascii_digit()) => {
+            (r, Some(c.to_string()))
+        }
         _ => (tail, None),
     };
     let (path, sub) = match rest.rsplit_once('.') {
-        Some((p, s)) if !s.is_empty() && s.chars().all(|x| x.is_ascii_digit()) => (p, Some(s.to_string())),
+        Some((p, s)) if !s.is_empty() && s.chars().all(|x| x.is_ascii_digit()) => {
+            (p, Some(s.to_string()))
+        }
         _ => (rest, None),
     };
     // A channel can sit before the unit: `xe-0/0/0:1.0`.
     let (path, channel) = match (channel, path.rsplit_once(':')) {
-        (None, Some((p, c))) if !c.is_empty() && c.chars().all(|x| x.is_ascii_digit()) => (p, Some(c.to_string())),
+        (None, Some((p, c))) if !c.is_empty() && c.chars().all(|x| x.is_ascii_digit()) => {
+            (p, Some(c.to_string()))
+        }
         (c, _) => (path, c),
     };
     (path.to_string(), sub, channel)
@@ -368,7 +398,13 @@ fn table(d: Dialect) -> &'static [Kind] {
 
 /// The type a leading word names in this OS: (long form, its spellings, class, speed).
 fn kind_of(d: Dialect, head: &str) -> Option<(String, Vec<String>, Class, Option<u32>)> {
-    let eq = |a: &str, b: &str| if d.case_sensitive() { a == b } else { a.eq_ignore_ascii_case(b) };
+    let eq = |a: &str, b: &str| {
+        if d.case_sensitive() {
+            a == b
+        } else {
+            a.eq_ignore_ascii_case(b)
+        }
+    };
     for kd in table(d) {
         if eq(kd.long, head) || kd.forms.iter().any(|f| eq(f, head)) {
             let mut sp: Vec<String> = vec![kd.long.to_string()];
@@ -381,8 +417,17 @@ fn kind_of(d: Dialect, head: &str) -> Option<(String, Vec<String>, Class, Option
         // which is no abbreviation and so cannot fall into one of its traps.
         // netutils' preferred short forms are spellings too (`FH` for
         // FourHundredGigabitEthernet is in no other list).
-        let all = || BASE_INTERFACES.iter().copied().chain(CISCO_WRITTEN.iter().copied()).chain(REVERSE_MAPPING.iter().map(|(l, s)| (*s, *l)));
-        let long = all().find(|(s, _)| *s == head).map(|(_, l)| l).or_else(|| all().map(|(_, l)| l).find(|l| l.eq_ignore_ascii_case(head)))?;
+        let all = || {
+            BASE_INTERFACES
+                .iter()
+                .copied()
+                .chain(CISCO_WRITTEN.iter().copied())
+                .chain(REVERSE_MAPPING.iter().map(|(l, s)| (*s, *l)))
+        };
+        let long = all()
+            .find(|(s, _)| *s == head)
+            .map(|(_, l)| l)
+            .or_else(|| all().map(|(_, l)| l).find(|l| l.eq_ignore_ascii_case(head)))?;
         let mut sp: Vec<String> = vec![long.to_string()];
         for (s, l) in all() {
             if l == long && s != long && !s.contains('_') && !sp.iter().any(|x| x == s) {
@@ -405,12 +450,39 @@ pub fn parse(d: Dialect, name: &str) -> IfName {
             text = p;
         }
     }
-    let bare = |path: String, d: Dialect| IfName { dialect: d, kind: String::new(), class: Ethernet, speed: None, path, sub: None, channel: None, original: original.clone(), joiner: "", spellings: vec![String::new()] };
+    let bare = |path: String, d: Dialect| IfName {
+        dialect: d,
+        kind: String::new(),
+        class: Ethernet,
+        speed: None,
+        path,
+        sub: None,
+        channel: None,
+        original: original.clone(),
+        joiner: "",
+        spellings: vec![String::new()],
+    };
     // AOS-CX's member/slot/port and ProCurve's `24`, `A1`, `1/A1`.
-    if matches!(d, Dialect::ArubaCx | Dialect::Procurve) && text.starts_with(|c: char| c.is_ascii_digit() || (d == Dialect::Procurve && c.is_ascii_alphabetic() && text.len() > 1 && text[1..].chars().all(|x| x.is_ascii_digit()))) {
+    if matches!(d, Dialect::ArubaCx | Dialect::Procurve)
+        && text.starts_with(|c: char| {
+            c.is_ascii_digit()
+                || (d == Dialect::Procurve
+                    && c.is_ascii_alphabetic()
+                    && text.len() > 1
+                    && text[1..].chars().all(|x| x.is_ascii_digit()))
+        })
+    {
         let (path, sub, channel) = numbers(text);
-        let path = if d == Dialect::Procurve { path.to_ascii_uppercase() } else { path };
-        return IfName { sub, channel, ..bare(path, d) };
+        let path = if d == Dialect::Procurve {
+            path.to_ascii_uppercase()
+        } else {
+            path
+        };
+        return IfName {
+            sub,
+            channel,
+            ..bare(path, d)
+        };
     }
     let (head, tail) = split(text);
     // Junos and RouterOS put a dash between type and number (`ge-0/0/1`,
@@ -425,8 +497,21 @@ pub fn parse(d: Dialect, name: &str) -> IfName {
         None => {
             // Linux's predictable names (`enp0s3`, `ens192`) are a known
             // prefix and free text after it: the class from the prefix.
-            let class = if d == Dialect::Linux { table(d).iter().find(|kd| head_word.starts_with(kd.long)).map(|kd| kd.class).unwrap_or(Other) } else { Other };
-            (head_word.to_string(), vec![head_word.to_string()], class, None)
+            let class = if d == Dialect::Linux {
+                table(d)
+                    .iter()
+                    .find(|kd| head_word.starts_with(kd.long))
+                    .map(|kd| kd.class)
+                    .unwrap_or(Other)
+            } else {
+                Other
+            };
+            (
+                head_word.to_string(),
+                vec![head_word.to_string()],
+                class,
+                None,
+            )
         }
     };
     // PAN-OS numbers its tunnels, loopbacks and VLANs after a dot.
@@ -437,7 +522,18 @@ pub fn parse(d: Dialect, name: &str) -> IfName {
             joiner = ".";
         }
     }
-    IfName { dialect: d, kind, class, speed, path, sub, channel, original, joiner, spellings }
+    IfName {
+        dialect: d,
+        kind,
+        class,
+        speed,
+        path,
+        sub,
+        channel,
+        original,
+        joiner,
+        spellings,
+    }
 }
 
 impl IfName {
@@ -464,7 +560,10 @@ impl IfName {
     /// The physical port a logical interface rides on: `ge-0/0/1.0` →
     /// `ge-0/0/1`, `ethernet1/1.100` → `ethernet1/1`.
     pub fn physical(&self) -> IfName {
-        IfName { sub: None, ..self.clone() }
+        IfName {
+            sub: None,
+            ..self.clone()
+        }
     }
 
     /// Every spelling the OS is known to use for this interface, the long
@@ -476,7 +575,10 @@ impl IfName {
                 out.push(s);
             }
         };
-        let tails: Vec<String> = if self.dialect == Dialect::Junos && matches!(self.class, Ethernet | Aggregate) && matches!(self.sub.as_deref(), None | Some("0")) {
+        let tails: Vec<String> = if self.dialect == Dialect::Junos
+            && matches!(self.class, Ethernet | Aggregate)
+            && matches!(self.sub.as_deref(), None | Some("0"))
+        {
             vec![self.numbers(false), format!("{}.0", self.numbers(false))]
         } else {
             vec![self.numbers(true)]
@@ -545,13 +647,20 @@ pub fn canonical_in(d: Dialect, name: &str) -> String {
         Dialect::Other => super::canonical(name),
         _ if d.cisco_like() => {
             let generic = super::canonical(name);
-            if (p.class == Other && p.kind == split(name.trim()).0) || parse(d, &generic).key() == p.key() {
+            if (p.class == Other && p.kind == split(name.trim()).0)
+                || parse(d, &generic).key() == p.key()
+            {
                 generic
             } else {
                 p.long()
             }
         }
-        Dialect::Routeros => p.original.rsplit('/').next().unwrap_or(&p.original).to_string(),
+        Dialect::Routeros => p
+            .original
+            .rsplit('/')
+            .next()
+            .unwrap_or(&p.original)
+            .to_string(),
         _ if p.class == Other && !p.kind.is_empty() => p.original,
         _ => p.long(),
     }
@@ -571,24 +680,74 @@ mod tests {
         read: &'static [&'static str],
     }
 
-    const fn g(d: Dialect, written: &'static [&'static str], read: &'static [&'static str]) -> Golden {
+    const fn g(
+        d: Dialect,
+        written: &'static [&'static str],
+        read: &'static [&'static str],
+    ) -> Golden {
         Golden { d, written, read }
     }
 
     use Dialect::*;
 
     const GOLDEN: &[Golden] = &[
-        g(Ios, &["GigabitEthernet1/0/1", "Gi1/0/1", "gi1/0/1", "GE1/0/1", "Gig1/0/1", "GigE1/0/1"], &["gigabitethernet1/0/1", "Gig 1/0/1"]),
+        g(
+            Ios,
+            &[
+                "GigabitEthernet1/0/1",
+                "Gi1/0/1",
+                "gi1/0/1",
+                "GE1/0/1",
+                "Gig1/0/1",
+                "GigE1/0/1",
+            ],
+            &["gigabitethernet1/0/1", "Gig 1/0/1"],
+        ),
         g(Ios, &["GigabitEthernet1/0/10", "Gi1/0/10"], &[]),
         g(Ios, &["TwoGigabitEthernet1/0/1", "Tw1/0/1"], &[]),
         g(Ios, &["TwentyFiveGigE1/0/1", "Twe1/0/1"], &[]),
-        g(Ios, &["Port-channel1", "Po1", "po1", "Port-Channel1", "PortChannel1"], &[]),
+        g(
+            Ios,
+            &[
+                "Port-channel1",
+                "Po1",
+                "po1",
+                "Port-Channel1",
+                "PortChannel1",
+            ],
+            &[],
+        ),
         g(Ios, &["POS1", "PO1"], &[]),
-        g(Ios, &["FortyGigabitEthernet1/1/1", "Fo1/1/1", "FO1/1/1"], &[]),
+        g(
+            Ios,
+            &["FortyGigabitEthernet1/1/1", "Fo1/1/1", "FO1/1/1"],
+            &[],
+        ),
         g(Ios, &["FiftyGigabitEthernet1/1/1", "Fi1/1/1"], &[]),
-        g(Ios, &["HundredGigabitEthernet1/0/49", "HundredGigE1/0/49", "Hu1/0/49"], &[]),
-        g(Ios, &["TenGigabitEthernet1/1/1", "Te1/1/1", "TenGigE1/1/1"], &[]),
-        g(Ios, &["FourHundredGigabitEthernet1/0/1", "FourHundredGigE1/0/1", "FH1/0/1", "F1/0/1"], &[]),
+        g(
+            Ios,
+            &[
+                "HundredGigabitEthernet1/0/49",
+                "HundredGigE1/0/49",
+                "Hu1/0/49",
+            ],
+            &[],
+        ),
+        g(
+            Ios,
+            &["TenGigabitEthernet1/1/1", "Te1/1/1", "TenGigE1/1/1"],
+            &[],
+        ),
+        g(
+            Ios,
+            &[
+                "FourHundredGigabitEthernet1/0/1",
+                "FourHundredGigE1/0/1",
+                "FH1/0/1",
+                "F1/0/1",
+            ],
+            &[],
+        ),
         g(Ios, &["VLAN10", "Vlan10", "Vl10"], &[]),
         g(Ios, &["GigabitEthernet0/0.100", "Gi0/0.100"], &[]),
         g(Ios, &["GigabitEthernet0/0", "Gi0/0"], &[]),
@@ -597,14 +756,22 @@ mod tests {
         g(Nxos, &["Port-channel10", "port-channel10", "Po10"], &[]),
         g(Nxos, &["Management0", "mgmt0"], &[]),
         g(Iosxr, &["GigabitEthernet0/0/0/0", "Gi0/0/0/0"], &[]),
-        g(Iosxr, &["TenGigabitEthernet0/0/0/1", "TenGigE0/0/0/1", "Te0/0/0/1"], &[]),
+        g(
+            Iosxr,
+            &["TenGigabitEthernet0/0/0/1", "TenGigE0/0/0/1", "Te0/0/0/1"],
+            &[],
+        ),
         g(Iosxr, &["Bundle-Ether1", "BE1"], &["bundle-ether1"]),
         g(Iosxr, &["MgmtEth0/RP0/CPU0/0", "Mg0/RP0/CPU0/0"], &[]),
         g(Eos, &["Ethernet1", "Et1"], &[]),
         g(Eos, &["Ethernet49/1", "Et49/1"], &[]),
         g(Eos, &["Port-channel10", "Port-Channel10", "Po10"], &[]),
         g(Eos, &["Vxlan1", "Vx1"], &[]),
-        g(Comware, &["GigabitEthernet1/0/1", "GE1/0/1"], &["gigabitethernet1/0/1"]),
+        g(
+            Comware,
+            &["GigabitEthernet1/0/1", "GE1/0/1"],
+            &["gigabitethernet1/0/1"],
+        ),
         g(Comware, &["Ten-GigabitEthernet1/0/49", "XGE1/0/49"], &[]),
         g(Comware, &["FortyGigE1/0/53", "FGE1/0/53"], &[]),
         g(Comware, &["HundredGigE1/0/1", "HGE1/0/1"], &[]),
@@ -617,7 +784,11 @@ mod tests {
         g(Huawei, &["Eth-Trunk1"], &["eth-trunk1"]),
         g(Huawei, &["Vlanif10"], &[]),
         g(Huawei, &["MEth0/0/1"], &[]),
-        g(Junos, &["ge-0/0/1", "ge-0/0/1.0"], &["Ge-0/0/1", "GE-0/0/1.0"]),
+        g(
+            Junos,
+            &["ge-0/0/1", "ge-0/0/1.0"],
+            &["Ge-0/0/1", "GE-0/0/1.0"],
+        ),
         g(Junos, &["ge-0/0/1.100"], &[]),
         g(Junos, &["xe-0/0/0"], &[]),
         g(Junos, &["xe-0/0/0:1", "xe-0/0/0:1.0"], &[]),
@@ -658,21 +829,46 @@ mod tests {
         for e in GOLDEN {
             let want = parse(e.d, e.written[0]).key();
             for s in e.written.iter().chain(e.read) {
-                assert_eq!(parse(e.d, s).key(), want, "{:?} {s} is {}", e.d, e.written[0]);
+                assert_eq!(
+                    parse(e.d, s).key(),
+                    want,
+                    "{:?} {s} is {}",
+                    e.d,
+                    e.written[0]
+                );
                 let generated = forms(e.d, s);
                 for w in e.written {
-                    assert!(generated.contains(&w.to_string()), "{:?}: {w} is not among the forms of {s}: {generated:?}", e.d);
+                    assert!(
+                        generated.contains(&w.to_string()),
+                        "{:?}: {w} is not among the forms of {s}: {generated:?}",
+                        e.d
+                    );
                 }
                 for f in &generated {
-                    assert_eq!(parse(e.d, f).key(), want, "{:?}: the form {f} of {s} does not parse back", e.d);
+                    assert_eq!(
+                        parse(e.d, f).key(),
+                        want,
+                        "{:?}: the form {f} of {s} does not parse back",
+                        e.d
+                    );
                 }
             }
             for other in GOLDEN.iter().filter(|o| o.d == e.d && !std::ptr::eq(*o, e)) {
-                assert_ne!(parse(e.d, other.written[0]).key(), want, "{:?}: {} and {} are two interfaces", e.d, e.written[0], other.written[0]);
+                assert_ne!(
+                    parse(e.d, other.written[0]).key(),
+                    want,
+                    "{:?}: {} and {} are two interfaces",
+                    e.d,
+                    e.written[0],
+                    other.written[0]
+                );
             }
         }
         // Every OS with rules of its own has entries.
-        for d in [Ios, Nxos, Iosxr, Eos, Comware, Huawei, Junos, Panos, Fortios, Routeros, ArubaCx, Procurve, Linux] {
+        for d in [
+            Ios, Nxos, Iosxr, Eos, Comware, Huawei, Junos, Panos, Fortios, Routeros, ArubaCx,
+            Procurve, Linux,
+        ] {
             assert!(GOLDEN.iter().any(|e| e.d == d), "{d:?} has no golden names");
         }
     }
@@ -682,12 +878,27 @@ mod tests {
     fn the_traps_stay_two_types() {
         assert_eq!(parse(Ios, "Po1").class, Class::Aggregate);
         assert_eq!(parse(Ios, "PO1").kind, "POS");
-        assert_eq!((parse(Ios, "Tw1/0/1").speed, parse(Ios, "Twe1/0/1").speed), (Some(2500), Some(25_000)));
-        assert_eq!((parse(Ios, "Fo1/1/1").speed, parse(Ios, "Fi1/1/1").speed), (Some(40_000), Some(50_000)));
+        assert_eq!(
+            (parse(Ios, "Tw1/0/1").speed, parse(Ios, "Twe1/0/1").speed),
+            (Some(2500), Some(25_000))
+        );
+        assert_eq!(
+            (parse(Ios, "Fo1/1/1").speed, parse(Ios, "Fi1/1/1").speed),
+            (Some(40_000), Some(50_000))
+        );
         // `XGE` is ten-gigabit on both, under two different long forms.
-        assert_eq!(parse(Comware, "XGE1/0/1").long(), "Ten-GigabitEthernet1/0/1");
+        assert_eq!(
+            parse(Comware, "XGE1/0/1").long(),
+            "Ten-GigabitEthernet1/0/1"
+        );
         assert_eq!(parse(Huawei, "XGE1/0/1").long(), "XGigabitEthernet1/0/1");
-        assert_eq!((parse(Comware, "XGE1/0/1").speed, parse(Huawei, "XGE1/0/1").speed), (Some(10_000), Some(10_000)));
+        assert_eq!(
+            (
+                parse(Comware, "XGE1/0/1").speed,
+                parse(Huawei, "XGE1/0/1").speed
+            ),
+            (Some(10_000), Some(10_000))
+        );
         // A single letter is a type only where netutils says so, and only
         // on a Cisco: ProCurve's `A1` is a port.
         assert_eq!(parse(Procurve, "A1").path, "A1");
@@ -697,16 +908,35 @@ mod tests {
     #[test]
     fn a_name_comes_apart_into_type_path_unit_and_channel() {
         let n = parse(Junos, "xe-0/0/0:1.0");
-        assert_eq!((n.kind.as_str(), n.path.as_str(), n.sub.as_deref(), n.channel.as_deref(), n.class), ("xe", "0/0/0", Some("0"), Some("1"), Class::Ethernet));
+        assert_eq!(
+            (
+                n.kind.as_str(),
+                n.path.as_str(),
+                n.sub.as_deref(),
+                n.channel.as_deref(),
+                n.class
+            ),
+            ("xe", "0/0/0", Some("0"), Some("1"), Class::Ethernet)
+        );
         let n = parse(Ios, "GigabitEthernet0/0.100");
         assert_eq!((n.path.as_str(), n.sub.as_deref()), ("0/0", Some("100")));
         assert_eq!(n.physical().key(), parse(Ios, "Gi0/0").key());
-        assert_eq!(parse(Junos, "ge-0/0/1.100").physical_key(), parse(Junos, "ge-0/0/1").key());
-        assert_eq!(parse(Panos, "ethernet1/1.100").physical_key(), parse(Panos, "ethernet1/1").key());
+        assert_eq!(
+            parse(Junos, "ge-0/0/1.100").physical_key(),
+            parse(Junos, "ge-0/0/1").key()
+        );
+        assert_eq!(
+            parse(Panos, "ethernet1/1.100").physical_key(),
+            parse(Panos, "ethernet1/1").key()
+        );
         assert_eq!(parse(Panos, "tunnel.1").class, Class::Tunnel);
         assert_eq!(parse(Iosxr, "MgmtEth0/RP0/CPU0/0").path, "0/RP0/CPU0/0");
         assert_eq!(parse(Huawei, "40GE1/0/1").kind, "40GE");
-        assert_eq!(parse(Fortios, "LAG-core").class, Class::Other, "a FortiOS aggregate's name is free text");
+        assert_eq!(
+            parse(Fortios, "LAG-core").class,
+            Class::Other,
+            "a FortiOS aggregate's name is free text"
+        );
         assert_eq!(parse(Linux, "enp0s3").class, Class::Ethernet);
         assert_eq!(parse(Routeros, "bridge/ether1").key(), "ether1");
     }
@@ -716,7 +946,10 @@ mod tests {
         assert_eq!(canonical_in(Ios, "Gi1/0/1"), "GigabitEthernet1/0/1");
         assert_eq!(canonical_in(Ios, "Hu1/0/49"), "HundredGigE1/0/49");
         assert_eq!(canonical_in(Ios, "PO1/0"), "POS1/0");
-        assert_eq!(canonical_in(Comware, "XGE1/0/49"), "Ten-GigabitEthernet1/0/49");
+        assert_eq!(
+            canonical_in(Comware, "XGE1/0/49"),
+            "Ten-GigabitEthernet1/0/49"
+        );
         assert_eq!(canonical_in(Huawei, "GE0/0/1"), "GigabitEthernet0/0/1");
         assert_eq!(canonical_in(Junos, "Ge-0/0/1"), "ge-0/0/1");
         assert_eq!(canonical_in(Routeros, "bridge/ether3"), "ether3");
@@ -730,8 +963,17 @@ mod tests {
         assert_eq!(Dialect::of(Some("juniper_junos")), Junos);
         assert_eq!(Dialect::of(None), Dialect::Other);
         assert_eq!(Dialect::from_platform("cisco WS-C3850-48P"), Ios);
-        assert_eq!(Dialect::from_platform("Huawei Versatile Routing Platform Software"), Huawei);
-        assert_eq!(Dialect::from_platform("H3C Comware Platform Software"), Comware);
-        assert_eq!(Dialect::from_platform("Juniper Networks, Inc. ex2300-24p"), Junos);
+        assert_eq!(
+            Dialect::from_platform("Huawei Versatile Routing Platform Software"),
+            Huawei
+        );
+        assert_eq!(
+            Dialect::from_platform("H3C Comware Platform Software"),
+            Comware
+        );
+        assert_eq!(
+            Dialect::from_platform("Juniper Networks, Inc. ex2300-24p"),
+            Junos
+        );
     }
 }

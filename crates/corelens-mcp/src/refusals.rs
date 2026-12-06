@@ -23,10 +23,10 @@
 //! A line that does not end in a line break (a proxy stopped while it
 //! wrote) or that is not an object is skipped and counted.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
@@ -65,7 +65,10 @@ fn dropped(path: &Path, change: impl FnOnce(u64) -> u64) -> u64 {
 pub fn file_in(dir: &Path) -> PathBuf {
     static NAME: OnceLock<String> = OnceLock::new();
     let name = NAME.get_or_init(|| {
-        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
         format!("{}-{started}.{LIVE}", std::process::id())
     });
     dir.join(name)
@@ -73,7 +76,10 @@ pub fn file_in(dir: &Path) -> PathBuf {
 
 /// A name as kept: control characters out, at most [`MAX_NAME`] characters.
 fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect()
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME)
+        .collect()
 }
 
 /// Appends one refusal to this proxy's file in `dir`. True when it was
@@ -83,7 +89,10 @@ pub fn append(dir: &Path, tool: &str, client: Option<&str>, why: &str) -> std::i
 }
 
 fn append_to(path: &Path, tool: &str, client: Option<&str>, why: &str) -> std::io::Result<bool> {
-    let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     // A few tries: each a file taken between the open and the lock, or,
     // on Windows, a moment while the app was renaming it.
     for attempt in 0..8u64 {
@@ -130,7 +139,11 @@ mod turned_away {
         held: BTreeSet<PathBuf>,
     }
 
-    static SEEN: Mutex<Seen> = Mutex::new(Seen { count: BTreeMap::new(), when: BTreeMap::new(), held: BTreeSet::new() });
+    static SEEN: Mutex<Seen> = Mutex::new(Seen {
+        count: BTreeMap::new(),
+        when: BTreeMap::new(),
+        held: BTreeSet::new(),
+    });
     static CHANGED: Condvar = Condvar::new();
     const HANG: Duration = Duration::from_secs(120);
 
@@ -147,7 +160,10 @@ mod turned_away {
             let mut seen = SEEN.lock().unwrap();
             *seen.count.entry(path.to_path_buf()).or_default() += 1;
             let now = Instant::now();
-            seen.when.entry(path.to_path_buf()).and_modify(|w| w.1 = now).or_insert((now, now));
+            seen.when
+                .entry(path.to_path_buf())
+                .and_modify(|w| w.1 = now)
+                .or_insert((now, now));
         }
         CHANGED.notify_all();
         wait_while("the test to let the writer go", |s| s.held.contains(path));
@@ -165,7 +181,9 @@ mod turned_away {
 
     /// Waits until a writer has been turned away from `path`.
     pub(super) fn wait_for_one(path: &Path) {
-        wait_while("a writer to be turned away", |s| s.count.get(path).copied().unwrap_or(0) == 0);
+        wait_while("a writer to be turned away", |s| {
+            s.count.get(path).copied().unwrap_or(0) == 0
+        });
     }
 
     pub(super) fn count(path: &Path) -> u64 {
@@ -174,7 +192,12 @@ mod turned_away {
 
     /// From the first writer turned away from `path` to the latest.
     pub(super) fn span(path: &Path) -> Duration {
-        SEEN.lock().unwrap().when.get(path).map(|(first, last)| *last - *first).unwrap_or_default()
+        SEEN.lock()
+            .unwrap()
+            .when
+            .get(path)
+            .map(|(first, last)| *last - *first)
+            .unwrap_or_default()
     }
 }
 
@@ -230,7 +253,11 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        match std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+        match std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+        {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e),
@@ -260,8 +287,12 @@ pub struct Taken {
 /// A file a proxy is writing to at that moment on Windows is left for the
 /// next time. How many files were taken and deleted.
 pub fn take(dir: &Path, mut record: impl FnMut(&Taken) -> bool) -> std::io::Result<usize> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(0) };
-    let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
     names.sort();
     let mut taken = 0;
     for name in names {
@@ -269,7 +300,12 @@ pub fn take(dir: &Path, mut record: impl FnMut(&Taken) -> bool) -> std::io::Resu
         let held = if name.ends_with(&format!(".{LIVE}")) {
             // A name no earlier taking used, so a file kept from one is
             // never written over.
-            let Some(held) = (0u32..1000).map(|n| dir.join(format!("{name}.{n}.{TAKEN}"))).find(|p| !p.exists()) else { continue };
+            let Some(held) = (0u32..1000)
+                .map(|n| dir.join(format!("{name}.{n}.{TAKEN}")))
+                .find(|p| !p.exists())
+            else {
+                continue;
+            };
             if std::fs::rename(&path, &held).is_err() {
                 continue;
             }
@@ -284,11 +320,18 @@ pub fn take(dir: &Path, mut record: impl FnMut(&Taken) -> bool) -> std::io::Resu
             Some(i) => name[..i + LIVE.len() + 1].to_string(),
             None => name.clone(),
         };
-        let Ok(mut file) = File::open(&held) else { continue };
+        let Ok(mut file) = File::open(&held) else {
+            continue;
+        };
         // Waits for a line being written to be finished. A file that
         // cannot be locked or read is left for the next time.
         let mut bytes = Vec::new();
-        if file.lock().is_err() || (&mut file).take(MAX_FILE * 2).read_to_end(&mut bytes).is_err() {
+        if file.lock().is_err()
+            || (&mut file)
+                .take(MAX_FILE * 2)
+                .read_to_end(&mut bytes)
+                .is_err()
+        {
             continue;
         }
         let found = read(&file_name, &bytes);
@@ -304,7 +347,10 @@ pub fn take(dir: &Path, mut record: impl FnMut(&Taken) -> bool) -> std::io::Resu
 
 /// The refusals in a file's text, and the lines that could not be read.
 fn read(file: &str, bytes: &[u8]) -> Taken {
-    let mut found = Taken { file: file.to_string(), ..Taken::default() };
+    let mut found = Taken {
+        file: file.to_string(),
+        ..Taken::default()
+    };
     let mut rest = bytes;
     while !rest.is_empty() {
         let Some(end) = rest.iter().position(|b| *b == b'\n') else {
@@ -342,11 +388,20 @@ mod tests {
     #[test]
     fn a_refusal_is_written_and_taken_once() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(append(dir.path(), "list_devices", Some("a client\u{7}"), LOCAL_ONLY).unwrap());
+        assert!(append(
+            dir.path(),
+            "list_devices",
+            Some("a client\u{7}"),
+            LOCAL_ONLY
+        )
+        .unwrap());
         let taken = all(dir.path());
         assert_eq!(taken.len(), 1);
         let r = &taken[0].refusals[0];
-        assert_eq!((r["tool"].as_str(), r["client"].as_str(), r["why"].as_str()), (Some("list_devices"), Some("a client"), Some(LOCAL_ONLY)));
+        assert_eq!(
+            (r["tool"].as_str(), r["client"].as_str(), r["why"].as_str()),
+            (Some("list_devices"), Some("a client"), Some(LOCAL_ONLY))
+        );
         assert_eq!(taken[0].skipped, 0);
         assert!(all(dir.path()).is_empty(), "a file taken is gone");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -356,7 +411,11 @@ mod tests {
     fn a_line_cut_off_or_unreadable_is_skipped_and_counted() {
         let dir = tempfile::tempdir().unwrap();
         let ok = json!({ "atMs": 1, "tool": "list_devices", "why": LOCAL_ONLY }).to_string();
-        std::fs::write(dir.path().join("1-1.jsonl"), format!("{ok}\n[1,2]\nnot json\n{ok}\n{{\"atMs\": 2, \"tool\": \"get_dev")).unwrap();
+        std::fs::write(
+            dir.path().join("1-1.jsonl"),
+            format!("{ok}\n[1,2]\nnot json\n{ok}\n{{\"atMs\": 2, \"tool\": \"get_dev"),
+        )
+        .unwrap();
         let taken = all(dir.path());
         assert_eq!(taken[0].refusals.len(), 2);
         assert_eq!(taken[0].skipped, 3);
@@ -370,7 +429,14 @@ mod tests {
         take(dir.path(), |_| false).unwrap();
         // A new refusal goes to a new file under the proxy's own name.
         append(dir.path(), "get_device", None, LOCAL_ONLY).unwrap();
-        let mut tools: Vec<String> = all(dir.path()).iter().flat_map(|t| t.refusals.iter().map(|r| r["tool"].as_str().unwrap().to_string())).collect();
+        let mut tools: Vec<String> = all(dir.path())
+            .iter()
+            .flat_map(|t| {
+                t.refusals
+                    .iter()
+                    .map(|r| r["tool"].as_str().unwrap().to_string())
+            })
+            .collect();
         tools.sort();
         assert_eq!(tools, ["get_device", "list_devices"]);
     }
@@ -392,7 +458,11 @@ mod tests {
         assert!(text.contains("\"list_devices\""), "{text}");
         drop(file);
         assert!(append_to(&path, "get_device", None, LOCAL_ONLY).unwrap());
-        let tools: Vec<String> = all(dir.path())[0].refusals.iter().map(|r| r["tool"].as_str().unwrap().to_string()).collect();
+        let tools: Vec<String> = all(dir.path())[0]
+            .refusals
+            .iter()
+            .map(|r| r["tool"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(tools, ["list_devices", "get_device"]);
     }
 
@@ -407,7 +477,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("1-1.jsonl");
         std::fs::write(&path, b"").unwrap();
-        let renaming = OpenOptions::new().access_mode(DELETE).share_mode(0x7).open(&path).unwrap();
+        let renaming = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(0x7)
+            .open(&path)
+            .unwrap();
         turned_away::hold(&path);
         let held = {
             let path = path.clone();
@@ -437,14 +511,24 @@ mod tests {
         let path = dir.path().join("1-1.jsonl");
         std::fs::write(&path, b"").unwrap();
         // A rename that does not end while the writer tries.
-        let renaming = OpenOptions::new().access_mode(DELETE).share_mode(0x7).open(&path).unwrap();
+        let renaming = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(0x7)
+            .open(&path)
+            .unwrap();
         let err = append_to(&path, "list_devices", None, LOCAL_ONLY).unwrap_err();
         drop(renaming);
         assert!(err.to_string().contains("kept being taken"), "{err}");
         assert_eq!(turned_away::count(&path), 8, "every try met the rename");
         let span = turned_away::span(&path);
-        assert!(span >= std::time::Duration::from_millis(100), "the writer tried again for only {span:?}");
-        assert!(all(dir.path()).iter().all(|f| f.refusals.is_empty()), "nothing was written");
+        assert!(
+            span >= std::time::Duration::from_millis(100),
+            "the writer tried again for only {span:?}"
+        );
+        assert!(
+            all(dir.path()).iter().all(|f| f.refusals.is_empty()),
+            "nothing was written"
+        );
     }
 
     #[test]
@@ -459,7 +543,12 @@ mod tests {
         let taken = all(dir.path());
         assert_eq!(taken[0].refusals[0]["droppedBefore"], 2);
         assert!(append_to(&path, "get_device", None, LOCAL_ONLY).unwrap());
-        assert!(all(dir.path())[0].refusals[0].get("droppedBefore").is_none(), "said once");
+        assert!(
+            all(dir.path())[0].refusals[0]
+                .get("droppedBefore")
+                .is_none(),
+            "said once"
+        );
     }
 
     /// Writers in several threads, each as a proxy of its own, while the
@@ -487,7 +576,11 @@ mod tests {
             // A writer that failed has finished too, and its join says why.
             let finished = writers.iter().all(|w| w.is_finished());
             take(&root, |t| {
-                seen.extend(t.refusals.iter().map(|r| r["tool"].as_str().unwrap().to_string()));
+                seen.extend(
+                    t.refusals
+                        .iter()
+                        .map(|r| r["tool"].as_str().unwrap().to_string()),
+                );
                 skipped += t.skipped;
                 true
             })
@@ -500,7 +593,11 @@ mod tests {
             w.join().unwrap();
         }
         take(&root, |t| {
-            seen.extend(t.refusals.iter().map(|r| r["tool"].as_str().unwrap().to_string()));
+            seen.extend(
+                t.refusals
+                    .iter()
+                    .map(|r| r["tool"].as_str().unwrap().to_string()),
+            );
             true
         })
         .unwrap();
@@ -508,6 +605,10 @@ mod tests {
         let total = seen.len();
         seen.sort();
         seen.dedup();
-        assert_eq!((total, seen.len()), (WRITERS * EACH, WRITERS * EACH), "each refusal once");
+        assert_eq!(
+            (total, seen.len()),
+            (WRITERS * EACH, WRITERS * EACH),
+            "each refusal once"
+        );
     }
 }

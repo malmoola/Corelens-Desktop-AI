@@ -52,7 +52,11 @@ async fn main() {
                         source,
                         hit.mac.as_deref().unwrap_or("—"),
                         hit.vendor.as_deref().unwrap_or("—"),
-                        if ports.is_empty() { "—".to_string() } else { ports.join(" ") },
+                        if ports.is_empty() {
+                            "—".to_string()
+                        } else {
+                            ports.join(" ")
+                        },
                         // What the host's certificate said.
                         hit.serial.as_deref().unwrap_or("—"),
                         hit.product.as_deref().unwrap_or("—"),

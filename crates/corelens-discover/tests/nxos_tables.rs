@@ -16,7 +16,11 @@ use corelens_discover::dialect::{dialect_for, Family};
 
 macro_rules! nxos {
     ($f:literal) => {
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/templates/tests/cisco_nxos/", $f))
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/templates/tests/cisco_nxos/",
+            $f
+        ))
     };
 }
 
@@ -26,8 +30,16 @@ const BANNER: &str = "Cisco Nexus Operating System (NX-OS) Software\nNXOS: versi
 fn a_nexus_is_asked_for_its_bundles_in_its_own_words() {
     let d = dialect_for(BANNER);
     assert_eq!(d.family(), Family::CiscoNxOs);
-    let asked: Vec<&str> = d.port_channel_readings().iter().map(|r| r.command).collect();
-    assert_eq!(asked, ["show port-channel summary"], "NX-OS rejects `show etherchannel summary`");
+    let asked: Vec<&str> = d
+        .port_channel_readings()
+        .iter()
+        .map(|r| r.command)
+        .collect();
+    assert_eq!(
+        asked,
+        ["show port-channel summary"],
+        "NX-OS rejects `show etherchannel summary`"
+    );
 }
 
 /// `show ip arp` on a Nexus is the default VRF's table alone; a switch
@@ -37,45 +49,74 @@ fn a_nexus_is_asked_for_its_bundles_in_its_own_words() {
 fn a_nexus_is_asked_for_the_arp_table_of_every_vrf() {
     let d = dialect_for(BANNER);
     assert_eq!(d.arp_commands(), ["show ip arp vrf all", "show ip arp"]);
-    assert!(nxos!("show_ip_arp/cisco_nxos_show_ip_arp.raw").contains("IP ARP Table for all contexts"));
+    assert!(
+        nxos!("show_ip_arp/cisco_nxos_show_ip_arp.raw").contains("IP ARP Table for all contexts")
+    );
 }
 
 #[test]
 fn its_port_channel_summary_is_read_with_members_that_wrap() {
     let d = dialect_for(BANNER);
     let read = d.port_channel_readings()[0].parse;
-    let bundles = read(nxos!("show_port-channel_summary/cisco_nxos_show_port-channel_summary2.raw"));
+    let bundles = read(nxos!(
+        "show_port-channel_summary/cisco_nxos_show_port-channel_summary2.raw"
+    ));
     let po1 = bundles.iter().find(|b| b.name == "Po1").expect("Po1");
     assert_eq!(po1.protocol, "LACP");
     assert_eq!(po1.members, ["Eth1/1", "Eth2/1"]);
     // Four members over two lines.
     let po811 = bundles.iter().find(|b| b.name == "Po811").expect("Po811");
-    assert_eq!(po811.members, ["Eth15/8", "Eth15/28", "Eth16/8", "Eth16/28"]);
+    assert_eq!(
+        po811.members,
+        ["Eth15/8", "Eth15/28", "Eth16/8", "Eth16/28"]
+    );
     assert!(bundles.len() >= 20, "{}", bundles.len());
 
-    let other = read(nxos!("show_port-channel_summary/cisco_nxos_show_port-channel_summary3.raw"));
-    assert!(!other.is_empty() && other.iter().all(|b| b.name.starts_with("Po")), "{other:?}");
+    let other = read(nxos!(
+        "show_port-channel_summary/cisco_nxos_show_port-channel_summary3.raw"
+    ));
+    assert!(
+        !other.is_empty() && other.iter().all(|b| b.name.starts_with("Po")),
+        "{other:?}"
+    );
 }
 
 #[test]
 fn its_vlan_questions_are_spelled_the_way_it_answers_them() {
     assert_eq!(
         corelens_discover::vlans::commands_for(Family::CiscoNxOs),
-        ["show vlan brief", "show interface trunk", "show interface status"],
+        [
+            "show vlan brief",
+            "show interface trunk",
+            "show interface status"
+        ],
         "NX-OS rejects `show interfaces …`"
     );
     assert_eq!(
         corelens_discover::vlans::commands_for(Family::CiscoIos),
-        ["show vlan brief", "show interfaces trunk", "show interfaces status"],
+        [
+            "show vlan brief",
+            "show interfaces trunk",
+            "show interfaces status"
+        ],
         "IOS is asked what it always was"
     );
 }
 
 #[test]
 fn its_interface_status_and_arp_are_read() {
-    let ports = corelens_discover::vlans::parse_interface_status(nxos!("show_interface_status/cisco_nxos_show_interface_status.raw"));
-    assert!(ports.iter().any(|p| p.port == "Eth1/2" && p.vlan == "1" && p.status == "disabled"), "{:?}", ports.get(2));
-    let arp = corelens_discover::arp::parse_arp_table(nxos!("show_ip_arp/cisco_nxos_show_ip_arp.raw"));
+    let ports = corelens_discover::vlans::parse_interface_status(nxos!(
+        "show_interface_status/cisco_nxos_show_interface_status.raw"
+    ));
+    assert!(
+        ports
+            .iter()
+            .any(|p| p.port == "Eth1/2" && p.vlan == "1" && p.status == "disabled"),
+        "{:?}",
+        ports.get(2)
+    );
+    let arp =
+        corelens_discover::arp::parse_arp_table(nxos!("show_ip_arp/cisco_nxos_show_ip_arp.raw"));
     assert_eq!(arp.get("3c60f40ef9c3").map(String::as_str), Some("1.1.1.2"));
     assert!(arp.len() >= 20, "{}", arp.len());
 }
@@ -170,9 +211,18 @@ Po10          10,20,30-32
 #[test]
 fn its_trunks_are_read_with_their_native_and_carried_vlans() {
     let trunks = corelens_discover::vlans::parse_trunks(TRUNKS);
-    let by = |port: &str| trunks.iter().find(|t| t.port == port).unwrap_or_else(|| panic!("{port} in {trunks:?}"));
+    let by = |port: &str| {
+        trunks
+            .iter()
+            .find(|t| t.port == port)
+            .unwrap_or_else(|| panic!("{port} in {trunks:?}"))
+    };
     assert_eq!(by("Eth1/47").vlan, Some(99));
-    assert_eq!(by("Eth1/47").trunk_vlans, [1, 99], "what is forwarding, where the switch says");
+    assert_eq!(
+        by("Eth1/47").trunk_vlans,
+        [1, 99],
+        "what is forwarding, where the switch says"
+    );
     assert_eq!(by("Po10").vlan, Some(1));
     assert_eq!(by("Po10").trunk_vlans, [10, 20, 30, 31, 32]);
     // A bundle member forwards nothing of its own; what it is allowed stands.
@@ -201,7 +251,11 @@ fn a_nexus_9000s_learned_mac_entries_keep_their_vlan() {
     let entries = corelens_discover::mac_table::parse_mac_table(MAC_9K_DOCUMENTED);
     assert_eq!(entries.len(), 2, "{entries:?}");
     for e in &entries {
-        assert_eq!((e.port.as_str(), e.vlan.as_deref()), ("Po50", Some("10")), "{e:?}");
+        assert_eq!(
+            (e.port.as_str(), e.vlan.as_deref()),
+            ("Po50", Some("10")),
+            "{e:?}"
+        );
     }
     assert_eq!(entries[0].mac, "00000c9ff00a");
 }
@@ -239,7 +293,24 @@ Group Port-       Type     Protocol  Member Ports
 
 #[test]
 fn a_nexus_9000s_port_channel_summary_is_read() {
-    let bundles = corelens_discover::etherchannel::parse_nxos_port_channel_summary(PORT_CHANNELS_9K_DOCUMENTED);
-    let read: Vec<(&str, &str, Vec<&str>)> = bundles.iter().map(|b| (b.name.as_str(), b.protocol.as_str(), b.members.iter().map(String::as_str).collect())).collect();
-    assert_eq!(read, [("Po1", "LACP", vec!["Eth1/31"]), ("Po2", "LACP", vec!["Eth1/39", "Eth1/41"])]);
+    let bundles = corelens_discover::etherchannel::parse_nxos_port_channel_summary(
+        PORT_CHANNELS_9K_DOCUMENTED,
+    );
+    let read: Vec<(&str, &str, Vec<&str>)> = bundles
+        .iter()
+        .map(|b| {
+            (
+                b.name.as_str(),
+                b.protocol.as_str(),
+                b.members.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("Po1", "LACP", vec!["Eth1/31"]),
+            ("Po2", "LACP", vec!["Eth1/39", "Eth1/41"])
+        ]
+    );
 }

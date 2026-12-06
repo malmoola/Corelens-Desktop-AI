@@ -90,27 +90,47 @@ fn matches(scope: &Scope, target: &Target<'_>) -> bool {
     match scope {
         Scope::Device(name) => {
             target.address.eq_ignore_ascii_case(name)
-                || target.hostname.is_some_and(|h| h.eq_ignore_ascii_case(name))
+                || target
+                    .hostname
+                    .is_some_and(|h| h.eq_ignore_ascii_case(name))
         }
-        Scope::Subnet(cidr) => target.address.parse::<Ipv4Addr>().is_ok_and(|ip| cidr.contains(ip)),
-        Scope::Vendor(word) => target.platform.is_some_and(|p| p.to_ascii_lowercase().contains(word.as_str())),
+        Scope::Subnet(cidr) => target
+            .address
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|ip| cidr.contains(ip)),
+        Scope::Vendor(word) => target
+            .platform
+            .is_some_and(|p| p.to_ascii_lowercase().contains(word.as_str())),
     }
 }
 
 /// The bindings that apply to a device, most specific first. Ties keep the
 /// order the operator listed them in.
 pub fn matching<'b>(bindings: &'b [Binding], target: &Target<'_>) -> Vec<&'b Binding> {
-    let mut found: Vec<(usize, &Binding)> =
-        bindings.iter().enumerate().filter(|(_, b)| matches(&b.scope, target)).collect();
+    let mut found: Vec<(usize, &Binding)> = bindings
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches(&b.scope, target))
+        .collect();
     found.sort_by(|(ia, a), (ib, b)| b.scope.rank().cmp(&a.scope.rank()).then(ia.cmp(ib)));
     found.into_iter().map(|(_, b)| b).collect()
 }
 
 /// SSH logins to try on a device, in order: bound ones, then the run's own.
-pub fn ssh_order<'a>(bindings: &'a [Binding], target: &Target<'_>, run: &'a [Credentials]) -> Vec<&'a Credentials> {
-    let mut out: Vec<&Credentials> = matching(bindings, target).into_iter().filter_map(|b| b.ssh.as_ref()).collect();
+pub fn ssh_order<'a>(
+    bindings: &'a [Binding],
+    target: &Target<'_>,
+    run: &'a [Credentials],
+) -> Vec<&'a Credentials> {
+    let mut out: Vec<&Credentials> = matching(bindings, target)
+        .into_iter()
+        .filter_map(|b| b.ssh.as_ref())
+        .collect();
     for c in run {
-        if !out.iter().any(|o| o.username == c.username && o.password.expose() == c.password.expose()) {
+        if !out
+            .iter()
+            .any(|o| o.username == c.username && o.password.expose() == c.password.expose())
+        {
             out.push(c);
         }
     }
@@ -118,8 +138,15 @@ pub fn ssh_order<'a>(bindings: &'a [Binding], target: &Target<'_>, run: &'a [Cre
 }
 
 /// SNMP credentials to try on a device, in order: bound ones, then the run's.
-pub fn snmp_order<'a>(bindings: &'a [Binding], target: &Target<'_>, run: &'a [SnmpAuth]) -> Vec<&'a SnmpAuth> {
-    let mut out: Vec<&SnmpAuth> = matching(bindings, target).into_iter().filter_map(|b| b.snmp.as_ref()).collect();
+pub fn snmp_order<'a>(
+    bindings: &'a [Binding],
+    target: &Target<'_>,
+    run: &'a [SnmpAuth],
+) -> Vec<&'a SnmpAuth> {
+    let mut out: Vec<&SnmpAuth> = matching(bindings, target)
+        .into_iter()
+        .filter_map(|b| b.snmp.as_ref())
+        .collect();
     out.extend(run.iter());
     out
 }
@@ -130,10 +157,18 @@ mod tests {
     use crate::ssh::Secret;
 
     fn login(user: &str) -> Credentials {
-        Credentials { username: user.into(), password: Secret::new("not-a-password"), enable_password: None }
+        Credentials {
+            username: user.into(),
+            password: Secret::new("not-a-password"),
+            enable_password: None,
+        }
     }
     fn bind(kind: &str, value: &str, user: &str) -> Binding {
-        Binding { scope: Scope::parse(kind, value).unwrap(), ssh: Some(login(user)), snmp: None }
+        Binding {
+            scope: Scope::parse(kind, value).unwrap(),
+            ssh: Some(login(user)),
+            snmp: None,
+        }
     }
     fn users(list: &[&Credentials]) -> Vec<String> {
         list.iter().map(|c| c.username.clone()).collect()
@@ -148,22 +183,39 @@ mod tests {
             bind("device", "core-sw1", "core"),
         ];
         let run = vec![login("everyone")];
-        let target = Target { address: "192.0.2.130", hostname: Some("CORE-SW1"), platform: Some("FortiSwitch-248E") };
-        assert_eq!(users(&ssh_order(&bindings, &target, &run)), ["core", "closet", "site", "forti", "everyone"]);
+        let target = Target {
+            address: "192.0.2.130",
+            hostname: Some("CORE-SW1"),
+            platform: Some("FortiSwitch-248E"),
+        };
+        assert_eq!(
+            users(&ssh_order(&bindings, &target, &run)),
+            ["core", "closet", "site", "forti", "everyone"]
+        );
     }
 
     #[test]
     fn a_binding_that_does_not_match_is_not_tried() {
-        let bindings = vec![bind("subnet", "198.51.100.0/24", "other"), bind("vendor", "aruba", "aruba")];
+        let bindings = vec![
+            bind("subnet", "198.51.100.0/24", "other"),
+            bind("vendor", "aruba", "aruba"),
+        ];
         let run = vec![login("everyone")];
-        let target = Target { address: "192.0.2.5", hostname: None, platform: Some("cisco WS-C2960CX") };
+        let target = Target {
+            address: "192.0.2.5",
+            hostname: None,
+            platform: Some("cisco WS-C2960CX"),
+        };
         assert_eq!(users(&ssh_order(&bindings, &target, &run)), ["everyone"]);
     }
 
     #[test]
     fn a_device_matches_by_address_as_well_as_name() {
         let bindings = vec![bind("device", "192.0.2.9", "by-address")];
-        let target = Target { address: "192.0.2.9", ..Default::default() };
+        let target = Target {
+            address: "192.0.2.9",
+            ..Default::default()
+        };
         assert_eq!(users(&ssh_order(&bindings, &target, &[])), ["by-address"]);
     }
 
@@ -171,7 +223,10 @@ mod tests {
     fn the_same_login_is_not_tried_twice() {
         let bindings = vec![bind("subnet", "192.0.2.0/24", "everyone")];
         let run = vec![login("everyone")];
-        let target = Target { address: "192.0.2.5", ..Default::default() };
+        let target = Target {
+            address: "192.0.2.5",
+            ..Default::default()
+        };
         assert_eq!(ssh_order(&bindings, &target, &run).len(), 1);
     }
 
@@ -180,10 +235,17 @@ mod tests {
         let bindings = vec![Binding {
             scope: Scope::parse("subnet", "192.0.2.0/24").unwrap(),
             ssh: None,
-            snmp: Some(SnmpAuth::V2c { community: "bound".into() }),
+            snmp: Some(SnmpAuth::V2c {
+                community: "bound".into(),
+            }),
         }];
-        let run = vec![SnmpAuth::V2c { community: "run".into() }];
-        let target = Target { address: "192.0.2.5", ..Default::default() };
+        let run = vec![SnmpAuth::V2c {
+            community: "run".into(),
+        }];
+        let target = Target {
+            address: "192.0.2.5",
+            ..Default::default()
+        };
         let got: Vec<String> = snmp_order(&bindings, &target, &run)
             .iter()
             .map(|a| match a {

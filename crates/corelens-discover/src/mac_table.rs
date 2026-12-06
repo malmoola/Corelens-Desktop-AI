@@ -71,9 +71,17 @@ pub fn parse_mac_table(out: &str) -> Vec<MacEntry> {
         // type, and the last word made every address's port "ago".
         let moved = tokens.last().is_some_and(|t| t.eq_ignore_ascii_case("ago"));
         let port = if moved {
-            tokens.iter().position(|t| t.eq_ignore_ascii_case("DYNAMIC")).and_then(|i| tokens.get(i + 1)).map(|t| t.trim().to_string())
+            tokens
+                .iter()
+                .position(|t| t.eq_ignore_ascii_case("DYNAMIC"))
+                .and_then(|i| tokens.get(i + 1))
+                .map(|t| t.trim().to_string())
         } else {
-            tokens.iter().rev().find(|t| !t.eq_ignore_ascii_case("DYNAMIC")).map(|t| t.trim().to_string())
+            tokens
+                .iter()
+                .rev()
+                .find(|t| !t.eq_ignore_ascii_case("DYNAMIC"))
+                .map(|t| t.trim().to_string())
         };
         let Some(port) = port.filter(|p| is_real_port(p) && normalise_mac(p).is_none()) else {
             continue;
@@ -144,7 +152,10 @@ pub fn parse_fortiswitch_mac_table(out: &str) -> Vec<MacEntry> {
             continue;
         };
         // The flags are on the next line, and they are the whole test.
-        let flags = lines.peek().map(|l| l.to_ascii_lowercase()).unwrap_or_default();
+        let flags = lines
+            .peek()
+            .map(|l| l.to_ascii_lowercase())
+            .unwrap_or_default();
         if !flags.contains("flags:") || !flags.contains("dynamic") {
             continue;
         }
@@ -178,9 +189,24 @@ mod tests {
     fn an_arista_table_names_the_port_not_the_last_word_of_its_row() {
         let table = include_str!("../../../resources/templates/tests/arista_eos/show_mac_address-table/arista_eos_show_mac_address-table.raw");
         let entries = parse_mac_table(table);
-        let of = |mac: &str| entries.iter().find(|e| e.mac == mac).unwrap_or_else(|| panic!("{mac} was learned: {entries:?}"));
-        assert_eq!((of("001c7313a3de").port.as_str(), of("001c7313a3de").vlan.as_deref()), ("Et32", Some("55")));
-        assert_eq!(of("001c822436d7").port, "Po2", "a row whose last move was days ago has more words still");
+        let of = |mac: &str| {
+            entries
+                .iter()
+                .find(|e| e.mac == mac)
+                .unwrap_or_else(|| panic!("{mac} was learned: {entries:?}"))
+        };
+        assert_eq!(
+            (
+                of("001c7313a3de").port.as_str(),
+                of("001c7313a3de").vlan.as_deref()
+            ),
+            ("Et32", Some("55"))
+        );
+        assert_eq!(
+            of("001c822436d7").port,
+            "Po2",
+            "a row whose last move was days ago has more words still"
+        );
         assert!(entries.iter().all(|e| e.port != "ago"), "{entries:?}");
     }
 
@@ -216,7 +242,10 @@ Total Mac Addresses for this criterion: 7
         // 7456.3c00.0001 is the workstation the switch sees on Gi0/7 and that
         // announces nothing about itself.
         let e = parse_mac_table(IOS);
-        let w = e.iter().find(|x| x.mac == "74563c000001").expect("the workstation");
+        let w = e
+            .iter()
+            .find(|x| x.mac == "74563c000001")
+            .expect("the workstation");
         assert_eq!(w.port, "Gi0/7");
         assert_eq!(w.vlan.as_deref(), Some("1"));
     }
@@ -277,7 +306,10 @@ MAC: bc:24:11:00:00:03	VLAN: 1 Port: port13(port-id 13)
         // `port24(port-id 24)` — the bracketed number is the switch's own
         // numbering, and nothing else in the crawl refers to a port by it.
         let e = parse_mac_table(FORTISWITCH);
-        let uplink = e.iter().find(|x| x.mac == "cc7f75000001").expect("the uplink neighbour");
+        let uplink = e
+            .iter()
+            .find(|x| x.mac == "cc7f75000001")
+            .expect("the uplink neighbour");
         assert_eq!(uplink.port, "port24");
         assert_eq!(uplink.vlan.as_deref(), Some("499"));
     }
@@ -297,6 +329,9 @@ MAC: bc:24:11:00:00:03	VLAN: 1 Port: port13(port-id 13)
         // A table with only static entries is not a table of devices.
         assert!(parse_mac_table(" All    0100.0ccc.cccc    STATIC      CPU").is_empty());
         // And the same for the other shape.
-        assert!(parse_mac_table("MAC: e8:1c:ba:00:00:01\tVLAN: 1 Port: port1(port-id 1)\n  Flags: 0x20 [ static ]").is_empty());
+        assert!(parse_mac_table(
+            "MAC: e8:1c:ba:00:00:01\tVLAN: 1 Port: port1(port-id 1)\n  Flags: 0x20 [ static ]"
+        )
+        .is_empty());
     }
 }

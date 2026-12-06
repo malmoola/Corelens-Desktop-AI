@@ -125,7 +125,8 @@ struct Keychain;
 
 impl Keychain {
     fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(crate::keychain::SERVICE, KEY_ACCOUNT).map_err(|e| format!("the system keychain is not available: {e}"))
+        keyring::Entry::new(crate::keychain::SERVICE, KEY_ACCOUNT)
+            .map_err(|e| format!("the system keychain is not available: {e}"))
     }
 }
 
@@ -138,12 +139,16 @@ impl Store for Keychain {
         }
     }
     fn set(&self, value: &str) -> Result<(), String> {
-        Self::entry()?.set_password(value).map_err(|e| format!("the signing key could not be kept in the system keychain: {e}"))
+        Self::entry()?
+            .set_password(value)
+            .map_err(|e| format!("the signing key could not be kept in the system keychain: {e}"))
     }
     fn forget(&self) -> Result<(), String> {
         match Self::entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("the signing key could not be removed from the system keychain: {e}")),
+            Err(e) => Err(format!(
+                "the signing key could not be removed from the system keychain: {e}"
+            )),
         }
     }
 }
@@ -176,22 +181,30 @@ pub struct SigningKeys {
 impl SigningKeys {
     /// The operating system's keychain: what the application uses.
     pub fn keychain() -> Self {
-        Self { store: Box::new(Keychain), making: Mutex::new(()) }
+        Self {
+            store: Box::new(Keychain),
+            making: Mutex::new(()),
+        }
     }
 
     /// A store of its own in memory, for a test's application state.
     pub fn in_memory() -> Self {
-        Self { store: Box::new(Memory::default()), making: Mutex::new(()) }
+        Self {
+            store: Box::new(Memory::default()),
+            making: Mutex::new(()),
+        }
     }
 }
 
 /// Lower-case hex.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -212,7 +225,14 @@ pub fn fingerprint(public: &VerifyingKey) -> String {
 }
 
 /// The text a checkpoint's signature is made over.
-fn message(chain: &str, head_seq: i64, head_hash: &str, at_ms: i64, reason: &str, fingerprint: &str) -> String {
+fn message(
+    chain: &str,
+    head_seq: i64,
+    head_hash: &str,
+    at_ms: i64,
+    reason: &str,
+    fingerprint: &str,
+) -> String {
     let fields = json!({ "chain": chain, "headSeq": head_seq, "headHash": head_hash, "atMs": at_ms, "reason": reason, "fingerprint": fingerprint });
     format!("{DOMAIN}\n{}", ledger::canonical(&fields))
 }
@@ -222,16 +242,29 @@ fn message(chain: &str, head_seq: i64, head_hash: &str, at_ms: i64, reason: &str
 pub(super) fn sign_export(key: &SigningKey, statement: &str) -> (String, String, String) {
     let public = key.verifying_key();
     let signature = key.sign(format!("{EXPORT_DOMAIN}\n{statement}").as_bytes());
-    (hex(public.as_bytes()), fingerprint(&public), hex(&signature.to_bytes()))
+    (
+        hex(public.as_bytes()),
+        fingerprint(&public),
+        hex(&signature.to_bytes()),
+    )
 }
 
 /// Whether an export's statement is signed by the public key given, and
 /// that key is the one the fingerprint is of.
-pub(super) fn export_verifies(public_key: &str, fingerprint_of: &str, signature: &str, statement: &str) -> bool {
+pub(super) fn export_verifies(
+    public_key: &str,
+    fingerprint_of: &str,
+    signature: &str,
+    statement: &str,
+) -> bool {
     (|| {
         let public = VerifyingKey::from_bytes(&unhex::<32>(public_key)?).ok()?;
         let sig = Signature::from_bytes(&unhex::<64>(signature)?);
-        (fingerprint(&public) == fingerprint_of && public.verify_strict(format!("{EXPORT_DOMAIN}\n{statement}").as_bytes(), &sig).is_ok()).then_some(())
+        (fingerprint(&public) == fingerprint_of
+            && public
+                .verify_strict(format!("{EXPORT_DOMAIN}\n{statement}").as_bytes(), &sig)
+                .is_ok())
+        .then_some(())
     })()
     .is_some()
 }
@@ -240,7 +273,8 @@ pub(super) fn export_verifies(public_key: &str, fingerprint_of: &str, signature:
 /// private half sealed with the vault key.
 fn seal(vault_key: &VaultKey, key: &SigningKey) -> Result<String, String> {
     let secret = Zeroizing::new(hex(&key.to_bytes()));
-    let sealed = vault::seal(vault_key, &secret).map_err(|e| format!("the signing key could not be sealed: {e}"))?;
+    let sealed = vault::seal(vault_key, &secret)
+        .map_err(|e| format!("the signing key could not be sealed: {e}"))?;
     let b64 = base64::engine::general_purpose::STANDARD;
     Ok(json!({ "v": 1, "publicKey": hex(key.verifying_key().as_bytes()), "nonce": b64.encode(&sealed.nonce), "ciphertext": b64.encode(&sealed.ciphertext) }).to_string())
 }
@@ -250,14 +284,20 @@ fn seal(vault_key: &VaultKey, key: &SigningKey) -> Result<String, String> {
 fn unseal(vault_key: &VaultKey, kept: &str) -> Option<SigningKey> {
     let v: Value = serde_json::from_str(kept).ok()?;
     let b64 = base64::engine::general_purpose::STANDARD;
-    let sealed = SealedSecret { nonce: b64.decode(v["nonce"].as_str()?).ok()?, ciphertext: b64.decode(v["ciphertext"].as_str()?).ok()? };
+    let sealed = SealedSecret {
+        nonce: b64.decode(v["nonce"].as_str()?).ok()?,
+        ciphertext: b64.decode(v["ciphertext"].as_str()?).ok()?,
+    };
     let secret = Zeroizing::new(vault::open(vault_key, &sealed).ok()?);
     let key = SigningKey::from_bytes(&unhex::<32>(&secret)?);
     (hex(key.verifying_key().as_bytes()) == v["publicKey"].as_str()?).then_some(key)
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// The newest record of `kind` on the application's chain: its number,
@@ -305,30 +345,48 @@ impl Unsigned {
 /// the key it replaces and since when that one was unavailable.
 pub(super) fn signing_key(state: &AppState) -> Result<SigningKey, Unsigned> {
     let keys = &state.ledger_keys;
-    let _one_at_a_time = keys.making.lock().map_err(|_| Unsigned::Failed("the signing key's lock was poisoned".into()))?;
+    let _one_at_a_time = keys
+        .making
+        .lock()
+        .map_err(|_| Unsigned::Failed("the signing key's lock was poisoned".into()))?;
     // The vault before the database, wherever both are held.
-    let guard = state.vault_key.lock().map_err(|_| Unsigned::Failed("the vault could not be read".into()))?;
+    let guard = state
+        .vault_key
+        .lock()
+        .map_err(|_| Unsigned::Failed("the vault could not be read".into()))?;
     let vault_key = guard.as_ref().ok_or(Unsigned::Locked)?;
     let kept = keys.store.get().map_err(Unsigned::Failed)?;
     if let Some(key) = kept.as_deref().and_then(|k| unseal(vault_key, k)) {
         return Ok(key);
     }
     let mut secret = Zeroizing::new([0u8; 32]);
-    getrandom::getrandom(&mut secret[..]).map_err(|e| Unsigned::Failed(format!("no randomness for a signing key: {e}")))?;
+    getrandom::getrandom(&mut secret[..])
+        .map_err(|e| Unsigned::Failed(format!("no randomness for a signing key: {e}")))?;
     let key = SigningKey::from_bytes(&secret);
-    keys.store.set(&seal(vault_key, &key).map_err(Unsigned::Failed)?).map_err(Unsigned::Failed)?;
-    let conn = state.db.lock().map_err(|_| Unsigned::Failed("the database could not be opened for writing".into()))?;
+    keys.store
+        .set(&seal(vault_key, &key).map_err(Unsigned::Failed)?)
+        .map_err(Unsigned::Failed)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| Unsigned::Failed("the database could not be opened for writing".into()))?;
     let written = record_key(&conn, &key, kept.is_some());
     if let Err(e) = written {
         // A key nothing records is not kept: the next attempt makes another.
         let _ = keys.store.forget();
-        return Err(Unsigned::Failed(format!("the new signing key could not be recorded: {e}")));
+        return Err(Unsigned::Failed(format!(
+            "the new signing key could not be recorded: {e}"
+        )));
     }
     Ok(key)
 }
 
 /// Writes a new key's record, naming the key it replaces if there was one.
-fn record_key(conn: &Connection, key: &SigningKey, something_was_kept: bool) -> rusqlite::Result<ledger::Appended> {
+fn record_key(
+    conn: &Connection,
+    key: &SigningKey,
+    something_was_kept: bool,
+) -> rusqlite::Result<ledger::Appended> {
     let now = now_ms();
     let public = key.verifying_key();
     let mut body = json!({ "publicKey": hex(public.as_bytes()), "fingerprint": fingerprint(&public), "replaces": Value::Null });
@@ -336,14 +394,29 @@ fn record_key(conn: &Connection, key: &SigningKey, something_was_kept: bool) -> 
         let destroyed = newest(conn, KEY_DESTROYED_KIND)?.filter(|(s, _, _)| *s > seq);
         let (since, cause) = match destroyed {
             Some((_, at, _)) => (at, "the vault it was sealed with was discarded"),
-            None if something_was_kept => (now, "the key kept in the system keychain no longer opens with this vault"),
+            None if something_was_kept => (
+                now,
+                "the key kept in the system keychain no longer opens with this vault",
+            ),
             None => (now, "no key was found in the system keychain"),
         };
-        let old = before["fingerprint"].as_str().unwrap_or_default().to_string();
+        let old = before["fingerprint"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         body["replaces"] = json!({ "fingerprint": old, "madeMs": made_ms, "unavailableSinceMs": since, "cause": cause });
-        body["note"] = json!(format!("signing key replaced; previous key unavailable since {}", super::audit_time(since)));
+        body["note"] = json!(format!(
+            "signing key replaced; previous key unavailable since {}",
+            super::audit_time(since)
+        ));
     }
-    let record = Record { at_ms: now, kind: KEY_KIND.into(), project_id: None, actor: ledger::CORELENS.into(), body };
+    let record = Record {
+        at_ms: now,
+        kind: KEY_KIND.into(),
+        project_id: None,
+        actor: ledger::CORELENS.into(),
+        body,
+    };
     ledger::append(conn, APP_CHAIN, &record)
 }
 
@@ -367,22 +440,47 @@ pub enum Outcome {
 /// caller.
 pub fn checkpoint(state: &AppState, chain: &str, reason: &str) -> Result<Outcome, String> {
     let key = signing_key(state);
-    let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
-    checkpoint_with(&conn, chain, reason, key.as_ref().map_err(Clone::clone), now_ms())
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be opened for writing".to_string())?;
+    checkpoint_with(
+        &conn,
+        chain,
+        reason,
+        key.as_ref().map_err(Clone::clone),
+        now_ms(),
+    )
 }
 
-fn checkpoint_with(conn: &Connection, chain: &str, reason: &str, key: Result<&SigningKey, Unsigned>, at_ms: i64) -> Result<Outcome, String> {
+fn checkpoint_with(
+    conn: &Connection,
+    chain: &str,
+    reason: &str,
+    key: Result<&SigningKey, Unsigned>,
+    at_ms: i64,
+) -> Result<Outcome, String> {
     let fail = |e: rusqlite::Error| format!("the checkpoint of {chain} could not be written: {e}");
     let head: Option<(i64, String, String)> = conn
-        .query_row("SELECT seq, hash, kind FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row(
+            "SELECT seq, hash, kind FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+            params![chain],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()
         .map_err(fail)?;
-    let Some((head_seq, head_hash, head_kind)) = head else { return Ok(Outcome::Empty) };
+    let Some((head_seq, head_hash, head_kind)) = head else {
+        return Ok(Outcome::Empty);
+    };
     let last: Option<(i64, String, String)> = conn
         .query_row("SELECT head_seq, head_hash, fingerprint FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(fail)?;
-    let covered = |fp: Option<&str>| last.as_ref().is_some_and(|(s, h, f)| *s == head_seq && *h == head_hash && fp.is_none_or(|fp| fp == f));
+    let covered = |fp: Option<&str>| {
+        last.as_ref().is_some_and(|(s, h, f)| {
+            *s == head_seq && *h == head_hash && fp.is_none_or(|fp| fp == f)
+        })
+    };
     let key = match key {
         Ok(k) => k,
         Err(why) => {
@@ -391,7 +489,10 @@ fn checkpoint_with(conn: &Connection, chain: &str, reason: &str, key: Result<&Si
             }
             let because = why.because();
             if head_kind == OWED_KIND {
-                return Ok(Outcome::Owed { seq: head_seq, because });
+                return Ok(Outcome::Owed {
+                    seq: head_seq,
+                    because,
+                });
             }
             let project_id: Option<String> = chain.strip_prefix("project:").map(str::to_string);
             let record = Record {
@@ -402,7 +503,10 @@ fn checkpoint_with(conn: &Connection, chain: &str, reason: &str, key: Result<&Si
                 body: json!({ "reason": reason, "because": because, "headSeq": head_seq, "headHash": head_hash }),
             };
             let appended = ledger::append(conn, chain, &record).map_err(fail)?;
-            return Ok(Outcome::Owed { seq: appended.seq, because });
+            return Ok(Outcome::Owed {
+                seq: appended.seq,
+                because,
+            });
         }
     };
     let public = key.verifying_key();
@@ -416,7 +520,10 @@ fn checkpoint_with(conn: &Connection, chain: &str, reason: &str, key: Result<&Si
         params![chain, head_seq, head_hash, at_ms, reason, hex(public.as_bytes()), fp, hex(&signature.to_bytes())],
     )
     .map_err(fail)?;
-    Ok(Outcome::Signed { head_seq, fingerprint: fp })
+    Ok(Outcome::Signed {
+        head_seq,
+        fingerprint: fp,
+    })
 }
 
 /// [`checkpoint`], where a failure stops nothing: it is written to the
@@ -430,10 +537,16 @@ pub fn checkpoint_logged(state: &AppState, chain: &str, reason: &str) {
 /// A checkpoint of every chain the ledger holds. Each failure is logged.
 pub fn checkpoint_all(state: &AppState, reason: &str) {
     let chains: Vec<String> = match state.db.lock() {
-        Ok(conn) => match conn.prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain").and_then(|mut q| q.query_map([], |r| r.get(0))?.collect()) {
+        Ok(conn) => match conn
+            .prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain")
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        {
             Ok(c) => c,
             Err(e) => {
-                crate::applog::warn("ledger", &format!("the chains to sign could not be listed: {e}"));
+                crate::applog::warn(
+                    "ledger",
+                    &format!("the chains to sign could not be listed: {e}"),
+                );
                 return;
             }
         },
@@ -459,7 +572,10 @@ pub fn after_append(state: &AppState, chain: &str, seq: i64) {
             Ok(conn) => match block_unsigned(&conn, chain, block) {
                 Ok(due) => due,
                 Err(e) => {
-                    crate::applog::warn("ledger", &format!("whether {chain} is owed a checkpoint could not be read: {e}"));
+                    crate::applog::warn(
+                        "ledger",
+                        &format!("whether {chain} is owed a checkpoint could not be read: {e}"),
+                    );
                     false
                 }
             },
@@ -473,11 +589,21 @@ pub fn after_append(state: &AppState, chain: &str, seq: i64) {
 /// Whether nothing signed or owed reaches the block of 500 starting at
 /// `block`.
 fn block_unsigned(conn: &Connection, chain: &str, block: i64) -> rusqlite::Result<bool> {
-    let signed: Option<i64> = conn.query_row("SELECT head_seq FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id DESC LIMIT 1", params![chain], |r| r.get(0)).optional()?;
+    let signed: Option<i64> = conn
+        .query_row(
+            "SELECT head_seq FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id DESC LIMIT 1",
+            params![chain],
+            |r| r.get(0),
+        )
+        .optional()?;
     if signed.is_some_and(|s| s >= block) {
         return Ok(false);
     }
-    let owed: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM ledger WHERE chain = ?1 AND kind = ?2 AND seq >= ?3)", params![chain, OWED_KIND, block], |r| r.get(0))?;
+    let owed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM ledger WHERE chain = ?1 AND kind = ?2 AND seq >= ?3)",
+        params![chain, OWED_KIND, block],
+        |r| r.get(0),
+    )?;
     Ok(!owed)
 }
 
@@ -516,7 +642,10 @@ pub fn prune(state: &AppState, now_ms: i64) -> Result<Pruning, String> {
         Ok(k) => k,
         Err(e) => return Ok(Pruning::Skipped(e.because())),
     };
-    let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be opened for writing".to_string())?;
     prune_with(&conn, &key, now_ms)
 }
 
@@ -524,13 +653,18 @@ fn prune_with(conn: &Connection, key: &SigningKey, now_ms: i64) -> Result<Prunin
     let fail = |e: rusqlite::Error| format!("the ledger could not be pruned: {e}");
     let days = super::audit::retention_days(conn);
     let cutoff = now_ms - days * 86_400_000;
-    let chains: Vec<String> = conn.prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain").and_then(|mut q| q.query_map([], |r| r.get(0))?.collect()).map_err(fail)?;
+    let chains: Vec<String> = conn
+        .prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .map_err(fail)?;
     let keep_key = newest(conn, KEY_KIND).map_err(fail)?.map(|(seq, _, _)| seq);
     let mut done = Vec::new();
     for chain in chains {
         let keep = if chain == APP_CHAIN { keep_key } else { None };
         let tx = conn.unchecked_transaction().map_err(fail)?;
-        let Some(anchor) = ledger::prune(&tx, &chain, cutoff, now_ms, keep).map_err(fail)? else { continue };
+        let Some(anchor) = ledger::prune(&tx, &chain, cutoff, now_ms, keep).map_err(fail)? else {
+            continue;
+        };
         checkpoint_with(&tx, &chain, "prune", Ok(key), now_ms)?;
         tx.commit().map_err(fail)?;
         done.push((chain, anchor.seq));
@@ -543,8 +677,17 @@ fn prune_with(conn: &Connection, key: &SigningKey, now_ms: i64) -> Result<Prunin
 pub fn prune_logged(state: &AppState, now_ms: i64) {
     match prune(state, now_ms) {
         Ok(Pruning::Done(d)) if d.is_empty() => {}
-        Ok(Pruning::Done(d)) => crate::applog::info("ledger", &format!("pruned {} chain(s) to the retention, each with a signed anchor", d.len())),
-        Ok(Pruning::Skipped(why)) => crate::applog::info("ledger", &format!("the ledger was not pruned: {why}; it is pruned at the next unlock")),
+        Ok(Pruning::Done(d)) => crate::applog::info(
+            "ledger",
+            &format!(
+                "pruned {} chain(s) to the retention, each with a signed anchor",
+                d.len()
+            ),
+        ),
+        Ok(Pruning::Skipped(why)) => crate::applog::info(
+            "ledger",
+            &format!("the ledger was not pruned: {why}; it is pruned at the next unlock"),
+        ),
         Err(e) => crate::applog::warn("ledger", &e),
     }
 }
@@ -566,9 +709,13 @@ pub fn vault_discarded(keys: &SigningKeys, conn: &Connection) -> Result<(), Stri
                 actor: ledger::ENGINEER.into(),
                 body: json!({ "fingerprint": fp, "cause": "the vault was discarded", "osAccount": ledger::os_account() }),
             };
-            ledger::append(conn, APP_CHAIN, &record).map(|_| ()).map_err(|e| format!("the signing key's destruction could not be recorded: {e}"))
+            ledger::append(conn, APP_CHAIN, &record)
+                .map(|_| ())
+                .map_err(|e| format!("the signing key's destruction could not be recorded: {e}"))
         }
-        Err(e) => Err(format!("the signing key's destruction could not be recorded: {e}")),
+        Err(e) => Err(format!(
+            "the signing key's destruction could not be recorded: {e}"
+        )),
     };
     match (recorded, forgotten) {
         (Ok(()), Ok(())) => Ok(()),
@@ -602,7 +749,11 @@ pub struct KeyChange {
 
 /// What the checkpoints show is wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum Problem {
     /// A checkpoint's signature does not verify with the public key it
     /// names, or that key is not the one its fingerprint is of.
@@ -612,7 +763,11 @@ pub enum Problem {
     Rewritten { seq: i64, at_ms: i64 },
     /// A checkpoint signed a longer chain than the one there is: records
     /// were cut off the end.
-    Truncated { signed_head_seq: i64, chain_ends_at: i64, at_ms: i64 },
+    Truncated {
+        signed_head_seq: i64,
+        chain_ends_at: i64,
+        at_ms: i64,
+    },
     /// A checkpoint signed by a key whose fingerprint is not pinned.
     /// `declared` when the application's chain names it in a key change,
     /// as the new key or the one replaced, in a record a pinned key signed
@@ -663,7 +818,13 @@ pub fn key_changes(conn: &Connection) -> rusqlite::Result<Vec<KeyChange>> {
         "SELECT l.seq, l.at_ms, b.body FROM ledger l JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq
          WHERE l.chain = ?1 AND l.kind = ?2 ORDER BY l.seq",
     )?;
-    let rows = q.query_map(params![APP_CHAIN, KEY_KIND], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    let rows = q.query_map(params![APP_CHAIN, KEY_KIND], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
     let mut out = Vec::new();
     for row in rows {
         let (seq, at_ms, body) = row?;
@@ -702,7 +863,20 @@ impl Kept {
             let public = VerifyingKey::from_bytes(&unhex::<32>(&self.public_key)?).ok()?;
             let sig = Signature::from_bytes(&unhex::<64>(&self.signature)?);
             (fingerprint(&public) == self.fingerprint
-                && public.verify_strict(message(chain, self.head_seq, &self.head_hash, self.at_ms, &self.reason, &self.fingerprint).as_bytes(), &sig).is_ok())
+                && public
+                    .verify_strict(
+                        message(
+                            chain,
+                            self.head_seq,
+                            &self.head_hash,
+                            self.at_ms,
+                            &self.reason,
+                            &self.fingerprint,
+                        )
+                        .as_bytes(),
+                        &sig,
+                    )
+                    .is_ok())
             .then_some(())
         })()
         .is_some()
@@ -713,7 +887,15 @@ impl Kept {
 fn kept(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Kept>> {
     let mut q = conn.prepare("SELECT head_seq, head_hash, at_ms, reason, public_key, fingerprint, signature FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id")?;
     let rows = q.query_map(params![chain], |r| {
-        Ok(Kept { head_seq: r.get(0)?, head_hash: r.get(1)?, at_ms: r.get(2)?, reason: r.get(3)?, public_key: r.get(4)?, fingerprint: r.get(5)?, signature: r.get(6)? })
+        Ok(Kept {
+            head_seq: r.get(0)?,
+            head_hash: r.get(1)?,
+            at_ms: r.get(2)?,
+            reason: r.get(3)?,
+            public_key: r.get(4)?,
+            fingerprint: r.get(5)?,
+            signature: r.get(6)?,
+        })
     })?;
     rows.collect()
 }
@@ -728,8 +910,18 @@ fn app_vouched_to(conn: &Connection, pinned: &[String]) -> rusqlite::Result<i64>
     let read = ledger::verify(conn, APP_CHAIN)?.read_to();
     let mut to = 0;
     for k in kept(conn, APP_CHAIN)? {
-        if k.head_seq > to && k.head_seq <= read && pinned.contains(&k.fingerprint) && k.verifies(APP_CHAIN) {
-            let held: Option<String> = conn.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![APP_CHAIN, k.head_seq], |r| r.get(0)).optional()?;
+        if k.head_seq > to
+            && k.head_seq <= read
+            && pinned.contains(&k.fingerprint)
+            && k.verifies(APP_CHAIN)
+        {
+            let held: Option<String> = conn
+                .query_row(
+                    "SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2",
+                    params![APP_CHAIN, k.head_seq],
+                    |r| r.get(0),
+                )
+                .optional()?;
             if held.as_deref() == Some(k.head_hash.as_str()) {
                 to = k.head_seq;
             }
@@ -746,13 +938,25 @@ fn app_vouched_to(conn: &Connection, pinned: &[String]) -> rusqlite::Result<i64>
 /// a pinned key, or the gap is a problem. A checkpoint by a key that is not
 /// pinned is a problem, declared or not. With nothing pinned, the answer is
 /// never that it holds.
-pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Result<SignedVerification> {
+pub fn verify(
+    conn: &Connection,
+    chain: &str,
+    pinned: &[String],
+) -> rusqlite::Result<SignedVerification> {
     let checked = ledger::verify(conn, chain)?;
     let start = checked.start();
-    let chain_end: i64 = conn.query_row("SELECT coalesce(max(seq), 0) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
+    let chain_end: i64 = conn.query_row(
+        "SELECT coalesce(max(seq), 0) FROM ledger WHERE chain = ?1",
+        params![chain],
+        |r| r.get(0),
+    )?;
     let changes = key_changes(conn)?;
     // Only key changes a pinned key signed past are declared ones.
-    let vouched_to = if changes.is_empty() { 0 } else { app_vouched_to(conn, pinned)? };
+    let vouched_to = if changes.is_empty() {
+        0
+    } else {
+        app_vouched_to(conn, pinned)?
+    };
     let rows = kept(conn, chain)?;
     // (rank, problem): the lower the rank, the graver.
     let mut found: Option<(u8, Problem)> = None;
@@ -764,9 +968,22 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
     let mut last_signed: Option<Signed> = None;
     let mut pinned_checkpoints = 0;
     for k in &rows {
-        let Kept { head_seq, head_hash, at_ms, reason, fingerprint: fp, .. } = k;
+        let Kept {
+            head_seq,
+            head_hash,
+            at_ms,
+            reason,
+            fingerprint: fp,
+            ..
+        } = k;
         if !k.verifies(chain) {
-            note(0, Problem::BadSignature { head_seq: *head_seq, at_ms: *at_ms });
+            note(
+                0,
+                Problem::BadSignature {
+                    head_seq: *head_seq,
+                    at_ms: *at_ms,
+                },
+            );
             continue;
         }
         if *head_seq < start {
@@ -774,27 +991,67 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
             if pinned.contains(fp) {
                 pinned_checkpoints += 1;
             } else if !pinned.is_empty() {
-                let declared = changes.iter().any(|c| c.seq <= vouched_to && (c.to == *fp || c.from == *fp));
-                note(3, Problem::UnpinnedKey { fingerprint: fp.clone(), declared });
+                let declared = changes
+                    .iter()
+                    .any(|c| c.seq <= vouched_to && (c.to == *fp || c.from == *fp));
+                note(
+                    3,
+                    Problem::UnpinnedKey {
+                        fingerprint: fp.clone(),
+                        declared,
+                    },
+                );
             }
             continue;
         }
         if *head_seq > chain_end {
-            note(2, Problem::Truncated { signed_head_seq: *head_seq, chain_ends_at: chain_end, at_ms: *at_ms });
+            note(
+                2,
+                Problem::Truncated {
+                    signed_head_seq: *head_seq,
+                    chain_ends_at: chain_end,
+                    at_ms: *at_ms,
+                },
+            );
         } else {
-            let held: Option<String> = conn.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![chain, head_seq], |r| r.get(0)).optional()?;
+            let held: Option<String> = conn
+                .query_row(
+                    "SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2",
+                    params![chain, head_seq],
+                    |r| r.get(0),
+                )
+                .optional()?;
             if held.as_deref() != Some(head_hash.as_str()) {
-                note(1, Problem::Rewritten { seq: *head_seq, at_ms: *at_ms });
+                note(
+                    1,
+                    Problem::Rewritten {
+                        seq: *head_seq,
+                        at_ms: *at_ms,
+                    },
+                );
             }
         }
         if pinned.contains(fp) {
             pinned_checkpoints += 1;
             if last_signed.as_ref().is_none_or(|l| *head_seq >= l.head_seq) {
-                last_signed = Some(Signed { head_seq: *head_seq, at_ms: *at_ms, reason: reason.clone(), fingerprint: fp.clone() });
+                last_signed = Some(Signed {
+                    head_seq: *head_seq,
+                    at_ms: *at_ms,
+                    reason: reason.clone(),
+                    fingerprint: fp.clone(),
+                });
             }
         } else if !pinned.is_empty() {
-            let declared = changes.iter().any(|c| c.seq <= vouched_to && (c.to == *fp || c.from == *fp));
-            note(3, Problem::UnpinnedKey { fingerprint: fp.clone(), declared });
+            let declared = changes
+                .iter()
+                .any(|c| c.seq <= vouched_to && (c.to == *fp || c.from == *fp));
+            note(
+                3,
+                Problem::UnpinnedKey {
+                    fingerprint: fp.clone(),
+                    declared,
+                },
+            );
         }
     }
     if pinned.is_empty() {
@@ -806,20 +1063,38 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
         // Signed at or after the anchor by a pinned key, over a record the
         // chain still holds as signed.
         let mut vouched = false;
-        for k in rows.iter().filter(|k| k.head_seq >= p.anchor_seq && k.head_seq <= chain_end && pinned.contains(&k.fingerprint)) {
-            let held: Option<String> = conn.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![chain, k.head_seq], |r| r.get(0)).optional()?;
+        for k in rows.iter().filter(|k| {
+            k.head_seq >= p.anchor_seq && k.head_seq <= chain_end && pinned.contains(&k.fingerprint)
+        }) {
+            let held: Option<String> = conn
+                .query_row(
+                    "SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2",
+                    params![chain, k.head_seq],
+                    |r| r.get(0),
+                )
+                .optional()?;
             if held.as_deref() == Some(k.head_hash.as_str()) && k.verifies(chain) {
                 vouched = true;
                 break;
             }
         }
         if !vouched {
-            note(2, Problem::UnsignedGap { below: p.below, anchor_seq: p.anchor_seq });
+            note(
+                2,
+                Problem::UnsignedGap {
+                    below: p.below,
+                    anchor_seq: p.anchor_seq,
+                },
+            );
         }
     }
     let signed_to = last_signed.as_ref().map(|l| l.head_seq).unwrap_or(0);
-    let mut q = conn.prepare("SELECT seq FROM ledger WHERE chain = ?1 AND kind = ?2 AND seq > ?3 ORDER BY seq")?;
-    let owed = q.query_map(params![chain, OWED_KIND, signed_to], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut q = conn.prepare(
+        "SELECT seq FROM ledger WHERE chain = ?1 AND kind = ?2 AND seq > ?3 ORDER BY seq",
+    )?;
+    let owed = q
+        .query_map(params![chain, OWED_KIND, signed_to], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(SignedVerification {
         chain: checked,
         problem: found.map(|(_, p)| p),
@@ -839,7 +1114,13 @@ mod tests {
     /// A record of a minute ago, inside any retention, since unlocking
     /// the vault prunes the ledger.
     fn rec(n: i64) -> Record {
-        Record { at_ms: now_ms() - 60_000 + n, kind: "note".into(), project_id: Some("p1".into()), actor: "test".into(), body: json!({ "n": n }) }
+        Record {
+            at_ms: now_ms() - 60_000 + n,
+            kind: "note".into(),
+            project_id: Some("p1".into()),
+            actor: "test".into(),
+            body: json!({ "n": n }),
+        }
     }
 
     fn fill(c: &Connection, chain: &str, n: i64) {
@@ -858,7 +1139,9 @@ mod tests {
     }
 
     fn pin(state: &AppState) -> Vec<String> {
-        vec![current_fingerprint(&state.db.lock().unwrap()).unwrap().expect("a key was made")]
+        vec![current_fingerprint(&state.db.lock().unwrap())
+            .unwrap()
+            .expect("a key was made")]
     }
 
     fn verified(state: &AppState, pinned: &[String]) -> SignedVerification {
@@ -877,16 +1160,33 @@ mod tests {
     fn a_signed_chain_verifies_against_its_pinned_fingerprint() {
         let state = state();
         fill(&state.db.lock().unwrap(), &chain(), 5);
-        let Outcome::Signed { head_seq, fingerprint } = checkpoint(&state, &chain(), "test").unwrap() else { panic!("signed") };
+        let Outcome::Signed {
+            head_seq,
+            fingerprint,
+        } = checkpoint(&state, &chain(), "test").unwrap()
+        else {
+            panic!("signed")
+        };
         assert_eq!(head_seq, 5);
         assert_eq!(vec![fingerprint], pin(&state));
         let v = verified(&state, &pin(&state));
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.last_signed.as_ref().map(|l| l.head_seq), Some(5));
-        assert_eq!((v.checkpoints, v.pinned_checkpoints, v.unsigned_after), (1, 1, 0));
-        assert_eq!(checkpoint(&state, &chain(), "again").unwrap(), Outcome::Covered, "an unchanged head is not signed twice");
+        assert_eq!(
+            (v.checkpoints, v.pinned_checkpoints, v.unsigned_after),
+            (1, 1, 0)
+        );
+        assert_eq!(
+            checkpoint(&state, &chain(), "again").unwrap(),
+            Outcome::Covered,
+            "an unchanged head is not signed twice"
+        );
         fill(&state.db.lock().unwrap(), &chain(), 2);
-        assert_eq!(verified(&state, &pin(&state)).unsigned_after, 2, "records since are reported as not yet signed, which is no break");
+        assert_eq!(
+            verified(&state, &pin(&state)).unsigned_after,
+            2,
+            "records since are reported as not yet signed, which is no break"
+        );
         assert!(verified(&state, &pin(&state)).ok());
     }
 
@@ -909,16 +1209,32 @@ mod tests {
         {
             let c = state.db.lock().unwrap();
             assert_eq!(ledger::remove(&c, &chain(), 8, 10, 2_000).unwrap(), 3);
-            assert!(ledger::verify(&c, &chain()).unwrap().ok(), "the chain alone still verifies");
+            assert!(
+                ledger::verify(&c, &chain()).unwrap().ok(),
+                "the chain alone still verifies"
+            );
         }
         let v = verified(&state, &pin(&state));
-        assert!(matches!(v.problem, Some(Problem::Truncated { signed_head_seq: 10, chain_ends_at: 7, .. })), "{v:?}");
+        assert!(
+            matches!(
+                v.problem,
+                Some(Problem::Truncated {
+                    signed_head_seq: 10,
+                    chain_ends_at: 7,
+                    ..
+                })
+            ),
+            "{v:?}"
+        );
         assert!(!v.ok());
         // Records appended after the cut do not hide it: the record the
         // checkpoint signed at 10 is not the one there now.
         fill(&state.db.lock().unwrap(), &chain(), 3);
         let v = verified(&state, &pin(&state));
-        assert!(matches!(v.problem, Some(Problem::Rewritten { seq: 10, .. })), "{v:?}");
+        assert!(
+            matches!(v.problem, Some(Problem::Rewritten { seq: 10, .. })),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -934,27 +1250,65 @@ mod tests {
         c.execute_batch("DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_body_erased_under_permit; DROP TRIGGER ledger_checkpoint_no_delete; DELETE FROM ledger_checkpoint;").unwrap();
         let all: Vec<(i64, i64, String, Option<String>, String, String)> = {
             let mut q = c.prepare("SELECT seq, at_ms, kind, project_id, actor, body_hash FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap();
-            q.query_map(params![chain()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+            q.query_map(params![chain()], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
         };
         let forged = ledger::canonical(&json!({ "n": "forged" }));
-        c.execute("UPDATE ledger_body SET body = ?2 WHERE chain = ?1 AND seq = 3", params![chain(), forged]).unwrap();
+        c.execute(
+            "UPDATE ledger_body SET body = ?2 WHERE chain = ?1 AND seq = 3",
+            params![chain(), forged],
+        )
+        .unwrap();
         let mut prev = ledger::GENESIS.to_string();
         for (seq, at_ms, kind, project_id, actor, body_hash) in all {
-            let body_hash = if seq == 3 { ledger::sha256_hex(forged.as_bytes()) } else { body_hash };
+            let body_hash = if seq == 3 {
+                ledger::sha256_hex(forged.as_bytes())
+            } else {
+                body_hash
+            };
             let fields = json!({ "chain": chain(), "seq": seq, "atMs": at_ms, "kind": kind, "projectId": project_id, "actor": actor, "bodyHash": body_hash, "prevHash": prev });
             let hash = ledger::sha256_hex(ledger::canonical(&fields).as_bytes());
             c.execute("UPDATE ledger SET body_hash = ?3, prev_hash = ?4, hash = ?5 WHERE chain = ?1 AND seq = ?2", params![chain(), seq, body_hash, prev, hash]).unwrap();
             prev = hash;
         }
-        assert!(ledger::verify(&c, &chain()).unwrap().ok(), "the rewritten chain agrees with itself");
+        assert!(
+            ledger::verify(&c, &chain()).unwrap().ok(),
+            "the rewritten chain agrees with itself"
+        );
         let other = key(7);
-        assert_eq!(checkpoint_with(&c, &chain(), "forged", Ok(&other), 3_000).unwrap(), Outcome::Signed { head_seq: 6, fingerprint: fingerprint(&other.verifying_key()) });
+        assert_eq!(
+            checkpoint_with(&c, &chain(), "forged", Ok(&other), 3_000).unwrap(),
+            Outcome::Signed {
+                head_seq: 6,
+                fingerprint: fingerprint(&other.verifying_key())
+            }
+        );
         let v = verify(&c, &chain(), &pinned).unwrap();
-        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: fingerprint(&other.verifying_key()), declared: false }), "{v:?}");
+        assert_eq!(
+            v.problem,
+            Some(Problem::UnpinnedKey {
+                fingerprint: fingerprint(&other.verifying_key()),
+                declared: false
+            }),
+            "{v:?}"
+        );
         assert!(v.last_signed.is_none() && !v.ok());
         // Pinning the forger's key instead is what makes it pass: the pin
         // is the trust.
-        assert!(verify(&c, &chain(), &[fingerprint(&other.verifying_key())]).unwrap().ok());
+        assert!(verify(&c, &chain(), &[fingerprint(&other.verifying_key())])
+            .unwrap()
+            .ok());
     }
 
     #[test]
@@ -968,7 +1322,10 @@ mod tests {
         assert!(verify(&c, "app", &pinned).unwrap().ok());
         c.execute_batch("DROP TRIGGER ledger_no_update; UPDATE ledger SET hash = upper(hash) WHERE chain = 'app' AND seq = 4;").unwrap();
         let v = verify(&c, "app", &pinned).unwrap();
-        assert!(matches!(v.problem, Some(Problem::Rewritten { seq: 4, .. })), "{v:?}");
+        assert!(
+            matches!(v.problem, Some(Problem::Rewritten { seq: 4, .. })),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -979,20 +1336,37 @@ mod tests {
         let k = key(2);
         checkpoint_with(&c, "app", "test", Ok(&k), 2_000).unwrap();
         let pinned = [fingerprint(&k.verifying_key())];
-        c.execute_batch("DROP TRIGGER ledger_checkpoint_no_update;").unwrap();
-        for edit in ["head_seq = 3", "head_hash = upper(head_hash)", "at_ms = at_ms + 1", "reason = 'other'"] {
+        c.execute_batch("DROP TRIGGER ledger_checkpoint_no_update;")
+            .unwrap();
+        for edit in [
+            "head_seq = 3",
+            "head_hash = upper(head_hash)",
+            "at_ms = at_ms + 1",
+            "reason = 'other'",
+        ] {
             c.execute_batch("SAVEPOINT e").unwrap();
-            c.execute(&format!("UPDATE ledger_checkpoint SET {edit}"), []).unwrap();
+            c.execute(&format!("UPDATE ledger_checkpoint SET {edit}"), [])
+                .unwrap();
             let v = verify(&c, "app", &pinned).unwrap();
-            assert!(matches!(v.problem, Some(Problem::BadSignature { .. })), "{edit}: {v:?}");
+            assert!(
+                matches!(v.problem, Some(Problem::BadSignature { .. })),
+                "{edit}: {v:?}"
+            );
             c.execute_batch("ROLLBACK TO e; RELEASE e").unwrap();
         }
         assert!(verify(&c, "app", &pinned).unwrap().ok(), "as signed");
         // A checkpoint carrying another key's public half under the pinned
         // fingerprint is refused for the mismatch.
         let other = key(3);
-        c.execute("UPDATE ledger_checkpoint SET public_key = ?1", params![hex(other.verifying_key().as_bytes())]).unwrap();
-        assert!(matches!(verify(&c, "app", &pinned).unwrap().problem, Some(Problem::BadSignature { .. })));
+        c.execute(
+            "UPDATE ledger_checkpoint SET public_key = ?1",
+            params![hex(other.verifying_key().as_bytes())],
+        )
+        .unwrap();
+        assert!(matches!(
+            verify(&c, "app", &pinned).unwrap().problem,
+            Some(Problem::BadSignature { .. })
+        ));
     }
 
     #[test]
@@ -1001,8 +1375,16 @@ mod tests {
         crate::db::migrate_for_tests(&c);
         fill(&c, "app", 1);
         checkpoint_with(&c, "app", "test", Ok(&key(4)), 2_000).unwrap();
-        assert!(c.execute("UPDATE ledger_checkpoint SET reason = 'x'", []).unwrap_err().to_string().contains("cannot be changed"));
-        assert!(c.execute("DELETE FROM ledger_checkpoint", []).unwrap_err().to_string().contains("cannot be removed"));
+        assert!(c
+            .execute("UPDATE ledger_checkpoint SET reason = 'x'", [])
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be changed"));
+        assert!(c
+            .execute("DELETE FROM ledger_checkpoint", [])
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be removed"));
     }
 
     #[test]
@@ -1012,15 +1394,33 @@ mod tests {
         checkpoint(&state, &chain(), "decision").unwrap();
         fill(&state.db.lock().unwrap(), &chain(), 2);
         let pinned = pin(&state);
-        let vault = state.vault_key.lock().unwrap().take().expect("the vault was open");
+        let vault = state
+            .vault_key
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the vault was open");
         // Closing with the vault locked: the chain says what it is owed,
         // once, however often a checkpoint comes due.
         checkpoint_all(&state, "close");
-        assert_eq!(checkpoint(&state, &chain(), "start").unwrap(), Outcome::Owed { seq: 6, because: "the vault is locked".into() });
+        assert_eq!(
+            checkpoint(&state, &chain(), "start").unwrap(),
+            Outcome::Owed {
+                seq: 6,
+                because: "the vault is locked".into()
+            }
+        );
         let recs = records_of(&state, &chain());
         assert_eq!(recs.iter().filter(|r| r.1 == OWED_KIND).count(), 1);
         let owed = &recs.last().unwrap().3;
-        assert_eq!((owed["reason"].as_str(), owed["headSeq"].as_i64(), owed["because"].as_str()), (Some("close"), Some(5), Some("the vault is locked")));
+        assert_eq!(
+            (
+                owed["reason"].as_str(),
+                owed["headSeq"].as_i64(),
+                owed["because"].as_str()
+            ),
+            (Some("close"), Some(5), Some("the vault is locked"))
+        );
         let v = verified(&state, &pinned);
         assert!(v.ok(), "owed is not broken: {v:?}");
         assert_eq!((v.owed.clone(), v.unsigned_after), (vec![6], 3));
@@ -1029,7 +1429,14 @@ mod tests {
         vault_opened(&state);
         let v = verified(&state, &pinned);
         assert!(v.ok(), "{v:?}");
-        assert_eq!((v.owed.clone(), v.unsigned_after, v.last_signed.as_ref().map(|l| l.reason.as_str())), (vec![], 0, Some("unlock")));
+        assert_eq!(
+            (
+                v.owed.clone(),
+                v.unsigned_after,
+                v.last_signed.as_ref().map(|l| l.reason.as_str())
+            ),
+            (vec![], 0, Some("unlock"))
+        );
         assert_eq!(pin(&state), pinned, "the same key, opened again");
     }
 
@@ -1037,9 +1444,19 @@ mod tests {
     fn a_chain_with_nothing_signed_while_locked_is_owed_and_unsigned() {
         let state = super::super::roundtrip::app_state_as("SW1", false);
         fill(&state.db.lock().unwrap(), &chain(), 2);
-        assert!(matches!(checkpoint(&state, &chain(), "decision").unwrap(), Outcome::Owed { seq: 3, .. }));
-        assert_eq!(current_fingerprint(&state.db.lock().unwrap()).unwrap(), None, "no key is made while the vault is locked");
-        assert_eq!(checkpoint(&state, "project:none", "start").unwrap(), Outcome::Empty);
+        assert!(matches!(
+            checkpoint(&state, &chain(), "decision").unwrap(),
+            Outcome::Owed { seq: 3, .. }
+        ));
+        assert_eq!(
+            current_fingerprint(&state.db.lock().unwrap()).unwrap(),
+            None,
+            "no key is made while the vault is locked"
+        );
+        assert_eq!(
+            checkpoint(&state, "project:none", "start").unwrap(),
+            Outcome::Empty
+        );
     }
 
     #[test]
@@ -1049,7 +1466,11 @@ mod tests {
         checkpoint(&state, &chain(), "decision").unwrap();
         let first = pin(&state);
         crate::vault_commands::discard(&state).unwrap();
-        let destroyed = records_of(&state, APP_CHAIN).into_iter().find(|r| r.1 == KEY_DESTROYED_KIND).expect("the destruction is recorded").3;
+        let destroyed = records_of(&state, APP_CHAIN)
+            .into_iter()
+            .find(|r| r.1 == KEY_DESTROYED_KIND)
+            .expect("the destruction is recorded")
+            .3;
         assert_eq!(destroyed["fingerprint"].as_str(), Some(first[0].as_str()));
         fill(&state.db.lock().unwrap(), &chain(), 2);
         crate::vault_commands::create(&state, "fixture vault passphrase two").unwrap();
@@ -1057,25 +1478,66 @@ mod tests {
         assert_ne!(first, second, "a new key");
         let changes = key_changes(&state.db.lock().unwrap()).unwrap();
         assert_eq!(changes.len(), 1, "{changes:?}");
-        assert_eq!((changes[0].from.as_str(), changes[0].to.as_str(), changes[0].cause.as_str()), (first[0].as_str(), second[0].as_str(), "the vault it was sealed with was discarded"));
-        let made = records_of(&state, APP_CHAIN).into_iter().rev().find(|r| r.1 == KEY_KIND).unwrap().3;
-        assert!(made["note"].as_str().is_some_and(|n| n.starts_with("signing key replaced; previous key unavailable since ")), "{made}");
+        assert_eq!(
+            (
+                changes[0].from.as_str(),
+                changes[0].to.as_str(),
+                changes[0].cause.as_str()
+            ),
+            (
+                first[0].as_str(),
+                second[0].as_str(),
+                "the vault it was sealed with was discarded"
+            )
+        );
+        let made = records_of(&state, APP_CHAIN)
+            .into_iter()
+            .rev()
+            .find(|r| r.1 == KEY_KIND)
+            .unwrap()
+            .3;
+        assert!(
+            made["note"].as_str().is_some_and(
+                |n| n.starts_with("signing key replaced; previous key unavailable since ")
+            ),
+            "{made}"
+        );
         assert!(changes[0].unavailable_since_ms <= changes[0].at_ms);
         // Against the new key alone, the old key's checkpoints are reported
         // as a declared change: the new key signed the record naming it.
         let v = verified(&state, &second);
-        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: first[0].clone(), declared: true }), "{v:?}");
+        assert_eq!(
+            v.problem,
+            Some(Problem::UnpinnedKey {
+                fingerprint: first[0].clone(),
+                declared: true
+            }),
+            "{v:?}"
+        );
         // Against the old key alone, the new key's are reported and not as
         // declared: nothing the old key signed names the new one, and a
         // record anyone could append is no declaration.
         let v = verified(&state, &first);
-        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: second[0].clone(), declared: false }), "{v:?}");
+        assert_eq!(
+            v.problem,
+            Some(Problem::UnpinnedKey {
+                fingerprint: second[0].clone(),
+                declared: false
+            }),
+            "{v:?}"
+        );
         // Both pinned, the chain holds, and the change is listed.
         let both = [first[0].clone(), second[0].clone()];
         let v = verified(&state, &both);
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.key_changes, changes);
-        assert_eq!((v.pinned_checkpoints, v.last_signed.as_ref().map(|l| l.head_seq)), (2, Some(5)));
+        assert_eq!(
+            (
+                v.pinned_checkpoints,
+                v.last_signed.as_ref().map(|l| l.head_seq)
+            ),
+            (2, Some(5))
+        );
     }
 
     #[test]
@@ -1090,13 +1552,31 @@ mod tests {
         let other = key(11);
         let public = other.verifying_key();
         let body = json!({ "publicKey": hex(public.as_bytes()), "fingerprint": fingerprint(&public), "replaces": { "fingerprint": pinned[0], "madeMs": 1, "unavailableSinceMs": 2, "cause": "the vault it was sealed with was discarded" } });
-        ledger::append(&c, APP_CHAIN, &Record { at_ms: 3_000, kind: KEY_KIND.into(), project_id: None, actor: ledger::CORELENS.into(), body }).unwrap();
+        ledger::append(
+            &c,
+            APP_CHAIN,
+            &Record {
+                at_ms: 3_000,
+                kind: KEY_KIND.into(),
+                project_id: None,
+                actor: ledger::CORELENS.into(),
+                body,
+            },
+        )
+        .unwrap();
         checkpoint_with(&c, APP_CHAIN, "forged", Ok(&other), 3_001).unwrap();
         fill(&c, &chain(), 1);
         checkpoint_with(&c, &chain(), "forged", Ok(&other), 3_002).unwrap();
         assert_eq!(key_changes(&c).unwrap().len(), 1, "the record is there");
         let v = verify(&c, &chain(), &pinned).unwrap();
-        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: fingerprint(&public), declared: false }), "{v:?}");
+        assert_eq!(
+            v.problem,
+            Some(Problem::UnpinnedKey {
+                fingerprint: fingerprint(&public),
+                declared: false
+            }),
+            "{v:?}"
+        );
     }
 
     /// A store whose removal the keychain refuses.
@@ -1120,11 +1600,19 @@ mod tests {
         crate::db::migrate_for_tests(&c);
         let k = key(12);
         record_key(&c, &k, false).unwrap();
-        let keys = SigningKeys { store: Box::new(RefusesRemoval), making: Mutex::new(()) };
+        let keys = SigningKeys {
+            store: Box::new(RefusesRemoval),
+            making: Mutex::new(()),
+        };
         let e = vault_discarded(&keys, &c).unwrap_err();
         assert!(e.contains("refused"), "{e}");
-        let destroyed = newest(&c, KEY_DESTROYED_KIND).unwrap().expect("the destruction is recorded although the keychain refused");
-        assert_eq!(destroyed.2["fingerprint"].as_str(), Some(fingerprint(&k.verifying_key()).as_str()));
+        let destroyed = newest(&c, KEY_DESTROYED_KIND)
+            .unwrap()
+            .expect("the destruction is recorded although the keychain refused");
+        assert_eq!(
+            destroyed.2["fingerprint"].as_str(),
+            Some(fingerprint(&k.verifying_key()).as_str())
+        );
     }
 
     #[test]
@@ -1136,11 +1624,31 @@ mod tests {
         // The 500th record is one appended directly, as a key's record or a
         // checkpoint owed is.
         fill(&state.db.lock().unwrap(), &chain(), EVERY - 1);
-        ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": 0 })).unwrap();
+        ledger::note(
+            &state,
+            &secrets,
+            Some("p1"),
+            "note",
+            "test",
+            json!({ "n": 0 }),
+        )
+        .unwrap();
         let v = verified(&state, &pin(&state));
-        assert_eq!(v.last_signed.clone().map(|l| (l.head_seq, l.reason)), Some((EVERY + 1, "every 500 records".to_string())), "{v:?}");
+        assert_eq!(
+            v.last_signed.clone().map(|l| (l.head_seq, l.reason)),
+            Some((EVERY + 1, "every 500 records".to_string())),
+            "{v:?}"
+        );
         // Once signed, the rest of the block is not signed again.
-        ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": 1 })).unwrap();
+        ledger::note(
+            &state,
+            &secrets,
+            Some("p1"),
+            "note",
+            "test",
+            json!({ "n": 1 }),
+        )
+        .unwrap();
         assert_eq!(verified(&state, &pin(&state)).checkpoints, 2);
     }
 
@@ -1150,9 +1658,21 @@ mod tests {
         let secrets = super::super::redact::Secrets::default();
         fill(&state.db.lock().unwrap(), &chain(), EVERY);
         for n in 0..3 {
-            ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": n })).unwrap();
+            ledger::note(
+                &state,
+                &secrets,
+                Some("p1"),
+                "note",
+                "test",
+                json!({ "n": n }),
+            )
+            .unwrap();
         }
-        let owed: Vec<i64> = records_of(&state, &chain()).into_iter().filter(|r| r.1 == OWED_KIND).map(|r| r.0).collect();
+        let owed: Vec<i64> = records_of(&state, &chain())
+            .into_iter()
+            .filter(|r| r.1 == OWED_KIND)
+            .map(|r| r.0)
+            .collect();
         assert_eq!(owed, [EVERY + 2]);
     }
 
@@ -1163,13 +1683,17 @@ mod tests {
         checkpoint(&state, &chain(), "test").unwrap();
         let first = pin(&state);
         // Another vault's key in the slot: what is kept does not open.
-        *state.vault_key.lock().unwrap() = Some(vault::create("fixture other passphrase").unwrap().1);
+        *state.vault_key.lock().unwrap() =
+            Some(vault::create("fixture other passphrase").unwrap().1);
         fill(&state.db.lock().unwrap(), &chain(), 1);
         checkpoint(&state, &chain(), "test").unwrap();
         let changes = key_changes(&state.db.lock().unwrap()).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].from, first[0]);
-        assert_eq!(changes[0].cause, "the key kept in the system keychain no longer opens with this vault");
+        assert_eq!(
+            changes[0].cause,
+            "the key kept in the system keychain no longer opens with this vault"
+        );
     }
 
     #[test]
@@ -1178,7 +1702,10 @@ mod tests {
         let k = key(9);
         let kept = seal(&vault_key, &k).unwrap();
         assert!(!kept.contains(&hex(&k.to_bytes())));
-        assert_eq!(unseal(&vault_key, &kept).map(|u| u.to_bytes()), Some(k.to_bytes()));
+        assert_eq!(
+            unseal(&vault_key, &kept).map(|u| u.to_bytes()),
+            Some(k.to_bytes())
+        );
         let (_, other) = vault::create("fixture vault passphrase").unwrap();
         assert!(unseal(&other, &kept).is_none());
     }
@@ -1189,7 +1716,15 @@ mod tests {
     /// appends them.
     fn at_times(c: &Connection, chain: &str, times: &[i64]) {
         for (i, t) in times.iter().enumerate() {
-            ledger::append(c, chain, &Record { at_ms: *t, ..rec(i as i64) }).unwrap();
+            ledger::append(
+                c,
+                chain,
+                &Record {
+                    at_ms: *t,
+                    ..rec(i as i64)
+                },
+            )
+            .unwrap();
         }
     }
 
@@ -1200,42 +1735,84 @@ mod tests {
         {
             let c = state.db.lock().unwrap();
             crate::db::set_setting(&c, super::super::audit::RETENTION_SETTING, Some("30")).unwrap();
-            at_times(&c, &chain(), &[now - 40 * DAY, now - 35 * DAY, now - 31 * DAY]);
+            at_times(
+                &c,
+                &chain(),
+                &[now - 40 * DAY, now - 35 * DAY, now - 31 * DAY],
+            );
         }
         // A checkpoint of a record that will be pruned.
         checkpoint(&state, &chain(), "decision").unwrap();
-        at_times(&state.db.lock().unwrap(), &chain(), &[now - 29 * DAY, now - DAY]);
+        at_times(
+            &state.db.lock().unwrap(),
+            &chain(),
+            &[now - 29 * DAY, now - DAY],
+        );
         let pinned = pin(&state);
-        let Pruning::Done(done) = prune(&state, now).unwrap() else { panic!("the vault is open") };
+        let Pruning::Done(done) = prune(&state, now).unwrap() else {
+            panic!("the vault is open")
+        };
         assert!(done.contains(&(chain(), 6)), "{done:?}");
         let recs = records_of(&state, &chain());
-        assert_eq!(recs.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 5, 6], "only what is older than 30 days went");
+        assert_eq!(
+            recs.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [4, 5, 6],
+            "only what is older than 30 days went"
+        );
         let v = verified(&state, &pinned);
         assert!(v.ok(), "{v:?}");
         let gap = v.chain.pruned.clone().expect("the gap is reported");
-        assert_eq!((gap.below, gap.anchor_seq, gap.removed, gap.cutoff_ms), (4, 6, 3, now - 30 * DAY));
-        assert_eq!(v.last_signed.as_ref().map(|l| (l.head_seq, l.reason.as_str())), Some((6, "prune")), "the anchor is signed at once");
+        assert_eq!(
+            (gap.below, gap.anchor_seq, gap.removed, gap.cutoff_ms),
+            (4, 6, 3, now - 30 * DAY)
+        );
+        assert_eq!(
+            v.last_signed
+                .as_ref()
+                .map(|l| (l.head_seq, l.reason.as_str())),
+            Some((6, "prune")),
+            "the anchor is signed at once"
+        );
         assert_eq!(v.unsigned_after, 0);
         // The checkpoint of a pruned record is kept, and checked for its
         // signature alone.
         assert_eq!((v.checkpoints, v.pinned_checkpoints), (2, 2));
-        assert_eq!(prune(&state, now).unwrap(), Pruning::Done(vec![]), "nothing more is old enough");
+        assert_eq!(
+            prune(&state, now).unwrap(),
+            Pruning::Done(vec![]),
+            "nothing more is old enough"
+        );
     }
 
     #[test]
     fn with_the_vault_locked_nothing_is_pruned_until_the_next_unlock() {
         let state = state();
         let now = now_ms();
-        at_times(&state.db.lock().unwrap(), &chain(), &[now - 200 * DAY, now - 100 * DAY, now - DAY]);
+        at_times(
+            &state.db.lock().unwrap(),
+            &chain(),
+            &[now - 200 * DAY, now - 100 * DAY, now - DAY],
+        );
         checkpoint(&state, &chain(), "decision").unwrap();
         let pinned = pin(&state);
-        let vault = state.vault_key.lock().unwrap().take().expect("the vault was open");
-        assert_eq!(prune(&state, now).unwrap(), Pruning::Skipped("the vault is locked".into()));
+        let vault = state
+            .vault_key
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the vault was open");
+        assert_eq!(
+            prune(&state, now).unwrap(),
+            Pruning::Skipped("the vault is locked".into())
+        );
         assert_eq!(records_of(&state, &chain()).len(), 3, "nothing went");
         *state.vault_key.lock().unwrap() = Some(vault);
         vault_opened(&state);
         let recs = records_of(&state, &chain());
-        assert_eq!(recs.iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(), [(3, "note"), (4, ledger::PRUNED_KIND)]);
+        assert_eq!(
+            recs.iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
+            [(3, "note"), (4, ledger::PRUNED_KIND)]
+        );
         let v = verified(&state, &pinned);
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.chain.pruned.map(|g| g.below), Some(3));
@@ -1245,16 +1822,32 @@ mod tests {
     fn a_gap_whose_anchor_no_pinned_key_signed_is_reported() {
         let state = state();
         let now = now_ms();
-        at_times(&state.db.lock().unwrap(), &chain(), &[now - 3_000, now - 2_000, now - 1_000, now - 500]);
+        at_times(
+            &state.db.lock().unwrap(),
+            &chain(),
+            &[now - 3_000, now - 2_000, now - 1_000, now - 500],
+        );
         checkpoint(&state, &chain(), "decision").unwrap();
         let pinned = pin(&state);
         // Someone holding the file removes the first records and appends an
         // anchor of their own: the chain alone agrees with itself.
         let c = state.db.lock().unwrap();
-        assert!(ledger::prune(&c, &chain(), now - 1_500, now, None).unwrap().is_some());
-        assert!(ledger::verify(&c, &chain()).unwrap().ok(), "the chain alone cannot tell");
+        assert!(ledger::prune(&c, &chain(), now - 1_500, now, None)
+            .unwrap()
+            .is_some());
+        assert!(
+            ledger::verify(&c, &chain()).unwrap().ok(),
+            "the chain alone cannot tell"
+        );
         let v = verify(&c, &chain(), &pinned).unwrap();
-        assert_eq!(v.problem, Some(Problem::UnsignedGap { below: 3, anchor_seq: 5 }), "{v:?}");
+        assert_eq!(
+            v.problem,
+            Some(Problem::UnsignedGap {
+                below: 3,
+                anchor_seq: 5
+            }),
+            "{v:?}"
+        );
         assert!(!v.ok());
         // Signed by another key, it is still not vouched for.
         checkpoint_with(&c, &chain(), "forged", Ok(&key(21)), now).unwrap();
@@ -1270,11 +1863,33 @@ mod tests {
         let k = key(31);
         let public = k.verifying_key();
         let body = json!({ "publicKey": hex(public.as_bytes()), "fingerprint": fingerprint(&public), "replaces": Value::Null });
-        ledger::append(&c, APP_CHAIN, &Record { at_ms: now - 200 * DAY, kind: KEY_KIND.into(), project_id: None, actor: ledger::CORELENS.into(), body }).unwrap();
+        ledger::append(
+            &c,
+            APP_CHAIN,
+            &Record {
+                at_ms: now - 200 * DAY,
+                kind: KEY_KIND.into(),
+                project_id: None,
+                actor: ledger::CORELENS.into(),
+                body,
+            },
+        )
+        .unwrap();
         at_times(&c, APP_CHAIN, &[now - 150 * DAY]);
         at_times(&c, &chain(), &[now - 150 * DAY, now - DAY]);
-        assert_eq!(prune_with(&c, &k, now).unwrap(), Pruning::Done(vec![(APP_CHAIN.to_string(), 5), (chain(), 3)]));
-        assert_eq!(ledger::records(&c, APP_CHAIN).unwrap().iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4, 5], "kept from the key's record on, however old");
+        assert_eq!(
+            prune_with(&c, &k, now).unwrap(),
+            Pruning::Done(vec![(APP_CHAIN.to_string(), 5), (chain(), 3)])
+        );
+        assert_eq!(
+            ledger::records(&c, APP_CHAIN)
+                .unwrap()
+                .iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>(),
+            [3, 4, 5],
+            "kept from the key's record on, however old"
+        );
         assert_eq!(current_fingerprint(&c).unwrap(), Some(fingerprint(&public)));
         let pinned = [fingerprint(&public)];
         for ch in [APP_CHAIN.to_string(), chain()] {
@@ -1288,9 +1903,20 @@ mod tests {
         let state = state();
         let secrets = super::super::redact::Secrets::default();
         for i in 0..EVERY {
-            ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": i })).unwrap();
+            ledger::note(
+                &state,
+                &secrets,
+                Some("p1"),
+                "note",
+                "test",
+                json!({ "n": i }),
+            )
+            .unwrap();
         }
         let v = verified(&state, &pin(&state));
-        assert_eq!((v.checkpoints, v.last_signed.map(|l| (l.head_seq, l.reason))), (1, Some((EVERY, "every 500 records".to_string()))));
+        assert_eq!(
+            (v.checkpoints, v.last_signed.map(|l| (l.head_seq, l.reason))),
+            (1, Some((EVERY, "every 500 records".to_string())))
+        );
     }
 }

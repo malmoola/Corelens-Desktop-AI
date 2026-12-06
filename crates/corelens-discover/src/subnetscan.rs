@@ -41,7 +41,10 @@ pub fn parse_scan_subnets(texts: &[String]) -> Result<Vec<Cidr>, String> {
         if c.host_count() > MAX_SCAN_HOSTS {
             return Err(format!("{text} holds {} addresses; a scanned subnet may hold at most {MAX_SCAN_HOSTS} (a /16). Split it, or untick its scan box to use it only as a limit.", c.host_count()));
         }
-        if !out.iter().any(|o| o.network() == c.network() && o.prefix() == c.prefix()) {
+        if !out
+            .iter()
+            .any(|o| o.network() == c.network() && o.prefix() == c.prefix())
+        {
             out.push(c);
         }
     }
@@ -59,7 +62,12 @@ pub struct SubnetScan {
 
 /// Sweep each subnet for the login port. Cancelling stops new connections at
 /// once; what answered by then is returned.
-pub async fn sweep_login_port(subnets: &[Cidr], port: u16, timeout: Duration, cancel: &CancellationToken) -> Vec<SubnetScan> {
+pub async fn sweep_login_port(
+    subnets: &[Cidr],
+    port: u16,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Vec<SubnetScan> {
     let mut out = Vec::new();
     for cidr in subnets {
         let permits = Arc::new(Semaphore::new(SCAN_CONCURRENCY));
@@ -69,7 +77,9 @@ pub async fn sweep_login_port(subnets: &[Cidr], port: u16, timeout: Duration, ca
             if cancel.is_cancelled() {
                 break;
             }
-            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else { break };
+            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+                break;
+            };
             tried += 1;
             let cancel = cancel.clone();
             tasks.spawn(async move {
@@ -87,7 +97,11 @@ pub async fn sweep_login_port(subnets: &[Cidr], port: u16, timeout: Duration, ca
             }
         }
         answered.sort();
-        out.push(SubnetScan { subnet: format!("{}/{}", cidr.network(), cidr.prefix()), tried, answered: answered.into_iter().map(|a| a.to_string()).collect() });
+        out.push(SubnetScan {
+            subnet: format!("{}/{}", cidr.network(), cidr.prefix()),
+            tried,
+            answered: answered.into_iter().map(|a| a.to_string()).collect(),
+        });
         if cancel.is_cancelled() {
             break;
         }
@@ -96,7 +110,14 @@ pub async fn sweep_login_port(subnets: &[Cidr], port: u16, timeout: Duration, ca
 }
 
 async fn accepts(ip: Ipv4Addr, port: u16, timeout: Duration) -> bool {
-    matches!(tokio::time::timeout(timeout, tokio::net::TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), port))).await, Ok(Ok(_)))
+    matches!(
+        tokio::time::timeout(
+            timeout,
+            tokio::net::TcpStream::connect(SocketAddr::new(IpAddr::V4(ip), port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
 }
 
 /// The run log's line for one subnet's sweep.
@@ -122,7 +143,12 @@ mod tests {
 
     #[test]
     fn the_same_subnet_ticked_twice_is_swept_once() {
-        let got = parse_scan_subnets(&["192.0.2.0/24".into(), " 192.0.2.7/24 ".into(), String::new()]).unwrap();
+        let got = parse_scan_subnets(&[
+            "192.0.2.0/24".into(),
+            " 192.0.2.7/24 ".into(),
+            String::new(),
+        ])
+        .unwrap();
         assert_eq!(got.len(), 1);
     }
 
@@ -140,11 +166,16 @@ mod tests {
             assert!(tries <= 1_000, "no port was free on all of 127.0.0.0/29");
             let a = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
             let port = a.local_addr().unwrap().port();
-            let Ok(b) = tokio::net::TcpListener::bind(("127.0.0.5", port)).await else { continue };
+            let Ok(b) = tokio::net::TcpListener::bind(("127.0.0.5", port)).await else {
+                continue;
+            };
             let mut held = Vec::new();
             for ip in ["127.0.0.1", "127.0.0.3", "127.0.0.4", "127.0.0.6"] {
                 let socket = tokio::net::TcpSocket::new_v4().unwrap();
-                if socket.bind(std::net::SocketAddr::new(ip.parse().unwrap(), port)).is_err() {
+                if socket
+                    .bind(std::net::SocketAddr::new(ip.parse().unwrap(), port))
+                    .is_err()
+                {
                     continue 'pick;
                 }
                 held.push(socket);
@@ -152,7 +183,13 @@ mod tests {
             break (port, a, b, held);
         };
         let subnets = parse_scan_subnets(&["127.0.0.0/29".into()]).unwrap();
-        let got = sweep_login_port(&subnets, port, Duration::from_millis(500), &CancellationToken::new()).await;
+        let got = sweep_login_port(
+            &subnets,
+            port,
+            Duration::from_millis(500),
+            &CancellationToken::new(),
+        )
+        .await;
         drop((a, b));
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].answered, ["127.0.0.2", "127.0.0.5"]);

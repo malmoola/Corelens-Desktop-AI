@@ -61,12 +61,24 @@ pub struct ManagementPath {
 /// The management path, read from a Cisco-style running configuration.
 pub fn management_path(running: &str, address: &str) -> ManagementPath {
     let tree = diff::parse(running);
-    let mut path = ManagementPath { address: address.to_string(), ..Default::default() };
+    let mut path = ManagementPath {
+        address: address.to_string(),
+        ..Default::default()
+    };
     for node in &tree.lines {
         let lower = node.text.to_ascii_lowercase();
-        if lower.starts_with("interface ") && !address.is_empty() && node.children.iter().any(|c| names_address(&c.text, address)) {
+        if lower.starts_with("interface ")
+            && !address.is_empty()
+            && node
+                .children
+                .iter()
+                .any(|c| names_address(&c.text, address))
+        {
             let name = node.text["interface ".len()..].trim().to_string();
-            if let Some(v) = name.strip_prefix("Vlan").or_else(|| name.strip_prefix("vlan")) {
+            if let Some(v) = name
+                .strip_prefix("Vlan")
+                .or_else(|| name.strip_prefix("vlan"))
+            {
                 path.vlans.push(v.trim().to_string());
             }
             path.interfaces.push(name);
@@ -88,11 +100,18 @@ pub fn management_path(running: &str, address: &str) -> ManagementPath {
 /// Whether a line names `address`: as a word of its own, or with its
 /// prefix length (`192.0.2.10/24`), as NX-OS and EOS write it.
 fn names_address(line: &str, address: &str) -> bool {
-    line.split_whitespace().any(|w| w == address || w.split_once('/').is_some_and(|(a, len)| a == address && !len.is_empty() && len.chars().all(|c| c.is_ascii_digit())))
+    line.split_whitespace().any(|w| {
+        w == address
+            || w.split_once('/').is_some_and(|(a, len)| {
+                a == address && !len.is_empty() && len.chars().all(|c| c.is_ascii_digit())
+            })
+    })
 }
 
 fn words(line: &str) -> Vec<String> {
-    line.split_whitespace().map(|w| w.to_ascii_lowercase()).collect()
+    line.split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
 }
 
 /// The keywords the rules below look for, each with the words that lead to
@@ -179,17 +198,28 @@ fn as_read(line: &str) -> String {
     let lead = out.len();
 
     // An interface, however it is named.
-    if typed.get(at).is_some_and(|w| w.len() >= 2 && "interface".starts_with(w.as_str())) && typed.len() > at + 1 {
+    if typed
+        .get(at)
+        .is_some_and(|w| w.len() >= 2 && "interface".starts_with(w.as_str()))
+        && typed.len() > at + 1
+    {
         let rest = &typed[at + 1..];
         out.push("interface".into());
-        if rest[0].len() >= 2 && "range".starts_with(rest[0].as_str()) || rest.iter().any(|w| w.contains(',')) || rest.len() > 2 {
+        if rest[0].len() >= 2 && "range".starts_with(rest[0].as_str())
+            || rest.iter().any(|w| w.contains(','))
+            || rest.len() > 2
+        {
             // Several: kept as a list, read by `interface_names`.
             out.push("range".into());
             let from = usize::from("range".starts_with(rest[0].as_str()) && rest[0].len() >= 2);
             out.push(rest[from..].concat());
         } else {
             // `vlan 10` and `Vlan10` are one interface.
-            let name = if rest.len() > 1 && !rest[0].contains(|c: char| c.is_ascii_digit()) { rest[..2].concat() } else { rest[0].clone() };
+            let name = if rest.len() > 1 && !rest[0].contains(|c: char| c.is_ascii_digit()) {
+                rest[..2].concat()
+            } else {
+                rest[0].clone()
+            };
             out.push(diff::full_interface(&name).to_ascii_lowercase());
         }
         return out.join(" ");
@@ -207,12 +237,16 @@ fn as_read(line: &str) -> String {
             .iter()
             .filter_map(|k| {
                 let k: Vec<&str> = k.split(' ').collect();
-                (k.len() > depth && k[..depth].iter().zip(&out[lead..]).all(|(a, b)| a == b)).then(|| k[depth])
+                (k.len() > depth && k[..depth].iter().zip(&out[lead..]).all(|(a, b)| a == b))
+                    .then(|| k[depth])
             })
             .collect();
         if next.contains(&w.as_str()) {
             out.push(w.clone());
-        } else if let Some(k) = next.iter().find(|k| w.len() >= 2 && k.starts_with(w.as_str())) {
+        } else if let Some(k) = next
+            .iter()
+            .find(|k| w.len() >= 2 && k.starts_with(w.as_str()))
+        {
             out.push((*k).to_string());
         } else {
             // Past what the rules look at: the rest as it was written.
@@ -232,14 +266,23 @@ fn as_read(line: &str) -> String {
 /// hold it.
 pub(crate) fn interface_names(opened: &str, iface: &str) -> bool {
     let iface = diff::full_interface(iface).to_ascii_lowercase();
-    let list = opened.strip_prefix("range ").unwrap_or(opened).replace(' ', "");
+    let list = opened
+        .strip_prefix("range ")
+        .unwrap_or(opened)
+        .replace(' ', "");
     if list.starts_with("macro") {
         return true;
     }
     list.split(',').filter(|e| !e.is_empty()).any(|entry| {
         // A run ends in `-` and a number; `port-channel1` does not.
         let (first, last) = match entry.rsplit_once('-') {
-            Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) && head.ends_with(|c: char| c.is_ascii_digit()) => (head, tail.parse::<u64>().ok()),
+            Some((head, tail))
+                if !tail.is_empty()
+                    && tail.bytes().all(|b| b.is_ascii_digit())
+                    && head.ends_with(|c: char| c.is_ascii_digit()) =>
+            {
+                (head, tail.parse::<u64>().ok())
+            }
             _ => (entry, None),
         };
         let first = diff::full_interface(first).to_ascii_lowercase();
@@ -260,7 +303,9 @@ pub(crate) fn interface_names(opened: &str, iface: &str) -> bool {
 
 /// Whether a list of VLANs (`10,20,30-40`) holds one.
 pub(crate) fn list_has(list: &str, vlan: &str) -> bool {
-    let Ok(want) = vlan.parse::<u32>() else { return false };
+    let Ok(want) = vlan.parse::<u32>() else {
+        return false;
+    };
     list.split(',').any(|part| match part.split_once('-') {
         Some((a, b)) => matches!((a.trim().parse::<u32>(), b.trim().parse::<u32>()), (Ok(a), Ok(b)) if a <= want && want <= b),
         None => part.trim().parse::<u32>().ok() == Some(want),
@@ -271,7 +316,9 @@ pub(crate) fn list_has(list: &str, vlan: &str) -> bool {
 /// trunk: by removing it, by allowing everything but it, by allowing none,
 /// or by naming the allowed VLANs without it.
 pub(crate) fn trunk_drops(bare: &str, vlan: &str) -> bool {
-    let Some((_, rest)) = bare.split_once("switchport trunk allowed vlan") else { return false };
+    let Some((_, rest)) = bare.split_once("switchport trunk allowed vlan") else {
+        return false;
+    };
     let w: Vec<&str> = rest.split_whitespace().collect();
     let list = |from: usize| w[from.min(w.len())..].concat();
     match w.first().copied() {
@@ -284,24 +331,55 @@ pub(crate) fn trunk_drops(bare: &str, vlan: &str) -> bool {
 
 /// A hard block's sentence for one line at the top level or in `block`,
 /// or `None`.
-fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &ManagementPath) -> Option<String> {
+fn hard_reason(
+    platform: Platform,
+    block: Option<&str>,
+    line: &str,
+    path: &ManagementPath,
+) -> Option<String> {
     let l = line.trim().to_ascii_lowercase();
     // `default interface Vlan10` takes it away as surely as `no` does.
-    let bare = l.strip_prefix("no ").or_else(|| l.strip_prefix("default ")).unwrap_or(&l).to_string();
+    let bare = l
+        .strip_prefix("no ")
+        .or_else(|| l.strip_prefix("default "))
+        .unwrap_or(&l)
+        .to_string();
     let starts = |p: &str| bare.starts_with(p) || l.starts_with(p);
     let w = words(&bare);
 
     // Restarting, erasing, booting — any platform's spelling.
-    if starts("reload") || starts("reboot") || l.contains("request system reboot") || l.contains("request system halt") || l.contains("request restart") || starts("execute reboot") || starts("execute shutdown") || l.contains("request system power-off") {
+    if starts("reload")
+        || starts("reboot")
+        || l.contains("request system reboot")
+        || l.contains("request system halt")
+        || l.contains("request restart")
+        || starts("execute reboot")
+        || starts("execute shutdown")
+        || l.contains("request system power-off")
+    {
         return Some("This restarts or stops the device: everything through it is down until it comes back, and it may not come back with this configuration.".into());
     }
-    if starts("write erase") || starts("erase ") || starts("format ") || starts("delete ") || starts("execute factoryreset") || starts("execute erase") || l.contains("request system zeroize") || l.contains("load factory-default") || starts("clear config") {
+    if starts("write erase")
+        || starts("erase ")
+        || starts("format ")
+        || starts("delete ")
+        || starts("execute factoryreset")
+        || starts("execute erase")
+        || l.contains("request system zeroize")
+        || l.contains("load factory-default")
+        || starts("clear config")
+    {
         return Some("This erases files or the configuration itself; what is lost cannot be put back from Corelens.".into());
     }
     if bare.starts_with("debug") || starts("diagnose debug") {
         return Some("Debugging can load the CPU until the device stops answering, and stays on until it is turned off.".into());
     }
-    if starts("boot ") || starts("boot-start") || l.contains("system boot") || starts("set system boot") || starts("execute set-next-reboot") {
+    if starts("boot ")
+        || starts("boot-start")
+        || l.contains("system boot")
+        || starts("set system boot")
+        || starts("execute set-next-reboot")
+    {
         return Some("This changes what the device starts from next time; a mistake shows only at the next restart, and may leave it unable to start.".into());
     }
     if platform == Platform::CiscoAsa {
@@ -310,57 +388,141 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
         }
     }
     // Default route.
-    if starts("ip default-gateway") || bare.starts_with("ip route 0.0.0.0 0.0.0.0") || bare.starts_with("ip route vrf") && bare.contains(" 0.0.0.0 0.0.0.0") || bare.starts_with("ipv6 route ::/0") || l.contains("route 0.0.0.0/0") || (l.contains("dst 0.0.0.0 0.0.0.0") || l.contains("dst 0.0.0.0/0")) {
+    if starts("ip default-gateway")
+        || bare.starts_with("ip route 0.0.0.0 0.0.0.0")
+        || bare.starts_with("ip route vrf") && bare.contains(" 0.0.0.0 0.0.0.0")
+        || bare.starts_with("ipv6 route ::/0")
+        || l.contains("route 0.0.0.0/0")
+        || (l.contains("dst 0.0.0.0 0.0.0.0") || l.contains("dst 0.0.0.0/0"))
+    {
         return Some("This changes the default route; the device, and the way Corelens reaches it, can lose every network it does not know directly.".into());
     }
     // Logins and how they are checked.
-    if starts("aaa") || starts("tacacs") || starts("radius") || starts("tacacs-server") || starts("radius-server") || l.contains("system authentication-order") || l.contains("system radius-server") || l.contains("system tacplus-server") || l.contains("config user radius") || l.contains("config user tacacs+") || bare.starts_with("ip tacacs") || bare.starts_with("ip radius") {
+    if starts("aaa")
+        || starts("tacacs")
+        || starts("radius")
+        || starts("tacacs-server")
+        || starts("radius-server")
+        || l.contains("system authentication-order")
+        || l.contains("system radius-server")
+        || l.contains("system tacplus-server")
+        || l.contains("config user radius")
+        || l.contains("config user tacacs+")
+        || bare.starts_with("ip tacacs")
+        || bare.starts_with("ip radius")
+    {
         return Some("This changes how logins are checked (AAA, TACACS+, RADIUS); a mistake can lock everyone out, Corelens included.".into());
     }
-    if starts("username ") || starts("user ") && platform != Platform::Junos || l.contains("system login user") || starts("enable secret") || starts("enable password") || l.contains("config system admin") || starts("mgt-config users") || l.contains("mgt-config users") {
-        return Some("This changes a user account or its password; a mistake can lock the engineer out.".into());
+    if starts("username ")
+        || starts("user ") && platform != Platform::Junos
+        || l.contains("system login user")
+        || starts("enable secret")
+        || starts("enable password")
+        || l.contains("config system admin")
+        || starts("mgt-config users")
+        || l.contains("mgt-config users")
+    {
+        return Some(
+            "This changes a user account or its password; a mistake can lock the engineer out."
+                .into(),
+        );
     }
-    if starts("crypto key") || starts("crypto pki") || starts("ip ssh") || l.contains("security pki") || l.contains("system services ssh") || starts("ssh server") {
+    if starts("crypto key")
+        || starts("crypto pki")
+        || starts("ip ssh")
+        || l.contains("security pki")
+        || l.contains("system services ssh")
+        || starts("ssh server")
+    {
         return Some("This changes the device's keys or its SSH service; a mistake ends SSH access, Corelens's included.".into());
     }
     // EOS: SSH, Telnet, its API, the console and password rules, each a
     // `management` block.
-    if platform == Platform::AristaEos && (starts("management") || block.is_some_and(|b| b.to_ascii_lowercase().trim_start_matches("no ").starts_with("management"))) {
+    if platform == Platform::AristaEos
+        && (starts("management")
+            || block.is_some_and(|b| {
+                b.to_ascii_lowercase()
+                    .trim_start_matches("no ")
+                    .starts_with("management")
+            }))
+    {
         return Some("This changes how the device is managed (SSH, its API, logins); a mistake can end every management session, Corelens's included.".into());
     }
-    if starts("line vty") || starts("line con") || starts("line console") || starts("line aux") || block.is_some_and(|b| b.to_ascii_lowercase().starts_with("line ")) || l.contains("system services") || starts("transport input") {
+    if starts("line vty")
+        || starts("line con")
+        || starts("line console")
+        || starts("line aux")
+        || block.is_some_and(|b| b.to_ascii_lowercase().starts_with("line "))
+        || l.contains("system services")
+        || starts("transport input")
+    {
         return Some("This changes how the device is reached over its terminal lines (VTY or console); a mistake can stop every login.".into());
     }
     // The management path, from the running configuration.
     // The line that opens it, or a line inside it: one interface, a range or
     // a list that holds it, or the interface it rides on.
-    let opens = |text: &str, iface: &str| text.to_ascii_lowercase().strip_prefix("interface ").is_some_and(|o| interface_names(o, iface));
+    let opens = |text: &str, iface: &str| {
+        text.to_ascii_lowercase()
+            .strip_prefix("interface ")
+            .is_some_and(|o| interface_names(o, iface))
+    };
     for iface in &path.interfaces {
         if block.is_some_and(|b| opens(b, iface)) || opens(&bare, iface) {
             return Some(format!("This changes {iface}, which carries {} — the address Corelens and the engineer reach the device on.", path.address));
         }
     }
-    if starts("interface mgmt") || starts("interface management") || block.is_some_and(|b| { let b = b.to_ascii_lowercase(); b.starts_with("interface mgmt") || b.starts_with("interface management") }) || l.contains("interfaces fxp0") || l.contains("interfaces em0") || l.contains("interfaces me0") || l.contains("interfaces irb") && !path.vlans.is_empty() {
-        return Some("This changes the management interface; a mistake ends every management session.".into());
+    if starts("interface mgmt")
+        || starts("interface management")
+        || block.is_some_and(|b| {
+            let b = b.to_ascii_lowercase();
+            b.starts_with("interface mgmt") || b.starts_with("interface management")
+        })
+        || l.contains("interfaces fxp0")
+        || l.contains("interfaces em0")
+        || l.contains("interfaces me0")
+        || l.contains("interfaces irb") && !path.vlans.is_empty()
+    {
+        return Some(
+            "This changes the management interface; a mistake ends every management session."
+                .into(),
+        );
     }
     for v in &path.vlans {
         // `vlan 10`, and `no vlan 5-15`, which takes it with the rest.
-        let vlan_cmd = w.first().map(String::as_str) == Some("vlan") && w.get(1).is_some_and(|x| list_has(x, v));
+        let vlan_cmd = w.first().map(String::as_str) == Some("vlan")
+            && w.get(1).is_some_and(|x| list_has(x, v));
         if vlan_cmd || trunk_drops(&bare, v) {
-            return Some(format!("This touches VLAN {v}, the management VLAN; the device can drop off the network."));
+            return Some(format!(
+                "This touches VLAN {v}, the management VLAN; the device can drop off the network."
+            ));
         }
     }
     if !path.address.is_empty() && names_address(&l, &path.address) {
-        return Some(format!("This names {}, the management address; a mistake moves or removes it.", path.address));
+        return Some(format!(
+            "This names {}, the management address; a mistake moves or removes it.",
+            path.address
+        ));
     }
     for acl in &path.vty_acls {
         let a = acl.to_ascii_lowercase();
-        let names_it = w.windows(2).any(|p| p[1] == a && (p[0] == "access-list" || p[0] == "standard" || p[0] == "extended")) || w.get(1).is_some_and(|x| *x == a) && w.first().is_some_and(|x| x == "access-list") || block.is_some_and(|b| b.to_ascii_lowercase().ends_with(&format!(" {a}")) && b.to_ascii_lowercase().contains("access-list"));
+        let names_it = w.windows(2).any(|p| {
+            p[1] == a && (p[0] == "access-list" || p[0] == "standard" || p[0] == "extended")
+        }) || w.get(1).is_some_and(|x| *x == a)
+            && w.first().is_some_and(|x| x == "access-list")
+            || block.is_some_and(|b| {
+                b.to_ascii_lowercase().ends_with(&format!(" {a}"))
+                    && b.to_ascii_lowercase().contains("access-list")
+            });
         if names_it {
             return Some(format!("This changes access list {acl}, which guards the VTY lines; a mistake can stop every SSH login."));
         }
     }
-    if starts("access-class") || l.contains("set allowaccess") || l.contains("trusthost") || starts("ip http access-class") || starts("management-access") {
+    if starts("access-class")
+        || l.contains("set allowaccess")
+        || l.contains("trusthost")
+        || starts("ip http access-class")
+        || starts("management-access")
+    {
         return Some("This changes which addresses may manage the device; a mistake can lock the engineer and Corelens out.".into());
     }
     None
@@ -374,11 +536,19 @@ fn asa_hard_reason(bare: &str, w: &[String]) -> Option<String> {
     if matches!(first, "ssh" | "http" | "telnet") && second != "timeout" {
         return Some("This changes who may manage the ASA over SSH, HTTPS or telnet, or the service itself; a mistake can lock the engineer and Corelens out.".into());
     }
-    if first == "failover" || first == "mode" || first == "context" || first == "admin-context" || bare.starts_with("firewall transparent") {
+    if first == "failover"
+        || first == "mode"
+        || first == "context"
+        || first == "admin-context"
+        || bare.starts_with("firewall transparent")
+    {
         return Some("This changes the ASA's failover or its context or firewall mode; a mistake can split the pair, or restart and reshape the unit.".into());
     }
     // `route` reads as `router` once IOS's abbreviations are spelled out.
-    if matches!(first, "route" | "router") && w.get(2).map(String::as_str) == Some("0.0.0.0") && w.get(3).map(String::as_str) == Some("0.0.0.0") {
+    if matches!(first, "route" | "router")
+        && w.get(2).map(String::as_str) == Some("0.0.0.0")
+        && w.get(3).map(String::as_str) == Some("0.0.0.0")
+    {
         return Some("This changes the default route; the device, and the way Corelens reaches it, can lose every network it does not know directly.".into());
     }
     None
@@ -388,9 +558,20 @@ fn asa_hard_reason(bare: &str, w: &[String]) -> Option<String> {
 fn is_low(line: &str) -> bool {
     let l = line.trim().to_ascii_lowercase();
     let bare = l.strip_prefix("no ").unwrap_or(&l);
-    ["description", "name ", "remark", "alias", "snmp-server location", "snmp-server contact", "set description", "set comment", "set alias", "banner"]
-        .iter()
-        .any(|p| bare.starts_with(p) || bare.contains(&format!(" {p}")))
+    [
+        "description",
+        "name ",
+        "remark",
+        "alias",
+        "snmp-server location",
+        "snmp-server contact",
+        "set description",
+        "set comment",
+        "set alias",
+        "banner",
+    ]
+    .iter()
+    .any(|p| bare.starts_with(p) || bare.contains(&format!(" {p}")))
 }
 
 /// Lines that can stop traffic.
@@ -399,9 +580,33 @@ fn is_high(line: &str) -> bool {
     let bare = l.strip_prefix("no ").unwrap_or(&l);
     bare == "shutdown"
         || l == "shutdown"
-        || ["router ", "ip route", "ipv6 route", "access-list", "ip access-list", "spanning-tree", "channel-group", "switchport mode", "switchport trunk", "ip address", "vrf ", "ip nat", "policy-map", "service-policy", "route-map", "set protocols", "set routing-options", "set security policies", "set firewall", "config firewall policy", "config router", "set rulebase", "set network"]
-            .iter()
-            .any(|p| bare.starts_with(p))
+        || [
+            "router ",
+            "ip route",
+            "ipv6 route",
+            "access-list",
+            "ip access-list",
+            "spanning-tree",
+            "channel-group",
+            "switchport mode",
+            "switchport trunk",
+            "ip address",
+            "vrf ",
+            "ip nat",
+            "policy-map",
+            "service-policy",
+            "route-map",
+            "set protocols",
+            "set routing-options",
+            "set security policies",
+            "set firewall",
+            "config firewall policy",
+            "config router",
+            "set rulebase",
+            "set network",
+        ]
+        .iter()
+        .any(|p| bare.starts_with(p))
 }
 
 /// The assessment of `commands` for one device.
@@ -412,7 +617,12 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
     // A block pasted with every line set in alike is not a block inside
     // another: a line is inside one when it is set in further than the rest.
     let margin = |raw: &str| raw.len() - raw.trim_start_matches([' ', '\t']).len();
-    let least = commands.iter().filter(|c| !c.trim().is_empty() && c.trim() != "!").map(|c| margin(c)).min().unwrap_or(0);
+    let least = commands
+        .iter()
+        .filter(|c| !c.trim().is_empty() && c.trim() != "!")
+        .map(|c| margin(c))
+        .min()
+        .unwrap_or(0);
     for raw in commands {
         let indented = margin(raw) > least;
         let typed = raw.trim();
@@ -420,7 +630,11 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
             continue;
         }
         // Judged as the device reads it; shown, and sent, as it was proposed.
-        let read = if platform.cisco_like() { as_read(typed) } else { typed.split_whitespace().collect::<Vec<_>>().join(" ") };
+        let read = if platform.cisco_like() {
+            as_read(typed)
+        } else {
+            typed.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
         let line = read.as_str();
         let lower = line.to_ascii_lowercase();
         if lower == "exit" || lower == "end" || lower == "next" {
@@ -432,20 +646,36 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         // EOS opens its `management` blocks the same way (read as
         // `management-access`, which `management` shortens on other
         // platforms).
-        let opens = diff::opens_block_in(platform.dialect(), line) || platform == Platform::AristaEos && lower.starts_with("management");
-        let opener = platform.cisco_like() && opens && (!indented || lower.starts_with("interface "));
+        let opens = diff::opens_block_in(platform.dialect(), line)
+            || platform == Platform::AristaEos && lower.starts_with("management");
+        let opener =
+            platform.cisco_like() && opens && (!indented || lower.starts_with("interface "));
         if opener {
             open = Some(line.to_string());
         }
         if let Some(risk) = hard_reason(platform, open.as_deref().filter(|_| !opener), line, path) {
-            hard_blocks.push(HardBlock { command: typed.to_string(), risk });
+            hard_blocks.push(HardBlock {
+                command: typed.to_string(),
+                risk,
+            });
         }
         // On ASA an access list's binding, NAT, a route, and anything inside
         // an object or object group, which access lists and NAT name, can
         // stop traffic.
         let asa_high = platform == Platform::CiscoAsa && {
             let bare = lower.strip_prefix("no ").unwrap_or(&lower);
-            ["access-group ", "nat ", "route ", "object ", "object-group "].iter().any(|p| bare.starts_with(p)) || open.as_deref().is_some_and(|b| b.to_ascii_lowercase().starts_with("object"))
+            [
+                "access-group ",
+                "nat ",
+                "route ",
+                "object ",
+                "object-group ",
+            ]
+            .iter()
+            .any(|p| bare.starts_with(p))
+                || open
+                    .as_deref()
+                    .is_some_and(|b| b.to_ascii_lowercase().starts_with("object"))
         };
         let this = if is_high(line) || asa_high {
             Class::High
@@ -465,7 +695,11 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         (Class::Medium, _) => "Changes how ports or features behave; traffic through them may be affected.".into(),
         (Class::High, _) => "Can stop traffic: interfaces, routing, access lists or spanning tree; type the device's name to approve.".into(),
     };
-    Assessment { class, hard_blocks, summary }
+    Assessment {
+        class,
+        hard_blocks,
+        summary,
+    }
 }
 
 #[cfg(test)]
@@ -483,7 +717,11 @@ mod tests {
     }
 
     fn blocked(v: &[&str]) -> Vec<String> {
-        assess(Platform::CiscoIos, &cmds(v), &path()).hard_blocks.into_iter().map(|b| b.command).collect()
+        assess(Platform::CiscoIos, &cmds(v), &path())
+            .hard_blocks
+            .into_iter()
+            .map(|b| b.command)
+            .collect()
     }
 
     #[test]
@@ -496,7 +734,11 @@ mod tests {
 
     #[test]
     fn a_description_on_a_spare_port_is_low_and_blocks_nothing() {
-        let a = assess(Platform::CiscoIos, &cmds(&["interface Gi1/0/24", " description LAB-PORT"]), &path());
+        let a = assess(
+            Platform::CiscoIos,
+            &cmds(&["interface Gi1/0/24", " description LAB-PORT"]),
+            &path(),
+        );
         assert_eq!(a.class, Class::Low);
         assert!(a.hard_blocks.is_empty());
     }
@@ -532,13 +774,31 @@ mod tests {
 
     #[test]
     fn the_management_interface_vlan_and_acl_are_hard_blocks() {
-        assert_eq!(blocked(&["interface Vlan10", " shutdown"]), ["interface Vlan10", "shutdown"]);
+        assert_eq!(
+            blocked(&["interface Vlan10", " shutdown"]),
+            ["interface Vlan10", "shutdown"]
+        );
         assert_eq!(blocked(&["no vlan 10"]), ["no vlan 10"]);
-        assert_eq!(blocked(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 10"]), ["switchport trunk allowed vlan remove 10"]);
-        assert_eq!(blocked(&["interface Gi1/0/1", " switchport trunk allowed vlan 20,30"]), ["switchport trunk allowed vlan 20,30"]);
+        assert_eq!(
+            blocked(&[
+                "interface Gi1/0/1",
+                " switchport trunk allowed vlan remove 10"
+            ]),
+            ["switchport trunk allowed vlan remove 10"]
+        );
+        assert_eq!(
+            blocked(&["interface Gi1/0/1", " switchport trunk allowed vlan 20,30"]),
+            ["switchport trunk allowed vlan 20,30"]
+        );
         assert!(blocked(&["interface Gi1/0/1", " switchport trunk allowed vlan 10,20"]).is_empty());
-        assert_eq!(blocked(&["ip access-list standard MGMT", " permit any"]), ["ip access-list standard MGMT", "permit any"]);
-        assert_eq!(blocked(&["line vty 0 4", " access-class OTHER in"]), ["line vty 0 4", "access-class OTHER in"]);
+        assert_eq!(
+            blocked(&["ip access-list standard MGMT", " permit any"]),
+            ["ip access-list standard MGMT", "permit any"]
+        );
+        assert_eq!(
+            blocked(&["line vty 0 4", " access-class OTHER in"]),
+            ["line vty 0 4", "access-class OTHER in"]
+        );
     }
 
     // A device reads a line however it is spaced, shortened or indented, and
@@ -547,21 +807,47 @@ mod tests {
     #[test]
     fn the_management_interface_is_held_back_however_it_is_spelled() {
         assert_eq!(blocked(&["no interface vlan 10"]), ["no interface vlan 10"]);
-        assert_eq!(blocked(&["default interface Vlan10"]), ["default interface Vlan10"]);
+        assert_eq!(
+            blocked(&["default interface Vlan10"]),
+            ["default interface Vlan10"]
+        );
         assert_eq!(blocked(&["no int vl10"]), ["no int vl10"]);
-        assert_eq!(blocked(&["interface  Vlan 10", " shutdown"]), ["interface  Vlan 10", "shutdown"]);
+        assert_eq!(
+            blocked(&["interface  Vlan 10", " shutdown"]),
+            ["interface  Vlan 10", "shutdown"]
+        );
         // A range that holds it, and a list of them.
-        assert_eq!(blocked(&["interface range Vlan10 - 11", " shutdown"]), ["interface range Vlan10 - 11", "shutdown"]);
-        assert_eq!(blocked(&["interface range vlan 8-12", " shutdown"]).len(), 2);
-        assert_eq!(blocked(&["interface range Gi1/0/24 , Vlan 10", " shutdown"]).len(), 2);
+        assert_eq!(
+            blocked(&["interface range Vlan10 - 11", " shutdown"]),
+            ["interface range Vlan10 - 11", "shutdown"]
+        );
+        assert_eq!(
+            blocked(&["interface range vlan 8-12", " shutdown"]).len(),
+            2
+        );
+        assert_eq!(
+            blocked(&["interface range Gi1/0/24 , Vlan 10", " shutdown"]).len(),
+            2
+        );
         assert!(blocked(&["interface range Vlan11 - 12", " shutdown"]).is_empty());
         assert!(blocked(&["interface range Gi1/0/20 - 24", " shutdown"]).is_empty());
         // A block pasted with every line indented alike: the opener is still
         // an opener, and what follows it is still inside it.
-        assert_eq!(blocked(&["  interface Vlan 10", "   shutdown"]), ["interface Vlan 10", "shutdown"]);
+        assert_eq!(
+            blocked(&["  interface Vlan 10", "   shutdown"]),
+            ["interface Vlan 10", "shutdown"]
+        );
         assert!(blocked(&["  interface Gi1/0/24", "   shutdown"]).is_empty());
         // And an interface line opens its block from inside another one.
-        assert_eq!(blocked(&["interface Gi1/0/24", " description spare", " interface Vlan10", " shutdown"]), ["interface Vlan10", "shutdown"]);
+        assert_eq!(
+            blocked(&[
+                "interface Gi1/0/24",
+                " description spare",
+                " interface Vlan10",
+                " shutdown"
+            ]),
+            ["interface Vlan10", "shutdown"]
+        );
     }
 
     // The management VLAN taken with others in one line: a range of VLANs
@@ -606,22 +892,59 @@ mod tests {
         assert_eq!(held(&["interface Ethernet3", " shutdown"]), 2);
         assert_eq!(held(&["interface Ethernet4", " shutdown"]), 0);
         // A line that names the address in that form names it.
-        let none = ManagementPath { address: "192.0.2.10".into(), ..Default::default() };
-        assert_eq!(assess(Platform::CiscoNxOs, &cmds(&["interface Ethernet9", " ip address 192.0.2.10/24"]), &none).hard_blocks.len(), 1);
-        assert_eq!(assess(Platform::CiscoNxOs, &cmds(&["interface Ethernet9", " ip address 192.0.2.100/24"]), &none).hard_blocks.len(), 0);
+        let none = ManagementPath {
+            address: "192.0.2.10".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            assess(
+                Platform::CiscoNxOs,
+                &cmds(&["interface Ethernet9", " ip address 192.0.2.10/24"]),
+                &none
+            )
+            .hard_blocks
+            .len(),
+            1
+        );
+        assert_eq!(
+            assess(
+                Platform::CiscoNxOs,
+                &cmds(&["interface Ethernet9", " ip address 192.0.2.100/24"]),
+                &none
+            )
+            .hard_blocks
+            .len(),
+            0
+        );
     }
 
     // EOS keeps SSH, its API and who may log in under `management` blocks.
     #[test]
     fn eos_management_blocks_are_held_back() {
         let none = ManagementPath::default();
-        let held = |v: &[&str]| assess(Platform::AristaEos, &cmds(v), &none).hard_blocks.len();
-        let which = |v: &[&str]| assess(Platform::AristaEos, &cmds(v), &none).hard_blocks.iter().map(|b| b.command.clone()).collect::<Vec<_>>();
-        assert_eq!(which(&["management api http-commands", "   shutdown"]), ["management api http-commands", "shutdown"]);
+        let held = |v: &[&str]| {
+            assess(Platform::AristaEos, &cmds(v), &none)
+                .hard_blocks
+                .len()
+        };
+        let which = |v: &[&str]| {
+            assess(Platform::AristaEos, &cmds(v), &none)
+                .hard_blocks
+                .iter()
+                .map(|b| b.command.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            which(&["management api http-commands", "   shutdown"]),
+            ["management api http-commands", "shutdown"]
+        );
         assert_eq!(held(&["management ssh", "   idle-timeout 0"]), 2);
         assert_eq!(held(&["management api http-commands", "   shutdown"]), 2);
         assert_eq!(held(&["no management telnet"]), 1);
-        assert_eq!(held(&["management security", "   password minimum length 8"]), 2);
+        assert_eq!(
+            held(&["management security", "   password minimum length 8"]),
+            2
+        );
         assert_eq!(held(&["ip route 0.0.0.0/0 192.0.2.254"]), 1);
         assert_eq!(held(&["snmp-server location fixture-lab"]), 0);
     }
@@ -640,29 +963,54 @@ mod tests {
         ] {
             assert_eq!(blocked(&[line]), [line], "{line} was not held back");
         }
-        assert_eq!(blocked(&["int gi1/0/1", " sw tr all vl rem 10"]), ["sw tr all vl rem 10"]);
+        assert_eq!(
+            blocked(&["int gi1/0/1", " sw tr all vl rem 10"]),
+            ["sw tr all vl rem 10"]
+        );
         assert_eq!(blocked(&["int vl10", " shut"]), ["int vl10", "shut"]);
         // What only looks like one is left alone.
         assert!(blocked(&["ip routing"]).is_empty());
         assert!(blocked(&["interface Gi1/0/24", " description uplink to line card"]).is_empty());
         assert!(blocked(&["interface Gi1/0/24", " shut"]).is_empty());
         // And a shortened line is weighed as the line it is.
-        let a = assess(Platform::CiscoIos, &cmds(&["int gi1/0/24", " shut"]), &path());
+        let a = assess(
+            Platform::CiscoIos,
+            &cmds(&["int gi1/0/24", " shut"]),
+            &path(),
+        );
         assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0));
     }
 
     #[test]
     fn an_asa_s_management_access_failover_and_default_route_are_hard_blocks() {
         let asa = |v: &[&str]| assess(Platform::CiscoAsa, &cmds(v), &ManagementPath::default());
-        for line in ["ssh 192.0.2.0 255.255.255.0 inside", "no ssh 192.0.2.0 255.255.255.0 inside", "http 192.0.2.0 255.255.255.0 management", "no http server enable", "telnet 192.0.2.0 255.255.255.0 inside", "failover", "no failover", "mode multiple", "route outside 0.0.0.0 0.0.0.0 198.51.100.1 1"] {
+        for line in [
+            "ssh 192.0.2.0 255.255.255.0 inside",
+            "no ssh 192.0.2.0 255.255.255.0 inside",
+            "http 192.0.2.0 255.255.255.0 management",
+            "no http server enable",
+            "telnet 192.0.2.0 255.255.255.0 inside",
+            "failover",
+            "no failover",
+            "mode multiple",
+            "route outside 0.0.0.0 0.0.0.0 198.51.100.1 1",
+        ] {
             assert_eq!(asa(&[line]).hard_blocks.len(), 1, "{line}");
         }
         assert!(asa(&["ssh timeout 30"]).hard_blocks.is_empty());
-        for v in [&["access-group IN in interface inside"][..], &["nat (inside,outside) source dynamic any interface"], &["object network WEB", " host 192.0.2.81"], &["access-list IN line 1 extended permit ip any any"]] {
+        for v in [
+            &["access-group IN in interface inside"][..],
+            &["nat (inside,outside) source dynamic any interface"],
+            &["object network WEB", " host 192.0.2.81"],
+            &["access-list IN line 1 extended permit ip any any"],
+        ] {
             let a = asa(v);
             assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0), "{v:?}");
         }
-        assert_eq!(asa(&["interface GigabitEthernet1/2", " description inside"]).class, Class::Low);
+        assert_eq!(
+            asa(&["interface GigabitEthernet1/2", " description inside"]).class,
+            Class::Low
+        );
     }
 
     #[test]
@@ -670,23 +1018,43 @@ mod tests {
         let p = ManagementPath::default();
         for (platform, line) in [
             (Platform::Junos, "request system reboot"),
-            (Platform::Junos, "set system login user eve class super-user"),
-            (Platform::Junos, "set routing-options static route 0.0.0.0/0 next-hop 192.0.2.1"),
+            (
+                Platform::Junos,
+                "set system login user eve class super-user",
+            ),
+            (
+                Platform::Junos,
+                "set routing-options static route 0.0.0.0/0 next-hop 192.0.2.1",
+            ),
             (Platform::Junos, "delete system services ssh"),
             (Platform::FortiOs, "execute reboot"),
             (Platform::FortiOs, "set allowaccess ping https ssh"),
-            (Platform::PanOs, "set mgt-config users eve permissions role-based superuser yes"),
+            (
+                Platform::PanOs,
+                "set mgt-config users eve permissions role-based superuser yes",
+            ),
             (Platform::CiscoNxOs, "interface mgmt0"),
         ] {
-            assert!(!assess(platform, &cmds(&[line]), &p).hard_blocks.is_empty(), "{platform:?}: {line}");
+            assert!(
+                !assess(platform, &cmds(&[line]), &p).hard_blocks.is_empty(),
+                "{platform:?}: {line}"
+            );
         }
     }
 
     #[test]
     fn shutting_a_port_or_changing_routing_is_high_without_being_blocked() {
-        let a = assess(Platform::CiscoIos, &cmds(&["interface Gi1/0/24", " shutdown"]), &path());
+        let a = assess(
+            Platform::CiscoIos,
+            &cmds(&["interface Gi1/0/24", " shutdown"]),
+            &path(),
+        );
         assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0));
-        let m = assess(Platform::CiscoIos, &cmds(&["interface Gi1/0/24", " switchport access vlan 20"]), &path());
+        let m = assess(
+            Platform::CiscoIos,
+            &cmds(&["interface Gi1/0/24", " switchport access vlan 20"]),
+            &path(),
+        );
         assert_eq!(m.class, Class::Medium);
     }
 }

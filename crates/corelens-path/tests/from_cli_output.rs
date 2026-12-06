@@ -18,17 +18,56 @@ fn engine() -> Engine {
 }
 
 fn rows(template: &str, command: &str, table: &str, raw: &str) -> Vec<Row> {
-    let parsed: Vec<serde_json::Value> = engine().parse(template, &[], raw).unwrap().into_iter().map(serde_json::Value::Object).collect();
+    let parsed: Vec<serde_json::Value> = engine()
+        .parse(template, &[], raw)
+        .unwrap()
+        .into_iter()
+        .map(serde_json::Value::Object)
+        .collect();
     assert!(!parsed.is_empty(), "{template} read nothing from its input");
-    normalise_all(&[table.to_string()], &parsed).into_iter().map(|n| Row { command: command.into(), columns: n.columns, extra: n.extra, at: None }).collect()
+    normalise_all(&[table.to_string()], &parsed)
+        .into_iter()
+        .map(|n| Row {
+            command: command.into(),
+            columns: n.columns,
+            extra: n.extra,
+            at: None,
+        })
+        .collect()
 }
 
 fn device(name: &str, host: &str, route: &str, arp: &str) -> DeviceIn {
     let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string()), ("serial".to_string(), format!("FAKE{name}00"))].into(), extra: Default::default(), at: None }]);
-    t.insert("route".into(), rows("cisco_ios_show_ip_route", "show_ip_route", "route", route));
-    t.insert("arp".into(), rows("cisco_ios_show_ip_arp", "show_ip_arp", "arp", arp));
-    DeviceIn { device_id: name.to_ascii_lowercase(), host: host.into(), os: Some("cisco_ios".into()), role: Some("router".into()), prompt: format!("{name}#"), version_text: String::new(), tables: t }
+    t.insert(
+        "device".into(),
+        vec![Row {
+            command: "show_version".into(),
+            columns: [
+                ("hostname".to_string(), name.to_string()),
+                ("serial".to_string(), format!("FAKE{name}00")),
+            ]
+            .into(),
+            extra: Default::default(),
+            at: None,
+        }],
+    );
+    t.insert(
+        "route".into(),
+        rows("cisco_ios_show_ip_route", "show_ip_route", "route", route),
+    );
+    t.insert(
+        "arp".into(),
+        rows("cisco_ios_show_ip_arp", "show_ip_arp", "arp", arp),
+    );
+    DeviceIn {
+        device_id: name.to_ascii_lowercase(),
+        host: host.into(),
+        os: Some("cisco_ios".into()),
+        role: Some("router".into()),
+        prompt: format!("{name}#"),
+        version_text: String::new(),
+        tables: t,
+    }
 }
 
 const CODES: &str = "Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP
@@ -90,7 +129,14 @@ Internet  203.0.113.50            2   0000.0000.5002  ARPA   GigabitEthernet1/2
 #[test]
 fn ios_route_rows_walk_as_two_equal_cost_legs() {
     let devices = vec![acc1(), core1()];
-    let out = corelens_path::trace_run(&devices, &Request { from: "192.0.2.50".into(), to: "203.0.113.50".into(), ..Default::default() });
+    let out = corelens_path::trace_run(
+        &devices,
+        &Request {
+            from: "192.0.2.50".into(),
+            to: "203.0.113.50".into(),
+            ..Default::default()
+        },
+    );
     let f = &out.forward;
     assert_eq!(f.source.as_ref().unwrap().starts, vec!["ACC1"]);
     assert_eq!(f.paths.len(), 2, "{f:#?}");
@@ -104,15 +150,37 @@ fn ios_route_rows_walk_as_two_equal_cost_legs() {
     }
     // One leg reaches CORE1 and the host on its attached subnet; the other
     // leaves for CORE2, which nobody collected — said, with its MAC.
-    let via_core1 = f.paths.iter().find(|p| p.hops.len() == 2).expect("a leg through CORE1");
+    let via_core1 = f
+        .paths
+        .iter()
+        .find(|p| p.hops.len() == 2)
+        .expect("a leg through CORE1");
     assert_eq!(via_core1.hops[1].device, "CORE1");
-    assert_eq!(via_core1.hops[1].next_hop_mac.as_deref(), Some("000000005002"));
+    assert_eq!(
+        via_core1.hops[1].next_hop_mac.as_deref(),
+        Some("000000005002")
+    );
     assert!(matches!(via_core1.ending, Ending::Delivered { .. }));
     let other = f.paths.iter().find(|p| p.hops.len() == 1).unwrap();
-    assert!(matches!(&other.ending, Ending::Unmanaged { next_hop, mac: Some(m), .. } if next_hop == "198.51.100.6" && m == "00000000c201"), "{:?}", other.ending);
+    assert!(
+        matches!(&other.ending, Ending::Unmanaged { next_hop, mac: Some(m), .. } if next_hop == "198.51.100.6" && m == "00000000c201"),
+        "{:?}",
+        other.ending
+    );
     // CORE1's own address is local to it: a trace to it ends there.
-    let out = corelens_path::trace_run(&devices, &Request { from: "ACC1".into(), to: "203.0.113.1".into(), ..Default::default() });
-    assert!(out.forward.paths.iter().any(|p| matches!(&p.ending, Ending::Delivered { device: Some(d), .. } if d == "CORE1")));
+    let out = corelens_path::trace_run(
+        &devices,
+        &Request {
+            from: "ACC1".into(),
+            to: "203.0.113.1".into(),
+            ..Default::default()
+        },
+    );
+    assert!(out
+        .forward
+        .paths
+        .iter()
+        .any(|p| matches!(&p.ending, Ending::Delivered { device: Some(d), .. } if d == "CORE1")));
 }
 
 // ------------------------------------------------------------------- ASA
@@ -122,10 +190,23 @@ fn ios_route_rows_walk_as_two_equal_cost_legs() {
 fn asa_rows(command: &str, parser: &str, table: &str, raw: &str) -> Vec<Row> {
     let parsed: Vec<serde_json::Value> = match parser.strip_prefix("reader:") {
         Some(name) => corelens_collect::readers::read(name, raw).unwrap(),
-        None => engine().parse(parser.trim_start_matches("textfsm:"), &[], raw).unwrap().into_iter().map(serde_json::Value::Object).collect(),
+        None => engine()
+            .parse(parser.trim_start_matches("textfsm:"), &[], raw)
+            .unwrap()
+            .into_iter()
+            .map(serde_json::Value::Object)
+            .collect(),
     };
     assert!(!parsed.is_empty(), "{parser} read nothing from its input");
-    normalise_all(&[table.to_string()], &parsed).into_iter().map(|n| Row { command: command.into(), columns: n.columns, extra: n.extra, at: None }).collect()
+    normalise_all(&[table.to_string()], &parsed)
+        .into_iter()
+        .map(|n| Row {
+            command: command.into(),
+            columns: n.columns,
+            extra: n.extra,
+            at: None,
+        })
+        .collect()
 }
 
 /// End to end. Reconstructed from Cisco's ASA command reference and
@@ -172,20 +253,81 @@ object network INSIDE-NET
     translate_hits = 0, untranslate_hits = 0
 ";
     let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), "ASA1".to_string()), ("serial".to_string(), "FAKEASA0002".to_string())].into(), extra: Default::default(), at: None }]);
-    t.insert("route".into(), asa_rows("show_route", "textfsm:cisco_asa_show_route", "route", route));
-    t.insert("fw_zone".into(), asa_rows("show_nameif", "reader:asa_nameif", "fw_zone", nameif));
-    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
-    t.insert("fw_binding".into(), asa_rows("show_running_config_access_group", "reader:asa_access_group", "fw_binding", group));
-    let mut objs = asa_rows("show_running_config_object_network", "textfsm:cisco_asa_show_running-config_object_network", "fw_object", objects);
-    objs.extend(asa_rows("show_running_config_object_group_service", "textfsm:cisco_asa_show_running-config_object-group_service", "fw_object", services));
+    t.insert(
+        "device".into(),
+        vec![Row {
+            command: "show_version".into(),
+            columns: [
+                ("hostname".to_string(), "ASA1".to_string()),
+                ("serial".to_string(), "FAKEASA0002".to_string()),
+            ]
+            .into(),
+            extra: Default::default(),
+            at: None,
+        }],
+    );
+    t.insert(
+        "route".into(),
+        asa_rows("show_route", "textfsm:cisco_asa_show_route", "route", route),
+    );
+    t.insert(
+        "fw_zone".into(),
+        asa_rows("show_nameif", "reader:asa_nameif", "fw_zone", nameif),
+    );
+    t.insert(
+        "fw_policy".into(),
+        asa_rows(
+            "show_running_config_access_list",
+            "reader:asa_access_list",
+            "fw_policy",
+            acl,
+        ),
+    );
+    t.insert(
+        "fw_binding".into(),
+        asa_rows(
+            "show_running_config_access_group",
+            "reader:asa_access_group",
+            "fw_binding",
+            group,
+        ),
+    );
+    let mut objs = asa_rows(
+        "show_running_config_object_network",
+        "textfsm:cisco_asa_show_running-config_object_network",
+        "fw_object",
+        objects,
+    );
+    objs.extend(asa_rows(
+        "show_running_config_object_group_service",
+        "textfsm:cisco_asa_show_running-config_object-group_service",
+        "fw_object",
+        services,
+    ));
     t.insert("fw_object".into(), objs);
-    t.insert("nat_rule".into(), asa_rows("show_nat", "textfsm:cisco_asa_show_nat", "nat_rule", nat));
-    vec![DeviceIn { device_id: "asa1".into(), host: "203.0.113.2".into(), os: Some("cisco_asa".into()), role: Some("firewall".into()), prompt: "ASA1#".into(), version_text: String::new(), tables: t }]
+    t.insert(
+        "nat_rule".into(),
+        asa_rows("show_nat", "textfsm:cisco_asa_show_nat", "nat_rule", nat),
+    );
+    vec![DeviceIn {
+        device_id: "asa1".into(),
+        host: "203.0.113.2".into(),
+        os: Some("cisco_asa".into()),
+        role: Some("firewall".into()),
+        prompt: "ASA1#".into(),
+        version_text: String::new(),
+        tables: t,
+    }]
 }
 
 fn tcp(from: &str, to: &str, port: u16) -> Request {
-    Request { from: from.into(), to: to.into(), protocol: Some("tcp".into()), port: Some(port), ..Default::default() }
+    Request {
+        from: from.into(),
+        to: to.into(),
+        protocol: Some("tcp".into()),
+        port: Some(port),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -196,26 +338,68 @@ fn an_asa_from_its_own_output_translates_binds_and_decides() {
     let f = corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", 443)).forward;
     let h = &f.paths[0].hops[0];
     assert_eq!(h.in_interface.as_deref(), Some("outside"));
-    assert_eq!(h.nat.first().map(|n| (n.was.as_str(), n.now.as_str())), Some(("203.0.113.20", "10.9.9.20")), "{h:#?}");
+    assert_eq!(
+        h.nat.first().map(|n| (n.was.as_str(), n.now.as_str())),
+        Some(("203.0.113.20", "10.9.9.20")),
+        "{h:#?}"
+    );
     assert_eq!(h.out_interface.as_deref(), Some("inside"));
     let fw = h.firewall.as_ref().unwrap();
-    assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Allow, Some("outside_in (2)")), "{}", fw.reason);
+    assert_eq!(
+        (fw.verdict, fw.policy.as_deref()),
+        (Verdict::Allow, Some("outside_in (2)")),
+        "{}",
+        fw.reason
+    );
     assert!(matches!(f.paths[0].ending, Ending::Delivered { .. }));
     // The service group's second port, resolved from its object.
-    let fw = corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", 8443)).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let fw = corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", 8443))
+        .forward
+        .paths[0]
+        .hops[0]
+        .firewall
+        .clone()
+        .unwrap();
     assert_eq!(fw.verdict, Verdict::Allow, "{}", fw.reason);
     // Another port: the list's own deny line.
     let f = corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", 22)).forward;
-    assert!(matches!(&f.paths[0].ending, Ending::Denied { policy: Some(p), .. } if p == "outside_in (3)"), "{:?}", f.paths[0].ending);
+    assert!(
+        matches!(&f.paths[0].ending, Ending::Denied { policy: Some(p), .. } if p == "outside_in (3)"),
+        "{:?}",
+        f.paths[0].ending
+    );
     // Out from inside: no list bound there, so the security levels decide (100 over 0), and the dynamic rule hides it behind the interface.
     let f = corelens_path::trace_run(&devices, &tcp("10.9.9.30", "203.0.113.99", 443)).forward;
     let h = &f.paths[0].hops[0];
     let fw = h.firewall.as_ref().unwrap();
-    assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Allow, Some("security level")), "{}", fw.reason);
-    assert_eq!(h.nat.iter().find(|n| n.field == "source").map(|n| n.now.as_str()), Some("203.0.113.2"), "{h:#?}");
+    assert_eq!(
+        (fw.verdict, fw.policy.as_deref()),
+        (Verdict::Allow, Some("security level")),
+        "{}",
+        fw.reason
+    );
+    assert_eq!(
+        h.nat
+            .iter()
+            .find(|n| n.field == "source")
+            .map(|n| n.now.as_str()),
+        Some("203.0.113.2"),
+        "{h:#?}"
+    );
     // The published server going out keeps its static address.
-    let h = corelens_path::trace_run(&devices, &tcp("10.9.9.20", "203.0.113.99", 443)).forward.paths[0].hops[0].clone();
-    assert_eq!(h.nat.iter().find(|n| n.field == "source").map(|n| n.now.as_str()), Some("203.0.113.20"), "{h:#?}");
+    let h = corelens_path::trace_run(&devices, &tcp("10.9.9.20", "203.0.113.99", 443))
+        .forward
+        .paths[0]
+        .hops[0]
+        .clone();
+    assert_eq!(
+        h.nat
+            .iter()
+            .find(|n| n.field == "source")
+            .map(|n| n.now.as_str()),
+        Some("203.0.113.20"),
+        "{h:#?}"
+    );
 }
 
 /// An FTD whose FMC gave its rules. Its CLI also shows the same
@@ -231,16 +415,38 @@ fn an_ftd_is_decided_by_its_fmc_rules_not_its_compiled_list() {
     let t = &mut devices[0].tables;
     // What the FTD's own CLI says: the compiled list, bound globally.
     t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", "access-list CSM_FW_ACL_ advanced permit ip any any rule-id 268434432\naccess-list CSM_FW_ACL_ extended permit ip any any\n"));
-    t.insert("fw_binding".into(), asa_rows("show_running_config_access_group", "reader:asa_access_group", "fw_binding", "access-group CSM_FW_ACL_ global\n"));
+    t.insert(
+        "fw_binding".into(),
+        asa_rows(
+            "show_running_config_access_group",
+            "reader:asa_access_group",
+            "fw_binding",
+            "access-group CSM_FW_ACL_ global\n",
+        ),
+    );
     // What its FMC says.
-    let rule = |name: &str, index: u64, action: &str, port: &str| json!({"name": name, "action": action, "enabled": true, "metadata": {"ruleIndex": index},
+    let rule = |name: &str, index: u64, action: &str, port: &str| {
+        json!({"name": name, "action": action, "enabled": true, "metadata": {"ruleIndex": index},
         "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
-        "destinationNetworks": {"objects": [{"name": "WEB-01"}]}, "destinationPorts": {"literals": [{"type": "PortLiteral", "port": port, "protocol": "6"}]}});
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]}, "destinationPorts": {"literals": [{"type": "PortLiteral", "port": port, "protocol": "6"}]}})
+    };
     let fmc_rows = |id: &str, table: &str, rows: Vec<serde_json::Value>| -> Vec<Row> {
-        normalise_all(&[table.to_string()], &rows).into_iter().map(|n| Row { command: id.into(), columns: n.columns, extra: n.extra, at: None }).collect()
+        normalise_all(&[table.to_string()], &rows)
+            .into_iter()
+            .map(|n| Row {
+                command: id.into(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            })
+            .collect()
     };
     let mut policy = t.remove("fw_policy").unwrap();
-    policy.extend(fmc_rows("fmc_access_rules", "fw_policy", fmc::policy_rows(&[rule("web-in", 1, "ALLOW", "443")], Some("BLOCK"))));
+    policy.extend(fmc_rows(
+        "fmc_access_rules",
+        "fw_policy",
+        fmc::policy_rows(&[rule("web-in", 1, "ALLOW", "443")], Some("BLOCK")),
+    ));
     t.insert("fw_policy".into(), policy);
     t.get_mut("fw_zone").unwrap().extend(fmc_rows("fmc_interfaces", "fw_zone", fmc::zone_rows(&[
         json!({"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}}),
@@ -248,10 +454,19 @@ fn an_ftd_is_decided_by_its_fmc_rules_not_its_compiled_list() {
     ])));
     let f = corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", 443)).forward;
     let fw = f.paths[0].hops[0].firewall.clone().unwrap();
-    assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Allow, Some("web-in (1)")), "{}", fw.reason);
+    assert_eq!(
+        (fw.verdict, fw.policy.as_deref()),
+        (Verdict::Allow, Some("web-in (1)")),
+        "{}",
+        fw.reason
+    );
     // The compiled list would have allowed anything; the FMC's default action blocks port 22.
     let f = corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", 22)).forward;
-    assert!(matches!(&f.paths[0].ending, Ending::Denied { policy: Some(p), .. } if p == "default action (2)"), "{:?}", f.paths[0].ending);
+    assert!(
+        matches!(&f.paths[0].ending, Ending::Denied { policy: Some(p), .. } if p == "default action (2)"),
+        "{:?}",
+        f.paths[0].ending
+    );
 }
 
 /// The ASA of `asa()` as an FTD whose FMC gave its rules, zones and
@@ -261,20 +476,51 @@ fn ftd_with(rules: &[serde_json::Value], objects: Vec<serde_json::Value>) -> Vec
     use serde_json::json;
     let mut devices = asa();
     let t = &mut devices[0].tables;
-    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", "access-list CSM_FW_ACL_ extended permit ip any any\n"));
-    t.insert("fw_binding".into(), asa_rows("show_running_config_access_group", "reader:asa_access_group", "fw_binding", "access-group CSM_FW_ACL_ global\n"));
+    t.insert(
+        "fw_policy".into(),
+        asa_rows(
+            "show_running_config_access_list",
+            "reader:asa_access_list",
+            "fw_policy",
+            "access-list CSM_FW_ACL_ extended permit ip any any\n",
+        ),
+    );
+    t.insert(
+        "fw_binding".into(),
+        asa_rows(
+            "show_running_config_access_group",
+            "reader:asa_access_group",
+            "fw_binding",
+            "access-group CSM_FW_ACL_ global\n",
+        ),
+    );
     let fmc_rows = |id: &str, table: &str, rows: Vec<serde_json::Value>| -> Vec<Row> {
-        normalise_all(&[table.to_string()], &rows).into_iter().map(|n| Row { command: id.into(), columns: n.columns, extra: n.extra, at: None }).collect()
+        normalise_all(&[table.to_string()], &rows)
+            .into_iter()
+            .map(|n| Row {
+                command: id.into(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            })
+            .collect()
     };
     let mut policy = t.remove("fw_policy").unwrap();
-    policy.extend(fmc_rows("fmc_access_rules", "fw_policy", fmc::policy_rows(rules, Some("BLOCK"))));
+    policy.extend(fmc_rows(
+        "fmc_access_rules",
+        "fw_policy",
+        fmc::policy_rows(rules, Some("BLOCK")),
+    ));
     t.insert("fw_policy".into(), policy);
     t.get_mut("fw_zone").unwrap().extend(fmc_rows("fmc_interfaces", "fw_zone", fmc::zone_rows(&[
         json!({"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}}),
         json!({"name": "GigabitEthernet0/1", "ifname": "inside", "securityZone": {"name": "INSIDE"}}),
     ])));
     // The FMC's objects take the place of the CLI's.
-    t.insert("fw_object".into(), fmc_rows("fmc_objects", "fw_object", objects));
+    t.insert(
+        "fw_object".into(),
+        fmc_rows("fmc_objects", "fw_object", objects),
+    );
     devices
 }
 
@@ -293,24 +539,52 @@ fn an_ftd_s_port_objects_are_services_with_their_ranges() {
     let objects = fmc::object_rows(
         &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
         &[],
-        &[json!({"name": "TLS-443", "protocol": "6", "port": "443"}), json!({"name": "WEB-ALT", "protocol": "6", "port": "8443-8445"})],
+        &[
+            json!({"name": "TLS-443", "protocol": "6", "port": "443"}),
+            json!({"name": "WEB-ALT", "protocol": "6", "port": "8443-8445"}),
+        ],
         &[json!({"name": "WEB-PORTS", "objects": [{"name": "TLS-443"}, {"name": "WEB-ALT"}]})],
     );
     let devices = ftd_with(&[rule], objects);
-    let decide = |port: u16| corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", port)).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let decide = |port: u16| {
+        corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", port))
+            .forward
+            .paths[0]
+            .hops[0]
+            .firewall
+            .clone()
+            .unwrap()
+    };
     for port in [443, 8443, 8444, 8445] {
         let fw = decide(port);
-        assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Allow, Some("web-in (1)")), "tcp/{port}: {}", fw.reason);
+        assert_eq!(
+            (fw.verdict, fw.policy.as_deref()),
+            (Verdict::Allow, Some("web-in (1)")),
+            "tcp/{port}: {}",
+            fw.reason
+        );
     }
     for port in [8442, 8446, 22] {
         let fw = decide(port);
-        assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Deny, Some("default action (2)")), "tcp/{port}: {}", fw.reason);
+        assert_eq!(
+            (fw.verdict, fw.policy.as_deref()),
+            (Verdict::Deny, Some("default action (2)")),
+            "tcp/{port}: {}",
+            fw.reason
+        );
     }
 }
 
 /// A flow with its source port.
 fn from_port(protocol: &str, from: &str, to: &str, source_port: Option<u16>, port: u16) -> Request {
-    Request { from: from.into(), to: to.into(), protocol: Some(protocol.into()), port: Some(port), source_port, ..Default::default() }
+    Request {
+        from: from.into(),
+        to: to.into(),
+        protocol: Some(protocol.into()),
+        port: Some(port),
+        source_port,
+        ..Default::default()
+    }
 }
 
 /// A service's source port is matched where the rule has one: an ASA's
@@ -329,20 +603,63 @@ access-list outside_in extended permit tcp any eq 5000 object WEB-01 eq 9000
 access-list outside_in extended deny ip any any
 ";
     let t = &mut devices[0].tables;
-    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
-    t.get_mut("fw_object").unwrap().extend(asa_rows("show_running_config_object_service", "textfsm:cisco_asa_show_running-config_object_service", "fw_object", "object service SYSLOG-FROM-514\n service udp source eq 514 destination eq 514\n"));
-    let decide = |devices: &[DeviceIn], r: Request| corelens_path::trace_run(devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    t.insert(
+        "fw_policy".into(),
+        asa_rows(
+            "show_running_config_access_list",
+            "reader:asa_access_list",
+            "fw_policy",
+            acl,
+        ),
+    );
+    t.get_mut("fw_object").unwrap().extend(asa_rows(
+        "show_running_config_object_service",
+        "textfsm:cisco_asa_show_running-config_object_service",
+        "fw_object",
+        "object service SYSLOG-FROM-514\n service udp source eq 514 destination eq 514\n",
+    ));
+    let decide = |devices: &[DeviceIn], r: Request| {
+        corelens_path::trace_run(devices, &r).forward.paths[0].hops[0]
+            .firewall
+            .clone()
+            .unwrap()
+    };
     let cases = [
-        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514), Verdict::Allow, "outside_in (1)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514), Verdict::Deny, "outside_in (3)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 514), Verdict::Undetermined, "outside_in (1)"),
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000), Verdict::Allow, "outside_in (2)"),
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000), Verdict::Deny, "outside_in (3)"),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514),
+            Verdict::Allow,
+            "outside_in (1)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514),
+            Verdict::Deny,
+            "outside_in (3)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", None, 514),
+            Verdict::Undetermined,
+            "outside_in (1)",
+        ),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000),
+            Verdict::Allow,
+            "outside_in (2)",
+        ),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000),
+            Verdict::Deny,
+            "outside_in (3)",
+        ),
     ];
     for (r, verdict, policy) in cases {
         let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
         let fw = decide(&devices, r);
-        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "{what}: {}", fw.reason);
+        assert_eq!(
+            (fw.verdict, fw.policy.as_deref()),
+            (verdict, Some(policy)),
+            "{what}: {}",
+            fw.reason
+        );
     }
 
     // An FTD: the FMC rule's source ports, a literal and a port object.
@@ -351,18 +668,44 @@ access-list outside_in extended deny ip any any
         "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
         "sourcePorts": {"objects": [{"name": "SYSLOG-ALT"}], "literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]},
         "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]}});
-    let objects = fmc::object_rows(&[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})], &[], &[json!({"name": "SYSLOG-ALT", "protocol": "17", "port": "1514"})], &[]);
+    let objects = fmc::object_rows(
+        &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
+        &[],
+        &[json!({"name": "SYSLOG-ALT", "protocol": "17", "port": "1514"})],
+        &[],
+    );
     let devices = ftd_with(&[rule], objects);
     let cases = [
-        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514), Verdict::Allow, "syslog-in (1)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(1514), 514), Verdict::Allow, "syslog-in (1)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514), Verdict::Deny, "default action (2)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 514), Verdict::Undetermined, "syslog-in (1)"),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514),
+            Verdict::Allow,
+            "syslog-in (1)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", Some(1514), 514),
+            Verdict::Allow,
+            "syslog-in (1)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514),
+            Verdict::Deny,
+            "default action (2)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", None, 514),
+            Verdict::Undetermined,
+            "syslog-in (1)",
+        ),
     ];
     for (r, verdict, policy) in cases {
         let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
         let fw = decide(&devices, r);
-        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "FTD {what}: {}", fw.reason);
+        assert_eq!(
+            (fw.verdict, fw.policy.as_deref()),
+            (verdict, Some(policy)),
+            "FTD {what}: {}",
+            fw.reason
+        );
     }
 }
 
@@ -382,21 +725,56 @@ fn an_ftd_rule_s_source_ports_of_another_protocol_do_not_stop_a_flow() {
         "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
         "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
         "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "443", "protocol": "6"}]}});
-    let objects = fmc::object_rows(&[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})], &[], &[], &[]);
+    let objects = fmc::object_rows(
+        &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
+        &[],
+        &[],
+        &[],
+    );
     let devices = ftd_with(&[dns, web], objects);
-    let decide = |r: Request| corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let decide = |r: Request| {
+        corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0]
+            .firewall
+            .clone()
+            .unwrap()
+    };
     let cases = [
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", None, 443), Verdict::Allow, "web-in (2)"),
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 443), Verdict::Allow, "web-in (2)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(53), 5353), Verdict::Allow, "dns-replies (1)"),
-        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 5353), Verdict::Undetermined, "dns-replies (1)"),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", None, 443),
+            Verdict::Allow,
+            "web-in (2)",
+        ),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 443),
+            Verdict::Allow,
+            "web-in (2)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", Some(53), 5353),
+            Verdict::Allow,
+            "dns-replies (1)",
+        ),
+        (
+            from_port("udp", "203.0.113.99", "203.0.113.20", None, 5353),
+            Verdict::Undetermined,
+            "dns-replies (1)",
+        ),
     ];
     for (r, verdict, policy) in cases {
         let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
         let fw = decide(r);
-        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "FTD {what}: {}", fw.reason);
+        assert_eq!(
+            (fw.verdict, fw.policy.as_deref()),
+            (verdict, Some(policy)),
+            "FTD {what}: {}",
+            fw.reason
+        );
         if fw.verdict == Verdict::Undetermined {
-            assert!(fw.reason.contains("source port was not given"), "{}", fw.reason);
+            assert!(
+                fw.reason.contains("source port was not given"),
+                "{}",
+                fw.reason
+            );
         }
     }
 }
@@ -412,20 +790,63 @@ fn an_asa_line_s_source_port_beside_a_port_group_is_matched() {
 access-list outside_in extended deny ip any any
 ";
     let t = &mut devices[0].tables;
-    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
-    t.get_mut("fw_object").unwrap().extend(asa_rows("show_running_config_object_group_service", "textfsm:cisco_asa_show_running-config_object-group_service", "fw_object", "object-group service APP-PORTS tcp\n port-object eq 9000\n"));
-    let decide = |r: Request| corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    t.insert(
+        "fw_policy".into(),
+        asa_rows(
+            "show_running_config_access_list",
+            "reader:asa_access_list",
+            "fw_policy",
+            acl,
+        ),
+    );
+    t.get_mut("fw_object").unwrap().extend(asa_rows(
+        "show_running_config_object_group_service",
+        "textfsm:cisco_asa_show_running-config_object-group_service",
+        "fw_object",
+        "object-group service APP-PORTS tcp\n port-object eq 9000\n",
+    ));
+    let decide = |r: Request| {
+        corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0]
+            .firewall
+            .clone()
+            .unwrap()
+    };
     let cases = [
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000), Verdict::Allow, "outside_in (1)"),
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000), Verdict::Deny, "outside_in (2)"),
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9001), Verdict::Deny, "outside_in (2)"),
-        (from_port("tcp", "203.0.113.99", "203.0.113.20", None, 9000), Verdict::Undetermined, "outside_in (1)"),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000),
+            Verdict::Allow,
+            "outside_in (1)",
+        ),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000),
+            Verdict::Deny,
+            "outside_in (2)",
+        ),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9001),
+            Verdict::Deny,
+            "outside_in (2)",
+        ),
+        (
+            from_port("tcp", "203.0.113.99", "203.0.113.20", None, 9000),
+            Verdict::Undetermined,
+            "outside_in (1)",
+        ),
     ];
     for (r, verdict, policy) in cases {
         let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
         let fw = decide(r);
-        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "{what}: {}", fw.reason);
-        assert!(!fw.reason.contains("not in the collected tables"), "{what}: {}", fw.reason);
+        assert_eq!(
+            (fw.verdict, fw.policy.as_deref()),
+            (verdict, Some(policy)),
+            "{what}: {}",
+            fw.reason
+        );
+        assert!(
+            !fw.reason.contains("not in the collected tables"),
+            "{what}: {}",
+            fw.reason
+        );
     }
 }
 
@@ -438,19 +859,55 @@ const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-use
 
 fn v6_router(name: &str, route: &str, nd: &str, extra: Vec<(&str, Vec<Row>)>) -> DeviceIn {
     let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string()), ("serial".to_string(), format!("FAKE{name}"))].into(), extra: Default::default(), at: None }]);
-    t.insert("route".into(), rows("cisco_ios_show_ipv6_route", "show_ipv6_route", "route", &format!("IPv6 Routing Table - default - 5 entries\n{V6_CODES}{route}")));
+    t.insert(
+        "device".into(),
+        vec![Row {
+            command: "show_version".into(),
+            columns: [
+                ("hostname".to_string(), name.to_string()),
+                ("serial".to_string(), format!("FAKE{name}")),
+            ]
+            .into(),
+            extra: Default::default(),
+            at: None,
+        }],
+    );
+    t.insert(
+        "route".into(),
+        rows(
+            "cisco_ios_show_ipv6_route",
+            "show_ipv6_route",
+            "route",
+            &format!("IPv6 Routing Table - default - 5 entries\n{V6_CODES}{route}"),
+        ),
+    );
     if !nd.is_empty() {
         t.insert("arp".into(), rows("cisco_ios_show_ipv6_neighbors", "show_ipv6_neighbors", "arp", &format!("IPv6 Address                              Age Link-layer Addr State Interface\n{nd}")));
     }
     for (k, v) in extra {
         t.entry(k.into()).or_default().extend(v);
     }
-    DeviceIn { device_id: name.to_ascii_lowercase(), host: String::new(), os: Some("cisco_ios".into()), role: Some("router".into()), prompt: format!("{name}#"), version_text: String::new(), tables: t }
+    DeviceIn {
+        device_id: name.to_ascii_lowercase(),
+        host: String::new(),
+        os: Some("cisco_ios".into()),
+        role: Some("router".into()),
+        prompt: format!("{name}#"),
+        version_text: String::new(),
+        tables: t,
+    }
 }
 
 fn hand(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
+    Row {
+        command: command.into(),
+        columns: cols
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    }
 }
 
 /// Reconstructed in IOS's own layout (the vendored fixture's), not
@@ -476,37 +933,103 @@ C   2001:DB8:B::/64 [0/0]
 L   2001:DB8:B::1/128 [0/0]
      via GigabitEthernet0/1, receive
 ";
-    let a_nd = if with_nd { "FE80::2                                     0 0000.0000.b601  REACH Gi0/1\n" } else { "" };
-    let cable = |local: &str, name: &str, port: &str| hand("show_cdp_neighbors_detail", &[("local_if", local), ("rem_sysname", name), ("rem_port_id", port), ("proto", "cdp")]);
-    let a_extra = if with_nd { vec![] } else { vec![("neighbor", vec![cable("GigabitEthernet0/1", "R6B", "GigabitEthernet0/0")])] };
+    let a_nd = if with_nd {
+        "FE80::2                                     0 0000.0000.b601  REACH Gi0/1\n"
+    } else {
+        ""
+    };
+    let cable = |local: &str, name: &str, port: &str| {
+        hand(
+            "show_cdp_neighbors_detail",
+            &[
+                ("local_if", local),
+                ("rem_sysname", name),
+                ("rem_port_id", port),
+                ("proto", "cdp"),
+            ],
+        )
+    };
+    let a_extra = if with_nd {
+        vec![]
+    } else {
+        vec![(
+            "neighbor",
+            vec![cable("GigabitEthernet0/1", "R6B", "GigabitEthernet0/0")],
+        )]
+    };
     let b_extra = vec![
-        ("interface", vec![hand("show_interfaces", &[("name", "GigabitEthernet0/0"), ("mac", "0000.0000.b601")])]),
-        ("neighbor", if with_nd { vec![] } else { vec![cable("GigabitEthernet0/0", "R6A", "GigabitEthernet0/1")] }),
+        (
+            "interface",
+            vec![hand(
+                "show_interfaces",
+                &[("name", "GigabitEthernet0/0"), ("mac", "0000.0000.b601")],
+            )],
+        ),
+        (
+            "neighbor",
+            if with_nd {
+                vec![]
+            } else {
+                vec![cable("GigabitEthernet0/0", "R6A", "GigabitEthernet0/1")]
+            },
+        ),
     ];
     vec![
         v6_router("R6A", a_routes, a_nd, a_extra),
-        v6_router("R6B", b_routes, "2001:DB8:B::10                              0 0000.0000.b610  REACH Gi0/1\n", b_extra),
+        v6_router(
+            "R6B",
+            b_routes,
+            "2001:DB8:B::10                              0 0000.0000.b610  REACH Gi0/1\n",
+            b_extra,
+        ),
     ]
 }
 
 #[test]
 fn an_ipv6_path_through_a_link_local_next_hop_by_the_neighbour_table_or_the_cable() {
     for with_nd in [true, false] {
-        let out = corelens_path::trace_run(&v6_pair(with_nd), &Request { from: "2001:db8:a::10".into(), to: "2001:db8:b::10".into(), ..Default::default() });
+        let out = corelens_path::trace_run(
+            &v6_pair(with_nd),
+            &Request {
+                from: "2001:db8:a::10".into(),
+                to: "2001:db8:b::10".into(),
+                ..Default::default()
+            },
+        );
         let f = &out.forward;
         assert_eq!(f.source.as_ref().unwrap().starts, vec!["R6A"], "{f:#?}");
         let p = &f.paths[0];
-        assert_eq!(p.hops.iter().map(|h| h.device.as_str()).collect::<Vec<_>>(), vec!["R6A", "R6B"], "{p:#?}");
+        assert_eq!(
+            p.hops.iter().map(|h| h.device.as_str()).collect::<Vec<_>>(),
+            vec!["R6A", "R6B"],
+            "{p:#?}"
+        );
         let h = &p.hops[0];
         assert_eq!(h.matched.as_ref().unwrap().prefix, "2001:db8:b::/64");
         assert_eq!(h.next_hop.as_deref(), Some("fe80::2"));
         assert_eq!(h.out_interface.as_deref(), Some("GigabitEthernet0/1"));
-        let how = if with_nd { "neighbour table" } else { "cabled to GigabitEthernet0/1" };
+        let how = if with_nd {
+            "neighbour table"
+        } else {
+            "cabled to GigabitEthernet0/1"
+        };
         assert!(h.notes.iter().any(|n| n.contains(how)), "{:?}", h.notes);
         assert_eq!(p.hops[1].next_hop_mac.as_deref(), Some("00000000b610"));
         assert!(matches!(p.ending, Ending::Delivered { .. }));
     }
     // An IPv6 destination no table holds is dropped where the table ends, not guessed.
-    let f = corelens_path::trace_run(&v6_pair(true), &Request { from: "R6A".into(), to: "2001:db8:c::1".into(), ..Default::default() }).forward;
-    assert!(matches!(&f.paths[0].ending, Ending::Dropped { at, .. } if at == "R6A"), "{:?}", f.paths[0].ending);
+    let f = corelens_path::trace_run(
+        &v6_pair(true),
+        &Request {
+            from: "R6A".into(),
+            to: "2001:db8:c::1".into(),
+            ..Default::default()
+        },
+    )
+    .forward;
+    assert!(
+        matches!(&f.paths[0].ending, Ending::Dropped { at, .. } if at == "R6A"),
+        "{:?}",
+        f.paths[0].ending
+    );
 }

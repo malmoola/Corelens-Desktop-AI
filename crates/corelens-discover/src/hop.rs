@@ -63,7 +63,13 @@ pub enum HopDialect {
 /// what an address or a host name is made of, and a user name holds nothing
 /// a command line reads as more than a word.
 pub fn check_words(user: &str, address: &str) -> Result<(), &'static str> {
-    let word = |s: &str, extra: &[char]| !s.is_empty() && s.len() <= 255 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(&c));
+    let word = |s: &str, extra: &[char]| {
+        !s.is_empty()
+            && s.len() <= 255
+            && !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
+    };
     if !word(address, &['.', '_', ':', '-']) {
         return Err("what is written as its address is not an address or a host name");
     }
@@ -134,7 +140,9 @@ impl HopError {
         match self {
             HopError::Rejected => "the next device rejected the login",
             HopError::Unreachable => "the next device could not be reached from the one before it",
-            HopError::Unresolved => "the next device's name did not resolve on the device before it",
+            HopError::Unresolved => {
+                "the next device's name did not resolve on the device before it"
+            }
             HopError::NoClient => "the device before it has no usable ssh client",
             HopError::HostKey => "the next device's host key could not be accepted",
         }
@@ -156,7 +164,10 @@ impl Hop {
     /// `from_prompt` is the trimmed prompt line of the device the `ssh`
     /// command is being run on.
     pub fn new(from_prompt: &str) -> Self {
-        Hop { from_prompt: from_prompt.trim().to_string(), ..Hop::default() }
+        Hop {
+            from_prompt: from_prompt.trim().to_string(),
+            ..Hop::default()
+        }
     }
 
     /// What to do, from everything seen since the `ssh` command was sent.
@@ -199,7 +210,11 @@ impl Hop {
         // privilege of the device it came from.
         if self.sent_password {
             let line = buffer.rsplit('\n').next().unwrap_or("").trim();
-            if !line.is_empty() && line != self.from_prompt && !asks_for_password(buffer) && crate::cli::prompt_from_line(line).is_some() {
+            if !line.is_empty()
+                && line != self.from_prompt
+                && !asks_for_password(buffer)
+                && crate::cli::prompt_from_line(line).is_some()
+            {
                 return HopAction::Landed;
             }
         }
@@ -210,11 +225,41 @@ impl Hop {
 
 /// A failure class named in the output, if any.
 fn failure_in(low: &str) -> Option<HopError> {
-    const REJECTED: &[&str] = &["permission denied", "access denied", "authentication failed", "too many authentication failures", "login incorrect"];
-    const UNREACHABLE: &[&str] = &["connection refused", "connection timed out", "no route to host", "network is unreachable", "connection closed", "operation timed out", "unable to connect"];
-    const UNRESOLVED: &[&str] = &["could not resolve", "name or service not known", "nodename nor servname", "name does not resolve"];
-    const NO_CLIENT: &[&str] = &["command not found", "ssh: not found", "unknown command", "invalid input", "% unknown", "bad command"];
-    const HOST_KEY: &[&str] = &["host key verification failed", "no matching host key", "remote host identification has changed"];
+    const REJECTED: &[&str] = &[
+        "permission denied",
+        "access denied",
+        "authentication failed",
+        "too many authentication failures",
+        "login incorrect",
+    ];
+    const UNREACHABLE: &[&str] = &[
+        "connection refused",
+        "connection timed out",
+        "no route to host",
+        "network is unreachable",
+        "connection closed",
+        "operation timed out",
+        "unable to connect",
+    ];
+    const UNRESOLVED: &[&str] = &[
+        "could not resolve",
+        "name or service not known",
+        "nodename nor servname",
+        "name does not resolve",
+    ];
+    const NO_CLIENT: &[&str] = &[
+        "command not found",
+        "ssh: not found",
+        "unknown command",
+        "invalid input",
+        "% unknown",
+        "bad command",
+    ];
+    const HOST_KEY: &[&str] = &[
+        "host key verification failed",
+        "no matching host key",
+        "remote host identification has changed",
+    ];
     if REJECTED.iter().any(|m| low.contains(m)) {
         Some(HopError::Rejected)
     } else if UNRESOLVED.iter().any(|m| low.contains(m)) {
@@ -231,16 +276,23 @@ fn failure_in(low: &str) -> Option<HopError> {
 }
 
 fn asks_to_continue(low: &str) -> bool {
-    low.contains("are you sure you want to continue connecting") || low.contains("(yes/no") || low.contains("fingerprint")
+    low.contains("are you sure you want to continue connecting")
+        || low.contains("(yes/no")
+        || low.contains("fingerprint")
 }
 
 /// The last line is a password request: it mentions a password and ends at
 /// the colon the device is waiting after.
 fn asks_for_password(buffer: &str) -> bool {
-    let Some(line) = last_nonempty(buffer) else { return false };
+    let Some(line) = last_nonempty(buffer) else {
+        return false;
+    };
     let t = line.trim_end();
     let low = t.to_ascii_lowercase();
-    (low.ends_with("password:") || low.ends_with("password: ") || low.ends_with("passphrase:") || (low.contains("password for") && t.ends_with(':')))
+    (low.ends_with("password:")
+        || low.ends_with("password: ")
+        || low.ends_with("passphrase:")
+        || (low.contains("password for") && t.ends_with(':')))
         && !low.contains("password changed")
 }
 
@@ -268,23 +320,77 @@ mod tests {
 
     #[test]
     fn only_a_name_and_an_address_are_typed_on_the_device_passed_through() {
-        for (user, address) in [("netops", "198.51.100.4"), ("LAB\\netops", "core-sw1.example.net"), ("netops@realm", "2001:db8::9"), ("svc_backup.2", "sw-1_a")] {
+        for (user, address) in [
+            ("netops", "198.51.100.4"),
+            ("LAB\\netops", "core-sw1.example.net"),
+            ("netops@realm", "2001:db8::9"),
+            ("svc_backup.2", "sw-1_a"),
+        ] {
             assert_eq!(check_words(user, address), Ok(()), "{user} {address}");
         }
-        for address in ["", "198.51.100.4; touch /tmp/x", "198.51.100.4\nreload", "198.51.100.4\r", "a b", "$(x)", "`x`", "a|b", "a&b", "a>b", "-oProxyCommand=x", "fe80::1%eth0", "a'b", "a\"b"] {
-            assert!(check_words("netops", address).unwrap_err().contains("address"), "{address:?}");
+        for address in [
+            "",
+            "198.51.100.4; touch /tmp/x",
+            "198.51.100.4\nreload",
+            "198.51.100.4\r",
+            "a b",
+            "$(x)",
+            "`x`",
+            "a|b",
+            "a&b",
+            "a>b",
+            "-oProxyCommand=x",
+            "fe80::1%eth0",
+            "a'b",
+            "a\"b",
+        ] {
+            assert!(
+                check_words("netops", address)
+                    .unwrap_err()
+                    .contains("address"),
+                "{address:?}"
+            );
         }
-        for user in ["", "netops; reboot", "net ops", "-oProxyCommand=x", "a\nb", "a$b", "a`b", "a'b", "a|b"] {
-            assert!(check_words(user, "198.51.100.4").unwrap_err().contains("user name"), "{user:?}");
+        for user in [
+            "",
+            "netops; reboot",
+            "net ops",
+            "-oProxyCommand=x",
+            "a\nb",
+            "a$b",
+            "a`b",
+            "a'b",
+            "a|b",
+        ] {
+            assert!(
+                check_words(user, "198.51.100.4")
+                    .unwrap_err()
+                    .contains("user name"),
+                "{user:?}"
+            );
         }
     }
 
     #[test]
     fn each_platform_spells_the_ssh_command_its_own_way() {
-        assert_eq!(HopDialect::UserAtHost.ssh_command("admin", "10.0.0.9"), "ssh admin@10.0.0.9");
-        assert_eq!(HopDialect::CiscoDashL.ssh_command("admin", "10.0.0.9"), "ssh -l admin 10.0.0.9");
-        assert_eq!(HopDialect::FortiOs.ssh_command("admin", "10.0.0.9"), "execute ssh admin@10.0.0.9");
-        for d in [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs] {
+        assert_eq!(
+            HopDialect::UserAtHost.ssh_command("admin", "10.0.0.9"),
+            "ssh admin@10.0.0.9"
+        );
+        assert_eq!(
+            HopDialect::CiscoDashL.ssh_command("admin", "10.0.0.9"),
+            "ssh -l admin 10.0.0.9"
+        );
+        assert_eq!(
+            HopDialect::FortiOs.ssh_command("admin", "10.0.0.9"),
+            "execute ssh admin@10.0.0.9"
+        );
+        for d in [
+            HopDialect::OpenSsh,
+            HopDialect::UserAtHost,
+            HopDialect::CiscoDashL,
+            HopDialect::FortiOs,
+        ] {
             assert_eq!(d.exit_command(), "exit");
         }
     }
@@ -296,20 +402,38 @@ mod tests {
         assert_eq!(hop_dialect_for(Family::Cumulus), Some(HopDialect::OpenSsh));
         assert_eq!(hop_dialect_for(Family::Sonic), Some(HopDialect::OpenSsh));
         assert_eq!(hop_dialect_for(Family::Vyatta), Some(HopDialect::OpenSsh));
-        assert_eq!(hop_dialect_for(Family::CiscoIos), Some(HopDialect::CiscoDashL));
-        assert_eq!(hop_dialect_for(Family::CiscoNxOs), Some(HopDialect::CiscoDashL));
+        assert_eq!(
+            hop_dialect_for(Family::CiscoIos),
+            Some(HopDialect::CiscoDashL)
+        );
+        assert_eq!(
+            hop_dialect_for(Family::CiscoNxOs),
+            Some(HopDialect::CiscoDashL)
+        );
         assert_eq!(hop_dialect_for(Family::FortiOs), Some(HopDialect::FortiOs));
-        assert_eq!(hop_dialect_for(Family::AristaEos), Some(HopDialect::UserAtHost));
-        assert_eq!(hop_dialect_for(Family::ArubaOsCx), Some(HopDialect::UserAtHost));
+        assert_eq!(
+            hop_dialect_for(Family::AristaEos),
+            Some(HopDialect::UserAtHost)
+        );
+        assert_eq!(
+            hop_dialect_for(Family::ArubaOsCx),
+            Some(HopDialect::UserAtHost)
+        );
         assert_eq!(hop_dialect_for(Family::Junos), Some(HopDialect::UserAtHost));
-        assert_eq!(hop_dialect_for(Family::ArubaOsSwitch), Some(HopDialect::UserAtHost));
+        assert_eq!(
+            hop_dialect_for(Family::ArubaOsSwitch),
+            Some(HopDialect::UserAtHost)
+        );
         assert_eq!(hop_dialect_for(Family::PanOs), Some(HopDialect::UserAtHost));
         assert_eq!(hop_dialect_for(Family::Dell), Some(HopDialect::UserAtHost));
         // A wireless controller is not a transit device.
         assert_eq!(hop_dialect_for(Family::AireOs), None);
         assert_eq!(hop_dialect_for(Family::ArubaController), None);
         // An unrecognised CLI gets the most permissive network form.
-        assert_eq!(hop_dialect_for(Family::Generic), Some(HopDialect::UserAtHost));
+        assert_eq!(
+            hop_dialect_for(Family::Generic),
+            Some(HopDialect::UserAtHost)
+        );
     }
 
     /// A real capture: ssh from one switch to another. The
@@ -325,7 +449,12 @@ mod tests {
         assert_eq!(a, HopAction::SendPassword);
         // Still reading: last login lines, then the 6200's prompt.
         assert_eq!(h.advance("Last login: 2026-10-06 17:13:33\nUser \"netops\" has logged in 7 times in the past 30 days\n"), HopAction::Wait);
-        assert_eq!(h.advance("Last login: 2026-10-06 17:13:33\nUser \"netops\" has logged in 7 times\ncx-1# "), HopAction::Landed);
+        assert_eq!(
+            h.advance(
+                "Last login: 2026-10-06 17:13:33\nUser \"netops\" has logged in 7 times\ncx-1# "
+            ),
+            HopAction::Landed
+        );
     }
 
     /// A banner is not a prompt. A line of it that ends in `#`, `>`, `$` or
@@ -335,13 +464,21 @@ mod tests {
     #[test]
     fn a_banner_line_that_ends_like_a_prompt_is_not_a_landing() {
         let mut h = Hop::new("SW1#");
-        assert_eq!(h.advance("admin@10.0.0.9's password: "), HopAction::SendPassword);
+        assert_eq!(
+            h.advance("admin@10.0.0.9's password: "),
+            HopAction::SendPassword
+        );
         let frame = "#".repeat(30);
         // The banner, whole, in a read of its own: the prompt has not come yet.
-        let banner = format!("\n{frame}\n<<< WARNING >>>\nDisk usage: 45%\nAuthorised use only #\n{frame}\n");
+        let banner = format!(
+            "\n{frame}\n<<< WARNING >>>\nDisk usage: 45%\nAuthorised use only #\n{frame}\n"
+        );
         assert_eq!(h.advance(&banner), HopAction::Wait);
         // Nor on a line of it that the read happened to end inside.
-        assert_eq!(h.advance(&format!("\n{frame}\nDisk usage: 45%")), HopAction::Wait);
+        assert_eq!(
+            h.advance(&format!("\n{frame}\nDisk usage: 45%")),
+            HopAction::Wait
+        );
         assert_eq!(h.advance(&format!("\n{frame}")), HopAction::Wait);
         // The prompt, when it is drawn, is the landing.
         assert_eq!(h.advance(&format!("{banner}cx-1# ")), HopAction::Landed);
@@ -351,16 +488,25 @@ mod tests {
     fn a_key_login_with_no_fingerprint_prompt_still_lands() {
         let mut h = Hop::new("admin@core:~$");
         // StrictHostKeyChecking=no: no question, straight to the password.
-        assert_eq!(h.advance("admin@10.0.0.9's password: "), HopAction::SendPassword);
+        assert_eq!(
+            h.advance("admin@10.0.0.9's password: "),
+            HopAction::SendPassword
+        );
         assert_eq!(h.advance("leaf01:~$ "), HopAction::Landed);
     }
 
     #[test]
     fn returning_to_the_same_prompt_is_not_a_landing() {
         let mut h = Hop::new("netops@leaf-b02:mgmt:~$");
-        assert_eq!(h.advance("netops@198.51.100.4's password: "), HopAction::SendPassword);
+        assert_eq!(
+            h.advance("netops@198.51.100.4's password: "),
+            HopAction::SendPassword
+        );
         // A wrong password drops back to the switch's own prompt.
-        assert_eq!(h.advance("Permission denied, please try again.\nnetops@leaf-b02:mgmt:~$ "), HopAction::Failed(HopError::Rejected));
+        assert_eq!(
+            h.advance("Permission denied, please try again.\nnetops@leaf-b02:mgmt:~$ "),
+            HopAction::Failed(HopError::Rejected)
+        );
     }
 
     #[test]
@@ -369,17 +515,41 @@ mod tests {
             let mut h = Hop::new("sw#");
             h.advance(s)
         };
-        assert_eq!(f("ssh: connect to host 10.0.0.9 port 22: Connection refused"), HopAction::Failed(HopError::Unreachable));
-        assert_eq!(f("ssh: connect to host 10.0.0.9 port 22: Connection timed out"), HopAction::Failed(HopError::Unreachable));
-        assert_eq!(f("ssh: Could not resolve hostname leaf99: Name or service not known"), HopAction::Failed(HopError::Unresolved));
-        assert_eq!(f("-bash: ssh: command not found"), HopAction::Failed(HopError::NoClient));
-        assert_eq!(f("% Unknown command or computer name"), HopAction::Failed(HopError::NoClient));
-        assert_eq!(f("Host key verification failed."), HopAction::Failed(HopError::HostKey));
-        assert_eq!(f("netops@host: Permission denied (publickey,password)."), HopAction::Failed(HopError::Rejected));
+        assert_eq!(
+            f("ssh: connect to host 10.0.0.9 port 22: Connection refused"),
+            HopAction::Failed(HopError::Unreachable)
+        );
+        assert_eq!(
+            f("ssh: connect to host 10.0.0.9 port 22: Connection timed out"),
+            HopAction::Failed(HopError::Unreachable)
+        );
+        assert_eq!(
+            f("ssh: Could not resolve hostname leaf99: Name or service not known"),
+            HopAction::Failed(HopError::Unresolved)
+        );
+        assert_eq!(
+            f("-bash: ssh: command not found"),
+            HopAction::Failed(HopError::NoClient)
+        );
+        assert_eq!(
+            f("% Unknown command or computer name"),
+            HopAction::Failed(HopError::NoClient)
+        );
+        assert_eq!(
+            f("Host key verification failed."),
+            HopAction::Failed(HopError::HostKey)
+        );
+        assert_eq!(
+            f("netops@host: Permission denied (publickey,password)."),
+            HopAction::Failed(HopError::Rejected)
+        );
         // A failure beats an otherwise-landable prompt in the same buffer.
         let mut h = Hop::new("sw#");
         h.advance("sw# x");
-        assert_eq!(h.advance("Permission denied\nsw# "), HopAction::Failed(HopError::Rejected));
+        assert_eq!(
+            h.advance("Permission denied\nsw# "),
+            HopAction::Failed(HopError::Rejected)
+        );
     }
 
     #[test]
@@ -391,6 +561,8 @@ mod tests {
         assert!(!prompt("netops@198.51.100.4's password:"));
         assert!(prompt("cx-1# "));
         assert!(prompt("netops@leaf-b02:mgmt:~$"));
-        assert!(!prompt("Please read the following carefully before you continue #"));
+        assert!(!prompt(
+            "Please read the following carefully before you continue #"
+        ));
     }
 }

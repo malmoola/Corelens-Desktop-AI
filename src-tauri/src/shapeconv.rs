@@ -144,12 +144,19 @@ fn tags<'a>(svg: &'a str, tag: &str) -> Vec<&'a str> {
     while let Some(rel) = svg[i..].find(&open) {
         let start = i + rel;
         // "<path" must not match "<pattern".
-        let after = svg.as_bytes().get(start + open.len()).copied().unwrap_or(b'>');
+        let after = svg
+            .as_bytes()
+            .get(start + open.len())
+            .copied()
+            .unwrap_or(b'>');
         if after.is_ascii_alphanumeric() {
             i = start + open.len();
             continue;
         }
-        let end = svg[start..].find('>').map(|p| start + p + 1).unwrap_or(svg.len());
+        let end = svg[start..]
+            .find('>')
+            .map(|p| start + p + 1)
+            .unwrap_or(svg.len());
         out.push(&svg[start..end]);
         i = end;
     }
@@ -186,9 +193,7 @@ pub fn crop_to_content(svg: &str) -> Option<String> {
             let r = parse(attr(t, "r"))
                 .or_else(|| parse(attr(t, "rx")))
                 .or_else(|| parse(attr(t, "ry")));
-            if let (Some(cx), Some(cy), Some(r)) =
-                (parse(attr(t, "cx")), parse(attr(t, "cy")), r)
-            {
+            if let (Some(cx), Some(cy), Some(r)) = (parse(attr(t, "cx")), parse(attr(t, "cy")), r) {
                 pts.push((cx - r, cy - r));
                 pts.push((cx + r, cy + r));
             }
@@ -208,8 +213,12 @@ pub fn crop_to_content(svg: &str) -> Option<String> {
     if pts.is_empty() {
         return None;
     }
-    let (mut min_x, mut min_y, mut max_x, mut max_y) =
-        (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for (x, y) in pts {
         min_x = min_x.min(x);
         min_y = min_y.min(y);
@@ -273,10 +282,7 @@ pub fn normalize_images(svg: &str) -> String {
         let mut fixed = t.to_string();
         for (name, v) in [("x", x), ("y", y), ("width", w), ("height", h)] {
             if let Some(old) = attr(&fixed, name) {
-                fixed = fixed.replace(
-                    &format!("{name}=\"{old}\""),
-                    &format!("{name}=\"{v}\""),
-                );
+                fixed = fixed.replace(&format!("{name}=\"{old}\""), &format!("{name}=\"{v}\""));
             }
         }
         fixed = fixed.replacen("<image", &format!("<image{flip}"), 1);
@@ -292,7 +298,10 @@ pub fn strip_cruft(svg: &str) -> String {
     let mut s = svg.to_string();
     for open in ["<?xml", "<!DOCTYPE"] {
         while let Some(start) = s.find(open) {
-            let end = s[start..].find('>').map(|p| start + p + 1).unwrap_or(s.len());
+            let end = s[start..]
+                .find('>')
+                .map(|p| start + p + 1)
+                .unwrap_or(s.len());
             s.replace_range(start..end, "");
         }
     }
@@ -302,11 +311,19 @@ pub fn strip_cruft(svg: &str) -> String {
         let mut i = 0usize;
         while let Some(rel) = s[i..].find("<defs") {
             let start = i + rel;
-            let open_end = s[start..].find('>').map(|p| start + p + 1).unwrap_or(s.len());
+            let open_end = s[start..]
+                .find('>')
+                .map(|p| start + p + 1)
+                .unwrap_or(s.len());
             let head = &s[start..open_end];
-            let boiler = ["ClipPathGroup", "EmbeddedBulletChars", "TextShapeIndex", "BackgroundShapes"]
-                .iter()
-                .any(|k| attr(head, "class").is_some_and(|c| c.contains(k)));
+            let boiler = [
+                "ClipPathGroup",
+                "EmbeddedBulletChars",
+                "TextShapeIndex",
+                "BackgroundShapes",
+            ]
+            .iter()
+            .any(|k| attr(head, "class").is_some_and(|c| c.contains(k)));
             if boiler {
                 // A self-closing `<defs .../>` (soffice writes one
                 // per page, content or not) has no `</defs>` of its own —
@@ -341,7 +358,10 @@ pub fn strip_cruft(svg: &str) -> String {
     let mut i = 0usize;
     while let Some(rel) = s[i..].find("<g ") {
         let start = i + rel;
-        let end = s[start..].find('>').map(|p| start + p + 1).unwrap_or(s.len());
+        let end = s[start..]
+            .find('>')
+            .map(|p| start + p + 1)
+            .unwrap_or(s.len());
         let tag = &s[start..end];
         if attr(tag, "clip-path").is_some() && !tag.contains("id=") {
             let replacement = if tag.ends_with("/>") { "" } else { "<g>" };
@@ -402,12 +422,19 @@ impl System {
 /// Finder a short `PATH` with neither LibreOffice's folder nor Homebrew's
 /// in it, and LibreOffice's installer for Windows adds nothing to `PATH`:
 /// asked for by bare name, an installed converter was reported missing.
-fn usual_places(system: System, name: &str, home: Option<&Path>, program_folders: &[PathBuf]) -> Vec<PathBuf> {
+fn usual_places(
+    system: System,
+    name: &str,
+    home: Option<&Path>,
+    program_folders: &[PathBuf],
+) -> Vec<PathBuf> {
     let mut places = Vec::new();
     match system {
         System::Mac => {
             if name == "soffice" {
-                places.push(PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS/soffice"));
+                places.push(PathBuf::from(
+                    "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+                ));
                 if let Some(home) = home {
                     places.push(home.join("Applications/LibreOffice.app/Contents/MacOS/soffice"));
                 }
@@ -419,7 +446,12 @@ fn usual_places(system: System, name: &str, home: Option<&Path>, program_folders
         System::Windows => {
             if name == "soffice" {
                 for folder in program_folders {
-                    places.push(folder.join("LibreOffice").join("program").join("soffice.exe"));
+                    places.push(
+                        folder
+                            .join("LibreOffice")
+                            .join("program")
+                            .join("soffice.exe"),
+                    );
                 }
             }
         }
@@ -431,21 +463,36 @@ fn usual_places(system: System, name: &str, home: Option<&Path>, program_folders
 /// What to start for `name`: the name itself where the system finds it by
 /// name, else the first of its usual places that holds it, else the name
 /// again, so that what failed to start is said by the name a person knows.
-fn choose_program(name: &str, found_by_name: bool, places: &[PathBuf], holds: &dyn Fn(&Path) -> bool) -> PathBuf {
+fn choose_program(
+    name: &str,
+    found_by_name: bool,
+    places: &[PathBuf],
+    holds: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
     if found_by_name {
         return PathBuf::from(name);
     }
-    places.iter().find(|p| holds(p)).cloned().unwrap_or_else(|| PathBuf::from(name))
+    places
+        .iter()
+        .find(|p| holds(p))
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// Whether a program of this name is in one of the folders of `PATH`.
 fn found_by_name(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else { return false };
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
     // What `Command` would start for a bare name: on Windows that is
     // `name.exe` and nothing else, so a file called just `name` there (a
     // shell wrapper for another shell) is not it and must not hide the
     // installed program.
-    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     std::env::split_paths(&path).any(|folder| folder.join(&file).is_file())
 }
 
@@ -460,7 +507,11 @@ pub const BUNDLED_VISIO_FOLDER: &str = "visio";
 fn bundled_place(system: System, name: &str, exe_dir: Option<&Path>) -> Option<PathBuf> {
     let exe_dir = exe_dir?;
     match system {
-        System::Windows if visio_tool_name(name) => Some(exe_dir.join(BUNDLED_VISIO_FOLDER).join(format!("{name}.exe"))),
+        System::Windows if visio_tool_name(name) => Some(
+            exe_dir
+                .join(BUNDLED_VISIO_FOLDER)
+                .join(format!("{name}.exe")),
+        ),
         _ => None,
     }
 }
@@ -475,13 +526,24 @@ fn visio_tool_name(name: &str) -> bool {
 /// finds by name, else one in its usual places.
 pub fn program(name: &str) -> PathBuf {
     let system = System::this();
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     if let Some(bundled) = bundled_place(system, name, exe_dir.as_deref()).filter(|p| p.is_file()) {
         return bundled;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let folders: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
-    choose_program(name, found_by_name(name), &usual_places(system, name, home.as_deref(), &folders), &|p| p.is_file())
+    let folders: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
+    choose_program(
+        name,
+        found_by_name(name),
+        &usual_places(system, name, home.as_deref(), &folders),
+        &|p| p.is_file(),
+    )
 }
 
 /// A command for a converter that opens no window of its own: a console
@@ -573,7 +635,9 @@ pub fn split_visio_xhtml(xhtml: &str) -> Vec<String> {
     let mut i = 0usize;
     while let Some(rel) = xhtml[i..].find("<svg:svg") {
         let start = i + rel;
-        let Some(endrel) = xhtml[start..].find("</svg:svg>") else { break };
+        let Some(endrel) = xhtml[start..].find("</svg:svg>") else {
+            break;
+        };
         let end = start + endrel + "</svg:svg>".len();
         let block = &xhtml[start..end];
         out.push(
@@ -598,19 +662,31 @@ pub fn convert_visio(path: &Path) -> Result<Vec<String>, String> {
     let copy = (cfg!(windows) && !path.to_string_lossy().is_ascii()).then(|| {
         let dir = unique_work_dir("corelens-visio");
         let _ = std::fs::create_dir_all(&dir);
-        (dir.clone(), dir.join(format!("stencil.{}", ext.to_ascii_lowercase())))
+        (
+            dir.clone(),
+            dir.join(format!("stencil.{}", ext.to_ascii_lowercase())),
+        )
     });
     if let Some((_, plain)) = &copy {
         std::fs::copy(path, plain).map_err(|e| format!("could not be copied to be read: {e}"))?;
     }
-    let read = copy.as_ref().map(|(_, plain)| plain.as_path()).unwrap_or(path);
-    let out = quiet_command(program(tool)).arg(read).stdin(std::process::Stdio::null()).output();
+    let read = copy
+        .as_ref()
+        .map(|(_, plain)| plain.as_path())
+        .unwrap_or(path);
+    let out = quiet_command(program(tool))
+        .arg(read)
+        .stdin(std::process::Stdio::null())
+        .output();
     if let Some((dir, _)) = &copy {
         let _ = std::fs::remove_dir_all(dir);
     }
     let out = out.map_err(|e| format!("{tool} failed to start: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{tool}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "{tool}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let xhtml = String::from_utf8_lossy(&out.stdout);
     let svgs = split_visio_xhtml(&xhtml);
@@ -664,7 +740,9 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
             } else {
                 continue;
             };
-            let Some((_, b64)) = href.split_once("base64,") else { continue };
+            let Some((_, b64)) = href.split_once("base64,") else {
+                continue;
+            };
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
                 continue;
             };
@@ -676,7 +754,17 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
             ) else {
                 continue;
             };
-            found.push(EmbeddedImage { master, tag: t.to_string(), href: href.clone(), ext, x, y, width, height, bytes });
+            found.push(EmbeddedImage {
+                master,
+                tag: t.to_string(),
+                href: href.clone(),
+                ext,
+                x,
+                y,
+                width,
+                height,
+                bytes,
+            });
         }
     }
     // Windows draws a metafile itself: each becomes a PNG in the same box,
@@ -689,7 +777,10 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
             let (w, h) = crate::metafile::pixel_size(item.width, item.height);
             match crate::metafile::render_png(&item.bytes, item.ext, w, h) {
                 Some(png) => {
-                    let picture = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+                    let picture = format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(png)
+                    );
                     let drawn = item.tag.replacen(&item.href, &picture, 1);
                     svgs[item.master] = svgs[item.master].replacen(&item.tag, &drawn, 1);
                     None
@@ -714,15 +805,25 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
     let mut out = svgs;
     for (i, item) in found.iter().enumerate() {
         let stem = format!("m{i}");
-        let Some(svg_path) =
-            produced.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()))
+        let Some(svg_path) = produced
+            .iter()
+            .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()))
         else {
             continue;
         };
-        let Ok(raw) = std::fs::read_to_string(svg_path) else { continue };
-        let Some(tidied) = tidy_converted(&raw) else { continue };
-        let Some(vb) = attr(svg_open_tag(&tidied), "viewBox") else { continue };
-        let nums: Vec<f64> = vb.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let Ok(raw) = std::fs::read_to_string(svg_path) else {
+            continue;
+        };
+        let Some(tidied) = tidy_converted(&raw) else {
+            continue;
+        };
+        let Some(vb) = attr(svg_open_tag(&tidied), "viewBox") else {
+            continue;
+        };
+        let nums: Vec<f64> = vb
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
         if nums.len() != 4 || nums[2] == 0.0 || nums[3] == 0.0 {
             continue;
         }
@@ -730,7 +831,9 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
         let (sx, sy) = (item.width / vw, item.height / vh);
         let (tx, ty) = (item.x - vx * sx, item.y - vy * sy);
         let open_end = tidied.find('>').map(|p| p + 1).unwrap_or(0);
-        let inner = tidied[open_end..].strip_suffix("</svg>").unwrap_or(&tidied[open_end..]);
+        let inner = tidied[open_end..]
+            .strip_suffix("</svg>")
+            .unwrap_or(&tidied[open_end..]);
         // The scale and offset are baked into every coordinate rather than
         // left as a wrapping `<g transform>`: crop_to_content, which runs on
         // this master again right after, reads path/rect/image coordinates
@@ -749,7 +852,9 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
 /// `font-size`. `None` when the tag has no such attribute.
 fn map_attr(tag: &str, name: &str, scale: f64, shift: f64) -> Option<(String, String)> {
     let raw = attr(tag, name)?;
-    let split = raw.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(raw.len());
+    let split = raw
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(raw.len());
     let (num, unit) = raw.split_at(split);
     let v: f64 = num.parse().ok()?;
     Some((raw.clone(), format!("{}{unit}", v * scale + shift)))
@@ -774,14 +879,46 @@ fn affine_transform(svg: &str, sx: f64, sy: f64, tx: f64, ty: f64) -> String {
         }
     }
     let by_tag: &[(&str, &[AttrScale])] = &[
-        ("rect", &[("x", sx, tx), ("y", sy, ty), ("width", sx, 0.0), ("height", sy, 0.0)]),
-        ("image", &[("x", sx, tx), ("y", sy, ty), ("width", sx, 0.0), ("height", sy, 0.0)]),
+        (
+            "rect",
+            &[
+                ("x", sx, tx),
+                ("y", sy, ty),
+                ("width", sx, 0.0),
+                ("height", sy, 0.0),
+            ],
+        ),
+        (
+            "image",
+            &[
+                ("x", sx, tx),
+                ("y", sy, ty),
+                ("width", sx, 0.0),
+                ("height", sy, 0.0),
+            ],
+        ),
         (
             "tspan",
-            &[("x", sx, tx), ("y", sy, ty), ("font-size", (sx + sy) / 2.0, 0.0), ("textLength", sx, 0.0)],
+            &[
+                ("x", sx, tx),
+                ("y", sy, ty),
+                ("font-size", (sx + sy) / 2.0, 0.0),
+                ("textLength", sx, 0.0),
+            ],
         ),
-        ("circle", &[("cx", sx, tx), ("cy", sy, ty), ("r", (sx + sy) / 2.0, 0.0)]),
-        ("ellipse", &[("cx", sx, tx), ("cy", sy, ty), ("rx", sx, 0.0), ("ry", sy, 0.0)]),
+        (
+            "circle",
+            &[("cx", sx, tx), ("cy", sy, ty), ("r", (sx + sy) / 2.0, 0.0)],
+        ),
+        (
+            "ellipse",
+            &[
+                ("cx", sx, tx),
+                ("cy", sy, ty),
+                ("rx", sx, 0.0),
+                ("ry", sy, 0.0),
+            ],
+        ),
     ];
     for (tagname, attrs) in by_tag {
         let snapshot = out.clone();
@@ -789,7 +926,8 @@ fn affine_transform(svg: &str, sx: f64, sy: f64, tx: f64, ty: f64) -> String {
             let mut fixed = t.to_string();
             for (name, scale, shift) in *attrs {
                 if let Some((old, new)) = map_attr(t, name, *scale, *shift) {
-                    fixed = fixed.replace(&format!("{name}=\"{old}\""), &format!("{name}=\"{new}\""));
+                    fixed =
+                        fixed.replace(&format!("{name}=\"{old}\""), &format!("{name}=\"{new}\""));
                 }
             }
             out = out.replace(t, &fixed);
@@ -910,7 +1048,9 @@ pub fn soffice_available() -> bool {
     }
     static FOUND: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     // Held across the probe: those who ask at once get the one answer.
-    let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     *found = remembering_a_yes(*found, || {
         let profile = unique_profile_dir();
         let _ = std::fs::create_dir_all(&profile);
@@ -956,7 +1096,9 @@ fn file_url(path: &Path) -> String {
     }
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'_' | b'.' | b'~' => url.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'_' | b'.' | b'~' => {
+                url.push(byte as char)
+            }
             other => url.push_str(&format!("%{other:02X}")),
         }
     }
@@ -985,7 +1127,9 @@ pub fn soffice_args(profile: &Path, out_dir: &Path, files: &[PathBuf]) -> Vec<st
         let absolute = if f.is_absolute() {
             f.clone()
         } else {
-            std::env::current_dir().map(|d| d.join(f)).unwrap_or_else(|_| f.clone())
+            std::env::current_dir()
+                .map(|d| d.join(f))
+                .unwrap_or_else(|_| f.clone())
         };
         args.push(absolute.into_os_string());
     }
@@ -1001,7 +1145,9 @@ pub fn convert_batch(files: &[PathBuf], out_dir: &Path) -> Result<Vec<PathBuf>, 
     let _ = std::fs::create_dir_all(&profile);
     let mut cmd = quiet_command(program("soffice"));
     cmd.args(soffice_args(&profile, out_dir, files));
-    let result = cmd.output().map_err(|e| format!("soffice failed to start: {e}"));
+    let result = cmd
+        .output()
+        .map_err(|e| format!("soffice failed to start: {e}"));
     let produced: Vec<PathBuf> = files
         .iter()
         .filter_map(|f| {
@@ -1020,7 +1166,10 @@ pub fn convert_batch(files: &[PathBuf], out_dir: &Path) -> Result<Vec<PathBuf>, 
     if produced.is_empty() && !files.is_empty() {
         let said = complaint(&output);
         return Err(match said {
-            Some(said) => format!("LibreOffice converted none of {} file(s): {said}", files.len()),
+            Some(said) => format!(
+                "LibreOffice converted none of {} file(s): {said}",
+                files.len()
+            ),
             None => format!(
                 "LibreOffice converted none of {} file(s) and said nothing about why",
                 files.len()
@@ -1073,7 +1222,12 @@ fn unique_profile_dir() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("corelens-soffice-{}-{}-{}", std::process::id(), n, nanos))
+    std::env::temp_dir().join(format!(
+        "corelens-soffice-{}-{}-{}",
+        std::process::id(),
+        n,
+        nanos
+    ))
 }
 
 /// The full treatment for one LibreOffice-made SVG: cruft off, bitmaps made
@@ -1093,15 +1247,28 @@ mod tests {
         // asserting a Unix shape.
         let already = std::env::temp_dir().join("--other.wmf");
         let out = std::env::temp_dir().join("out");
-        let args = super::soffice_args(std::path::Path::new("profile"), &out, &["--odd.emf".into(), already.clone()]);
+        let args = super::soffice_args(
+            std::path::Path::new("profile"),
+            &out,
+            &["--odd.emf".into(), already.clone()],
+        );
         let files: Vec<PathBuf> = args[6..].iter().map(PathBuf::from).collect();
         assert_eq!(files.len(), 2);
         assert!(files[0].is_absolute(), "{files:?}");
         assert!(files[0].ends_with("--odd.emf"), "{files:?}");
-        assert_eq!(files[1], already, "an absolute path is passed through unchanged");
+        assert_eq!(
+            files[1], already,
+            "an absolute path is passed through unchanged"
+        );
         assert!(files.iter().all(|f| !f.to_string_lossy().starts_with('-')));
-        let flags: Vec<String> = args[1..6].iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(flags[..4], ["--headless", "--convert-to", "svg", "--outdir"]);
+        let flags: Vec<String> = args[1..6]
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            flags[..4],
+            ["--headless", "--convert-to", "svg", "--outdir"]
+        );
         assert_eq!(PathBuf::from(&flags[4]), out);
     }
 
@@ -1121,10 +1288,11 @@ mod tests {
     #[test]
     fn asking_whether_soffice_exists_from_many_threads_gives_one_answer() {
         let answers: Vec<bool> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8)
-                .map(|_| scope.spawn(soffice_available))
-                .collect();
-            handles.into_iter().map(|h| h.join().expect("thread")).collect()
+            let handles: Vec<_> = (0..8).map(|_| scope.spawn(soffice_available)).collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("thread"))
+                .collect()
         });
         assert_eq!(answers.len(), 8);
         assert!(
@@ -1157,11 +1325,20 @@ mod tests {
             Ok(produced) => {
                 // If this LibreOffice does draw something from it, the batch
                 // did not fail and there is nothing to report.
-                assert!(!produced.is_empty(), "an empty batch must not come back as success");
+                assert!(
+                    !produced.is_empty(),
+                    "an empty batch must not come back as success"
+                );
             }
             Err(why) => {
-                assert!(why.contains("LibreOffice"), "the failure must name who failed: {why}");
-                assert!(!why.contains("could not draw it"), "that blames the file: {why}");
+                assert!(
+                    why.contains("LibreOffice"),
+                    "the failure must name who failed: {why}"
+                );
+                assert!(
+                    !why.contains("could not draw it"),
+                    "that blames the file: {why}"
+                );
             }
         }
     }
@@ -1178,7 +1355,10 @@ mod tests {
             Some("Error: source file could not be loaded"),
         );
         // It uses whichever stream it felt like.
-        assert_eq!(complaint(&out("", "convert failed")).as_deref(), Some("convert failed"));
+        assert_eq!(
+            complaint(&out("", "convert failed")).as_deref(),
+            Some("convert failed")
+        );
         assert_eq!(complaint(&out("   \n\n", "  ")), None);
     }
 
@@ -1199,7 +1379,10 @@ mod tests {
     fn two_conversions_at_once_do_not_share_a_working_directory() {
         let a = unique_work_dir("corelens-conv");
         let b = unique_work_dir("corelens-conv");
-        assert_ne!(a, b, "two scans would share one directory and delete each other's output");
+        assert_ne!(
+            a, b,
+            "two scans would share one directory and delete each other's output"
+        );
 
         std::fs::create_dir_all(&a).expect("a");
         std::fs::create_dir_all(&b).expect("b");
@@ -1218,13 +1401,22 @@ mod tests {
     #[test]
     fn working_directories_are_distinct_across_threads() {
         let dirs: Vec<std::path::PathBuf> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..16).map(|_| scope.spawn(|| unique_work_dir("corelens-conv"))).collect();
-            handles.into_iter().map(|h| h.join().expect("thread")).collect()
+            let handles: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| unique_work_dir("corelens-conv")))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("thread"))
+                .collect()
         });
         let mut unique = dirs.clone();
         unique.sort();
         unique.dedup();
-        assert_eq!(unique.len(), dirs.len(), "two threads were handed the same directory");
+        assert_eq!(
+            unique.len(),
+            dirs.len(),
+            "two threads were handed the same directory"
+        );
     }
 
     #[test]
@@ -1238,7 +1430,10 @@ mod tests {
         let arg = profile_arg(&a);
         assert!(arg.starts_with("-env:UserInstallation=file:///"), "{arg}");
         // The folder's own name closes it, on a system of either separator.
-        assert!(arg.ends_with(a.file_name().and_then(|n| n.to_str()).expect("a name")), "{arg}");
+        assert!(
+            arg.ends_with(a.file_name().and_then(|n| n.to_str()).expect("a name")),
+            "{arg}"
+        );
         assert!(!arg.contains('\\'), "a URL has no backslash: {arg}");
     }
 
@@ -1264,12 +1459,26 @@ mod tests {
 
     #[test]
     fn a_profile_folder_is_given_as_a_file_url_on_every_system() {
-        assert_eq!(file_url(Path::new("/tmp/corelens-soffice-1-2-3")), "file:///tmp/corelens-soffice-1-2-3");
+        assert_eq!(
+            file_url(Path::new("/tmp/corelens-soffice-1-2-3")),
+            "file:///tmp/corelens-soffice-1-2-3"
+        );
         // Windows: the drive is not a host, and the separators are slashes.
-        assert_eq!(file_url(Path::new(r"C:\Users\example\AppData\Local\Temp\corelens-soffice-1-2-3")), "file:///C:/Users/example/AppData/Local/Temp/corelens-soffice-1-2-3");
+        assert_eq!(
+            file_url(Path::new(
+                r"C:\Users\example\AppData\Local\Temp\corelens-soffice-1-2-3"
+            )),
+            "file:///C:/Users/example/AppData/Local/Temp/corelens-soffice-1-2-3"
+        );
         // A space in a name is written in its percent form.
-        assert_eq!(file_url(Path::new(r"C:\Users\Example User\Temp\x")), "file:///C:/Users/Example%20User/Temp/x");
-        assert_eq!(file_url(Path::new("/Users/Example User/x")), "file:///Users/Example%20User/x");
+        assert_eq!(
+            file_url(Path::new(r"C:\Users\Example User\Temp\x")),
+            "file:///C:/Users/Example%20User/Temp/x"
+        );
+        assert_eq!(
+            file_url(Path::new("/Users/Example User/x")),
+            "file:///Users/Example%20User/x"
+        );
     }
 
     /// (bug): found in the same investigation, against the
@@ -1290,9 +1499,15 @@ mod tests {
  </g>
 </svg>"#;
         let out = strip_cruft(svg);
-        let opens = tags(&out, "g").iter().filter(|t| !t.ends_with("/>")).count();
+        let opens = tags(&out, "g")
+            .iter()
+            .filter(|t| !t.ends_with("/>"))
+            .count();
         let closes = out.matches("</g>").count();
-        assert_eq!(opens, closes, "unbalanced <g>: {opens} opens, {closes} closes in {out:?}");
+        assert_eq!(
+            opens, closes,
+            "unbalanced <g>: {opens} opens, {closes} closes in {out:?}"
+        );
         assert!(out.contains("M0 0 L1 1"), "real content was lost: {out:?}");
     }
 
@@ -1329,11 +1544,23 @@ mod tests {
  </g>
 </svg>"#;
         let out = strip_cruft(svg);
-        let opens = tags(&out, "g").iter().filter(|t| !t.ends_with("/>")).count();
+        let opens = tags(&out, "g")
+            .iter()
+            .filter(|t| !t.ends_with("/>"))
+            .count();
         let closes = out.matches("</g>").count();
-        assert_eq!(opens, closes, "unbalanced <g>: {opens} opens, {closes} closes in {out:?}");
-        assert!(out.contains("class=\"Page\""), "real content was swallowed: {out:?}");
-        assert!(out.contains("M2 2 L3 3"), "real content was swallowed: {out:?}");
+        assert_eq!(
+            opens, closes,
+            "unbalanced <g>: {opens} opens, {closes} closes in {out:?}"
+        );
+        assert!(
+            out.contains("class=\"Page\""),
+            "real content was swallowed: {out:?}"
+        );
+        assert!(
+            out.contains("M2 2 L3 3"),
+            "real content was swallowed: {out:?}"
+        );
     }
 
     const LO_STYLE_SVG: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -1406,10 +1633,26 @@ mod tests {
 </body></html>"#;
         let svgs = split_visio_xhtml(xhtml);
         assert_eq!(svgs.len(), 2, "one SVG per master");
-        assert!(svgs[0].starts_with("<svg "), "prefix must come off: {}", &svgs[0][..40]);
-        assert!(svgs[0].contains(r#"xmlns="http://www.w3.org/2000/svg""#), "{}", svgs[0]);
-        assert!(svgs[0].contains(r#"<path d="M0 0 L10 10"/>"#), "{}", svgs[0]);
-        assert!(!svgs[0].contains("svg:"), "no prefixes may remain: {}", svgs[0]);
+        assert!(
+            svgs[0].starts_with("<svg "),
+            "prefix must come off: {}",
+            &svgs[0][..40]
+        );
+        assert!(
+            svgs[0].contains(r#"xmlns="http://www.w3.org/2000/svg""#),
+            "{}",
+            svgs[0]
+        );
+        assert!(
+            svgs[0].contains(r#"<path d="M0 0 L10 10"/>"#),
+            "{}",
+            svgs[0]
+        );
+        assert!(
+            !svgs[0].contains("svg:"),
+            "no prefixes may remain: {}",
+            svgs[0]
+        );
         assert!(svgs[1].contains("<rect"), "{}", svgs[1]);
     }
 
@@ -1428,21 +1671,54 @@ mod tests {
         // nothing on PATH is called soffice.
         let home = Path::new("/Users/example");
         let mac = usual_places(System::Mac, "soffice", Some(home), &[]);
-        assert_eq!(mac[0], Path::new("/Applications/LibreOffice.app/Contents/MacOS/soffice"));
-        assert!(mac.contains(&PathBuf::from("/Users/example/Applications/LibreOffice.app/Contents/MacOS/soffice")));
-        assert!(mac.contains(&PathBuf::from("/opt/homebrew/bin/soffice")) && mac.contains(&PathBuf::from("/usr/local/bin/soffice")));
-        let installed = |p: &Path| p == Path::new("/Applications/LibreOffice.app/Contents/MacOS/soffice");
-        assert_eq!(choose_program("soffice", false, &mac, &installed), Path::new("/Applications/LibreOffice.app/Contents/MacOS/soffice"));
+        assert_eq!(
+            mac[0],
+            Path::new("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+        );
+        assert!(mac.contains(&PathBuf::from(
+            "/Users/example/Applications/LibreOffice.app/Contents/MacOS/soffice"
+        )));
+        assert!(
+            mac.contains(&PathBuf::from("/opt/homebrew/bin/soffice"))
+                && mac.contains(&PathBuf::from("/usr/local/bin/soffice"))
+        );
+        let installed =
+            |p: &Path| p == Path::new("/Applications/LibreOffice.app/Contents/MacOS/soffice");
+        assert_eq!(
+            choose_program("soffice", false, &mac, &installed),
+            Path::new("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+        );
         // libvisio's tools come from Homebrew, in either of its homes.
         let visio = usual_places(System::Mac, "vss2xhtml", Some(home), &[]);
-        assert_eq!(visio, [PathBuf::from("/opt/homebrew/bin/vss2xhtml"), PathBuf::from("/usr/local/bin/vss2xhtml")]);
-        assert_eq!(choose_program("vss2xhtml", false, &visio, &|p| p.starts_with("/usr/local")), Path::new("/usr/local/bin/vss2xhtml"));
+        assert_eq!(
+            visio,
+            [
+                PathBuf::from("/opt/homebrew/bin/vss2xhtml"),
+                PathBuf::from("/usr/local/bin/vss2xhtml")
+            ]
+        );
+        assert_eq!(
+            choose_program("vss2xhtml", false, &visio, &|p| p.starts_with("/usr/local")),
+            Path::new("/usr/local/bin/vss2xhtml")
+        );
         // Windows: under Program Files, which its installer does not add to PATH.
-        let folders = [PathBuf::from("C:/Program Files"), PathBuf::from("C:/Program Files (x86)")];
+        let folders = [
+            PathBuf::from("C:/Program Files"),
+            PathBuf::from("C:/Program Files (x86)"),
+        ];
         let windows = usual_places(System::Windows, "soffice", None, &folders);
-        assert_eq!(windows[0], Path::new("C:/Program Files").join("LibreOffice").join("program").join("soffice.exe"));
+        assert_eq!(
+            windows[0],
+            Path::new("C:/Program Files")
+                .join("LibreOffice")
+                .join("program")
+                .join("soffice.exe")
+        );
         assert_eq!(windows.len(), 2);
-        assert!(usual_places(System::Windows, "vss2xhtml", None, &folders).is_empty(), "not offered for Windows: no place to look");
+        assert!(
+            usual_places(System::Windows, "vss2xhtml", None, &folders).is_empty(),
+            "not offered for Windows: no place to look"
+        );
         // Elsewhere the name is all there is.
         assert!(usual_places(System::Other, "soffice", Some(home), &folders).is_empty());
     }
@@ -1450,16 +1726,33 @@ mod tests {
     #[test]
     fn a_converter_found_by_name_is_started_by_name_and_one_found_nowhere_is_named_as_missing() {
         let places = [PathBuf::from("/opt/homebrew/bin/soffice")];
-        assert_eq!(choose_program("soffice", true, &places, &|_| true), Path::new("soffice"), "PATH has it: the system's own choice stands");
-        assert_eq!(choose_program("soffice", false, &places, &|_| false), Path::new("soffice"), "nowhere: started by name, so the failure names it");
-        assert_eq!(choose_program("soffice", false, &[], &|_| true), Path::new("soffice"));
+        assert_eq!(
+            choose_program("soffice", true, &places, &|_| true),
+            Path::new("soffice"),
+            "PATH has it: the system's own choice stands"
+        );
+        assert_eq!(
+            choose_program("soffice", false, &places, &|_| false),
+            Path::new("soffice"),
+            "nowhere: started by name, so the failure names it"
+        );
+        assert_eq!(
+            choose_program("soffice", false, &[], &|_| true),
+            Path::new("soffice")
+        );
     }
 
     #[test]
     fn a_missing_converter_is_explained_for_the_system_it_is_missing_on() {
-        assert_eq!(libreoffice_advice(System::Other), Advice::InstallLibreofficeDraw);
+        assert_eq!(
+            libreoffice_advice(System::Other),
+            Advice::InstallLibreofficeDraw
+        );
         assert_eq!(libreoffice_advice(System::Mac), Advice::InstallLibreoffice);
-        assert_eq!(libreoffice_advice(System::Windows), Advice::InstallLibreoffice);
+        assert_eq!(
+            libreoffice_advice(System::Windows),
+            Advice::InstallLibreoffice
+        );
         assert_eq!(libvisio_advice(System::Other), Advice::InstallLibvisioTools);
         assert_eq!(libvisio_advice(System::Mac), Advice::BrewLibvisio);
         // Windows carries its own: a missing one is a damaged install, and
@@ -1474,12 +1767,23 @@ mod tests {
     fn the_windows_converter_is_found_beside_the_executable() {
         let install = tempfile::tempdir().expect("tempdir");
         let exe_dir = install.path();
-        let place = bundled_place(System::Windows, "vss2xhtml", Some(exe_dir)).expect("a place on Windows");
+        let place =
+            bundled_place(System::Windows, "vss2xhtml", Some(exe_dir)).expect("a place on Windows");
         assert_eq!(place, exe_dir.join("visio").join("vss2xhtml.exe"));
-        assert_eq!(bundled_place(System::Windows, "vsd2xhtml", Some(exe_dir)), Some(exe_dir.join("visio").join("vsd2xhtml.exe")));
-        assert_eq!(bundled_place(System::Windows, "soffice", Some(exe_dir)), None, "LibreOffice is not shipped");
+        assert_eq!(
+            bundled_place(System::Windows, "vsd2xhtml", Some(exe_dir)),
+            Some(exe_dir.join("visio").join("vsd2xhtml.exe"))
+        );
+        assert_eq!(
+            bundled_place(System::Windows, "soffice", Some(exe_dir)),
+            None,
+            "LibreOffice is not shipped"
+        );
         assert_eq!(bundled_place(System::Mac, "vss2xhtml", Some(exe_dir)), None);
-        assert_eq!(bundled_place(System::Other, "vss2xhtml", Some(exe_dir)), None);
+        assert_eq!(
+            bundled_place(System::Other, "vss2xhtml", Some(exe_dir)),
+            None
+        );
         assert_eq!(bundled_place(System::Windows, "vss2xhtml", None), None);
         // Laid as the installer lays it, the file is there to be started.
         std::fs::create_dir_all(place.parent().unwrap()).unwrap();
@@ -1500,7 +1804,11 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx");
         let svgs = convert_visio(&fixture).expect("convert");
         assert!(!svgs.is_empty());
-        assert!(svgs[0].contains("<svg "), "{}", &svgs[0][..60.min(svgs[0].len())]);
+        assert!(
+            svgs[0].contains("<svg "),
+            "{}",
+            &svgs[0][..60.min(svgs[0].len())]
+        );
         assert!(!svgs[0].contains("svg:"));
     }
 
@@ -1514,8 +1822,7 @@ mod tests {
             eprintln!("skipping: soffice not installed here");
             return;
         }
-        let fixture =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf");
         let dirs: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         let handles: Vec<_> = dirs
             .iter()

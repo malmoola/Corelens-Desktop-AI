@@ -10,7 +10,15 @@ use std::collections::BTreeMap;
 use corelens_topology::*;
 
 fn row(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
+    Row {
+        command: command.into(),
+        columns: cols
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    }
 }
 
 fn device(id: &str, os: &str, tables: Vec<(&str, Vec<Row>)>) -> DeviceIn {
@@ -19,32 +27,77 @@ fn device(id: &str, os: &str, tables: Vec<(&str, Vec<Row>)>) -> DeviceIn {
         t.entry(name.to_string()).or_default().extend(rows);
     }
     let n: u8 = id.bytes().map(|b| b % 50).sum::<u8>() % 200 + 1;
-    DeviceIn { device_id: id.into(), host: format!("192.0.2.{n}"), os: Some(os.into()), role: Some("switch".into()), prompt: format!("{}#", id.to_uppercase()), version_text: String::new(), tables: t }
+    DeviceIn {
+        device_id: id.into(),
+        host: format!("192.0.2.{n}"),
+        os: Some(os.into()),
+        role: Some("switch".into()),
+        prompt: format!("{}#", id.to_uppercase()),
+        version_text: String::new(),
+        tables: t,
+    }
 }
 
 fn named(id: &str, serial: &str) -> (&'static str, Vec<Row>) {
-    ("device", vec![row("show_version", &[("hostname", &id.to_uppercase()), ("serial", serial)])])
+    (
+        "device",
+        vec![row(
+            "show_version",
+            &[("hostname", &id.to_uppercase()), ("serial", serial)],
+        )],
+    )
 }
 
 fn ifaces(names: &[&str]) -> (&'static str, Vec<Row>) {
-    ("interface", names.iter().map(|n| row("show_interfaces", &[("name", n)])).collect())
+    (
+        "interface",
+        names
+            .iter()
+            .map(|n| row("show_interfaces", &[("name", n)]))
+            .collect(),
+    )
 }
 
 fn lldp(local: &str, name: &str, port: &str) -> Row {
-    row("show_lldp_neighbors_detail", &[("local_if", local), ("rem_sysname", name), ("rem_port_id", port), ("proto", "lldp")])
+    row(
+        "show_lldp_neighbors_detail",
+        &[
+            ("local_if", local),
+            ("rem_sysname", name),
+            ("rem_port_id", port),
+            ("proto", "lldp"),
+        ],
+    )
 }
 
 fn cdp(local: &str, name: &str, port: &str) -> Row {
-    row("show_cdp_neighbors_detail", &[("local_if", local), ("rem_sysname", name), ("rem_port_id", port), ("rem_platform", "cisco WS-C2960X-24TS-L"), ("proto", "cdp")])
+    row(
+        "show_cdp_neighbors_detail",
+        &[
+            ("local_if", local),
+            ("rem_sysname", name),
+            ("rem_port_id", port),
+            ("rem_platform", "cisco WS-C2960X-24TS-L"),
+            ("proto", "cdp"),
+        ],
+    )
 }
 
 fn node<'a>(g: &'a Graph, name: &str) -> &'a Node {
-    g.nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no node {name}: {:?}", g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()))
+    g.nodes.iter().find(|n| n.name == name).unwrap_or_else(|| {
+        panic!(
+            "no node {name}: {:?}",
+            g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+        )
+    })
 }
 
 fn links_between<'a>(g: &'a Graph, a: &str, b: &str) -> Vec<&'a Link> {
     let (a, b) = (node(g, a).id.clone(), node(g, b).id.clone());
-    g.links.iter().filter(|l| (l.a.node == a && l.b.node == b) || (l.a.node == b && l.b.node == a)).collect()
+    g.links
+        .iter()
+        .filter(|l| (l.a.node == a && l.b.node == b) || (l.a.node == b && l.b.node == a))
+        .collect()
 }
 
 fn port_of(g: &Graph, l: &Link, name: &str) -> Option<String> {
@@ -68,14 +121,37 @@ fn finding<'a>(g: &'a Graph, kind: &str) -> Vec<&'a Finding> {
 /// long form, seen from both ends. Huawei's `XGE` is XGigabitEthernet.
 #[test]
 fn a_port_spelled_another_way_is_found_by_the_far_os_s_rules() {
-    for (os, long) in [("hpe_comware", "Ten-GigabitEthernet1/0/49"), ("huawei_vrp", "XGigabitEthernet1/0/49")] {
-        let h = device("h1", os, vec![named("h1", "FAKEH0000001"), ifaces(&[long]), ("neighbor", vec![lldp("XGE1/0/49", "C1", "Te1/1/1")])]);
-        let c = device("c1", "cisco_ios", vec![named("c1", "FAKEC0000001"), ifaces(&["TenGigabitEthernet1/1/1"]), ("neighbor", vec![lldp("Te1/1/1", "H1", "XGE1/0/49")])]);
+    for (os, long) in [
+        ("hpe_comware", "Ten-GigabitEthernet1/0/49"),
+        ("huawei_vrp", "XGigabitEthernet1/0/49"),
+    ] {
+        let h = device(
+            "h1",
+            os,
+            vec![
+                named("h1", "FAKEH0000001"),
+                ifaces(&[long]),
+                ("neighbor", vec![lldp("XGE1/0/49", "C1", "Te1/1/1")]),
+            ],
+        );
+        let c = device(
+            "c1",
+            "cisco_ios",
+            vec![
+                named("c1", "FAKEC0000001"),
+                ifaces(&["TenGigabitEthernet1/1/1"]),
+                ("neighbor", vec![lldp("Te1/1/1", "H1", "XGE1/0/49")]),
+            ],
+        );
         let g = build(&[h, c]);
         let ls = links_between(&g, "H1", "C1");
         assert_eq!(ls.len(), 1, "{os}: one cable: {ls:#?}");
         assert_eq!(port_of(&g, ls[0], "H1").as_deref(), Some(long), "{os}");
-        assert_eq!(port_of(&g, ls[0], "C1").as_deref(), Some("TenGigabitEthernet1/1/1"), "{os}");
+        assert_eq!(
+            port_of(&g, ls[0], "C1").as_deref(),
+            Some("TenGigabitEthernet1/1/1"),
+            "{os}"
+        );
         assert!(ls[0].both_directions, "{os}: {:#?}", ls[0]);
     }
 }
@@ -84,8 +160,23 @@ fn a_port_spelled_another_way_is_found_by_the_far_os_s_rules() {
 /// Port-channel. A neighbour naming `PO1/0` is cabled to the POS port.
 #[test]
 fn a_pos_port_is_not_a_port_channel() {
-    let r = device("r1", "cisco_ios", vec![named("r1", "FAKER0000001"), ifaces(&["POS1/0", "Port-channel1"])]);
-    let s = device("s1", "cisco_ios", vec![named("s1", "FAKES0000001"), ifaces(&["GigabitEthernet0/1"]), ("neighbor", vec![cdp("Gi0/1", "R1", "PO1/0")])]);
+    let r = device(
+        "r1",
+        "cisco_ios",
+        vec![
+            named("r1", "FAKER0000001"),
+            ifaces(&["POS1/0", "Port-channel1"]),
+        ],
+    );
+    let s = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            ifaces(&["GigabitEthernet0/1"]),
+            ("neighbor", vec![cdp("Gi0/1", "R1", "PO1/0")]),
+        ],
+    );
     let g = build(&[r, s]);
     let ls = links_between(&g, "R1", "S1");
     assert_eq!(port_of(&g, ls[0], "R1").as_deref(), Some("POS1/0"));
@@ -98,33 +189,152 @@ fn a_pos_port_is_not_a_port_channel() {
 /// ports, no cable between any two of them, and the flooding reported.
 #[test]
 fn several_neighbours_on_one_port_are_a_shared_segment() {
-    let d1 = device("d1", "cisco_ios", vec![named("d1", "FAKED0000001"), ifaces(&["GigabitEthernet1/0/10"]), ("neighbor", vec![lldp("Gi1/0/10", "A3", "Gi1/0/48"), lldp("Gi1/0/10", "A4", "Gi1/0/48")])]);
-    let a3 = device("a3", "cisco_ios", vec![named("a3", "FAKEA0000003"), ifaces(&["GigabitEthernet1/0/48"]), ("neighbor", vec![lldp("Gi1/0/48", "D1", "Gi1/0/10"), lldp("Gi1/0/48", "A4", "Gi1/0/48")])]);
-    let a4 = device("a4", "cisco_ios", vec![named("a4", "FAKEA0000004"), ifaces(&["GigabitEthernet1/0/48"]), ("neighbor", vec![lldp("Gi1/0/48", "D1", "Gi1/0/10"), lldp("Gi1/0/48", "A3", "Gi1/0/48")])]);
+    let d1 = device(
+        "d1",
+        "cisco_ios",
+        vec![
+            named("d1", "FAKED0000001"),
+            ifaces(&["GigabitEthernet1/0/10"]),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/10", "A3", "Gi1/0/48"),
+                    lldp("Gi1/0/10", "A4", "Gi1/0/48"),
+                ],
+            ),
+        ],
+    );
+    let a3 = device(
+        "a3",
+        "cisco_ios",
+        vec![
+            named("a3", "FAKEA0000003"),
+            ifaces(&["GigabitEthernet1/0/48"]),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/48", "D1", "Gi1/0/10"),
+                    lldp("Gi1/0/48", "A4", "Gi1/0/48"),
+                ],
+            ),
+        ],
+    );
+    let a4 = device(
+        "a4",
+        "cisco_ios",
+        vec![
+            named("a4", "FAKEA0000004"),
+            ifaces(&["GigabitEthernet1/0/48"]),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/48", "D1", "Gi1/0/10"),
+                    lldp("Gi1/0/48", "A3", "Gi1/0/48"),
+                ],
+            ),
+        ],
+    );
     let g = build(&[d1, a3, a4]);
     for (a, b) in [("D1", "A3"), ("D1", "A4"), ("A3", "A4")] {
-        assert!(links_between(&g, a, b).is_empty(), "{a}–{b} is no cable: {:#?}", g.links);
+        assert!(
+            links_between(&g, a, b).is_empty(),
+            "{a}–{b} is no cable: {:#?}",
+            g.links
+        );
     }
-    let seg: Vec<&Node> = g.nodes.iter().filter(|n| n.kind == NodeKind::UnknownSwitch).collect();
+    let seg: Vec<&Node> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::UnknownSwitch)
+        .collect();
     assert_eq!(seg.len(), 1, "{:#?}", g.nodes);
-    let mut ends: Vec<(String, String)> = g.links.iter().filter(|l| l.b.node == seg[0].id || l.a.node == seg[0].id).map(|l| {
-        let e = if l.a.node == seg[0].id { &l.b } else { &l.a };
-        (g.node(&e.node).unwrap().name.clone(), e.port.clone().unwrap_or_default())
-    }).collect();
+    let mut ends: Vec<(String, String)> = g
+        .links
+        .iter()
+        .filter(|l| l.b.node == seg[0].id || l.a.node == seg[0].id)
+        .map(|l| {
+            let e = if l.a.node == seg[0].id { &l.b } else { &l.a };
+            (
+                g.node(&e.node).unwrap().name.clone(),
+                e.port.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
     ends.sort();
-    assert_eq!(ends, vec![("A3".into(), "GigabitEthernet1/0/48".into()), ("A4".into(), "GigabitEthernet1/0/48".into()), ("D1".into(), "GigabitEthernet1/0/10".into())]);
-    assert_eq!(finding(&g, "lldp_flooding_suspected").len(), 1, "{:#?}", g.findings);
+    assert_eq!(
+        ends,
+        vec![
+            ("A3".into(), "GigabitEthernet1/0/48".into()),
+            ("A4".into(), "GigabitEthernet1/0/48".into()),
+            ("D1".into(), "GigabitEthernet1/0/10".into())
+        ]
+    );
+    assert_eq!(
+        finding(&g, "lldp_flooding_suspected").len(),
+        1,
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// One box that CDP finds and LLDP's chassis ID cannot (a placeholder of
 /// the same name) is one box heard twice, not two behind a hub.
 #[test]
 fn one_box_heard_under_one_name_twice_is_no_shared_segment() {
-    let s1 = device("s1", "cisco_ios", vec![named("s1", "FAKES0000001"), ifaces(&["GigabitEthernet1/0/1"]), ("neighbor", vec![cdp("Gi1/0/1", "S2", "Gi1/0/2"), row("show_lldp_neighbors_detail", &[("local_if", "Gi1/0/1"), ("rem_sysname", "S2"), ("rem_chassis_id", "0000.5e00.53ee"), ("rem_port_id", "Gi1/0/2"), ("proto", "lldp")])])]);
-    let s2 = device("s2", "cisco_ios", vec![("device", vec![row("show_version", &[("hostname", "S2"), ("serial", "FAKES0000002"), ("base_mac", "0000.5e00.5302")])]), ifaces(&["GigabitEthernet1/0/2"])]);
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+            (
+                "neighbor",
+                vec![
+                    cdp("Gi1/0/1", "S2", "Gi1/0/2"),
+                    row(
+                        "show_lldp_neighbors_detail",
+                        &[
+                            ("local_if", "Gi1/0/1"),
+                            ("rem_sysname", "S2"),
+                            ("rem_chassis_id", "0000.5e00.53ee"),
+                            ("rem_port_id", "Gi1/0/2"),
+                            ("proto", "lldp"),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    );
+    let s2 = device(
+        "s2",
+        "cisco_ios",
+        vec![
+            (
+                "device",
+                vec![row(
+                    "show_version",
+                    &[
+                        ("hostname", "S2"),
+                        ("serial", "FAKES0000002"),
+                        ("base_mac", "0000.5e00.5302"),
+                    ],
+                )],
+            ),
+            ifaces(&["GigabitEthernet1/0/2"]),
+        ],
+    );
     let g = build(&[s1, s2]);
-    assert!(!g.nodes.iter().any(|n| n.kind == NodeKind::UnknownSwitch), "{:#?}", g.nodes);
-    assert!(finding(&g, "lldp_flooding_suspected").is_empty() && finding(&g, "cdp_through_switch").is_empty(), "{:#?}", g.findings);
+    assert!(
+        !g.nodes.iter().any(|n| n.kind == NodeKind::UnknownSwitch),
+        "{:#?}",
+        g.nodes
+    );
+    assert!(
+        finding(&g, "lldp_flooding_suspected").is_empty()
+            && finding(&g, "cdp_through_switch").is_empty(),
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// D1 and A3 are cabled to a switch nobody collected that speaks LLDP and
@@ -132,27 +342,94 @@ fn one_box_heard_under_one_name_twice_is_no_shared_segment() {
 /// the same port: the cables are to the switch, CDP's claim is not one.
 #[test]
 fn cdp_heard_through_a_switch_that_speaks_only_lldp_is_not_a_cable() {
-    let sw = |local: &str, port: &str| row("show_lldp_neighbors_detail", &[("local_if", local), ("rem_sysname", "LLDP-ONLY"), ("rem_chassis_id", "0000.5e00.53aa"), ("rem_port_id", port), ("proto", "lldp")]);
-    let d1 = device("d1", "cisco_ios", vec![named("d1", "FAKED0000001"), ifaces(&["GigabitEthernet1/0/1"]), ("neighbor", vec![sw("Gi1/0/1", "1"), cdp("Gi1/0/1", "A3", "Gi1/0/48")])]);
-    let a3 = device("a3", "cisco_ios", vec![named("a3", "FAKEA0000003"), ifaces(&["GigabitEthernet1/0/48"]), ("neighbor", vec![sw("Gi1/0/48", "2"), cdp("Gi1/0/48", "D1", "Gi1/0/1")])]);
+    let sw = |local: &str, port: &str| {
+        row(
+            "show_lldp_neighbors_detail",
+            &[
+                ("local_if", local),
+                ("rem_sysname", "LLDP-ONLY"),
+                ("rem_chassis_id", "0000.5e00.53aa"),
+                ("rem_port_id", port),
+                ("proto", "lldp"),
+            ],
+        )
+    };
+    let d1 = device(
+        "d1",
+        "cisco_ios",
+        vec![
+            named("d1", "FAKED0000001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+            (
+                "neighbor",
+                vec![sw("Gi1/0/1", "1"), cdp("Gi1/0/1", "A3", "Gi1/0/48")],
+            ),
+        ],
+    );
+    let a3 = device(
+        "a3",
+        "cisco_ios",
+        vec![
+            named("a3", "FAKEA0000003"),
+            ifaces(&["GigabitEthernet1/0/48"]),
+            (
+                "neighbor",
+                vec![sw("Gi1/0/48", "2"), cdp("Gi1/0/48", "D1", "Gi1/0/1")],
+            ),
+        ],
+    );
     let g = build(&[d1, a3]);
     assert!(links_between(&g, "D1", "A3").is_empty(), "{:#?}", g.links);
     assert_eq!(links_between(&g, "D1", "LLDP-ONLY").len(), 1);
     assert_eq!(links_between(&g, "A3", "LLDP-ONLY").len(), 1);
-    assert_eq!(finding(&g, "cdp_through_switch").len(), 2, "{:#?}", g.findings);
+    assert_eq!(
+        finding(&g, "cdp_through_switch").len(),
+        2,
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// CDP and LLDP disagree about the far port of one cable: LLDP's is taken
 /// and the disagreement is reported.
 #[test]
 fn sources_that_disagree_about_a_port_are_reported_and_lldp_wins() {
-    let s1 = device("s1", "cisco_ios", vec![named("s1", "FAKES0000001"), ifaces(&["GigabitEthernet1/0/1"]), ("neighbor", vec![cdp("Gi1/0/1", "S2", "Gi1/0/2"), lldp("Gi1/0/1", "S2", "Gi1/0/3")])]);
-    let s2 = device("s2", "cisco_ios", vec![named("s2", "FAKES0000002"), ifaces(&["GigabitEthernet1/0/2", "GigabitEthernet1/0/3"])]);
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+            (
+                "neighbor",
+                vec![
+                    cdp("Gi1/0/1", "S2", "Gi1/0/2"),
+                    lldp("Gi1/0/1", "S2", "Gi1/0/3"),
+                ],
+            ),
+        ],
+    );
+    let s2 = device(
+        "s2",
+        "cisco_ios",
+        vec![
+            named("s2", "FAKES0000002"),
+            ifaces(&["GigabitEthernet1/0/2", "GigabitEthernet1/0/3"]),
+        ],
+    );
     let g = build(&[s1, s2]);
     let ls = links_between(&g, "S1", "S2");
     assert_eq!(ls.len(), 1, "{ls:#?}");
-    assert_eq!(port_of(&g, ls[0], "S2").as_deref(), Some("GigabitEthernet1/0/3"));
-    assert_eq!(finding(&g, "sources_disagree").len(), 1, "{:#?}", g.findings);
+    assert_eq!(
+        port_of(&g, ls[0], "S2").as_deref(),
+        Some("GigabitEthernet1/0/3")
+    );
+    assert_eq!(
+        finding(&g, "sources_disagree").len(),
+        1,
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// Two neighbours nobody collected that advertise 0.0.0.0 and the
@@ -160,13 +437,42 @@ fn sources_that_disagree_about_a_port_are_reported_and_lldp_wins() {
 /// chassis, and neither address is theirs.
 #[test]
 fn a_null_management_address_names_nobody() {
-    let n = |local: &str, name: &str, chassis: &str, ip: &str| row("show_lldp_neighbors_detail", &[("local_if", local), ("rem_sysname", name), ("rem_chassis_id", chassis), ("rem_port_id", "eth0"), ("rem_mgmt_ip", ip), ("proto", "lldp")]);
-    let s1 = device("s1", "cisco_ios", vec![named("s1", "FAKES0000001"), ("neighbor", vec![n("Gi1/0/5", "CAM-1", "0000.5e00.5301", "0.0.0.0"), n("Gi1/0/6", "CAM-2", "0000.5e00.5302", "0.0.0.0"), n("Gi1/0/7", "CAM-3", "0000.5e00.5303", "127.0.0.1")])]);
+    let n = |local: &str, name: &str, chassis: &str, ip: &str| {
+        row(
+            "show_lldp_neighbors_detail",
+            &[
+                ("local_if", local),
+                ("rem_sysname", name),
+                ("rem_chassis_id", chassis),
+                ("rem_port_id", "eth0"),
+                ("rem_mgmt_ip", ip),
+                ("proto", "lldp"),
+            ],
+        )
+    };
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            (
+                "neighbor",
+                vec![
+                    n("Gi1/0/5", "CAM-1", "0000.5e00.5301", "0.0.0.0"),
+                    n("Gi1/0/6", "CAM-2", "0000.5e00.5302", "0.0.0.0"),
+                    n("Gi1/0/7", "CAM-3", "0000.5e00.5303", "127.0.0.1"),
+                ],
+            ),
+        ],
+    );
     let g = build(&[s1]);
     for c in ["CAM-1", "CAM-2", "CAM-3"] {
         let cam = node(&g, c);
         assert_eq!(links_between(&g, "S1", c).len(), 1, "{c}");
-        assert!(cam.mgmt_ip.is_none() && cam.addresses.is_empty(), "{c}: {cam:#?}");
+        assert!(
+            cam.mgmt_ip.is_none() && cam.addresses.is_empty(),
+            "{c}: {cam:#?}"
+        );
     }
 }
 
@@ -174,12 +480,47 @@ fn a_null_management_address_names_nobody() {
 /// that has that MAC; one nobody has is no node, and is reported.
 #[test]
 fn a_neighbour_named_by_a_mac_is_found_by_it_or_dropped() {
-    let s1 = device("s1", "cisco_ios", vec![named("s1", "FAKES0000001"), ("neighbor", vec![lldp("Gi1/0/1", "00:00:5e:00:53:21", "Gi1/0/2"), lldp("Gi1/0/9", "00:00:5e:00:53:99", "eth0")])]);
-    let s2 = device("s2", "cisco_ios", vec![named("s2", "FAKES0000002"), ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/2"), ("mac", "0000.5e00.5321")])])]);
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/1", "00:00:5e:00:53:21", "Gi1/0/2"),
+                    lldp("Gi1/0/9", "00:00:5e:00:53:99", "eth0"),
+                ],
+            ),
+        ],
+    );
+    let s2 = device(
+        "s2",
+        "cisco_ios",
+        vec![
+            named("s2", "FAKES0000002"),
+            (
+                "interface",
+                vec![row(
+                    "show_interfaces",
+                    &[("name", "GigabitEthernet1/0/2"), ("mac", "0000.5e00.5321")],
+                )],
+            ),
+        ],
+    );
     let g = build(&[s1, s2]);
     assert_eq!(links_between(&g, "S1", "S2").len(), 1, "{:#?}", g.links);
-    assert!(!g.nodes.iter().any(|n| n.name.contains(':')), "no node named by a MAC: {:?}", g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
-    assert_eq!(finding(&g, "neighbor_named_by_mac").len(), 1, "{:#?}", g.findings);
+    assert!(
+        !g.nodes.iter().any(|n| n.name.contains(':')),
+        "no node named by a MAC: {:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        finding(&g, "neighbor_named_by_mac").len(),
+        1,
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// A switch that hears itself, by its name or by a stack member's MAC,
@@ -187,16 +528,56 @@ fn a_neighbour_named_by_a_mac_is_found_by_it_or_dropped() {
 /// placeholder.
 #[test]
 fn a_device_that_hears_itself_is_reported_not_linked() {
-    let member = |m: &str, serial: &str, mac: &str| row("show_switch", &[("member", m), ("serial", serial), ("mac", mac)]);
-    let s1 = device("s1", "cisco_ios", vec![
-        named("s1", "FAKES0000001"),
-        ("ha_pair", vec![member("1", "FAKES0000001", "0000.5e00.5311"), member("2", "FAKES0000011", "0000.5e00.5312")]),
-        ("neighbor", vec![lldp("Gi1/0/1", "S1", "Gi1/0/2"), row("show_lldp_neighbors_detail", &[("local_if", "Gi1/0/3"), ("rem_sysname", "s1-member2"), ("rem_chassis_id", "0000.5e00.5312"), ("rem_port_id", "Gi2/0/3"), ("proto", "lldp")])]),
-    ]);
+    let member = |m: &str, serial: &str, mac: &str| {
+        row(
+            "show_switch",
+            &[("member", m), ("serial", serial), ("mac", mac)],
+        )
+    };
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            (
+                "ha_pair",
+                vec![
+                    member("1", "FAKES0000001", "0000.5e00.5311"),
+                    member("2", "FAKES0000011", "0000.5e00.5312"),
+                ],
+            ),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/1", "S1", "Gi1/0/2"),
+                    row(
+                        "show_lldp_neighbors_detail",
+                        &[
+                            ("local_if", "Gi1/0/3"),
+                            ("rem_sysname", "s1-member2"),
+                            ("rem_chassis_id", "0000.5e00.5312"),
+                            ("rem_port_id", "Gi2/0/3"),
+                            ("proto", "lldp"),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    );
     let g = build(&[s1]);
     assert!(g.links.is_empty(), "{:#?}", g.links);
-    assert_eq!(g.nodes.len(), 1, "{:?}", g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
-    assert_eq!(finding(&g, "neighbor_is_self").len(), 2, "{:#?}", g.findings);
+    assert_eq!(
+        g.nodes.len(),
+        1,
+        "{:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        finding(&g, "neighbor_is_self").len(),
+        2,
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// A cable one end reports where the other end runs the same protocol and
@@ -204,15 +585,44 @@ fn a_device_that_hears_itself_is_reported_not_linked() {
 /// collected is listed as such.
 #[test]
 fn one_sided_cables_and_uncollected_neighbours_are_reported() {
-    let s1 = device("s1", "cisco_ios", vec![named("s1", "FAKES0000001"), ("neighbor", vec![lldp("Gi1/0/1", "S2", "Gi1/0/2"), lldp("Gi1/0/9", "AP-1", "eth0")])]);
-    let s2 = device("s2", "cisco_ios", vec![named("s2", "FAKES0000002"), ifaces(&["GigabitEthernet1/0/2"]), ("neighbor", vec![lldp("Gi1/0/7", "AP-2", "eth0")])]);
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/1", "S2", "Gi1/0/2"),
+                    lldp("Gi1/0/9", "AP-1", "eth0"),
+                ],
+            ),
+        ],
+    );
+    let s2 = device(
+        "s2",
+        "cisco_ios",
+        vec![
+            named("s2", "FAKES0000002"),
+            ifaces(&["GigabitEthernet1/0/2"]),
+            ("neighbor", vec![lldp("Gi1/0/7", "AP-2", "eth0")]),
+        ],
+    );
     let g = build(&[s1, s2]);
     let u = finding(&g, "unidirectional_link");
     assert_eq!(u.len(), 1, "{:#?}", g.findings);
-    assert!(u[0].note.contains("S1") && u[0].note.contains("S2"), "{}", u[0].note);
+    assert!(
+        u[0].note.contains("S1") && u[0].note.contains("S2"),
+        "{}",
+        u[0].note
+    );
     let n = finding(&g, "neighbors_not_collected");
     assert_eq!(n.len(), 1, "{:#?}", g.findings);
-    assert!(n[0].note.contains("AP-1") && n[0].note.contains("AP-2"), "{}", n[0].note);
+    assert!(
+        n[0].note.contains("AP-1") && n[0].note.contains("AP-2"),
+        "{}",
+        n[0].note
+    );
 }
 
 /// One address on two boxes' physical ports, one MAC on two boxes'
@@ -220,14 +630,39 @@ fn one_sided_cables_and_uncollected_neighbours_are_reported() {
 #[test]
 fn duplicate_addresses_and_macs_are_reported() {
     let box_ = |id: &str, serial: &str| {
-        device(id, "cisco_ios", vec![
-            named(id, serial),
-            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet0/1"), ("mac", "0000.5e00.5340")])]),
-            ("ip_address", vec![row("show_ip_interface_brief", &[("interface", "GigabitEthernet0/1"), ("ip", "198.51.100.40"), ("prefixlen", "24")])]),
-        ])
+        device(
+            id,
+            "cisco_ios",
+            vec![
+                named(id, serial),
+                (
+                    "interface",
+                    vec![row(
+                        "show_interfaces",
+                        &[("name", "GigabitEthernet0/1"), ("mac", "0000.5e00.5340")],
+                    )],
+                ),
+                (
+                    "ip_address",
+                    vec![row(
+                        "show_ip_interface_brief",
+                        &[
+                            ("interface", "GigabitEthernet0/1"),
+                            ("ip", "198.51.100.40"),
+                            ("prefixlen", "24"),
+                        ],
+                    )],
+                ),
+            ],
+        )
     };
     let g = build(&[box_("r1", "FAKER0000001"), box_("r2", "FAKER0000002")]);
-    assert_eq!(finding(&g, "duplicate_address").len(), 1, "{:#?}", g.findings);
+    assert_eq!(
+        finding(&g, "duplicate_address").len(),
+        1,
+        "{:#?}",
+        g.findings
+    );
     assert_eq!(finding(&g, "duplicate_mac").len(), 1, "{:#?}", g.findings);
 }
 
@@ -235,46 +670,158 @@ fn duplicate_addresses_and_macs_are_reported() {
 /// an endpoint, never placed.
 #[test]
 fn a_virtual_router_mac_is_no_endpoint() {
-    let mt = |mac: &str, port: &str| row("show_mac_address_table", &[("vlan", "10"), ("mac", mac), ("interface", port), ("type", "DYNAMIC")]);
-    let s1 = device("s1", "cisco_ios", vec![
-        named("s1", "FAKES0000001"),
-        ("mac_table", vec![mt("0000.0c07.ac0a", "Gi1/0/1"), mt("0000.0c9f.f00a", "Gi1/0/2"), mt("0000.5e00.010a", "Gi1/0/3"), mt("0007.b400.0a01", "Gi1/0/4"), mt("0000.5e00.5355", "Gi1/0/5")]),
-        ("arp", vec![row("show_ip_arp", &[("ip", "198.51.100.1"), ("mac", "0000.0c07.ac0a"), ("interface", "Vlan10")])]),
-    ]);
+    let mt = |mac: &str, port: &str| {
+        row(
+            "show_mac_address_table",
+            &[
+                ("vlan", "10"),
+                ("mac", mac),
+                ("interface", port),
+                ("type", "DYNAMIC"),
+            ],
+        )
+    };
+    let s1 = device(
+        "s1",
+        "cisco_ios",
+        vec![
+            named("s1", "FAKES0000001"),
+            (
+                "mac_table",
+                vec![
+                    mt("0000.0c07.ac0a", "Gi1/0/1"),
+                    mt("0000.0c9f.f00a", "Gi1/0/2"),
+                    mt("0000.5e00.010a", "Gi1/0/3"),
+                    mt("0007.b400.0a01", "Gi1/0/4"),
+                    mt("0000.5e00.5355", "Gi1/0/5"),
+                ],
+            ),
+            (
+                "arp",
+                vec![row(
+                    "show_ip_arp",
+                    &[
+                        ("ip", "198.51.100.1"),
+                        ("mac", "0000.0c07.ac0a"),
+                        ("interface", "Vlan10"),
+                    ],
+                )],
+            ),
+        ],
+    );
     let g = build(&[s1]);
     let macs: Vec<&str> = g.endpoints.iter().map(|e| e.mac.as_str()).collect();
-    assert_eq!(macs, vec!["00005e005355"], "only the host is an endpoint: {:#?}", g.endpoints);
+    assert_eq!(
+        macs,
+        vec!["00005e005355"],
+        "only the host is an endpoint: {:#?}",
+        g.endpoints
+    );
 }
 
 // ------------------------------------------------------------- layer 3
 
 fn router(id: &str, addrs: &[(&str, &str, &str, &str)]) -> DeviceIn {
-    device(id, "cisco_ios", vec![named(id, &format!("FAKE{}0000", id.to_uppercase())), ("ip_address", addrs.iter().map(|(i, ip, len, vrf)| row("show_ip_interface_brief", &[("interface", i), ("ip", ip), ("prefixlen", len), ("vrf", vrf)])).collect())])
+    device(
+        id,
+        "cisco_ios",
+        vec![
+            named(id, &format!("FAKE{}0000", id.to_uppercase())),
+            (
+                "ip_address",
+                addrs
+                    .iter()
+                    .map(|(i, ip, len, vrf)| {
+                        row(
+                            "show_ip_interface_brief",
+                            &[
+                                ("interface", i),
+                                ("ip", ip),
+                                ("prefixlen", len),
+                                ("vrf", vrf),
+                            ],
+                        )
+                    })
+                    .collect(),
+            ),
+        ],
+    )
 }
 
 /// Five routers on one /24 are one segment with five members, not ten
 /// adjacencies; two on a /30 are one adjacency.
 #[test]
 fn a_subnet_with_many_routers_is_a_segment_not_a_mesh() {
-    let mut rs: Vec<DeviceIn> = (1..=5).map(|i| router(&format!("r{i}"), &[("GigabitEthernet0/0", &format!("192.0.2.{i}"), "24", "")])).collect();
-    rs[0].tables.get_mut("ip_address").unwrap().push(row("show_ip_interface_brief", &[("interface", "GigabitEthernet0/1"), ("ip", "198.51.100.1"), ("prefixlen", "30")]));
-    rs[1].tables.get_mut("ip_address").unwrap().push(row("show_ip_interface_brief", &[("interface", "GigabitEthernet0/1"), ("ip", "198.51.100.2"), ("prefixlen", "30")]));
+    let mut rs: Vec<DeviceIn> = (1..=5)
+        .map(|i| {
+            router(
+                &format!("r{i}"),
+                &[("GigabitEthernet0/0", &format!("192.0.2.{i}"), "24", "")],
+            )
+        })
+        .collect();
+    rs[0].tables.get_mut("ip_address").unwrap().push(row(
+        "show_ip_interface_brief",
+        &[
+            ("interface", "GigabitEthernet0/1"),
+            ("ip", "198.51.100.1"),
+            ("prefixlen", "30"),
+        ],
+    ));
+    rs[1].tables.get_mut("ip_address").unwrap().push(row(
+        "show_ip_interface_brief",
+        &[
+            ("interface", "GigabitEthernet0/1"),
+            ("ip", "198.51.100.2"),
+            ("prefixlen", "30"),
+        ],
+    ));
     let g = build(&rs);
-    assert!(g.l3.iter().all(|a| a.subnet != "192.0.2.0/24"), "{:#?}", g.l3);
-    let seg: Vec<&L3Segment> = g.l3_segments.iter().filter(|s| s.subnet == "192.0.2.0/24").collect();
+    assert!(
+        g.l3.iter().all(|a| a.subnet != "192.0.2.0/24"),
+        "{:#?}",
+        g.l3
+    );
+    let seg: Vec<&L3Segment> = g
+        .l3_segments
+        .iter()
+        .filter(|s| s.subnet == "192.0.2.0/24")
+        .collect();
     assert_eq!(seg.len(), 1, "{:#?}", g.l3_segments);
     assert_eq!(seg[0].members.len(), 5);
-    assert_eq!(g.l3.iter().filter(|a| a.subnet == "198.51.100.0/30").count(), 1);
+    assert_eq!(
+        g.l3.iter()
+            .filter(|a| a.subnet == "198.51.100.0/30")
+            .count(),
+        1
+    );
 }
 
 /// An address two routers both own (an FHRP virtual address, anycast)
 /// joins neither to the other; a tunnel's subnet is an overlay, not a LAN.
 #[test]
 fn shared_addresses_and_tunnels_are_no_adjacency() {
-    let r1 = router("r1", &[("Vlan10", "192.0.2.254", "24", ""), ("Tunnel0", "10.9.0.1", "24", "")]);
-    let r2 = router("r2", &[("Vlan10", "192.0.2.254", "24", ""), ("Tunnel0", "10.9.0.2", "24", "")]);
+    let r1 = router(
+        "r1",
+        &[
+            ("Vlan10", "192.0.2.254", "24", ""),
+            ("Tunnel0", "10.9.0.1", "24", ""),
+        ],
+    );
+    let r2 = router(
+        "r2",
+        &[
+            ("Vlan10", "192.0.2.254", "24", ""),
+            ("Tunnel0", "10.9.0.2", "24", ""),
+        ],
+    );
     let g = build(&[r1, r2]);
-    assert!(g.l3.is_empty() && g.l3_segments.is_empty(), "{:#?} {:#?}", g.l3, g.l3_segments);
+    assert!(
+        g.l3.is_empty() && g.l3_segments.is_empty(),
+        "{:#?} {:#?}",
+        g.l3,
+        g.l3_segments
+    );
 }
 
 /// One /30 in two VRFs is two links; the same /30 on four routers in one
@@ -282,17 +829,56 @@ fn shared_addresses_and_tunnels_are_no_adjacency() {
 /// an adjacency.
 #[test]
 fn a_slash_30_used_twice_is_scoped_by_vrf_or_by_its_cable() {
-    let g = build(&[router("r1", &[("Gi0/0", "10.0.0.1", "30", "A")]), router("r2", &[("Gi0/0", "10.0.0.2", "30", "A")]), router("r3", &[("Gi0/0", "10.0.0.1", "30", "B")]), router("r4", &[("Gi0/0", "10.0.0.2", "30", "B")])]);
-    let pairs: Vec<(String, String)> = g.l3.iter().map(|a| (g.node(&a.a).unwrap().name.clone(), g.node(&a.b).unwrap().name.clone())).collect();
+    let g = build(&[
+        router("r1", &[("Gi0/0", "10.0.0.1", "30", "A")]),
+        router("r2", &[("Gi0/0", "10.0.0.2", "30", "A")]),
+        router("r3", &[("Gi0/0", "10.0.0.1", "30", "B")]),
+        router("r4", &[("Gi0/0", "10.0.0.2", "30", "B")]),
+    ]);
+    let pairs: Vec<(String, String)> =
+        g.l3.iter()
+            .map(|a| {
+                (
+                    g.node(&a.a).unwrap().name.clone(),
+                    g.node(&a.b).unwrap().name.clone(),
+                )
+            })
+            .collect();
     assert_eq!(pairs.len(), 2, "{pairs:?}");
-    assert!(pairs.iter().all(|(a, b)| (a, b) == (&"R1".to_string(), &"R2".to_string()) || (a, b) == (&"R3".to_string(), &"R4".to_string())), "{pairs:?}");
+    assert!(
+        pairs
+            .iter()
+            .all(|(a, b)| (a, b) == (&"R1".to_string(), &"R2".to_string())
+                || (a, b) == (&"R3".to_string(), &"R4".to_string())),
+        "{pairs:?}"
+    );
     // The same four in one table, R1 cabled to R2 only.
-    let mut rs = vec![router("r1", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]), router("r2", &[("GigabitEthernet0/0", "10.0.0.2", "30", "")]), router("r3", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]), router("r4", &[("GigabitEthernet0/0", "10.0.0.2", "30", "")])];
-    rs[0].tables.insert("neighbor".into(), vec![cdp("Gi0/0", "R2", "Gi0/0")]);
+    let mut rs = vec![
+        router("r1", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]),
+        router("r2", &[("GigabitEthernet0/0", "10.0.0.2", "30", "")]),
+        router("r3", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]),
+        router("r4", &[("GigabitEthernet0/0", "10.0.0.2", "30", "")]),
+    ];
+    rs[0]
+        .tables
+        .insert("neighbor".into(), vec![cdp("Gi0/0", "R2", "Gi0/0")]);
     let g = build(&rs);
-    let pairs: Vec<(String, String)> = g.l3.iter().map(|a| (g.node(&a.a).unwrap().name.clone(), g.node(&a.b).unwrap().name.clone())).collect();
+    let pairs: Vec<(String, String)> =
+        g.l3.iter()
+            .map(|a| {
+                (
+                    g.node(&a.a).unwrap().name.clone(),
+                    g.node(&a.b).unwrap().name.clone(),
+                )
+            })
+            .collect();
     assert_eq!(pairs, vec![("R1".to_string(), "R2".to_string())]);
-    assert_eq!(finding(&g, "address_space_reused").len(), 1, "{:#?}", g.findings);
+    assert_eq!(
+        finding(&g, "address_space_reused").len(),
+        1,
+        "{:#?}",
+        g.findings
+    );
 }
 
 /// A shared subnet whose far address is in the near router's ARP table is
@@ -300,7 +886,17 @@ fn a_slash_30_used_twice_is_scoped_by_vrf_or_by_its_cable() {
 #[test]
 fn arp_confirms_a_shared_subnet() {
     let mut r1 = router("r1", &[("GigabitEthernet0/0", "10.0.0.1", "31", "")]);
-    r1.tables.insert("arp".into(), vec![row("show_ip_arp", &[("ip", "10.0.0.0"), ("mac", "0000.5e00.5377"), ("interface", "GigabitEthernet0/0")])]);
+    r1.tables.insert(
+        "arp".into(),
+        vec![row(
+            "show_ip_arp",
+            &[
+                ("ip", "10.0.0.0"),
+                ("mac", "0000.5e00.5377"),
+                ("interface", "GigabitEthernet0/0"),
+            ],
+        )],
+    );
     let r2 = router("r2", &[("GigabitEthernet0/0", "10.0.0.0", "31", "")]);
     let g = build(&[r1, r2]);
     assert_eq!(g.l3.len(), 1);
@@ -309,7 +905,11 @@ fn arp_confirms_a_shared_subnet() {
 }
 
 fn ospf(neighbor_ip: &str, neighbor_id: Option<&str>) -> Row {
-    let mut cols = vec![("neighbor_ip", neighbor_ip), ("state", "FULL/ -"), ("proto", "ospf")];
+    let mut cols = vec![
+        ("neighbor_ip", neighbor_ip),
+        ("state", "FULL/ -"),
+        ("proto", "ospf"),
+    ];
     if let Some(id) = neighbor_id {
         cols.push(("neighbor_id", id));
     }
@@ -317,18 +917,20 @@ fn ospf(neighbor_ip: &str, neighbor_id: Option<&str>) -> Row {
 }
 
 fn l3_pairs(g: &Graph) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = g
-        .l3
-        .iter()
-        .map(|a| {
-            let (x, y) = (g.node(&a.a).unwrap().name.clone(), g.node(&a.b).unwrap().name.clone());
-            if x <= y {
-                (x, y)
-            } else {
-                (y, x)
-            }
-        })
-        .collect();
+    let mut v: Vec<(String, String)> =
+        g.l3.iter()
+            .map(|a| {
+                let (x, y) = (
+                    g.node(&a.a).unwrap().name.clone(),
+                    g.node(&a.b).unwrap().name.clone(),
+                );
+                if x <= y {
+                    (x, y)
+                } else {
+                    (y, x)
+                }
+            })
+            .collect();
     v.sort();
     v
 }
@@ -342,14 +944,38 @@ fn a_routing_neighbour_on_reused_addresses_names_no_one_unless_unique() {
         router("r1", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]),
         router("r2", &[("GigabitEthernet0/0", "10.0.0.2", "30", "")]),
         router("r3", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]),
-        router("r4", &[("GigabitEthernet0/0", "10.0.0.2", "30", ""), ("Loopback0", "198.51.100.4", "32", "")]),
+        router(
+            "r4",
+            &[
+                ("GigabitEthernet0/0", "10.0.0.2", "30", ""),
+                ("Loopback0", "198.51.100.4", "32", ""),
+            ],
+        ),
     ];
-    rs[0].tables.insert("neighbor".into(), vec![cdp("Gi0/0", "R2", "Gi0/0")]);
-    rs[2].tables.insert("routing_neighbor".into(), vec![ospf("10.0.0.2", Some("198.51.100.4"))]);
-    rs[3].tables.insert("routing_neighbor".into(), vec![ospf("10.0.0.1", None)]);
+    rs[0]
+        .tables
+        .insert("neighbor".into(), vec![cdp("Gi0/0", "R2", "Gi0/0")]);
+    rs[2].tables.insert(
+        "routing_neighbor".into(),
+        vec![ospf("10.0.0.2", Some("198.51.100.4"))],
+    );
+    rs[3]
+        .tables
+        .insert("routing_neighbor".into(), vec![ospf("10.0.0.1", None)]);
     let g = build(&rs);
-    assert_eq!(l3_pairs(&g), vec![("R1".to_string(), "R2".to_string()), ("R3".to_string(), "R4".to_string())], "{:#?}", g.l3);
-    let r34 = g.l3.iter().find(|a| [&a.a, &a.b].iter().any(|n| g.node(n).unwrap().name == "R3")).unwrap();
+    assert_eq!(
+        l3_pairs(&g),
+        vec![
+            ("R1".to_string(), "R2".to_string()),
+            ("R3".to_string(), "R4".to_string())
+        ],
+        "{:#?}",
+        g.l3
+    );
+    let r34 =
+        g.l3.iter()
+            .find(|a| [&a.a, &a.b].iter().any(|n| g.node(n).unwrap().name == "R3"))
+            .unwrap();
     assert_eq!(r34.confirmed_by, vec!["ospf"]);
 }
 
@@ -358,22 +984,49 @@ fn a_routing_neighbour_on_reused_addresses_names_no_one_unless_unique() {
 /// another table, takes nothing from a box that owns the same address.
 #[test]
 fn a_virtual_address_that_is_the_owner_s_own_still_joins_it() {
-    let vrrp = |vip: &str| ("fhrp", vec![row("show_vrrp", &[("interface", "Vlan10"), ("group", "10"), ("vip", vip), ("proto", "vrrp")])]);
+    let vrrp = |vip: &str| {
+        (
+            "fhrp",
+            vec![row(
+                "show_vrrp",
+                &[
+                    ("interface", "Vlan10"),
+                    ("group", "10"),
+                    ("vip", vip),
+                    ("proto", "vrrp"),
+                ],
+            )],
+        )
+    };
     let mut r1 = router("r1", &[("Vlan10", "10.0.0.1", "29", "")]);
-    r1.tables.extend([vrrp("10.0.0.1")].map(|(k, v)| (k.to_string(), v)));
+    r1.tables
+        .extend([vrrp("10.0.0.1")].map(|(k, v)| (k.to_string(), v)));
     let mut r2 = router("r2", &[("Vlan10", "10.0.0.2", "29", "")]);
-    r2.tables.extend([vrrp("10.0.0.1")].map(|(k, v)| (k.to_string(), v)));
-    r2.tables.insert("routing_neighbor".into(), vec![ospf("10.0.0.1", None)]);
+    r2.tables
+        .extend([vrrp("10.0.0.1")].map(|(k, v)| (k.to_string(), v)));
+    r2.tables
+        .insert("routing_neighbor".into(), vec![ospf("10.0.0.1", None)]);
     let g = build(&[r1, r2]);
-    assert_eq!(l3_pairs(&g), vec![("R1".to_string(), "R2".to_string())], "{:#?}", g.l3);
+    assert_eq!(
+        l3_pairs(&g),
+        vec![("R1".to_string(), "R2".to_string())],
+        "{:#?}",
+        g.l3
+    );
     assert_eq!(g.l3[0].confidence, 1.0);
 
     let r5 = router("r5", &[("GigabitEthernet0/0", "10.1.1.1", "30", "X")]);
     let r6 = router("r6", &[("GigabitEthernet0/0", "10.1.1.2", "30", "X")]);
     let mut r7 = router("r7", &[("Vlan20", "10.1.1.2", "24", "")]);
-    r7.tables.extend([vrrp("10.1.1.1")].map(|(k, v)| (k.to_string(), v)));
+    r7.tables
+        .extend([vrrp("10.1.1.1")].map(|(k, v)| (k.to_string(), v)));
     let g = build(&[r5, r6, r7]);
-    assert_eq!(l3_pairs(&g), vec![("R5".to_string(), "R6".to_string())], "{:#?}", g.l3);
+    assert_eq!(
+        l3_pairs(&g),
+        vec![("R5".to_string(), "R6".to_string())],
+        "{:#?}",
+        g.l3
+    );
 }
 
 /// The two members of a firewall HA pair, collected one by one, answer
@@ -382,16 +1035,72 @@ fn a_virtual_address_that_is_the_owner_s_own_still_joins_it() {
 /// twice and never an adjacency to each other.
 #[test]
 fn an_ha_pair_s_shared_addresses_keep_it_on_its_subnets() {
-    let ha = || ("ha_pair", vec![row("get_system_ha_status", &[("serial", "FAKEFGT0000001"), ("role", "primary")]), row("get_system_ha_status", &[("serial", "FAKEFGT0000002"), ("role", "secondary")])]);
-    let addrs = || ("ip_address", vec![row("get_system_interface", &[("interface", "internal1"), ("ip", "10.40.10.1"), ("prefixlen", "24")]), row("get_system_interface", &[("interface", "wan1"), ("ip", "198.51.100.1"), ("prefixlen", "30")])]);
-    let f1 = device("fgt1", "fortios", vec![named("fgt1", "FAKEFGT0000001"), ha(), addrs()]);
-    let f2 = device("fgt2", "fortios", vec![named("fgt2", "FAKEFGT0000002"), ha(), addrs()]);
+    let ha = || {
+        (
+            "ha_pair",
+            vec![
+                row(
+                    "get_system_ha_status",
+                    &[("serial", "FAKEFGT0000001"), ("role", "primary")],
+                ),
+                row(
+                    "get_system_ha_status",
+                    &[("serial", "FAKEFGT0000002"), ("role", "secondary")],
+                ),
+            ],
+        )
+    };
+    let addrs = || {
+        (
+            "ip_address",
+            vec![
+                row(
+                    "get_system_interface",
+                    &[
+                        ("interface", "internal1"),
+                        ("ip", "10.40.10.1"),
+                        ("prefixlen", "24"),
+                    ],
+                ),
+                row(
+                    "get_system_interface",
+                    &[
+                        ("interface", "wan1"),
+                        ("ip", "198.51.100.1"),
+                        ("prefixlen", "30"),
+                    ],
+                ),
+            ],
+        )
+    };
+    let f1 = device(
+        "fgt1",
+        "fortios",
+        vec![named("fgt1", "FAKEFGT0000001"), ha(), addrs()],
+    );
+    let f2 = device(
+        "fgt2",
+        "fortios",
+        vec![named("fgt2", "FAKEFGT0000002"), ha(), addrs()],
+    );
     let rtr = router("rtr", &[("GigabitEthernet0/0/1", "10.40.10.254", "24", "")]);
     let isp = router("isp", &[("GigabitEthernet0/0/0", "198.51.100.2", "30", "")]);
     let g = build(&[f1, f2, rtr, isp]);
-    let want: Vec<(String, String)> = [("FGT1", "ISP"), ("FGT1", "RTR"), ("FGT2", "ISP"), ("FGT2", "RTR")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let want: Vec<(String, String)> = [
+        ("FGT1", "ISP"),
+        ("FGT1", "RTR"),
+        ("FGT2", "ISP"),
+        ("FGT2", "RTR"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
     assert_eq!(l3_pairs(&g), want, "{:#?}", g.l3);
-    assert!(finding(&g, "address_space_reused").is_empty(), "{:#?}", g.findings);
+    assert!(
+        finding(&g, "address_space_reused").is_empty(),
+        "{:#?}",
+        g.findings
+    );
 }
 
 // ------------------------------------------------------------- identity
@@ -402,11 +1111,24 @@ fn with_host(mut d: DeviceIn, host: &str) -> DeviceIn {
 }
 
 fn addresses(rows: &[(&str, &str, &str)]) -> (&'static str, Vec<Row>) {
-    ("ip_address", rows.iter().map(|(i, ip, len)| row("show_ip_interface_brief", &[("interface", i), ("ip", ip), ("prefixlen", len)])).collect())
+    (
+        "ip_address",
+        rows.iter()
+            .map(|(i, ip, len)| {
+                row(
+                    "show_ip_interface_brief",
+                    &[("interface", i), ("ip", ip), ("prefixlen", len)],
+                )
+            })
+            .collect(),
+    )
 }
 
 fn collected<'a>(g: &'a Graph, name: &str) -> Vec<&'a Node> {
-    g.nodes.iter().filter(|n| n.kind == NodeKind::Collected && n.name == name).collect()
+    g.nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Collected && n.name == name)
+        .collect()
 }
 
 /// One router reached on its loopback by one collection and on a VLAN
@@ -415,14 +1137,28 @@ fn collected<'a>(g: &'a Graph, name: &str) -> Vec<&'a Node> {
 /// two are one box.
 #[test]
 fn one_box_reached_on_its_loopback_and_an_svi_is_one_node() {
-    let own = || addresses(&[("Loopback0", "198.51.100.1", "32"), ("Vlan10", "192.0.2.1", "24")]);
+    let own = || {
+        addresses(&[
+            ("Loopback0", "198.51.100.1", "32"),
+            ("Vlan10", "192.0.2.1", "24"),
+        ])
+    };
     let name = || ("device", vec![row("show_version", &[("hostname", "R1")])]);
-    let lo = with_host(device("r1-lo", "cisco_ios", vec![name(), own()]), "198.51.100.1");
-    let svi = with_host(device("r1-svi", "cisco_ios", vec![name(), own()]), "192.0.2.1");
+    let lo = with_host(
+        device("r1-lo", "cisco_ios", vec![name(), own()]),
+        "198.51.100.1",
+    );
+    let svi = with_host(
+        device("r1-svi", "cisco_ios", vec![name(), own()]),
+        "192.0.2.1",
+    );
     let g = build(&[lo, svi]);
     let r1 = collected(&g, "R1");
     assert_eq!(r1.len(), 1, "{:#?}", g.nodes);
-    assert_eq!(r1[0].device_ids, vec!["r1-lo".to_string(), "r1-svi".to_string()]);
+    assert_eq!(
+        r1[0].device_ids,
+        vec!["r1-lo".to_string(), "r1-svi".to_string()]
+    );
 }
 
 /// A FortiGate HA pair whose members share their hostname, the cluster's
@@ -430,22 +1166,69 @@ fn one_box_reached_on_its_loopback_and_an_svi_is_one_node() {
 /// differ, and one HA cluster holding both.
 #[test]
 fn an_ha_pair_with_one_hostname_is_two_nodes_in_one_cluster() {
-    let ha = || ("ha_pair", vec![row("get_system_ha_status", &[("kind", "HA A-P"), ("member", "FGT-BR"), ("serial", "FGTFAKE0000001"), ("role", "primary")]), row("get_system_ha_status", &[("kind", "HA A-P"), ("member", "FGT-BR"), ("serial", "FGTFAKE0000002"), ("role", "secondary")])]);
+    let ha = || {
+        (
+            "ha_pair",
+            vec![
+                row(
+                    "get_system_ha_status",
+                    &[
+                        ("kind", "HA A-P"),
+                        ("member", "FGT-BR"),
+                        ("serial", "FGTFAKE0000001"),
+                        ("role", "primary"),
+                    ],
+                ),
+                row(
+                    "get_system_ha_status",
+                    &[
+                        ("kind", "HA A-P"),
+                        ("member", "FGT-BR"),
+                        ("serial", "FGTFAKE0000002"),
+                        ("role", "secondary"),
+                    ],
+                ),
+            ],
+        )
+    };
     let member = |id: &str, serial: &str, host: &str| {
         with_host(
-            device(id, "fortios", vec![
-                ("device", vec![row("get_system_status", &[("hostname", "FGT-BR"), ("serial", serial)])]),
-                ("interface", vec![row("get_system_interface", &[("name", "port1"), ("mac", "00:09:0f:09:00:01")])]),
-                addresses(&[("port1", "192.0.2.1", "24"), ("mgmt", host, "24")]),
-                ha(),
-            ]),
+            device(
+                id,
+                "fortios",
+                vec![
+                    (
+                        "device",
+                        vec![row(
+                            "get_system_status",
+                            &[("hostname", "FGT-BR"), ("serial", serial)],
+                        )],
+                    ),
+                    (
+                        "interface",
+                        vec![row(
+                            "get_system_interface",
+                            &[("name", "port1"), ("mac", "00:09:0f:09:00:01")],
+                        )],
+                    ),
+                    addresses(&[("port1", "192.0.2.1", "24"), ("mgmt", host, "24")]),
+                    ha(),
+                ],
+            ),
             host,
         )
     };
-    let g = build(&[member("fgt-a", "FGTFAKE0000001", "198.51.100.11"), member("fgt-b", "FGTFAKE0000002", "198.51.100.12")]);
+    let g = build(&[
+        member("fgt-a", "FGTFAKE0000001", "198.51.100.11"),
+        member("fgt-b", "FGTFAKE0000002", "198.51.100.12"),
+    ]);
     let fgts = collected(&g, "FGT-BR");
     assert_eq!(fgts.len(), 2, "{:#?}", g.nodes);
-    let clusters: Vec<&Group> = g.groups.iter().filter(|x| x.kind == GroupKind::HaCluster).collect();
+    let clusters: Vec<&Group> = g
+        .groups
+        .iter()
+        .filter(|x| x.kind == GroupKind::HaCluster)
+        .collect();
     assert_eq!(clusters.len(), 1, "{:#?}", g.groups);
     let mut nodes = clusters[0].nodes.clone();
     nodes.sort();
@@ -459,9 +1242,28 @@ fn an_ha_pair_with_one_hostname_is_two_nodes_in_one_cluster() {
 /// the same serial as the first; the two sites' names say they are two boxes.
 #[test]
 fn a_clone_with_the_same_serial_in_another_site_is_another_box() {
-    let fw = |id: &str, fqdn: &str| device(id, "fortios", vec![("device", vec![row("get_system_status", &[("hostname", fqdn), ("serial", "FGVMFAKE000001")])])]);
-    let g = build(&[fw("fw-a", "fw1.site-a.example.net"), fw("fw-b", "fw1.site-b.example.net")]);
-    let n = g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).count();
+    let fw = |id: &str, fqdn: &str| {
+        device(
+            id,
+            "fortios",
+            vec![(
+                "device",
+                vec![row(
+                    "get_system_status",
+                    &[("hostname", fqdn), ("serial", "FGVMFAKE000001")],
+                )],
+            )],
+        )
+    };
+    let g = build(&[
+        fw("fw-a", "fw1.site-a.example.net"),
+        fw("fw-b", "fw1.site-b.example.net"),
+    ]);
+    let n = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Collected)
+        .count();
     assert_eq!(n, 2, "{:#?}", g.nodes);
 }
 
@@ -469,10 +1271,46 @@ fn a_clone_with_the_same_serial_in_another_site_is_another_box() {
 /// firewall are never merged, whatever they share.
 #[test]
 fn boxes_of_another_kind_never_merge_on_a_serial() {
-    let a = device("sw", "cisco_ios", vec![("device", vec![row("show_version", &[("hostname", "SW1"), ("serial", "FAKEDUP0001"), ("model", "WS-C2960X-24TS-L")])])]);
-    let b = device("fw", "fortios", vec![("device", vec![row("get_system_status", &[("hostname", "FW1"), ("serial", "FAKEDUP0001"), ("model", "FortiGate-100F")])])]);
+    let a = device(
+        "sw",
+        "cisco_ios",
+        vec![(
+            "device",
+            vec![row(
+                "show_version",
+                &[
+                    ("hostname", "SW1"),
+                    ("serial", "FAKEDUP0001"),
+                    ("model", "WS-C2960X-24TS-L"),
+                ],
+            )],
+        )],
+    );
+    let b = device(
+        "fw",
+        "fortios",
+        vec![(
+            "device",
+            vec![row(
+                "get_system_status",
+                &[
+                    ("hostname", "FW1"),
+                    ("serial", "FAKEDUP0001"),
+                    ("model", "FortiGate-100F"),
+                ],
+            )],
+        )],
+    );
     let g = build(&[a, b]);
-    assert_eq!(g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).count(), 2, "{:#?}", g.nodes);
+    assert_eq!(
+        g.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Collected)
+            .count(),
+        2,
+        "{:#?}",
+        g.nodes
+    );
 }
 
 /// Two leaves that read no serial both carry the fabric's anycast gateway
@@ -482,41 +1320,141 @@ fn boxes_of_another_kind_never_merge_on_a_serial() {
 #[test]
 fn virtual_and_anycast_macs_never_identify() {
     let leaf = |id: &str, name: &str| {
-        device(id, "cisco_nxos", vec![
-            ("device", vec![row("show_version", &[("hostname", name)])]),
-            ("interface", vec![
-                row("show_interface", &[("name", "Vlan10"), ("mac", "2020.0000.00aa")]),
-                row("show_interface", &[("name", "port-channel10"), ("mac", "0023.04ee.be01")]),
-                row("show_interface", &[("name", "Vlan20"), ("mac", "0000.0c9f.f014")]),
-            ]),
-        ])
+        device(
+            id,
+            "cisco_nxos",
+            vec![
+                ("device", vec![row("show_version", &[("hostname", name)])]),
+                (
+                    "interface",
+                    vec![
+                        row(
+                            "show_interface",
+                            &[("name", "Vlan10"), ("mac", "2020.0000.00aa")],
+                        ),
+                        row(
+                            "show_interface",
+                            &[("name", "port-channel10"), ("mac", "0023.04ee.be01")],
+                        ),
+                        row(
+                            "show_interface",
+                            &[("name", "Vlan20"), ("mac", "0000.0c9f.f014")],
+                        ),
+                    ],
+                ),
+            ],
+        )
     };
-    let acc = device("acc", "cisco_ios", vec![named("acc", "FAKEACC00001"), ("neighbor", vec![row("show_lldp_neighbors_detail", &[("local_if", "Gi1/0/49"), ("rem_sysname", "vpc-domain"), ("rem_chassis_id", "0023.04ee.be01"), ("rem_port_id", "Eth1/1"), ("proto", "lldp")])])]);
+    let acc = device(
+        "acc",
+        "cisco_ios",
+        vec![
+            named("acc", "FAKEACC00001"),
+            (
+                "neighbor",
+                vec![row(
+                    "show_lldp_neighbors_detail",
+                    &[
+                        ("local_if", "Gi1/0/49"),
+                        ("rem_sysname", "vpc-domain"),
+                        ("rem_chassis_id", "0023.04ee.be01"),
+                        ("rem_port_id", "Eth1/1"),
+                        ("proto", "lldp"),
+                    ],
+                )],
+            ),
+        ],
+    );
     let g = build(&[leaf("l1", "LEAF1"), leaf("l2", "LEAF2"), acc]);
-    assert_eq!((collected(&g, "LEAF1").len(), collected(&g, "LEAF2").len()), (1, 1), "{:#?}", g.nodes);
-    let leaves: Vec<String> = g.nodes.iter().filter(|n| n.name.starts_with("LEAF")).map(|n| n.id.clone()).collect();
-    assert!(!g.links.iter().any(|l| leaves.contains(&l.a.node) || leaves.contains(&l.b.node)), "{:#?}", g.links);
+    assert_eq!(
+        (collected(&g, "LEAF1").len(), collected(&g, "LEAF2").len()),
+        (1, 1),
+        "{:#?}",
+        g.nodes
+    );
+    let leaves: Vec<String> = g
+        .nodes
+        .iter()
+        .filter(|n| n.name.starts_with("LEAF"))
+        .map(|n| n.id.clone())
+        .collect();
+    assert!(
+        !g.links
+            .iter()
+            .any(|l| leaves.contains(&l.a.node) || leaves.contains(&l.b.node)),
+        "{:#?}",
+        g.links
+    );
 }
 
 /// A stack of four is one node and one stack group; an HA cluster and a vPC
 /// pair are groups of their own kinds, each over the nodes it holds.
 #[test]
 fn stacks_ha_clusters_and_pairs_are_three_groupings() {
-    let member = |n: &str, serial: &str| row("show_switch", &[("member", n), ("role", if n == "1" { "active" } else { "member" }), ("serial", serial), ("model", "C9300-48P")]);
-    let stack = device("stk", "cisco_ios", vec![named("stk", "FAKESTK00001"), ("ha_pair", vec![member("1", "FAKESTK00001"), member("2", "FAKESTK00002"), member("3", "FAKESTK00003"), member("4", "FAKESTK00004")])]);
+    let member = |n: &str, serial: &str| {
+        row(
+            "show_switch",
+            &[
+                ("member", n),
+                ("role", if n == "1" { "active" } else { "member" }),
+                ("serial", serial),
+                ("model", "C9300-48P"),
+            ],
+        )
+    };
+    let stack = device(
+        "stk",
+        "cisco_ios",
+        vec![
+            named("stk", "FAKESTK00001"),
+            (
+                "ha_pair",
+                vec![
+                    member("1", "FAKESTK00001"),
+                    member("2", "FAKESTK00002"),
+                    member("3", "FAKESTK00003"),
+                    member("4", "FAKESTK00004"),
+                ],
+            ),
+        ],
+    );
     let vpc = |id: &str, serial: &str, peer: &str| {
         let mut r = row("show_vpc", &[("kind", "vpc"), ("peer_link", "Po1")]);
         r.extra.insert("peer".into(), serde_json::json!(peer));
-        let mut d = device(id, "cisco_nxos", vec![named(id, serial), ("ha_pair", vec![r])]);
-        d.host = match id { "n1" => "192.0.2.201".into(), _ => "192.0.2.202".into() };
+        let mut d = device(
+            id,
+            "cisco_nxos",
+            vec![named(id, serial), ("ha_pair", vec![r])],
+        );
+        d.host = match id {
+            "n1" => "192.0.2.201".into(),
+            _ => "192.0.2.202".into(),
+        };
         d
     };
-    let g = build(&[stack, vpc("n1", "FAKEN9K00001", "192.0.2.202"), vpc("n2", "FAKEN9K00002", "192.0.2.201")]);
-    let stacks: Vec<&Group> = g.groups.iter().filter(|x| x.kind == GroupKind::Stack).collect();
+    let g = build(&[
+        stack,
+        vpc("n1", "FAKEN9K00001", "192.0.2.202"),
+        vpc("n2", "FAKEN9K00002", "192.0.2.201"),
+    ]);
+    let stacks: Vec<&Group> = g
+        .groups
+        .iter()
+        .filter(|x| x.kind == GroupKind::Stack)
+        .collect();
     assert_eq!(stacks.len(), 1, "{:#?}", g.groups);
     assert_eq!((stacks[0].nodes.len(), stacks[0].members.len()), (1, 4));
-    let pairs: Vec<&Group> = g.groups.iter().filter(|x| x.kind == GroupKind::Mlag).collect();
-    assert_eq!(pairs.len(), 1, "one vPC domain, seen from both peers: {:#?}", g.groups);
+    let pairs: Vec<&Group> = g
+        .groups
+        .iter()
+        .filter(|x| x.kind == GroupKind::Mlag)
+        .collect();
+    assert_eq!(
+        pairs.len(),
+        1,
+        "one vPC domain, seen from both peers: {:#?}",
+        g.groups
+    );
     assert_eq!(pairs[0].nodes.len(), 2);
     assert!(g.groups.iter().all(|x| x.kind != GroupKind::HaCluster));
 }
@@ -524,11 +1462,29 @@ fn stacks_ha_clusters_and_pairs_are_three_groupings() {
 // ------------------------------------------------------------- endpoints
 
 fn mt(mac: &str, port: &str) -> Row {
-    row("show_mac_address_table", &[("vlan", "10"), ("mac", mac), ("interface", port), ("type", "DYNAMIC")])
+    row(
+        "show_mac_address_table",
+        &[
+            ("vlan", "10"),
+            ("mac", mac),
+            ("interface", port),
+            ("type", "DYNAMIC"),
+        ],
+    )
 }
 
 fn base(id: &str, serial: &str, mac: &str) -> (&'static str, Vec<Row>) {
-    ("device", vec![row("show_version", &[("hostname", &id.to_uppercase()), ("serial", serial), ("base_mac", mac)])])
+    (
+        "device",
+        vec![row(
+            "show_version",
+            &[
+                ("hostname", &id.to_uppercase()),
+                ("serial", serial),
+                ("base_mac", mac),
+            ],
+        )],
+    )
 }
 
 /// A host learned on an edge port of two switches, behind something
@@ -536,17 +1492,89 @@ fn base(id: &str, serial: &str, mac: &str) -> (&'static str, Vec<Row>) {
 /// between ports alike, on the switch farthest from the spanning-tree root.
 #[test]
 fn a_mac_seen_on_two_edge_ports_is_placed_once() {
-    let root = device("dist", "cisco_ios", vec![base("dist", "FAKEDIST0001", "0000.0000.d001"), ("neighbor", vec![lldp("Gi1/0/1", "ACC1", "Gi1/0/48")]), ("stp", vec![row("show_spanning_tree", &[("instance", "10"), ("root_bridge", "0000.0000.d001"), ("interface", "Gi1/0/1"), ("role", "desg")])]), ("mac_table", vec![mt("0000.0000.0a01", "Gi1/0/20")])]);
-    let acc1 = device("acc1", "cisco_ios", vec![base("acc1", "FAKEACC10001", "0000.0000.a101"), ("neighbor", vec![lldp("Gi1/0/48", "DIST", "Gi1/0/1"), lldp("Gi1/0/47", "ACC2", "Gi1/0/48")]), ("mac_table", vec![mt("0000.0000.0b01", "Gi1/0/5"), mt("0000.0000.0b02", "Gi1/0/5"), mt("0000.0000.0b03", "Gi1/0/6")])]);
-    let acc2 = device("acc2", "cisco_ios", vec![base("acc2", "FAKEACC20001", "0000.0000.a201"), ("neighbor", vec![lldp("Gi1/0/48", "ACC1", "Gi1/0/47")]), ("mac_table", vec![mt("0000.0000.0a01", "Gi1/0/9"), mt("0000.0000.0b01", "Gi1/0/7"), mt("0000.0000.0b03", "Gi1/0/8"), mt("0000.0000.0b09", "Gi1/0/8")])]);
+    let root = device(
+        "dist",
+        "cisco_ios",
+        vec![
+            base("dist", "FAKEDIST0001", "0000.0000.d001"),
+            ("neighbor", vec![lldp("Gi1/0/1", "ACC1", "Gi1/0/48")]),
+            (
+                "stp",
+                vec![row(
+                    "show_spanning_tree",
+                    &[
+                        ("instance", "10"),
+                        ("root_bridge", "0000.0000.d001"),
+                        ("interface", "Gi1/0/1"),
+                        ("role", "desg"),
+                    ],
+                )],
+            ),
+            ("mac_table", vec![mt("0000.0000.0a01", "Gi1/0/20")]),
+        ],
+    );
+    let acc1 = device(
+        "acc1",
+        "cisco_ios",
+        vec![
+            base("acc1", "FAKEACC10001", "0000.0000.a101"),
+            (
+                "neighbor",
+                vec![
+                    lldp("Gi1/0/48", "DIST", "Gi1/0/1"),
+                    lldp("Gi1/0/47", "ACC2", "Gi1/0/48"),
+                ],
+            ),
+            (
+                "mac_table",
+                vec![
+                    mt("0000.0000.0b01", "Gi1/0/5"),
+                    mt("0000.0000.0b02", "Gi1/0/5"),
+                    mt("0000.0000.0b03", "Gi1/0/6"),
+                ],
+            ),
+        ],
+    );
+    let acc2 = device(
+        "acc2",
+        "cisco_ios",
+        vec![
+            base("acc2", "FAKEACC20001", "0000.0000.a201"),
+            ("neighbor", vec![lldp("Gi1/0/48", "ACC1", "Gi1/0/47")]),
+            (
+                "mac_table",
+                vec![
+                    mt("0000.0000.0a01", "Gi1/0/9"),
+                    mt("0000.0000.0b01", "Gi1/0/7"),
+                    mt("0000.0000.0b03", "Gi1/0/8"),
+                    mt("0000.0000.0b09", "Gi1/0/8"),
+                ],
+            ),
+        ],
+    );
     let g = build(&[root, acc1, acc2]);
-    let at = |m: &str| -> Vec<(String, String)> { g.endpoints.iter().filter(|e| e.mac == m).map(|e| (g.node(&e.switch).unwrap().name.clone(), e.port.clone())).collect() };
+    let at = |m: &str| -> Vec<(String, String)> {
+        g.endpoints
+            .iter()
+            .filter(|e| e.mac == m)
+            .map(|e| (g.node(&e.switch).unwrap().name.clone(), e.port.clone()))
+            .collect()
+    };
     // Alone on a port on DIST and on ACC2: ACC2 is two hops from the root.
-    assert_eq!(at("000000000a01"), vec![("ACC2".to_string(), "GigabitEthernet1/0/9".to_string())]);
+    assert_eq!(
+        at("000000000a01"),
+        vec![("ACC2".to_string(), "GigabitEthernet1/0/9".to_string())]
+    );
     // Two MACs on ACC1 Gi1/0/5, one on ACC2 Gi1/0/7: the quieter port.
-    assert_eq!(at("000000000b01"), vec![("ACC2".to_string(), "GigabitEthernet1/0/7".to_string())]);
+    assert_eq!(
+        at("000000000b01"),
+        vec![("ACC2".to_string(), "GigabitEthernet1/0/7".to_string())]
+    );
     // One on ACC1 Gi1/0/6, two on ACC2 Gi1/0/8.
-    assert_eq!(at("000000000b03"), vec![("ACC1".to_string(), "GigabitEthernet1/0/6".to_string())]);
+    assert_eq!(
+        at("000000000b03"),
+        vec![("ACC1".to_string(), "GigabitEthernet1/0/6".to_string())]
+    );
 }
 
 /// A host the access switch has aged out, still learned upstream on the
@@ -555,15 +1583,55 @@ fn a_mac_seen_on_two_edge_ports_is_placed_once() {
 /// with where it was seen in transit.
 #[test]
 fn a_mac_seen_only_upstream_is_unplaced() {
-    let mut dist = device("dist", "cisco_ios", vec![named("dist", "FAKEDIST0001"), ("neighbor", vec![lldp("Gi1/0/1", "ACC1", "Gi1/0/48")]), ("mac_table", vec![mt("0000.0000.0c01", "Gi1/0/1")]), ("arp", vec![row("show_ip_arp", &[("ip", "192.0.2.50"), ("mac", "0000.0000.0c01"), ("interface", "Vlan10")])])]);
+    let mut dist = device(
+        "dist",
+        "cisco_ios",
+        vec![
+            named("dist", "FAKEDIST0001"),
+            ("neighbor", vec![lldp("Gi1/0/1", "ACC1", "Gi1/0/48")]),
+            ("mac_table", vec![mt("0000.0000.0c01", "Gi1/0/1")]),
+            (
+                "arp",
+                vec![row(
+                    "show_ip_arp",
+                    &[
+                        ("ip", "192.0.2.50"),
+                        ("mac", "0000.0000.0c01"),
+                        ("interface", "Vlan10"),
+                    ],
+                )],
+            ),
+        ],
+    );
     dist.role = Some("router".into());
-    let acc1 = device("acc1", "cisco_ios", vec![named("acc1", "FAKEACC10001"), ("neighbor", vec![lldp("Gi1/0/48", "DIST", "Gi1/0/1")])]);
+    let acc1 = device(
+        "acc1",
+        "cisco_ios",
+        vec![
+            named("acc1", "FAKEACC10001"),
+            ("neighbor", vec![lldp("Gi1/0/48", "DIST", "Gi1/0/1")]),
+        ],
+    );
     let g = build(&[dist, acc1]);
-    assert!(!g.endpoints.iter().any(|e| e.mac == "000000000c01"), "{:#?}", g.endpoints);
-    let u: Vec<&Unplaced> = g.unplaced.iter().filter(|u| u.mac == "000000000c01").collect();
+    assert!(
+        !g.endpoints.iter().any(|e| e.mac == "000000000c01"),
+        "{:#?}",
+        g.endpoints
+    );
+    let u: Vec<&Unplaced> = g
+        .unplaced
+        .iter()
+        .filter(|u| u.mac == "000000000c01")
+        .collect();
     assert_eq!(u.len(), 1, "{:#?}", g.unplaced);
     assert_eq!(u[0].ip.as_deref(), Some("192.0.2.50"));
-    assert_eq!(u[0].seen_on, vec![(node(&g, "DIST").id.clone(), "GigabitEthernet1/0/1".to_string())]);
+    assert_eq!(
+        u[0].seen_on,
+        vec![(
+            node(&g, "DIST").id.clone(),
+            "GigabitEthernet1/0/1".to_string()
+        )]
+    );
 }
 
 /// A port with a crowd of VMware and KVM MACs behind it and no neighbour
@@ -571,12 +1639,42 @@ fn a_mac_seen_only_upstream_is_unplaced() {
 /// still an unknown switch.
 #[test]
 fn a_port_crowded_with_virtual_machines_is_a_hypervisor() {
-    let sw = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("mac_table", vec![mt("0050.5600.0001", "Gi1/0/10"), mt("0050.5600.0002", "Gi1/0/10"), mt("000c.2900.0003", "Gi1/0/10"), mt("5254.0000.0004", "Gi1/0/10"), mt("0000.0000.0e01", "Gi1/0/11"), mt("0000.0000.0e02", "Gi1/0/11"), mt("0000.0000.0e03", "Gi1/0/11")])]);
+    let sw = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            (
+                "mac_table",
+                vec![
+                    mt("0050.5600.0001", "Gi1/0/10"),
+                    mt("0050.5600.0002", "Gi1/0/10"),
+                    mt("000c.2900.0003", "Gi1/0/10"),
+                    mt("5254.0000.0004", "Gi1/0/10"),
+                    mt("0000.0000.0e01", "Gi1/0/11"),
+                    mt("0000.0000.0e02", "Gi1/0/11"),
+                    mt("0000.0000.0e03", "Gi1/0/11"),
+                ],
+            ),
+        ],
+    );
     let g = build(&[sw]);
-    let hv: Vec<&Node> = g.nodes.iter().filter(|n| n.kind == NodeKind::UnknownSwitch && n.role.as_deref() == Some("hypervisor")).collect();
+    let hv: Vec<&Node> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::UnknownSwitch && n.role.as_deref() == Some("hypervisor"))
+        .collect();
     assert_eq!(hv.len(), 1, "{:#?}", g.nodes);
-    assert!(hv[0].name.contains("GigabitEthernet1/0/10"), "{}", hv[0].name);
-    let sw_like: Vec<&Node> = g.nodes.iter().filter(|n| n.kind == NodeKind::UnknownSwitch && n.role.as_deref() == Some("switch")).collect();
+    assert!(
+        hv[0].name.contains("GigabitEthernet1/0/10"),
+        "{}",
+        hv[0].name
+    );
+    let sw_like: Vec<&Node> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::UnknownSwitch && n.role.as_deref() == Some("switch"))
+        .collect();
     assert_eq!(sw_like.len(), 1);
     assert!(sw_like[0].name.contains("GigabitEthernet1/0/11"));
 }
@@ -586,12 +1684,42 @@ fn a_port_crowded_with_virtual_machines_is_a_hypervisor() {
 /// thrown away as the far side of a cable; the host is marked a hypervisor.
 #[test]
 fn a_hypervisor_that_sends_cdp_is_named_by_it_and_keeps_its_vms() {
-    let esx = row("show_cdp_neighbors_detail", &[("local_if", "Gi1/0/12"), ("rem_sysname", "esx-01"), ("rem_port_id", "vmnic0"), ("rem_platform", "VMware ESX"), ("rem_caps", "Switch"), ("proto", "cdp")]);
-    let sw = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("neighbor", vec![esx]), ("mac_table", vec![mt("0050.5600.0011", "Gi1/0/12"), mt("0050.5600.0012", "Gi1/0/12"), mt("0050.5600.0013", "Gi1/0/12"), mt("0050.5600.0014", "Gi1/0/12")])]);
+    let esx = row(
+        "show_cdp_neighbors_detail",
+        &[
+            ("local_if", "Gi1/0/12"),
+            ("rem_sysname", "esx-01"),
+            ("rem_port_id", "vmnic0"),
+            ("rem_platform", "VMware ESX"),
+            ("rem_caps", "Switch"),
+            ("proto", "cdp"),
+        ],
+    );
+    let sw = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            ("neighbor", vec![esx]),
+            (
+                "mac_table",
+                vec![
+                    mt("0050.5600.0011", "Gi1/0/12"),
+                    mt("0050.5600.0012", "Gi1/0/12"),
+                    mt("0050.5600.0013", "Gi1/0/12"),
+                    mt("0050.5600.0014", "Gi1/0/12"),
+                ],
+            ),
+        ],
+    );
     let g = build(&[sw]);
     let host = node(&g, "esx-01");
     assert_eq!(host.role.as_deref(), Some("hypervisor"), "{host:#?}");
-    let vms: Vec<&Endpoint> = g.endpoints.iter().filter(|e| e.port == "GigabitEthernet1/0/12").collect();
+    let vms: Vec<&Endpoint> = g
+        .endpoints
+        .iter()
+        .filter(|e| e.port == "GigabitEthernet1/0/12")
+        .collect();
     assert_eq!(vms.len(), 4, "{:#?}", g.endpoints);
 }
 
@@ -599,9 +1727,27 @@ fn a_hypervisor_that_sends_cdp_is_named_by_it_and_keeps_its_vms() {
 /// placed where it is learned and marked as such; a burned-in one is not.
 #[test]
 fn a_randomised_mac_is_placed_and_marked() {
-    let sw = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("mac_table", vec![mt("6a1f.2b3c.4d5e", "Gi1/0/3"), mt("0000.0000.0f01", "Gi1/0/4")])]);
+    let sw = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            (
+                "mac_table",
+                vec![
+                    mt("6a1f.2b3c.4d5e", "Gi1/0/3"),
+                    mt("0000.0000.0f01", "Gi1/0/4"),
+                ],
+            ),
+        ],
+    );
     let g = build(&[sw]);
-    let e = |m: &str| g.endpoints.iter().find(|e| e.mac == m).unwrap_or_else(|| panic!("{m}: {:#?}", g.endpoints));
+    let e = |m: &str| {
+        g.endpoints
+            .iter()
+            .find(|e| e.mac == m)
+            .unwrap_or_else(|| panic!("{m}: {:#?}", g.endpoints))
+    };
     assert!(e("6a1f2b3c4d5e").randomized);
     assert!(!e("000000000f01").randomized);
 }
@@ -609,7 +1755,13 @@ fn a_randomised_mac_is_placed_and_marked() {
 // ------------------------------------------------------- last resort
 
 fn described(names: &[(&str, &str)]) -> (&'static str, Vec<Row>) {
-    ("interface", names.iter().map(|(n, d)| row("show_interfaces", &[("name", n), ("descr", d)])).collect())
+    (
+        "interface",
+        names
+            .iter()
+            .map(|(n, d)| row("show_interfaces", &[("name", n), ("descr", d)]))
+            .collect(),
+    )
 }
 
 /// With CDP and LLDP off, a description that names the far device and port
@@ -619,28 +1771,97 @@ fn described(names: &[(&str, &str)]) -> (&'static str, Vec<Row>) {
 /// is read from descriptions at all.
 #[test]
 fn a_description_names_a_link_only_where_the_device_and_port_exist() {
-    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), described(&[("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1"), ("GigabitEthernet1/0/23", "TO SW9 Gi1/0/1"), ("GigabitEthernet1/0/22", "TO SW2 Gi1/0/99")])]);
-    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ifaces(&["GigabitEthernet1/0/1", "GigabitEthernet1/0/2"])]);
+    let sw1 = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            described(&[
+                ("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1"),
+                ("GigabitEthernet1/0/23", "TO SW9 Gi1/0/1"),
+                ("GigabitEthernet1/0/22", "TO SW2 Gi1/0/99"),
+            ]),
+        ],
+    );
+    let sw2 = device(
+        "sw2",
+        "cisco_ios",
+        vec![
+            named("sw2", "FAKESW200001"),
+            ifaces(&["GigabitEthernet1/0/1", "GigabitEthernet1/0/2"]),
+        ],
+    );
     assert!(build(&[sw1.clone(), sw2.clone()]).links.is_empty());
-    let opts = BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] };
+    let opts = BuildOptions {
+        description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()),
+        manual_links: vec![],
+    };
     let g = build_with(&[sw1, sw2], &opts);
     let ls = links_between(&g, "SW1", "SW2");
     assert_eq!(ls.len(), 1, "{:#?}", g.links);
     assert_eq!(ls[0].kind, LinkKind::Description);
-    assert!(ls[0].confidence < 0.6, "below a MAC-table inference: {}", ls[0].confidence);
-    assert_eq!((port_of(&g, ls[0], "SW1").as_deref(), port_of(&g, ls[0], "SW2").as_deref()), (Some("GigabitEthernet1/0/24"), Some("GigabitEthernet1/0/1")));
-    assert!(ls[0].evidence[0].note.contains("TO SW2 Gi1/0/1"), "{:?}", ls[0].evidence);
-    assert_eq!(g.links.len(), 1, "no device SW9, no port Gi1/0/99: {:#?}", g.links);
+    assert!(
+        ls[0].confidence < 0.6,
+        "below a MAC-table inference: {}",
+        ls[0].confidence
+    );
+    assert_eq!(
+        (
+            port_of(&g, ls[0], "SW1").as_deref(),
+            port_of(&g, ls[0], "SW2").as_deref()
+        ),
+        (Some("GigabitEthernet1/0/24"), Some("GigabitEthernet1/0/1"))
+    );
+    assert!(
+        ls[0].evidence[0].note.contains("TO SW2 Gi1/0/1"),
+        "{:?}",
+        ls[0].evidence
+    );
+    assert_eq!(
+        g.links.len(),
+        1,
+        "no device SW9, no port Gi1/0/99: {:#?}",
+        g.links
+    );
 }
 
 /// A description never beats a neighbour protocol: where LLDP already
 /// cabled the port, a description naming something else draws nothing.
 #[test]
 fn a_description_never_beats_lldp() {
-    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), described(&[("GigabitEthernet1/0/24", "TO SW3 Gi1/0/1")]), ("neighbor", vec![lldp("Gi1/0/24", "SW2", "Gi1/0/1")])]);
-    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ifaces(&["GigabitEthernet1/0/1"]), ("neighbor", vec![lldp("Gi1/0/1", "SW1", "Gi1/0/24")])]);
-    let sw3 = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ifaces(&["GigabitEthernet1/0/1"])]);
-    let g = build_with(&[sw1, sw2, sw3], &BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] });
+    let sw1 = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            described(&[("GigabitEthernet1/0/24", "TO SW3 Gi1/0/1")]),
+            ("neighbor", vec![lldp("Gi1/0/24", "SW2", "Gi1/0/1")]),
+        ],
+    );
+    let sw2 = device(
+        "sw2",
+        "cisco_ios",
+        vec![
+            named("sw2", "FAKESW200001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+            ("neighbor", vec![lldp("Gi1/0/1", "SW1", "Gi1/0/24")]),
+        ],
+    );
+    let sw3 = device(
+        "sw3",
+        "cisco_ios",
+        vec![
+            named("sw3", "FAKESW300001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+        ],
+    );
+    let g = build_with(
+        &[sw1, sw2, sw3],
+        &BuildOptions {
+            description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()),
+            manual_links: vec![],
+        },
+    );
     assert_eq!(links_between(&g, "SW1", "SW2").len(), 1);
     assert!(links_between(&g, "SW1", "SW3").is_empty(), "{:#?}", g.links);
 }
@@ -650,17 +1871,67 @@ fn a_description_never_beats_lldp() {
 /// does not have is reported, not drawn.
 #[test]
 fn a_link_entered_by_hand_overrides_discovery() {
-    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("neighbor", vec![lldp("Gi1/0/1", "SW2", "Gi1/0/1")])]);
-    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ("neighbor", vec![lldp("Gi1/0/1", "SW1", "Gi1/0/1")])]);
-    let sw3 = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ifaces(&["GigabitEthernet1/0/2"])]);
-    let manual = |a: &str, ap: &str, b: &str, bp: &str| ManualLink { a: a.into(), a_port: ap.into(), b: b.into(), b_port: bp.into() };
-    let g = build_with(&[sw1, sw2, sw3], &BuildOptions { description_pattern: None, manual_links: vec![manual("SW1", "Gi1/0/1", "SW3", "Gi1/0/2"), manual("SW1", "Gi1/0/9", "SW7", "Gi1/0/1")] });
-    assert!(links_between(&g, "SW1", "SW2").is_empty(), "the hand-entered link takes SW1 Gi1/0/1: {:#?}", g.links);
+    let sw1 = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            ("neighbor", vec![lldp("Gi1/0/1", "SW2", "Gi1/0/1")]),
+        ],
+    );
+    let sw2 = device(
+        "sw2",
+        "cisco_ios",
+        vec![
+            named("sw2", "FAKESW200001"),
+            ("neighbor", vec![lldp("Gi1/0/1", "SW1", "Gi1/0/1")]),
+        ],
+    );
+    let sw3 = device(
+        "sw3",
+        "cisco_ios",
+        vec![
+            named("sw3", "FAKESW300001"),
+            ifaces(&["GigabitEthernet1/0/2"]),
+        ],
+    );
+    let manual = |a: &str, ap: &str, b: &str, bp: &str| ManualLink {
+        a: a.into(),
+        a_port: ap.into(),
+        b: b.into(),
+        b_port: bp.into(),
+    };
+    let g = build_with(
+        &[sw1, sw2, sw3],
+        &BuildOptions {
+            description_pattern: None,
+            manual_links: vec![
+                manual("SW1", "Gi1/0/1", "SW3", "Gi1/0/2"),
+                manual("SW1", "Gi1/0/9", "SW7", "Gi1/0/1"),
+            ],
+        },
+    );
+    assert!(
+        links_between(&g, "SW1", "SW2").is_empty(),
+        "the hand-entered link takes SW1 Gi1/0/1: {:#?}",
+        g.links
+    );
     let ls = links_between(&g, "SW1", "SW3");
     assert_eq!(ls.len(), 1);
     assert_eq!(ls[0].kind, LinkKind::Manual);
-    assert_eq!((port_of(&g, ls[0], "SW1").as_deref(), port_of(&g, ls[0], "SW3").as_deref()), (Some("GigabitEthernet1/0/1"), Some("GigabitEthernet1/0/2")));
-    assert_eq!(finding(&g, "manual_link_unknown").len(), 1, "{:#?}", g.findings);
+    assert_eq!(
+        (
+            port_of(&g, ls[0], "SW1").as_deref(),
+            port_of(&g, ls[0], "SW3").as_deref()
+        ),
+        (Some("GigabitEthernet1/0/1"), Some("GigabitEthernet1/0/2"))
+    );
+    assert_eq!(
+        finding(&g, "manual_link_unknown").len(),
+        1,
+        "{:#?}",
+        g.findings
+    );
 }
 
 // ------------------------------------------------------ collection time
@@ -670,10 +1941,46 @@ fn a_link_entered_by_hand_overrides_discovery() {
 #[test]
 fn forwarding_tables_read_far_apart_are_reported() {
     let timed = |r: Row, at: i64| Row { at: Some(at), ..r };
-    let a = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("mac_table", vec![timed(mt("0000.0000.1001", "Gi1/0/1"), 1_000_000)])]);
-    let b = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ("mac_table", vec![timed(mt("0000.0000.1002", "Gi1/0/1"), 1_000_000 + 20 * 60_000)])]);
-    let near = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ("mac_table", vec![timed(mt("0000.0000.1003", "Gi1/0/1"), 1_000_000 + 60_000)])]);
-    assert_eq!(finding(&build(&[a.clone(), b]), "forwarding_tables_apart").len(), 1);
+    let a = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            (
+                "mac_table",
+                vec![timed(mt("0000.0000.1001", "Gi1/0/1"), 1_000_000)],
+            ),
+        ],
+    );
+    let b = device(
+        "sw2",
+        "cisco_ios",
+        vec![
+            named("sw2", "FAKESW200001"),
+            (
+                "mac_table",
+                vec![timed(
+                    mt("0000.0000.1002", "Gi1/0/1"),
+                    1_000_000 + 20 * 60_000,
+                )],
+            ),
+        ],
+    );
+    let near = device(
+        "sw3",
+        "cisco_ios",
+        vec![
+            named("sw3", "FAKESW300001"),
+            (
+                "mac_table",
+                vec![timed(mt("0000.0000.1003", "Gi1/0/1"), 1_000_000 + 60_000)],
+            ),
+        ],
+    );
+    assert_eq!(
+        finding(&build(&[a.clone(), b]), "forwarding_tables_apart").len(),
+        1
+    );
     assert!(finding(&build(&[a, near]), "forwarding_tables_apart").is_empty());
 }
 
@@ -685,16 +1992,50 @@ fn forwarding_tables_read_far_apart_are_reported() {
 /// exists and is not cabled; the description draws nothing.
 #[test]
 fn a_description_never_beats_the_forwarding_table() {
-    let swa = device("swa", "cisco_ios", vec![named("swa", "FAKESWA00001"), described(&[("GigabitEthernet1/0/5", "TO SWB Gi1/0/1")]), ("mac_table", vec![mt("0000.0000.a5a1", "Gi1/0/5")])]);
-    let swb = device("swb", "cisco_ios", vec![named("swb", "FAKESWB00001"), ifaces(&["GigabitEthernet1/0/1"])]);
-    let mut asa = device("asa", "cisco_asa", vec![named("asa", "FAKEASA00001"), ("interface", vec![row("show_interface", &[("name", "GigabitEthernet0/0"), ("mac", "0000.0000.a5a1")])])]);
+    let swa = device(
+        "swa",
+        "cisco_ios",
+        vec![
+            named("swa", "FAKESWA00001"),
+            described(&[("GigabitEthernet1/0/5", "TO SWB Gi1/0/1")]),
+            ("mac_table", vec![mt("0000.0000.a5a1", "Gi1/0/5")]),
+        ],
+    );
+    let swb = device(
+        "swb",
+        "cisco_ios",
+        vec![
+            named("swb", "FAKESWB00001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+        ],
+    );
+    let mut asa = device(
+        "asa",
+        "cisco_asa",
+        vec![
+            named("asa", "FAKEASA00001"),
+            (
+                "interface",
+                vec![row(
+                    "show_interface",
+                    &[("name", "GigabitEthernet0/0"), ("mac", "0000.0000.a5a1")],
+                )],
+            ),
+        ],
+    );
     asa.role = Some("firewall".into());
-    let opts = BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] };
+    let opts = BuildOptions {
+        description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()),
+        manual_links: vec![],
+    };
     let g = build_with(&[swa, swb, asa], &opts);
     let to_asa = links_between(&g, "SWA", "ASA");
     assert_eq!(to_asa.len(), 1, "{:#?}", g.links);
     assert_eq!(to_asa[0].kind, LinkKind::InferredMac);
-    assert_eq!(port_of(&g, to_asa[0], "SWA").as_deref(), Some("GigabitEthernet1/0/5"));
+    assert_eq!(
+        port_of(&g, to_asa[0], "SWA").as_deref(),
+        Some("GigabitEthernet1/0/5")
+    );
     assert!(links_between(&g, "SWA", "SWB").is_empty(), "{:#?}", g.links);
 }
 
@@ -704,22 +2045,75 @@ fn a_description_never_beats_the_forwarding_table() {
 /// neighbour that announced itself.
 #[test]
 fn hosts_behind_a_neighbour_nobody_collected_are_placed_on_it() {
-    let pcs = ["0000.0000.c101", "0000.0000.c102", "0000.0000.c103", "0000.0000.c104"];
-    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("neighbor", vec![lldp("Gi1/0/24", "SWX", "Gi0/1")]), ("mac_table", pcs.iter().map(|m| mt(m, "Gi1/0/24")).collect())]);
-    let mut fw = device("fw", "fortios", vec![named("fw", "FAKEFW000001"), ("arp", pcs.iter().enumerate().map(|(i, m)| row("get_system_arp", &[("ip", &format!("192.0.2.{}", 100 + i)), ("mac", m), ("interface", "internal")])).collect())]);
+    let pcs = [
+        "0000.0000.c101",
+        "0000.0000.c102",
+        "0000.0000.c103",
+        "0000.0000.c104",
+    ];
+    let sw1 = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            ("neighbor", vec![lldp("Gi1/0/24", "SWX", "Gi0/1")]),
+            ("mac_table", pcs.iter().map(|m| mt(m, "Gi1/0/24")).collect()),
+        ],
+    );
+    let mut fw = device(
+        "fw",
+        "fortios",
+        vec![
+            named("fw", "FAKEFW000001"),
+            (
+                "arp",
+                pcs.iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        row(
+                            "get_system_arp",
+                            &[
+                                ("ip", &format!("192.0.2.{}", 100 + i)),
+                                ("mac", m),
+                                ("interface", "internal"),
+                            ],
+                        )
+                    })
+                    .collect(),
+            ),
+        ],
+    );
     fw.role = Some("firewall".into());
     let g = build(&[sw1, fw]);
     let swx = node(&g, "SWX").id.clone();
-    for m in ["00000000c101", "00000000c102", "00000000c103", "00000000c104"] {
+    for m in [
+        "00000000c101",
+        "00000000c102",
+        "00000000c103",
+        "00000000c104",
+    ] {
         let at: Vec<&Endpoint> = g.endpoints.iter().filter(|e| e.mac == m).collect();
         assert_eq!(at.len(), 1, "{m}: {:#?}", g.endpoints);
         assert_eq!(at[0].switch, swx, "{m}: {:#?}", at[0]);
         assert!(at[0].ip.is_some());
     }
-    assert!(g.nodes.iter().all(|n| n.kind != NodeKind::UnknownSwitch), "{:#?}", g.nodes);
+    assert!(
+        g.nodes.iter().all(|n| n.kind != NodeKind::UnknownSwitch),
+        "{:#?}",
+        g.nodes
+    );
     assert!(g.unplaced.is_empty(), "{:#?}", g.unplaced);
     let v = crawl_view::view(&g);
-    let drawn = v.devices.iter().find(|d| d.hostname == "SWX").unwrap_or_else(|| panic!("SWX is drawn with its hosts: {:?}", v.devices.iter().map(|d| &d.hostname).collect::<Vec<_>>()));
+    let drawn = v
+        .devices
+        .iter()
+        .find(|d| d.hostname == "SWX")
+        .unwrap_or_else(|| {
+            panic!(
+                "SWX is drawn with its hosts: {:?}",
+                v.devices.iter().map(|d| &d.hostname).collect::<Vec<_>>()
+            )
+        });
     assert_eq!(drawn.attached.len(), 4, "{:#?}", drawn.attached);
 }
 
@@ -729,12 +2123,28 @@ fn hosts_behind_a_neighbour_nobody_collected_are_placed_on_it() {
 /// read through NVUE is the same system as Cumulus.
 #[test]
 fn a_box_read_once_over_snmp_is_still_one_box() {
-    let ssh = with_host(device("sw-ssh", "cisco_ios", vec![named("sw1", "FAKESNMPSW01")]), "198.51.100.1");
-    let snmp = with_host(device("sw-snmp", "snmp", vec![named("sw1", "FAKESNMPSW01")]), "192.0.2.1");
+    let ssh = with_host(
+        device("sw-ssh", "cisco_ios", vec![named("sw1", "FAKESNMPSW01")]),
+        "198.51.100.1",
+    );
+    let snmp = with_host(
+        device("sw-snmp", "snmp", vec![named("sw1", "FAKESNMPSW01")]),
+        "192.0.2.1",
+    );
     let g = build(&[ssh, snmp]);
     assert_eq!(collected(&g, "SW1").len(), 1, "{:#?}", g.nodes);
-    let a = with_host(device("leaf-a", "cumulus", vec![named("leaf1", "FAKECUMULUS1")]), "198.51.100.2");
-    let b = with_host(device("leaf-b", "cumulus_nvue", vec![named("leaf1", "FAKECUMULUS1")]), "192.0.2.2");
+    let a = with_host(
+        device("leaf-a", "cumulus", vec![named("leaf1", "FAKECUMULUS1")]),
+        "198.51.100.2",
+    );
+    let b = with_host(
+        device(
+            "leaf-b",
+            "cumulus_nvue",
+            vec![named("leaf1", "FAKECUMULUS1")],
+        ),
+        "192.0.2.2",
+    );
     assert_eq!(collected(&build(&[a, b]), "LEAF1").len(), 1);
 }
 
@@ -744,13 +2154,49 @@ fn a_box_read_once_over_snmp_is_still_one_box() {
 #[test]
 fn description_and_hand_entered_links_are_marked_in_the_crawl_view() {
     use corelens_discover::types::Protocol;
-    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), described(&[("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1")]), ifaces(&["GigabitEthernet1/0/2"])]);
-    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ifaces(&["GigabitEthernet1/0/1"])]);
-    let sw3 = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ifaces(&["GigabitEthernet1/0/2"])]);
-    let opts = BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![ManualLink { a: "SW1".into(), a_port: "Gi1/0/2".into(), b: "SW3".into(), b_port: "Gi1/0/2".into() }] };
+    let sw1 = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW100001"),
+            described(&[("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1")]),
+            ifaces(&["GigabitEthernet1/0/2"]),
+        ],
+    );
+    let sw2 = device(
+        "sw2",
+        "cisco_ios",
+        vec![
+            named("sw2", "FAKESW200001"),
+            ifaces(&["GigabitEthernet1/0/1"]),
+        ],
+    );
+    let sw3 = device(
+        "sw3",
+        "cisco_ios",
+        vec![
+            named("sw3", "FAKESW300001"),
+            ifaces(&["GigabitEthernet1/0/2"]),
+        ],
+    );
+    let opts = BuildOptions {
+        description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()),
+        manual_links: vec![ManualLink {
+            a: "SW1".into(),
+            a_port: "Gi1/0/2".into(),
+            b: "SW3".into(),
+            b_port: "Gi1/0/2".into(),
+        }],
+    };
     let v = crawl_view::view(&build_with(&[sw1, sw2, sw3], &opts));
     let sw1 = v.devices.iter().find(|d| d.hostname == "SW1").unwrap();
-    let by = |name: &str| sw1.neighbors.iter().find(|n| n.short_name == name).unwrap_or_else(|| panic!("{name}: {:#?}", sw1.neighbors)).discovered_by;
+    let by = |name: &str| {
+        sw1.neighbors
+            .iter()
+            .find(|n| n.short_name == name)
+            .unwrap_or_else(|| panic!("{name}: {:#?}", sw1.neighbors))
+            .discovered_by
+    };
     assert_eq!(by("SW2"), Protocol::Description);
     assert_eq!(by("SW3"), Protocol::Manual);
 }

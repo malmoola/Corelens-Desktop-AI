@@ -24,7 +24,11 @@ use std::time::{Duration, Instant};
 /// test tells its own ping children from theirs by this address. Linux
 /// answers on the whole of 127/8. Elsewhere only 127.0.0.1 is certain to
 /// answer, and nothing there counts children anyway.
-const STOP_TARGET: &str = if cfg!(target_os = "linux") { "127.0.0.13" } else { "127.0.0.1" };
+const STOP_TARGET: &str = if cfg!(target_os = "linux") {
+    "127.0.0.13"
+} else {
+    "127.0.0.1"
+};
 
 /// The address the stop test's held probe pings: one that never answers,
 /// and that no other test pings either.
@@ -46,9 +50,20 @@ fn probe(id: &str, target: &str, kind: ProbeKind) -> ProbeConfig {
 #[tokio::test]
 async fn loopback_icmp_really_succeeds() {
     let r = run_once(&probe("lo", "127.0.0.1", ProbeKind::Icmp)).await;
-    println!("127.0.0.1 -> {:?} rtt={:?} :: {}", r.outcome, r.rtt_ms, r.summary);
-    assert_eq!(r.outcome, Outcome::Success, "loopback must answer: {}", r.summary);
-    assert!(r.rtt_ms.is_some(), "an RTT should have been parsed from real ping output");
+    println!(
+        "127.0.0.1 -> {:?} rtt={:?} :: {}",
+        r.outcome, r.rtt_ms, r.summary
+    );
+    assert_eq!(
+        r.outcome,
+        Outcome::Success,
+        "loopback must answer: {}",
+        r.summary
+    );
+    assert!(
+        r.rtt_ms.is_some(),
+        "an RTT should have been parsed from real ping output"
+    );
 }
 
 /// Case 7 (backend): the documentation range does not answer, and the failure
@@ -57,7 +72,11 @@ async fn loopback_icmp_really_succeeds() {
 async fn documentation_range_icmp_really_fails() {
     let r = run_once(&probe("doc", "192.0.2.1", ProbeKind::Icmp)).await;
     println!("192.0.2.1 -> {:?} :: {}", r.outcome, r.summary);
-    assert_ne!(r.outcome, Outcome::Success, "RFC 5737 range must not answer");
+    assert_ne!(
+        r.outcome,
+        Outcome::Success,
+        "RFC 5737 range must not answer"
+    );
     assert!(
         matches!(r.outcome, Outcome::Timeout | Outcome::Unreachable),
         "expected timeout or unreachable, got {:?} ({})",
@@ -136,8 +155,11 @@ async fn engine_reaches_healthy_and_down_against_the_real_stack() {
     while Instant::now() < deadline && !(saw_healthy && saw_down) {
         match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
             Ok(Some(EngineEvent::Transition { transition, .. })) => {
-                let (probe_id, previous, current) =
-                    (transition.probe_id.clone(), transition.previous, transition.current);
+                let (probe_id, previous, current) = (
+                    transition.probe_id.clone(),
+                    transition.previous,
+                    transition.current,
+                );
                 println!(
                     "transition {probe_id}: {previous:?} -> {current:?}  :: {}",
                     transition.message
@@ -158,8 +180,14 @@ async fn engine_reaches_healthy_and_down_against_the_real_stack() {
 
     engine.stop().await;
 
-    assert!(saw_healthy, "127.0.0.1 never reached healthy; saw {transitions:?}");
-    assert!(saw_down, "192.0.2.1 never reached down; saw {transitions:?}");
+    assert!(
+        saw_healthy,
+        "127.0.0.1 never reached healthy; saw {transitions:?}"
+    );
+    assert!(
+        saw_down,
+        "192.0.2.1 never reached down; saw {transitions:?}"
+    );
 
     // The dead probe must not have gone down on the first failure.
     let first_down = transitions
@@ -222,7 +250,10 @@ async fn stop_kills_the_session_and_leaves_no_children() {
     // session is not evidence". The probe list is deliberately KEPT so the UI
     // can still draw the objects; it is the *status* that must be cleared.
     let after = engine.snapshot().await;
-    assert!(!after.is_empty(), "probe list should survive stop so the UI can render it");
+    assert!(
+        !after.is_empty(),
+        "probe list should survive stop so the UI can render it"
+    );
     for s in &after {
         assert!(
             matches!(s.status, HealthStatus::Unknown | HealthStatus::Disabled),
@@ -260,7 +291,9 @@ async fn sample_from(
     let wait = async {
         loop {
             match rx.recv().await {
-                Some(EngineEvent::Sample { result, .. }) if result.probe_id == probe_id && result.timestamp_ms > after_ms => {
+                Some(EngineEvent::Sample { result, .. })
+                    if result.probe_id == probe_id && result.timestamp_ms > after_ms =>
+                {
                     return result;
                 }
                 Some(_) => {}
@@ -278,13 +311,25 @@ async fn sample_from(
 /// counted; but every test in the process is counted, not just the caller.
 fn ping_children(defunct: bool) -> Vec<u32> {
     let me = std::process::id();
-    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
     let mut found = Vec::new();
     for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
         // "pid (comm) state ppid ...": comm can hold spaces and brackets.
-        let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+        let Some((head, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
         let comm = head.split_once('(').map(|(_, c)| c).unwrap_or("");
         let mut fields = rest.split_whitespace();
         let state = fields.next().unwrap_or("");
@@ -316,7 +361,10 @@ fn running_pings_to(target: &str) -> Vec<u32> {
 /// children, and a short while stands in for the spawn.
 async fn started_a_ping(target: &str, before: Vec<u32>) {
     if cfg!(target_os = "linux") {
-        eventually("the probe never started its ping", || running_pings_to(target).iter().any(|p| !before.contains(p))).await;
+        eventually("the probe never started its ping", || {
+            running_pings_to(target).iter().any(|p| !before.contains(p))
+        })
+        .await;
     } else {
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
@@ -331,7 +379,6 @@ async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
-
 
 /// Counts `[ping] <defunct>` children of this test process.
 fn zombie_pings() -> usize {
@@ -378,7 +425,10 @@ async fn dropping_a_probe_future_leaves_no_zombie() {
     // A clean start. Polled for: the tests beside this one in the process
     // spawn pings too, and one of theirs may be defunct for the instant
     // before it is reaped. One that stays defunct is a leak, and fails.
-    eventually("test started with pre-existing zombies", || zombie_pings() == 0).await;
+    eventually("test started with pre-existing zombies", || {
+        zombie_pings() == 0
+    })
+    .await;
 
     for i in 0..6 {
         // A target that never answers, so the child is still running when the
@@ -411,7 +461,10 @@ async fn dropping_a_probe_future_leaves_no_zombie() {
 
     // Every dropped child is reaped: polled for, since how soon the reaper
     // runs is the machine's business. One left defunct stays so, and fails.
-    eventually("ping zombie(s) survived a dropped probe future", || zombie_pings() == 0).await;
+    eventually("ping zombie(s) survived a dropped probe future", || {
+        zombie_pings() == 0
+    })
+    .await;
 }
 
 /// Counts this process's defunct children.
@@ -421,15 +474,23 @@ async fn dropping_a_probe_future_leaves_no_zombie() {
 #[cfg(target_os = "linux")]
 fn zombie_children() -> usize {
     let me = std::process::id();
-    let Ok(entries) = std::fs::read_dir("/proc") else { return 0 };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
     let mut zombies = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
         // "pid (comm) state ppid ..." — comm can contain spaces and brackets,
         // so the fields after it are found from the last ')'.
-        let Some(after) = stat.rsplit_once(')').map(|(_, rest)| rest) else { continue };
+        let Some(after) = stat.rsplit_once(')').map(|(_, rest)| rest) else {
+            continue;
+        };
         let mut fields = after.split_whitespace();
         let state = fields.next().unwrap_or("");
         let ppid: u32 = fields.next().and_then(|p| p.parse().ok()).unwrap_or(0);
@@ -475,7 +536,11 @@ async fn a_timed_out_probe_leaves_no_zombie() {
     // at any one moment can hold one of theirs, defunct for the instant
     // before it is reaped. None left over is reachable whenever nothing
     // leaks, whoever spawned it.
-    eventually("a timed-out probe left a defunct child process behind", || zombie_children() == 0).await;
+    eventually(
+        "a timed-out probe left a defunct child process behind",
+        || zombie_children() == 0,
+    )
+    .await;
 }
 
 /// The same, for a probe cancelled part-way rather than timing out — and with
@@ -500,7 +565,11 @@ async fn a_cancelled_probe_leaves_no_zombie() {
     }
 
     // Down to none, as in the timed-out test above, and for the same reason.
-    eventually("a cancelled probe left a defunct child process behind", || zombie_children() == 0).await;
+    eventually(
+        "a cancelled probe left a defunct child process behind",
+        || zombie_children() == 0,
+    )
+    .await;
 }
 
 /// A probe added while the session runs starts producing samples

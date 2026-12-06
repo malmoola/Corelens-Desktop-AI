@@ -53,10 +53,27 @@ fn own_ids(icons: &mut [IconEntry]) {
     for icon in icons.iter() {
         *count.entry(icon.id.clone()).or_default() += 1;
     }
-    let mut taken: std::collections::HashSet<String> = count.iter().filter(|(_, n)| **n == 1).map(|(id, _)| id.clone()).collect();
-    for icon in icons.iter_mut().filter(|i| count.get(&i.id).copied().unwrap_or(0) > 1) {
-        let folder: String = icon.category.split('/').map(|part| part.trim().replace(' ', "-")).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
-        let base = if folder.is_empty() { icon.id.clone() } else { format!("{folder}/{}", icon.id) };
+    let mut taken: std::collections::HashSet<String> = count
+        .iter()
+        .filter(|(_, n)| **n == 1)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for icon in icons
+        .iter_mut()
+        .filter(|i| count.get(&i.id).copied().unwrap_or(0) > 1)
+    {
+        let folder: String = icon
+            .category
+            .split('/')
+            .map(|part| part.trim().replace(' ', "-"))
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        let base = if folder.is_empty() {
+            icon.id.clone()
+        } else {
+            format!("{folder}/{}", icon.id)
+        };
         let mut id = base.clone();
         let mut n = 2;
         while !taken.insert(id.clone()) {
@@ -115,14 +132,24 @@ pub enum ScanNote {
     ZipsOpened { zips: usize, files: usize },
     /// Files in formats that are not shapes (a PDF, a deck, a spreadsheet,
     /// Illustrator or CorelDRAW artwork), by extension.
-    NotShapes { files: usize, extensions: Vec<String> },
+    NotShapes {
+        files: usize,
+        extensions: Vec<String>,
+    },
     /// Lucidchart stencils, which have no converter yet.
     LucidStencils { files: usize },
     /// Files a converter that is not there would have read.
-    ConverterMissing { converter: Converter, files: usize, advice: crate::shapeconv::Advice },
+    ConverterMissing {
+        converter: Converter,
+        files: usize,
+        advice: crate::shapeconv::Advice,
+    },
     /// Icons from Visio stencils whose picture is a Windows metafile that
     /// only LibreOffice draws, where LibreOffice is not there.
-    MetafilePictures { icons: usize, advice: crate::shapeconv::Advice },
+    MetafilePictures {
+        icons: usize,
+        advice: crate::shapeconv::Advice,
+    },
     /// Zip archives inside zip archives inside zip archives, not opened.
     NestedZips { zips: usize },
     /// The library stopped at this many icons.
@@ -169,7 +196,11 @@ pub enum Why {
 
 impl Problem {
     fn new(file: impl Into<String>, why: Why, detail: Option<String>) -> Problem {
-        Problem { file: file.into(), why, detail }
+        Problem {
+            file: file.into(),
+            why,
+            detail,
+        }
     }
 
     /// The same in a line of English, for the log and the tests.
@@ -180,10 +211,16 @@ impl Problem {
             Why::NotAnSvg => "not an SVG".to_string(),
             Why::NotAPicture => "not a PNG, JPEG or GIF picture".to_string(),
             Why::NothingDrawn => "converted, but nothing was drawn".to_string(),
-            Why::ArchiveEntriesRefused => format!("{detail} entries naming a place outside the archive were refused"),
-            Why::ArchiveTooLarge => format!("holds more than {detail} unpacked; the rest was not read"),
+            Why::ArchiveEntriesRefused => {
+                format!("{detail} entries naming a place outside the archive were refused")
+            }
+            Why::ArchiveTooLarge => {
+                format!("holds more than {detail} unpacked; the rest was not read")
+            }
             Why::ArchiveTooManyFiles => format!("holds more than {detail} files and was not read"),
-            Why::Unreadable | Why::ConversionFailed | Why::ArchiveUnreadable | Why::Manifest => detail.to_string(),
+            Why::Unreadable | Why::ConversionFailed | Why::ArchiveUnreadable | Why::Manifest => {
+                detail.to_string()
+            }
         };
         format!("{}: {what}", self.file)
     }
@@ -221,7 +258,12 @@ fn kind_of(ext: &str) -> Kind {
         Kind::Lucid
     } else if is("zip") {
         Kind::Zip
-    } else if ["txt", "md", "json", "yml", "yaml", "toml", "html", "db", "ini"].iter().any(|e| is(e)) {
+    } else if [
+        "txt", "md", "json", "yml", "yaml", "toml", "html", "db", "ini",
+    ]
+    .iter()
+    .any(|e| is(e))
+    {
         // .html: the browsable contact sheet the import scripts write next
         // to a converted set. .db and .ini: Windows' thumbnail cache and
         // folder settings, which a folder copied off Windows carries.
@@ -234,7 +276,9 @@ fn kind_of(ext: &str) -> Kind {
 /// A file name that is the system's, not the library's: macOS's resource
 /// forks and folder settings, and any other hidden file.
 fn is_junk(name: &str) -> bool {
-    name.starts_with('.') || name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case("desktop.ini")
+    name.starts_with('.')
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
 }
 
 /// The palette group for a shape with no entry in `index.json`: the folder it
@@ -261,7 +305,11 @@ fn category_of(parts: &[String]) -> String {
     if parts.is_empty() {
         "Custom".to_string()
     } else {
-        parts.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(" / ")
+        parts
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
 }
 
@@ -283,17 +331,37 @@ struct Item {
 
 impl Item {
     fn loose(root: &Path, path: PathBuf) -> Item {
-        let name = path.file_name().and_then(|f| f.to_str()).unwrap_or("?").to_string();
-        let label = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        Item { path, name, label, category: None, loose: true }
+        let name = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("?")
+            .to_string();
+        let label = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        Item {
+            path,
+            name,
+            label,
+            category: None,
+            loose: true,
+        }
     }
 
     fn category(&self, root: &Path) -> String {
-        self.category.clone().unwrap_or_else(|| folder_category(root, &self.path))
+        self.category
+            .clone()
+            .unwrap_or_else(|| folder_category(root, &self.path))
     }
 
     fn stem(&self) -> String {
-        Path::new(&self.name).file_stem().and_then(|s| s.to_str()).unwrap_or("icon").to_string()
+        Path::new(&self.name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("icon")
+            .to_string()
     }
 }
 
@@ -341,7 +409,13 @@ impl Found {
 ///
 /// Flat-only was the bug behind "1 icon" on a library of a thousand: shape
 /// sets arrive as folders of folders, and only the top level was read.
-fn collect(root: &Path, dir: &Path, depth: usize, found: &mut Found, skip: &[String]) -> Result<(), String> {
+fn collect(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    found: &mut Found,
+    skip: &[String],
+) -> Result<(), String> {
     if depth > MAX_DEPTH || found.shapes() >= MAX_ICONS {
         return Ok(());
     }
@@ -377,7 +451,11 @@ fn collect(root: &Path, dir: &Path, depth: usize, found: &mut Found, skip: &[Str
         // this cannot read at all is counted by extension so the panel can
         // say what it was rather than silently showing an almost empty
         // library.
-        if let Some(ext) = path.extension().and_then(|x| x.to_str()).map(str::to_string) {
+        if let Some(ext) = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(str::to_string)
+        {
             found.push(kind_of(&ext), Item::loose(root, path), &ext);
         }
     }
@@ -426,7 +504,12 @@ struct Unzip<'a> {
 /// this reads is read into memory, bounded, and written under a name this
 /// chooses in a scratch folder of its own, which the scan removes. Returns
 /// that folder.
-fn expand_zips(root: &Path, found: &mut Found, problems: &mut Vec<Problem>, limits: ZipLimits) -> Option<PathBuf> {
+fn expand_zips(
+    root: &Path,
+    found: &mut Found,
+    problems: &mut Vec<Problem>,
+    limits: ZipLimits,
+) -> Option<PathBuf> {
     let zips = std::mem::take(&mut found.zips);
     if zips.is_empty() {
         return None;
@@ -434,11 +517,22 @@ fn expand_zips(root: &Path, found: &mut Found, problems: &mut Vec<Problem>, limi
     let scratch = crate::shapeconv::unique_work_dir("corelens-zip");
     if let Err(e) = std::fs::create_dir_all(&scratch) {
         for zip in &zips {
-            problems.push(Problem::new(Item::loose(root, zip.clone()).label, Why::ArchiveUnreadable, Some(e.to_string())));
+            problems.push(Problem::new(
+                Item::loose(root, zip.clone()).label,
+                Why::ArchiveUnreadable,
+                Some(e.to_string()),
+            ));
         }
         return None;
     }
-    let mut ctx = Unzip { scratch: scratch.clone(), seq: 0, budget: limits.max_total_bytes, limits, found, problems };
+    let mut ctx = Unzip {
+        scratch: scratch.clone(),
+        seq: 0,
+        budget: limits.max_total_bytes,
+        limits,
+        found,
+        problems,
+    };
     for zip in zips {
         let item = Item::loose(root, zip.clone());
         // Grouped as a real subfolder would be: the folders the archive is
@@ -446,27 +540,56 @@ fn expand_zips(root: &Path, found: &mut Found, problems: &mut Vec<Problem>, limi
         let mut parts: Vec<String> = zip
             .parent()
             .and_then(|p| p.strip_prefix(root).ok())
-            .map(|rel| rel.components().filter_map(|c| c.as_os_str().to_str()).map(humanise).collect())
+            .map(|rel| {
+                rel.components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .map(humanise)
+                    .collect()
+            })
             .unwrap_or_default();
         parts.push(humanise(&item.stem()));
         match std::fs::File::open(&zip) {
-            Ok(file) => read_zip(&mut ctx, std::io::BufReader::new(file), &item.label, &parts, 0),
-            Err(e) => ctx.problems.push(Problem::new(item.label, Why::ArchiveUnreadable, Some(e.to_string()))),
+            Ok(file) => read_zip(
+                &mut ctx,
+                std::io::BufReader::new(file),
+                &item.label,
+                &parts,
+                0,
+            ),
+            Err(e) => ctx.problems.push(Problem::new(
+                item.label,
+                Why::ArchiveUnreadable,
+                Some(e.to_string()),
+            )),
         }
     }
     Some(scratch)
 }
 
-fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, label: &str, parts: &[String], depth: usize) {
+fn read_zip<R: std::io::Read + std::io::Seek>(
+    ctx: &mut Unzip<'_>,
+    reader: R,
+    label: &str,
+    parts: &[String],
+    depth: usize,
+) {
     let mut archive = match zip::ZipArchive::new(reader) {
         Ok(a) => a,
         Err(e) => {
-            ctx.problems.push(Problem::new(label, Why::ArchiveUnreadable, Some(e.to_string())));
+            ctx.problems.push(Problem::new(
+                label,
+                Why::ArchiveUnreadable,
+                Some(e.to_string()),
+            ));
             return;
         }
     };
     if archive.len() > ctx.limits.max_files {
-        ctx.problems.push(Problem::new(label, Why::ArchiveTooManyFiles, Some(ctx.limits.max_files.to_string())));
+        ctx.problems.push(Problem::new(
+            label,
+            Why::ArchiveTooManyFiles,
+            Some(ctx.limits.max_files.to_string()),
+        ));
         return;
     }
     ctx.found.zips_opened += 1;
@@ -475,7 +598,11 @@ fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, la
         let mut entry = match archive.by_index(i) {
             Ok(e) => e,
             Err(e) => {
-                ctx.problems.push(Problem::new(label, Why::ArchiveUnreadable, Some(e.to_string())));
+                ctx.problems.push(Problem::new(
+                    label,
+                    Why::ArchiveUnreadable,
+                    Some(e.to_string()),
+                ));
                 continue;
             }
         };
@@ -486,7 +613,10 @@ fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, la
             refused += 1;
             continue;
         };
-        let names: Vec<&str> = raw.split(['/', '\\']).filter(|c| !c.is_empty() && *c != ".").collect();
+        let names: Vec<&str> = raw
+            .split(['/', '\\'])
+            .filter(|c| !c.is_empty() && *c != ".")
+            .collect();
         // A name that climbs out of the archive or starts at a root or a
         // drive is never followed. Nothing here writes to a path made from
         // a name, so it could not land anywhere; it is refused all the same,
@@ -498,12 +628,20 @@ fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, la
             refused += 1;
             continue;
         }
-        let Some((file_name, folders)) = names.split_last() else { continue };
+        let Some((file_name, folders)) = names.split_last() else {
+            continue;
+        };
         // macOS's resource forks ride along in a zip made on a Mac.
         if folders.iter().any(|f| f.eq_ignore_ascii_case("__MACOSX")) || is_junk(file_name) {
             continue;
         }
-        let Some(ext) = Path::new(file_name).extension().and_then(|e| e.to_str()).map(str::to_string) else { continue };
+        let Some(ext) = Path::new(file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
         let kind = kind_of(&ext);
         match kind {
             Kind::Paperwork => continue,
@@ -512,7 +650,9 @@ fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, la
                 continue;
             }
             Kind::Other => {
-                ctx.found.other_formats.push(format!(".{}", ext.to_lowercase()));
+                ctx.found
+                    .other_formats
+                    .push(format!(".{}", ext.to_lowercase()));
                 continue;
             }
             _ => {}
@@ -525,50 +665,94 @@ fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, la
             continue;
         }
         if entry.size() > ctx.limits.max_file_bytes {
-            ctx.problems.push(Problem::new(inner, Why::TooLarge, Some(megabytes(ctx.limits.max_file_bytes))));
+            ctx.problems.push(Problem::new(
+                inner,
+                Why::TooLarge,
+                Some(megabytes(ctx.limits.max_file_bytes)),
+            ));
             continue;
         }
         if entry.size() > ctx.budget {
-            ctx.problems.push(Problem::new(label, Why::ArchiveTooLarge, Some(megabytes(ctx.limits.max_total_bytes))));
+            ctx.problems.push(Problem::new(
+                label,
+                Why::ArchiveTooLarge,
+                Some(megabytes(ctx.limits.max_total_bytes)),
+            ));
             return;
         }
         // Read no further than the bound, whatever size the entry claimed:
         // the claim is the archive's, and a bomb lies about it.
         let mut bytes = Vec::new();
-        let read = std::io::Read::read_to_end(&mut std::io::Read::take(&mut entry, ctx.limits.max_file_bytes + 1), &mut bytes);
+        let read = std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut entry, ctx.limits.max_file_bytes + 1),
+            &mut bytes,
+        );
         if let Err(e) = read {
-            ctx.problems.push(Problem::new(inner, Why::Unreadable, Some(e.to_string())));
+            ctx.problems
+                .push(Problem::new(inner, Why::Unreadable, Some(e.to_string())));
             continue;
         }
         if bytes.len() as u64 > ctx.limits.max_file_bytes {
-            ctx.problems.push(Problem::new(inner, Why::TooLarge, Some(megabytes(ctx.limits.max_file_bytes))));
+            ctx.problems.push(Problem::new(
+                inner,
+                Why::TooLarge,
+                Some(megabytes(ctx.limits.max_file_bytes)),
+            ));
             continue;
         }
         if bytes.len() as u64 > ctx.budget {
-            ctx.problems.push(Problem::new(label, Why::ArchiveTooLarge, Some(megabytes(ctx.limits.max_total_bytes))));
+            ctx.problems.push(Problem::new(
+                label,
+                Why::ArchiveTooLarge,
+                Some(megabytes(ctx.limits.max_total_bytes)),
+            ));
             return;
         }
         ctx.budget -= bytes.len() as u64;
         drop(entry);
         if kind == Kind::Zip {
-            inner_parts.push(humanise(Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("")));
-            read_zip(ctx, std::io::Cursor::new(bytes), &inner, &inner_parts, depth + 1);
+            inner_parts.push(humanise(
+                Path::new(file_name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(""),
+            ));
+            read_zip(
+                ctx,
+                std::io::Cursor::new(bytes),
+                &inner,
+                &inner_parts,
+                depth + 1,
+            );
             continue;
         }
         ctx.seq += 1;
         // The name is this scan's: a number and the extension, which is
         // one of the few `kind_of` knows.
-        let path = ctx.scratch.join(format!("z{}.{}", ctx.seq, ext.to_ascii_lowercase()));
+        let path = ctx
+            .scratch
+            .join(format!("z{}.{}", ctx.seq, ext.to_ascii_lowercase()));
         if let Err(e) = std::fs::write(&path, &bytes) {
-            ctx.problems.push(Problem::new(inner, Why::Unreadable, Some(e.to_string())));
+            ctx.problems
+                .push(Problem::new(inner, Why::Unreadable, Some(e.to_string())));
             continue;
         }
         ctx.found.from_zips += 1;
-        let item = Item { path, name: file_name.to_string(), label: inner, category: Some(category_of(&inner_parts)), loose: false };
+        let item = Item {
+            path,
+            name: file_name.to_string(),
+            label: inner,
+            category: Some(category_of(&inner_parts)),
+            loose: false,
+        };
         ctx.found.push(kind, item, &ext);
     }
     if refused > 0 {
-        ctx.problems.push(Problem::new(label, Why::ArchiveEntriesRefused, Some(refused.to_string())));
+        ctx.problems.push(Problem::new(
+            label,
+            Why::ArchiveEntriesRefused,
+            Some(refused.to_string()),
+        ));
     }
 }
 
@@ -869,7 +1053,10 @@ pub fn scan_watched(
                 for e in list {
                     let file = e.get("file").and_then(|x| x.as_str()).unwrap_or_default();
                     let name = e.get("name").and_then(|x| x.as_str()).unwrap_or_default();
-                    let cat = e.get("category").and_then(|x| x.as_str()).unwrap_or("Custom");
+                    let cat = e
+                        .get("category")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Custom");
                     if !file.is_empty() {
                         meta.insert(file.to_string(), (name.to_string(), cat.to_string()));
                     }
@@ -888,7 +1075,11 @@ pub fn scan_watched(
         Err(e) => {
             let prefix = format!("{}: ", crate::stencil_manifest::MANIFEST_FILE);
             let detail = e.strip_prefix(&prefix).unwrap_or(&e).to_string();
-            problems.push(Problem::new(crate::stencil_manifest::MANIFEST_FILE, Why::Manifest, Some(detail)));
+            problems.push(Problem::new(
+                crate::stencil_manifest::MANIFEST_FILE,
+                Why::Manifest,
+                Some(detail),
+            ));
             Default::default()
         }
     };
@@ -901,7 +1092,10 @@ pub fn scan_watched(
         if !item.loose {
             return (fallback_name, category, None);
         }
-        let (name, category) = meta.get(&item.name).cloned().unwrap_or((fallback_name, category));
+        let (name, category) = meta
+            .get(&item.name)
+            .cloned()
+            .unwrap_or((fallback_name, category));
         let entry = manifest.get(&item.name);
         (
             entry.and_then(|e| e.name.clone()).unwrap_or(name),
@@ -916,10 +1110,15 @@ pub fn scan_watched(
     // is full of vendor packs as they were downloaded.
     let zip_root = expand_zips(&root, &mut found, &mut problems, ZIP_LIMITS);
     if found.zips_opened > 0 {
-        notes.push(ScanNote::ZipsOpened { zips: found.zips_opened, files: found.from_zips });
+        notes.push(ScanNote::ZipsOpened {
+            zips: found.zips_opened,
+            files: found.from_zips,
+        });
     }
     if found.nested_zips > 0 {
-        notes.push(ScanNote::NestedZips { zips: found.nested_zips });
+        notes.push(ScanNote::NestedZips {
+            zips: found.nested_zips,
+        });
     }
     // A folder of decks and PDFs found one loose SVG and reported "1 icon",
     // which reads as an empty library rather than as a library of files
@@ -929,12 +1128,20 @@ pub fn scan_watched(
         let mut extensions = found.other_formats.clone();
         extensions.sort();
         extensions.dedup();
-        notes.push(ScanNote::NotShapes { files: found.other_formats.len(), extensions });
+        notes.push(ScanNote::NotShapes {
+            files: found.other_formats.len(),
+            extensions,
+        });
     }
     if found.lucid > 0 {
         notes.push(ScanNote::LucidStencils { files: found.lucid });
     }
-    for list in [&mut found.svgs, &mut found.pictures, &mut found.convertible, &mut found.visio] {
+    for list in [
+        &mut found.svgs,
+        &mut found.pictures,
+        &mut found.convertible,
+        &mut found.visio,
+    ] {
         list.sort_by(|a, b| a.label.cmp(&b.label));
     }
 
@@ -942,7 +1149,8 @@ pub fn scan_watched(
     // once, which a folder of stencils full of pictures reaches first.
     let mut held: usize = 0;
     let mut full = false;
-    let room = |icons: &Vec<IconEntry>, held: usize| icons.len() < MAX_ICONS && held < MAX_LIBRARY_BYTES;
+    let room =
+        |icons: &Vec<IconEntry>, held: usize| icons.len() < MAX_ICONS && held < MAX_LIBRARY_BYTES;
 
     // One count for the whole scan, so the header's "n of total" does not
     // start over at each kind of file.
@@ -964,11 +1172,19 @@ pub fn scan_watched(
         }
         match std::fs::metadata(&item.path) {
             Ok(m) if m.len() > MAX_SVG_BYTES => {
-                problems.push(Problem::new(item.label, Why::TooLarge, Some(format!("{} KB", MAX_SVG_BYTES / 1024))));
+                problems.push(Problem::new(
+                    item.label,
+                    Why::TooLarge,
+                    Some(format!("{} KB", MAX_SVG_BYTES / 1024)),
+                ));
                 continue;
             }
             Err(e) => {
-                problems.push(Problem::new(item.label, Why::Unreadable, Some(e.to_string())));
+                problems.push(Problem::new(
+                    item.label,
+                    Why::Unreadable,
+                    Some(e.to_string()),
+                ));
                 continue;
             }
             _ => {}
@@ -976,7 +1192,11 @@ pub fn scan_watched(
         let raw = match std::fs::read_to_string(&item.path) {
             Ok(t) => t,
             Err(e) => {
-                problems.push(Problem::new(item.label, Why::Unreadable, Some(e.to_string())));
+                problems.push(Problem::new(
+                    item.label,
+                    Why::Unreadable,
+                    Some(e.to_string()),
+                ));
                 continue;
             }
         };
@@ -991,7 +1211,13 @@ pub fn scan_watched(
         let (name, category, meta) = describe(&item, String::new());
         let svg = sanitise(&raw);
         held += svg.len();
-        icons.push(IconEntry { name: display_name(&name, &id), id, category, svg, meta });
+        icons.push(IconEntry {
+            name: display_name(&name, &id),
+            id,
+            category,
+            svg,
+            meta,
+        });
     }
 
     // A picture is an icon as it is: a vendor's PNG set, or a photo of
@@ -1012,17 +1238,29 @@ pub fn scan_watched(
         }
         let bytes = match std::fs::metadata(&item.path) {
             Ok(m) if m.len() > MAX_SVG_BYTES => {
-                problems.push(Problem::new(item.label, Why::TooLarge, Some(format!("{} KB", MAX_SVG_BYTES / 1024))));
+                problems.push(Problem::new(
+                    item.label,
+                    Why::TooLarge,
+                    Some(format!("{} KB", MAX_SVG_BYTES / 1024)),
+                ));
                 continue;
             }
             Err(e) => {
-                problems.push(Problem::new(item.label, Why::Unreadable, Some(e.to_string())));
+                problems.push(Problem::new(
+                    item.label,
+                    Why::Unreadable,
+                    Some(e.to_string()),
+                ));
                 continue;
             }
             _ => match std::fs::read(&item.path) {
                 Ok(b) => b,
                 Err(e) => {
-                    problems.push(Problem::new(item.label, Why::Unreadable, Some(e.to_string())));
+                    problems.push(Problem::new(
+                        item.label,
+                        Why::Unreadable,
+                        Some(e.to_string()),
+                    ));
                     continue;
                 }
             },
@@ -1034,7 +1272,9 @@ pub fn scan_watched(
                 continue;
             }
             Err(PictureRefusal::TooManyPixels(w, h)) => {
-                let detail = format!("{MAX_RASTER_SIDE} × {MAX_RASTER_SIDE} pixels (it says it is {w} × {h})");
+                let detail = format!(
+                    "{MAX_RASTER_SIDE} × {MAX_RASTER_SIDE} pixels (it says it is {w} × {h})"
+                );
                 problems.push(Problem::new(item.label, Why::TooLarge, Some(detail)));
                 continue;
             }
@@ -1042,7 +1282,13 @@ pub fn scan_watched(
         let id = item.stem();
         let (name, category, meta) = describe(&item, String::new());
         held += svg.len();
-        icons.push(IconEntry { name: display_name(&name, &id), id, category, svg, meta });
+        icons.push(IconEntry {
+            name: display_name(&name, &id),
+            id,
+            category,
+            svg,
+            meta,
+        });
     }
 
     // A Visio file — a My Shapes folder full of .vss and .vssx, or a loose
@@ -1078,7 +1324,11 @@ pub fn scan_watched(
                 let base = item.stem();
                 let (given_name, category, meta) = describe(&item, String::new());
                 // A manifest names the stencil; each master is numbered under it.
-                let base_name = if given_name.is_empty() { display_name("", &base) } else { given_name };
+                let base_name = if given_name.is_empty() {
+                    display_name("", &base)
+                } else {
+                    given_name
+                };
                 for (n, svg) in svgs.iter().enumerate() {
                     if !room(&icons, held) {
                         full = true;
@@ -1095,8 +1345,16 @@ pub fn scan_watched(
                     held += svg.len();
                     made += 1;
                     icons.push(IconEntry {
-                        id: if many { format!("{base}-{}", n + 1) } else { base.clone() },
-                        name: if many { format!("{base_name} {}", n + 1) } else { base_name.clone() },
+                        id: if many {
+                            format!("{base}-{}", n + 1)
+                        } else {
+                            base.clone()
+                        },
+                        name: if many {
+                            format!("{base_name} {}", n + 1)
+                        } else {
+                            base_name.clone()
+                        },
                         category: category.clone(),
                         svg,
                         meta: meta.clone(),
@@ -1104,7 +1362,10 @@ pub fn scan_watched(
                 }
             }
             if converted > 0 {
-                notes.push(ScanNote::VisioConverted { files: converted, icons: made });
+                notes.push(ScanNote::VisioConverted {
+                    files: converted,
+                    icons: made,
+                });
             }
             // A master drawn as a Windows metafile is drawn by LibreOffice;
             // without it the icon is an empty tile, and saying so is the
@@ -1113,7 +1374,9 @@ pub fn scan_watched(
             if metafiles > 0 && !crate::shapeconv::soffice_available() {
                 notes.push(ScanNote::MetafilePictures {
                     icons: metafiles,
-                    advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(system)),
+                    advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(
+                        system,
+                    )),
                 });
             }
         }
@@ -1127,7 +1390,9 @@ pub fn scan_watched(
             notes.push(ScanNote::ConverterMissing {
                 converter: Converter::Libreoffice,
                 files: found.convertible.len(),
-                advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(system)),
+                advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(
+                    system,
+                )),
             });
         } else {
             // Unique per *invocation*, not per process. Named by pid
@@ -1155,12 +1420,21 @@ pub fn scan_watched(
                 // already a number.
                 let mut inputs = Vec::new();
                 for (i, item) in batch.iter().enumerate() {
-                    let ext = item.path.extension().and_then(|e| e.to_str()).unwrap_or("emf").to_ascii_lowercase();
+                    let ext = item
+                        .path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("emf")
+                        .to_ascii_lowercase();
                     let input = work.join(format!("in-{b}-{i}.{ext}"));
                     match std::fs::copy(&item.path, &input) {
                         Ok(_) => inputs.push(Some(input)),
                         Err(e) => {
-                            problems.push(Problem::new(item.label.clone(), Why::Unreadable, Some(e.to_string())));
+                            problems.push(Problem::new(
+                                item.label.clone(),
+                                Why::Unreadable,
+                                Some(e.to_string()),
+                            ));
                             inputs.push(None);
                         }
                     }
@@ -1171,7 +1445,11 @@ pub fn scan_watched(
                     Err(e) => {
                         for (item, input) in batch.iter().zip(&inputs) {
                             if input.is_some() {
-                                problems.push(Problem::new(item.label.clone(), Why::ConversionFailed, Some(e.clone())));
+                                problems.push(Problem::new(
+                                    item.label.clone(),
+                                    Why::ConversionFailed,
+                                    Some(e.clone()),
+                                ));
                             }
                         }
                         continue;
@@ -1181,13 +1459,21 @@ pub fn scan_watched(
                     let Some(input) = input else { continue };
                     let out = input.with_extension("svg");
                     if !produced.contains(&out) {
-                        problems.push(Problem::new(item.label.clone(), Why::ConversionFailed, Some("LibreOffice could not draw it".into())));
+                        problems.push(Problem::new(
+                            item.label.clone(),
+                            Why::ConversionFailed,
+                            Some("LibreOffice could not draw it".into()),
+                        ));
                         continue;
                     }
                     let raw = match std::fs::read_to_string(&out) {
                         Ok(t) => t,
                         Err(e) => {
-                            problems.push(Problem::new(item.label.clone(), Why::Unreadable, Some(e.to_string())));
+                            problems.push(Problem::new(
+                                item.label.clone(),
+                                Why::Unreadable,
+                                Some(e.to_string()),
+                            ));
                             continue;
                         }
                     };
@@ -1199,7 +1485,13 @@ pub fn scan_watched(
                     let (name, category, meta) = describe(item, String::new());
                     let svg = sanitise(&tidied);
                     held += svg.len();
-                    icons.push(IconEntry { name: display_name(&name, &id), id, category, svg, meta });
+                    icons.push(IconEntry {
+                        name: display_name(&name, &id),
+                        id,
+                        category,
+                        svg,
+                        meta,
+                    });
                 }
             }
             let _ = std::fs::remove_dir_all(&work);
@@ -1251,7 +1543,9 @@ pub fn list_packs_excluding(dir: &str, skip: &[String]) -> Result<Vec<StencilPac
                 if skip.iter().any(|s| s == name) {
                     continue;
                 }
-                packs.push(StencilPack { name: name.to_string() });
+                packs.push(StencilPack {
+                    name: name.to_string(),
+                });
             }
         }
     }
@@ -1296,7 +1590,10 @@ pub fn remove_pack(dir: &str, name: &str) -> Result<PackRemoval, String> {
         return Err(format!("'{name}' is not a stencil pack"));
     }
     match std::fs::remove_dir_all(&target) {
-        Ok(()) => Ok(PackRemoval { deleted: true, reason: None }),
+        Ok(()) => Ok(PackRemoval {
+            deleted: true,
+            reason: None,
+        }),
         // The install is read-only, which is the normal case rather than an
         // exotic one: an app in /Applications or under Program Files is not
         // writable by the person running it, and on macOS editing a signed
@@ -1304,7 +1601,10 @@ pub fn remove_pack(dir: &str, name: &str) -> Result<PackRemoval, String> {
         // outcome — it is what was asked for — so this reports what happened
         // instead of failing, and the caller says so rather than claiming
         // space was freed.
-        Err(e) => Ok(PackRemoval { deleted: false, reason: Some(e.to_string()) }),
+        Err(e) => Ok(PackRemoval {
+            deleted: false,
+            reason: Some(e.to_string()),
+        }),
     }
 }
 
@@ -1318,25 +1618,35 @@ mod pack_tests {
     fn a_scan_reports_as_it_goes_and_a_stopped_one_keeps_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         for name in ["a.svg", "b.svg", "c.svg"] {
-            std::fs::write(dir.path().join(name), "<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>").unwrap();
+            std::fs::write(
+                dir.path().join(name),
+                "<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>",
+            )
+            .unwrap();
         }
         let root = dir.path().to_str().unwrap();
         let heard: std::sync::Mutex<Vec<(String, u64, Option<u64>)>> = Default::default();
-        let whole = scan_watched(root, &[], &|phase, done, total| heard.lock().unwrap().push((phase.to_string(), done, total)), &|| false).unwrap();
+        let whole = scan_watched(
+            root,
+            &[],
+            &|phase, done, total| heard.lock().unwrap().push((phase.to_string(), done, total)),
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(whole.icons.len(), 3);
         let heard = heard.into_inner().unwrap();
         assert_eq!(heard[0], ("Listing files".to_string(), 0, None));
         assert_eq!(heard[1], ("Reading SVGs".to_string(), 0, Some(3)));
-        assert_eq!(heard.last().unwrap(), &("Reading SVGs".to_string(), 3, Some(3)));
+        assert_eq!(
+            heard.last().unwrap(),
+            &("Reading SVGs".to_string(), 3, Some(3))
+        );
 
         // Stopped after the first file: an error, not a two-icon library.
         let seen = std::sync::atomic::AtomicUsize::new(0);
-        let stopped = scan_watched(
-            root,
-            &[],
-            &|_, _, _| {},
-            &|| seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1,
-        );
+        let stopped = scan_watched(root, &[], &|_, _, _| {}, &|| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1
+        });
         assert!(stopped.unwrap_err().contains("stopped"));
     }
 
@@ -1377,7 +1687,11 @@ mod pack_tests {
         assert_eq!(scan(root).unwrap().icons.len(), 2, "precondition");
         let left = scan_excluding(root, &["tripp-lite".to_string()]).unwrap();
         assert_eq!(left.icons.len(), 1);
-        assert!(left.icons.iter().all(|i| !i.id.contains("tripp")), "{:?}", left.icons);
+        assert!(
+            left.icons.iter().all(|i| !i.id.contains("tripp")),
+            "{:?}",
+            left.icons
+        );
     }
 
     #[test]
@@ -1410,7 +1724,10 @@ mod pack_tests {
     fn a_missing_stencils_dir_is_no_packs_not_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("does-not-exist");
-        assert_eq!(list_packs_excluding(missing.to_str().unwrap(), &[]).unwrap(), vec![]);
+        assert_eq!(
+            list_packs_excluding(missing.to_str().unwrap(), &[]).unwrap(),
+            vec![]
+        );
     }
 
     #[test]
@@ -1458,30 +1775,43 @@ mod tests {
         let s = sanitise(r#"<svg><circle onload="steal()" onclick="x()" r="4"/></svg>"#);
         assert!(!s.contains("onload"), "{s}");
         assert!(!s.contains("onclick"), "{s}");
-        assert!(s.contains("r=\"4\""), "harmless attributes must survive: {s}");
+        assert!(
+            s.contains("r=\"4\""),
+            "harmless attributes must survive: {s}"
+        );
     }
 
     #[test]
     fn strips_external_href_but_keeps_fragments() {
         // r##..##: the body contains `"#`, which would close an r#".."# literal.
-        let s = sanitise(
-            r##"<svg><use href="https://evil.test/x.svg#a"/><use href="#local"/></svg>"##,
-        );
+        let s =
+            sanitise(r##"<svg><use href="https://evil.test/x.svg#a"/><use href="#local"/></svg>"##);
         assert!(!s.contains("evil.test"), "{s}");
-        assert!(s.contains("#local"), "internal references must survive: {s}");
+        assert!(
+            s.contains("#local"),
+            "internal references must survive: {s}"
+        );
     }
 
     /// The tag whose name is not all lowercase. There was no test for it, and
     /// it was the one the stripper silently ignored.
     #[test]
     fn strips_foreign_objects_whatever_their_casing() {
-        for tag in ["foreignObject", "foreignobject", "FOREIGNOBJECT", "ForeignObject"] {
+        for tag in [
+            "foreignObject",
+            "foreignobject",
+            "FOREIGNOBJECT",
+            "ForeignObject",
+        ] {
             let svg = format!(
                 r#"<svg><{tag}><iframe src="http://evil.example"></iframe></{tag}><circle r="8"/></svg>"#
             );
             let s = sanitise(&svg).to_lowercase();
             assert!(!s.contains("foreignobject"), "{tag} survived: {s}");
-            assert!(!s.contains("<iframe"), "an iframe survived inside {tag}: {s}");
+            assert!(
+                !s.contains("<iframe"),
+                "an iframe survived inside {tag}: {s}"
+            );
             assert!(s.contains("<circle"), "the drawing must survive: {s}");
         }
     }
@@ -1493,19 +1823,30 @@ mod tests {
     #[test]
     fn keeps_embedded_bitmaps_but_not_fetching_ones() {
         let s = sanitise(r#"<svg><image href="http://x/y.png" x="0"/><path d="M1 1"/></svg>"#);
-        assert!(!s.contains("http://x"), "an external image href survived: {s}");
+        assert!(
+            !s.contains("http://x"),
+            "an external image href survived: {s}"
+        );
         assert!(s.contains("<path"), "{s}");
 
         let s = sanitise(r#"<svg><image href="data:image/png;base64,iVBOR" width="8"/></svg>"#);
-        assert!(s.contains("data:image/png;base64,iVBOR"), "an inline bitmap was stripped: {s}");
+        assert!(
+            s.contains("data:image/png;base64,iVBOR"),
+            "an inline bitmap was stripped: {s}"
+        );
 
-        let s = sanitise(r#"<svg><image href="data:text/html,<script>x</script>" width="8"/></svg>"#);
-        assert!(!s.contains("data:text"), "only image data URIs may stay: {s}");
+        let s =
+            sanitise(r#"<svg><image href="data:text/html,<script>x</script>" width="8"/></svg>"#);
+        assert!(
+            !s.contains("data:text"),
+            "only image data URIs may stay: {s}"
+        );
     }
 
     #[test]
     fn leaves_clean_svg_essentially_intact() {
-        let clean = r#"<svg viewBox="0 0 24 24"><path d="M2 2 L20 20" stroke="currentColor"/></svg>"#;
+        let clean =
+            r#"<svg viewBox="0 0 24 24"><path d="M2 2 L20 20" stroke="currentColor"/></svg>"#;
         let s = sanitise(clean);
         assert!(s.contains("viewBox"));
         assert!(s.contains("M2 2 L20 20"));
@@ -1527,11 +1868,22 @@ mod tests {
   <text x="1" y="2">Décor — étage</text>
 </svg>"##;
         let s = sanitise(svg);
-        assert_eq!(s.matches("<path").count(), 3, "a sibling path was lost: {s}");
-        assert_eq!(s.matches("transform=").count(), 2, "a transform was dropped: {s}");
+        assert_eq!(
+            s.matches("<path").count(),
+            3,
+            "a sibling path was lost: {s}"
+        );
+        assert_eq!(
+            s.matches("transform=").count(),
+            2,
+            "a transform was dropped: {s}"
+        );
         assert!(s.contains("translate(10,20)"), "{s}");
         assert!(s.contains("scale(2)"), "{s}");
-        assert!(s.contains("Décor — étage"), "non-ASCII text was mangled: {s}");
+        assert!(
+            s.contains("Décor — étage"),
+            "non-ASCII text was mangled: {s}"
+        );
     }
 
     #[test]
@@ -1562,9 +1914,17 @@ mod tests {
                </svg>"#,
         )
         .unwrap();
-        std::fs::write(dir.join("clean.svg"), r#"<svg viewBox="0 0 24 24"><path d="M0 0h24"/></svg>"#).unwrap();
+        std::fs::write(
+            dir.join("clean.svg"),
+            r#"<svg viewBox="0 0 24 24"><path d="M0 0h24"/></svg>"#,
+        )
+        .unwrap();
         // Over MAX_SVG_BYTES, so it must be reported rather than silently dropped.
-        std::fs::write(dir.join("huge.svg"), "x".repeat((MAX_SVG_BYTES + 1) as usize)).unwrap();
+        std::fs::write(
+            dir.join("huge.svg"),
+            "x".repeat((MAX_SVG_BYTES + 1) as usize),
+        )
+        .unwrap();
         // Not a candidate at all.
         std::fs::write(dir.join("notes.txt"), "not an icon").unwrap();
         std::fs::write(
@@ -1575,13 +1935,32 @@ mod tests {
 
         let lib = scan(dir.to_str().unwrap()).expect("the folder should scan");
 
-        assert_eq!(lib.icons.len(), 2, "clean.svg and hostile.svg: {:?}", lib.icons);
-        let hostile = lib.icons.iter().find(|i| i.id.contains("hostile")).expect("hostile.svg");
+        assert_eq!(
+            lib.icons.len(),
+            2,
+            "clean.svg and hostile.svg: {:?}",
+            lib.icons
+        );
+        let hostile = lib
+            .icons
+            .iter()
+            .find(|i| i.id.contains("hostile"))
+            .expect("hostile.svg");
         let lower = hostile.svg.to_lowercase();
-        for bad in ["<script", "onload", "<foreignobject", "<iframe", "evil.example"] {
+        for bad in [
+            "<script",
+            "onload",
+            "<foreignobject",
+            "<iframe",
+            "evil.example",
+        ] {
             assert!(!lower.contains(bad), "{bad} survived scan: {}", hostile.svg);
         }
-        assert!(hostile.svg.contains("<circle"), "the drawing must survive: {}", hostile.svg);
+        assert!(
+            hostile.svg.contains("<circle"),
+            "the drawing must survive: {}",
+            hostile.svg
+        );
 
         // Names and categories come from index.json where it has an entry.
         let clean = lib.icons.iter().find(|i| i.id.contains("clean")).unwrap();
@@ -1613,10 +1992,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut body = String::new();
         for i in 0..11000 {
-            body.push_str(&format!("<path id=\"icon-{i}\" d=\"M{i} {i} l10 0 l0 10 l-10 0 z\"/>"));
+            body.push_str(&format!(
+                "<path id=\"icon-{i}\" d=\"M{i} {i} l10 0 l0 10 l-10 0 z\"/>"
+            ));
         }
-        let svg =
-            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6100 6100\">{body}</svg>");
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6100 6100\">{body}</svg>"
+        );
         assert!(
             svg.len() as u64 > 512 * 1024,
             "fixture must exceed the old 512 KB cap: {} bytes",
@@ -1626,7 +2008,9 @@ mod tests {
 
         let lib = scan(dir.to_str().unwrap()).expect("the folder should scan");
         assert!(
-            lib.icons.iter().any(|i| i.id.to_lowercase().contains("unmaintained")),
+            lib.icons
+                .iter()
+                .any(|i| i.id.to_lowercase().contains("unmaintained")),
             "the icon sheet was refused: {:?}",
             lib.skipped
         );
@@ -1726,18 +2110,49 @@ mod folder_tests {
         let ids: Vec<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(lib.icons.len(), 2, "{ids:?} skipped {:?}", lib.skipped);
 
-        let sw = lib.icons.iter().find(|i| i.id == "box-switch").expect("the PNG is an icon");
+        let sw = lib
+            .icons
+            .iter()
+            .find(|i| i.id == "box-switch")
+            .expect("the PNG is an icon");
         assert_eq!(sw.category, "Example Set");
         assert_eq!(sw.name, "Box Switch");
-        assert!(sw.svg.starts_with("<svg") && sw.svg.contains(r#"viewBox="0 0 64 48""#), "{}", sw.svg);
-        assert!(sw.svg.contains("href=\"data:image/png;base64,iVBORw0KGgo"), "{}", sw.svg);
-        let rt = lib.icons.iter().find(|i| i.id == "round-router").expect("the JPG is an icon");
-        assert!(rt.svg.contains(r#"viewBox="0 0 40 40""#) && rt.svg.contains("data:image/jpeg;base64,/9j/"), "{}", rt.svg);
+        assert!(
+            sw.svg.starts_with("<svg") && sw.svg.contains(r#"viewBox="0 0 64 48""#),
+            "{}",
+            sw.svg
+        );
+        assert!(
+            sw.svg.contains("href=\"data:image/png;base64,iVBORw0KGgo"),
+            "{}",
+            sw.svg
+        );
+        let rt = lib
+            .icons
+            .iter()
+            .find(|i| i.id == "round-router")
+            .expect("the JPG is an icon");
+        assert!(
+            rt.svg.contains(r#"viewBox="0 0 40 40""#)
+                && rt.svg.contains("data:image/jpeg;base64,/9j/"),
+            "{}",
+            rt.svg
+        );
 
         // A file named .png that holds no picture is reported by name, and
         // none of the pictures is counted among the formats it cannot read.
-        assert!(lib.skipped.iter().any(|s| s.contains("not-a-picture.png")), "{:?}", lib.skipped);
-        assert!(!lib.skipped.iter().any(|s| s.contains("cannot read directly")), "{:?}", lib.skipped);
+        assert!(
+            lib.skipped.iter().any(|s| s.contains("not-a-picture.png")),
+            "{:?}",
+            lib.skipped
+        );
+        assert!(
+            !lib.skipped
+                .iter()
+                .any(|s| s.contains("cannot read directly")),
+            "{:?}",
+            lib.skipped
+        );
     }
 
     #[test]
@@ -1749,7 +2164,13 @@ mod folder_tests {
         fs::write(dir.path().join("photo.png"), big).unwrap();
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert!(lib.icons.is_empty());
-        assert!(lib.skipped.iter().any(|s| s.contains("photo.png") && s.contains("larger than")), "{:?}", lib.skipped);
+        assert!(
+            lib.skipped
+                .iter()
+                .any(|s| s.contains("photo.png") && s.contains("larger than")),
+            "{:?}",
+            lib.skipped
+        );
     }
 
     /// A small file whose header declares a huge picture would be decoded
@@ -1765,7 +2186,13 @@ mod folder_tests {
         let ids: Vec<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["fine"], "skipped {:?}", lib.skipped);
         for name in ["huge.png", "wide.jpg"] {
-            assert!(lib.skipped.iter().any(|s| s.contains(name) && s.contains("pixels")), "{name}: {:?}", lib.skipped);
+            assert!(
+                lib.skipped
+                    .iter()
+                    .any(|s| s.contains(name) && s.contains("pixels")),
+                "{name}: {:?}",
+                lib.skipped
+            );
         }
     }
 
@@ -1795,7 +2222,12 @@ mod folder_tests {
         // arrive as folders of folders and only the top level was read.
         let dir = library();
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
-        assert_eq!(lib.icons.len(), 4, "found {:?}", lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>());
+        assert_eq!(
+            lib.icons.len(),
+            4,
+            "found {:?}",
+            lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>()
+        );
     }
 
     /// A shape is known to the palette by its id, and the id was the
@@ -1806,22 +2238,50 @@ mod folder_tests {
     #[test]
     fn two_shapes_with_one_file_name_are_two_shapes() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let svg = |fill: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="{fill}"/></svg>"#);
-        for (folder, fill) in [("Arista", "#111111"), ("Cisco", "#222222"), ("Cisco/Nexus", "#333333")] {
+        let svg = |fill: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="{fill}"/></svg>"#
+            )
+        };
+        for (folder, fill) in [
+            ("Arista", "#111111"),
+            ("Cisco", "#222222"),
+            ("Cisco/Nexus", "#333333"),
+        ] {
             std::fs::create_dir_all(dir.path().join(folder)).unwrap();
             std::fs::write(dir.path().join(folder).join("switch.svg"), svg(fill)).unwrap();
         }
         std::fs::write(dir.path().join("Arista").join("router.svg"), svg("#444444")).unwrap();
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
-        let ids: std::collections::BTreeSet<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids.len(), lib.icons.len(), "every shape has an id of its own: {:?}", lib.icons.iter().map(|i| (&i.id, &i.category)).collect::<Vec<_>>());
+        let ids: std::collections::BTreeSet<&str> =
+            lib.icons.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids.len(),
+            lib.icons.len(),
+            "every shape has an id of its own: {:?}",
+            lib.icons
+                .iter()
+                .map(|i| (&i.id, &i.category))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(lib.icons.len(), 4);
         // Each id finds its own artwork.
-        let cisco = lib.icons.iter().find(|i| i.category == "Cisco" && i.svg.contains("#222222")).expect("Cisco's switch");
+        let cisco = lib
+            .icons
+            .iter()
+            .find(|i| i.category == "Cisco" && i.svg.contains("#222222"))
+            .expect("Cisco's switch");
         assert_eq!(lib.icons.iter().filter(|i| i.id == cisco.id).count(), 1);
         // A name only one shape has stays as it was, and so does what a shape is called.
         assert!(ids.contains("router"));
-        assert!(lib.icons.iter().filter(|i| i.svg.contains("rect")).all(|i| !i.name.contains('/')), "{:?}", lib.icons.iter().map(|i| &i.name).collect::<Vec<_>>());
+        assert!(
+            lib.icons
+                .iter()
+                .filter(|i| i.svg.contains("rect"))
+                .all(|i| !i.name.contains('/')),
+            "{:?}",
+            lib.icons.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1830,7 +2290,11 @@ mod folder_tests {
         let dir = library();
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         let of = |id: &str| {
-            lib.icons.iter().find(|i| i.id == id).map(|i| i.category.clone()).unwrap_or_default()
+            lib.icons
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.category.clone())
+                .unwrap_or_default()
         };
         assert_eq!(of("fortigate"), "Fortinet");
         assert_eq!(of("n9k-c93180"), "Cisco / Nexus 9000");
@@ -1844,12 +2308,20 @@ mod folder_tests {
         let dir = library();
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert!(
-            lib.notes.contains(&super::ScanNote::NotShapes { files: 1, extensions: vec![".pptx".into()] }),
+            lib.notes.contains(&super::ScanNote::NotShapes {
+                files: 1,
+                extensions: vec![".pptx".into()]
+            }),
             "notes: {:?}",
             lib.notes
         );
         // A Lucid stencil is told apart, not folded into the count.
-        assert!(lib.notes.contains(&super::ScanNote::LucidStencils { files: 1 }), "notes: {:?}", lib.notes);
+        assert!(
+            lib.notes
+                .contains(&super::ScanNote::LucidStencils { files: 1 }),
+            "notes: {:?}",
+            lib.notes
+        );
     }
 
     /// An EMF routes to the converter instead of the refusal count —
@@ -1861,14 +2333,18 @@ mod folder_tests {
         write(&dir.path().join("router.emf"), "not really an emf");
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert!(
-            !lib.notes.iter().any(|n| matches!(n, super::ScanNote::NotShapes { .. })),
+            !lib.notes
+                .iter()
+                .any(|n| matches!(n, super::ScanNote::NotShapes { .. })),
             "an EMF fell into the generic refusal: {:?}",
             lib.notes
         );
         let missing = super::ScanNote::ConverterMissing {
             converter: super::Converter::Libreoffice,
             files: 1,
-            advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(crate::shapeconv::System::this())),
+            advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(
+                crate::shapeconv::System::this(),
+            )),
         };
         assert!(
             lib.skipped.iter().any(|s| s.contains("router.emf")) || lib.notes.contains(&missing),
@@ -1895,15 +2371,31 @@ mod folder_tests {
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert_eq!(lib.icons.len(), 1, "skipped: {:?}", lib.skipped);
         let icon = &lib.icons[0];
-        assert_eq!(icon.name, "Edge Router", "named from the file: {}", icon.name);
-        assert!(icon.svg.contains("viewBox"), "{}", &icon.svg[..icon.svg.len().min(200)]);
+        assert_eq!(
+            icon.name, "Edge Router",
+            "named from the file: {}",
+            icon.name
+        );
+        assert!(
+            icon.svg.contains("viewBox"),
+            "{}",
+            &icon.svg[..icon.svg.len().min(200)]
+        );
         // The crop must have replaced the A4 page: LibreOffice's page is
         // 21000x29700 hundredths of a millimetre, and an uncropped speck
         // would still carry it.
-        let vb = icon.svg.split("viewBox=\"").nth(1).and_then(|r| r.split('"').next()).expect("vb");
+        let vb = icon
+            .svg
+            .split("viewBox=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("vb");
         let n: Vec<f64> = vb.split(' ').filter_map(|v| v.parse().ok()).collect();
         assert!(n[2] < 21000.0 * 0.9, "not cropped: viewBox {vb}");
-        assert!(icon.svg.contains("<path") || icon.svg.contains("<image"), "nothing drawn");
+        assert!(
+            icon.svg.contains("<path") || icon.svg.contains("<image"),
+            "nothing drawn"
+        );
     }
 
     /// The repo's `stencils/` folder is still
@@ -1946,10 +2438,18 @@ mod folder_tests {
         )
         .unwrap();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
-        assert_eq!(lib.icons.len(), 2, "a refused manifest still leaves the shapes");
+        assert_eq!(
+            lib.icons.len(),
+            2,
+            "a refused manifest still leaves the shapes"
+        );
         assert!(lib.icons.iter().all(|i| i.meta.is_none()));
         assert_eq!(lib.skipped.len(), 1, "{:?}", lib.skipped);
-        assert!(lib.skipped[0].starts_with("corelens-stencils.json: shape 1 (edge.svg)"), "{:?}", lib.skipped);
+        assert!(
+            lib.skipped[0].starts_with("corelens-stencils.json: shape 1 (edge.svg)"),
+            "{:?}",
+            lib.skipped
+        );
         assert!(lib.skipped[0].contains("toaster"));
     }
 
@@ -1957,9 +2457,16 @@ mod folder_tests {
     fn the_shipped_stencils_folder_carries_no_artwork() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../stencils");
         let lib = super::scan(dir.to_str().expect("path")).expect("scan");
-        assert!(lib.icons.is_empty(), "shipped stencils carry artwork: {:?}",
-            lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>());
-        assert!(lib.skipped.is_empty(), "shipped stencils carry unreadable files: {:?}", lib.skipped);
+        assert!(
+            lib.icons.is_empty(),
+            "shipped stencils carry artwork: {:?}",
+            lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>()
+        );
+        assert!(
+            lib.skipped.is_empty(),
+            "shipped stencils carry unreadable files: {:?}",
+            lib.skipped
+        );
         let mut files: Vec<String> = std::fs::read_dir(&dir)
             .expect("the stencils folder exists in the repository, holding only its README")
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
@@ -2017,8 +2524,7 @@ mod folder_tests {
             return;
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::copy(&fixture, dir.path().join("Tripp Lite SmartRack Racks.vss"))
-            .expect("copy");
+        std::fs::copy(&fixture, dir.path().join("Tripp Lite SmartRack Racks.vss")).expect("copy");
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert_eq!(lib.icons.len(), 18, "skipped: {:?}", lib.skipped);
         assert!(lib.icons[0].name.starts_with("Tripp Lite SmartRack Racks"));
@@ -2029,7 +2535,10 @@ mod folder_tests {
                 .map(|p| &icon.svg[p + 9..])
                 .and_then(|s| s.split('"').next())
                 .unwrap_or_else(|| panic!("{} has no viewBox", icon.id));
-            let nums: Vec<f64> = vb.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let nums: Vec<f64> = vb
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
             assert_eq!(nums.len(), 4, "{}: malformed viewBox {vb:?}", icon.id);
             // Every master here is a rack, tall and narrow: a few hundred
             // units at most (the masters themselves declare 1-4 inches by
@@ -2077,8 +2586,15 @@ mod folder_tests {
             .iter()
             .find(|i| i.id.contains("switch"))
             .unwrap_or_else(|| panic!("the zip's SVG never became an icon: {:?}", lib.skipped));
-        assert_eq!(icon.category, "Vendor / Net Equip / Racks", "{:?}", icon.category);
-        assert!(lib.icons.iter().any(|i| i.id.contains("loose")), "the real subfolder still scans");
+        assert_eq!(
+            icon.category, "Vendor / Net Equip / Racks",
+            "{:?}",
+            icon.category
+        );
+        assert!(
+            lib.icons.iter().any(|i| i.id.contains("loose")),
+            "the real subfolder still scans"
+        );
     }
 
     /// A zip that will not open at all is reported by name, the same way a
@@ -2086,7 +2602,10 @@ mod folder_tests {
     #[test]
     fn a_broken_zip_is_reported_by_name() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write(&dir.path().join("corrupt.zip"), "PK\u{3}\u{4}not really a zip");
+        write(
+            &dir.path().join("corrupt.zip"),
+            "PK\u{3}\u{4}not really a zip",
+        );
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert!(lib.icons.is_empty());
         assert!(
@@ -2114,7 +2633,11 @@ mod folder_tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no refusal at all: {:?}", lib.notes));
-        assert_eq!(refusal, vec![".pptx".to_string()], "only what it cannot read is named");
+        assert_eq!(
+            refusal,
+            vec![".pptx".to_string()],
+            "only what it cannot read is named"
+        );
     }
 
     /// A Visio file that cannot be read is reported by name (or by the
@@ -2126,19 +2649,41 @@ mod folder_tests {
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert!(lib.icons.is_empty());
         assert!(
-            !lib.notes.iter().any(|n| matches!(n, super::ScanNote::NotShapes { .. })),
+            !lib.notes
+                .iter()
+                .any(|n| matches!(n, super::ScanNote::NotShapes { .. })),
             "fell into the generic refusal: {:?}",
             lib.notes
         );
         if crate::shapeconv::libvisio_available() {
             // Named, with what the converter said, and the scan goes on.
-            let problem = lib.problems.iter().find(|p| p.file == "corrupt.vss").unwrap_or_else(|| panic!("{:?}", lib.problems));
+            let problem = lib
+                .problems
+                .iter()
+                .find(|p| p.file == "corrupt.vss")
+                .unwrap_or_else(|| panic!("{:?}", lib.problems));
             assert_eq!(problem.why, super::Why::ConversionFailed);
-            assert!(problem.detail.as_deref().is_some_and(|d| !d.is_empty()), "{problem:?}");
-            assert!(!lib.notes.iter().any(|n| matches!(n, super::ScanNote::VisioConverted { .. })), "{:?}", lib.notes);
+            assert!(
+                problem.detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "{problem:?}"
+            );
+            assert!(
+                !lib.notes
+                    .iter()
+                    .any(|n| matches!(n, super::ScanNote::VisioConverted { .. })),
+                "{:?}",
+                lib.notes
+            );
         } else {
             assert!(
-                lib.notes.iter().any(|n| matches!(n, super::ScanNote::ConverterMissing { converter: super::Converter::Libvisio, files: 1, .. })),
+                lib.notes.iter().any(|n| matches!(
+                    n,
+                    super::ScanNote::ConverterMissing {
+                        converter: super::Converter::Libvisio,
+                        files: 1,
+                        ..
+                    }
+                )),
                 "notes: {:?}",
                 lib.notes
             );
@@ -2159,11 +2704,18 @@ mod folder_tests {
         )
         .expect("write index");
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
-        let named = lib.icons.iter().find(|i| i.id == "asr-9000-edge").expect("icon");
+        let named = lib
+            .icons
+            .iter()
+            .find(|i| i.id == "asr-9000-edge")
+            .expect("icon");
         // The index gave an empty name; the filename is better than blank.
         assert_eq!(named.name, "Asr 9000 Edge");
         let odd = lib.icons.iter().find(|i| i.id == "___").expect("icon");
-        assert_eq!(odd.name, "___", "a filename with nothing to humanise stays itself");
+        assert_eq!(
+            odd.name, "___",
+            "a filename with nothing to humanise stays itself"
+        );
         assert!(lib.icons.iter().all(|i| !i.name.is_empty()));
     }
 
@@ -2194,7 +2746,8 @@ mod folder_tests {
     fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());
         let mut zw = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         for (name, body) in entries {
             zw.start_file(*name, opts).unwrap();
             std::io::Write::write_all(&mut zw, body).unwrap();
@@ -2205,9 +2758,10 @@ mod folder_tests {
 
     /// The smallest PNG there is: one pixel, eight bits, RGBA.
     const PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
-        0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41,
-        0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
         0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
@@ -2218,7 +2772,11 @@ mod folder_tests {
     fn a_zip_that_tries_to_leave_its_folder_is_refused_and_the_rest_read() {
         let outside = tempfile::tempdir().expect("tempdir");
         let dir = tempfile::tempdir().expect("tempdir");
-        let escape = format!("../../../../../../../../{}/escaped.svg", outside.path().display()).replace("//", "/");
+        let escape = format!(
+            "../../../../../../../../{}/escaped.svg",
+            outside.path().display()
+        )
+        .replace("//", "/");
         let bytes = zip_of(&[
             ("../evil.svg", SVG.as_bytes()),
             (escape.as_str(), SVG.as_bytes()),
@@ -2228,15 +2786,29 @@ mod folder_tests {
         ]);
         std::fs::write(dir.path().join("Pack.zip"), bytes).unwrap();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
-        assert_eq!(lib.icons.len(), 1, "{:?} {:?}", lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>(), lib.problems);
+        assert_eq!(
+            lib.icons.len(),
+            1,
+            "{:?} {:?}",
+            lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>(),
+            lib.problems
+        );
         assert_eq!(lib.icons[0].id, "switch");
         assert_eq!(lib.icons[0].category, "Pack / Good");
-        let refused = lib.problems.iter().find(|p| p.why == super::Why::ArchiveEntriesRefused).expect("said");
+        let refused = lib
+            .problems
+            .iter()
+            .find(|p| p.why == super::Why::ArchiveEntriesRefused)
+            .expect("said");
         assert_eq!(refused.file, "Pack.zip");
         assert_eq!(refused.detail.as_deref(), Some("4"));
         assert!(!outside.path().join("escaped.svg").exists());
         assert!(!dir.path().parent().unwrap().join("evil.svg").exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing is unpacked into the library folder");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "nothing is unpacked into the library folder"
+        );
     }
 
     /// An entry that unpacks past the bound is not read past it, whatever
@@ -2244,7 +2816,12 @@ mod folder_tests {
     /// one with too many entries is not read at all. Each is named.
     #[test]
     fn a_zip_bomb_is_refused_by_its_bounds() {
-        let limits = super::ZipLimits { max_files: 50, max_file_bytes: 64 * 1024, max_total_bytes: 256 * 1024, max_depth: 2 };
+        let limits = super::ZipLimits {
+            max_files: 50,
+            max_file_bytes: 64 * 1024,
+            max_total_bytes: 256 * 1024,
+            max_depth: 2,
+        };
         let scan = |entries: &[(&str, &[u8])]| {
             let dir = tempfile::tempdir().expect("tempdir");
             std::fs::write(dir.path().join("Bomb.zip"), zip_of(entries)).unwrap();
@@ -2254,7 +2831,12 @@ mod folder_tests {
             let scratch = super::expand_zips(dir.path(), &mut found, &mut problems, limits);
             let written: u64 = scratch
                 .as_ref()
-                .map(|s| std::fs::read_dir(s).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum())
+                .map(|s| {
+                    std::fs::read_dir(s)
+                        .unwrap()
+                        .map(|e| e.unwrap().metadata().unwrap().len())
+                        .sum()
+                })
                 .unwrap_or(0);
             if let Some(s) = scratch {
                 std::fs::remove_dir_all(s).unwrap();
@@ -2265,22 +2847,41 @@ mod folder_tests {
         let zeros = vec![0u8; 1024 * 1024];
         let (found, problems, written) = scan(&[("huge.svg", &zeros), ("ok.svg", SVG.as_bytes())]);
         assert_eq!(found.svgs.len(), 1, "{problems:?}");
-        assert!(problems.iter().any(|p| p.file == "Bomb.zip › huge.svg" && p.why == super::Why::TooLarge), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.file == "Bomb.zip › huge.svg" && p.why == super::Why::TooLarge),
+            "{problems:?}"
+        );
         assert!(written < 64 * 1024, "{written}");
         // Many entries each under the bound, over the whole budget.
         let piece = vec![b'x'; 60 * 1024];
         let names: Vec<String> = (0..10).map(|i| format!("p{i}.svg")).collect();
-        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), piece.as_slice())).collect();
+        let entries: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|n| (n.as_str(), piece.as_slice()))
+            .collect();
         let (found, problems, written) = scan(&entries);
         assert!(found.svgs.len() < 10, "{}", found.svgs.len());
-        assert!(problems.iter().any(|p| p.file == "Bomb.zip" && p.why == super::Why::ArchiveTooLarge), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.file == "Bomb.zip" && p.why == super::Why::ArchiveTooLarge),
+            "{problems:?}"
+        );
         assert!(written <= 256 * 1024, "{written}");
         // More entries than the bound: not read at all.
         let many: Vec<String> = (0..51).map(|i| format!("m{i}.svg")).collect();
-        let entries: Vec<(&str, &[u8])> = many.iter().map(|n| (n.as_str(), SVG.as_bytes())).collect();
+        let entries: Vec<(&str, &[u8])> =
+            many.iter().map(|n| (n.as_str(), SVG.as_bytes())).collect();
         let (found, problems, _) = scan(&entries);
         assert!(found.svgs.is_empty());
-        assert!(problems.iter().any(|p| p.why == super::Why::ArchiveTooManyFiles), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.why == super::Why::ArchiveTooManyFiles),
+            "{problems:?}"
+        );
     }
 
     /// What a Mac or Windows leaves inside an archive is not a shape and not
@@ -2306,16 +2907,55 @@ mod folder_tests {
         ]);
         std::fs::write(dir.path().join("Vendor Pack.zip"), bytes).unwrap();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
-        let by_id = |id: &str| lib.icons.iter().find(|i| i.id == id).unwrap_or_else(|| panic!("{id}: {:?} {:?}", lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>(), lib.problems));
+        let by_id = |id: &str| {
+            lib.icons.iter().find(|i| i.id == id).unwrap_or_else(|| {
+                panic!(
+                    "{id}: {:?} {:?}",
+                    lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>(),
+                    lib.problems
+                )
+            })
+        };
         assert_eq!(by_id("switch").category, "Vendor Pack / Racks");
-        assert_eq!(by_id("ap").category, "Vendor Pack / Access Points / Wireless");
+        assert_eq!(
+            by_id("ap").category,
+            "Vendor Pack / Access Points / Wireless"
+        );
         let png = by_id("front");
-        assert!(png.svg.contains("data:image/png;base64,") && png.svg.contains("viewBox=\"0 0 1 1\""), "{}", png.svg);
-        assert_eq!(lib.icons.len(), 3, "the zip nested past the bound is not opened");
-        assert!(lib.problems.is_empty(), "junk and paperwork are not problems: {:?}", lib.problems);
-        assert!(lib.notes.contains(&super::ScanNote::NestedZips { zips: 1 }), "{:?}", lib.notes);
-        assert!(lib.notes.contains(&super::ScanNote::NotShapes { files: 1, extensions: vec![".pdf".into()] }), "{:?}", lib.notes);
-        assert!(lib.notes.contains(&super::ScanNote::ZipsOpened { zips: 4, files: 3 }), "{:?}", lib.notes);
+        assert!(
+            png.svg.contains("data:image/png;base64,") && png.svg.contains("viewBox=\"0 0 1 1\""),
+            "{}",
+            png.svg
+        );
+        assert_eq!(
+            lib.icons.len(),
+            3,
+            "the zip nested past the bound is not opened"
+        );
+        assert!(
+            lib.problems.is_empty(),
+            "junk and paperwork are not problems: {:?}",
+            lib.problems
+        );
+        assert!(
+            lib.notes.contains(&super::ScanNote::NestedZips { zips: 1 }),
+            "{:?}",
+            lib.notes
+        );
+        assert!(
+            lib.notes.contains(&super::ScanNote::NotShapes {
+                files: 1,
+                extensions: vec![".pdf".into()]
+            }),
+            "{:?}",
+            lib.notes
+        );
+        assert!(
+            lib.notes
+                .contains(&super::ScanNote::ZipsOpened { zips: 4, files: 3 }),
+            "{:?}",
+            lib.notes
+        );
     }
 
     /// A picture that says it is one and is not is named, not drawn.
@@ -2327,17 +2967,31 @@ mod folder_tests {
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
         assert_eq!(lib.icons.len(), 1);
         assert_eq!(lib.icons[0].category, "Photos");
-        assert_eq!(lib.problems, vec![super::Problem::new("Photos/front.jpg", super::Why::NotAPicture, None)]);
+        assert_eq!(
+            lib.problems,
+            vec![super::Problem::new(
+                "Photos/front.jpg",
+                super::Why::NotAPicture,
+                None
+            )]
+        );
     }
 
     #[test]
     fn a_jpeg_and_a_gif_are_drawn_at_their_own_size() {
         // SOI, an APP0 segment, then a baseline frame of 40 by 30.
-        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x1E, 0x00, 0x28, 0x03];
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00,
+            0x1E, 0x00, 0x28, 0x03,
+        ];
         assert_eq!(super::jpeg_size(&jpeg), Some((40, 30)));
-        assert!(super::picture_svg(&jpeg).unwrap().contains("viewBox=\"0 0 40 30\""));
+        assert!(super::picture_svg(&jpeg)
+            .unwrap()
+            .contains("viewBox=\"0 0 40 30\""));
         let gif = b"GIF89a\x0c\x00\x07\x00rest";
-        assert!(super::picture_svg(gif).unwrap().contains("viewBox=\"0 0 12 7\""));
+        assert!(super::picture_svg(gif)
+            .unwrap()
+            .contains("viewBox=\"0 0 12 7\""));
         assert!(super::picture_svg(b"<svg/>").is_none());
     }
 
@@ -2346,7 +3000,10 @@ mod folder_tests {
     /// picture kept as that Windows metafile, the way vendors' stencils keep
     /// their artwork.
     fn stencil_from_blue_box(emf: Option<&[u8]>) -> Vec<u8> {
-        let drawing = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx")).unwrap();
+        let drawing = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx"),
+        )
+        .unwrap();
         let mut src = zip::ZipArchive::new(std::io::Cursor::new(drawing)).unwrap();
         let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
         for i in 0..src.len() {
@@ -2355,11 +3012,20 @@ mod folder_tests {
             std::io::Read::read_to_end(&mut e, &mut body).unwrap();
             let name = e.name().unwrap().into_owned();
             if name == "[Content_Types].xml" {
-                body = String::from_utf8(body).unwrap().replace("application/vnd.ms-visio.drawing.main+xml", "application/vnd.ms-visio.stencil.main+xml").into_bytes();
+                body = String::from_utf8(body)
+                    .unwrap()
+                    .replace(
+                        "application/vnd.ms-visio.drawing.main+xml",
+                        "application/vnd.ms-visio.stencil.main+xml",
+                    )
+                    .into_bytes();
             }
             if emf.is_some() && name == "visio/masters/master1.xml" {
                 let text = String::from_utf8(body).unwrap();
-                let (start, end) = (text.find("<Shapes>").unwrap(), text.find("</Shapes>").unwrap() + "</Shapes>".len());
+                let (start, end) = (
+                    text.find("<Shapes>").unwrap(),
+                    text.find("</Shapes>").unwrap() + "</Shapes>".len(),
+                );
                 let picture = "<Shapes><Shape ID='5' Type='Foreign' LineStyle='8' FillStyle='8' TextStyle='8'><Cell N='PinX' V='1'/><Cell N='PinY' V='1'/><Cell N='Width' V='1.2'/><Cell N='Height' V='0.6'/><Cell N='LocPinX' V='0.6'/><Cell N='LocPinY' V='0.3'/><Cell N='ImgOffsetX' V='0'/><Cell N='ImgOffsetY' V='0'/><Cell N='ImgWidth' V='1.2'/><Cell N='ImgHeight' V='0.6'/><ForeignData ForeignType='EnhMetaFile'><Rel r:id='rId1'/></ForeignData></Shape></Shapes>";
                 body = format!("{}{picture}{}", &text[..start], &text[end..]).into_bytes();
             }
@@ -2369,7 +3035,10 @@ mod folder_tests {
             entries.push(("visio/masters/_rels/master1.xml.rels".into(), br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.emf"/></Relationships>"#.to_vec()));
             entries.push(("visio/media/image1.emf".into(), emf.to_vec()));
         }
-        let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
         zip_of(&refs)
     }
 
@@ -2383,17 +3052,35 @@ mod folder_tests {
             eprintln!("skipping: libvisio-tools not installed here");
             return;
         }
-        let emf = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf")).unwrap();
+        let emf = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf"),
+        )
+        .unwrap();
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("Router Pack.vssx"), stencil_from_blue_box(Some(&emf))).unwrap();
+        std::fs::write(
+            dir.path().join("Router Pack.vssx"),
+            stencil_from_blue_box(Some(&emf)),
+        )
+        .unwrap();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
         assert_eq!(lib.icons.len(), 1, "{:?} {:?}", lib.problems, lib.notes);
         let svg = &lib.icons[0].svg;
         let blank = svg.contains("data:image/emf");
-        let note = lib.notes.iter().any(|n| matches!(n, super::ScanNote::MetafilePictures { icons: 1, .. }));
+        let note = lib
+            .notes
+            .iter()
+            .any(|n| matches!(n, super::ScanNote::MetafilePictures { icons: 1, .. }));
         if cfg!(windows) {
-            assert!(svg.contains("data:image/png;base64,") && !blank, "Windows draws it: {}", &svg[..svg.len().min(300)]);
-            assert!(!note, "nothing is blank, so nothing is said: {:?}", lib.notes);
+            assert!(
+                svg.contains("data:image/png;base64,") && !blank,
+                "Windows draws it: {}",
+                &svg[..svg.len().min(300)]
+            );
+            assert!(
+                !note,
+                "nothing is blank, so nothing is said: {:?}",
+                lib.notes
+            );
         } else if crate::shapeconv::soffice_available() {
             assert!(!blank, "LibreOffice draws it");
         } else {
@@ -2414,15 +3101,36 @@ mod folder_tests {
         }
         let stencil = stencil_from_blue_box(None);
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("Blue Kit.zip"), zip_of(&[("Stencils/Blue Box.vssx", &stencil), ("Stencils/broken.vss", b"not a stencil")])).unwrap();
+        std::fs::write(
+            dir.path().join("Blue Kit.zip"),
+            zip_of(&[
+                ("Stencils/Blue Box.vssx", &stencil),
+                ("Stencils/broken.vss", b"not a stencil"),
+            ]),
+        )
+        .unwrap();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
         assert_eq!(lib.icons.len(), 1, "{:?}", lib.problems);
         assert_eq!(lib.icons[0].name, "Blue Box");
         assert_eq!(lib.icons[0].category, "Blue Kit / Stencils");
-        assert!(lib.notes.contains(&super::ScanNote::VisioConverted { files: 1, icons: 1 }), "{:?}", lib.notes);
-        assert!(lib.notes.contains(&super::ScanNote::ZipsOpened { zips: 1, files: 2 }), "{:?}", lib.notes);
+        assert!(
+            lib.notes
+                .contains(&super::ScanNote::VisioConverted { files: 1, icons: 1 }),
+            "{:?}",
+            lib.notes
+        );
+        assert!(
+            lib.notes
+                .contains(&super::ScanNote::ZipsOpened { zips: 1, files: 2 }),
+            "{:?}",
+            lib.notes
+        );
         // The broken one names itself, inside its archive, and stops nothing.
-        let broken = lib.problems.iter().find(|p| p.file == "Blue Kit.zip › Stencils/broken.vss").unwrap_or_else(|| panic!("{:?}", lib.problems));
+        let broken = lib
+            .problems
+            .iter()
+            .find(|p| p.file == "Blue Kit.zip › Stencils/broken.vss")
+            .unwrap_or_else(|| panic!("{:?}", lib.problems));
         assert_eq!(broken.why, super::Why::ConversionFailed);
     }
 
@@ -2431,7 +3139,10 @@ mod folder_tests {
     #[test]
     fn the_store_edition_still_converts_nothing() {
         if !crate::edition::STORE {
-            assert_eq!(crate::edition::converter_advice(crate::shapeconv::Advice::ReinstallCorelens), crate::shapeconv::Advice::ReinstallCorelens);
+            assert_eq!(
+                crate::edition::converter_advice(crate::shapeconv::Advice::ReinstallCorelens),
+                crate::shapeconv::Advice::ReinstallCorelens
+            );
             return;
         }
         assert!(!crate::shapeconv::libvisio_available());
@@ -2442,25 +3153,47 @@ mod folder_tests {
         assert!(lib.icons.is_empty());
         assert_eq!(
             lib.notes,
-            vec![super::ScanNote::ConverterMissing { converter: super::Converter::Libvisio, files: 1, advice: crate::shapeconv::Advice::StoreEdition }]
+            vec![super::ScanNote::ConverterMissing {
+                converter: super::Converter::Libvisio,
+                files: 1,
+                advice: crate::shapeconv::Advice::StoreEdition
+            }]
         );
     }
 
     /// The notes travel as the page reads them: a kind and counts.
     #[test]
     fn the_notes_reach_the_page_as_kinds_and_counts() {
-        let note = super::ScanNote::ConverterMissing { converter: super::Converter::Libvisio, files: 140, advice: crate::shapeconv::Advice::ReinstallCorelens };
+        let note = super::ScanNote::ConverterMissing {
+            converter: super::Converter::Libvisio,
+            files: 140,
+            advice: crate::shapeconv::Advice::ReinstallCorelens,
+        };
         assert_eq!(
             serde_json::to_value(&note).unwrap(),
             serde_json::json!({ "kind": "converterMissing", "converter": "libvisio", "files": 140, "advice": "reinstallCorelens" })
         );
         assert_eq!(
-            serde_json::to_value(super::ScanNote::VisioConverted { files: 140, icons: 3120 }).unwrap(),
+            serde_json::to_value(super::ScanNote::VisioConverted {
+                files: 140,
+                icons: 3120
+            })
+            .unwrap(),
             serde_json::json!({ "kind": "visioConverted", "files": 140, "icons": 3120 })
         );
-        let problem = super::Problem::new("Cisco.zip › C9300.vss", super::Why::ConversionFailed, Some("vss2xhtml: bad header".into()));
-        assert_eq!(serde_json::to_value(&problem).unwrap(), serde_json::json!({ "file": "Cisco.zip › C9300.vss", "why": "conversionFailed", "detail": "vss2xhtml: bad header" }));
-        assert_eq!(problem.english(), "Cisco.zip › C9300.vss: vss2xhtml: bad header");
+        let problem = super::Problem::new(
+            "Cisco.zip › C9300.vss",
+            super::Why::ConversionFailed,
+            Some("vss2xhtml: bad header".into()),
+        );
+        assert_eq!(
+            serde_json::to_value(&problem).unwrap(),
+            serde_json::json!({ "file": "Cisco.zip › C9300.vss", "why": "conversionFailed", "detail": "vss2xhtml: bad header" })
+        );
+        assert_eq!(
+            problem.english(),
+            "Cisco.zip › C9300.vss: vss2xhtml: bad header"
+        );
     }
 
     /// A library of thousands of shapes loads whole: the old bound of two
@@ -2478,7 +3211,13 @@ mod folder_tests {
         let started = std::time::Instant::now();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
         assert_eq!(lib.icons.len(), 3600);
-        assert!(!lib.notes.iter().any(|n| matches!(n, super::ScanNote::Limit { .. })), "{:?}", lib.notes);
+        assert!(
+            !lib.notes
+                .iter()
+                .any(|n| matches!(n, super::ScanNote::Limit { .. })),
+            "{:?}",
+            lib.notes
+        );
         eprintln!("3,600 SVGs scanned in {:?}", started.elapsed());
     }
 }

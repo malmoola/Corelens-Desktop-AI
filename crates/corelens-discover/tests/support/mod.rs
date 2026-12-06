@@ -21,7 +21,12 @@ fn len(out: &mut Vec<u8>, n: usize) {
     if n < 128 {
         out.push(n as u8);
     } else {
-        let bytes: Vec<u8> = n.to_be_bytes().iter().copied().skip_while(|b| *b == 0).collect();
+        let bytes: Vec<u8> = n
+            .to_be_bytes()
+            .iter()
+            .copied()
+            .skip_while(|b| *b == 0)
+            .collect();
         out.push(0x80 | bytes.len() as u8);
         out.extend(bytes);
     }
@@ -58,7 +63,10 @@ fn oid_body(o: &[u64]) -> Vec<u8> {
 }
 
 pub fn parse_oid(s: &str) -> Vec<u64> {
-    s.split('.').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect()
+    s.split('.')
+        .filter(|x| !x.is_empty())
+        .map(|x| x.parse().unwrap())
+        .collect()
 }
 
 /// A value as a test reads it back out of a request.
@@ -105,7 +113,11 @@ pub struct Agent {
 
 /// A v2c agent with the system group, and the copy table behaving as
 /// `copying` says. A wrong community is not answered, as agents do.
-pub async fn snmp_agent(community: &'static str, sys_name: &'static str, copying: Copying) -> Agent {
+pub async fn snmp_agent(
+    community: &'static str,
+    sys_name: &'static str,
+    copying: Copying,
+) -> Agent {
     let sock = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
     let port = sock.local_addr().unwrap().port();
     let sets: Arc<Mutex<Vec<SetRequest>>> = Arc::new(Mutex::new(Vec::new()));
@@ -115,8 +127,12 @@ pub async fn snmp_agent(community: &'static str, sys_name: &'static str, copying
         // Rows the manager created, and how many times each has been polled.
         let mut polls: BTreeMap<u64, u32> = BTreeMap::new();
         loop {
-            let Ok((n, from)) = sock.recv_from(&mut buf).await else { return };
-            let Ok(pdu) = Pdu::from_bytes(&buf[..n]) else { continue };
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                return;
+            };
+            let Ok(pdu) = Pdu::from_bytes(&buf[..n]) else {
+                continue;
+            };
             if pdu.community != community.as_bytes() {
                 continue;
             }
@@ -159,7 +175,9 @@ pub async fn snmp_agent(community: &'static str, sys_name: &'static str, copying
                         let name = oid.to_string();
                         let answer: Vec<u8> = if name == "1.3.6.1.2.1.1.5.0" {
                             tlv(0x04, sys_name.as_bytes())
-                        } else if let Some(rest) = name.strip_prefix(&format!("{CC_COPY_ENTRY}.10.")) {
+                        } else if let Some(rest) =
+                            name.strip_prefix(&format!("{CC_COPY_ENTRY}.10."))
+                        {
                             // ccCopyState: running(2) once, then the outcome.
                             let row: u64 = rest.parse().unwrap_or(0);
                             let count = polls.entry(row).or_insert(0);
@@ -245,17 +263,29 @@ impl russh_sftp::server::Handler for SftpSession {
         offset: u64,
         len: u32,
     ) -> Result<russh_sftp::protocol::Data, Self::Error> {
-        let path = self.handles.get(&handle).ok_or(russh_sftp::protocol::StatusCode::Failure)?;
+        let path = self
+            .handles
+            .get(&handle)
+            .ok_or(russh_sftp::protocol::StatusCode::Failure)?;
         let bytes = &self.files[path];
-        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(bytes.len());
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
         if start >= bytes.len() {
             return Err(russh_sftp::protocol::StatusCode::Eof);
         }
         let end = start.saturating_add(len as usize).min(bytes.len());
-        Ok(russh_sftp::protocol::Data { id, data: bytes[start..end].to_vec() })
+        Ok(russh_sftp::protocol::Data {
+            id,
+            data: bytes[start..end].to_vec(),
+        })
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Status, Self::Error> {
+    async fn close(
+        &mut self,
+        id: u32,
+        handle: String,
+    ) -> Result<russh_sftp::protocol::Status, Self::Error> {
         self.handles.remove(&handle);
         Ok(russh_sftp::protocol::Status {
             id,
@@ -265,19 +295,43 @@ impl russh_sftp::server::Handler for SftpSession {
         })
     }
 
-    async fn fstat(&mut self, id: u32, handle: String) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
-        let path = self.handles.get(&handle).ok_or(russh_sftp::protocol::StatusCode::Failure)?;
-        let attrs = russh_sftp::protocol::FileAttributes { size: Some(self.files[path].len() as u64), ..Default::default() };
+    async fn fstat(
+        &mut self,
+        id: u32,
+        handle: String,
+    ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+        let path = self
+            .handles
+            .get(&handle)
+            .ok_or(russh_sftp::protocol::StatusCode::Failure)?;
+        let attrs = russh_sftp::protocol::FileAttributes {
+            size: Some(self.files[path].len() as u64),
+            ..Default::default()
+        };
         Ok(russh_sftp::protocol::Attrs { id, attrs })
     }
 
-    async fn stat(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
-        let bytes = self.files.get(&path).ok_or(russh_sftp::protocol::StatusCode::NoSuchFile)?;
-        let attrs = russh_sftp::protocol::FileAttributes { size: Some(bytes.len() as u64), ..Default::default() };
+    async fn stat(
+        &mut self,
+        id: u32,
+        path: String,
+    ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+        let bytes = self
+            .files
+            .get(&path)
+            .ok_or(russh_sftp::protocol::StatusCode::NoSuchFile)?;
+        let attrs = russh_sftp::protocol::FileAttributes {
+            size: Some(bytes.len() as u64),
+            ..Default::default()
+        };
         Ok(russh_sftp::protocol::Attrs { id, attrs })
     }
 
-    async fn lstat(&mut self, id: u32, path: String) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+    async fn lstat(
+        &mut self,
+        id: u32,
+        path: String,
+    ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
         self.stat(id, path).await
     }
 }
@@ -299,7 +353,10 @@ impl server::Handler for SftpServer {
         if user == self.username && password == self.password {
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
         }
     }
 
@@ -342,8 +399,13 @@ impl server::Handler for SftpServer {
 
 /// An SFTP server on the loopback holding `files` (path → bytes), reachable
 /// with `username` and `password`.
-pub async fn sftp_server(username: &'static str, password: &'static str, files: HashMap<String, Vec<u8>>) -> SftpFake {
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+pub async fn sftp_server(
+    username: &'static str,
+    password: &'static str,
+    files: HashMap<String, Vec<u8>>,
+) -> SftpFake {
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(30)),
         auth_rejection_time: Duration::from_millis(1),

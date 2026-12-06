@@ -79,30 +79,71 @@ pub struct Grounded {
 /// are the names the devices the facts are of go by, beside the drawing's:
 /// a sentence naming one of them is kept only where the facts it cites
 /// hold that name.
-pub async fn complete(state: &AppState, project: &str, purpose: &str, facts: &[(String, String)], ask: &str, names: &[String]) -> Result<Grounded, String> {
+pub async fn complete(
+    state: &AppState,
+    project: &str,
+    purpose: &str,
+    facts: &[(String, String)],
+    ask: &str,
+    names: &[String],
+) -> Result<Grounded, String> {
     let started = mcp::now_ms();
-    let note = |purpose: &str, outcome: &str, result: String, bytes: usize| record(state, Some(project), purpose, outcome, &result, bytes, started);
+    let note = |purpose: &str, outcome: &str, result: String, bytes: usize| {
+        record(
+            state,
+            Some(project),
+            purpose,
+            outcome,
+            &result,
+            bytes,
+            started,
+        )
+    };
     let purpose = match check_purpose(purpose) {
         Ok(p) => p,
         Err(why) => {
             // The text given is not a label, so it is not written down.
-            note("invalid_purpose", "error", "the purpose was not a label; nothing was sent".into(), 0);
+            note(
+                "invalid_purpose",
+                "error",
+                "the purpose was not a label; nothing was sent".into(),
+                0,
+            );
             return Err(why);
         }
     };
     // Local only as it holds for the project the facts are from.
     let settings = super::current_for(state, project);
-    let label = format!("{} {}", settings.provider, settings.models.get(&settings.provider).map(String::as_str).unwrap_or(""));
+    let label = format!(
+        "{} {}",
+        settings.provider,
+        settings
+            .models
+            .get(&settings.provider)
+            .map(String::as_str)
+            .unwrap_or("")
+    );
     let fact_chars: usize = facts.iter().map(|(_, t)| t.chars().count()).sum();
     let note = |outcome: &str, result: String, bytes: usize| note(purpose, outcome, result, bytes);
-    let model_name = settings.models.get(&settings.provider).map(|m| m.trim()).filter(|m| !m.is_empty());
+    let model_name = settings
+        .models
+        .get(&settings.provider)
+        .map(|m| m.trim())
+        .filter(|m| !m.is_empty());
     let written_by = match model_name {
         Some(m) => format!("{} {m}", super::provider_name(&settings.provider)),
         None => super::provider_name(&settings.provider).to_string(),
     };
 
     let refuse = |outcome: &str, why: String| {
-        note(outcome, format!("on {label}: {} facts of {fact_chars} characters; nothing was sent", facts.len()), 0);
+        note(
+            outcome,
+            format!(
+                "on {label}: {} facts of {fact_chars} characters; nothing was sent",
+                facts.len()
+            ),
+            0,
+        );
         Err(why)
     };
     // Facts of a project that is not the one open go nowhere: another
@@ -149,10 +190,20 @@ pub async fn complete(state: &AppState, project: &str, purpose: &str, facts: &[(
         return refuse("withheld", "None of the facts could be sent: each still looked like it held a password or a key after the redaction gate. Nothing was sent.".into());
     }
     let question = format!("Facts:\n{}\n\nRequest: {}", lines.join("\n"), ask.trim());
-    let turn = Turn { system: SYSTEM.into(), messages: vec![Message::User { text: question }], tools: Vec::new(), max_tokens: MAX_TOKENS };
+    let turn = Turn {
+        system: SYSTEM.into(),
+        messages: vec![Message::User { text: question }],
+        tools: Vec::new(),
+        max_tokens: MAX_TOKENS,
+    };
 
     let sent = AtomicUsize::new(0);
-    let size_of = |body: &serde_json::Value| sent.store(serde_json::to_vec(body).map(|b| b.len()).unwrap_or(0), Ordering::Relaxed);
+    let size_of = |body: &serde_json::Value| {
+        sent.store(
+            serde_json::to_vec(body).map(|b| b.len()).unwrap_or(0),
+            Ordering::Relaxed,
+        )
+    };
     let result = provider::send(model.as_ref(), &turn, &secrets, &|_| {}, &size_of).await;
     // The size of the request, not of what left the machine: a request
     // that could not be made sent nothing, and one retried went more than
@@ -173,19 +224,44 @@ pub async fn complete(state: &AppState, project: &str, purpose: &str, facts: &[(
         }
     };
     let mut devices = project_device_names(state, Some(project));
-    devices.extend(names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).map(String::from));
+    devices.extend(
+        names
+            .iter()
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .map(String::from),
+    );
     let (sentences, dropped) = keep_grounded(&answer, &supplied, &devices);
-    note("ok", format!("{sizes}; {} characters back, {} sentences kept, {dropped} dropped", answer.chars().count(), sentences.len()), bytes);
-    Ok(Grounded { model: written_by, sentences, dropped, withheld_facts })
+    note(
+        "ok",
+        format!(
+            "{sizes}; {} characters back, {} sentences kept, {dropped} dropped",
+            answer.chars().count(),
+            sentences.len()
+        ),
+        bytes,
+    );
+    Ok(Grounded {
+        model: written_by,
+        sentences,
+        dropped,
+        withheld_facts,
+    })
 }
 
 /// A purpose is a label the code chooses, never text from a document.
 fn check_purpose(purpose: &str) -> Result<&str, String> {
-    let ok = !purpose.is_empty() && purpose.len() <= 64 && purpose.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let ok = !purpose.is_empty()
+        && purpose.len() <= 64
+        && purpose
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if ok {
         Ok(purpose)
     } else {
-        Err(format!("{purpose:?} is not a purpose a model call can be recorded under."))
+        Err(format!(
+            "{purpose:?} is not a purpose a model call can be recorded under."
+        ))
     }
 }
 
@@ -197,8 +273,13 @@ fn check_facts(facts: &[(String, String)], ask: &str) -> Result<(), String> {
     if ask.trim().is_empty() {
         return Err("There is no question to ask, so nothing was sent.".into());
     }
-    if let Some((handle, _)) = facts.iter().find(|(h, _)| grounding::handles_in(h) != [h.clone()]) {
-        return Err(format!("{handle:?} is not an evidence handle, so nothing was sent."));
+    if let Some((handle, _)) = facts
+        .iter()
+        .find(|(h, _)| grounding::handles_in(h) != [h.clone()])
+    {
+        return Err(format!(
+            "{handle:?} is not an evidence handle, so nothing was sent."
+        ));
     }
     Ok(())
 }
@@ -208,16 +289,27 @@ fn check_facts(facts: &[(String, String)], ask: &str) -> Result<(), String> {
 /// device, address, interface or number the facts they cite do not hold;
 /// and how many others there were, each block of code counted as one.
 /// `devices` are the names the project's devices go by.
-pub fn keep_grounded(answer: &str, supplied: &HashMap<String, String>, devices: &[String]) -> (Vec<Sentence>, usize) {
+pub fn keep_grounded(
+    answer: &str,
+    supplied: &HashMap<String, String>,
+    devices: &[String],
+) -> (Vec<Sentence>, usize) {
     let handles: Vec<String> = supplied.keys().cloned().collect();
     let rows = |h: &str| supplied.get(h).map(|text| grounding::text_forms(h, text));
     let marks = grounding::check(answer, &handles, devices, &rows);
-    let mismatched: HashSet<&str> = marks.mismatched.iter().map(|m| m.sentence.as_str()).collect();
+    let mismatched: HashSet<&str> = marks
+        .mismatched
+        .iter()
+        .map(|m| m.sentence.as_str())
+        .collect();
     let mut kept = Vec::new();
     let mut dropped = code_blocks(answer);
     for text in grounding::sentences(answer) {
         let handles = grounding::handles_in(&text);
-        if !handles.is_empty() && handles.iter().all(|h| supplied.contains_key(h)) && !mismatched.contains(text.as_str()) {
+        if !handles.is_empty()
+            && handles.iter().all(|h| supplied.contains_key(h))
+            && !mismatched.contains(text.as_str())
+        {
             kept.push(Sentence { text, handles });
         } else {
             dropped += 1;
@@ -244,13 +336,29 @@ fn code_blocks(answer: &str) -> usize {
 
 /// The names the devices of `project` go by.
 fn project_device_names(state: &AppState, project: Option<&str>) -> Vec<String> {
-    let Some(project) = project else { return Vec::new() };
-    let Ok(conn) = state.db.lock() else { return Vec::new() };
-    let devices = crate::db::load_project(&conn, project).ok().flatten().map(|p| mcp::project::devices(&p.document)).unwrap_or_default();
+    let Some(project) = project else {
+        return Vec::new();
+    };
+    let Ok(conn) = state.db.lock() else {
+        return Vec::new();
+    };
+    let devices = crate::db::load_project(&conn, project)
+        .ok()
+        .flatten()
+        .map(|p| mcp::project::devices(&p.document))
+        .unwrap_or_default();
     grounding::device_names(&devices)
 }
 
-fn record(state: &AppState, project: Option<&str>, purpose: &str, outcome: &str, result: &str, bytes: usize, started: i64) {
+fn record(
+    state: &AppState,
+    project: Option<&str>,
+    purpose: &str,
+    outcome: &str,
+    result: &str,
+    bytes: usize,
+    started: i64,
+) {
     let Ok(conn) = state.db.lock() else { return };
     let now = mcp::now_ms();
     let entry = audit::Entry {
@@ -265,6 +373,9 @@ fn record(state: &AppState, project: Option<&str>, purpose: &str, outcome: &str,
         ..Default::default()
     };
     if let Err(e) = audit::record(&conn, &entry) {
-        crate::applog::warn("ai", &format!("a model call could not be written to the audit log: {e}"));
+        crate::applog::warn(
+            "ai",
+            &format!("a model call could not be written to the audit log: {e}"),
+        );
     }
 }

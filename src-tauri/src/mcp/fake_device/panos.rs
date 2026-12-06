@@ -52,11 +52,17 @@ pub(super) struct State {
 
 impl State {
     pub fn new() -> State {
-        State { release: "10.2.4".into(), ..State::default() }
+        State {
+            release: "10.2.4".into(),
+            ..State::default()
+        }
     }
 
     fn major(&self) -> Option<u32> {
-        self.release.split('.').next().and_then(|m| m.parse::<u32>().ok())
+        self.release
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
     }
 
     fn partial(&self) -> bool {
@@ -91,9 +97,15 @@ impl State {
 /// A `set` line replaces the setting it names: the line with the same
 /// words but the last.
 fn set(lines: &mut Vec<String>, line: &str) {
-    let words: Vec<&str> = line.trim().trim_start_matches("set ").split_whitespace().collect();
+    let words: Vec<&str> = line
+        .trim()
+        .trim_start_matches("set ")
+        .split_whitespace()
+        .collect();
     let path = words[..words.len().saturating_sub(1)].join(" ");
-    lines.retain(|l| !(l.starts_with(&format!("set {path} ")) && l.split_whitespace().count() == words.len() + 1));
+    lines.retain(|l| {
+        !(l.starts_with(&format!("set {path} ")) && l.split_whitespace().count() == words.len() + 1)
+    });
     lines.push(line.trim().to_string());
 }
 
@@ -118,7 +130,10 @@ fn system_info(release: &str) -> String {
 }
 
 fn invalid(command: &str) -> String {
-    format!("Unknown command: {}\r\nInvalid syntax.\r\n", command.split_whitespace().last().unwrap_or(command))
+    format!(
+        "Unknown command: {}\r\nInvalid syntax.\r\n",
+        command.split_whitespace().last().unwrap_or(command)
+    )
 }
 
 /// What `show config diff` prints: each line only the candidate holds with
@@ -137,7 +152,10 @@ fn diff(running: &[String], candidate: &[String]) -> String {
 /// The administrator a partial commit or revert names: `admin <name>` or
 /// `admin [ <name> ]`.
 fn named(rest: &str) -> Option<String> {
-    let words: Vec<&str> = rest.split_whitespace().filter(|w| *w != "[" && *w != "]").collect();
+    let words: Vec<&str> = rest
+        .split_whitespace()
+        .filter(|w| *w != "[" && *w != "]")
+        .collect();
     let at = words.iter().position(|w| *w == "admin")?;
     words.get(at + 1).map(|w| w.to_string())
 }
@@ -203,7 +221,11 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
         return String::new();
     }
     let lower = c.to_ascii_lowercase();
-    if s.pan.typed_on.as_ref().is_some_and(|(trigger, _, _)| lower.contains(trigger.as_str())) {
+    if s.pan
+        .typed_on
+        .as_ref()
+        .is_some_and(|(trigger, _, _)| lower.contains(trigger.as_str()))
+    {
         let (_, owner, line) = s.pan.typed_on.take().unwrap();
         if s.pan.config_lock.as_deref().is_some_and(|o| o != owner) {
             s.pan.refused_typing.push((owner, line));
@@ -228,8 +250,20 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
     if s.refuse.iter().any(|r| c.contains(r.as_str())) {
         return invalid(c);
     }
-    let locked_by_other = |s: &Shared| s.pan.config_lock.as_deref().filter(|o| *o != user).map(|o| format!("Error: the configuration is locked by {o}\r\n"));
-    let commit_locked = |s: &Shared| s.pan.commit_lock.as_deref().filter(|o| *o != user).map(|o| format!("Error: commit is locked by {o}\r\n"));
+    let locked_by_other = |s: &Shared| {
+        s.pan
+            .config_lock
+            .as_deref()
+            .filter(|o| *o != user)
+            .map(|o| format!("Error: the configuration is locked by {o}\r\n"))
+    };
+    let commit_locked = |s: &Shared| {
+        s.pan
+            .commit_lock
+            .as_deref()
+            .filter(|o| *o != user)
+            .map(|o| format!("Error: commit is locked by {o}\r\n"))
+    };
     let first = lower.split_whitespace().next().unwrap_or("");
     match first {
         "set" | "delete" => {
@@ -237,7 +271,11 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
                 return e;
             }
             if !s.ignore.iter().any(|r| c.contains(r.as_str())) {
-                let edit = if first == "set" { Edit::Set(c.to_string()) } else { Edit::Delete(c.to_string()) };
+                let edit = if first == "set" {
+                    Edit::Set(c.to_string())
+                } else {
+                    Edit::Delete(c.to_string())
+                };
                 s.pan.pending.push((user.to_string(), edit));
             }
             "[edit]\r\n".into()
@@ -272,7 +310,9 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
                 s.running = s.pan.candidate(&s.running, None);
                 s.pan.pending.clear();
             } else if rest.trim_start().starts_with("partial") && s.pan.partial() {
-                let Some(who) = named(rest) else { return invalid(c) };
+                let Some(who) = named(rest) else {
+                    return invalid(c);
+                };
                 s.running = s.pan.candidate(&s.running, Some(&who));
                 s.pan.pending.retain(|(o, _)| *o != who);
             } else {
@@ -288,7 +328,9 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
             "Candidate configuration reverted\r\n".into()
         }
         "revert" if lower.starts_with("revert config partial") && s.pan.partial_revert() => {
-            let Some(who) = named(&lower["revert config partial".len()..]) else { return invalid(c) };
+            let Some(who) = named(&lower["revert config partial".len()..]) else {
+                return invalid(c);
+            };
             s.pan.pending.retain(|(o, _)| *o != who);
             "Candidate configuration reverted\r\n".into()
         }
@@ -300,7 +342,11 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
 /// the candidate and leaves them pending.
 pub(super) fn pending_elsewhere(s: &mut Shared, owner: &str, lines: &[&str]) {
     for l in lines {
-        let edit = if l.trim_start().starts_with("delete ") { Edit::Delete(l.to_string()) } else { Edit::Set(l.to_string()) };
+        let edit = if l.trim_start().starts_with("delete ") {
+            Edit::Delete(l.to_string())
+        } else {
+            Edit::Set(l.to_string())
+        };
         s.pan.pending.push((owner.to_string(), edit));
     }
 }

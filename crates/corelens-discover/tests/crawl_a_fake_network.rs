@@ -87,7 +87,13 @@ fn sw2_lldp() -> String {
 static ASKED: std::sync::Mutex<Vec<(u16, String, String)>> = std::sync::Mutex::new(Vec::new());
 
 fn asked_of(port: u16, hostname: &str) -> Vec<String> {
-    ASKED.lock().unwrap().iter().filter(|(p, h, _)| *p == port && h == hostname).map(|(_, _, c)| c.clone()).collect()
+    ASKED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, h, _)| *p == port && h == hostname)
+        .map(|(_, _, c)| c.clone())
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,10 +177,20 @@ impl server::Handler for FakeSwitch {
             // A real 6200 after the password — HPE's legend,
             // the registration nag, `Last login` and the login count — then
             // the prompt (`fixtures/aoscx/ssh_login.txt`, reduced).
-            let login = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/aoscx/ssh_login.txt"));
+            let login = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/fixtures/aoscx/ssh_login.txt"
+            ));
             let lines: Vec<&str> = login.lines().collect();
-            let shown: Vec<&str> = lines[6..25].iter().chain(lines[27..29].iter()).copied().collect();
-            session.data(channel, format!("{}\r\n{}# ", shown.join("\r\n"), self.hostname).into_bytes())?;
+            let shown: Vec<&str> = lines[6..25]
+                .iter()
+                .chain(lines[27..29].iter())
+                .copied()
+                .collect();
+            session.data(
+                channel,
+                format!("{}\r\n{}# ", shown.join("\r\n"), self.hostname).into_bytes(),
+            )?;
             return Ok(());
         }
         session.data(channel, format!("\r\n{}#", self.hostname).into_bytes())?;
@@ -216,7 +232,10 @@ impl server::Handler for FakeSwitch {
                 body.push('\n');
             }
             let body = body.replace('\n', "\r\n");
-            session.data(channel, format!("{command}\r\n{body}{}$ ", self.hostname).into_bytes())?;
+            session.data(
+                channel,
+                format!("{command}\r\n{body}{}$ ", self.hostname).into_bytes(),
+            )?;
             return Ok(());
         }
         if self.flavour == Flavour::FortiGate76 {
@@ -225,7 +244,10 @@ impl server::Handler for FakeSwitch {
                 body.push('\n');
             }
             let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
-            session.data(channel, format!("{command}\r\n{body}{} # ", self.hostname).into_bytes())?;
+            session.data(
+                channel,
+                format!("{command}\r\n{body}{} # ", self.hostname).into_bytes(),
+            )?;
             return Ok(());
         }
         if self.flavour == Flavour::ArubaCx {
@@ -234,7 +256,10 @@ impl server::Handler for FakeSwitch {
                 body.push('\n');
             }
             let body = body.replace('\n', "\r\n");
-            session.data(channel, format!("{command}\r\n{body}{}# ", self.hostname).into_bytes())?;
+            session.data(
+                channel,
+                format!("{command}\r\n{body}{}# ", self.hostname).into_bytes(),
+            )?;
             return Ok(());
         }
         if self.flavour == Flavour::Junos {
@@ -288,7 +313,10 @@ impl FakeSwitch {
         } else if self.hostname == UNNAMED {
             // Each of the namesakes at its own address: the one whose last
             // part its loopback ends in.
-            format!("127.0.0.{}", self.loopback.rsplit('.').next().unwrap_or("2"))
+            format!(
+                "127.0.0.{}",
+                self.loopback.rsplit('.').next().unwrap_or("2")
+            )
         } else {
             "127.0.0.2".into()
         }
@@ -297,7 +325,10 @@ impl FakeSwitch {
     /// A chassis serial, for the fakes that need telling apart.
     fn serial_line(&self) -> String {
         if self.hostname == UNNAMED {
-            format!("System Serial Number            : FAKE{:0>7}\r\n", self.loopback.rsplit('.').next().unwrap_or("0"))
+            format!(
+                "System Serial Number            : FAKE{:0>7}\r\n",
+                self.loopback.rsplit('.').next().unwrap_or("0")
+            )
         } else {
             String::new()
         }
@@ -325,28 +356,43 @@ impl Network {
             let port = first.local_addr().unwrap().port();
             let mut listeners = std::collections::HashMap::from([(live[0].to_string(), first)]);
             for ip in &live[1..] {
-                let Ok(l) = tokio::net::TcpListener::bind((*ip, port)).await else { continue 'pick };
+                let Ok(l) = tokio::net::TcpListener::bind((*ip, port)).await else {
+                    continue 'pick;
+                };
                 listeners.insert(ip.to_string(), l);
             }
             let mut held = Vec::new();
             for ip in refusing {
                 let socket = tokio::net::TcpSocket::new_v4().unwrap();
-                if socket.bind(std::net::SocketAddr::new(ip.parse().unwrap(), port)).is_err() {
+                if socket
+                    .bind(std::net::SocketAddr::new(ip.parse().unwrap(), port))
+                    .is_err()
+                {
                     continue 'pick;
                 }
                 held.push(socket);
             }
-            return Network { port, listeners: std::sync::Mutex::new(listeners), _refusing: held };
+            return Network {
+                port,
+                listeners: std::sync::Mutex::new(listeners),
+                _refusing: held,
+            };
         }
         panic!("no port was free on every one of {live:?} and {refusing:?}");
     }
 
     /// Starts a switch on `ip`, one of the addresses the network was made on.
     async fn start(&self, ip: &str, mut switch: FakeSwitch) {
-        let listener = self.listeners.lock().unwrap().remove(ip).unwrap_or_else(|| panic!("{ip} is not one of this network's"));
+        let listener = self
+            .listeners
+            .lock()
+            .unwrap()
+            .remove(ip)
+            .unwrap_or_else(|| panic!("{ip} is not one of this network's"));
         switch.port = self.port;
-        let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
-            .expect("host key");
+        let key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .expect("host key");
         let config = Arc::new(server::Config {
             inactivity_timeout: Some(Duration::from_secs(30)),
             auth_rejection_time: Duration::from_millis(1),
@@ -535,7 +581,12 @@ fn cumulus_answer(command: &str, address: &str) -> String {
 fn cumulus5_answer(command: &str) -> String {
     macro_rules! capture {
         ($f:literal) => {
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/cumulus5/", $f)).to_string()
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/fixtures/cumulus5/",
+                $f
+            ))
+            .to_string()
         };
     }
     let word = command.split_whitespace().next().unwrap_or("");
@@ -583,7 +634,12 @@ fn cumulus5_answer(command: &str) -> String {
 fn aruba_cx_answer(command: &str) -> String {
     macro_rules! ntc {
         ($f:literal) => {
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/templates/tests/aruba_aoscx/", $f)).to_string()
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../resources/templates/tests/aruba_aoscx/",
+                $f
+            ))
+            .to_string()
         };
     }
     let word = command.split_whitespace().next().unwrap_or("");
@@ -608,7 +664,12 @@ fn aruba_cx_answer(command: &str) -> String {
 fn fortigate76_answer(command: &str) -> String {
     macro_rules! lab {
         ($f:literal) => {
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/fortios76/", $f)).to_string()
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/fixtures/fortios76/",
+                $f
+            ))
+            .to_string()
         };
     }
     match command {
@@ -753,7 +814,11 @@ async fn crawls_two_switches_without_looping_between_them() {
         vec!["SW1", "SW2", "SILENT-SW"],
         "both switches plus the one whose address came from ARP, each once"
     );
-    assert!(result.failures.is_empty(), "unexpected failures: {:?}", result.failures);
+    assert!(
+        result.failures.is_empty(),
+        "unexpected failures: {:?}",
+        result.failures
+    );
     assert!(!result.cancelled);
 
     // SW2 advertises SW1 back. Without a visited set this never terminates,
@@ -788,7 +853,11 @@ fn cdp_entry(name: &str, address: &str, local: &str, remote: &str) -> String {
 /// never saw the switch behind it either.
 #[tokio::test]
 async fn two_switches_of_one_name_are_both_crawled_and_what_is_behind_them() {
-    let net = Network::on(&["127.0.0.1", "127.0.0.11", "127.0.0.12", "127.0.0.13"], &[]).await;
+    let net = Network::on(
+        &["127.0.0.1", "127.0.0.11", "127.0.0.12", "127.0.0.13"],
+        &[],
+    )
+    .await;
     let port = net.port;
     let cisco = |hostname: &str, loopback: &str, cdp: String| FakeSwitch {
         port: 0,
@@ -800,36 +869,123 @@ async fn two_switches_of_one_name_are_both_crawled_and_what_is_behind_them() {
         arp: String::new(),
         macs: String::new(),
     };
-    net.start("127.0.0.1", cisco("SW1", "10.255.0.1", cdp_entry(UNNAMED, "127.0.0.11", "GigabitEthernet1/0/11", "GigabitEthernet0/1") + &cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet1/0/12", "GigabitEthernet0/1"))).await;
-    net.start("127.0.0.11", cisco(UNNAMED, "10.255.0.11", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/11"))).await;
     net.start(
-        "127.0.0.12",
-        cisco(UNNAMED, "10.255.0.12", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/12") + &cdp_entry("BEHIND", "127.0.0.13", "GigabitEthernet0/2", "GigabitEthernet0/1")),
+        "127.0.0.1",
+        cisco(
+            "SW1",
+            "10.255.0.1",
+            cdp_entry(
+                UNNAMED,
+                "127.0.0.11",
+                "GigabitEthernet1/0/11",
+                "GigabitEthernet0/1",
+            ) + &cdp_entry(
+                UNNAMED,
+                "127.0.0.12",
+                "GigabitEthernet1/0/12",
+                "GigabitEthernet0/1",
+            ),
+        ),
     )
     .await;
-    net.start("127.0.0.13", cisco("BEHIND", "10.255.0.13", cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet0/1", "GigabitEthernet0/2"))).await;
+    net.start(
+        "127.0.0.11",
+        cisco(
+            UNNAMED,
+            "10.255.0.11",
+            cdp_entry(
+                "SW1",
+                "127.0.0.1",
+                "GigabitEthernet0/1",
+                "GigabitEthernet1/0/11",
+            ),
+        ),
+    )
+    .await;
+    net.start(
+        "127.0.0.12",
+        cisco(
+            UNNAMED,
+            "10.255.0.12",
+            cdp_entry(
+                "SW1",
+                "127.0.0.1",
+                "GigabitEthernet0/1",
+                "GigabitEthernet1/0/12",
+            ) + &cdp_entry(
+                "BEHIND",
+                "127.0.0.13",
+                "GigabitEthernet0/2",
+                "GigabitEthernet0/1",
+            ),
+        ),
+    )
+    .await;
+    net.start(
+        "127.0.0.13",
+        cisco(
+            "BEHIND",
+            "10.255.0.13",
+            cdp_entry(
+                UNNAMED,
+                "127.0.0.12",
+                "GigabitEthernet0/1",
+                "GigabitEthernet0/2",
+            ),
+        ),
+    )
+    .await;
 
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
-    let mut reached: Vec<(String, String, Option<String>)> = result.devices.iter().map(|d| (d.hostname.clone(), d.address.clone(), d.serial.clone())).collect();
+    let mut reached: Vec<(String, String, Option<String>)> = result
+        .devices
+        .iter()
+        .map(|d| (d.hostname.clone(), d.address.clone(), d.serial.clone()))
+        .collect();
     reached.sort();
     assert_eq!(
         reached,
         vec![
             ("BEHIND".to_string(), "127.0.0.13".to_string(), None),
             ("SW1".to_string(), "127.0.0.1".to_string(), None),
-            (UNNAMED.to_string(), "127.0.0.11".to_string(), Some("FAKE0000011".to_string())),
-            (UNNAMED.to_string(), "127.0.0.12".to_string(), Some("FAKE0000012".to_string())),
+            (
+                UNNAMED.to_string(),
+                "127.0.0.11".to_string(),
+                Some("FAKE0000011".to_string())
+            ),
+            (
+                UNNAMED.to_string(),
+                "127.0.0.12".to_string(),
+                Some("FAKE0000012".to_string())
+            ),
         ],
         "both switches called Switch, and the one behind the second"
     );
-    assert!(result.failures.is_empty(), "unexpected failures: {:?}", result.failures);
+    assert!(
+        result.failures.is_empty(),
+        "unexpected failures: {:?}",
+        result.failures
+    );
     // Each was logged in to once: a name seen again is dialled only at an
     // address its device is not already known by.
     // (Of this test's network only: what was asked is kept by port.)
-    let logins = |host: &str| asked_of(port, host).iter().filter(|c| c.as_str() == "show version").count();
+    let logins = |host: &str| {
+        asked_of(port, host)
+            .iter()
+            .filter(|c| c.as_str() == "show version")
+            .count()
+    };
     assert_eq!(logins("BEHIND"), 1);
     assert_eq!(logins(UNNAMED), 2, "one for each of the two");
 }
@@ -854,7 +1010,15 @@ async fn a_rejected_password_falls_back_to_the_next_credential() {
     let mut opts = options(port);
     opts.fallback_credentials = vec![creds()];
 
-    let result = crawl("127.0.0.1", wrong, opts, store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        wrong,
+        opts,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     let names: Vec<&str> = result.devices.iter().map(|d| d.hostname.as_str()).collect();
     assert_eq!(
@@ -887,11 +1051,25 @@ async fn a_login_bound_to_a_subnet_is_used_on_devices_inside_it_only() {
         snmp: None,
     }];
 
-    let result = crawl("127.0.0.1", wrong, opts, store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        wrong,
+        opts,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     let names: Vec<&str> = result.devices.iter().map(|d| d.hostname.as_str()).collect();
-    assert!(names.contains(&"SW1"), "the bound login gets into the device it is bound to: {names:?}");
-    assert!(!names.contains(&"SW2"), "and is not tried outside its subnet: {names:?}");
+    assert!(
+        names.contains(&"SW1"),
+        "the bound login gets into the device it is bound to: {names:?}"
+    );
+    assert!(
+        !names.contains(&"SW2"),
+        "and is not tried outside its subnet: {names:?}"
+    );
     assert!(
         result.failures.iter().any(|f| f.address == "127.0.0.2"),
         "SW2 fails on the run's own login: {:?}",
@@ -907,7 +1085,15 @@ async fn several_seeds_share_one_visited_set() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
     let seeds = vec!["127.0.0.2".to_string(), "127.0.0.1".to_string()];
-    let result = corelens_discover::crawl::crawl_from(&seeds, creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = corelens_discover::crawl::crawl_from(
+        &seeds,
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     let mut names: Vec<&str> = result.devices.iter().map(|d| d.hostname.as_str()).collect();
     names.sort();
     assert_eq!(names, vec!["SILENT-SW", "SW1", "SW2"], "each device once");
@@ -928,10 +1114,23 @@ async fn every_credential_being_wrong_still_reports_one_failure() {
     let mut opts = options(port);
     opts.fallback_credentials = vec![wrong("also-wrong")];
 
-    let result = crawl("127.0.0.1", wrong("wrong"), opts, store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        wrong("wrong"),
+        opts,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     assert!(result.devices.is_empty());
-    assert_eq!(result.failures.len(), 1, "one device, one failure: {:?}", result.failures);
+    assert_eq!(
+        result.failures.len(),
+        1,
+        "one device, one failure: {:?}",
+        result.failures
+    );
     assert!(
         result.failures[0].reason.contains("rejected"),
         "the last rejection is what to report: {:?}",
@@ -949,7 +1148,15 @@ async fn a_neighbour_that_advertises_no_address_is_resolved_from_arp() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
 
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     let silent = result
         .devices
@@ -963,7 +1170,11 @@ async fn a_neighbour_that_advertises_no_address_is_resolved_from_arp() {
     // And it is one device, not two: the same switch must not appear once as
     // an addressless neighbour and again as a reached device.
     assert_eq!(
-        result.devices.iter().filter(|d| d.hostname == "SILENT-SW").count(),
+        result
+            .devices
+            .iter()
+            .filter(|d| d.hostname == "SILENT-SW")
+            .count(),
         1
     );
 }
@@ -979,9 +1190,21 @@ async fn a_neighbour_with_only_a_name_is_resolved_from_the_port_it_is_on() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
 
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
-    let sw1 = result.devices.iter().find(|d| d.hostname == "SW1").expect("SW1");
+    let sw1 = result
+        .devices
+        .iter()
+        .find(|d| d.hostname == "SW1")
+        .expect("SW1");
     let quiet = sw1
         .neighbors
         .iter()
@@ -1009,7 +1232,15 @@ async fn an_access_point_is_recorded_but_never_logged_into() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
 
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     // Nothing tried to log into it — there is no SSH server on 127.0.0.9, so a
     // crawl that tried would have recorded a failure.
@@ -1036,7 +1267,15 @@ async fn a_switch_only_lldp_can_see_is_found() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
 
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     let aruba = result
         .not_visited
@@ -1062,7 +1301,15 @@ async fn the_probe_target_is_the_loopback_not_the_address_dialled() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
 
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     let sw1 = result.devices.iter().find(|d| d.hostname == "SW1").unwrap();
     assert_eq!(sw1.address, "127.0.0.1", "reached on the seed address");
@@ -1120,10 +1367,26 @@ async fn one_unreachable_device_does_not_end_the_crawl() {
     )
     .await;
     assert_eq!(dead.devices.len(), 0);
-    assert_eq!(dead.failures.len(), 1, "the failure should be recorded, not thrown");
-    assert!(dead.failures[0].reason.contains("127.0.0.3"), "got: {:?}", dead.failures[0]);
+    assert_eq!(
+        dead.failures.len(),
+        1,
+        "the failure should be recorded, not thrown"
+    );
+    assert!(
+        dead.failures[0].reason.contains("127.0.0.3"),
+        "got: {:?}",
+        dead.failures[0]
+    );
 
-    let live = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let live = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(live.devices.len(), 3, "a later crawl is unaffected");
 }
 
@@ -1150,7 +1413,10 @@ async fn wrong_credentials_fail_every_device_rather_than_hanging() {
     assert!(result.devices.is_empty());
     assert_eq!(result.failures.len(), 1);
     let reason = &result.failures[0].reason;
-    assert!(!reason.contains("wrong"), "the password leaked into a failure: {reason}");
+    assert!(
+        !reason.contains("wrong"),
+        "the password leaked into a failure: {reason}"
+    );
 }
 
 /// A port that accepts a connection and then says nothing, the way a device
@@ -1185,9 +1451,21 @@ async fn a_device_that_does_not_answer_is_retried() {
     let (tx, mut rx) = mpsc::channel(256);
     let mut opts = quick(port);
     opts.retries = 2;
-    let result = crawl("127.0.0.1", creds(), opts, store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        opts,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(result.failures.len(), 1);
-    assert_eq!(dialled.load(std::sync::atomic::Ordering::SeqCst), 3, "the first try and two more");
+    assert_eq!(
+        dialled.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "the first try and two more"
+    );
     let retries = std::iter::from_fn(|| rx.try_recv().ok())
         .filter(|e| matches!(e, CrawlEvent::Retrying { .. }))
         .count();
@@ -1205,10 +1483,26 @@ async fn a_device_that_takes_too_long_is_given_up_on() {
     opts.per_host_timeout = Duration::from_millis(400);
     opts.retries = 0;
     let started = std::time::Instant::now();
-    let result = crawl("127.0.0.1", creds(), opts, store, tx, CancellationToken::new()).await;
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        opts,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(result.failures.len(), 1);
-    assert!(result.failures[0].reason.contains("gave up"), "{:?}", result.failures[0]);
+    assert!(
+        result.failures[0].reason.contains("gave up"),
+        "{:?}",
+        result.failures[0]
+    );
 }
 
 /// Several devices are worked on at once, up to the limit.
@@ -1239,7 +1533,10 @@ async fn devices_are_visited_side_by_side() {
         release_at: AtomicUsize::new(usize::MAX),
         release: tokio::sync::watch::channel(false).0,
     });
-    let listeners: Vec<_> = addresses.iter().map(|ip| net.listeners.lock().unwrap().remove(*ip).unwrap()).collect();
+    let listeners: Vec<_> = addresses
+        .iter()
+        .map(|ip| net.listeners.lock().unwrap().remove(*ip).unwrap())
+        .collect();
     for listener in listeners {
         let held = Arc::clone(&held);
         tokio::spawn(async move {
@@ -1275,7 +1572,17 @@ async fn devices_are_visited_side_by_side() {
             opts.concurrency = concurrency;
             let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
             let (tx, _rx) = mpsc::channel(256);
-            corelens_discover::crawl::crawl_from(&seeds, creds(), opts, store, tx, CancellationToken::new()).await.failures.len()
+            corelens_discover::crawl::crawl_from(
+                &seeds,
+                creds(),
+                opts,
+                store,
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .failures
+            .len()
         }
     };
 
@@ -1285,7 +1592,11 @@ async fn devices_are_visited_side_by_side() {
     held.release_at.store(4, Ordering::SeqCst);
     let failed = run(4, Duration::from_secs(30)).await;
     assert_eq!(failed, 4);
-    assert_eq!(held.peak.load(Ordering::SeqCst), 4, "four at once never had all four connected together");
+    assert_eq!(
+        held.peak.load(Ordering::SeqCst),
+        4,
+        "four at once never had all four connected together"
+    );
 
     // One at a time: each device is held until the client gives up on it,
     // so the run takes at least the four connect limits end to end. Load
@@ -1318,13 +1629,20 @@ async fn cancelling_stops_visits_in_progress() {
         stopper.cancel();
         std::time::Instant::now()
     });
-    let result = tokio::time::timeout(Duration::from_secs(120), crawl("127.0.0.1", creds(), opts, store, tx, cancel))
-        .await
-        .expect("the device was never dialled, or Stop never ended the run");
+    let result = tokio::time::timeout(
+        Duration::from_secs(120),
+        crawl("127.0.0.1", creds(), opts, store, tx, cancel),
+    )
+    .await
+    .expect("the device was never dialled, or Stop never ended the run");
     let ended = std::time::Instant::now();
     assert!(result.cancelled);
     let stopped_at = stopped_at.await.unwrap();
-    assert!(ended - stopped_at < Duration::from_secs(3), "{:?} from Stop to the end", ended - stopped_at);
+    assert!(
+        ended - stopped_at < Duration::from_secs(3),
+        "{:?} from Stop to the end",
+        ended - stopped_at
+    );
 }
 
 /// The debug log has to answer the question a crawl that "missed"
@@ -1344,46 +1662,73 @@ async fn the_debug_log_says_what_was_followed_and_why_the_rest_was_not() {
     let port = start_network().await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
-    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.1",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
 
     // A device whose dialect has no CDP reading at all is logged too. The
     // log is global, so this runs while this test holds it on rather than in
     // a test of its own that another could switch it off under.
     let junos = Network::on(&["127.0.0.3"], &[]).await;
     let junos_port = junos.port;
-    junos.start(
-        "127.0.0.3",
-        FakeSwitch {
-            port: 0,
-            flavour: Flavour::Junos,
-            hostname: "admin@LOG-JUNOS-1".into(),
-            cdp: String::new(),
-            lldp: String::new(),
-            loopback: "10.255.0.8".into(),
-            arp: String::new(),
-            macs: String::new(),
-        },
-    )
-    .await;
+    junos
+        .start(
+            "127.0.0.3",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Junos,
+                hostname: "admin@LOG-JUNOS-1".into(),
+                cdp: String::new(),
+                lldp: String::new(),
+                loopback: "10.255.0.8".into(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
-    let junos = crawl("127.0.0.3", creds(), options(junos_port), store, tx, CancellationToken::new()).await;
+    let junos = crawl(
+        "127.0.0.3",
+        creds(),
+        options(junos_port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     corelens_discover::debuglog::stop();
     let log = std::fs::read_to_string(&path).expect("the log is there");
-    assert_eq!(junos.devices.len(), 1, "a Junos is read with the log on: {:?}", junos.failures);
+    assert_eq!(
+        junos.devices.len(),
+        1,
+        "a Junos is read with the log on: {:?}",
+        junos.failures
+    );
     assert!(log.contains("reached as LOG-JUNOS-1"), "{log}");
 
     // The run, from both ends.
     assert!(log.contains("started from 127.0.0.1"), "{log}");
     assert!(log.contains("subnet limit: 127.0.0.0/8"), "{log}");
     assert!(
-        log.contains("finished after") && log.contains(&format!("{} reached", result.devices.len())),
+        log.contains("finished after")
+            && log.contains(&format!("{} reached", result.devices.len())),
         "the end of the run and its count:\n{log}",
     );
 
     // Every device reached says so, with what it had.
     for d in &result.devices {
-        assert!(log.contains(&format!("reached as {}", d.hostname)), "{} missing:\n{log}", d.hostname);
+        assert!(
+            log.contains(&format!("reached as {}", d.hostname)),
+            "{} missing:\n{log}",
+            d.hostname
+        );
     }
     assert!(log.contains("CDP gave"), "per-protocol counts:\n{log}");
 
@@ -1393,10 +1738,19 @@ async fn the_debug_log_says_what_was_followed_and_why_the_rest_was_not() {
         log.contains("not following AP-FLOOR2 — an access point is not a kind this run logs into"),
         "the access point, and why:\n{log}",
     );
-    assert!(log.contains("outside the subnet limit"), "the switch beyond the limit, and why:\n{log}");
-    assert!(log.contains("already reached"), "the loop back to SW1, and why:\n{log}");
+    assert!(
+        log.contains("outside the subnet limit"),
+        "the switch beyond the limit, and why:\n{log}"
+    );
+    assert!(
+        log.contains("already reached"),
+        "the loop back to SW1, and why:\n{log}"
+    );
 
-    assert!(!log.contains("correct-horse"), "the password reached the log:\n{log}");
+    assert!(
+        !log.contains("correct-horse"),
+        "the password reached the log:\n{log}"
+    );
 }
 
 /// A Junos is identified from `show version`, asked its own
@@ -1424,19 +1778,51 @@ async fn a_junos_answering_in_its_own_dialect_is_read() {
     .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
-    let result = crawl("127.0.0.2", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
     assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
     let j = &result.devices[0];
     assert_eq!(j.hostname, "LAB-JUNOS-1", "the host after the @");
     assert_eq!(j.platform.as_deref(), Some("EX4300-48T"));
     assert_eq!(j.class, DeviceClass::Switch);
-    assert_eq!(j.serial.as_deref(), Some("PE3717190123"), "from show chassis hardware");
-    assert!(j.addresses.iter().any(|a| a.ip == "10.255.0.7"), "from show interfaces terse: {:?}", j.addresses);
-    assert_eq!(j.port_channels.iter().map(|p| (p.name.as_str(), p.members.clone())).collect::<Vec<_>>(), [("ae0", vec!["ge-0/0/10".to_string()])]);
-    let seen: Vec<&str> = result.not_visited.iter().map(|n| n.short_name.as_str()).collect();
+    assert_eq!(
+        j.serial.as_deref(),
+        Some("PE3717190123"),
+        "from show chassis hardware"
+    );
+    assert!(
+        j.addresses.iter().any(|a| a.ip == "10.255.0.7"),
+        "from show interfaces terse: {:?}",
+        j.addresses
+    );
+    assert_eq!(
+        j.port_channels
+            .iter()
+            .map(|p| (p.name.as_str(), p.members.clone()))
+            .collect::<Vec<_>>(),
+        [("ae0", vec!["ge-0/0/10".to_string()])]
+    );
+    let seen: Vec<&str> = result
+        .not_visited
+        .iter()
+        .map(|n| n.short_name.as_str())
+        .collect();
     assert!(seen.contains(&"leaf1"), "the LLDP table was read: {seen:?}");
-    assert!(j.attached.iter().any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.9.9.9")), "the switching table and the ARP table met: {:?}", j.attached);
+    assert!(
+        j.attached
+            .iter()
+            .any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.9.9.9")),
+        "the switching table and the ARP table met: {:?}",
+        j.attached
+    );
 }
 
 /// A Cumulus switch answers every Cisco spelling with bash's
@@ -1465,26 +1851,79 @@ async fn a_cumulus_switch_in_a_bash_shell_is_identified_and_read() {
     .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
-    let result = crawl("127.0.0.2", creds(), options(port), store, tx, CancellationToken::new()).await;
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
     assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
     let c = &result.devices[0];
-    assert_eq!(c.hostname, "LAB-CUMULUS-1", "the host after the @, before the :");
+    assert_eq!(
+        c.hostname, "LAB-CUMULUS-1",
+        "the host after the @, before the :"
+    );
     assert_eq!(c.platform.as_deref(), Some("MSN2010"));
     assert_eq!(c.class, DeviceClass::Switch);
     assert_eq!(c.serial.as_deref(), Some("MT0000EXAMPLE"));
-    assert!(c.addresses.iter().any(|a| a.ip == "10.255.0.21"), "from ip addr: {:?}", c.addresses);
-    assert!(!c.addresses.iter().any(|a| a.ip == "127.0.0.1"), "the loopback's own address is not one");
-    assert_eq!(c.port_channels.iter().map(|p| (p.name.as_str(), p.members.len())).collect::<Vec<_>>(), [("bond01", 2)]);
-    let spine = result.not_visited.iter().find(|n| n.short_name == "spine01").expect("lldpctl was read");
-    assert_eq!(spine.addresses.first().map(|a| a.ip.as_str()), Some("203.0.113.1"), "with the address a crawl goes on by");
-    assert!(c.attached.iter().any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.9.9.9")), "fdb and neighbours met: {:?}", c.attached);
+    assert!(
+        c.addresses.iter().any(|a| a.ip == "10.255.0.21"),
+        "from ip addr: {:?}",
+        c.addresses
+    );
+    assert!(
+        !c.addresses.iter().any(|a| a.ip == "127.0.0.1"),
+        "the loopback's own address is not one"
+    );
+    assert_eq!(
+        c.port_channels
+            .iter()
+            .map(|p| (p.name.as_str(), p.members.len()))
+            .collect::<Vec<_>>(),
+        [("bond01", 2)]
+    );
+    let spine = result
+        .not_visited
+        .iter()
+        .find(|n| n.short_name == "spine01")
+        .expect("lldpctl was read");
+    assert_eq!(
+        spine.addresses.first().map(|a| a.ip.as_str()),
+        Some("203.0.113.1"),
+        "with the address a crawl goes on by"
+    );
+    assert!(
+        c.attached
+            .iter()
+            .any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.9.9.9")),
+        "fdb and neighbours met: {:?}",
+        c.attached
+    );
     // Once known for what it is, it is asked only its own questions.
     let asked = asked_of(port, "cumulus@LAB-CUMULUS-1:mgmt:~");
-    for cisco in ["show vlan brief", "show interfaces status", "show interfaces trunk", "show spanning-tree", "show switch", "show ip route", "show cdp neighbors detail", "show ip policy"] {
-        assert!(!asked.contains(&cisco.to_string()), "a Cumulus was asked `{cisco}`: {asked:?}");
+    for cisco in [
+        "show vlan brief",
+        "show interfaces status",
+        "show interfaces trunk",
+        "show spanning-tree",
+        "show switch",
+        "show ip route",
+        "show cdp neighbors detail",
+        "show ip policy",
+    ] {
+        assert!(
+            !asked.contains(&cisco.to_string()),
+            "a Cumulus was asked `{cisco}`: {asked:?}"
+        );
     }
-    assert!(asked.contains(&"net show system".to_string()) && asked.contains(&"lldpctl".to_string()), "{asked:?}");
+    assert!(
+        asked.contains(&"net show system".to_string()) && asked.contains(&"lldpctl".to_string()),
+        "{asked:?}"
+    );
 }
 
 /// An SN2010 on Cumulus 5. NCLU is gone,
@@ -1513,7 +1952,13 @@ async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
     let mut o = options(port);
-    o.details = corelens_discover::crawl::DetailOptions { routes: true, spanning_tree: true, vlans: true, vrfs: true, overlay: true };
+    o.details = corelens_discover::crawl::DetailOptions {
+        routes: true,
+        spanning_tree: true,
+        vlans: true,
+        vrfs: true,
+        overlay: true,
+    };
     // Discover everything: its private neighbour and its gateway are
     // followed beyond the subnet named; nothing answers there in this test,
     // so they fail and are the only failures.
@@ -1521,38 +1966,125 @@ async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
     let result = crawl("127.0.0.2", creds(), o, store, tx, CancellationToken::new()).await;
     let mut failed: Vec<&str> = result.failures.iter().map(|f| f.address.as_str()).collect();
     failed.sort();
-    assert_eq!(failed, ["10.66.250.1", "10.77.0.7"], "{:?}", result.failures);
+    assert_eq!(
+        failed,
+        ["10.66.250.1", "10.77.0.7"],
+        "{:?}",
+        result.failures
+    );
     assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
     let c = &result.devices[0];
     assert_eq!(c.hostname, "leaf-b02");
-    assert_eq!(c.platform.as_deref(), Some("MSN2010"), "from nv show platform");
+    assert_eq!(
+        c.platform.as_deref(),
+        Some("MSN2010"),
+        "from nv show platform"
+    );
     assert_eq!(c.serial.as_deref(), Some("MT0000EXMP"));
-    assert_eq!(c.version.as_deref(), Some("Cumulus Linux 5.18.0"), "from nv show system version");
+    assert_eq!(
+        c.version.as_deref(),
+        Some("Cumulus Linux 5.18.0"),
+        "from nv show system version"
+    );
     assert_eq!(c.class, DeviceClass::Switch);
     // The JSON's addresses; VRR's shared one is not this box's.
-    assert!(c.addresses.iter().any(|a| a.ip == "10.66.250.3"), "{:?}", c.addresses);
-    assert!(!c.addresses.iter().any(|a| a.ip == "10.66.110.1"), "{:?}", c.addresses);
-    assert_eq!(c.port_channels.iter().map(|p| (p.name.as_str(), p.members.clone())).collect::<Vec<_>>(), [("bond1", vec!["swp49".to_string(), "swp50".to_string()])], "{:?}", asked_of(port, "netops@leaf-b02:mgmt:~"));
+    assert!(
+        c.addresses.iter().any(|a| a.ip == "10.66.250.3"),
+        "{:?}",
+        c.addresses
+    );
+    assert!(
+        !c.addresses.iter().any(|a| a.ip == "10.66.110.1"),
+        "{:?}",
+        c.addresses
+    );
+    assert_eq!(
+        c.port_channels
+            .iter()
+            .map(|p| (p.name.as_str(), p.members.clone()))
+            .collect::<Vec<_>>(),
+        [("bond1", vec!["swp49".to_string(), "swp50".to_string()])],
+        "{:?}",
+        asked_of(port, "netops@leaf-b02:mgmt:~")
+    );
     // The LLDP view refused JSON; its table was read, CDP included.
-    let cx = result.not_visited.iter().find(|n| n.short_name == "cx-1").expect("the 6200 was seen");
-    assert_eq!(cx.addresses.first().map(|a| a.ip.as_str()), Some("198.51.100.4"));
-    assert!(result.not_visited.iter().any(|n| n.short_name == "wlc-a1"), "heard over CDP: {:?}", result.not_visited.iter().map(|n| &n.short_name).collect::<Vec<_>>());
+    let cx = result
+        .not_visited
+        .iter()
+        .find(|n| n.short_name == "cx-1")
+        .expect("the 6200 was seen");
+    assert_eq!(
+        cx.addresses.first().map(|a| a.ip.as_str()),
+        Some("198.51.100.4")
+    );
+    assert!(
+        result.not_visited.iter().any(|n| n.short_name == "wlc-a1"),
+        "heard over CDP: {:?}",
+        result
+            .not_visited
+            .iter()
+            .map(|n| &n.short_name)
+            .collect::<Vec<_>>()
+    );
     assert_eq!(c.default_next_hop.as_deref(), Some("10.66.250.1"));
     let d = &c.details;
-    assert!(d.routes.iter().any(|r| r.prefix == "0.0.0.0/0" && r.next_hops == ["10.66.250.1"]), "{:?}", d.routes);
-    assert!(d.routes.iter().any(|r| r.prefix == "fe80::/64"), "the IPv6 table fell back to the captured one: {:?}", d.routes);
+    assert!(
+        d.routes
+            .iter()
+            .any(|r| r.prefix == "0.0.0.0/0" && r.next_hops == ["10.66.250.1"]),
+        "{:?}",
+        d.routes
+    );
+    assert!(
+        d.routes.iter().any(|r| r.prefix == "fe80::/64"),
+        "the IPv6 table fell back to the captured one: {:?}",
+        d.routes
+    );
     assert_eq!(d.vrf_routes.keys().collect::<Vec<_>>(), ["mgmt"]);
-    assert_eq!(d.vlans.len(), 23, "the captured VLAN table, after the JSON did not read");
-    assert!(d.port_vlans.iter().any(|p| p.port == "bond1" && p.mode == "trunk" && p.trunk_vlans.contains(&250)));
+    assert_eq!(
+        d.vlans.len(),
+        23,
+        "the captured VLAN table, after the JSON did not read"
+    );
+    assert!(d
+        .port_vlans
+        .iter()
+        .any(|p| p.port == "bond1" && p.mode == "trunk" && p.trunk_vlans.contains(&250)));
     assert_eq!(d.spanning_tree.len(), 1);
-    assert!(d.spanning_tree[0].is_root && d.spanning_tree[0].ports.iter().any(|p| p.port == "peerlink" && p.state == "FWD"));
+    assert!(
+        d.spanning_tree[0].is_root
+            && d.spanning_tree[0]
+                .ports
+                .iter()
+                .any(|p| p.port == "peerlink" && p.state == "FWD")
+    );
     assert!(d.overlay.is_none(), "VXLAN is off");
-    assert!(c.attached.iter().any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.66.110.50")), "fdb and neighbours met: {:?}", c.attached);
+    assert!(
+        c.attached
+            .iter()
+            .any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.66.110.50")),
+        "fdb and neighbours met: {:?}",
+        c.attached
+    );
     let asked = asked_of(port, "netops@leaf-b02:mgmt:~");
-    for never in ["show vlan brief", "show spanning-tree", "show ip route", "show cdp neighbors detail", "show vrf", "net show route", "lldpctl"] {
-        assert!(!asked.contains(&never.to_string()), "a Cumulus 5 was asked `{never}`: {asked:?}");
+    for never in [
+        "show vlan brief",
+        "show spanning-tree",
+        "show ip route",
+        "show cdp neighbors detail",
+        "show vrf",
+        "net show route",
+        "lldpctl",
+    ] {
+        assert!(
+            !asked.contains(&never.to_string()),
+            "a Cumulus 5 was asked `{never}`: {asked:?}"
+        );
     }
-    assert!(!asked.iter().any(|a| a.starts_with("sudo")), "never sudo: {asked:?}");
+    assert!(
+        !asked.iter().any(|a| a.starts_with("sudo")),
+        "never sudo: {asked:?}"
+    );
 }
 
 /// An Aruba CX 6200 on 10.18. The login prints
@@ -1567,13 +2099,27 @@ async fn an_aruba_cx_6200_is_logged_into_past_its_banner_and_read_the_collectors
     let port = net.port;
     net.start(
         "127.0.0.2",
-        FakeSwitch { port: 0, flavour: Flavour::ArubaCx, hostname: "cx-1".into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() },
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::ArubaCx,
+            hostname: "cx-1".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
     )
     .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
     let mut o = options(port);
-    o.details = corelens_discover::crawl::DetailOptions { routes: true, vlans: true, vrfs: true, ..Default::default() };
+    o.details = corelens_discover::crawl::DetailOptions {
+        routes: true,
+        vlans: true,
+        vrfs: true,
+        ..Default::default()
+    };
     // Discover everything: its private neighbours are followed beyond the
     // subnet named; nothing answers there in this test, so they are the
     // only failures.
@@ -1581,25 +2127,64 @@ async fn an_aruba_cx_6200_is_logged_into_past_its_banner_and_read_the_collectors
     let result = crawl("127.0.0.2", creds(), o, store, tx, CancellationToken::new()).await;
     let mut failed: Vec<&str> = result.failures.iter().map(|f| f.address.as_str()).collect();
     failed.sort();
-    assert_eq!(failed, ["10.252.15.17", "10.252.15.18", "172.25.0.189"], "{:?}", result.failures);
+    assert_eq!(
+        failed,
+        ["10.252.15.17", "10.252.15.18", "172.25.0.189"],
+        "{:?}",
+        result.failures
+    );
     assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
     let cx = &result.devices[0];
     assert_eq!(cx.hostname, "cx-1");
-    assert_eq!(cx.platform.as_deref(), Some("JL727A 6200F 48G CL4 4SFP+370W SWCH"));
+    assert_eq!(
+        cx.platform.as_deref(),
+        Some("JL727A 6200F 48G CL4 4SFP+370W SWCH")
+    );
     assert_eq!(cx.serial.as_deref(), Some("XX00EXAMPLE"));
     assert_eq!(cx.class, DeviceClass::Switch);
-    assert!(cx.addresses.iter().any(|a| a.ip == "10.1.2.1"), "from show interface: {:?}", cx.addresses);
-    assert_eq!(cx.port_channels.iter().map(|p| (p.name.as_str(), p.members.len())).collect::<Vec<_>>(), [("lag1", 2)]);
+    assert!(
+        cx.addresses.iter().any(|a| a.ip == "10.1.2.1"),
+        "from show interface: {:?}",
+        cx.addresses
+    );
+    assert_eq!(
+        cx.port_channels
+            .iter()
+            .map(|p| (p.name.as_str(), p.members.len()))
+            .collect::<Vec<_>>(),
+        [("lag1", 2)]
+    );
     assert_eq!(cx.default_next_hop.as_deref(), Some("172.25.0.189"));
-    assert!(cx.details.routes.iter().any(|r| r.prefix == "0.0.0.0/0" && r.next_hops.len() == 2));
+    assert!(cx
+        .details
+        .routes
+        .iter()
+        .any(|r| r.prefix == "0.0.0.0/0" && r.next_hops.len() == 2));
     assert_eq!(cx.details.vlans.first().map(|v| v.id), Some(1));
-    assert!(cx.details.port_vlans.iter().any(|p| p.port == "lag1" && p.vlan == Some(666)));
+    assert!(cx
+        .details
+        .port_vlans
+        .iter()
+        .any(|p| p.port == "lag1" && p.vlan == Some(666)));
     assert!(!result.not_visited.is_empty(), "the LLDP table was read");
     let asked = asked_of(port, "cx-1");
-    for cisco in ["show etherchannel summary", "show cdp neighbors detail", "show interfaces status", "show vlan brief", "show ip interface brief", "show ip route"] {
-        assert!(!asked.contains(&cisco.to_string()), "a CX was asked `{cisco}`: {asked:?}");
+    for cisco in [
+        "show etherchannel summary",
+        "show cdp neighbors detail",
+        "show interfaces status",
+        "show vlan brief",
+        "show ip interface brief",
+        "show ip route",
+    ] {
+        assert!(
+            !asked.contains(&cisco.to_string()),
+            "a CX was asked `{cisco}`: {asked:?}"
+        );
     }
-    assert!(asked.contains(&"show arp all-vrfs".to_string()), "{asked:?}");
+    assert!(
+        asked.contains(&"show arp all-vrfs".to_string()),
+        "{asked:?}"
+    );
 }
 
 /// A FortiGate on 7.6 is read the way the collector reads it in a
@@ -1611,24 +2196,45 @@ async fn a_fortigate_on_7_6_gives_its_routing_table_to_the_classic_crawler() {
     let port = net.port;
     net.start(
         "127.0.0.2",
-        FakeSwitch { port: 0, flavour: Flavour::FortiGate76, hostname: "LAB-FGT".into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() },
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGate76,
+            hostname: "LAB-FGT".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
     )
     .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
     let mut o = options(port);
-    o.details = corelens_discover::crawl::DetailOptions { routes: true, ..Default::default() };
+    o.details = corelens_discover::crawl::DetailOptions {
+        routes: true,
+        ..Default::default()
+    };
     let result = crawl("127.0.0.2", creds(), o, store, tx, CancellationToken::new()).await;
     assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
     let fgt = &result.devices[0];
     assert_eq!(fgt.platform.as_deref(), Some("FortiGate-60F"));
     assert_eq!(fgt.serial.as_deref(), Some("FGTFAKE0000001"));
-    assert!(fgt.addresses.iter().any(|a| a.ip == "198.51.100.1"), "vlan20, a logical interface: {:?}", fgt.addresses);
+    assert!(
+        fgt.addresses.iter().any(|a| a.ip == "198.51.100.1"),
+        "vlan20, a logical interface: {:?}",
+        fgt.addresses
+    );
     let routes = &fgt.details.routes;
-    let default = routes.iter().find(|r| r.prefix == "0.0.0.0/0").expect("the default route");
+    let default = routes
+        .iter()
+        .find(|r| r.prefix == "0.0.0.0/0")
+        .expect("the default route");
     assert_eq!(default.next_hops, ["203.0.113.1", "198.51.100.1"]);
     assert_eq!(default.interface.as_deref(), Some("wan2"));
-    assert!(routes.iter().any(|r| r.prefix == "172.16.1.0/24" && r.interface.as_deref() == Some("internal")));
+    assert!(routes
+        .iter()
+        .any(|r| r.prefix == "172.16.1.0/24" && r.interface.as_deref() == Some("internal")));
     assert_eq!(fgt.default_next_hop.as_deref(), Some("203.0.113.1"));
     assert!(asked_of(port, "LAB-FGT").contains(&"get router info routing-table all".to_string()));
 }
@@ -1681,7 +2287,10 @@ async fn a_dell_answering_in_its_own_dialect_is_still_read() {
         .iter()
         .map(|n| n.short_name.as_str())
         .collect();
-    assert!(seen.contains(&"SW1"), "the OS10 LLDP table was not read: {seen:?}");
+    assert!(
+        seen.contains(&"SW1"),
+        "the OS10 LLDP table was not read: {seen:?}"
+    );
     let sw1 = result
         .not_visited
         .iter()
@@ -1701,28 +2310,74 @@ async fn a_dell_answering_in_its_own_dialect_is_still_read() {
 #[tokio::test]
 async fn a_ticked_subnet_reaches_a_device_no_neighbour_names() {
     // The rest of the /29 is held too: it must refuse, whatever else runs here.
-    let net = Network::on(&["127.0.0.66", "127.0.0.69"], &["127.0.0.65", "127.0.0.67", "127.0.0.68", "127.0.0.70"]).await;
+    let net = Network::on(
+        &["127.0.0.66", "127.0.0.69"],
+        &["127.0.0.65", "127.0.0.67", "127.0.0.68", "127.0.0.70"],
+    )
+    .await;
     let port = net.port;
     for (addr, name) in [("127.0.0.66", "SEED-SW"), ("127.0.0.69", "LONE-RTR")] {
-        net.start(addr, FakeSwitch { port: 0, flavour: Flavour::Cisco, hostname: name.into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() }).await;
+        net.start(
+            addr,
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Cisco,
+                hostname: name.into(),
+                cdp: String::new(),
+                lldp: String::new(),
+                loopback: String::new(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
     }
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
 
     let (tx, _rx) = mpsc::channel(256);
-    let without = crawl("127.0.0.66", creds(), options(port), Arc::clone(&store), tx, CancellationToken::new()).await;
-    assert_eq!(without.devices.iter().map(|d| d.hostname.as_str()).collect::<Vec<_>>(), ["SEED-SW"]);
+    let without = crawl(
+        "127.0.0.66",
+        creds(),
+        options(port),
+        Arc::clone(&store),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(
+        without
+            .devices
+            .iter()
+            .map(|d| d.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["SEED-SW"]
+    );
 
     let (tx, mut rx) = mpsc::channel(4096);
     let mut o = options(port);
-    o.scan_subnets = corelens_discover::subnetscan::parse_scan_subnets(&["127.0.0.64/29".into()]).unwrap();
-    let with = crawl("127.0.0.66", creds(), o, store, tx, CancellationToken::new()).await;
+    o.scan_subnets =
+        corelens_discover::subnetscan::parse_scan_subnets(&["127.0.0.64/29".into()]).unwrap();
+    let with = crawl(
+        "127.0.0.66",
+        creds(),
+        o,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
     let mut names: Vec<&str> = with.devices.iter().map(|d| d.hostname.as_str()).collect();
     names.sort();
     assert_eq!(names, ["LONE-RTR", "SEED-SW"], "{:?}", with.failures);
     assert!(with.failures.is_empty(), "{:?}", with.failures);
     let mut scanned = None;
     while let Ok(e) = rx.try_recv() {
-        if let corelens_discover::crawl::CrawlEvent::Scanned { subnet, tried, answered } = e {
+        if let corelens_discover::crawl::CrawlEvent::Scanned {
+            subnet,
+            tried,
+            answered,
+        } = e
+        {
             scanned = Some((subnet, tried, answered));
         }
     }

@@ -65,11 +65,24 @@ pub struct Wire<'s> {
 impl<'s> Wire<'s> {
     /// Takes the session, and records first what its login sent on its own.
     pub fn new(device: Device, name: &str, address: &str, trail: Trail<'s>) -> Wire<'s> {
-        let mut wire = Wire { device, name: name.to_string(), address: address.to_string(), trail, failures: Vec::new(), typed: VecDeque::new() };
+        let mut wire = Wire {
+            device,
+            name: name.to_string(),
+            address: address.to_string(),
+            trail,
+            failures: Vec::new(),
+            typed: VecDeque::new(),
+        };
         let at = now_ms();
         let login: Vec<(String, Result<String, String>)> = wire.device.sent_at_login().to_vec();
         for (command, said) in login {
-            wire.note(at, &command, &[], said.map(|o| o.replace("\r\n", "\n")), true);
+            wire.note(
+                at,
+                &command,
+                &[],
+                said.map(|o| o.replace("\r\n", "\n")),
+                true,
+            );
         }
         wire
     }
@@ -96,7 +109,11 @@ impl<'s> Wire<'s> {
 
     /// A command that asks before it finishes, each question named answered
     /// as given; the answers are recorded as typed.
-    pub async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, SshError> {
+    pub async fn run_answering(
+        &mut self,
+        command: &str,
+        answers: &[(&str, &[u8])],
+    ) -> Result<String, SshError> {
         let at = now_ms();
         let out = self.device.run_answering(command, answers).await;
         let typed: Vec<Value> = answers.iter().map(|(question, answer)| json!({ "question": question, "answer": String::from_utf8_lossy(answer).trim_end_matches(['\r', '\n']) })).collect();
@@ -109,7 +126,10 @@ impl<'s> Wire<'s> {
     pub async fn enable(&mut self, password: Option<&Secret>) -> Result<bool, SshError> {
         let at = now_ms();
         let out = self.device.enable(password).await;
-        let typed: Vec<Value> = password.map(|_| json!({ "question": "password", "answer": redact::MARK })).into_iter().collect();
+        let typed: Vec<Value> = password
+            .map(|_| json!({ "question": "password", "answer": redact::MARK }))
+            .into_iter()
+            .collect();
         let said = match &out {
             Ok(true) => Ok("privileged".to_string()),
             Ok(false) => Ok("not privileged".to_string()),
@@ -128,7 +148,14 @@ impl<'s> Wire<'s> {
         &self.failures
     }
 
-    fn note(&mut self, at_ms: i64, command: &str, answers: &[Value], said: Result<String, String>, at_login: bool) {
+    fn note(
+        &mut self,
+        at_ms: i64,
+        command: &str,
+        answers: &[Value],
+        said: Result<String, String>,
+        at_login: bool,
+    ) {
         self.typed.push_back(command.to_string());
         if self.typed.len() > CONTEXT {
             self.typed.pop_front();
@@ -160,7 +187,14 @@ impl<'s> Wire<'s> {
             Err(e) => body["error"] = json!(e),
         }
         let t = &self.trail;
-        if let Err(e) = ledger::note(t.state, &t.secrets, Some(&t.project_id), SENT, &t.actor, body) {
+        if let Err(e) = ledger::note(
+            t.state,
+            &t.secrets,
+            Some(&t.project_id),
+            SENT,
+            &t.actor,
+            body,
+        ) {
             crate::applog::warn("ledger", &format!("change {}: {e}", t.change));
             self.failures.push(e);
         }
@@ -186,5 +220,8 @@ fn reply(out: &Result<String, SshError>) -> Result<String, String> {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

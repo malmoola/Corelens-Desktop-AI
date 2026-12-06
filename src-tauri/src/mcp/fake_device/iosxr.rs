@@ -86,8 +86,18 @@ pub(super) struct Xr {
 
 impl Xr {
     pub fn starting(config: &[String]) -> Xr {
-        let commits = (0..3).map(|n| XrCommit { id: FIRST_ID + n, user: "admin", client: "CLI", config: config.to_vec() }).collect();
-        Xr { commits, ..Xr::default() }
+        let commits = (0..3)
+            .map(|n| XrCommit {
+                id: FIRST_ID + n,
+                user: "admin",
+                client: "CLI",
+                config: config.to_vec(),
+            })
+            .collect();
+        Xr {
+            commits,
+            ..Xr::default()
+        }
     }
 
     fn next_id(&self) -> u64 {
@@ -98,9 +108,23 @@ impl Xr {
     fn list(&self, n: Option<usize>) -> String {
         let mut out = String::from("SNo. Label/ID              User      Line                Client      Time Stamp\r\n~~~~ ~~~~~~~~              ~~~~      ~~~~                ~~~~~~      ~~~~~~~~~~\r\n");
         let total = self.commits.len();
-        for (sno, c) in self.commits.iter().rev().take(n.unwrap_or(total)).enumerate() {
+        for (sno, c) in self
+            .commits
+            .iter()
+            .rev()
+            .take(n.unwrap_or(total))
+            .enumerate()
+        {
             let at = total - 1 - sno;
-            out.push_str(&format!("{:<4} {:<21} {:<9} {:<19} {:<11} Thu Dec  3 14:{:02}:00 2026\r\n", sno + 1, c.id, c.user, "vty0:node0_RP0_CPU0", c.client, 10 + at));
+            out.push_str(&format!(
+                "{:<4} {:<21} {:<9} {:<19} {:<11} Thu Dec  3 14:{:02}:00 2026\r\n",
+                sno + 1,
+                c.id,
+                c.user,
+                "vty0:node0_RP0_CPU0",
+                c.client,
+                10 + at
+            ));
         }
         out
     }
@@ -108,7 +132,11 @@ impl Xr {
     /// The configuration from before commit `id`.
     fn before(&self, first: &[String], id: u64) -> Option<Vec<String>> {
         let at = self.commits.iter().position(|c| c.id == id)?;
-        Some(if at == 0 { first.to_vec() } else { self.commits[at - 1].config.clone() })
+        Some(if at == 0 {
+            first.to_vec()
+        } else {
+            self.commits[at - 1].config.clone()
+        })
     }
 }
 
@@ -128,8 +156,18 @@ fn interfaces(running: &[String]) -> Vec<(String, bool, String, Option<String>)>
         .filter_map(|n| {
             let name = n.text.strip_prefix("interface ")?.to_string();
             let shut = n.children.iter().any(|c| c.text == "shutdown");
-            let description = n.children.iter().find_map(|c| c.text.strip_prefix("description ")).unwrap_or("").to_string();
-            let address = n.children.iter().find_map(|c| c.text.strip_prefix("ipv4 address ")).and_then(|a| a.split_whitespace().next()).map(str::to_string);
+            let description = n
+                .children
+                .iter()
+                .find_map(|c| c.text.strip_prefix("description "))
+                .unwrap_or("")
+                .to_string();
+            let address = n
+                .children
+                .iter()
+                .find_map(|c| c.text.strip_prefix("ipv4 address "))
+                .and_then(|a| a.split_whitespace().next())
+                .map(str::to_string);
             Some((name, shut, description, address))
         })
         .collect()
@@ -139,33 +177,58 @@ fn interfaces(running: &[String]) -> Vec<(String, bool, String, Option<String>)>
 fn interfaces_description(running: &[String]) -> String {
     let mut out = String::from("Interface          Status      Protocol    Description\r\n--------------------------------------------------------------------------------\r\n");
     for (name, shut, description, _) in interfaces(running) {
-        let short = name.replace("GigabitEthernet", "Gi").replace("Loopback", "Lo");
+        let short = name
+            .replace("GigabitEthernet", "Gi")
+            .replace("Loopback", "Lo");
         let state = if shut { "admin-down" } else { "up" };
-        out.push_str(&format!("{short:<18} {state:<11} {state:<11} {description}\r\n"));
+        out.push_str(&format!(
+            "{short:<18} {state:<11} {state:<11} {description}\r\n"
+        ));
     }
     out
 }
 
 /// `show ipv4 interface brief`, as XR prints it.
 fn ipv4_interface_brief(running: &[String]) -> String {
-    let mut out = String::from("\r\nInterface                      IP-Address      Status          Protocol Vrf-Name\r\n");
+    let mut out = String::from(
+        "\r\nInterface                      IP-Address      Status          Protocol Vrf-Name\r\n",
+    );
     for (name, shut, _, address) in interfaces(running) {
-        let (status, protocol) = if shut { ("Shutdown", "Down") } else { ("Up", "Up") };
-        out.push_str(&format!("{name:<30} {:<15} {status:<15} {protocol:<8} default\r\n", address.unwrap_or_else(|| "unassigned".into())));
+        let (status, protocol) = if shut {
+            ("Shutdown", "Down")
+        } else {
+            ("Up", "Up")
+        };
+        out.push_str(&format!(
+            "{name:<30} {:<15} {status:<15} {protocol:<8} default\r\n",
+            address.unwrap_or_else(|| "unassigned".into())
+        ));
     }
     out
 }
 
 /// Lines a preview prints, `exit` closing a block as XR's `!` does.
 fn preview(lines: Vec<String>) -> String {
-    let body: String = lines.into_iter().map(|l| if l == "exit" { "!\r\n".to_string() } else { format!("{l}\r\n") }).collect();
+    let body: String = lines
+        .into_iter()
+        .map(|l| {
+            if l == "exit" {
+                "!\r\n".to_string()
+            } else {
+                format!("{l}\r\n")
+            }
+        })
+        .collect();
     format!("Building configuration...\r\n{body}end\r\n")
 }
 
 /// `show commit changes diff`: what the target configuration adds and
 /// takes out against the running one, each line under its block.
 fn target_diff(running: &[String], target: &[String]) -> String {
-    let d = diff::tree_diff(&diff::parse(&running.join("\n")), &diff::parse(&target.join("\n")));
+    let d = diff::tree_diff(
+        &diff::parse(&running.join("\n")),
+        &diff::parse(&target.join("\n")),
+    );
     let mut out = String::from("Building configuration...\r\n!! IOS XR Configuration 7.5.2\r\n");
     for l in d {
         let line = match (l.mark.as_str(), l.text.strip_prefix(' ')) {
@@ -188,7 +251,12 @@ impl Shared {
         if let Some(before) = self.stop_timer() {
             self.running = before.clone();
             let id = self.xr.next_id();
-            self.xr.commits.push(XrCommit { id, user: "system", client: "Rollback", config: before });
+            self.xr.commits.push(XrCommit {
+                id,
+                user: "system",
+                client: "Rollback",
+                config: before,
+            });
         }
     }
 
@@ -210,7 +278,9 @@ impl Shared {
         if lower.strip_prefix("do ").unwrap_or(&lower).trim() != "show configuration commit list" {
             return;
         }
-        let Some((n, lines)) = self.xr.commit_after_list.take() else { return };
+        let Some((n, lines)) = self.xr.commit_after_list.take() else {
+            return;
+        };
         if n > 1 {
             self.xr.commit_after_list = Some((n - 1, lines));
             return;
@@ -228,7 +298,12 @@ impl Shared {
     pub(super) fn xr_commit(&mut self, user: &'static str, target: Vec<String>) -> u64 {
         let id = self.xr.next_id();
         self.running = target.clone();
-        self.xr.commits.push(XrCommit { id, user, client: "CLI", config: target });
+        self.xr.commits.push(XrCommit {
+            id,
+            user,
+            client: "CLI",
+            config: target,
+        });
         id
     }
 
@@ -248,7 +323,9 @@ impl Shared {
             ["show", "interfaces", "description"] => interfaces_description(&self.running),
             ["show", "ipv4", "interface", "brief"] => ipv4_interface_brief(&self.running),
             // The fake has no neighbours: XR prints nothing for them.
-            ["show", "lldp", "neighbors", "detail"] | ["show", "cdp", "neighbors", "detail"] => String::new(),
+            ["show", "lldp", "neighbors", "detail"] | ["show", "cdp", "neighbors", "detail"] => {
+                String::new()
+            }
             ["show", "configuration", "commit", "list", rest @ ..] => match rest {
                 [] | ["detail"] => self.xr.list(None),
                 [n] | [n, "detail"] => match n.parse() {
@@ -260,7 +337,11 @@ impl Shared {
             ["show", "configuration", "history", "alarm"] => {
                 let mut out = String::from("Sno.  Event      Info                                Time Stamp\r\n~~~~  ~~~~~      ~~~~                                ~~~~~~~~~~\r\n");
                 for (n, (raised, at)) in self.xr.alarms.iter().enumerate() {
-                    let info = if *raised { "inconsistency alarm raised" } else { "inconsistency alarm cleared" };
+                    let info = if *raised {
+                        "inconsistency alarm raised"
+                    } else {
+                        "inconsistency alarm cleared"
+                    };
                     out.push_str(&format!("{:<5} alarm      {info:<35} {at}\r\n", n + 1));
                 }
                 out
@@ -268,24 +349,47 @@ impl Shared {
             ["show", "configuration", "sessions"] => {
                 let mut out = String::from("Current Configuration Session  Line       User     Date                     Lock\r\n");
                 for (id, user) in &self.xr.sessions {
-                    let lock = if self.xr.locked_by == Some(*id) { "*" } else { "" };
+                    let lock = if self.xr.locked_by == Some(*id) {
+                        "*"
+                    } else {
+                        ""
+                    };
                     out.push_str(&format!("00000050-{id:08x}-00000000     vty{id}       {user:<8} Thu Dec  3 14:20:00 2026  {lock}\r\n"));
                 }
                 out
             }
-            ["show", "configuration", "rollback", "changes", "to", id] => match id.parse().ok().and_then(|id| self.xr.before(&self.first, id)) {
-                Some(then) => preview(diff::reverse(&diff::parse(&then.join("\n")), &diff::parse(&self.running.join("\n")))),
+            ["show", "configuration", "rollback", "changes", "to", id] => match id
+                .parse()
+                .ok()
+                .and_then(|id| self.xr.before(&self.first, id))
+            {
+                Some(then) => preview(diff::reverse(
+                    &diff::parse(&then.join("\n")),
+                    &diff::parse(&self.running.join("\n")),
+                )),
                 None => format!("% Invalid commit ID '{id}'\r\n"),
             },
             ["rollback", "configuration", "to", id] => {
                 if self.xr.locked_by.is_some_and(|by| by != session) {
-                    return Ok("% Failed to commit: the configuration is locked by another session\r\n".into());
+                    return Ok(
+                        "% Failed to commit: the configuration is locked by another session\r\n"
+                            .into(),
+                    );
                 }
-                match id.parse().ok().and_then(|n: u64| self.xr.before(&self.first, n).map(|then| (n, then))) {
+                match id
+                    .parse()
+                    .ok()
+                    .and_then(|n: u64| self.xr.before(&self.first, n).map(|then| (n, then)))
+                {
                     Some((n, then)) => {
                         let id = self.xr.next_id();
                         self.running = then.clone();
-                        self.xr.commits.push(XrCommit { id, user: "reader", client: "Rollback", config: then });
+                        self.xr.commits.push(XrCommit {
+                            id,
+                            user: "reader",
+                            client: "Rollback",
+                            config: then,
+                        });
                         format!("Loading Rollback Changes.\r\nLoaded Rollback Changes in 1 sec\r\nCommitting.\r\n1 items committed in 1 sec (0)items/sec\r\nUpdating.\r\nUpdated Commit database in 1 sec\r\nConfiguration successfully rolled back to '{n}'.\r\n")
                     }
                     None => format!("% Invalid commit ID '{id}'\r\n"),
@@ -302,7 +406,11 @@ impl Handler {
             Mode::Exec => "RP/0/RP0/CPU0:SW1#".into(),
             Mode::Config { block: None, .. } => "RP/0/RP0/CPU0:SW1(config)#".into(),
             Mode::Config { block: Some(b), .. } => {
-                let sub = if b.to_ascii_lowercase().starts_with("interface") { "config-if" } else { "config-sub" };
+                let sub = if b.to_ascii_lowercase().starts_with("interface") {
+                    "config-if"
+                } else {
+                    "config-sub"
+                };
                 format!("RP/0/RP0/CPU0:SW1({sub})#")
             }
         }
@@ -320,14 +428,19 @@ impl Handler {
                 match lower.as_str() {
                     "configure exclusive" | "configure" | "configure terminal" => {
                         let exclusive = lower == "configure exclusive";
-                        if s.xr.locked_by.is_some_and(|by| by != id) || (exclusive && s.xr.sessions.iter().any(|(other, _)| *other != id)) {
+                        if s.xr.locked_by.is_some_and(|by| by != id)
+                            || (exclusive && s.xr.sessions.iter().any(|(other, _)| *other != id))
+                        {
                             return "% Failed to lock the configuration: another configuration session is open\r\n".into();
                         }
                         if exclusive {
                             s.xr.locked_by = Some(id);
                         }
                         s.xr.sessions.push((id, "reader"));
-                        self.mode = Mode::Config { block: None, candidate: s.running.clone() };
+                        self.mode = Mode::Config {
+                            block: None,
+                            candidate: s.running.clone(),
+                        };
                         String::new()
                     }
                     _ => INVALID.into(),
@@ -340,7 +453,11 @@ impl Handler {
                 };
                 if let Some(rest) = c.strip_prefix("do ") {
                     let rest = rest.trim();
-                    let first = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                    let first = rest
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
                     if first == "configure" || first == "rollback" {
                         return INVALID.into();
                     }
@@ -351,12 +468,28 @@ impl Handler {
                 }
                 // What `rollback configuration to <id>` would commit, loaded
                 // into this session's target configuration instead.
-                if let ["load", "rollback", "changes", "to", n] = lower.split_whitespace().collect::<Vec<_>>().as_slice() {
+                if let ["load", "rollback", "changes", "to", n] =
+                    lower.split_whitespace().collect::<Vec<_>>().as_slice()
+                {
                     return match n.parse().ok().and_then(|n: u64| s.xr.before(&s.first, n)) {
                         Some(then) => {
-                            let candidate = if candidate == s.running { then } else { tree_lines(&diff::apply(&diff::parse(&candidate.join("\n")), &diff::reverse(&diff::parse(&then.join("\n")), &diff::parse(&s.running.join("\n"))))) };
-                            self.mode = Mode::Config { block: None, candidate };
-                            "Loading Rollback Changes.\r\nLoaded Rollback Changes in 1 sec\r\n".into()
+                            let candidate = if candidate == s.running {
+                                then
+                            } else {
+                                tree_lines(&diff::apply(
+                                    &diff::parse(&candidate.join("\n")),
+                                    &diff::reverse(
+                                        &diff::parse(&then.join("\n")),
+                                        &diff::parse(&s.running.join("\n")),
+                                    ),
+                                ))
+                            };
+                            self.mode = Mode::Config {
+                                block: None,
+                                candidate,
+                            };
+                            "Loading Rollback Changes.\r\nLoaded Rollback Changes in 1 sec\r\n"
+                                .into()
                         }
                         None => format!("% Invalid commit ID '{n}'\r\n"),
                     };
@@ -368,14 +501,19 @@ impl Handler {
                     return String::new();
                 }
                 if lower == "exit" {
-                    self.mode = Mode::Config { block: None, candidate };
+                    self.mode = Mode::Config {
+                        block: None,
+                        candidate,
+                    };
                     return String::new();
                 }
                 let words: Vec<&str> = lower.split_whitespace().collect();
                 if words.first() == Some(&"commit") {
                     return match words.as_slice() {
                         ["commit", "confirmed", n] => {
-                            let Ok(seconds) = n.parse::<u64>() else { return INVALID.into() };
+                            let Ok(seconds) = n.parse::<u64>() else {
+                                return INVALID.into();
+                            };
                             if !(30..=300).contains(&seconds) {
                                 return INVALID.into();
                             }
@@ -389,7 +527,10 @@ impl Handler {
                             s.xr_commit("reader", candidate.clone());
                             s.start_timer(before, Duration::from_secs(seconds));
                             s.xr.trial = Some(id);
-                            self.mode = Mode::Config { block: None, candidate };
+                            self.mode = Mode::Config {
+                                block: None,
+                                candidate,
+                            };
                             String::new()
                         }
                         ["commit"] => {
@@ -399,14 +540,20 @@ impl Handler {
                                 if candidate != s.running {
                                     s.xr_commit("reader", candidate.clone());
                                 }
-                                self.mode = Mode::Config { block: None, candidate };
+                                self.mode = Mode::Config {
+                                    block: None,
+                                    candidate,
+                                };
                                 return String::new();
                             }
                             if candidate == s.running {
                                 return "% No configuration changes to commit.\r\n".into();
                             }
                             s.xr_commit("reader", candidate.clone());
-                            self.mode = Mode::Config { block: None, candidate };
+                            self.mode = Mode::Config {
+                                block: None,
+                                candidate,
+                            };
                             String::new()
                         }
                         _ => INVALID.into(),
@@ -422,9 +569,14 @@ impl Handler {
                     _ => vec![c.to_string()],
                 };
                 if !s.ignore.iter().any(|r| c.contains(r.as_str())) {
-                    candidate = tree_lines(&diff::apply(&diff::parse(&candidate.join("\n")), &typed));
+                    candidate =
+                        tree_lines(&diff::apply(&diff::parse(&candidate.join("\n")), &typed));
                 }
-                let block = if opens { Some(diff::canonical(c)) } else { block };
+                let block = if opens {
+                    Some(diff::canonical(c))
+                } else {
+                    block
+                };
                 self.mode = Mode::Config { block, candidate };
                 String::new()
             }

@@ -78,7 +78,10 @@ pub(super) fn running() -> Vec<String> {
 fn masked(line: &str) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
     let indent = &line[..line.len() - line.trim_start().len()];
-    let at = words.iter().position(|w| matches!(*w, "pre-shared-key" | "ldap-login-password")).or_else(|| (words.first() == Some(&"key")).then_some(0));
+    let at = words
+        .iter()
+        .position(|w| matches!(*w, "pre-shared-key" | "ldap-login-password"))
+        .or_else(|| (words.first() == Some(&"key")).then_some(0));
     match at {
         Some(i) if words.len() > i + 1 => format!("{indent}{} *****", words[..=i].join(" ")),
         _ => line.to_string(),
@@ -91,7 +94,14 @@ fn render(lines: &[String]) -> String {
 }
 
 /// The port names ASA prints for these numbers.
-const NAMED: &[(&str, &str)] = &[("22", "ssh"), ("23", "telnet"), ("53", "domain"), ("80", "www"), ("123", "ntp"), ("443", "https")];
+const NAMED: &[(&str, &str)] = &[
+    ("22", "ssh"),
+    ("23", "telnet"),
+    ("53", "domain"),
+    ("80", "www"),
+    ("123", "ntp"),
+    ("443", "https"),
+];
 
 /// An access-list line as ASA reads it: the list, the place asked for, and
 /// the entry as the unit prints it.
@@ -100,16 +110,30 @@ fn ace(line: &str) -> Option<(String, Option<usize>, String)> {
     if w.first() != Some(&"access-list") || w.len() < 3 {
         return None;
     }
-    let (at, rest) = if w[2] == "line" { (Some(w.get(3)?.parse().ok()?), w.get(4..)?) } else { (None, &w[2..]) };
+    let (at, rest) = if w[2] == "line" {
+        (Some(w.get(3)?.parse().ok()?), w.get(4..)?)
+    } else {
+        (None, &w[2..])
+    };
     if rest.is_empty() {
         return None;
     }
     let mut printed = Vec::new();
     for (i, word) in rest.iter().enumerate() {
         let port = i > 0 && matches!(rest[i - 1], "eq" | "lt" | "gt" | "neq");
-        printed.push(NAMED.iter().find(|(n, _)| port && n == word).map(|(_, name)| *name).unwrap_or(word));
+        printed.push(
+            NAMED
+                .iter()
+                .find(|(n, _)| port && n == word)
+                .map(|(_, name)| *name)
+                .unwrap_or(word),
+        );
     }
-    Some((w[1].to_string(), at, format!("access-list {} {}", w[1], printed.join(" "))))
+    Some((
+        w[1].to_string(),
+        at,
+        format!("access-list {} {}", w[1], printed.join(" ")),
+    ))
 }
 
 fn of_list(line: &str, name: &str) -> bool {
@@ -126,10 +150,19 @@ impl Handler {
             // offered in brackets; Enter takes what is offered.
             if let Some(dest) = waiting.strip_prefix("source:") {
                 self.awaiting = Some(dest.to_string());
-                return (format!("Destination filename [{}]? ", dest.trim_start_matches("disk0:/")), false);
+                return (
+                    format!(
+                        "Destination filename [{}]? ",
+                        dest.trim_start_matches("disk0:/")
+                    ),
+                    false,
+                );
             }
             if s.flash_full {
-                return (format!("%Error writing {waiting} (No space left on device)\r\n"), true);
+                return (
+                    format!("%Error writing {waiting} (No space left on device)\r\n"),
+                    true,
+                );
             }
             let running = s.running.clone();
             let size = render(&running).len();
@@ -201,13 +234,26 @@ impl Handler {
         }
     }
 
-    fn asa_config(&mut self, s: &mut Shared, c: &str, lower: &str, block: Option<String>) -> String {
+    fn asa_config(
+        &mut self,
+        s: &mut Shared,
+        c: &str,
+        lower: &str,
+        block: Option<String>,
+    ) -> String {
         if lower == "end" {
             self.mode = Mode::Exec;
             return String::new();
         }
         if lower == "exit" {
-            self.mode = if block.is_some() { Mode::Config { block: None, candidate: Vec::new() } } else { Mode::Exec };
+            self.mode = if block.is_some() {
+                Mode::Config {
+                    block: None,
+                    candidate: Vec::new(),
+                }
+            } else {
+                Mode::Exec
+            };
             return String::new();
         }
         if s.refuse.iter().any(|r| c.contains(r.as_str())) {
@@ -220,17 +266,31 @@ impl Handler {
         };
         // An access list, kept here.
         if let Some((name, at, entry)) = ace(bare) {
-            self.mode = Mode::Config { block: None, candidate: Vec::new() };
+            self.mode = Mode::Config {
+                block: None,
+                candidate: Vec::new(),
+            };
             if ignored {
                 return String::new();
             }
-            let held: Vec<usize> = s.running.iter().enumerate().filter(|(_, l)| of_list(l, &name)).map(|(i, _)| i).collect();
+            let held: Vec<usize> = s
+                .running
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| of_list(l, &name))
+                .map(|(i, _)| i)
+                .collect();
             let same = held.iter().copied().find(|&i| s.running[i] == entry);
             if no {
-                let Some(i) = same else { return format!("ERROR: {entry} does not exist\r\n") };
+                let Some(i) = same else {
+                    return format!("ERROR: {entry} does not exist\r\n");
+                };
                 s.running.remove(i);
-                if !s.running.iter().any(|l| of_list(l, &name) && !l.split_whitespace().nth(2).is_some_and(|w| w == "remark")) {
-                    s.running.retain(|l| !l.starts_with(&format!("access-group {name} ")));
+                if !s.running.iter().any(|l| {
+                    of_list(l, &name) && !l.split_whitespace().nth(2).is_some_and(|w| w == "remark")
+                }) {
+                    s.running
+                        .retain(|l| !l.starts_with(&format!("access-group {name} ")));
                 }
                 return String::new();
             }
@@ -248,15 +308,29 @@ impl Handler {
         }
         if bare.starts_with("access-group ") {
             let w: Vec<&str> = bare.split_whitespace().collect();
-            self.mode = Mode::Config { block: None, candidate: Vec::new() };
-            if !no && !s.running.iter().any(|l| of_list(l, w.get(1).copied().unwrap_or(""))) {
-                return format!("ERROR: access-list <{}> does not exist\r\n", w.get(1).copied().unwrap_or(""));
+            self.mode = Mode::Config {
+                block: None,
+                candidate: Vec::new(),
+            };
+            if !no
+                && !s
+                    .running
+                    .iter()
+                    .any(|l| of_list(l, w.get(1).copied().unwrap_or("")))
+            {
+                return format!(
+                    "ERROR: access-list <{}> does not exist\r\n",
+                    w.get(1).copied().unwrap_or("")
+                );
             }
             if ignored {
                 return String::new();
             }
             let place = w.get(2..).map(|r| r.join(" ")).unwrap_or_default();
-            let at = s.running.iter().position(|l| l.starts_with("access-group ") && l.split_whitespace().skip(2).collect::<Vec<_>>().join(" ") == place);
+            let at = s.running.iter().position(|l| {
+                l.starts_with("access-group ")
+                    && l.split_whitespace().skip(2).collect::<Vec<_>>().join(" ") == place
+            });
             match (no, at) {
                 (true, Some(i)) if s.running[i] == bare => {
                     s.running.remove(i);
@@ -279,12 +353,20 @@ impl Handler {
         }
         let new_block = if opens {
             Some(diff::canonical(c))
-        } else if block.is_some() && diff::apply_in(dialect, &diff::Tree::default(), &typed).lines.iter().any(|n| !n.text.eq_ignore_ascii_case(block.as_deref().unwrap_or(""))) {
+        } else if block.is_some()
+            && diff::apply_in(dialect, &diff::Tree::default(), &typed)
+                .lines
+                .iter()
+                .any(|n| !n.text.eq_ignore_ascii_case(block.as_deref().unwrap_or("")))
+        {
             None
         } else {
             block
         };
-        self.mode = Mode::Config { block: new_block, candidate: Vec::new() };
+        self.mode = Mode::Config {
+            block: new_block,
+            candidate: Vec::new(),
+        };
         String::new()
     }
 

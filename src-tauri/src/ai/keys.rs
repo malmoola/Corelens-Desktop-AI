@@ -21,7 +21,8 @@ fn account(provider: &str) -> Result<&'static str, String> {
 }
 
 fn entry(provider: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, account(provider)?).map_err(|e| format!("The system keychain is not available: {e}"))
+    keyring::Entry::new(SERVICE, account(provider)?)
+        .map_err(|e| format!("The system keychain is not available: {e}"))
 }
 
 /// The key, when one is kept. Every key read is remembered by the log's
@@ -44,7 +45,9 @@ pub fn present(provider: &str) -> bool {
 pub fn forget(provider: &str) -> Result<(), String> {
     match entry(provider)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("The key could not be removed from the system keychain: {e}")),
+        Err(e) => Err(format!(
+            "The key could not be removed from the system keychain: {e}"
+        )),
     }
 }
 
@@ -66,14 +69,23 @@ pub fn check(provider: &str, text: &str) -> Result<Zeroizing<String>, String> {
 
 /// Reads the key from the clipboard, keeps it, empties the clipboard.
 pub fn import_from_clipboard(provider: &str) -> Result<(), String> {
-    let mut clip = arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be read: {e}"))?;
-    let text = Zeroizing::new(clip.get_text().map_err(|_| "The clipboard holds no text: copy the API key first.".to_string())?);
+    let mut clip =
+        arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be read: {e}"))?;
+    let text = Zeroizing::new(
+        clip.get_text()
+            .map_err(|_| "The clipboard holds no text: copy the API key first.".to_string())?,
+    );
     let key = check(provider, &text)?;
     crate::applog::remember_secret(&key);
-    entry(provider)?.set_password(&key).map_err(|e| format!("The key could not be kept in the system keychain: {e}"))?;
+    entry(provider)?
+        .set_password(&key)
+        .map_err(|e| format!("The key could not be kept in the system keychain: {e}"))?;
     // The key is in the keychain now; it does not stay on the clipboard.
     let _ = clip.clear();
-    crate::applog::info("ai", &format!("{provider} key stored in the system keychain"));
+    crate::applog::info(
+        "ai",
+        &format!("{provider} key stored in the system keychain"),
+    );
     Ok(())
 }
 
@@ -84,7 +96,9 @@ mod tests {
     #[test]
     fn a_key_is_checked_for_its_shape_before_it_is_kept() {
         assert!(check("anthropic", "  sk-ant-api03-FIXTUREfixtureFIXTUREfixture  ").is_ok());
-        assert!(check("anthropic", "sk-proj-FIXTUREfixtureFIXTURE").unwrap_err().contains("sk-ant-"));
+        assert!(check("anthropic", "sk-proj-FIXTUREfixtureFIXTURE")
+            .unwrap_err()
+            .contains("sk-ant-"));
         assert!(check("openai", "sk-proj-FIXTUREfixtureFIXTURE").is_ok());
         assert!(check("openai", "").unwrap_err().contains("empty"));
         assert!(check("snowflake", "FIXTURE-pat-not-a-real-token-0000").is_ok());

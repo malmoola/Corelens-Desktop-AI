@@ -50,10 +50,7 @@ impl From<CredentialInput> for Credentials {
         Credentials {
             username: v.username,
             password: Secret::new(v.password),
-            enable_password: v
-                .enable_password
-                .filter(|p| !p.is_empty())
-                .map(Secret::new),
+            enable_password: v.enable_password.filter(|p| !p.is_empty()).map(Secret::new),
         }
     }
 }
@@ -167,7 +164,12 @@ struct OfferedCredentials {
 }
 
 impl OfferedCredentials {
-    fn of(state: &AppState, ssh: &Option<String>, snmp: &[String], bindings: &[(String, String, String)]) -> Self {
+    fn of(
+        state: &AppState,
+        ssh: &Option<String>,
+        snmp: &[String],
+        bindings: &[(String, String, String)],
+    ) -> Self {
         let bound = bindings
             .iter()
             .filter_map(|(scope, value, id)| {
@@ -176,7 +178,11 @@ impl OfferedCredentials {
                 Some((scope, id.clone(), kind))
             })
             .collect();
-        Self { ssh: ssh.clone(), snmp: snmp.to_vec(), bound }
+        Self {
+            ssh: ssh.clone(),
+            snmp: snmp.to_vec(),
+            bound,
+        }
     }
 
     /// The credentials offered to a device, by how it was reached.
@@ -187,13 +193,20 @@ impl OfferedCredentials {
             ReachedBy::Snmp => "snmp",
             ReachedBy::Reported => return Vec::new(),
         };
-        let target = corelens_discover::bindings::Target { address: &d.address, hostname: Some(&d.hostname), platform: d.platform.as_deref() };
+        let target = corelens_discover::bindings::Target {
+            address: &d.address,
+            hostname: Some(&d.hostname),
+            platform: d.platform.as_deref(),
+        };
         let mut ids: Vec<String> = match kind {
             "ssh" => self.ssh.iter().cloned().collect(),
             _ => self.snmp.clone(),
         };
         for (scope, id, k) in &self.bound {
-            if (k == kind || (kind == "ssh" && k != "snmp")) && corelens_discover::bindings::scope_matches(scope, &target) && !ids.contains(id) {
+            if (k == kind || (kind == "ssh" && k != "snmp"))
+                && corelens_discover::bindings::scope_matches(scope, &target)
+                && !ids.contains(id)
+            {
                 ids.push(id.clone());
             }
         }
@@ -201,11 +214,16 @@ impl OfferedCredentials {
     }
 }
 
-fn resolve_bindings(state: &AppState, inputs: &[BindingInput]) -> CmdResult<Vec<corelens_discover::bindings::Binding>> {
+fn resolve_bindings(
+    state: &AppState,
+    inputs: &[BindingInput],
+) -> CmdResult<Vec<corelens_discover::bindings::Binding>> {
     use corelens_discover::bindings::{Binding, Scope};
     let mut out = Vec::new();
     for b in inputs {
-        let Some(scope) = Scope::parse(b.scope.trim(), &b.value) else { continue };
+        let Some(scope) = Scope::parse(b.scope.trim(), &b.value) else {
+            continue;
+        };
         // A binding names a credential by id, and an id can go stale —
         // the credential was wiped, or this project was opened on a machine
         // whose vault never had it. **One stale binding used to fail the whole
@@ -218,8 +236,22 @@ fn resolve_bindings(state: &AppState, inputs: &[BindingInput]) -> CmdResult<Vec<
         }
         let kind = crate::vault_commands::credential_kind(state, &b.credential_id)?;
         out.push(match kind.as_str() {
-            "snmp" => Binding { scope, ssh: None, snmp: Some(crate::vault_commands::snmp_credentials(state, &b.credential_id)?) },
-            _ => Binding { scope, ssh: Some(crate::vault_commands::ssh_credentials(state, &b.credential_id)?), snmp: None },
+            "snmp" => Binding {
+                scope,
+                ssh: None,
+                snmp: Some(crate::vault_commands::snmp_credentials(
+                    state,
+                    &b.credential_id,
+                )?),
+            },
+            _ => Binding {
+                scope,
+                ssh: Some(crate::vault_commands::ssh_credentials(
+                    state,
+                    &b.credential_id,
+                )?),
+                snmp: None,
+            },
         });
     }
     Ok(out)
@@ -308,17 +340,24 @@ pub async fn connect_with_project_logins(
     // In the ledger before the device is dialled.
     crate::device_ledger::device_action(state, purpose, device, Some(credential_id))?;
     let logins: Vec<Credentials> = chain.iter().map(|(_, c)| c.clone()).collect();
-    let outcome = corelens_discover::ssh::connect_first_accepted(device, &logins, options, store, None).await;
+    let outcome =
+        corelens_discover::ssh::connect_first_accepted(device, &logins, options, store, None).await;
     let sent = match &outcome {
         Ok((_, taken)) => taken + 1,
         Err(corelens_discover::ssh::SshError::AuthFailed { .. }) => chain.len(),
         Err(_) => 1,
     };
     for (i, (id, _)) in chain.iter().take(sent).enumerate() {
-        let what = if i == 0 { purpose.to_string() } else { format!("{purpose} (fallback login)") };
+        let what = if i == 0 {
+            purpose.to_string()
+        } else {
+            format!("{purpose} (fallback login)")
+        };
         crate::vault_commands::note_use(state, project.as_deref(), id, &what, device);
     }
-    outcome.map(|(session, _)| session).map_err(|e| e.to_string())
+    outcome
+        .map(|(session, _)| session)
+        .map_err(|e| e.to_string())
 }
 
 /// What a job says when it would log in with no project open.
@@ -327,7 +366,9 @@ const NO_PROJECT_OPEN: &str = "Open a project first: remembered host keys belong
 /// Which project each store in flight was loaded for. A job may end after
 /// the window has moved to another project, and what it learned belongs to
 /// the project it ran in — not to whichever is open when it finishes.
-static STORE_PROJECTS: std::sync::Mutex<Vec<(std::sync::Weak<std::sync::Mutex<HostKeyStore>>, String)>> = std::sync::Mutex::new(Vec::new());
+static STORE_PROJECTS: std::sync::Mutex<
+    Vec<(std::sync::Weak<std::sync::Mutex<HostKeyStore>>, String)>,
+> = std::sync::Mutex::new(Vec::new());
 
 /// Loads the open project's remembered host keys into a store the transport
 /// can use. Only that project's: another project's key can neither vouch for
@@ -347,7 +388,10 @@ pub fn load_host_keys(state: &AppState) -> CmdResult<Arc<std::sync::Mutex<HostKe
 /// The project a store was loaded for.
 fn project_of(store: &Arc<std::sync::Mutex<HostKeyStore>>) -> Option<String> {
     let known = STORE_PROJECTS.lock().ok()?;
-    known.iter().find(|(weak, _)| weak.upgrade().is_some_and(|s| Arc::ptr_eq(&s, store))).map(|(_, p)| p.clone())
+    known
+        .iter()
+        .find(|(weak, _)| weak.upgrade().is_some_and(|s| Arc::ptr_eq(&s, store)))
+        .map(|(_, p)| p.clone())
 }
 
 /// Writes back any key learned during a run, into the project the run's
@@ -367,7 +411,9 @@ pub fn persist_host_keys(app: &AppHandle, store: &Arc<std::sync::Mutex<HostKeySt
 
 /// `persist_host_keys`, given the state rather than the app.
 pub fn persist_host_keys_to(state: &AppState, store: &Arc<std::sync::Mutex<HostKeyStore>>) {
-    let Some(project) = project_of(store) else { return };
+    let Some(project) = project_of(store) else {
+        return;
+    };
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -409,7 +455,15 @@ fn parse_preference(kind: &str, interface: Option<&str>) -> AddressPreference {
 /// A crawl's first ledger record, written before any device is dialled:
 /// its seeds, its login and how far it may go. An error means it must not
 /// start.
-fn crawl_started(state: &AppState, project: Option<&str>, run_id: Option<&str>, seeds: &str, credential_id: Option<&str>, options: &CrawlOptions, typed: &[String]) -> CmdResult<()> {
+fn crawl_started(
+    state: &AppState,
+    project: Option<&str>,
+    run_id: Option<&str>,
+    seeds: &str,
+    credential_id: Option<&str>,
+    options: &CrawlOptions,
+    typed: &[String],
+) -> CmdResult<()> {
     let body = serde_json::json!({
         "run": run_id,
         "seeds": crate::device_ledger::target_text(seeds),
@@ -421,12 +475,26 @@ fn crawl_started(state: &AppState, project: Option<&str>, run_id: Option<&str>, 
         "maxHops": options.max_hops,
         "maxDevices": options.max_devices,
     });
-    crate::device_ledger::started(state, project, crate::device_ledger::CRAWL_STARTED, body, typed).map(|_| ())
+    crate::device_ledger::started(
+        state,
+        project,
+        crate::device_ledger::CRAWL_STARTED,
+        body,
+        typed,
+    )
+    .map(|_| ())
 }
 
 /// A crawl's last ledger record: how it ended and how many devices it
 /// reached, failed on and saw without visiting.
-fn crawl_ended(state: &AppState, project: Option<&str>, run_id: Option<&str>, status: &str, result: &corelens_discover::crawl::CrawlResult, typed: &[String]) {
+fn crawl_ended(
+    state: &AppState,
+    project: Option<&str>,
+    run_id: Option<&str>,
+    status: &str,
+    result: &corelens_discover::crawl::CrawlResult,
+    typed: &[String],
+) {
     let body = serde_json::json!({
         "run": run_id,
         "status": status,
@@ -434,7 +502,13 @@ fn crawl_ended(state: &AppState, project: Option<&str>, run_id: Option<&str>, st
         "failed": result.failures.len(),
         "notVisited": result.not_visited.len(),
     });
-    crate::device_ledger::ended(state, project, crate::device_ledger::CRAWL_ENDED, body, typed);
+    crate::device_ledger::ended(
+        state,
+        project,
+        crate::device_ledger::CRAWL_ENDED,
+        body,
+        typed,
+    );
 }
 
 /// Starts a crawl. Returns as soon as it is scheduled; everything else arrives
@@ -457,7 +531,11 @@ pub async fn start_crawl(
     // Which saved credentials this crawl offers, kept for the log.
     let input_credential_id = input.credential_id.clone();
     let input_snmp_ids = input.snmp_credential_ids.clone();
-    let input_bindings: Vec<(String, String, String)> = input.bindings.iter().map(|b| (b.scope.clone(), b.value.clone(), b.credential_id.clone())).collect();
+    let input_bindings: Vec<(String, String, String)> = input
+        .bindings
+        .iter()
+        .map(|b| (b.scope.clone(), b.value.clone(), b.credential_id.clone()))
+        .collect();
     let mut subnets = Vec::new();
     for s in &input.subnets {
         if s.trim().is_empty() {
@@ -472,7 +550,13 @@ pub async fn start_crawl(
     let snmp_secrets: Vec<String> = input
         .snmp
         .iter()
-        .flat_map(|s| [s.community.clone(), s.auth_password.clone(), s.privacy_password.clone()])
+        .flat_map(|s| {
+            [
+                s.community.clone(),
+                s.auth_password.clone(),
+                s.privacy_password.clone(),
+            ]
+        })
         .flatten()
         .collect();
     let mut options = CrawlOptions {
@@ -491,7 +575,10 @@ pub async fn start_crawl(
         per_host_timeout: std::time::Duration::from_secs(per_host_secs),
         retries: input.retries.unwrap_or(1).min(3),
         second_factor: input.second_factor,
-        address_preference: parse_preference(&input.address_preference, input.interface_name.as_deref()),
+        address_preference: parse_preference(
+            &input.address_preference,
+            input.interface_name.as_deref(),
+        ),
         ssh: SshOptions {
             port: input.port,
             // The inner timeout must fire before the outer budget.
@@ -527,12 +614,22 @@ pub async fn start_crawl(
         fallback_credentials: {
             let mut all = Vec::new();
             // And every other SSH login the project keeps.
-            for id in &crate::vault_commands::project_login_order(&state, &input.fallback_credential_ids, input.credential_id.as_deref()) {
+            for id in &crate::vault_commands::project_login_order(
+                &state,
+                &input.fallback_credential_ids,
+                input.credential_id.as_deref(),
+            ) {
                 if !crate::vault_commands::credential_exists(&state, id) {
                     continue;
                 }
                 all.push(crate::vault_commands::ssh_credentials(&state, id)?);
-                crate::vault_commands::note_use(&state, None, id, "Crawl (fallback login)", &input.seed);
+                crate::vault_commands::note_use(
+                    &state,
+                    None,
+                    id,
+                    "Crawl (fallback login)",
+                    &input.seed,
+                );
             }
             all.extend(
                 fallback_credentials
@@ -567,12 +664,21 @@ pub async fn start_crawl(
         details: input.details,
         bindings: resolve_bindings(&state, &input.bindings)?,
         // Hop through the device that found each one, when asked.
-        reach: input.reach.as_deref().map(corelens_discover::crawl::ReachMode::parse).unwrap_or_default(),
+        reach: input
+            .reach
+            .as_deref()
+            .map(corelens_discover::crawl::ReachMode::parse)
+            .unwrap_or_default(),
         scan_subnets: corelens_discover::subnetscan::parse_scan_subnets(&input.scan_subnets)?,
         ..CrawlOptions::default()
     };
 
-    let offered = OfferedCredentials::of(&state, &input_credential_id, &input_snmp_ids, &input_bindings);
+    let offered = OfferedCredentials::of(
+        &state,
+        &input_credential_id,
+        &input_snmp_ids,
+        &input_bindings,
+    );
     let store = load_host_keys(&state)?;
     // One crawl at a time, and a second is refused rather than
     // silently replacing the first.
@@ -583,7 +689,12 @@ pub async fn start_crawl(
     // process that dies under a two-hour crawl leaves what it had found. A
     // run that cannot be opened is reported now rather than discovered
     // missing afterwards — the lesson.
-    let run_id = match input.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+    let run_id = match input
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         Some(project_id) => {
             let id = format!("crawl-{}", crate::db::now_ms());
             let conn = state.db.lock().map_err(db_err)?;
@@ -600,14 +711,22 @@ pub async fn start_crawl(
     let progress = ticket.progress();
     // Each login's use is noted in the crawl's project, whatever is open
     // by the time a device answers.
-    let crawl_project = input.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).or_else(|| crate::commands::open_project(&state));
+    let crawl_project = input
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .or_else(|| crate::commands::open_project(&state));
     let pump = tauri::async_runtime::spawn(async move {
         // A crawl finds its own size as it goes, so `done` counts
         // devices settled — reached or failed — and there is no total.
         let mut settled: u64 = 0;
         while let Some(event) = rx.recv().await {
             match &event {
-                CrawlEvent::Visiting { address, .. } => progress.set(format!("Visiting {address}"), settled, None),
+                CrawlEvent::Visiting { address, .. } => {
+                    progress.set(format!("Visiting {address}"), settled, None)
+                }
                 CrawlEvent::Reached(_) | CrawlEvent::Failed { .. } => {
                     settled += 1;
                     progress.set("Crawling", settled, None);
@@ -621,13 +740,25 @@ pub async fn start_crawl(
                 // this crawl offered it — the chosen ones and the bindings
                 // that match it.
                 for id in offered.for_device(device) {
-                    crate::vault_commands::note_use(&state, crawl_project.as_deref(), &id, "Crawl", &format!("{} ({})", device.hostname, device.address));
+                    crate::vault_commands::note_use(
+                        &state,
+                        crawl_project.as_deref(),
+                        &id,
+                        "Crawl",
+                        &format!("{} ({})", device.hostname, device.address),
+                    );
                 }
                 // On disk before the interface even hears of it.
                 if let Some(run_id) = &pump_run_id {
                     if let (Ok(conn), Ok(json)) = (state.db.lock(), serde_json::to_string(device)) {
                         if let Err(e) = crate::db::append_crawl_device(&conn, run_id, &json) {
-                            crate::applog::warn("crawl", &format!("could not write {} to crawl run {run_id}: {e}", device.address));
+                            crate::applog::warn(
+                                "crawl",
+                                &format!(
+                                    "could not write {} to crawl run {run_id}: {e}",
+                                    device.address
+                                ),
+                            );
                         }
                     }
                 }
@@ -659,7 +790,12 @@ pub async fn start_crawl(
     let typed: Vec<String> = credentials
         .secrets()
         .into_iter()
-        .chain(options.fallback_credentials.iter().flat_map(|c| c.secrets()))
+        .chain(
+            options
+                .fallback_credentials
+                .iter()
+                .flat_map(|c| c.secrets()),
+        )
         .chain(snmp_secrets.iter().cloned())
         .collect();
     if input.support_capture {
@@ -705,7 +841,11 @@ pub async fn start_crawl(
             env!("CARGO_PKG_VERSION"),
             options.max_hops,
         );
-        let file = if input.support_capture { dir.join("debug.log") } else { dir.join(format!("crawl-{run_stamp}.log")) };
+        let file = if input.support_capture {
+            dir.join("debug.log")
+        } else {
+            dir.join(format!("crawl-{run_stamp}.log"))
+        };
         corelens_discover::debuglog::start(&file, &header)
             .map_err(|e| format!("could not open the debug log: {e}"))?;
     } else {
@@ -715,7 +855,15 @@ pub async fn start_crawl(
 
     // In the ledger before the first device is dialled; a crawl that
     // cannot be recorded does not start.
-    let started = crawl_started(&state, ledger_project.as_deref(), run_id.as_deref(), &seed, input_credential_id.as_deref(), &options, &typed);
+    let started = crawl_started(
+        &state,
+        ledger_project.as_deref(),
+        run_id.as_deref(),
+        &seed,
+        input_credential_id.as_deref(),
+        &options,
+        &typed,
+    );
     if let Err(e) = started {
         if let Some(run_id) = &run_id {
             if let Ok(conn) = state.db.lock() {
@@ -744,7 +892,12 @@ pub async fn start_crawl(
             corelens_discover::seeds::resolve_seeds(&parsed, options.ssh.port, |_| true).await;
         skipped.extend(more);
         for s in skipped {
-            let _ = tx.send(CrawlEvent::Skipped { name: s.seed, reason: s.reason }).await;
+            let _ = tx
+                .send(CrawlEvent::Skipped {
+                    name: s.seed,
+                    reason: s.reason,
+                })
+                .await;
         }
         let mut result = crawl_from(&seeds, credentials, options, store, tx, token).await;
         // A device that never reached a prompt leaves what it sent on
@@ -770,7 +923,11 @@ pub async fn start_crawl(
         // and ends; waiting for it means the last device is on disk before
         // the run is closed.
         let _ = pump.await;
-        let status = if result.cancelled { "cancelled" } else { "complete" };
+        let status = if result.cancelled {
+            "cancelled"
+        } else {
+            "complete"
+        };
         if let Some(run_id) = &run_id {
             use tauri::Manager;
             let state = handle.state::<AppState>();
@@ -782,24 +939,33 @@ pub async fn start_crawl(
             });
             // The devices as finished — point-to-point links joined,
             // reverse-DNS names — replace the copies written as each arrived.
-            let finished: Vec<String> = result.devices.iter().filter_map(|d| serde_json::to_string(d).ok()).collect();
-            let closed = state
-                .db
-                .lock()
-                .map_err(|e| e.to_string())
-                .and_then(|conn| {
-                    if !finished.is_empty() {
-                        crate::db::rewrite_crawl_devices(&conn, run_id, &finished).map_err(|e| e.to_string())?;
-                    }
-                    crate::db::close_crawl_run(&conn, run_id, status, &summary.to_string()).map_err(|e| e.to_string())
-                });
+            let finished: Vec<String> = result
+                .devices
+                .iter()
+                .filter_map(|d| serde_json::to_string(d).ok())
+                .collect();
+            let closed = state.db.lock().map_err(|e| e.to_string()).and_then(|conn| {
+                if !finished.is_empty() {
+                    crate::db::rewrite_crawl_devices(&conn, run_id, &finished)
+                        .map_err(|e| e.to_string())?;
+                }
+                crate::db::close_crawl_run(&conn, run_id, status, &summary.to_string())
+                    .map_err(|e| e.to_string())
+            });
             if let Err(e) = closed {
                 crate::applog::warn("crawl", &format!("could not close crawl run {run_id}: {e}"));
             }
         }
         {
             use tauri::Manager;
-            crawl_ended(&handle.state::<AppState>(), ledger_project.as_deref(), run_id.as_deref(), status, &result, &typed);
+            crawl_ended(
+                &handle.state::<AppState>(),
+                ledger_project.as_deref(),
+                run_id.as_deref(),
+                status,
+                &result,
+                &typed,
+            );
         }
         crate::commands::emit_in(
             &handle,
@@ -838,13 +1004,19 @@ pub async fn start_crawl(
 ///
 /// A failure to write is not reported as a crawl failure: the crawl already
 /// failed, and a second error about a log file would bury the first.
-fn write_login_transcripts(project_files: &std::path::Path, failures: &mut [corelens_discover::CrawlFailure]) {
+fn write_login_transcripts(
+    project_files: &std::path::Path,
+    failures: &mut [corelens_discover::CrawlFailure],
+) {
     write_login_transcripts_into(&project_files.join("logins"), failures);
 }
 
 /// The part that does not need to know where the app keeps its data, so that
 /// it can be tested somewhere harmless.
-fn write_login_transcripts_into(dir: &std::path::Path, failures: &mut [corelens_discover::CrawlFailure]) {
+fn write_login_transcripts_into(
+    dir: &std::path::Path,
+    failures: &mut [corelens_discover::CrawlFailure],
+) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
@@ -853,13 +1025,21 @@ fn write_login_transcripts_into(dir: &std::path::Path, failures: &mut [corelens_
         .map(|d| d.as_secs())
         .unwrap_or_default();
     for failure in failures.iter_mut() {
-        let Some(bytes) = failure.transcript.take() else { continue };
+        let Some(bytes) = failure.transcript.take() else {
+            continue;
+        };
         // The address goes in the file name, so anything that is not plainly
         // part of an address does not.
         let safe: String = failure
             .address
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let path = dir.join(format!("{safe}-{stamp}.log"));
         let body = format!(
@@ -905,17 +1085,32 @@ pub async fn ping_from_device(
         .parse()
         .map_err(|_| format!("{} is not an IPv4 address", target.trim()))?;
     let store = load_host_keys(&state)?;
-    let mut session =
-        connect_with_project_logins(&state, device.trim(), &credential_id, SshOptions::default(), Arc::clone(&store), "Ping from a device").await?;
+    let mut session = connect_with_project_logins(
+        &state,
+        device.trim(),
+        &credential_id,
+        SshOptions::default(),
+        Arc::clone(&store),
+        "Ping from a device",
+    )
+    .await?;
     let output = session
-        .run(&corelens_discover::pathcheck::ping_command(target, count.unwrap_or(3)))
+        .run(&corelens_discover::pathcheck::ping_command(
+            target,
+            count.unwrap_or(3),
+        ))
         .await
         .map_err(|e| e.to_string());
     session.close().await;
     persist_host_keys(&app, &store);
     let output = output?;
-    corelens_discover::pathcheck::parse_ios_ping(&output)
-        .ok_or_else(|| format!("{} did not report a result: {}", device.trim(), output.lines().last().unwrap_or("").trim()))
+    corelens_discover::pathcheck::parse_ios_ping(&output).ok_or_else(|| {
+        format!(
+            "{} did not report a result: {}",
+            device.trim(),
+            output.lines().last().unwrap_or("").trim()
+        )
+    })
 }
 
 /// One device asked what it is — model, serials, software, stack members —
@@ -937,9 +1132,19 @@ pub async fn get_device_info(
         return Err("That device has no address to connect to.".into());
     }
     let store = load_host_keys(&state)?;
-    let options = SshOptions { port: port.unwrap_or(22), ..SshOptions::default() };
-    let mut session =
-        connect_with_project_logins(&state, device, &credential_id, options, Arc::clone(&store), "Get device info").await?;
+    let options = SshOptions {
+        port: port.unwrap_or(22),
+        ..SshOptions::default()
+    };
+    let mut session = connect_with_project_logins(
+        &state,
+        device,
+        &credential_id,
+        options,
+        Arc::clone(&store),
+        "Get device info",
+    )
+    .await?;
     let info = corelens_discover::deviceinfo::read(&mut session, device).await;
     session.close().await;
     persist_host_keys(&app, &store);
@@ -966,9 +1171,19 @@ pub async fn get_device_links(
         return Err("That device has no address to connect to.".into());
     }
     let store = load_host_keys(&state)?;
-    let options = SshOptions { port: port.unwrap_or(22), ..SshOptions::default() };
-    let mut session =
-        connect_with_project_logins(&state, device, &credential_id, options, Arc::clone(&store), "Fill in drawn links").await?;
+    let options = SshOptions {
+        port: port.unwrap_or(22),
+        ..SshOptions::default()
+    };
+    let mut session = connect_with_project_logins(
+        &state,
+        device,
+        &credential_id,
+        options,
+        Arc::clone(&store),
+        "Fill in drawn links",
+    )
+    .await?;
     let links = corelens_discover::devicelinks::read(&mut session).await;
     session.close().await;
     persist_host_keys(&app, &store);
@@ -1002,7 +1217,9 @@ pub struct TracertProgress {
 }
 
 /// Logs in, reads the version banner and hands back the dialect it names.
-async fn identify(session: &mut corelens_discover::ssh::Device) -> (String, Box<dyn corelens_discover::dialect::Dialect>) {
+async fn identify(
+    session: &mut corelens_discover::ssh::Device,
+) -> (String, Box<dyn corelens_discover::dialect::Dialect>) {
     let mut version = String::new();
     for command in corelens_discover::dialect::VERSION_COMMANDS {
         let out = session.run(command).await.unwrap_or_default();
@@ -1027,13 +1244,28 @@ pub async fn traceroute_from_device(
     target: String,
 ) -> CmdResult<MeasuredTrace> {
     let epoch = crate::commands::project_epoch();
-    state.limiter.allow(crate::ratelimit::Job::DeviceTraceroute)?;
-    let target: std::net::Ipv4Addr = target.trim().parse().map_err(|_| format!("{} is not an IPv4 address", target.trim()))?;
+    state
+        .limiter
+        .allow(crate::ratelimit::Job::DeviceTraceroute)?;
+    let target: std::net::Ipv4Addr = target
+        .trim()
+        .parse()
+        .map_err(|_| format!("{} is not an IPv4 address", target.trim()))?;
     let store = load_host_keys(&state)?;
     // A traceroute waits on every silent hop; three minutes covers thirty.
-    let options = SshOptions { command_timeout: std::time::Duration::from_secs(180), ..SshOptions::default() };
-    let mut session =
-        connect_with_project_logins(&state, device.trim(), &credential_id, options, Arc::clone(&store), "Traceroute from a device").await?;
+    let options = SshOptions {
+        command_timeout: std::time::Duration::from_secs(180),
+        ..SshOptions::default()
+    };
+    let mut session = connect_with_project_logins(
+        &state,
+        device.trim(),
+        &credential_id,
+        options,
+        Arc::clone(&store),
+        "Traceroute from a device",
+    )
+    .await?;
     let (_, dialect) = identify(&mut session).await;
     // The hops as the device prints them, to the Tracert tab, with the time so far.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -1045,10 +1277,22 @@ pub async fn traceroute_from_device(
         let mut last = 0usize;
         while let Some(chunk) = rx.recv().await {
             seen.push_str(&chunk);
-            let hops = corelens_discover::trace::parse_traceroute(&corelens_discover::cli::readable(&seen));
+            let hops = corelens_discover::trace::parse_traceroute(
+                &corelens_discover::cli::readable(&seen),
+            );
             if hops.len() != last {
                 last = hops.len();
-                crate::commands::emit_in(&app2, epoch, "corelens://tracert", &TracertProgress { device: from.clone(), target: to.clone(), hops, elapsed_ms: started.elapsed().as_millis() as u64 });
+                crate::commands::emit_in(
+                    &app2,
+                    epoch,
+                    "corelens://tracert",
+                    &TracertProgress {
+                        device: from.clone(),
+                        target: to.clone(),
+                        hops,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
             }
         }
     });
@@ -1062,7 +1306,11 @@ pub async fn traceroute_from_device(
             }
             Err(e) => Err(e.to_string()),
         },
-        None => Err(format!("{} runs {}, which has no traceroute this can read.", device.trim(), dialect.name())),
+        None => Err(format!(
+            "{} runs {}, which has no traceroute this can read.",
+            device.trim(),
+            dialect.name()
+        )),
     };
     session.watch(None);
     session.close().await;
@@ -1072,12 +1320,26 @@ pub async fn traceroute_from_device(
     let hops = corelens_discover::trace::parse_traceroute(&output);
     if hops.is_empty() {
         return Err(if complete {
-            format!("{} did not report a trace: {}", device.trim(), output.lines().last().unwrap_or("").trim())
+            format!(
+                "{} did not report a trace: {}",
+                device.trim(),
+                output.lines().last().unwrap_or("").trim()
+            )
         } else {
-            format!("{} printed no hop in {} s.", device.trim(), started.elapsed().as_secs())
+            format!(
+                "{} printed no hop in {} s.",
+                device.trim(),
+                started.elapsed().as_secs()
+            )
         });
     }
-    Ok(MeasuredTrace { hops, command, platform: dialect.name().to_string(), complete, elapsed_ms: started.elapsed().as_millis() as u64 })
+    Ok(MeasuredTrace {
+        hops,
+        command,
+        platform: dialect.name().to_string(),
+        complete,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
 }
 
 /// Which equal-cost leg a device hashes one flow onto, from the
@@ -1105,23 +1367,59 @@ pub async fn ecmp_leg_from_device(
     destination_port: Option<u16>,
 ) -> CmdResult<MeasuredLeg> {
     state.limiter.allow(crate::ratelimit::Job::DeviceHash)?;
-    let source: std::net::Ipv4Addr = source.trim().parse().map_err(|_| format!("{} is not an IPv4 address", source.trim()))?;
-    let destination: std::net::Ipv4Addr = destination.trim().parse().map_err(|_| format!("{} is not an IPv4 address", destination.trim()))?;
+    let source: std::net::Ipv4Addr = source
+        .trim()
+        .parse()
+        .map_err(|_| format!("{} is not an IPv4 address", source.trim()))?;
+    let destination: std::net::Ipv4Addr = destination
+        .trim()
+        .parse()
+        .map_err(|_| format!("{} is not an IPv4 address", destination.trim()))?;
     let store = load_host_keys(&state)?;
-    let mut session =
-        connect_with_project_logins(&state, device.trim(), &credential_id, SshOptions::default(), Arc::clone(&store), "ECMP hash from a device").await?;
+    let mut session = connect_with_project_logins(
+        &state,
+        device.trim(),
+        &credential_id,
+        SshOptions::default(),
+        Arc::clone(&store),
+        "ECMP hash from a device",
+    )
+    .await?;
     let (_, dialect) = identify(&mut session).await;
     let ports = source_port.zip(destination_port);
-    let outcome = match corelens_discover::trace::ecmp_command(dialect.family(), source, destination, protocol, ports) {
-        Some(command) => session.run(&command).await.map_err(|e| e.to_string()).map(|out| (command, out)),
-        None => Err(format!("{} runs {}, which cannot be asked which leg it hashes a flow onto.", device.trim(), dialect.name())),
+    let outcome = match corelens_discover::trace::ecmp_command(
+        dialect.family(),
+        source,
+        destination,
+        protocol,
+        ports,
+    ) {
+        Some(command) => session
+            .run(&command)
+            .await
+            .map_err(|e| e.to_string())
+            .map(|out| (command, out)),
+        None => Err(format!(
+            "{} runs {}, which cannot be asked which leg it hashes a flow onto.",
+            device.trim(),
+            dialect.name()
+        )),
     };
     session.close().await;
     persist_host_keys(&app, &store);
     let (command, output) = outcome?;
-    let leg = corelens_discover::trace::parse_ecmp_leg(&output)
-        .ok_or_else(|| format!("{} did not name a leg: {}", device.trim(), output.lines().last().unwrap_or("").trim()))?;
-    Ok(MeasuredLeg { next_hop: leg.next_hop, interface: leg.interface, command })
+    let leg = corelens_discover::trace::parse_ecmp_leg(&output).ok_or_else(|| {
+        format!(
+            "{} did not name a leg: {}",
+            device.trim(),
+            output.lines().last().unwrap_or("").trim()
+        )
+    })?;
+    Ok(MeasuredLeg {
+        next_hop: leg.next_hop,
+        interface: leg.interface,
+        command,
+    })
 }
 
 #[tauri::command]
@@ -1205,8 +1503,15 @@ fn snmp_backup_for(
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
         .ok_or("Name the SFTP server devices send their configuration to under Settings first.")?;
-    let port = settings.get("sftpPort").and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0).unwrap_or(22);
-    let folder = settings.get("sftpFolder").map(|f| f.trim().to_string()).unwrap_or_default();
+    let port = settings
+        .get("sftpPort")
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(22);
+    let folder = settings
+        .get("sftpFolder")
+        .map(|f| f.trim().to_string())
+        .unwrap_or_default();
     let login_id = settings
         .get("sftpCredentialId")
         .map(|s| s.trim().to_string())
@@ -1214,26 +1519,44 @@ fn snmp_backup_for(
         .ok_or("Save the SFTP server's login under Settings first.")?;
     let (username, password) = crate::vault_commands::sftp_credentials(state, &login_id)?;
     let auth = crate::vault_commands::snmp_credentials(state, &ask.credential_id)?;
-    crate::vault_commands::note_use(state, Some(project_id), &ask.credential_id, "Configuration backup over SNMP (write)", &format!("{devices} device(s)"));
-    crate::vault_commands::note_use(state, Some(project_id), &login_id, "SFTP server for backups over SNMP", &host);
+    crate::vault_commands::note_use(
+        state,
+        Some(project_id),
+        &ask.credential_id,
+        "Configuration backup over SNMP (write)",
+        &format!("{devices} device(s)"),
+    );
+    crate::vault_commands::note_use(
+        state,
+        Some(project_id),
+        &login_id,
+        "SFTP server for backups over SNMP",
+        &host,
+    );
     // Each device is recorded in the ledger before it is told to send a
     // configuration; one that cannot be recorded is not told.
     let before_write = {
         let app = app.clone();
-        let (project, credential, server) = (project_id.to_string(), ask.credential_id.clone(), host.clone());
-        corelens_discover::capture::WriteGuard(Arc::new(move |target: &BackupTarget, name: &str, kind: BackupKind| {
-            use tauri::Manager;
-            let write = crate::device_ledger::SnmpWrite {
-                project: Some(&project),
-                credential_id: &credential,
-                address: &target.address,
-                name,
-                configuration: kind.slug(),
-                server: &server,
-                typed: &[],
-            };
-            crate::device_ledger::snmp_write(&app.state::<AppState>(), &write).map(|_| ())
-        }))
+        let (project, credential, server) = (
+            project_id.to_string(),
+            ask.credential_id.clone(),
+            host.clone(),
+        );
+        corelens_discover::capture::WriteGuard(Arc::new(
+            move |target: &BackupTarget, name: &str, kind: BackupKind| {
+                use tauri::Manager;
+                let write = crate::device_ledger::SnmpWrite {
+                    project: Some(&project),
+                    credential_id: &credential,
+                    address: &target.address,
+                    name,
+                    configuration: kind.slug(),
+                    server: &server,
+                    typed: &[],
+                };
+                crate::device_ledger::snmp_write(&app.state::<AppState>(), &write).map(|_| ())
+            },
+        ))
     };
     Ok(corelens_discover::capture::SnmpBackup {
         before_write: Some(before_write),
@@ -1245,14 +1568,28 @@ fn snmp_backup_for(
             // is polled once a second meanwhile.
             wait: std::time::Duration::from_secs(180),
         },
-        server: corelens_discover::snmp_backup::SftpServer { host, port, folder, username, password },
+        server: corelens_discover::snmp_backup::SftpServer {
+            host,
+            port,
+            folder,
+            username,
+            password,
+        },
     })
 }
 
 /// A backup's first ledger record, written before any device is dialled:
 /// the devices, the login and what is to be read. An error means it must
 /// not start.
-fn backup_started(state: &AppState, project: &str, targets: &[BackupTarget], credential_id: Option<&str>, options: &BackupOptions, show_commands: usize, typed: &[String]) -> CmdResult<()> {
+fn backup_started(
+    state: &AppState,
+    project: &str,
+    targets: &[BackupTarget],
+    credential_id: Option<&str>,
+    options: &BackupOptions,
+    show_commands: usize,
+    typed: &[String],
+) -> CmdResult<()> {
     let body = serde_json::json!({
         "targets": targets.iter().map(|t| format!("{} ({})", t.name, t.address)).collect::<Vec<_>>(),
         "login": crate::device_ledger::login(state, Some(project), credential_id),
@@ -1263,15 +1600,37 @@ fn backup_started(state: &AppState, project: &str, targets: &[BackupTarget], cre
         "overSnmp": options.snmp_copy.is_some(),
         "transport": format!("{:?}", options.transport).to_lowercase(),
     });
-    crate::device_ledger::started(state, Some(project), crate::device_ledger::BACKUP_STARTED, body, typed).map(|_| ())
+    crate::device_ledger::started(
+        state,
+        Some(project),
+        crate::device_ledger::BACKUP_STARTED,
+        body,
+        typed,
+    )
+    .map(|_| ())
 }
 
 /// A backup's last ledger record: how it ended and how many captures it
 /// filed and devices it could not.
-fn backup_ended(state: &AppState, project: &str, run: &corelens_discover::capture::BackupRun, typed: &[String]) {
-    let status = if run.cancelled { "cancelled" } else { "finished" };
+fn backup_ended(
+    state: &AppState,
+    project: &str,
+    run: &corelens_discover::capture::BackupRun,
+    typed: &[String],
+) {
+    let status = if run.cancelled {
+        "cancelled"
+    } else {
+        "finished"
+    };
     let body = serde_json::json!({ "status": status, "saved": run.saved.len(), "failed": run.failed.len() });
-    crate::device_ledger::ended(state, Some(project), crate::device_ledger::BACKUP_ENDED, body, typed);
+    crate::device_ledger::ended(
+        state,
+        Some(project),
+        crate::device_ledger::BACKUP_ENDED,
+        body,
+        typed,
+    );
 }
 
 /// Backs up the given devices into the chosen backup folder.
@@ -1311,7 +1670,12 @@ pub async fn start_backup(
         .show_commands
         .iter()
         .cloned()
-        .chain(input.targets.iter().flat_map(|t| t.commands.iter().cloned()))
+        .chain(
+            input
+                .targets
+                .iter()
+                .flat_map(|t| t.commands.iter().cloned()),
+        )
         .collect();
     let refused = corelens_discover::showcmd::refused(&every_command);
     if !refused.is_empty() {
@@ -1320,7 +1684,9 @@ pub async fn start_backup(
             .map(|(c, why)| format!("`{c}` — {why}"))
             .collect::<Vec<_>>()
             .join("; ");
-        return Err(format!("Nothing was run. Only commands that read are allowed: {list}"));
+        return Err(format!(
+            "Nothing was run. Only commands that read are allowed: {list}"
+        ));
     }
     let wants_show = every_command.iter().any(|c| !c.trim().is_empty());
     if kinds.is_empty() && !wants_show && !input.tables {
@@ -1341,12 +1707,19 @@ pub async fn start_backup(
         .filter(|p| !p.is_empty())
         .map(str::to_string);
     if let Some(p) = &file_pattern {
-        corelens_discover::backup::check_pattern(p).map_err(|why| format!("Nothing was run: {why}."))?;
+        corelens_discover::backup::check_pattern(p)
+            .map_err(|why| format!("Nothing was run: {why}."))?;
     }
 
     let snmp_copy = match &input.snmp_copy {
         None => None,
-        Some(ask) => Some(snmp_backup_for(&app, &state, &project_id, ask, input.targets.len())?),
+        Some(ask) => Some(snmp_backup_for(
+            &app,
+            &state,
+            &project_id,
+            ask,
+            input.targets.len(),
+        )?),
     };
 
     let options = BackupOptions {
@@ -1369,18 +1742,35 @@ pub async fn start_backup(
         transport: backup_transport(input.transport.as_deref()),
         // Telnet alone on a port that is not SSH's is that port; otherwise
         // telnet's own.
-        telnet_port: if backup_transport(input.transport.as_deref()) == corelens_discover::crawl::Transport::Telnet && input.port != 22 { input.port } else { 23 },
+        telnet_port: if backup_transport(input.transport.as_deref())
+            == corelens_discover::crawl::Transport::Telnet
+            && input.port != 22
+        {
+            input.port
+        } else {
+            23
+        },
         file_pattern,
         // Every other SSH login the project keeps, for a device that
         // refuses the run's own. One that has gone is one fewer to try.
         fallback_credentials: {
             let mut all = Vec::new();
-            for id in &crate::vault_commands::project_login_order(&state, &[], input.credential_id.as_deref()) {
+            for id in &crate::vault_commands::project_login_order(
+                &state,
+                &[],
+                input.credential_id.as_deref(),
+            ) {
                 if !crate::vault_commands::credential_exists(&state, id) {
                     continue;
                 }
                 if let Ok(c) = crate::vault_commands::ssh_credentials(&state, id) {
-                    crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Configuration backup (fallback login)", &format!("{} device(s)", input.targets.len()));
+                    crate::vault_commands::note_use(
+                        &state,
+                        Some(project_id.as_str()),
+                        id,
+                        "Configuration backup (fallback login)",
+                        &format!("{} device(s)", input.targets.len()),
+                    );
                     all.push(c);
                 }
             }
@@ -1402,7 +1792,9 @@ pub async fn start_backup(
         let mut done: u64 = 0;
         while let Some(event) = rx.recv().await {
             match &event {
-                BackupEvent::Started { devices } => progress.set("Backing up", 0, Some(*devices as u64)),
+                BackupEvent::Started { devices } => {
+                    progress.set("Backing up", 0, Some(*devices as u64))
+                }
                 BackupEvent::Saved(_) | BackupEvent::Failed(_) => {
                     done += 1;
                     progress.set("Backing up", done, None);
@@ -1418,10 +1810,27 @@ pub async fn start_backup(
     // In the ledger before the first device is dialled; a backup that
     // cannot be recorded does not start.
     let typed: Vec<String> = credentials.secrets();
-    backup_started(&state, &project_id, &targets, input.credential_id.as_deref(), &options, every_command.iter().filter(|c| !c.trim().is_empty()).count(), &typed)?;
+    backup_started(
+        &state,
+        &project_id,
+        &targets,
+        input.credential_id.as_deref(),
+        &options,
+        every_command
+            .iter()
+            .filter(|c| !c.trim().is_empty())
+            .count(),
+        &typed,
+    )?;
     if let Some(id) = input.credential_id.as_deref() {
         for t in &targets {
-            crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Configuration backup", &format!("{} ({})", t.name, t.address));
+            crate::vault_commands::note_use(
+                &state,
+                Some(project_id.as_str()),
+                id,
+                "Configuration backup",
+                &format!("{} ({})", t.name, t.address),
+            );
         }
     }
     let persist_store = Arc::clone(&store);
@@ -1484,7 +1893,10 @@ fn backup_root(state: &State<'_, AppState>, project_id: &str) -> CmdResult<std::
 
 /// Every device with backups, for the browser.
 #[tauri::command(async)]
-pub fn list_backup_devices(state: State<'_, AppState>, project_id: String) -> CmdResult<Vec<BackupDevice>> {
+pub fn list_backup_devices(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<BackupDevice>> {
     let root = backup_root(&state, &project_id)?;
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Ok(Vec::new());
@@ -1514,18 +1926,28 @@ pub fn list_backup_devices(state: State<'_, AppState>, project_id: String) -> Cm
 
 /// Every capture for one device, newest first, as filenames.
 #[tauri::command]
-pub fn list_device_captures(state: State<'_, AppState>, device: String, project_id: String) -> CmdResult<Vec<String>> {
+pub fn list_device_captures(
+    state: State<'_, AppState>,
+    device: String,
+    project_id: String,
+) -> CmdResult<Vec<String>> {
     let root = backup_root(&state, &project_id)?;
-    Ok(corelens_discover::capture::list_captures(&root, &device, "")
-        .into_iter()
-        .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
-        .collect())
+    Ok(
+        corelens_discover::capture::list_captures(&root, &device, "")
+            .into_iter()
+            .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
+            .collect(),
+    )
 }
 
 /// Every capture of one device, newest first, each flagged against
 /// the previous of its kind.
 #[tauri::command(async)]
-pub fn device_capture_history(state: State<'_, AppState>, device: String, project_id: String) -> CmdResult<Vec<corelens_discover::capture::CaptureHistory>> {
+pub fn device_capture_history(
+    state: State<'_, AppState>,
+    device: String,
+    project_id: String,
+) -> CmdResult<Vec<corelens_discover::capture::CaptureHistory>> {
     let root = backup_root(&state, &project_id)?;
     Ok(corelens_discover::capture::history(&root, &device))
 }
@@ -1557,8 +1979,10 @@ pub fn diff_captures(
     project_id: String,
 ) -> CmdResult<Vec<corelens_discover::capture::DiffLine>> {
     let root = backup_root(&state, &project_id)?;
-    let a = std::fs::read_to_string(capture_path(&root, &device, &before)?).map_err(|e| e.to_string())?;
-    let b = std::fs::read_to_string(capture_path(&root, &device, &after)?).map_err(|e| e.to_string())?;
+    let a = std::fs::read_to_string(capture_path(&root, &device, &before)?)
+        .map_err(|e| e.to_string())?;
+    let b = std::fs::read_to_string(capture_path(&root, &device, &after)?)
+        .map_err(|e| e.to_string())?;
     // Without the lines a device writes anew at every read, as the badge
     // beside each capture is judged: two captures called unchanged are not
     // then shown to differ by the time each was read.
@@ -1568,7 +1992,10 @@ pub fn diff_captures(
 
 /// Every backup run, newest first, for the before-and-after picker.
 #[tauri::command]
-pub fn list_backup_runs(state: State<'_, AppState>, project_id: String) -> CmdResult<Vec<corelens_discover::compare::RunSummary>> {
+pub fn list_backup_runs(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<corelens_discover::compare::RunSummary>> {
     let root = backup_root(&state, &project_id)?;
     Ok(corelens_discover::compare::list_runs(&root))
 }
@@ -1634,8 +2061,19 @@ pub async fn read_gateway_arp(
         .parse()
         .map_err(|_| format!("`{}` is not an IPv4 address.", gateway.trim()))?;
     let auth = crate::vault_commands::snmp_credentials(&state, &credential_id)?;
-    crate::device_ledger::device_action(&state, "Gateway ARP table", &address.to_string(), Some(&credential_id))?;
-    crate::vault_commands::note_use(&state, None, &credential_id, "Gateway ARP table", &address.to_string());
+    crate::device_ledger::device_action(
+        &state,
+        "Gateway ARP table",
+        &address.to_string(),
+        Some(&credential_id),
+    )?;
+    crate::vault_commands::note_use(
+        &state,
+        None,
+        &credential_id,
+        "Gateway ARP table",
+        &address.to_string(),
+    );
     let entries = corelens_discover::snmp::arp_table(
         &address.to_string(),
         161,
@@ -1652,7 +2090,11 @@ pub async fn read_gateway_arp(
             } else {
                 corelens_probe::oui::vendor(&e.mac).map(str::to_string)
             };
-            GatewayArpEntry { ip: e.ip.to_string(), mac: e.mac, vendor }
+            GatewayArpEntry {
+                ip: e.ip.to_string(),
+                mac: e.mac,
+                vendor,
+            }
         })
         .collect())
 }
@@ -1692,7 +2134,9 @@ pub struct HostKeyRow {
 /// project open there are none to show.
 #[tauri::command(async)]
 pub fn list_host_keys(state: State<'_, AppState>) -> CmdResult<Vec<HostKeyRow>> {
-    let Some(project) = crate::commands::open_project(&state) else { return Ok(Vec::new()) };
+    let Some(project) = crate::commands::open_project(&state) else {
+        return Ok(Vec::new());
+    };
     let conn = state.db.lock().map_err(db_err)?;
     let mut rows: Vec<HostKeyRow> = db::all_host_keys(&conn, &project)
         .map_err(db_err)?
@@ -1737,7 +2181,10 @@ mod tests {
         assert_eq!(backup_transport(None), Transport::Ssh);
         assert_eq!(backup_transport(Some("ssh")), Transport::Ssh);
         assert_eq!(backup_transport(Some("telnet")), Transport::Telnet);
-        assert_eq!(backup_transport(Some("sshThenTelnet")), Transport::SshThenTelnet);
+        assert_eq!(
+            backup_transport(Some("sshThenTelnet")),
+            Transport::SshThenTelnet
+        );
         for wrong in ["Telnet", "telnet ", "ssh-then-telnet", ""] {
             assert_eq!(backup_transport(Some(wrong)), Transport::Ssh, "{wrong:?}");
         }
@@ -1857,7 +2304,12 @@ mod tests {
             privacy_password: Some("secret".into()),
         };
         match input.into_auth() {
-            Some(SnmpAuth::V3 { username, auth_protocol, privacy, .. }) => {
+            Some(SnmpAuth::V3 {
+                username,
+                auth_protocol,
+                privacy,
+                ..
+            }) => {
                 assert_eq!(username, "LABUSR");
                 assert_eq!(auth_protocol, AuthKind::Sha1, "IOS 'sha' is SHA-1");
                 assert_eq!(privacy, Some(PrivKind::Aes256));
@@ -1868,23 +2320,37 @@ mod tests {
 
     #[test]
     fn address_preferences_map_from_their_names() {
-        assert_eq!(parse_preference("loopback", None), AddressPreference::Loopback);
-        assert_eq!(parse_preference("management", None), AddressPreference::Management);
+        assert_eq!(
+            parse_preference("loopback", None),
+            AddressPreference::Loopback
+        );
+        assert_eq!(
+            parse_preference("management", None),
+            AddressPreference::Management
+        );
         assert_eq!(parse_preference("first", None), AddressPreference::First);
         assert_eq!(
             parse_preference("interface", Some("Vlan100")),
-            AddressPreference::Interface { name: "Vlan100".into() }
+            AddressPreference::Interface {
+                name: "Vlan100".into()
+            }
         );
         // Anything unrecognised falls back to the safest default rather than
         // failing a long run over a typo.
-        assert_eq!(parse_preference("nonsense", None), AddressPreference::Loopback);
+        assert_eq!(
+            parse_preference("nonsense", None),
+            AddressPreference::Loopback
+        );
     }
 }
 
 /// A saved snmpwalk of one device, read into the record an SNMP crawl
 /// builds. Pure text in, so nothing is contacted and nothing is stored.
 #[tauri::command(async)]
-pub fn read_snmp_walk(text: String, address: Option<String>) -> corelens_discover::walkfile::WalkReading {
+pub fn read_snmp_walk(
+    text: String,
+    address: Option<String>,
+) -> corelens_discover::walkfile::WalkReading {
     corelens_discover::walkfile::read_walk(&text, address.as_deref())
 }
 
@@ -1915,13 +2381,28 @@ mod transcript_tests {
 
         super::write_login_transcripts_into(dir.path(), &mut failures);
 
-        let path = failures[0].transcript_path.clone().expect("a path came back");
+        let path = failures[0]
+            .transcript_path
+            .clone()
+            .expect("a path came back");
         let written = std::fs::read_to_string(&path).expect("the file is there");
-        assert!(written.contains("198.51.100.7"), "names the device: {written}");
-        assert!(written.contains(r"\x1b[2J"), "the escapes are readable: {written}");
-        assert!(!written.contains('\u{1b}'), "no raw escape reached the file");
+        assert!(
+            written.contains("198.51.100.7"),
+            "names the device: {written}"
+        );
+        assert!(
+            written.contains(r"\x1b[2J"),
+            "the escapes are readable: {written}"
+        );
+        assert!(
+            !written.contains('\u{1b}'),
+            "no raw escape reached the file"
+        );
         // The transcript itself does not also travel to the interface.
-        assert!(failures[0].transcript.is_none(), "the bytes were handed over, not copied");
+        assert!(
+            failures[0].transcript.is_none(),
+            "the bytes were handed over, not copied"
+        );
     }
 
     #[test]
@@ -1944,11 +2425,8 @@ mod transcript_tests {
         // The address reaches a file name, so anything that is not plainly
         // part of an address must not survive the trip.
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut failure = CrawlFailure::new(
-            "../../etc/passwd".into(),
-            "nope".into(),
-            FailureKind::Other,
-        );
+        let mut failure =
+            CrawlFailure::new("../../etc/passwd".into(), "nope".into(), FailureKind::Other);
         failure.transcript = Some(b"x".to_vec());
         let mut failures = vec![failure];
         super::write_login_transcripts_into(dir.path(), &mut failures);
@@ -1971,13 +2449,25 @@ mod ledger_tests {
         use crate::mcp::ledger;
         let conn = state.db.lock().unwrap();
         let chain = ledger::project_chain("p1");
-        assert!(ledger::verify(&conn, &chain).unwrap().broken.is_none(), "the chain verifies");
-        ledger::records(&conn, &chain).unwrap().into_iter().filter(|r| prefix.iter().any(|p| r.1.starts_with(p))).map(|r| (r.1, r.3)).collect()
+        assert!(
+            ledger::verify(&conn, &chain).unwrap().broken.is_none(),
+            "the chain verifies"
+        );
+        ledger::records(&conn, &chain)
+            .unwrap()
+            .into_iter()
+            .filter(|r| prefix.iter().any(|p| r.1.starts_with(p)))
+            .map(|r| (r.1, r.3))
+            .collect()
     }
 
     /// No login's secret and nothing a device answered is in a body.
     fn holds_no_canary(records: &[(String, serde_json::Value)], canaries: &[&str]) {
-        let text = records.iter().map(|r| r.1.to_string()).collect::<Vec<_>>().join("\n");
+        let text = records
+            .iter()
+            .map(|r| r.1.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         for c in canaries {
             assert!(!text.contains(c), "{c} is in the ledger: {text}");
         }
@@ -1993,29 +2483,76 @@ mod ledger_tests {
         let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         let options = CrawlOptions {
-            filter: DiscoveryFilter { subnets: vec![parse_cidr("127.31.1.0/24").unwrap()], ..Default::default() },
+            filter: DiscoveryFilter {
+                subnets: vec![parse_cidr("127.31.1.0/24").unwrap()],
+                ..Default::default()
+            },
             max_hops: 0,
-            ssh: SshOptions { port: sim.port(), ..SshOptions::default() },
+            ssh: SshOptions {
+                port: sim.port(),
+                ..SshOptions::default()
+            },
             ..CrawlOptions::default()
         };
         let typed = vec!["not-a-real-typed-enable".to_string()];
-        crawl_started(&state, Some("p1"), Some("crawl-1"), "127.31.1.1", Some("cred-1"), &options, &typed).unwrap();
-        assert_eq!(ledger_of(&state, &["crawl."]).len(), 1, "recorded before anything is dialled");
-        let credentials = Credentials { username: "reader".into(), password: Secret::new(PASSWORD), enable_password: Some(Secret::new("not-a-real-typed-enable")) };
+        crawl_started(
+            &state,
+            Some("p1"),
+            Some("crawl-1"),
+            "127.31.1.1",
+            Some("cred-1"),
+            &options,
+            &typed,
+        )
+        .unwrap();
+        assert_eq!(
+            ledger_of(&state, &["crawl."]).len(),
+            1,
+            "recorded before anything is dialled"
+        );
+        let credentials = Credentials {
+            username: "reader".into(),
+            password: Secret::new(PASSWORD),
+            enable_password: Some(Secret::new("not-a-real-typed-enable")),
+        };
         let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
-        let result = crawl_from(&["127.31.1.1".to_string()], credentials, options, Arc::new(std::sync::Mutex::new(HostKeyStore::new())), tx, tokio_util::sync::CancellationToken::new()).await;
+        let result = crawl_from(
+            &["127.31.1.1".to_string()],
+            credentials,
+            options,
+            Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+            tx,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
         drain.await.unwrap();
         assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
         let hostname = result.devices[0].hostname.clone();
-        crawl_ended(&state, Some("p1"), Some("crawl-1"), "complete", &result, &typed);
+        crawl_ended(
+            &state,
+            Some("p1"),
+            Some("crawl-1"),
+            "complete",
+            &result,
+            &typed,
+        );
         let records = ledger_of(&state, &["crawl."]);
         let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(kinds, ["crawl.started", "crawl.ended"]);
         assert_eq!(records[0].1["seeds"], "127.31.1.1");
         assert_eq!(records[0].1["login"]["label"], "reader");
-        assert_eq!(records[0].1["workspace"], serde_json::json!(crate::workspaces::UNASSIGNED));
-        assert_eq!((records[1].1["status"].as_str(), records[1].1["devices"].as_u64()), (Some("complete"), Some(1)));
+        assert_eq!(
+            records[0].1["workspace"],
+            serde_json::json!(crate::workspaces::UNASSIGNED)
+        );
+        assert_eq!(
+            (
+                records[1].1["status"].as_str(),
+                records[1].1["devices"].as_u64()
+            ),
+            (Some("complete"), Some(1))
+        );
         holds_no_canary(&records, &[PASSWORD, "not-a-real-typed-enable", &hostname]);
     }
 
@@ -2026,9 +2563,21 @@ mod ledger_tests {
     async fn a_question_to_one_device_is_recorded_before_it_is_asked() {
         let device = crate::mcp::fake_device::FakeDevice::start().await;
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
-        let options = SshOptions { port: device.port, ..SshOptions::default() };
+        let options = SshOptions {
+            port: device.port,
+            ..SshOptions::default()
+        };
         let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-        let session = connect_with_project_logins(&state, "127.0.0.1", "cred-1", options.clone(), Arc::clone(&store), "Get device info").await.unwrap();
+        let session = connect_with_project_logins(
+            &state,
+            "127.0.0.1",
+            "cred-1",
+            options.clone(),
+            Arc::clone(&store),
+            "Get device info",
+        )
+        .await
+        .unwrap();
         session.close().await;
         let records = ledger_of(&state, &["device.", "credential."]);
         let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
@@ -2039,9 +2588,24 @@ mod ledger_tests {
         assert_eq!(records[1].1["target"], "127.0.0.1");
         holds_no_canary(&records, &[crate::mcp::fake_device::PASSWORD]);
 
-        state.db.lock().unwrap().execute_batch("DROP TABLE ledger_body").unwrap();
-        let refused = connect_with_project_logins(&state, "127.0.0.1", "cred-1", options, store, "Get device info").await;
-        let Err(e) = refused else { panic!("a question that cannot be recorded was asked") };
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE ledger_body")
+            .unwrap();
+        let refused = connect_with_project_logins(
+            &state,
+            "127.0.0.1",
+            "cred-1",
+            options,
+            store,
+            "Get device info",
+        )
+        .await;
+        let Err(e) = refused else {
+            panic!("a question that cannot be recorded was asked")
+        };
         assert!(e.starts_with("Nothing was started"), "{e}");
     }
 
@@ -2056,15 +2620,36 @@ mod ledger_tests {
         let options = BackupOptions {
             root: root.path().to_path_buf(),
             kinds: vec![BackupKind::Running],
-            ssh: SshOptions { port: device.port, ..SshOptions::default() },
+            ssh: SshOptions {
+                port: device.port,
+                ..SshOptions::default()
+            },
             ..BackupOptions::default()
         };
-        let targets = vec![BackupTarget { address: "127.0.0.1".into(), name: "SW1".into(), commands: Vec::new(), site: String::new() }];
+        let targets = vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW1".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }];
         backup_started(&state, "p1", &targets, Some("cred-1"), &options, 0, &[]).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
-        let credentials = Credentials { username: "reader".into(), password: Secret::new(PASSWORD), enable_password: None };
-        let run = run_backups(targets, credentials, options, Arc::new(std::sync::Mutex::new(HostKeyStore::new())), "20260101-000000".into(), tx, tokio_util::sync::CancellationToken::new()).await;
+        let credentials = Credentials {
+            username: "reader".into(),
+            password: Secret::new(PASSWORD),
+            enable_password: None,
+        };
+        let run = run_backups(
+            targets,
+            credentials,
+            options,
+            Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+            "20260101-000000".into(),
+            tx,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
         drain.await.unwrap();
         assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
         let config = std::fs::read_to_string(&run.saved[0].path).unwrap();
@@ -2072,11 +2657,32 @@ mod ledger_tests {
         let records = ledger_of(&state, &["backup."]);
         let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(kinds, ["backup.started", "backup.ended"]);
-        assert_eq!(records[0].1["targets"], serde_json::json!(["SW1 (127.0.0.1)"]));
-        assert_eq!(records[0].1["configurations"], serde_json::json!(["running-config"]));
-        assert_eq!((records[1].1["status"].as_str(), records[1].1["saved"].as_u64()), (Some("finished"), Some(1)));
-        let line = config.lines().find(|l| l.trim_start().starts_with("hostname") || l.trim_start().starts_with("interface")).unwrap_or("").trim();
-        assert!(!line.is_empty(), "the capture has a line to look for: {config}");
+        assert_eq!(
+            records[0].1["targets"],
+            serde_json::json!(["SW1 (127.0.0.1)"])
+        );
+        assert_eq!(
+            records[0].1["configurations"],
+            serde_json::json!(["running-config"])
+        );
+        assert_eq!(
+            (
+                records[1].1["status"].as_str(),
+                records[1].1["saved"].as_u64()
+            ),
+            (Some("finished"), Some(1))
+        );
+        let line = config
+            .lines()
+            .find(|l| {
+                l.trim_start().starts_with("hostname") || l.trim_start().starts_with("interface")
+            })
+            .unwrap_or("")
+            .trim();
+        assert!(
+            !line.is_empty(),
+            "the capture has a line to look for: {config}"
+        );
         holds_no_canary(&records, &[PASSWORD, line]);
     }
 
@@ -2087,13 +2693,27 @@ mod ledger_tests {
     fn an_snmp_backup_write_is_recorded_without_its_secrets() {
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         let typed = vec!["not-a-real-sftp-password".to_string()];
-        let write = crate::device_ledger::SnmpWrite { project: Some("p1"), credential_id: "cred-1", address: "192.0.2.10", name: "SW1", configuration: "running-config", server: "192.0.2.50", typed: &typed };
+        let write = crate::device_ledger::SnmpWrite {
+            project: Some("p1"),
+            credential_id: "cred-1",
+            address: "192.0.2.10",
+            name: "SW1",
+            configuration: "running-config",
+            server: "192.0.2.50",
+            typed: &typed,
+        };
         crate::device_ledger::snmp_write(&state, &write).unwrap();
         let records = ledger_of(&state, &["snmp_backup."]);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].1["device"], "SW1");
         assert_eq!(records[0].1["configuration"], "running-config");
         assert_eq!(records[0].1["server"], "192.0.2.50");
-        holds_no_canary(&records, &["not-a-real-sftp-password", crate::mcp::fake_device::PASSWORD]);
+        holds_no_canary(
+            &records,
+            &[
+                "not-a-real-sftp-password",
+                crate::mcp::fake_device::PASSWORD,
+            ],
+        );
     }
 }

@@ -9,6 +9,8 @@
 
 pub mod audit;
 pub mod changes;
+#[cfg(test)]
+pub mod fake_device;
 pub mod forward;
 pub mod investigation_cost;
 pub mod investigations;
@@ -18,14 +20,12 @@ pub mod ledger_file;
 pub mod ledger_sign;
 pub mod ledger_view;
 #[cfg(test)]
-pub mod fake_device;
-pub mod openwrt;
-pub mod project;
-pub mod redact;
-#[cfg(test)]
 pub(crate) mod local_only_tests;
+pub mod openwrt;
 #[cfg(test)]
 mod phase6_tests;
+pub mod project;
+pub mod redact;
 #[cfg(test)]
 pub(crate) mod roundtrip;
 pub mod show;
@@ -57,7 +57,10 @@ pub struct McpState {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Every secret the unlocked vault holds — every project's, every
@@ -67,13 +70,21 @@ pub(crate) fn now_ms() -> i64 {
 /// whichever project is open. Nothing when locked: a locked vault opens no
 /// session either, so no device output can carry one of its secrets.
 pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
-    let Ok(guard) = state.vault_key.lock() else { return redact::Secrets::default() };
-    let Some(vault_key) = guard.as_ref() else { return redact::Secrets::default() };
-    let Ok(conn) = state.db.lock() else { return redact::Secrets::default() };
+    let Ok(guard) = state.vault_key.lock() else {
+        return redact::Secrets::default();
+    };
+    let Some(vault_key) = guard.as_ref() else {
+        return redact::Secrets::default();
+    };
+    let Ok(conn) = state.db.lock() else {
+        return redact::Secrets::default();
+    };
     let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
     let mut values = Vec::new();
     for stored in every {
-        let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else { continue };
+        let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else {
+            continue;
+        };
         let key = &key;
         if let Ok(s) = crate::vault_commands::open_secret(key, &stored.secret) {
             values.push(s);
@@ -106,7 +117,11 @@ pub(crate) struct Raw {
 }
 
 /// The device, the address to dial, and the logins to try, in order.
-type Prepared = (project::Device, String, Vec<(String, corelens_discover::ssh::Credentials)>);
+type Prepared = (
+    project::Device,
+    String,
+    Vec<(String, corelens_discover::ssh::Credentials)>,
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,11 +134,18 @@ struct ShowArgs {
 /// (its provider and model), or the engineer in this window.
 #[derive(Debug, Clone)]
 pub enum Source {
-    Mcp { client: Option<String> },
-    Chat { provider: String, model: String },
+    Mcp {
+        client: Option<String>,
+    },
+    Chat {
+        provider: String,
+        model: String,
+    },
     Operator,
     /// A diagnosis's fix plan, proposing its steps.
-    Diagnose { run: String },
+    Diagnose {
+        run: String,
+    },
 }
 
 impl Source {
@@ -168,7 +190,10 @@ pub struct Host<'a> {
 /// The hostnames discovery found per address in a project, newest first:
 /// what a collection run's prompts showed, and what a crawl named each
 /// device it reached. A drawing may never have been given them.
-pub(crate) fn discovered_names(conn: &rusqlite::Connection, project_id: &str) -> Vec<(String, String)> {
+pub(crate) fn discovered_names(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Ok(mut st) = conn.prepare(
         "SELECT d.host, d.prompt FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id WHERE r.project_id = ?1 ORDER BY d.collected_at DESC LIMIT 5000",
@@ -194,7 +219,11 @@ pub(crate) fn discovered_names(conn: &rusqlite::Connection, project_id: &str) ->
 
 /// The device a call names, the address to dial, and the logins to try:
 /// the device's own first, then the project's.
-pub(crate) fn login_for(state: &AppState, project_id: &str, target: &str) -> Result<Prepared, String> {
+pub(crate) fn login_for(
+    state: &AppState,
+    project_id: &str,
+    target: &str,
+) -> Result<Prepared, String> {
     // The logins below are the open project's; a device of any other is
     // given none of them.
     if open_project(state).as_deref() != Some(project_id) {
@@ -202,26 +231,47 @@ pub(crate) fn login_for(state: &AppState, project_id: &str, target: &str) -> Res
     }
     let (package, names) = {
         let conn = state.db.lock().map_err(db_err)?;
-        let package = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+        let package = db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .ok_or("The project open in Corelens could not be read.")?;
         (package, discovered_names(&conn, project_id))
     };
     let mut all = project::devices(&package.document);
     project::with_discovered_names(&mut all, &names);
     let device = project::resolve(&all, target)?.clone();
-    let address = device.target().ok_or_else(|| format!("{} has no address in the project, so Corelens cannot reach it.", device.label()))?;
+    let address = device.target().ok_or_else(|| {
+        format!(
+            "{} has no address in the project, so Corelens cannot reach it.",
+            device.label()
+        )
+    })?;
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
         return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
     let first = Some(device.field("sshCredentialId").to_string())
         .filter(|c| !c.is_empty() && crate::vault_commands::credential_exists(state, c))
-        .or_else(|| crate::vault_commands::project_login_order(state, &[], None).into_iter().find(|id| crate::vault_commands::credential_exists(state, id)))
-        .ok_or_else(|| format!("No login is saved for {} or for the project, so Corelens cannot log in to it.", device.label()))?;
+        .or_else(|| {
+            crate::vault_commands::project_login_order(state, &[], None)
+                .into_iter()
+                .find(|id| crate::vault_commands::credential_exists(state, id))
+        })
+        .ok_or_else(|| {
+            format!(
+                "No login is saved for {} or for the project, so Corelens cannot log in to it.",
+                device.label()
+            )
+        })?;
     let chain = crate::vault_commands::ssh_login_chain(state, &first)?;
     Ok((device, address, chain))
 }
 
 async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
-    let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
+    let mut raw = Raw {
+        result: Err(String::new()),
+        device: String::new(),
+        address: String::new(),
+        command: String::new(),
+    };
     let args: ShowArgs = match tools::args("run_show_command", arguments) {
         Ok(a) => a,
         Err(e) => {
@@ -233,9 +283,17 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     let state = host.state;
     if let Err(why) = show::precheck(&args.command) {
         let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
-        ledger::note_logged(state, &vault_secrets(state), Some(project_id), "refused", &host.source.describe(), body);
+        ledger::note_logged(
+            state,
+            &vault_secrets(state),
+            Some(project_id),
+            "refused",
+            &host.source.describe(),
+            body,
+        );
     }
-    let prepared = show::precheck(&args.command).and_then(|_| login_for(state, project_id, &args.target));
+    let prepared =
+        show::precheck(&args.command).and_then(|_| login_for(state, project_id, &args.target));
     let (device, address, chain) = match prepared {
         Ok(p) => p,
         Err(e) => {
@@ -254,9 +312,24 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
-        crate::vault_commands::note_use(state, Some(project_id), id, "Claude: read-only show command", &address);
+        crate::vault_commands::note_use(
+            state,
+            Some(project_id),
+            id,
+            "Claude: read-only show command",
+            &address,
+        );
     }
-    let ran = show::run(device.label(), &address, host.ssh_port, &logins, &args.command, Arc::clone(&store), host.templates.as_deref()).await;
+    let ran = show::run(
+        device.label(),
+        &address,
+        host.ssh_port,
+        &logins,
+        &args.command,
+        Arc::clone(&store),
+        host.templates.as_deref(),
+    )
+    .await;
     crate::discovery::persist_host_keys_to(state, &store);
     raw.result = ran.map(|r| r.text);
     raw
@@ -278,38 +351,70 @@ mod vault_wait {
     }
 
     pub(super) fn reached(state: &crate::commands::AppState) {
-        REACHED.lock().unwrap_or_else(|e| e.into_inner()).insert(key(state));
+        REACHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key(state));
     }
 
     /// Forgets a state dropped before this one was made at its address.
     pub(super) fn forget(state: &crate::commands::AppState) {
-        REACHED.lock().unwrap_or_else(|e| e.into_inner()).remove(&key(state));
+        REACHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key(state));
     }
 
     pub(super) fn has_reached(state: &crate::commands::AppState) -> bool {
-        REACHED.lock().unwrap_or_else(|e| e.into_inner()).contains(&key(state))
+        REACHED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key(state))
     }
 }
 
 fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -> Raw {
-    let device = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
+    let device = arguments
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let result = (|| -> Result<String, String> {
         // The vault before the database, as everywhere else, or two calls
         // at once can each hold the lock the other is waiting for.
         // Said only once the vault is found held, just before waiting for
         // it: whatever this read holds then, it holds while it waits.
         #[cfg(test)]
-        if matches!(state.vault_key.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+        if matches!(
+            state.vault_key.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
             vault_wait::reached(state);
         }
         let vault_unlocked = state.vault_key.lock().map(|k| k.is_some()).unwrap_or(false);
         let conn = state.db.lock().map_err(db_err)?;
-        let package = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
-        let backup_root = db::project_settings(&conn, project_id).map_err(db_err)?.get("backupFolder").cloned().map(std::path::PathBuf::from);
-        let ctx = tools::Ctx { conn: &conn, project: &package, backup_root, vault_unlocked };
+        let package = db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .ok_or("The project open in Corelens could not be read.")?;
+        let backup_root = db::project_settings(&conn, project_id)
+            .map_err(db_err)?
+            .get("backupFolder")
+            .cloned()
+            .map(std::path::PathBuf::from);
+        let ctx = tools::Ctx {
+            conn: &conn,
+            project: &package,
+            backup_root,
+            vault_unlocked,
+        };
         tools::run(&ctx, tool, arguments)
     })();
-    Raw { result, device, address: String::new(), command: String::new() }
+    Raw {
+        result,
+        device,
+        address: String::new(),
+        command: String::new(),
+    }
 }
 
 /// Whether a call reaches devices only inside an approved investigation:
@@ -321,17 +426,40 @@ fn needs_investigation(source: &Source) -> bool {
 
 /// The investigation a device-touching call names, admitted for the devices
 /// it would touch.
-fn investigated<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, diagnosis: bool) -> Result<investigations::Ticket<'h>, String> {
+fn investigated<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+    diagnosis: bool,
+) -> Result<investigations::Ticket<'h>, String> {
     let names: Vec<String> = if diagnosis {
-        arguments.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+        arguments
+            .get("targets")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
     } else {
-        arguments.get("target").and_then(Value::as_str).map(|t| vec![t.to_string()]).unwrap_or_default()
+        arguments
+            .get("target")
+            .and_then(Value::as_str)
+            .map(|t| vec![t.to_string()])
+            .unwrap_or_default()
     };
     let labels = {
         let conn = host.state.db.lock().map_err(db_err)?;
-        let package = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+        let package = db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .ok_or("The project open in Corelens could not be read.")?;
         let all = project::devices(&package.document);
-        names.iter().map(|n| project::resolve(&all, n).map(|d| d.label().to_string())).collect::<Result<Vec<_>, _>>()?
+        names
+            .iter()
+            .map(|n| project::resolve(&all, n).map(|d| d.label().to_string()))
+            .collect::<Result<Vec<_>, _>>()?
     };
     investigations::admit(host, project_id, arguments, &labels)
 }
@@ -347,13 +475,29 @@ fn without_investigation(arguments: &Value) -> Value {
 
 /// A diagnosis inside an investigation: its devices (all of them when none
 /// are named), each held to an equal share of the budget left.
-fn diagnosis_inside(ticket: &investigations::Ticket<'_>, arguments: &Value) -> Result<Value, String> {
-    let scope = arguments.get("scope").and_then(Value::as_str).unwrap_or("devices");
+fn diagnosis_inside(
+    ticket: &investigations::Ticket<'_>,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let scope = arguments
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("devices");
     if !matches!(scope, "devices" | "device") {
         return Err(format!("Inside an investigation a diagnosis covers its devices: use scope devices (with targets among {}, or none for all of them).", ticket.devices.join(", ")));
     }
     let mut args = without_investigation(arguments);
-    let targets: Vec<String> = args.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).filter(|t: &Vec<String>| !t.is_empty()).unwrap_or_else(|| ticket.devices.clone());
+    let targets: Vec<String> = args
+        .get("targets")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|t: &Vec<String>| !t.is_empty())
+        .unwrap_or_else(|| ticket.devices.clone());
     let share = ticket.left as usize / targets.len().max(1);
     if share < crate::diagnose::MIN_BUDGET {
         return Err(format!(
@@ -363,7 +507,11 @@ fn diagnosis_inside(ticket: &investigations::Ticket<'_>, arguments: &Value) -> R
             targets.len()
         ));
     }
-    let asked = args.get("budget").and_then(Value::as_u64).map(|b| b as usize).unwrap_or(usize::MAX);
+    let asked = args
+        .get("budget")
+        .and_then(Value::as_u64)
+        .map(|b| b as usize)
+        .unwrap_or(usize::MAX);
     args["scope"] = json!("devices");
     args["targets"] = json!(targets);
     args["budget"] = json!(asked.min(share));
@@ -375,7 +523,17 @@ fn diagnosis_inside(ticket: &investigations::Ticket<'_>, arguments: &Value) -> R
 
 /// The commands the project's newest diagnosis sent.
 fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
-    state.db.lock().ok().and_then(|c| crate::diagnose::store::latest_project(&c, project_id).ok().flatten()).map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum()).unwrap_or(0)
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| {
+            crate::diagnose::store::latest_project(&c, project_id)
+                .ok()
+                .flatten()
+        })
+        .map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum())
+        .unwrap_or(0)
 }
 
 /// One call, start to finish, against what is open when it arrives.
@@ -397,7 +555,12 @@ pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
 /// held by local only through its provider, not by the bridge's switch.
 /// The call then runs against that project, and its answer is handed back
 /// only if the scope still holds when it is done ([`Scope::holds_for`]).
-pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recorded: &(dyn Fn(&str) + Sync)) -> (Outcome, Option<String>) {
+pub async fn execute_traced(
+    host: &Host<'_>,
+    tool: &str,
+    arguments: Value,
+    recorded: &(dyn Fn(&str) + Sync),
+) -> (Outcome, Option<String>) {
     let scope = Scope::now(host.state);
     if matches!(host.source, Source::Mcp { .. }) {
         if let Some(refused) = refused_in(host.state, tool, &scope) {
@@ -412,16 +575,35 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
 
 /// [`execute_traced`] against `scope`, taken when the call arrived, rather
 /// than whatever is open by the time it is read.
-pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, arguments: Value, recorded: &(dyn Fn(&str) + Sync)) -> (Outcome, Option<String>) {
+pub(crate) async fn execute_in(
+    host: &Host<'_>,
+    scope: &Scope,
+    tool: &str,
+    arguments: Value,
+    recorded: &(dyn Fn(&str) + Sync),
+) -> (Outcome, Option<String>) {
     let started = now_ms();
     let mut proposed = None;
     let state = host.state;
     let project_id = scope.project.clone();
-    let device_arg = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
-    (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
+    let device_arg = arguments
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (host.emit)(&Activity {
+        tool: tool.into(),
+        device: device_arg.clone(),
+        running: true,
+        outcome: String::new(),
+    });
     // A tool that reaches a device or proposes something is refused while
     // the application is read-only; the ones that only read are not.
-    let read_only = if crate::licence::DEVICE_TOOLS.contains(&tool) { crate::licence::permit(state, crate::licence::Action::AiTool).err() } else { None };
+    let read_only = if crate::licence::DEVICE_TOOLS.contains(&tool) {
+        crate::licence::permit(state, crate::licence::Action::AiTool).err()
+    } else {
+        None
+    };
     // The investigation the call was part of, for its audit row: the one
     // it proposes, the one it closes, or the one it was admitted under.
     let mut investigation = None;
@@ -491,9 +673,21 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
         now => {
             let (text, why) = dropped_because(&host.source, scope, &now);
             let body = json!({ "tool": tool, "why": why, "workspace": scope.workspace });
-            ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", &host.source.describe(), body);
+            ledger::note_logged(
+                state,
+                &redact::Secrets::default(),
+                scope.project.as_deref(),
+                "refused",
+                &host.source.describe(),
+                body,
+            );
             dropped = true;
-            Raw { result: Err(text.into()), device: raw.device, address: raw.address, command: raw.command }
+            Raw {
+                result: Err(text.into()),
+                device: raw.device,
+                address: raw.address,
+                command: raw.command,
+            }
         }
     };
     let secrets = vault_secrets(state);
@@ -516,7 +710,11 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
         // Each value through the gate on its own first: the rules that know a
         // secret by its keyword begin at the start of a line, which a value
         // inside one line of JSON never is.
-        arguments: redact::gate(&ledger::gated(arguments.clone(), &secrets).to_string(), &secrets).unwrap_or_else(|_| "{withheld}".into()),
+        arguments: redact::gate(
+            &ledger::gated(arguments.clone(), &secrets).to_string(),
+            &secrets,
+        )
+        .unwrap_or_else(|_| "{withheld}".into()),
         device: raw.device.clone(),
         address: raw.address,
         command: raw.command,
@@ -551,8 +749,20 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
             "durationMs": entry.duration_ms,
         }),
     );
-    crate::applog::verbose_with("mcp", || format!("{tool} via {}: {kind}, {} bytes, {} ms", host.source.kind(), entry.bytes, entry.duration_ms));
-    (host.emit)(&Activity { tool: tool.into(), device: raw.device, running: false, outcome: kind.into() });
+    crate::applog::verbose_with("mcp", || {
+        format!(
+            "{tool} via {}: {kind}, {} bytes, {} ms",
+            host.source.kind(),
+            entry.bytes,
+            entry.duration_ms
+        )
+    });
+    (host.emit)(&Activity {
+        tool: tool.into(),
+        device: raw.device,
+        running: false,
+        outcome: kind.into(),
+    });
     (outcome, proposed)
 }
 
@@ -561,7 +771,12 @@ struct AppBackend {
 }
 
 impl Backend for AppBackend {
-    fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+    fn call<'a>(
+        &'a self,
+        tool: &'a str,
+        arguments: Value,
+        client: Option<&'a str>,
+    ) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             let state = self.app.state::<AppState>();
             // The listener is stopped while local only is on; a call that
@@ -581,7 +796,9 @@ impl Backend for AppBackend {
                 emit: &emit,
                 changes: Some(hub.inner()),
                 emit_change: &emit_change,
-                source: Source::Mcp { client: client.map(str::to_string) },
+                source: Source::Mcp {
+                    client: client.map(str::to_string),
+                },
                 app: Some(self.app.clone()),
             };
             bridge_call(&host, tool, arguments).await
@@ -603,18 +820,58 @@ pub(crate) async fn bridge_call(host: &Host<'_>, tool: &str, arguments: Value) -
 fn not_allowed(state: &AppState, open: &Scope, tool: &str) -> Outcome {
     let nothing_open = open.project.is_none();
     if tool == STATUS_TOOL {
-        let text = if nothing_open { corelens_mcp::bridge::STATUS_NOTHING_OPEN } else { corelens_mcp::bridge::STATUS_NOT_ALLOWED };
+        let text = if nothing_open {
+            corelens_mcp::bridge::STATUS_NOTHING_OPEN
+        } else {
+            corelens_mcp::bridge::STATUS_NOT_ALLOWED
+        };
         if let Ok(conn) = state.db.lock() {
-            let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "ok".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
+            let _ = audit::record(
+                &conn,
+                &audit::Entry {
+                    at_ms: now_ms(),
+                    tool: tool.into(),
+                    outcome: "ok".into(),
+                    result: text.into(),
+                    bytes: text.len() as i64,
+                    project_id: open.project.clone(),
+                    ..Default::default()
+                },
+            );
         }
         return Outcome::ok(text);
     }
-    let (text, why) = if nothing_open { (corelens_mcp::bridge::NOTHING_OPEN, "no project is open") } else { (corelens_mcp::bridge::NOT_ALLOWED, "the workspace does not let assistants use Corelens") };
+    let (text, why) = if nothing_open {
+        (corelens_mcp::bridge::NOTHING_OPEN, "no project is open")
+    } else {
+        (
+            corelens_mcp::bridge::NOT_ALLOWED,
+            "the workspace does not let assistants use Corelens",
+        )
+    };
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "refused".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
+        let _ = audit::record(
+            &conn,
+            &audit::Entry {
+                at_ms: now_ms(),
+                tool: tool.into(),
+                outcome: "refused".into(),
+                result: text.into(),
+                bytes: text.len() as i64,
+                project_id: open.project.clone(),
+                ..Default::default()
+            },
+        );
     }
     let body = json!({ "tool": tool, "why": why, "workspace": open.workspace });
-    ledger::note_logged(state, &redact::Secrets::default(), open.project.as_deref(), "refused", "an MCP client", body);
+    ledger::note_logged(
+        state,
+        &redact::Secrets::default(),
+        open.project.as_deref(),
+        "refused",
+        "an MCP client",
+        body,
+    );
     Outcome::error(text)
 }
 
@@ -630,10 +887,21 @@ const STATUS_TOOL: &str = "corelens_status";
 pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) -> usize {
     let dir = corelens_mcp::bridge::endpoint(data_dir).refusals_dir;
     let secrets = vault_secrets(state);
-    let name = |v: &Value| v.as_str().map(|s| s.chars().filter(|c| !c.is_control()).take(corelens_mcp::refusals::MAX_NAME).collect::<String>());
+    let name = |v: &Value| {
+        v.as_str().map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .take(corelens_mcp::refusals::MAX_NAME)
+                .collect::<String>()
+        })
+    };
     let taken = corelens_mcp::refusals::take(&dir, |file| {
         for r in &file.refusals {
-            let why = if r["why"].as_str() == Some(corelens_mcp::refusals::LOCAL_ONLY) { corelens_mcp::refusals::LOCAL_ONLY } else { "not given" };
+            let why = if r["why"].as_str() == Some(corelens_mcp::refusals::LOCAL_ONLY) {
+                corelens_mcp::refusals::LOCAL_ONLY
+            } else {
+                "not given"
+            };
             let mut body = json!({
                 "tool": name(&r["tool"]).unwrap_or_default(),
                 "why": why,
@@ -650,8 +918,16 @@ pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) 
             }
         }
         if file.skipped > 0 {
-            let body = json!({ "file": file.file, "unreadLines": file.skipped, "by": "the --mcp proxy" });
-            if let Err(e) = ledger::note(state, &secrets, None, "refused.unread", ledger::CORELENS, body) {
+            let body =
+                json!({ "file": file.file, "unreadLines": file.skipped, "by": "the --mcp proxy" });
+            if let Err(e) = ledger::note(
+                state,
+                &secrets,
+                None,
+                "refused.unread",
+                ledger::CORELENS,
+                body,
+            ) {
                 crate::applog::warn("ledger", &e);
                 return false;
             }
@@ -661,7 +937,10 @@ pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) 
     match taken {
         Ok(n) => n,
         Err(e) => {
-            crate::applog::warn("mcp", &format!("the proxies' refusals could not be read: {e}"));
+            crate::applog::warn(
+                "mcp",
+                &format!("the proxies' refusals could not be read: {e}"),
+            );
             0
         }
     }
@@ -676,7 +955,9 @@ async fn start(app: &AppHandle) -> Result<(), String> {
     }
     let endpoint = corelens_mcp::bridge::endpoint(&db::data_dir());
     let backend: Arc<dyn Backend> = Arc::new(AppBackend { app: app.clone() });
-    let result = corelens_mcp::bridge::listen(endpoint, backend).await.map_err(|e| format!("The AI bridge could not start: {e}"));
+    let result = corelens_mcp::bridge::listen(endpoint, backend)
+        .await
+        .map_err(|e| format!("The AI bridge could not start: {e}"));
     let error = result.as_ref().err().cloned();
     if let Ok(l) = result {
         *slot = Some(l);
@@ -714,16 +995,39 @@ impl Scope {
     /// holds it, read by the project, so the two always belong to each
     /// other, a move made a moment ago included.
     pub fn now(state: &AppState) -> Scope {
-        let project = state.open_project.lock().ok().and_then(|p| p.clone()).filter(|p| !p.trim().is_empty());
+        let project = state
+            .open_project
+            .lock()
+            .ok()
+            .and_then(|p| p.clone())
+            .filter(|p| !p.trim().is_empty());
         let Ok(conn) = state.db.lock() else {
             // An unreadable database counts as local only and keeps
             // assistants out: nothing goes out for want of reading a switch.
-            return Scope { project, workspace: None, local_only: crate::ai::LocalOnly { app: true, workspace: true }, mcp_allowed: false };
+            return Scope {
+                project,
+                workspace: None,
+                local_only: crate::ai::LocalOnly {
+                    app: true,
+                    workspace: true,
+                },
+                mcp_allowed: false,
+            };
         };
-        let workspace = project.as_deref().and_then(|p| crate::workspaces::workspace_of(&conn, p).ok().flatten());
+        let workspace = project
+            .as_deref()
+            .and_then(|p| crate::workspaces::workspace_of(&conn, p).ok().flatten());
         let local_only = crate::ai::local_only_in(&conn, workspace.as_deref());
-        let mcp_allowed = workspace.as_deref().is_some_and(|w| crate::workspace_settings::is_on(&conn, w, crate::workspace_settings::MCP_ALLOWED).unwrap_or(false));
-        Scope { project, workspace, local_only, mcp_allowed }
+        let mcp_allowed = workspace.as_deref().is_some_and(|w| {
+            crate::workspace_settings::is_on(&conn, w, crate::workspace_settings::MCP_ALLOWED)
+                .unwrap_or(false)
+        });
+        Scope {
+            project,
+            workspace,
+            local_only,
+            mcp_allowed,
+        }
     }
 
     /// Whether a call begun under `then` may hand back what it found now:
@@ -731,7 +1035,9 @@ impl Scope {
     /// turned on nor off; over the bridge, the workspace still letting
     /// assistants in as well. The chat is not held by that switch.
     pub fn holds_for(&self, then: &Scope, source: &Source) -> bool {
-        let same = self.project == then.project && self.workspace == then.workspace && self.local_only.on() == then.local_only.on();
+        let same = self.project == then.project
+            && self.workspace == then.workspace
+            && self.local_only.on() == then.local_only.on();
         match source {
             Source::Mcp { .. } => same && self.mcp_allowed == then.mcp_allowed,
             _ => same,
@@ -745,7 +1051,10 @@ fn dropped_because(source: &Source, then: &Scope, now: &Scope) -> (&'static str,
     let bridge = matches!(source, Source::Mcp { .. });
     let moved = now.project != then.project || now.workspace != then.workspace;
     if moved && bridge {
-        (corelens_mcp::bridge::OPEN_CHANGED, "what is open changed during the call")
+        (
+            corelens_mcp::bridge::OPEN_CHANGED,
+            "what is open changed during the call",
+        )
     } else if now.project != then.project {
         ("Refused: the project open in Corelens changed while this call ran, so its result was dropped. Ask again in the project open now.", "what is open changed during the call")
     } else if now.workspace != then.workspace {
@@ -757,7 +1066,10 @@ fn dropped_because(source: &Source, then: &Scope, now: &Scope) -> (&'static str,
     } else if then.local_only.on() {
         ("Refused: local only was turned off while this call ran, so its result was dropped. Ask again.", "local only was turned off during the call")
     } else if bridge {
-        (corelens_mcp::bridge::OPEN_CHANGED, "what is open changed during the call")
+        (
+            corelens_mcp::bridge::OPEN_CHANGED,
+            "what is open changed during the call",
+        )
     } else {
         ("Refused: what is open in Corelens changed while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
     }
@@ -781,10 +1093,27 @@ fn refused_in(state: &AppState, tool: &str, scope: &Scope) -> Option<Outcome> {
         return None;
     }
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "refused".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: scope.project.clone(), ..Default::default() });
+        let _ = audit::record(
+            &conn,
+            &audit::Entry {
+                at_ms: now_ms(),
+                tool: tool.into(),
+                outcome: "refused".into(),
+                result: corelens_mcp::bridge::LOCAL_ONLY.into(),
+                project_id: scope.project.clone(),
+                ..Default::default()
+            },
+        );
     }
     let body = json!({ "tool": tool, "why": "local only is on" });
-    ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", "an MCP client", body);
+    ledger::note_logged(
+        state,
+        &redact::Secrets::default(),
+        scope.project.as_deref(),
+        "refused",
+        "an MCP client",
+        body,
+    );
     Some(Outcome::error(corelens_mcp::bridge::LOCAL_ONLY))
 }
 
@@ -796,7 +1125,9 @@ static LOCAL_ONLY_SWITCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Taken first, before any other lock, by everything that may change
 /// local only for the open project.
 pub(crate) fn local_only_switching() -> std::sync::MutexGuard<'static, ()> {
-    LOCAL_ONLY_SWITCHING.lock().unwrap_or_else(|e| e.into_inner())
+    LOCAL_ONLY_SWITCHING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// What changed local only, or may have.
@@ -820,12 +1151,19 @@ fn mark_local_only(state: &AppState, data_dir: &std::path::Path) -> bool {
     let _marking = MARKING.lock().unwrap_or_else(|e| e.into_inner());
     let on = local_only(state);
     let file = corelens_mcp::bridge::endpoint(data_dir).local_only_file;
-    let _ = if on { std::fs::write(&file, b"local only\n") } else { std::fs::remove_file(&file).or(Ok(())) };
+    let _ = if on {
+        std::fs::write(&file, b"local only\n")
+    } else {
+        std::fs::remove_file(&file).or(Ok(()))
+    };
     on
 }
 
 fn workspace_name(conn: &rusqlite::Connection, id: &str) -> String {
-    conn.query_row("SELECT name FROM workspaces WHERE id = ?1", [id], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "that has been removed".into())
+    conn.query_row("SELECT name FROM workspaces WHERE id = ?1", [id], |r| {
+        r.get::<_, String>(0)
+    })
+    .unwrap_or_else(|_| "that has been removed".into())
 }
 
 /// The row a change of local only is written down as, if it is one.
@@ -835,7 +1173,12 @@ fn workspace_name(conn: &rusqlite::Connection, id: &str) -> String {
 /// a row only where it turns local only on or off, and then one: it names
 /// the workspace, and is kept with that project, so a workspace's name is
 /// never listed in another's activity.
-fn local_only_row(conn: &rusqlite::Connection, cause: Cause, before: &Scope, after: &Scope) -> Option<audit::Entry> {
+fn local_only_row(
+    conn: &rusqlite::Connection,
+    cause: Cause,
+    before: &Scope,
+    after: &Scope,
+) -> Option<audit::Entry> {
     let on = after.local_only.on();
     let effect = if on {
         "the chat uses Ollama on this computer only, and the AI bridge is off and refuses every call."
@@ -853,9 +1196,16 @@ fn local_only_row(conn: &rusqlite::Connection, cause: Cause, before: &Scope, aft
             };
             (None, turned, result)
         }
-        Cause::Workspace if before.local_only.workspace != after.local_only.workspace && after.project.is_some() => {
+        Cause::Workspace
+            if before.local_only.workspace != after.local_only.workspace
+                && after.project.is_some() =>
+        {
             let name = named(&after.workspace).unwrap_or_default();
-            let turned = if after.local_only.workspace { "on" } else { "off" };
+            let turned = if after.local_only.workspace {
+                "on"
+            } else {
+                "off"
+            };
             let result = match (after.local_only.workspace, on) {
                 (true, _) => format!("Local only turned on for workspace {name}: {effect}"),
                 (false, false) => format!("Local only turned off for workspace {name}: {effect}"),
@@ -866,22 +1216,49 @@ fn local_only_row(conn: &rusqlite::Connection, cause: Cause, before: &Scope, aft
         Cause::Opened | Cause::Moved if before.local_only.on() != on => {
             let turned = if on { "on" } else { "off" };
             let result = match (&after.project, cause) {
-                (Some(_), Cause::Moved) => format!("The open project moved to workspace {}, so local only is {turned}: {effect}", named(&after.workspace).unwrap_or_default()),
-                (Some(_), _) => format!("A project of workspace {} opened, so local only is {turned}: {effect}", named(&after.workspace).unwrap_or_default()),
-                (None, _) => format!("A project of workspace {} closed, so local only is {turned}: {effect}", named(&before.workspace).unwrap_or_default()),
+                (Some(_), Cause::Moved) => format!(
+                    "The open project moved to workspace {}, so local only is {turned}: {effect}",
+                    named(&after.workspace).unwrap_or_default()
+                ),
+                (Some(_), _) => format!(
+                    "A project of workspace {} opened, so local only is {turned}: {effect}",
+                    named(&after.workspace).unwrap_or_default()
+                ),
+                (None, _) => format!(
+                    "A project of workspace {} closed, so local only is {turned}: {effect}",
+                    named(&before.workspace).unwrap_or_default()
+                ),
             };
-            (after.project.clone().or_else(|| before.project.clone()), turned, result)
+            (
+                after.project.clone().or_else(|| before.project.clone()),
+                turned,
+                result,
+            )
         }
         _ => return None,
     };
-    Some(audit::Entry { at_ms: now_ms(), project_id, tool: audit::LOCAL_ONLY_TOOL.into(), arguments: arguments.into(), outcome: "ok".into(), result, ..Default::default() })
+    Some(audit::Entry {
+        at_ms: now_ms(),
+        project_id,
+        tool: audit::LOCAL_ONLY_TOOL.into(),
+        arguments: arguments.into(),
+        outcome: "ok".into(),
+        result,
+        ..Default::default()
+    })
 }
 
 /// What follows at once from a change that may have turned local only on
 /// or off: the proxy's marker rewritten, and the change written to the
 /// audit log and the ledger. Says whether local only itself went on or off,
 /// which is when the listener has to follow.
-pub(crate) fn local_only_noted(state: &AppState, data_dir: &std::path::Path, cause: Cause, before: &Scope, after: &Scope) -> bool {
+pub(crate) fn local_only_noted(
+    state: &AppState,
+    data_dir: &std::path::Path,
+    cause: Cause,
+    before: &Scope,
+    after: &Scope,
+) -> bool {
     mark_local_only(state, data_dir);
     let row = state.db.lock().ok().and_then(|c| {
         let row = local_only_row(&c, cause, before, after)?;
@@ -890,7 +1267,14 @@ pub(crate) fn local_only_noted(state: &AppState, data_dir: &std::path::Path, cau
     });
     if let Some(row) = row {
         let body = json!({ "on": after.local_only.on(), "app": after.local_only.app, "workspace": after.workspace, "workspaceOn": after.local_only.workspace, "cause": format!("{cause:?}").to_lowercase(), "osAccount": ledger::os_account() });
-        ledger::note_logged(state, &redact::Secrets::default(), row.project_id.as_deref(), "local_only", "the engineer", body);
+        ledger::note_logged(
+            state,
+            &redact::Secrets::default(),
+            row.project_id.as_deref(),
+            "local_only",
+            "the engineer",
+            body,
+        );
     }
     before.local_only.on() != after.local_only.on()
 }
@@ -902,11 +1286,23 @@ pub fn local_only_followed(app: &AppHandle, cause: Cause, before: &Scope, after:
     // once, the open one or not, so nothing written from now on waits to be
     // sent once local only is turned off again.
     forward::follow_local_only(&app.state::<AppState>());
-    if local_only_noted(&app.state::<AppState>(), &db::data_dir(), cause, before, after) {
+    if local_only_noted(
+        &app.state::<AppState>(),
+        &db::data_dir(),
+        cause,
+        before,
+        after,
+    ) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let backend: Arc<dyn Backend> = Arc::new(AppBackend { app: app.clone() });
-            follow_settings(&app.state::<McpState>(), &app.state::<AppState>(), corelens_mcp::bridge::endpoint(&db::data_dir()), backend).await;
+            follow_settings(
+                &app.state::<McpState>(),
+                &app.state::<AppState>(),
+                corelens_mcp::bridge::endpoint(&db::data_dir()),
+                backend,
+            )
+            .await;
         });
     }
 }
@@ -916,7 +1312,12 @@ pub fn local_only_followed(app: &AppHandle, cause: Cause, before: &Scope, after:
 /// on, whatever else is; listening where its own switch is on and local
 /// only is off. Done under the listener's lock, so however several of
 /// these are interleaved, the last leaves what holds now.
-pub(crate) async fn follow_settings(mcp: &McpState, state: &AppState, endpoint: corelens_mcp::bridge::Endpoint, backend: Arc<dyn Backend>) {
+pub(crate) async fn follow_settings(
+    mcp: &McpState,
+    state: &AppState,
+    endpoint: corelens_mcp::bridge::Endpoint,
+    backend: Arc<dyn Backend>,
+) {
     let mut slot = mcp.listening.lock().await;
     if local_only(state) {
         if let Some(l) = slot.take() {
@@ -925,7 +1326,9 @@ pub(crate) async fn follow_settings(mcp: &McpState, state: &AppState, endpoint: 
         return;
     }
     if slot.is_none() && enabled(state) {
-        let result = corelens_mcp::bridge::listen(endpoint, backend).await.map_err(|e| format!("The AI bridge could not start: {e}"));
+        let result = corelens_mcp::bridge::listen(endpoint, backend)
+            .await
+            .map_err(|e| format!("The AI bridge could not start: {e}"));
         let error = result.as_ref().err().cloned();
         if let Ok(l) = result {
             *slot = Some(l);
@@ -937,7 +1340,14 @@ pub(crate) async fn follow_settings(mcp: &McpState, state: &AppState, endpoint: 
 }
 
 fn enabled(state: &AppState) -> bool {
-    state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).and_then(|s| s.get(SETTING).cloned()).as_deref() == Some("1")
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| db::all_settings(&c).ok())
+        .and_then(|s| s.get(SETTING).cloned())
+        .as_deref()
+        == Some("1")
 }
 
 /// Starts the bridge at launch when it was left on. No project is open
@@ -986,50 +1396,87 @@ pub struct ClientSetup {
 /// order the dropdown lists them. Every client is told the same thing —
 /// start `exe` with `--mcp` over stdio — in its own file format.
 pub fn setup_text(exe: &str) -> Vec<ClientSetup> {
-    let quoted = if exe.contains(' ') { format!("\"{exe}\"") } else { exe.to_string() };
+    let quoted = if exe.contains(' ') {
+        format!("\"{exe}\"")
+    } else {
+        exe.to_string()
+    };
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     // The common `mcpServers` shape (Claude Desktop, Cursor, Windsurf, Gemini CLI).
-    let mcp_servers = pretty(json!({ "mcpServers": { "corelens": { "command": exe, "args": ["--mcp"] } } }));
+    let mcp_servers =
+        pretty(json!({ "mcpServers": { "corelens": { "command": exe, "args": ["--mcp"] } } }));
     // VS Code, Visual Studio and JetBrains read `servers` with a type.
-    let servers = pretty(json!({ "servers": { "corelens": { "type": "stdio", "command": exe, "args": ["--mcp"] } } }));
+    let servers = pretty(
+        json!({ "servers": { "corelens": { "type": "stdio", "command": exe, "args": ["--mcp"] } } }),
+    );
     // VS Code's chat on the Copilot CLI agent reads Copilot's own file
     // (`~/.copilot/mcp-config.json`), not the editor's: `mcpServers`, each
     // entry with a type and the tools it may offer.
-    let copilot_file = pretty(json!({ "mcpServers": { "corelens": { "type": "stdio", "command": exe, "args": ["--mcp"], "tools": ["*"] } } }));
+    let copilot_file = pretty(
+        json!({ "mcpServers": { "corelens": { "type": "stdio", "command": exe, "args": ["--mcp"], "tools": ["*"] } } }),
+    );
     // A JSON string is a valid TOML basic string: the same escapes.
     let toml_exe = serde_json::to_string(exe).unwrap_or_default();
     let setups = [
-        ("claudeCode", format!("claude mcp add --transport stdio --scope user corelens -- {quoted} --mcp")),
+        (
+            "claudeCode",
+            format!("claude mcp add --transport stdio --scope user corelens -- {quoted} --mcp"),
+        ),
         ("claudeDesktop", mcp_servers.clone()),
         ("vscode", servers.clone()),
         ("vscodeCli", copilot_file),
-        ("copilotCli", format!("copilot mcp add corelens -- {quoted} --mcp")),
+        (
+            "copilotCli",
+            format!("copilot mcp add corelens -- {quoted} --mcp"),
+        ),
         ("visualStudio", servers),
-        ("codex", format!("[mcp_servers.corelens]\ncommand = {toml_exe}\nargs = [\"--mcp\"]")),
+        (
+            "codex",
+            format!("[mcp_servers.corelens]\ncommand = {toml_exe}\nargs = [\"--mcp\"]"),
+        ),
         ("cursor", mcp_servers.clone()),
         ("windsurf", mcp_servers.clone()),
         ("gemini", mcp_servers),
         ("other", format!("{quoted} --mcp")),
     ];
-    setups.into_iter().map(|(client, text)| ClientSetup { client, text }).collect()
+    setups
+        .into_iter()
+        .map(|(client, text)| ClientSetup { client, text })
+        .collect()
 }
 
 async fn status_of(app: &AppHandle) -> McpStatus {
     let state = app.state::<AppState>();
     let mcp = app.state::<McpState>();
     let listening = mcp.listening.lock().await.is_some();
-    let executable = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let executable = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let setups = setup_text(&executable);
     let local = local_only(&state);
     let allowed_notice = allowed_notice(&state);
-    McpStatus { enabled: enabled(&state) && !local, local_only: local, listening: listening && !local, error: mcp.error.lock().ok().and_then(|e| e.clone()), executable, setups, allowed_notice }
+    McpStatus {
+        enabled: enabled(&state) && !local,
+        local_only: local,
+        listening: listening && !local,
+        error: mcp.error.lock().ok().and_then(|e| e.clone()),
+        executable,
+        setups,
+        allowed_notice,
+    }
 }
 
 /// The workspaces the notice after an upgrade names: those that let
 /// assistants in, while the notice has not been dismissed.
 fn allowed_notice(state: &AppState) -> Vec<crate::workspaces::Workspace> {
-    let Ok(conn) = state.db.lock() else { return Vec::new() };
-    let pending = db::all_settings(&conn).ok().and_then(|s| s.get(crate::workspace_settings::ALLOWED_NOTICE).cloned()).as_deref() == Some("1");
+    let Ok(conn) = state.db.lock() else {
+        return Vec::new();
+    };
+    let pending = db::all_settings(&conn)
+        .ok()
+        .and_then(|s| s.get(crate::workspace_settings::ALLOWED_NOTICE).cloned())
+        .as_deref()
+        == Some("1");
     if !pending {
         return Vec::new();
     }
@@ -1099,44 +1546,101 @@ pub struct InvestigationsView {
     pub chat_total: Option<investigation_cost::ChatCost>,
 }
 
-fn investigations_view(state: &AppState, hub: &changes::ChangeHub) -> CmdResult<InvestigationsView> {
-    let Some(project) = open_project(state) else { return Ok(InvestigationsView { items: Vec::new(), live: None, waiting: Vec::new(), summaries: Default::default(), chat_total: None }) };
-    let live = investigations::live_now(state, &hub.investigations).filter(|l| l.project_id == project);
+fn investigations_view(
+    state: &AppState,
+    hub: &changes::ChangeHub,
+) -> CmdResult<InvestigationsView> {
+    let Some(project) = open_project(state) else {
+        return Ok(InvestigationsView {
+            items: Vec::new(),
+            live: None,
+            waiting: Vec::new(),
+            summaries: Default::default(),
+            chat_total: None,
+        });
+    };
+    let live =
+        investigations::live_now(state, &hub.investigations).filter(|l| l.project_id == project);
     let (items, summaries, total) = {
         let conn = state.db.lock().map_err(db_err)?;
         let items = investigations::list(&conn, &project, 50).map_err(db_err)?;
-        let summaries = items.iter().map(|i| investigation_cost::summary(&conn, i).map(|s| (i.id.clone(), s))).collect::<rusqlite::Result<_>>().map_err(db_err)?;
-        (items, summaries, investigation_cost::project_total(&conn, &project).map_err(db_err)?)
+        let summaries = items
+            .iter()
+            .map(|i| investigation_cost::summary(&conn, i).map(|s| (i.id.clone(), s)))
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        (
+            items,
+            summaries,
+            investigation_cost::project_total(&conn, &project).map_err(db_err)?,
+        )
     };
-    let waiting = items.iter().filter(|i| i.state == investigations::State::Proposed && hub.investigations.is_waiting(&i.id)).map(|i| i.id.clone()).collect();
-    Ok(InvestigationsView { items, live, waiting, summaries, chat_total: (total.answers > 0).then_some(total) })
+    let waiting = items
+        .iter()
+        .filter(|i| {
+            i.state == investigations::State::Proposed && hub.investigations.is_waiting(&i.id)
+        })
+        .map(|i| i.id.clone())
+        .collect();
+    Ok(InvestigationsView {
+        items,
+        live,
+        waiting,
+        summaries,
+        chat_total: (total.answers > 0).then_some(total),
+    })
 }
 
 #[tauri::command(async)]
-pub fn investigation_list(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>) -> CmdResult<InvestigationsView> {
+pub fn investigation_list(
+    state: State<'_, AppState>,
+    hub: State<'_, changes::ChangeHub>,
+) -> CmdResult<InvestigationsView> {
     investigations_view(&state, &hub)
 }
 
 /// The engineer's decision on a proposed investigation.
 #[tauri::command(async)]
-pub fn investigation_decide(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, id: String, approve: bool, note: Option<String>) -> CmdResult<InvestigationsView> {
+pub fn investigation_decide(
+    state: State<'_, AppState>,
+    hub: State<'_, changes::ChangeHub>,
+    id: String,
+    approve: bool,
+    note: Option<String>,
+) -> CmdResult<InvestigationsView> {
     if approve {
         crate::licence::permit(&state, crate::licence::Action::Investigation)?;
     }
-    hub.investigations.decide(&id, approve, note.as_deref().unwrap_or("").trim())?;
+    hub.investigations
+        .decide(&id, approve, note.as_deref().unwrap_or("").trim())?;
     investigations_view(&state, &hub)
 }
 
 #[tauri::command(async)]
-pub fn investigation_close(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, id: String) -> CmdResult<InvestigationsView> {
+pub fn investigation_close(
+    state: State<'_, AppState>,
+    hub: State<'_, changes::ChangeHub>,
+    id: String,
+) -> CmdResult<InvestigationsView> {
     let project = open_project(&state).ok_or("Open a project first.")?;
-    investigations::close(&state, Some(&hub.investigations), &project, &id, "the engineer")?;
+    investigations::close(
+        &state,
+        Some(&hub.investigations),
+        &project,
+        &id,
+        "the engineer",
+    )?;
     investigations_view(&state, &hub)
 }
 
 /// Starts a live session for the open project: only from the window.
 #[tauri::command(async)]
-pub fn live_session_start(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, devices: Vec<String>, minutes: Option<i64>) -> CmdResult<InvestigationsView> {
+pub fn live_session_start(
+    state: State<'_, AppState>,
+    hub: State<'_, changes::ChangeHub>,
+    devices: Vec<String>,
+    minutes: Option<i64>,
+) -> CmdResult<InvestigationsView> {
     crate::licence::permit(&state, crate::licence::Action::LiveSession)?;
     let project = open_project(&state).ok_or("Open a project first.")?;
     investigations::start_live(&state, &hub.investigations, &project, &devices, minutes)?;
@@ -1144,7 +1648,10 @@ pub fn live_session_start(state: State<'_, AppState>, hub: State<'_, changes::Ch
 }
 
 #[tauri::command(async)]
-pub fn live_session_stop(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>) -> CmdResult<InvestigationsView> {
+pub fn live_session_stop(
+    state: State<'_, AppState>,
+    hub: State<'_, changes::ChangeHub>,
+) -> CmdResult<InvestigationsView> {
     investigations::stop_live(&state, &hub.investigations, "stopped by the engineer");
     investigations_view(&state, &hub)
 }
@@ -1153,11 +1660,17 @@ pub fn live_session_stop(state: State<'_, AppState>, hub: State<'_, changes::Cha
 /// listed: what an assistant ran names that customer's devices.
 /// `all_projects` is refused; clearing every project's stays possible.
 #[tauri::command(async)]
-pub fn mcp_activity(state: State<'_, AppState>, all_projects: bool, limit: Option<i64>) -> CmdResult<Vec<audit::Entry>> {
+pub fn mcp_activity(
+    state: State<'_, AppState>,
+    all_projects: bool,
+    limit: Option<i64>,
+) -> CmdResult<Vec<audit::Entry>> {
     if all_projects {
         return Err("Only the open project's activity is shown.".into());
     }
-    let Some(project) = open_project(&state) else { return Ok(Vec::new()) };
+    let Some(project) = open_project(&state) else {
+        return Ok(Vec::new());
+    };
     let conn = state.db.lock().map_err(db_err)?;
     audit::list(&conn, Some(&project), limit.unwrap_or(200).clamp(1, 5000)).map_err(db_err)
 }
@@ -1170,7 +1683,11 @@ pub fn mcp_clear_activity(state: State<'_, AppState>, all_projects: bool) -> Cmd
 }
 
 fn clear_activity(state: &AppState, all_projects: bool) -> CmdResult<usize> {
-    let project = if all_projects { None } else { open_project(state) };
+    let project = if all_projects {
+        None
+    } else {
+        open_project(state)
+    };
     if !all_projects && project.is_none() {
         return Ok(0);
     }
@@ -1185,7 +1702,10 @@ pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
     let project = open_project(&state).ok_or("Open the project whose record you want first.")?;
     ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
     let conn = state.db.lock().map_err(db_err)?;
-    let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();
+    let name = db::load_project(&conn, &project)
+        .map_err(db_err)?
+        .map(|p| p.meta.name)
+        .unwrap_or_default();
     let entries = audit::list(&conn, Some(&project), 100_000).map_err(db_err)?;
     Ok(audit::change_record(&name, &entries))
 }
@@ -1204,7 +1724,9 @@ pub fn mcp_activity_export(state: State<'_, AppState>, format: String) -> CmdRes
 /// existed carries neither out. Text the gate would withhold is replaced.
 fn activity_export(state: &AppState, format: &str) -> CmdResult<String> {
     if !matches!(format, "jsonl" | "csv") {
-        return Err(format!("The activity exports as jsonl or csv, not {format:?}."));
+        return Err(format!(
+            "The activity exports as jsonl or csv, not {format:?}."
+        ));
     }
     let project = open_project(state).ok_or("Open the project whose activity you want first.")?;
     let secrets = vault_secrets(state);
@@ -1218,26 +1740,51 @@ fn activity_export(state: &AppState, format: &str) -> CmdResult<String> {
         }
     };
     for e in &mut entries {
-        for field in [&mut e.arguments, &mut e.device, &mut e.address, &mut e.command, &mut e.result] {
+        for field in [
+            &mut e.arguments,
+            &mut e.device,
+            &mut e.address,
+            &mut e.command,
+            &mut e.result,
+        ] {
             clean(field);
         }
     }
-    Ok(if format == "csv" { audit::export_csv(&entries) } else { audit::export_jsonl(&entries) })
+    Ok(if format == "csv" {
+        audit::export_csv(&entries)
+    } else {
+        audit::export_jsonl(&entries)
+    })
 }
 
 /// The chains Settings checks and exports: the open project's, if one is
 /// open, and the application's.
 fn ledger_chains(state: &AppState) -> Vec<String> {
-    open_project(state).map(|p| ledger::project_chain(&p)).into_iter().chain([ledger::APP_CHAIN.to_string()]).collect()
+    open_project(state)
+        .map(|p| ledger::project_chain(&p))
+        .into_iter()
+        .chain([ledger::APP_CHAIN.to_string()])
+        .collect()
 }
 
 /// The chains of a scope the Audit page names: the application's; a
 /// project's and the application's; a workspace's projects' and the
 /// application's. With none named, the open project's, if one is open, and
 /// the application's.
-fn scope_chains(state: &AppState, scope: Option<&str>, id: Option<String>) -> CmdResult<Vec<String>> {
-    let Some(kind) = scope else { return Ok(ledger_chains(state)) };
-    let scope = ledger_view::Scope::named(kind, id, open_project(state), crate::commands::open_workspace(state))?;
+fn scope_chains(
+    state: &AppState,
+    scope: Option<&str>,
+    id: Option<String>,
+) -> CmdResult<Vec<String>> {
+    let Some(kind) = scope else {
+        return Ok(ledger_chains(state));
+    };
+    let scope = ledger_view::Scope::named(
+        kind,
+        id,
+        open_project(state),
+        crate::commands::open_workspace(state),
+    )?;
     let conn = state.db.lock().map_err(db_err)?;
     Ok(match scope {
         ledger_view::Scope::App => vec![ledger::APP_CHAIN.to_string()],
@@ -1255,7 +1802,12 @@ fn scope_chains(state: &AppState, scope: Option<&str>, id: Option<String>) -> Cm
 /// fingerprint the person typed, or, with none, against the key this
 /// computer signs with now.
 #[tauri::command(async)]
-pub fn audit_verify(state: State<'_, AppState>, key: Option<String>, scope: Option<String>, id: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
+pub fn audit_verify(
+    state: State<'_, AppState>,
+    key: Option<String>,
+    scope: Option<String>,
+    id: Option<String>,
+) -> CmdResult<ledger_file::AuditCheck> {
     let chains = scope_chains(&state, scope.as_deref(), id)?;
     let conn = state.db.lock().map_err(db_err)?;
     ledger_file::check(&conn, &chains, key.as_deref())
@@ -1268,7 +1820,11 @@ pub fn audit_verify(state: State<'_, AppState>, key: Option<String>, scope: Opti
 /// deleting it erases the content of its records. With `scope` `app`, the
 /// application's chain alone.
 #[tauri::command(async)]
-pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>, scope: Option<String>) -> CmdResult<String> {
+pub fn audit_export(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    scope: Option<String>,
+) -> CmdResult<String> {
     let chains = match (scope.as_deref(), project_id) {
         (Some("app"), _) => vec![ledger::APP_CHAIN.to_string()],
         (Some(other), _) if other != "project" => return Err(format!("The ledger exports a project or the application here, not {other:?}; a workspace has its own export.")),
@@ -1294,17 +1850,50 @@ pub fn audit_records(
     to_ms: Option<i64>,
     limit: Option<i64>,
 ) -> CmdResult<ledger_view::Listing> {
-    let scope = ledger_view::Scope::named(&scope, id, open_project(&state), crate::commands::open_workspace(&state))?;
-    let filter = ledger_view::Filter { kind, device, from_ms, to_ms };
+    let scope = ledger_view::Scope::named(
+        &scope,
+        id,
+        open_project(&state),
+        crate::commands::open_workspace(&state),
+    )?;
+    let filter = ledger_view::Filter {
+        kind,
+        device,
+        from_ms,
+        to_ms,
+    };
     let conn = state.db.lock().map_err(db_err)?;
-    ledger_view::list(&conn, &scope, &filter, limit.unwrap_or(500).clamp(1, 5000) as usize)
+    ledger_view::list(
+        &conn,
+        &scope,
+        &filter,
+        limit.unwrap_or(500).clamp(1, 5000) as usize,
+    )
 }
 
 /// The same records, every one that matches, oldest first, as CSV.
 #[tauri::command(async)]
-pub fn audit_records_csv(state: State<'_, AppState>, scope: String, id: Option<String>, kind: Option<String>, device: Option<String>, from_ms: Option<i64>, to_ms: Option<i64>) -> CmdResult<String> {
-    let scope = ledger_view::Scope::named(&scope, id, open_project(&state), crate::commands::open_workspace(&state))?;
-    let filter = ledger_view::Filter { kind, device, from_ms, to_ms };
+pub fn audit_records_csv(
+    state: State<'_, AppState>,
+    scope: String,
+    id: Option<String>,
+    kind: Option<String>,
+    device: Option<String>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+) -> CmdResult<String> {
+    let scope = ledger_view::Scope::named(
+        &scope,
+        id,
+        open_project(&state),
+        crate::commands::open_workspace(&state),
+    )?;
+    let filter = ledger_view::Filter {
+        kind,
+        device,
+        from_ms,
+        to_ms,
+    };
     let conn = state.db.lock().map_err(db_err)?;
     ledger_view::csv(&conn, &scope, &filter)
 }
@@ -1316,7 +1905,10 @@ pub fn audit_records_csv(state: State<'_, AppState>, scope: String, id: Option<S
 /// header signed where it can be. What deleting a workspace offers to save
 /// first, and the Audit page's export of a workspace.
 #[tauri::command(async)]
-pub fn audit_export_workspace(state: State<'_, AppState>, workspace_id: String) -> CmdResult<String> {
+pub fn audit_export_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<String> {
     ledger_bundle::export_signed(&state, &workspace_id, now_ms())
 }
 
@@ -1326,7 +1918,10 @@ fn export_chains_of(state: &AppState, id: &str) -> CmdResult<Vec<String>> {
     if db::load_project(&conn, id).map_err(db_err)?.is_none() {
         return Err("That project no longer exists.".into());
     }
-    Ok(vec![ledger::project_chain(id), ledger::APP_CHAIN.to_string()])
+    Ok(vec![
+        ledger::project_chain(id),
+        ledger::APP_CHAIN.to_string(),
+    ])
 }
 
 #[cfg(test)]
@@ -1342,23 +1937,58 @@ mod tests {
         {
             let conn = state.db.lock().unwrap();
             let rows = [
-                ("p1", "show running-config", format!("hostname SW1\nenable secret 9 $9$abcdefghijklmnop\nbanner motd ^{}^\n", super::fake_device::PASSWORD)),
-                ("p1", "show version", "Cisco IOS XE, uptime 3 weeks".to_string()),
+                (
+                    "p1",
+                    "show running-config",
+                    format!(
+                        "hostname SW1\nenable secret 9 $9$abcdefghijklmnop\nbanner motd ^{}^\n",
+                        super::fake_device::PASSWORD
+                    ),
+                ),
+                (
+                    "p1",
+                    "show version",
+                    "Cisco IOS XE, uptime 3 weeks".to_string(),
+                ),
                 ("p2", "show version", "OTHER-CUSTOMER".to_string()),
             ];
             for (i, (project, command, result)) in rows.iter().enumerate() {
-                audit::record(&conn, &audit::Entry { at_ms: 1_000 + i as i64, project_id: Some(project.to_string()), tool: "run_show_command".into(), command: command.to_string(), outcome: "ok".into(), result: result.clone(), ..Default::default() }).unwrap();
+                audit::record(
+                    &conn,
+                    &audit::Entry {
+                        at_ms: 1_000 + i as i64,
+                        project_id: Some(project.to_string()),
+                        tool: "run_show_command".into(),
+                        command: command.to_string(),
+                        outcome: "ok".into(),
+                        result: result.clone(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
             }
         }
         for format in ["jsonl", "csv"] {
             let text = activity_export(&state, format).unwrap();
-            assert!(!text.contains("OTHER-CUSTOMER"), "another project's row in {format}: {text}");
-            assert!(!text.contains(super::fake_device::PASSWORD) && !text.contains("$9$abc"), "a secret in {format}: {text}");
-            assert!(text.contains("hostname SW1") && text.contains("Cisco IOS XE, uptime 3 weeks"), "{format}: {text}");
+            assert!(
+                !text.contains("OTHER-CUSTOMER"),
+                "another project's row in {format}: {text}"
+            );
+            assert!(
+                !text.contains(super::fake_device::PASSWORD) && !text.contains("$9$abc"),
+                "a secret in {format}: {text}"
+            );
+            assert!(
+                text.contains("hostname SW1") && text.contains("Cisco IOS XE, uptime 3 weeks"),
+                "{format}: {text}"
+            );
         }
         assert!(activity_export(&state, "xml").is_err());
         *state.open_project.lock().unwrap() = None;
-        assert!(activity_export(&state, "csv").is_err(), "no project open, nothing to export");
+        assert!(
+            activity_export(&state, "csv").is_err(),
+            "no project open, nothing to export"
+        );
     }
 
     /// Clear empties the activity list and nothing else: the ledger's
@@ -1369,22 +1999,71 @@ mod tests {
         let secrets = redact::Secrets::default();
         for i in 0..3 {
             let result = format!("output {i}");
-            audit::record(&state.db.lock().unwrap(), &audit::Entry { at_ms: now_ms(), project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), result: result.clone(), ..Default::default() }).unwrap();
-            ledger::note(&state, &secrets, Some("p1"), "tool.call", "an MCP client", json!({ "tool": "run_show_command", "result": ledger::digest(&result) })).unwrap();
+            audit::record(
+                &state.db.lock().unwrap(),
+                &audit::Entry {
+                    at_ms: now_ms(),
+                    project_id: Some("p1".into()),
+                    tool: "run_show_command".into(),
+                    outcome: "ok".into(),
+                    result: result.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            ledger::note(
+                &state,
+                &secrets,
+                Some("p1"),
+                "tool.call",
+                "an MCP client",
+                json!({ "tool": "run_show_command", "result": ledger::digest(&result) }),
+            )
+            .unwrap();
         }
         let chain = ledger::project_chain("p1");
         let before = ledger::records(&state.db.lock().unwrap(), &chain).unwrap();
         assert_eq!(clear_activity(&state, false).unwrap(), 3);
         let conn = state.db.lock().unwrap();
-        assert!(audit::list(&conn, Some("p1"), 100).unwrap().is_empty(), "the list is empty");
-        assert_eq!(ledger::records(&conn, &chain).unwrap(), before, "the ledger is as it was");
+        assert!(
+            audit::list(&conn, Some("p1"), 100).unwrap().is_empty(),
+            "the list is empty"
+        );
+        assert_eq!(
+            ledger::records(&conn, &chain).unwrap(),
+            before,
+            "the ledger is as it was"
+        );
         assert!(ledger::verify(&conn, &chain).unwrap().ok());
         drop(conn);
         // Clearing every project's does the same.
-        ledger::note(&state, &secrets, Some("p1"), "tool.call", "an MCP client", json!({ "tool": "run_show_command" })).unwrap();
-        audit::record(&state.db.lock().unwrap(), &audit::Entry { at_ms: now_ms(), project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), ..Default::default() }).unwrap();
+        ledger::note(
+            &state,
+            &secrets,
+            Some("p1"),
+            "tool.call",
+            "an MCP client",
+            json!({ "tool": "run_show_command" }),
+        )
+        .unwrap();
+        audit::record(
+            &state.db.lock().unwrap(),
+            &audit::Entry {
+                at_ms: now_ms(),
+                project_id: Some("p1".into()),
+                tool: "run_show_command".into(),
+                outcome: "ok".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(clear_activity(&state, true).unwrap(), 1);
-        assert_eq!(ledger::records(&state.db.lock().unwrap(), &chain).unwrap().len(), before.len() + 1);
+        assert_eq!(
+            ledger::records(&state.db.lock().unwrap(), &chain)
+                .unwrap()
+                .len(),
+            before.len() + 1
+        );
     }
 
     /// A flood of tool calls large enough to push the activity list past
@@ -1396,28 +2075,80 @@ mod tests {
         let chain = ledger::project_chain("p1");
         let now = now_ms();
         // A change, a day ago.
-        let kinds = ["change.proposed", "change.shown", "change.decision", "change.push_started", "change.sent", "change.check", "change.confirm", "change.rollback", "change.save"];
+        let kinds = [
+            "change.proposed",
+            "change.shown",
+            "change.decision",
+            "change.push_started",
+            "change.sent",
+            "change.check",
+            "change.confirm",
+            "change.rollback",
+            "change.save",
+        ];
         {
             let conn = state.db.lock().unwrap();
             for k in kinds {
-                ledger::append(&conn, &chain, &ledger::Record { at_ms: now - 86_400_000, kind: k.into(), project_id: Some("p1".into()), actor: ledger::CORELENS.into(), body: json!({ "device": "SW1" }) }).unwrap();
+                ledger::append(
+                    &conn,
+                    &chain,
+                    &ledger::Record {
+                        at_ms: now - 86_400_000,
+                        kind: k.into(),
+                        project_id: Some("p1".into()),
+                        actor: ledger::CORELENS.into(),
+                        body: json!({ "device": "SW1" }),
+                    },
+                )
+                .unwrap();
             }
             // Then 10,000 calls, each with a large reply, as the bridge
             // records them: a row in the list, then pruned; a record in the
             // ledger.
             let big = "x".repeat(8 * 1024);
             for i in 0..10_000i64 {
-                audit::record(&conn, &audit::Entry { at_ms: now - 10_000 + i, project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), result: big.clone(), ..Default::default() }).unwrap();
+                audit::record(
+                    &conn,
+                    &audit::Entry {
+                        at_ms: now - 10_000 + i,
+                        project_id: Some("p1".into()),
+                        tool: "run_show_command".into(),
+                        outcome: "ok".into(),
+                        result: big.clone(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
                 if i % 1_000 == 0 {
                     audit::prune(&conn, now).unwrap();
                 }
-                ledger::append(&conn, &chain, &ledger::Record { at_ms: now - 10_000 + i, kind: "tool.call".into(), project_id: Some("p1".into()), actor: "an MCP client".into(), body: json!({ "result": ledger::digest(&big) }) }).unwrap();
+                ledger::append(
+                    &conn,
+                    &chain,
+                    &ledger::Record {
+                        at_ms: now - 10_000 + i,
+                        kind: "tool.call".into(),
+                        project_id: Some("p1".into()),
+                        actor: "an MCP client".into(),
+                        body: json!({ "result": ledger::digest(&big) }),
+                    },
+                )
+                .unwrap();
             }
             audit::prune(&conn, now).unwrap();
-            let listed: i64 = conn.query_row("SELECT count(*) FROM mcp_audit", [], |r| r.get(0)).unwrap();
-            assert!(listed < 10_000, "the activity list was cut to its size: {listed}");
+            let listed: i64 = conn
+                .query_row("SELECT count(*) FROM mcp_audit", [], |r| r.get(0))
+                .unwrap();
+            assert!(
+                listed < 10_000,
+                "the activity list was cut to its size: {listed}"
+            );
         }
-        assert_eq!(ledger_sign::prune(&state, now).unwrap(), ledger_sign::Pruning::Done(vec![]), "nothing is older than the retention");
+        assert_eq!(
+            ledger_sign::prune(&state, now).unwrap(),
+            ledger_sign::Pruning::Done(vec![]),
+            "nothing is older than the retention"
+        );
         let conn = state.db.lock().unwrap();
         let recs = ledger::records(&conn, &chain).unwrap();
         assert_eq!(recs.len(), kinds.len() + 10_000);
@@ -1431,11 +2162,29 @@ mod tests {
     fn a_projects_ledger_is_exported_by_its_id_only_while_it_exists() {
         let state = super::roundtrip::app_state();
         *state.open_project.lock().unwrap() = None;
-        ledger::note(&state, &redact::Secrets::default(), Some("p1"), "note", "test", json!({ "n": 1 })).unwrap();
-        assert_eq!(export_chains_of(&state, "p1").unwrap(), ["project:p1", "app"]);
-        let text = ledger_file::export_signed(&state, &export_chains_of(&state, "p1").unwrap(), now_ms()).unwrap();
-        assert!(text.lines().any(|l| l.contains("\"chain\":\"project:p1\"")), "{text}");
-        assert!(export_chains_of(&state, "gone").unwrap_err().contains("no longer exists"));
+        ledger::note(
+            &state,
+            &redact::Secrets::default(),
+            Some("p1"),
+            "note",
+            "test",
+            json!({ "n": 1 }),
+        )
+        .unwrap();
+        assert_eq!(
+            export_chains_of(&state, "p1").unwrap(),
+            ["project:p1", "app"]
+        );
+        let text =
+            ledger_file::export_signed(&state, &export_chains_of(&state, "p1").unwrap(), now_ms())
+                .unwrap();
+        assert!(
+            text.lines().any(|l| l.contains("\"chain\":\"project:p1\"")),
+            "{text}"
+        );
+        assert!(export_chains_of(&state, "gone")
+            .unwrap_err()
+            .contains("no longer exists"));
     }
 
     /// The Audit page's scopes: the application's chain alone; a project's
@@ -1446,21 +2195,49 @@ mod tests {
         let state = super::roundtrip::app_state();
         let ws = {
             let conn = state.db.lock().unwrap();
-            let ws = crate::workspaces::create(&conn, "Example Corp A").unwrap().id;
+            let ws = crate::workspaces::create(&conn, "Example Corp A")
+                .unwrap()
+                .id;
             crate::workspaces::move_project(&conn, "p1", &ws).unwrap();
             ws
         };
         *state.open_workspace.lock().unwrap() = Some(ws.clone());
         assert_eq!(scope_chains(&state, Some("app"), None).unwrap(), ["app"]);
-        assert_eq!(scope_chains(&state, Some("project"), None).unwrap(), ["project:p1", "app"]);
-        assert_eq!(scope_chains(&state, Some("workspace"), Some(ws.clone())).unwrap(), ["project:p1", "app"]);
-        assert_eq!(scope_chains(&state, Some("workspace"), None).unwrap(), ["project:p1", "app"], "the open project's workspace");
-        assert_eq!(scope_chains(&state, Some("workspace"), Some(crate::workspaces::UNASSIGNED.into())).unwrap(), ["app"], "Unassigned holds no project now");
-        assert_eq!(scope_chains(&state, None, None).unwrap(), ["project:p1", "app"]);
-        assert!(scope_chains(&state, Some("project"), Some("gone".into())).unwrap_err().contains("no longer exists"));
+        assert_eq!(
+            scope_chains(&state, Some("project"), None).unwrap(),
+            ["project:p1", "app"]
+        );
+        assert_eq!(
+            scope_chains(&state, Some("workspace"), Some(ws.clone())).unwrap(),
+            ["project:p1", "app"]
+        );
+        assert_eq!(
+            scope_chains(&state, Some("workspace"), None).unwrap(),
+            ["project:p1", "app"],
+            "the open project's workspace"
+        );
+        assert_eq!(
+            scope_chains(
+                &state,
+                Some("workspace"),
+                Some(crate::workspaces::UNASSIGNED.into())
+            )
+            .unwrap(),
+            ["app"],
+            "Unassigned holds no project now"
+        );
+        assert_eq!(
+            scope_chains(&state, None, None).unwrap(),
+            ["project:p1", "app"]
+        );
+        assert!(scope_chains(&state, Some("project"), Some("gone".into()))
+            .unwrap_err()
+            .contains("no longer exists"));
         assert!(scope_chains(&state, Some("everything"), None).is_err());
         *state.open_project.lock().unwrap() = None;
-        assert!(scope_chains(&state, Some("project"), None).unwrap_err().contains("Open the project"));
+        assert!(scope_chains(&state, Some("project"), None)
+            .unwrap_err()
+            .contains("Open the project"));
     }
 
     /// A login is used only for the project open in the window. A task
@@ -1471,7 +2248,10 @@ mod tests {
     #[test]
     fn a_device_of_a_project_that_is_not_open_is_offered_no_login() {
         let state = super::roundtrip::app_state();
-        assert!(login_for(&state, "p1", "SW1").is_ok(), "the open project's device has its login");
+        assert!(
+            login_for(&state, "p1", "SW1").is_ok(),
+            "the open project's device has its login"
+        );
         {
             let conn = state.db.lock().unwrap();
             let mut other = db::load_project(&conn, "p1").unwrap().unwrap();
@@ -1483,7 +2263,9 @@ mod tests {
             db::save_credential(&conn, "p2", &theirs, 1).unwrap();
         }
         *state.open_project.lock().unwrap() = Some("p2".into());
-        let Err(err) = login_for(&state, "p1", "SW1") else { panic!("no login for a project that is not open") };
+        let Err(err) = login_for(&state, "p1", "SW1") else {
+            panic!("no login for a project that is not open")
+        };
         assert!(err.contains("other than the one that is open"), "{err}");
     }
 
@@ -1502,17 +2284,42 @@ mod tests {
             let conn = state.db.lock().unwrap();
             let w = crate::workspaces::create(&conn, "Example Co").unwrap().id;
             crate::workspaces::move_project(&conn, "p1", &w).unwrap();
-            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new(), workspace_key: None };
+            let login = db::StoredCredential {
+                id: "cred-shared".into(),
+                label: "shared".into(),
+                kind: "ssh".into(),
+                username: "reader".into(),
+                secret: (sealed.nonce, sealed.ciphertext),
+                extra: None,
+                detail: String::new(),
+                workspace_key: None,
+            };
             db::save_credential_of(&conn, &db::LoginOwner::Workspace(w), &login, 1).unwrap();
         }
-        assert!(vault_secrets(&state).values().any(|v| v == SHARED), "the workspace's login is among the secrets");
+        assert!(
+            vault_secrets(&state).values().any(|v| v == SHARED),
+            "the workspace's login is among the secrets"
+        );
 
         let emit = |_: &Activity| {};
         let emit_change = |_: &changes::Change| {};
-        let host = Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host {
+            state: &state,
+            templates: None,
+            ssh_port: 22,
+            emit: &emit,
+            changes: None,
+            emit_change: &emit_change,
+            source: Source::Operator,
+            app: None,
+        };
         let outcome = tauri::async_runtime::block_on(execute(&host, "list_devices", json!({})));
         assert!(!outcome.text.contains(SHARED), "{}", outcome.text);
-        assert!(outcome.text.contains("SW1"), "the tool still answers: {}", outcome.text);
+        assert!(
+            outcome.text.contains("SW1"),
+            "the tool still answers: {}",
+            outcome.text
+        );
     }
 
     /// The app state with p1 in workspace A, which lets assistants in, and
@@ -1521,7 +2328,13 @@ mod tests {
         let conn = state.db.lock().unwrap();
         let a = crate::workspaces::create(&conn, "Example Corp").unwrap().id;
         let b = crate::workspaces::create(&conn, "Other Org").unwrap().id;
-        crate::workspace_settings::set(&conn, &a, crate::workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
+        crate::workspace_settings::set(
+            &conn,
+            &a,
+            crate::workspace_settings::MCP_ALLOWED,
+            Some("1"),
+        )
+        .unwrap();
         crate::workspaces::move_project(&conn, "p1", &a).unwrap();
         let mut other = db::load_project(&conn, "p1").unwrap().unwrap();
         other.meta.id = "p2".into();
@@ -1537,13 +2350,26 @@ mod tests {
     fn over_bridge(state: &AppState, tool: &str) -> Outcome {
         let emit = |_: &Activity| {};
         let emit_change = |_: &changes::Change| {};
-        let host = Host { state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Mcp { client: Some("test".into()) }, app: None };
+        let host = Host {
+            state,
+            templates: None,
+            ssh_port: 22,
+            emit: &emit,
+            changes: None,
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("test".into()),
+            },
+            app: None,
+        };
         tauri::async_runtime::block_on(bridge_call(&host, tool, json!({})))
     }
 
     /// The newest row of the activity list.
     fn last_row(state: &AppState) -> audit::Entry {
-        audit::list(&state.db.lock().unwrap(), None, 1).unwrap().remove(0)
+        audit::list(&state.db.lock().unwrap(), None, 1)
+            .unwrap()
+            .remove(0)
     }
 
     /// An assistant set up while a project of A is open is refused once a
@@ -1558,29 +2384,85 @@ mod tests {
 
         open(&state, Some("p1"));
         let devices = over_bridge(&state, "list_devices");
-        assert!(!devices.is_error && devices.text.contains("SW1"), "{}", devices.text);
+        assert!(
+            !devices.is_error && devices.text.contains("SW1"),
+            "{}",
+            devices.text
+        );
 
         open(&state, Some("p2"));
-        for tool in ["list_devices", "get_device", "get_topology", "search", "run_show_command", "propose_config_change", "propose_investigation"] {
+        for tool in [
+            "list_devices",
+            "get_device",
+            "get_topology",
+            "search",
+            "run_show_command",
+            "propose_config_change",
+            "propose_investigation",
+        ] {
             let out = over_bridge(&state, tool);
-            assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOT_ALLOWED), "{tool}");
+            assert_eq!(
+                out,
+                Outcome::error(corelens_mcp::bridge::NOT_ALLOWED),
+                "{tool}"
+            );
             let row = last_row(&state);
-            assert_eq!((row.tool.as_str(), row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (tool, Some("p2"), "refused", corelens_mcp::bridge::NOT_ALLOWED));
+            assert_eq!(
+                (
+                    row.tool.as_str(),
+                    row.project_id.as_deref(),
+                    row.outcome.as_str(),
+                    row.result.as_str()
+                ),
+                (
+                    tool,
+                    Some("p2"),
+                    "refused",
+                    corelens_mcp::bridge::NOT_ALLOWED
+                )
+            );
         }
         let status = over_bridge(&state, "corelens_status");
-        assert_eq!(status, Outcome::ok(corelens_mcp::bridge::STATUS_NOT_ALLOWED));
-        assert!(!status.text.contains("Second fixture project") && !status.text.contains("Other Org") && !status.text.contains("SW1"), "{}", status.text);
-        assert_eq!(last_row(&state).tool, "corelens_status", "the status is written down as well");
-        let refusals: Vec<Value> = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p2")).unwrap().into_iter().filter(|r| r.1 == "refused").map(|r| r.3).collect();
+        assert_eq!(
+            status,
+            Outcome::ok(corelens_mcp::bridge::STATUS_NOT_ALLOWED)
+        );
+        assert!(
+            !status.text.contains("Second fixture project")
+                && !status.text.contains("Other Org")
+                && !status.text.contains("SW1"),
+            "{}",
+            status.text
+        );
+        assert_eq!(
+            last_row(&state).tool,
+            "corelens_status",
+            "the status is written down as well"
+        );
+        let refusals: Vec<Value> =
+            ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p2"))
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.1 == "refused")
+                .map(|r| r.3)
+                .collect();
         assert_eq!(refusals.len(), 7, "{refusals:?}");
         assert_eq!(refusals[0]["workspace"], json!(b));
         assert_eq!(refusals[0]["tool"], "list_devices");
 
         open(&state, Some("p1"));
         let again = over_bridge(&state, "list_devices");
-        assert!(!again.is_error && again.text.contains("SW1"), "allowed again in A: {}", again.text);
+        assert!(
+            !again.is_error && again.text.contains("SW1"),
+            "allowed again in A: {}",
+            again.text
+        );
         let status = over_bridge(&state, "corelens_status");
-        assert!(!status.is_error && status.text.contains("Example project"), "A's status is A's: {}", status.text);
+        assert!(
+            !status.is_error && status.text.contains("Example project"),
+            "A's status is A's: {}",
+            status.text
+        );
     }
 
     /// On the start screen no workspace is open, so nothing is allowed:
@@ -1593,9 +2475,19 @@ mod tests {
         assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOTHING_OPEN));
         let row = last_row(&state);
         assert_eq!((row.project_id, row.outcome.as_str()), (None, "refused"));
-        assert_eq!(over_bridge(&state, "corelens_status"), Outcome::ok(corelens_mcp::bridge::STATUS_NOTHING_OPEN));
-        let refused = ledger::records(&state.db.lock().unwrap(), ledger::APP_CHAIN).unwrap().into_iter().filter(|r| r.1 == "refused").count();
-        assert_eq!(refused, 1, "the start screen's refusal is in the application's chain");
+        assert_eq!(
+            over_bridge(&state, "corelens_status"),
+            Outcome::ok(corelens_mcp::bridge::STATUS_NOTHING_OPEN)
+        );
+        let refused = ledger::records(&state.db.lock().unwrap(), ledger::APP_CHAIN)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.1 == "refused")
+            .count();
+        assert_eq!(
+            refused, 1,
+            "the start screen's refusal is in the application's chain"
+        );
     }
 
     /// A workspace with nothing stored for the switch does not let
@@ -1606,11 +2498,30 @@ mod tests {
         let state = super::roundtrip::app_state();
         {
             let conn = state.db.lock().unwrap();
-            crate::workspace_settings::set(&conn, crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED, None).unwrap();
-            assert!(crate::workspace_settings::settings_of(&conn, crate::workspaces::UNASSIGNED).unwrap().is_empty());
+            crate::workspace_settings::set(
+                &conn,
+                crate::workspaces::UNASSIGNED,
+                crate::workspace_settings::MCP_ALLOWED,
+                None,
+            )
+            .unwrap();
+            assert!(
+                crate::workspace_settings::settings_of(&conn, crate::workspaces::UNASSIGNED)
+                    .unwrap()
+                    .is_empty()
+            );
         }
-        assert_eq!(over_bridge(&state, "list_devices"), Outcome::error(corelens_mcp::bridge::NOT_ALLOWED));
-        crate::workspace_settings::set(&state.db.lock().unwrap(), crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
+        assert_eq!(
+            over_bridge(&state, "list_devices"),
+            Outcome::error(corelens_mcp::bridge::NOT_ALLOWED)
+        );
+        crate::workspace_settings::set(
+            &state.db.lock().unwrap(),
+            crate::workspaces::UNASSIGNED,
+            crate::workspace_settings::MCP_ALLOWED,
+            Some("1"),
+        )
+        .unwrap();
         assert!(!over_bridge(&state, "list_devices").is_error);
     }
 
@@ -1623,7 +2534,19 @@ mod tests {
         open(&state, Some("p2"));
         let emit = |_: &Activity| {};
         let emit_change = |_: &changes::Change| {};
-        let chat = Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Chat { provider: "ollama".into(), model: "m".into() }, app: None };
+        let chat = Host {
+            state: &state,
+            templates: None,
+            ssh_port: 22,
+            emit: &emit,
+            changes: None,
+            emit_change: &emit_change,
+            source: Source::Chat {
+                provider: "ollama".into(),
+                model: "m".into(),
+            },
+            app: None,
+        };
         let out = tauri::async_runtime::block_on(execute(&chat, "list_devices", json!({})));
         assert!(!out.is_error && out.text.contains("SW1"), "{}", out.text);
     }
@@ -1641,45 +2564,120 @@ mod tests {
         let hub = changes::ChangeHub::default();
         let emit = |_: &Activity| {};
         let emit_change = |_: &changes::Change| {};
-        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Mcp { client: Some("t".into()) }, app: None };
-        let allow = |on: bool| crate::workspace_settings::set(&state.db.lock().unwrap(), &a, crate::workspace_settings::MCP_ALLOWED, on.then_some("1")).unwrap();
-        let proposed = || bridge_call(&host, "propose_investigation", json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }));
+        let host = Host {
+            state: &state,
+            templates: None,
+            ssh_port: 9,
+            emit: &emit,
+            changes: Some(&hub),
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("t".into()),
+            },
+            app: None,
+        };
+        let allow = |on: bool| {
+            crate::workspace_settings::set(
+                &state.db.lock().unwrap(),
+                &a,
+                crate::workspace_settings::MCP_ALLOWED,
+                on.then_some("1"),
+            )
+            .unwrap()
+        };
+        let proposed = || {
+            bridge_call(
+                &host,
+                "propose_investigation",
+                json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
+            )
+        };
 
         // Nothing changes: the answer is sent.
         open(&state, Some("p1"));
         let asking = proposed();
         tokio::pin!(asking);
-        let id = crate::test_wait::while_running(&mut asking, "the proposal to wait", || hub.investigations.waiting_ids().first().cloned()).await;
+        let id = crate::test_wait::while_running(&mut asking, "the proposal to wait", || {
+            hub.investigations.waiting_ids().first().cloned()
+        })
+        .await;
         hub.investigations.decide(&id, true, "").unwrap();
         let out = asking.await;
         assert!(!out.is_error, "{}", out.text);
 
         type Switch<'s> = Box<dyn Fn() + 's>;
         let switches: [(&str, Switch, Switch); 3] = [
-            ("the switch turned off", Box::new(|| allow(false)), Box::new(|| allow(true))),
-            ("another project opened", Box::new(|| open(&state, Some("p2"))), Box::new(|| open(&state, Some("p1")))),
+            (
+                "the switch turned off",
+                Box::new(|| allow(false)),
+                Box::new(|| allow(true)),
+            ),
+            (
+                "another project opened",
+                Box::new(|| open(&state, Some("p2"))),
+                Box::new(|| open(&state, Some("p1"))),
+            ),
             (
                 "the project moved",
-                Box::new(|| crate::workspaces::move_project(&state.db.lock().unwrap(), "p1", &b).unwrap()),
-                Box::new(|| crate::workspaces::move_project(&state.db.lock().unwrap(), "p1", &a).unwrap()),
+                Box::new(|| {
+                    crate::workspaces::move_project(&state.db.lock().unwrap(), "p1", &b).unwrap()
+                }),
+                Box::new(|| {
+                    crate::workspaces::move_project(&state.db.lock().unwrap(), "p1", &a).unwrap()
+                }),
             ),
         ];
         for (what, switch, back) in &switches {
             let asking = proposed();
             tokio::pin!(asking);
-            let id = crate::test_wait::while_running(&mut asking, "the proposal to wait", || hub.investigations.waiting_ids().first().cloned()).await;
+            let id = crate::test_wait::while_running(&mut asking, "the proposal to wait", || {
+                hub.investigations.waiting_ids().first().cloned()
+            })
+            .await;
             switch();
             hub.investigations.decide(&id, true, "").unwrap();
             let out = asking.await;
-            assert_eq!(out, Outcome::error(corelens_mcp::bridge::OPEN_CHANGED), "{what}");
+            assert_eq!(
+                out,
+                Outcome::error(corelens_mcp::bridge::OPEN_CHANGED),
+                "{what}"
+            );
             // The call's own row says its answer was refused; it is dated
             // when the call began, so the approval's row comes after it.
-            let row = audit::list(&state.db.lock().unwrap(), None, 50).unwrap().into_iter().find(|e| e.tool == "propose_investigation").unwrap();
-            assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "refused", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
-            let state_of = investigations::get(&state.db.lock().unwrap(), &id).unwrap().unwrap().state;
-            assert_eq!(state_of, investigations::State::Approved, "{what}: the engineer's decision stands");
-            let why = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap().into_iter().rev().find(|r| r.1 == "refused").map(|r| r.3["why"].clone());
-            assert_eq!(why, Some(json!("what is open changed during the call")), "{what}");
+            let row = audit::list(&state.db.lock().unwrap(), None, 50)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.tool == "propose_investigation")
+                .unwrap();
+            assert_eq!(
+                (
+                    row.project_id.as_deref(),
+                    row.outcome.as_str(),
+                    row.result.as_str()
+                ),
+                (Some("p1"), "refused", corelens_mcp::bridge::OPEN_CHANGED),
+                "{what}"
+            );
+            let state_of = investigations::get(&state.db.lock().unwrap(), &id)
+                .unwrap()
+                .unwrap()
+                .state;
+            assert_eq!(
+                state_of,
+                investigations::State::Approved,
+                "{what}: the engineer's decision stands"
+            );
+            let why = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1"))
+                .unwrap()
+                .into_iter()
+                .rev()
+                .find(|r| r.1 == "refused")
+                .map(|r| r.3["why"].clone());
+            assert_eq!(
+                why,
+                Some(json!("what is open changed during the call")),
+                "{what}"
+            );
             back();
         }
     }
@@ -1691,31 +2689,83 @@ mod tests {
     fn the_notice_after_an_upgrade_names_the_workspaces_that_allow_assistants() {
         let state = super::roundtrip::app_state();
         let (a, _) = two_workspaces(&state);
-        let names = |state: &AppState| allowed_notice(state).into_iter().map(|w| w.name).collect::<Vec<_>>();
-        assert!(names(&state).is_empty(), "no notice without the upgrade's mark");
+        let names = |state: &AppState| {
+            allowed_notice(state)
+                .into_iter()
+                .map(|w| w.name)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            names(&state).is_empty(),
+            "no notice without the upgrade's mark"
+        );
         {
             let conn = state.db.lock().unwrap();
             crate::workspace_settings::schema_28(&conn).unwrap();
         }
         assert_eq!(names(&state), ["Unassigned", "Example Corp"]);
-        crate::workspace_settings::set(&state.db.lock().unwrap(), &a, crate::workspace_settings::MCP_ALLOWED, None).unwrap();
+        crate::workspace_settings::set(
+            &state.db.lock().unwrap(),
+            &a,
+            crate::workspace_settings::MCP_ALLOWED,
+            None,
+        )
+        .unwrap();
         assert_eq!(names(&state), ["Unassigned"]);
         dismiss_allowed_notice(&state).unwrap();
         assert!(names(&state).is_empty());
-        assert!(crate::workspace_settings::is_on(&state.db.lock().unwrap(), crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED).unwrap(), "dismissing changes no workspace");
+        assert!(
+            crate::workspace_settings::is_on(
+                &state.db.lock().unwrap(),
+                crate::workspaces::UNASSIGNED,
+                crate::workspace_settings::MCP_ALLOWED
+            )
+            .unwrap(),
+            "dismissing changes no workspace"
+        );
     }
 
     #[test]
     fn the_setup_text_starts_this_executable_with_mcp() {
         const EXE: &str = r"C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe";
         let all = setup_text(EXE);
-        let of = |c: &str| all.iter().find(|x| x.client == c).unwrap_or_else(|| panic!("no setup for {c}")).text.clone();
+        let of = |c: &str| {
+            all.iter()
+                .find(|x| x.client == c)
+                .unwrap_or_else(|| panic!("no setup for {c}"))
+                .text
+                .clone()
+        };
         let ids: Vec<_> = all.iter().map(|x| x.client).collect();
-        assert_eq!(ids, ["claudeCode", "claudeDesktop", "vscode", "vscodeCli", "copilotCli", "visualStudio", "codex", "cursor", "windsurf", "gemini", "other"]);
+        assert_eq!(
+            ids,
+            [
+                "claudeCode",
+                "claudeDesktop",
+                "vscode",
+                "vscodeCli",
+                "copilotCli",
+                "visualStudio",
+                "codex",
+                "cursor",
+                "windsurf",
+                "gemini",
+                "other"
+            ]
+        );
 
-        assert_eq!(of("claudeCode"), r#"claude mcp add --transport stdio --scope user corelens -- "C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe" --mcp"#);
-        assert_eq!(of("copilotCli"), r#"copilot mcp add corelens -- "C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe" --mcp"#);
-        assert_eq!(of("other"), r#""C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe" --mcp"#);
+        assert_eq!(
+            of("claudeCode"),
+            r#"claude mcp add --transport stdio --scope user corelens -- "C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe" --mcp"#
+        );
+        assert_eq!(
+            of("copilotCli"),
+            r#"copilot mcp add corelens -- "C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe" --mcp"#
+        );
+        assert_eq!(
+            of("other"),
+            r#""C:\Program Files\Corelens Desktop AI\corelens-desktop-ai.exe" --mcp"#
+        );
         for c in ["claudeDesktop", "cursor", "windsurf", "gemini"] {
             let v: Value = serde_json::from_str(&of(c)).unwrap();
             assert_eq!(v["mcpServers"]["corelens"]["command"], EXE, "{c}");
@@ -1725,7 +2775,10 @@ mod tests {
         // which is a different shape from the editor's: `mcpServers`, a
         // type, and the tools the server may offer.
         let v: Value = serde_json::from_str(&of("vscodeCli")).unwrap();
-        assert_eq!(v["mcpServers"]["corelens"], json!({ "type": "stdio", "command": EXE, "args": ["--mcp"], "tools": ["*"] }));
+        assert_eq!(
+            v["mcpServers"]["corelens"],
+            json!({ "type": "stdio", "command": EXE, "args": ["--mcp"], "tools": ["*"] })
+        );
         assert!(v.get("servers").is_none());
         for c in ["vscode", "visualStudio"] {
             let v: Value = serde_json::from_str(&of(c)).unwrap();
@@ -1756,21 +2809,43 @@ mod tests {
             std::thread::spawn(move || {
                 let emit = |_: &Activity| {};
                 let emit_change = |_: &changes::Change| {};
-                let host = Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Operator, app: None };
-                tauri::async_runtime::block_on(execute(&host, "get_device", json!({ "target": "SW1" })))
+                let host = Host {
+                    state: &state,
+                    templates: None,
+                    ssh_port: 22,
+                    emit: &emit,
+                    changes: None,
+                    emit_change: &emit_change,
+                    source: Source::Operator,
+                    app: None,
+                };
+                tauri::async_runtime::block_on(execute(
+                    &host,
+                    "get_device",
+                    json!({ "target": "SW1" }),
+                ))
             })
         };
         // Once the call is at the vault, which is held, it waits there.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while !vault_wait::has_reached(&state) {
-            assert!(!call.is_finished(), "the call ended without reaching the vault");
-            assert!(std::time::Instant::now() < deadline, "the call never reached the vault");
+            assert!(
+                !call.is_finished(),
+                "the call ended without reaching the vault"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the call never reached the vault"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let free = state.db.try_lock().is_ok();
         drop(held);
         let outcome = call.join().unwrap();
-        assert!(free, "the call took the database and then waited for the vault");
+        assert!(
+            free,
+            "the call took the database and then waited for the vault"
+        );
         assert!(!outcome.is_error, "{}", outcome.text);
     }
 }

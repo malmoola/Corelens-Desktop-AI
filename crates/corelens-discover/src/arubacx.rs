@@ -28,7 +28,9 @@ pub fn model_of(system: &str) -> Option<String> {
 
 /// `Chassis Serial Nbr : …`.
 pub fn serials_of(system: &str) -> Vec<String> {
-    labelled(system, "Chassis Serial Nbr").map(|s| vec![s.to_string()]).unwrap_or_default()
+    labelled(system, "Chassis Serial Nbr")
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
 }
 
 /// `show lldp neighbor-info detail`: a block per port between
@@ -39,26 +41,58 @@ pub fn serials_of(system: &str) -> Vec<String> {
 /// CX is what earns this `verified`.
 pub fn parse_lldp_neighbor_info_detail(out: &str) -> Vec<Neighbor> {
     let mut found = Vec::new();
-    for block in out.split('\n').collect::<Vec<_>>().split(|l| l.trim_start().starts_with("-----")) {
+    for block in out
+        .split('\n')
+        .collect::<Vec<_>>()
+        .split(|l| l.trim_start().starts_with("-----"))
+    {
         let field = |name: &str| -> Option<String> {
             block.iter().find_map(|l| {
                 let (k, v) = l.split_once(':')?;
-                (k.trim() == name).then(|| v.trim().to_string()).filter(|v| !v.is_empty())
+                (k.trim() == name)
+                    .then(|| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
             })
         };
         let Some(local) = field("Port") else { continue };
-        let name = field("Neighbor Chassis-Name").or_else(|| field("Neighbor System-Name")).unwrap_or_default();
+        let name = field("Neighbor Chassis-Name")
+            .or_else(|| field("Neighbor System-Name"))
+            .unwrap_or_default();
         let chassis = field("Neighbor Chassis-ID").unwrap_or_default();
         if name.is_empty() && chassis.is_empty() {
             continue;
         }
-        let descr = field("Neighbor Chassis-Description").or_else(|| field("Neighbor System-Description"));
-        let caps: Vec<String> = field("Chassis Capabilities Enabled").unwrap_or_default().split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+        let descr =
+            field("Neighbor Chassis-Description").or_else(|| field("Neighbor System-Description"));
+        let caps: Vec<String> = field("Chassis Capabilities Enabled")
+            .unwrap_or_default()
+            .split(',')
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
         let port_desc = field("Neighbor Port-Desc").unwrap_or_default();
         let port_id = field("Neighbor Port-ID").unwrap_or_default();
-        let mut n = crate::arubasw::neighbour_from(&chassis, &name, &local, if port_desc.is_empty() { &port_id } else { &port_desc }, descr.clone(), &caps, Protocol::Lldp);
-        if let Some(ip) = field("Neighbor Management-Address").filter(|a| a.parse::<std::net::IpAddr>().is_ok()) {
-            n.addresses = vec![DeviceAddress { ip, interface: None, is_management: true }];
+        let mut n = crate::arubasw::neighbour_from(
+            &chassis,
+            &name,
+            &local,
+            if port_desc.is_empty() {
+                &port_id
+            } else {
+                &port_desc
+            },
+            descr.clone(),
+            &caps,
+            Protocol::Lldp,
+        );
+        if let Some(ip) =
+            field("Neighbor Management-Address").filter(|a| a.parse::<std::net::IpAddr>().is_ok())
+        {
+            n.addresses = vec![DeviceAddress {
+                ip,
+                interface: None,
+                is_management: true,
+            }];
         }
         n.version = descr;
         found.push(n);
@@ -84,12 +118,18 @@ pub fn parse_mac_address_table(out: &str) -> Vec<MacEntry> {
         if f.len() < 4 {
             continue;
         }
-        let Some(mac) = crate::arp::normalise_mac(f[0]) else { continue };
+        let Some(mac) = crate::arp::normalise_mac(f[0]) else {
+            continue;
+        };
         let kind = f[2].to_ascii_lowercase();
         if kind.contains("static") {
             continue;
         }
-        found.push(MacEntry { mac, port: f[3].to_string(), vlan: Some(f[1].to_string()) });
+        found.push(MacEntry {
+            mac,
+            port: f[3].to_string(),
+            vlan: Some(f[1].to_string()),
+        });
     }
     found
 }
@@ -138,11 +178,25 @@ TTL                            : 120
     fn lldp_neighbours_in_both_layouts() {
         let n = parse_lldp_neighbor_info_detail(LLDP);
         assert_eq!(n.len(), 2, "{n:#?}");
-        assert_eq!((n[0].short_name.as_str(), n[0].local_interface.as_deref(), n[0].remote_interface.as_deref()), ("ap-9999-335-fe", Some("1/1/1"), Some("eth0")));
+        assert_eq!(
+            (
+                n[0].short_name.as_str(),
+                n[0].local_interface.as_deref(),
+                n[0].remote_interface.as_deref()
+            ),
+            ("ap-9999-335-fe", Some("1/1/1"), Some("eth0"))
+        );
         assert_eq!(n[0].addresses[0].ip, "10.252.99.12");
         assert_eq!(n[0].chassis_id.as_deref(), Some("703a0ecd41fe"));
-        assert_eq!((n[1].short_name.as_str(), n[1].remote_interface.as_deref()), ("core-sw", Some("1/1/49")));
-        assert_eq!(n[1].class, crate::types::DeviceClass::Router, "Bridge, Router enabled");
+        assert_eq!(
+            (n[1].short_name.as_str(), n[1].remote_interface.as_deref()),
+            ("core-sw", Some("1/1/49"))
+        );
+        assert_eq!(
+            n[1].class,
+            crate::types::DeviceClass::Router,
+            "Bridge, Router enabled"
+        );
     }
 
     #[test]
@@ -158,7 +212,10 @@ MAC Address          VLAN     Type                      Port
 ";
         let m = parse_mac_address_table(out);
         assert_eq!(m.len(), 2, "{m:?}");
-        assert_eq!((m[0].mac.as_str(), m[0].port.as_str(), m[0].vlan.as_deref()), ("883a30a38680", "lag100", Some("1")));
+        assert_eq!(
+            (m[0].mac.as_str(), m[0].port.as_str(), m[0].vlan.as_deref()),
+            ("883a30a38680", "lag100", Some("1"))
+        );
         assert_eq!(m[1].port, "1/1/30");
     }
 
@@ -170,8 +227,14 @@ MAC Address          VLAN     Type                      Port
 
     #[test]
     fn a_cx_6200_names_its_model_and_serial_and_is_a_switch() {
-        assert_eq!(crate::dialect::family_of(VERSION), crate::dialect::Family::ArubaOsCx);
-        assert_eq!(model_of(SYSTEM).as_deref(), Some("JL727A 6200F 48G CL4 4SFP+370W SWCH"));
+        assert_eq!(
+            crate::dialect::family_of(VERSION),
+            crate::dialect::Family::ArubaOsCx
+        );
+        assert_eq!(
+            model_of(SYSTEM).as_deref(),
+            Some("JL727A 6200F 48G CL4 4SFP+370W SWCH")
+        );
         assert_eq!(serials_of(SYSTEM), ["XX00EXAMPLE"]);
         // An empty label is not a value: `System Contact :` is blank.
         assert_eq!(labelled(SYSTEM, "System Contact"), None);
@@ -179,14 +242,26 @@ MAC Address          VLAN     Type                      Port
         let d = crate::dialect::dialect_for(VERSION);
         assert_eq!(d.identity_commands(), ["show system"]);
         let id = d.identity(VERSION, &[SYSTEM.to_string()]);
-        assert_eq!((id.model.as_deref(), id.serials.as_slice()), (Some("JL727A 6200F 48G CL4 4SFP+370W SWCH"), &["XX00EXAMPLE".to_string()][..]));
-        assert_eq!(crate::classify::classify(id.model.as_deref(), &[], None), crate::types::DeviceClass::Switch);
+        assert_eq!(
+            (id.model.as_deref(), id.serials.as_slice()),
+            (
+                Some("JL727A 6200F 48G CL4 4SFP+370W SWCH"),
+                &["XX00EXAMPLE".to_string()][..]
+            )
+        );
+        assert_eq!(
+            crate::classify::classify(id.model.as_deref(), &[], None),
+            crate::types::DeviceClass::Switch
+        );
         // `show version` alone names nothing, which was the gap.
-        assert_eq!(crate::crawl::serials_in_version(VERSION), Vec::<String>::new());
+        assert_eq!(
+            crate::crawl::serials_in_version(VERSION),
+            Vec::<String>::new()
+        );
     }
 }
 
-// ---------------------------------------------------------------- 
+// ----------------------------------------------------------------
 
 /// `show ip route all-vrfs` (and `show ip route`, `show ipv6 route
 /// all-vrfs`): a prefix line `10.0.0.0/24, vrf default`, then a `via` line
@@ -201,14 +276,33 @@ pub fn parse_routes_by_vrf(out: &str) -> Vec<(String, crate::routes::Route)> {
             if prefix.contains('/') && !prefix.contains(' ') {
                 found.push((
                     rest.trim().to_string(),
-                    crate::routes::Route { family: if prefix.contains(':') { 6 } else { 4 }, prefix: prefix.to_string(), code: String::new(), protocol: String::new(), next_hops: Vec::new(), interface: None, distance: None, metric: None, next_hop_vrf: None, segment_id: None },
+                    crate::routes::Route {
+                        family: if prefix.contains(':') { 6 } else { 4 },
+                        prefix: prefix.to_string(),
+                        code: String::new(),
+                        protocol: String::new(),
+                        next_hops: Vec::new(),
+                        interface: None,
+                        distance: None,
+                        metric: None,
+                        next_hop_vrf: None,
+                        segment_id: None,
+                    },
                 ));
                 continue;
             }
         }
-        let Some(rest) = t.strip_prefix("via") else { continue };
-        let Some((_, r)) = found.last_mut() else { continue };
-        let parts: Vec<&str> = rest.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let Some(rest) = t.strip_prefix("via") else {
+            continue;
+        };
+        let Some((_, r)) = found.last_mut() else {
+            continue;
+        };
+        let parts: Vec<&str> = rest
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
         let Some(hop) = parts.first() else { continue };
         if hop.parse::<std::net::IpAddr>().is_ok() {
             r.next_hops.push(hop.to_string());
@@ -231,7 +325,10 @@ pub fn parse_routes_by_vrf(out: &str) -> Vec<(String, crate::routes::Route)> {
 
 /// Whether a reply is AOS-CX's route listing.
 pub fn is_route_listing(out: &str) -> bool {
-    out.contains("denotes [distance/metric]") || out.lines().any(|l| l.contains(", vrf ") && l.trim().split(',').next().is_some_and(|p| p.contains('/')))
+    out.contains("denotes [distance/metric]")
+        || out.lines().any(|l| {
+            l.contains(", vrf ") && l.trim().split(',').next().is_some_and(|p| p.contains('/'))
+        })
 }
 
 /// One block of `show interface`: an `Interface x is up` or `Aggregate
@@ -261,10 +358,16 @@ pub fn parse_show_interface(out: &str) -> Vec<Port> {
     let mut ports: Vec<Port> = Vec::new();
     for line in out.lines() {
         let t = line.trim();
-        let header = t.strip_prefix("Interface ").or_else(|| t.strip_prefix("Aggregate "));
+        let header = t
+            .strip_prefix("Interface ")
+            .or_else(|| t.strip_prefix("Aggregate "));
         if let Some(h) = header.filter(|_| !line.starts_with(' ')) {
             if let Some((name, state)) = h.split_once(" is ") {
-                ports.push(Port { name: name.trim().to_string(), up: state.trim().starts_with("up"), ..Port::default() });
+                ports.push(Port {
+                    name: name.trim().to_string(),
+                    up: state.trim().starts_with("up"),
+                    ..Port::default()
+                });
                 continue;
             }
         }
@@ -306,7 +409,13 @@ pub fn parse_interfaces(out: &str) -> Vec<crate::interfaces::Interface> {
         .flat_map(|p| {
             p.addresses.into_iter().filter_map(move |a| {
                 let ip = a.split('/').next()?.to_string();
-                ip.parse::<std::net::Ipv4Addr>().ok().map(|_| crate::interfaces::Interface { name: p.name.clone(), address: Some(ip), up: p.up })
+                ip.parse::<std::net::Ipv4Addr>()
+                    .ok()
+                    .map(|_| crate::interfaces::Interface {
+                        name: p.name.clone(),
+                        address: Some(ip),
+                        up: p.up,
+                    })
             })
         })
         .collect()
@@ -317,7 +426,11 @@ pub fn parse_lags(out: &str) -> Vec<crate::etherchannel::PortChannel> {
     parse_show_interface(out)
         .into_iter()
         .filter(|p| !p.members.is_empty())
-        .map(|p| crate::etherchannel::PortChannel { name: p.name, protocol: "LACP".into(), members: p.members })
+        .map(|p| crate::etherchannel::PortChannel {
+            name: p.name,
+            protocol: "LACP".into(),
+            members: p.members,
+        })
         .collect()
 }
 
@@ -329,10 +442,25 @@ pub fn port_vlans(ports: &[Port]) -> Vec<crate::vlans::PortVlans> {
         .filter_map(|p| {
             let mode = p.vlan_mode.as_deref()?;
             Some(if mode == "access" {
-                crate::vlans::PortVlans { port: p.name.clone(), mode: "access".into(), vlan: p.access_vlan, trunk_vlans: Vec::new() }
+                crate::vlans::PortVlans {
+                    port: p.name.clone(),
+                    mode: "access".into(),
+                    vlan: p.access_vlan,
+                    trunk_vlans: Vec::new(),
+                }
             } else {
-                let trunk = p.allowed.as_deref().filter(|a| *a != "all").map(crate::vlans::expand_vlan_list).unwrap_or_default();
-                crate::vlans::PortVlans { port: p.name.clone(), mode: "trunk".into(), vlan: p.native_vlan, trunk_vlans: trunk }
+                let trunk = p
+                    .allowed
+                    .as_deref()
+                    .filter(|a| *a != "all")
+                    .map(crate::vlans::expand_vlan_list)
+                    .unwrap_or_default();
+                crate::vlans::PortVlans {
+                    port: p.name.clone(),
+                    mode: "trunk".into(),
+                    vlan: p.native_vlan,
+                    trunk_vlans: trunk,
+                }
             })
         })
         .collect()
@@ -346,7 +474,13 @@ pub fn port_status(ports: &[Port]) -> Vec<crate::vlans::PortStatus> {
         .map(|p| crate::vlans::PortStatus {
             port: p.name.clone(),
             description: p.description.clone(),
-            status: if !p.admin_up { "disabled".into() } else if p.up { "connected".into() } else { "notconnect".into() },
+            status: if !p.admin_up {
+                "disabled".into()
+            } else if p.up {
+                "connected".into()
+            } else {
+                "notconnect".into()
+            },
             vlan: match p.vlan_mode.as_deref() {
                 Some("access") => p.access_vlan.map(|v| v.to_string()).unwrap_or_default(),
                 Some(_) => "trunk".into(),
@@ -363,7 +497,11 @@ pub fn port_status(ports: &[Port]) -> Vec<crate::vlans::PortStatus> {
 /// interface list wrapping onto lines of its own.
 pub fn parse_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
     let lines: Vec<&str> = out.lines().collect();
-    let Some(h) = lines.iter().position(|l| l.trim_start().starts_with("VLAN") && l.contains("Name") && l.contains("Status")) else { return Vec::new() };
+    let Some(h) = lines.iter().position(|l| {
+        l.trim_start().starts_with("VLAN") && l.contains("Name") && l.contains("Status")
+    }) else {
+        return Vec::new();
+    };
     let at = lines[h].find("Interfaces");
     let mut vlans: Vec<crate::vlans::Vlan> = Vec::new();
     for l in &lines[h + 1..] {
@@ -372,11 +510,26 @@ pub fn parse_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
         }
         let ports_text = at.and_then(|a| l.get(a..)).unwrap_or("").trim();
         let w: Vec<&str> = l.split_whitespace().collect();
-        if let Some(id) = w.first().and_then(|x| x.parse::<u16>().ok()).filter(|_| !l.starts_with(' ')) {
-            vlans.push(crate::vlans::Vlan { id, name: w.get(1).unwrap_or(&"").to_string(), status: w.get(2).unwrap_or(&"").to_string(), ports: Vec::new() });
+        if let Some(id) = w
+            .first()
+            .and_then(|x| x.parse::<u16>().ok())
+            .filter(|_| !l.starts_with(' '))
+        {
+            vlans.push(crate::vlans::Vlan {
+                id,
+                name: w.get(1).unwrap_or(&"").to_string(),
+                status: w.get(2).unwrap_or(&"").to_string(),
+                ports: Vec::new(),
+            });
         }
         if let Some(v) = vlans.last_mut() {
-            v.ports.extend(ports_text.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string));
+            v.ports.extend(
+                ports_text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string),
+            );
         }
     }
     vlans
@@ -390,7 +543,11 @@ pub fn parse_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
 mod learned_from_the_collector {
     macro_rules! ntc {
         ($f:literal) => {
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/templates/tests/aruba_aoscx/", $f))
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../resources/templates/tests/aruba_aoscx/",
+                $f
+            ))
         };
     }
 
@@ -398,32 +555,89 @@ mod learned_from_the_collector {
     fn the_routing_table_and_the_default_route_are_read() {
         let raw = ntc!("show_ip_route_all-vrfs/show_ip_route_all-vrfs.raw");
         let routes = crate::routes::parse_routes(raw);
-        let default = routes.iter().find(|r| r.prefix == "0.0.0.0/0").expect("the default route");
+        let default = routes
+            .iter()
+            .find(|r| r.prefix == "0.0.0.0/0")
+            .expect("the default route");
         assert_eq!(default.next_hops, ["172.25.0.189", "172.25.0.185"]);
-        assert_eq!((default.protocol.as_str(), default.distance, default.metric), ("bgp", Some(20), Some(0)));
-        let connected = routes.iter().find(|r| r.prefix == "10.252.22.128/26").unwrap();
-        assert_eq!((connected.protocol.as_str(), connected.interface.as_deref(), connected.next_hops.len()), ("connected", Some("vlan3564"), 0));
-        assert_eq!(crate::defaultroute::parse_default_route(raw).map(|h| h.to_string()).as_deref(), Some("172.25.0.189"));
-        assert!(super::parse_routes_by_vrf(raw).iter().all(|(vrf, _)| vrf == "default"));
+        assert_eq!(
+            (default.protocol.as_str(), default.distance, default.metric),
+            ("bgp", Some(20), Some(0))
+        );
+        let connected = routes
+            .iter()
+            .find(|r| r.prefix == "10.252.22.128/26")
+            .unwrap();
+        assert_eq!(
+            (
+                connected.protocol.as_str(),
+                connected.interface.as_deref(),
+                connected.next_hops.len()
+            ),
+            ("connected", Some("vlan3564"), 0)
+        );
+        assert_eq!(
+            crate::defaultroute::parse_default_route(raw)
+                .map(|h| h.to_string())
+                .as_deref(),
+            Some("172.25.0.189")
+        );
+        assert!(super::parse_routes_by_vrf(raw)
+            .iter()
+            .all(|(vrf, _)| vrf == "default"));
     }
 
     #[test]
     fn addresses_lags_and_vlans_come_off_show_interface_and_show_vlan() {
         let raw = ntc!("show_interface/show_interface2.raw");
         let i = super::parse_interfaces(raw);
-        assert!(i.iter().any(|x| x.name == "vlan3072" && x.address.as_deref() == Some("10.1.2.1")), "{i:?}");
+        assert!(
+            i.iter()
+                .any(|x| x.name == "vlan3072" && x.address.as_deref() == Some("10.1.2.1")),
+            "{i:?}"
+        );
         let lags = super::parse_lags(raw);
-        assert_eq!(lags.iter().map(|l| (l.name.as_str(), l.members.clone())).collect::<Vec<_>>(), [("lag1", vec!["1/1/51".to_string(), "1/1/52".to_string()])]);
+        assert_eq!(
+            lags.iter()
+                .map(|l| (l.name.as_str(), l.members.clone()))
+                .collect::<Vec<_>>(),
+            [("lag1", vec!["1/1/51".to_string(), "1/1/52".to_string()])]
+        );
         let ports = super::parse_show_interface(raw);
         let pv = super::port_vlans(&ports);
-        assert!(pv.iter().any(|p| p.port == "lag1" && p.mode == "trunk" && p.vlan == Some(666)), "{pv:?}");
+        assert!(
+            pv.iter()
+                .any(|p| p.port == "lag1" && p.mode == "trunk" && p.vlan == Some(666)),
+            "{pv:?}"
+        );
         assert!(pv.iter().any(|p| p.mode == "access" && p.vlan.is_some()));
         let st = super::port_status(&ports);
-        assert_eq!(st.iter().find(|p| p.port == "1/1/1").map(|p| (p.status.as_str(), p.description.as_str())), Some(("connected", "PORT-ACCESS")));
+        assert_eq!(
+            st.iter()
+                .find(|p| p.port == "1/1/1")
+                .map(|p| (p.status.as_str(), p.description.as_str())),
+            Some(("connected", "PORT-ACCESS"))
+        );
         let secondary = super::parse_interfaces(ntc!("show_interface/show_interface4.raw"));
-        assert!(secondary.iter().any(|x| x.address.as_deref() == Some("172.25.2.1")), "a secondary address is an address too");
+        assert!(
+            secondary
+                .iter()
+                .any(|x| x.address.as_deref() == Some("172.25.2.1")),
+            "a secondary address is an address too"
+        );
         let v = super::parse_vlans(ntc!("show_vlan/show_vlan.raw"));
-        assert_eq!((v[0].id, v[0].name.as_str(), v[0].ports.clone()), (1, "DEFAULT_VLAN_1", vec!["1/1/34-1/1/52".to_string()]));
-        assert_eq!(v[1].ports, ["1/1/2-1/1/4", "1/1/6-1/1/8", "1/1/17-1/1/19", "1/1/47-1/1/52"]);
+        assert_eq!(
+            (v[0].id, v[0].name.as_str(), v[0].ports.clone()),
+            (1, "DEFAULT_VLAN_1", vec!["1/1/34-1/1/52".to_string()])
+        );
+        assert_eq!(
+            v[1].ports,
+            [
+                "1/1/2-1/1/4",
+                "1/1/6-1/1/8",
+                "1/1/17-1/1/19",
+                "1/1/47-1/1/52"
+            ]
+        );
     }
 }

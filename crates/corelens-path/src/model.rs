@@ -51,7 +51,11 @@ impl Prefix {
     pub fn new(ip: IpAddr, len: u8) -> Prefix {
         let (v6, b) = bits(ip);
         let len = len.min(width(v6));
-        Prefix { v6, addr: b & mask(len, v6), len }
+        Prefix {
+            v6,
+            addr: b & mask(len, v6),
+            len,
+        }
     }
 
     /// `192.0.2.0/24`, `192.0.2.0/255.255.255.0`, `192.0.2.0 255.255.255.0`,
@@ -66,7 +70,13 @@ impl Prefix {
         let w = width(ip.is_ipv6());
         let len = match len {
             None => w,
-            Some(l) => l.parse::<u8>().ok().filter(|l| *l <= w).or_else(|| if ip.is_ipv4() { mask_len(l) } else { None })?,
+            Some(l) => l.parse::<u8>().ok().filter(|l| *l <= w).or_else(|| {
+                if ip.is_ipv4() {
+                    mask_len(l)
+                } else {
+                    None
+                }
+            })?,
         };
         Some(Prefix::new(ip, len))
     }
@@ -184,7 +194,8 @@ pub fn proto_word(raw: &str) -> String {
         "C" | "connected" | "Connected" | "direct" | "Direct" | "DIRECT" | "connect" => "connected",
         "L" | "local" | "Local" | "LOCAL" => "local",
         "S" | "static" | "Static" | "STATIC" | "S*" => "static",
-        "O" | "IA" | "E1" | "E2" | "N1" | "N2" | "ospf" | "OSPF" | "o" | "O_INTRA" | "O_INTER" | "O_EXT_1" | "O_EXT_2" => "ospf",
+        "O" | "IA" | "E1" | "E2" | "N1" | "N2" | "ospf" | "OSPF" | "o" | "O_INTRA" | "O_INTER"
+        | "O_EXT_1" | "O_EXT_2" => "ospf",
         "B" | "bgp" | "BGP" | "b" | "iBGP" | "eBGP" | "ibgp" | "ebgp" => "bgp",
         "D" | "EX" | "eigrp" | "EIGRP" => "eigrp",
         "R" | "rip" | "RIP" => "rip",
@@ -414,13 +425,21 @@ impl Box_ {
 /// row with a port or a protocol and no address being a service.
 pub fn object_class(r: &Row) -> ObjectClass {
     if let Some(k) = opt(r, "kind") {
-        return if k.to_ascii_lowercase().starts_with("service") { ObjectClass::Service } else { ObjectClass::Address };
+        return if k.to_ascii_lowercase().starts_with("service") {
+            ObjectClass::Service
+        } else {
+            ObjectClass::Address
+        };
     }
     if r.command.contains("service") {
         return ObjectClass::Service;
     }
-    let address = ["host", "network", "range_start", "fqdn"].iter().any(|c| r.get(c).is_some());
-    let service = ["port_op", "port_start", "protocol"].iter().any(|c| r.get(c).is_some());
+    let address = ["host", "network", "range_start", "fqdn"]
+        .iter()
+        .any(|c| r.get(c).is_some());
+    let service = ["port_op", "port_start", "protocol"]
+        .iter()
+        .any(|c| r.get(c).is_some());
     if service && !address {
         ObjectClass::Service
     } else {
@@ -441,7 +460,9 @@ impl Box_ {
     /// The other VRFs this one imports from, and the route-target
     /// that joins them — a VRF whose exports meet this one's imports.
     pub fn leaks_into(&self, vrf: &str) -> Vec<(String, String)> {
-        let Some((imports, _)) = self.vrf_rts.get(vrf) else { return Vec::new() };
+        let Some((imports, _)) = self.vrf_rts.get(vrf) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (other, (_, exports)) in &self.vrf_rts {
             if other == vrf {
@@ -464,13 +485,19 @@ impl Box_ {
 
     /// The interface address on the subnet holding `ip`.
     pub fn addr_on_subnet(&self, ip: IpAddr) -> Option<&Addr> {
-        self.addrs.iter().filter(|a| a.subnet().map(|n| n.contains(ip)).unwrap_or(false)).max_by_key(|a| a.len)
+        self.addrs
+            .iter()
+            .filter(|a| a.subnet().map(|n| n.contains(ip)).unwrap_or(false))
+            .max_by_key(|a| a.len)
     }
 
     /// An address of this box on an interface, for a source address.
     pub fn address_on(&self, iface: &str) -> Option<IpAddr> {
         let k = key(iface);
-        self.addrs.iter().find(|a| a.iface.as_deref().map(key).as_deref() == Some(k.as_str())).map(|a| a.ip)
+        self.addrs
+            .iter()
+            .find(|a| a.iface.as_deref().map(key).as_deref() == Some(k.as_str()))
+            .map(|a| a.ip)
     }
 
     pub fn arp_for(&self, ip: IpAddr) -> Option<&ArpEntry> {
@@ -479,7 +506,12 @@ impl Box_ {
 
     /// Where the MAC table learned a MAC, in the VLAN when one is known.
     pub fn port_for(&self, m: &str, vlan: Option<&str>) -> Option<&MacEntry> {
-        let in_vlan = self.macs.iter().find(|e| e.mac == m && vlan.map(|v| e.vlan.as_deref().map(|x| x == v).unwrap_or(true)).unwrap_or(true));
+        let in_vlan = self.macs.iter().find(|e| {
+            e.mac == m
+                && vlan
+                    .map(|v| e.vlan.as_deref().map(|x| x == v).unwrap_or(true))
+                    .unwrap_or(true)
+        });
         in_vlan.or_else(|| self.macs.iter().find(|e| e.mac == m))
     }
 
@@ -487,7 +519,11 @@ impl Box_ {
     /// several, answers nothing.
     pub fn vlan_of_port(&self, port: &str) -> Option<String> {
         let k = key(port);
-        let mut found = self.vlan_ports.iter().filter(|(_, ports)| ports.contains(&k)).map(|(v, _)| v.clone());
+        let mut found = self
+            .vlan_ports
+            .iter()
+            .filter(|(_, ports)| ports.contains(&k))
+            .map(|(v, _)| v.clone());
         let first = found.next()?;
         found.next().is_none().then_some(first)
     }
@@ -495,7 +531,10 @@ impl Box_ {
     /// Whether the VLAN table says a port is not in a VLAN it
     /// claims to be in (a known VLAN, a port outside it).
     pub fn port_outside_vlan(&self, port: &str, vlan: &str) -> bool {
-        self.vlan_ports.get(vlan).map(|ports| !ports.contains(&key(port))).unwrap_or(false)
+        self.vlan_ports
+            .get(vlan)
+            .map(|ports| !ports.contains(&key(port)))
+            .unwrap_or(false)
     }
 
     /// Whether a port carries a VLAN: a trunk by its allowed list, any port
@@ -507,7 +546,11 @@ impl Box_ {
         if let Some(list) = self.trunk_vlans.get(&k) {
             return Some(vlan_listed(list, vlan));
         }
-        if self.vlan_ports.get(vlan).is_some_and(|ports| ports.contains(&k)) {
+        if self
+            .vlan_ports
+            .get(vlan)
+            .is_some_and(|ports| ports.contains(&k))
+        {
             return Some(true);
         }
         self.vlan_of_port(port).map(|v| v == vlan)
@@ -515,7 +558,9 @@ impl Box_ {
 
     pub fn blocked(&self, port: &str, vlan: Option<&str>) -> bool {
         let k = key(port);
-        self.stp_blocked.iter().any(|(inst, p)| p == &k && (inst.is_none() || vlan.is_none() || inst.as_deref() == vlan))
+        self.stp_blocked.iter().any(|(inst, p)| {
+            p == &k && (inst.is_none() || vlan.is_none() || inst.as_deref() == vlan)
+        })
     }
 
     /// Every key one port goes by on this box: its own, and on an ASA both
@@ -524,7 +569,11 @@ impl Box_ {
     pub fn port_keys(&self, port: &str) -> BTreeSet<String> {
         let k = key(port);
         let mut out = BTreeSet::from([k.clone()]);
-        for (zone, ports) in self.zones.iter().filter(|(z, _)| self.security.contains_key(*z)) {
+        for (zone, ports) in self
+            .zones
+            .iter()
+            .filter(|(z, _)| self.security.contains_key(*z))
+        {
             if key(zone) == k || ports.contains(&k) {
                 out.insert(key(zone));
                 out.extend(ports.iter().cloned());
@@ -536,9 +585,16 @@ impl Box_ {
     /// The zones an interface is in, and the interface's own name — FortiOS
     /// writes interfaces where other vendors write zones.
     pub fn zones_of(&self, iface: Option<&str>) -> Vec<String> {
-        let Some(iface) = iface else { return Vec::new() };
+        let Some(iface) = iface else {
+            return Vec::new();
+        };
         let k = key(iface);
-        let mut out: Vec<String> = self.zones.iter().filter(|(_, ports)| ports.contains(&k)).map(|(z, _)| z.clone()).collect();
+        let mut out: Vec<String> = self
+            .zones
+            .iter()
+            .filter(|(_, ports)| ports.contains(&k))
+            .map(|(z, _)| z.clone())
+            .collect();
         out.push(iface.to_string());
         out
     }
@@ -595,7 +651,9 @@ fn ip(s: &str) -> Option<IpAddr> {
 }
 
 fn opt(r: &Row, c: &str) -> Option<String> {
-    r.get(c).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    r.get(c)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// A list column split on commas and semicolons (never on spaces: a mask
@@ -603,33 +661,58 @@ fn opt(r: &Row, c: &str) -> Option<String> {
 pub fn items(r: &Row, c: &str) -> Vec<String> {
     let Some(v) = r.get(c) else { return Vec::new() };
     let v = v.trim().trim_matches(['[', ']']);
-    v.split([',', ';', '\n']).map(|s| s.trim().trim_matches(['"', '\'']).to_string()).filter(|s| !s.is_empty()).collect()
+    v.split([',', ';', '\n'])
+        .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// A FortiOS rule on internet-service entries in place of addresses
 /// (`internet-service-src enable` and its `…-name`, `…-group`, `…-custom`
 /// lists) — each entry as `isdb:<name>`, which the firewall decides.
 fn internet_service(r: &Row, field: &str) -> Option<Vec<String>> {
-    let on = r.extra.get(field).and_then(|v| v.as_str()).is_some_and(|v| v.eq_ignore_ascii_case("enable"));
+    let on = r
+        .extra
+        .get(field)
+        .and_then(|v| v.as_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case("enable"));
     if !on {
         return None;
     }
     let mut out = Vec::new();
     for suffix in ["name", "group", "custom", "custom_group", "fortiguard"] {
-        for v in r.extra.get(&format!("{field}_{suffix}")).and_then(|v| v.as_array()).into_iter().flatten() {
-            if let Some(n) = v.get("name").and_then(|n| n.as_str()).or_else(|| v.as_str()) {
+        for v in r
+            .extra
+            .get(&format!("{field}_{suffix}"))
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if let Some(n) = v
+                .get("name")
+                .and_then(|n| n.as_str())
+                .or_else(|| v.as_str())
+            {
                 out.push(format!("isdb:{n}"));
             }
         }
     }
-    Some(if out.is_empty() { vec!["isdb:(unnamed)".into()] } else { out })
+    Some(if out.is_empty() {
+        vec!["isdb:(unnamed)".into()]
+    } else {
+        out
+    })
 }
 
 /// An `enabled` column: absent means on.
 fn enabled(v: Option<&str>) -> bool {
     let Some(v) = v else { return true };
     let v = v.trim().to_ascii_lowercase();
-    !(v.starts_with("disabled") || matches!(v.as_str(), "no" | "false" | "disable" | "off" | "0" | "inactive"))
+    !(v.starts_with("disabled")
+        || matches!(
+            v.as_str(),
+            "no" | "false" | "disable" | "off" | "0" | "inactive"
+        ))
 }
 
 /// A VLAN as its number: `VLAN0040`, `vlan 40` and `40` are all `40`.
@@ -646,7 +729,9 @@ fn vlan_word(v: &str) -> String {
 /// Whether a trunk's VLAN list (`10,20,30-32`, `all`, `none`) holds a VLAN.
 /// A list that cannot be read holds nothing.
 fn vlan_listed(list: &str, vlan: &str) -> bool {
-    let Ok(v) = vlan_word(vlan).parse::<u16>() else { return false };
+    let Ok(v) = vlan_word(vlan).parse::<u16>() else {
+        return false;
+    };
     let l = list.trim();
     if l.eq_ignore_ascii_case("all") {
         return true;
@@ -666,7 +751,13 @@ pub fn is_vtep_iface(p: &str) -> bool {
 
 fn real_port(p: &str) -> bool {
     let l = p.trim().to_ascii_lowercase();
-    !(l.is_empty() || l == "cpu" || l.starts_with("router") || l.starts_with("sup-") || l == "drop" || l == "self" || l.starts_with("vlan"))
+    !(l.is_empty()
+        || l == "cpu"
+        || l.starts_with("router")
+        || l.starts_with("sup-")
+        || l == "drop"
+        || l == "self"
+        || l.starts_with("vlan"))
 }
 
 impl Net {
@@ -687,8 +778,18 @@ impl Net {
             }
         }
         for node in graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
-            let mine: Vec<&DeviceIn> = devices.iter().filter(|d| node.device_ids.contains(&d.device_id)).collect();
-            let mut b = Box_ { node_id: node.id.clone(), name: node.name.clone(), os: node.os.clone(), role: node.role.clone(), host: mine.first().map(|d| d.host.clone()).unwrap_or_default(), ..Default::default() };
+            let mine: Vec<&DeviceIn> = devices
+                .iter()
+                .filter(|d| node.device_ids.contains(&d.device_id))
+                .collect();
+            let mut b = Box_ {
+                node_id: node.id.clone(),
+                name: node.name.clone(),
+                os: node.os.clone(),
+                role: node.role.clone(),
+                host: mine.first().map(|d| d.host.clone()).unwrap_or_default(),
+                ..Default::default()
+            };
             for d in &mine {
                 read_device(d, &mut b);
             }
@@ -702,7 +803,11 @@ impl Net {
             if let Some(h) = ip(&b.host) {
                 net.by_ip.entry(h).or_insert(idx);
             }
-            for m in node.macs.iter().chain(node.members.iter().filter_map(|m| m.mac.as_ref())) {
+            for m in node
+                .macs
+                .iter()
+                .chain(node.members.iter().filter_map(|m| m.mac.as_ref()))
+            {
                 if let Some(m) = mac(m) {
                     net.by_mac.entry(m).or_insert(idx);
                 }
@@ -728,7 +833,13 @@ impl Net {
                     b_ports.push(named(y));
                 }
             }
-            net.cables.push(Cable { a: l.a.node.clone(), a_ports, b: l.b.node.clone(), b_ports, inferred: matches!(l.kind, LinkKind::InferredMac | LinkKind::Description) });
+            net.cables.push(Cable {
+                a: l.a.node.clone(),
+                a_ports,
+                b: l.b.node.clone(),
+                b_ports,
+                inferred: matches!(l.kind, LinkKind::InferredMac | LinkKind::Description),
+            });
         }
         net
     }
@@ -759,12 +870,24 @@ impl Net {
         for c in &self.cables {
             if &c.a == me {
                 if let Some(i) = c.a_ports.iter().position(|(p, _)| p == &k) {
-                    return Some((c.b.clone(), c.b_ports.get(i).or_else(|| c.b_ports.first()).map(|(_, n)| n.clone())));
+                    return Some((
+                        c.b.clone(),
+                        c.b_ports
+                            .get(i)
+                            .or_else(|| c.b_ports.first())
+                            .map(|(_, n)| n.clone()),
+                    ));
                 }
             }
             if &c.b == me {
                 if let Some(i) = c.b_ports.iter().position(|(p, _)| p == &k) {
-                    return Some((c.a.clone(), c.a_ports.get(i).or_else(|| c.a_ports.first()).map(|(_, n)| n.clone())));
+                    return Some((
+                        c.a.clone(),
+                        c.a_ports
+                            .get(i)
+                            .or_else(|| c.a_ports.first())
+                            .map(|(_, n)| n.clone()),
+                    ));
                 }
             }
         }
@@ -777,7 +900,14 @@ impl Box_ {
     /// reads each collection of it, for a reader that wants one device's
     /// policy and objects without the run's graph.
     pub fn of_device(d: &DeviceIn) -> Box_ {
-        let mut b = Box_ { node_id: d.device_id.clone(), name: d.device_id.clone(), os: d.os.clone(), role: d.role.clone(), host: d.host.clone(), ..Default::default() };
+        let mut b = Box_ {
+            node_id: d.device_id.clone(),
+            name: d.device_id.clone(),
+            os: d.os.clone(),
+            role: d.role.clone(),
+            host: d.host.clone(),
+            ..Default::default()
+        };
         read_device(d, &mut b);
         b
     }
@@ -813,16 +943,28 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     }
     for r in d.rows("interface") {
         if let (Some(n), Some(v)) = (r.get("name"), r.get("vlan")) {
-            if r.get("mode").map(|m| m.to_ascii_lowercase().contains("access")).unwrap_or(false) && v.trim().chars().all(|c| c.is_ascii_digit()) && !v.trim().is_empty() {
-                b.vlan_ports.entry(v.trim().to_string()).or_default().insert(key(n));
+            if r.get("mode")
+                .map(|m| m.to_ascii_lowercase().contains("access"))
+                .unwrap_or(false)
+                && v.trim().chars().all(|c| c.is_ascii_digit())
+                && !v.trim().is_empty()
+            {
+                b.vlan_ports
+                    .entry(v.trim().to_string())
+                    .or_default()
+                    .insert(key(n));
             }
         }
         if let Some(n) = r.get("name") {
             b.ifaces.insert(key(n));
             if !n.trim().is_empty() {
-                b.iface_names.entry(key(n)).or_insert_with(|| n.trim().to_string());
+                b.iface_names
+                    .entry(key(n))
+                    .or_insert_with(|| n.trim().to_string());
             }
-            if r.get("oper").map(is_down).unwrap_or(false) || r.get("admin").map(is_down).unwrap_or(false) {
+            if r.get("oper").map(is_down).unwrap_or(false)
+                || r.get("admin").map(is_down).unwrap_or(false)
+            {
                 b.down_ifaces.insert(key(n));
             }
         }
@@ -837,10 +979,18 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         let iface = opt(r, "interface");
         let vrf = match r.get("vrf") {
             Some(v) => vrf_name(Some(v)),
-            None => iface.as_deref().and_then(|i| iface_vrf.get(&key(i)).cloned()).unwrap_or_else(|| "default".into()),
+            None => iface
+                .as_deref()
+                .and_then(|i| iface_vrf.get(&key(i)).cloned())
+                .unwrap_or_else(|| "default".into()),
         };
         if !b.addrs.iter().any(|x| x.ip == a && x.vrf == vrf) {
-            b.addrs.push(Addr { ip: a, len, iface, vrf });
+            b.addrs.push(Addr {
+                ip: a,
+                len,
+                iface,
+                vrf,
+            });
         }
     }
     read_routes(d, b);
@@ -853,32 +1003,80 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         .filter_map(|r| {
             let ip = r.net.ip();
             let iface = r.next_hops.iter().find_map(|h| h.iface.clone());
-            let len = b.forwarding().iter().filter(|c| c.vrf == r.vrf && proto_word(&c.proto) == "connected" && !c.net.is_host() && c.net.contains(ip)).map(|c| c.net.len).max();
-            (!b.addrs.iter().any(|a| a.ip == ip && a.vrf == r.vrf)).then(|| Addr { ip, len, iface, vrf: r.vrf.clone() })
+            let len = b
+                .forwarding()
+                .iter()
+                .filter(|c| {
+                    c.vrf == r.vrf
+                        && proto_word(&c.proto) == "connected"
+                        && !c.net.is_host()
+                        && c.net.contains(ip)
+                })
+                .map(|c| c.net.len)
+                .max();
+            (!b.addrs.iter().any(|a| a.ip == ip && a.vrf == r.vrf)).then(|| Addr {
+                ip,
+                len,
+                iface,
+                vrf: r.vrf.clone(),
+            })
         })
         .collect();
     b.addrs.extend(owned);
     for r in d.rows("arp") {
-        let (Some(a), Some(m)) = (r.get("ip").and_then(ip), r.get("mac").and_then(mac)) else { continue };
-        b.arp.push(ArpEntry { ip: a, mac: m, iface: opt(r, "interface"), vrf: vrf_name(r.get("vrf")) });
+        let (Some(a), Some(m)) = (r.get("ip").and_then(ip), r.get("mac").and_then(mac)) else {
+            continue;
+        };
+        b.arp.push(ArpEntry {
+            ip: a,
+            mac: m,
+            iface: opt(r, "interface"),
+            vrf: vrf_name(r.get("vrf")),
+        });
     }
     for r in d.rows("mac_table") {
-        let (Some(m), Some(p)) = (r.get("mac").and_then(mac), r.get("interface")) else { continue };
-        let remote = r.extra.get("remote_ip").and_then(serde_json::Value::as_str).and_then(ip);
+        let (Some(m), Some(p)) = (r.get("mac").and_then(mac), r.get("interface")) else {
+            continue;
+        };
+        let remote = r
+            .extra
+            .get("remote_ip")
+            .and_then(serde_json::Value::as_str)
+            .and_then(ip);
         for p in p.split([',', ' ']).map(str::trim).filter(|p| real_port(p)) {
             // `nve1(192.0.2.12)`: the VTEP in the port's parentheses.
             let (iface, vtep) = match p.split_once('(') {
-                Some((i, rest)) if is_vtep_iface(i) => (i.to_string(), rest.trim_end_matches(')').parse().ok()),
+                Some((i, rest)) if is_vtep_iface(i) => {
+                    (i.to_string(), rest.trim_end_matches(')').parse().ok())
+                }
                 _ => (p.to_string(), if is_vtep_iface(p) { remote } else { None }),
             };
-            b.macs.push(MacEntry { vlan: r.get("vlan").map(vlan_word).filter(|v| !v.is_empty()), mac: m.clone(), iface, vtep });
+            b.macs.push(MacEntry {
+                vlan: r.get("vlan").map(vlan_word).filter(|v| !v.is_empty()),
+                mac: m.clone(),
+                iface,
+                vtep,
+            });
         }
     }
     for r in d.rows("fhrp") {
-        let Some(vip) = r.get("vip").and_then(ip) else { continue };
-        let extra = |k: &str| r.extra.get(k).and_then(serde_json::Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let Some(vip) = r.get("vip").and_then(ip) else {
+            continue;
+        };
+        let extra = |k: &str| {
+            r.extra
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
         // HSRP prints `P`, VRRP `Y` or `N`; a blank column is no preempt.
-        let preempt = extra("preempt").map(|p| matches!(p.to_ascii_lowercase().as_str(), "p" | "y" | "yes" | "true" | "enabled"));
+        let preempt = extra("preempt").map(|p| {
+            matches!(
+                p.to_ascii_lowercase().as_str(),
+                "p" | "y" | "yes" | "true" | "enabled"
+            )
+        });
         b.fhrp.push(Fhrp {
             proto: opt(r, "proto").unwrap_or_else(|| "fhrp".into()),
             group: opt(r, "group"),
@@ -894,15 +1092,30 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         });
     }
     for r in d.rows("stp") {
-        let (Some(port), Some(state)) = (r.get("interface"), r.get("state")) else { continue };
+        let (Some(port), Some(state)) = (r.get("interface"), r.get("state")) else {
+            continue;
+        };
         let s = state.to_ascii_lowercase();
-        if s.starts_with("blk") || s.contains("block") || s.contains("discard") || s.starts_with("bkn") || s == "dis" {
-            b.stp_blocked.push((r.get("instance").map(vlan_word).filter(|v| !v.is_empty()), key(port)));
+        if s.starts_with("blk")
+            || s.contains("block")
+            || s.contains("discard")
+            || s.starts_with("bkn")
+            || s == "dis"
+        {
+            b.stp_blocked.push((
+                r.get("instance").map(vlan_word).filter(|v| !v.is_empty()),
+                key(port),
+            ));
         }
     }
     for r in d.rows("fw_zone") {
         let Some(z) = opt(r, "name") else { continue };
-        if let Some(level) = r.extra.get("security").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok()) {
+        if let Some(level) = r
+            .extra
+            .get("security")
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.trim().parse::<u8>().ok())
+        {
             b.security.insert(z.clone(), level);
         }
         let ports = b.zones.entry(z).or_default();
@@ -911,8 +1124,14 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         }
     }
     for r in d.rows("fw_binding") {
-        let (Some(policy), Some(direction)) = (opt(r, "policy"), opt(r, "direction")) else { continue };
-        b.bindings.push(Binding { policy, interface: opt(r, "interface"), direction: direction.to_ascii_lowercase() });
+        let (Some(policy), Some(direction)) = (opt(r, "policy"), opt(r, "direction")) else {
+            continue;
+        };
+        b.bindings.push(Binding {
+            policy,
+            interface: opt(r, "interface"),
+            direction: direction.to_ascii_lowercase(),
+        });
     }
     read_objects(d, b);
     for r in d.rows("policy_route") {
@@ -932,7 +1151,12 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     }
     for r in d.rows("nat_rule") {
         // An ASA rule marked `inactive` translates nothing.
-        if r.extra.get("inactive").and_then(|v| v.as_str()).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        if r.extra
+            .get("inactive")
+            .and_then(|v| v.as_str())
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
             continue;
         }
         b.nat.push(NatRule {
@@ -945,7 +1169,12 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             in_zone_if: opt(r, "in_zone_if"),
             out_zone_if: opt(r, "out_zone_if"),
             service: opt(r, "service"),
-            section: r.extra.get("nat_section_number").and_then(|v| v.as_str()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+            section: r
+                .extra
+                .get("nat_section_number")
+                .and_then(|v| v.as_str())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
         });
     }
     for r in d.rows("fw_policy") {
@@ -954,10 +1183,22 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             name: opt(r, "name"),
             src_zones: items(r, "src_zones"),
             dst_zones: items(r, "dst_zones"),
-            src_addr: internet_service(r, "internet_service_src").unwrap_or_else(|| items(r, "src_addr")),
-            dst_addr: internet_service(r, "internet_service").unwrap_or_else(|| items(r, "dst_addr")),
+            src_addr: internet_service(r, "internet_service_src")
+                .unwrap_or_else(|| items(r, "src_addr")),
+            dst_addr: internet_service(r, "internet_service")
+                .unwrap_or_else(|| items(r, "dst_addr")),
             services: items(r, "services"),
-            src_services: r.extra.get("source_ports").and_then(|v| v.as_str()).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
+            src_services: r
+                .extra
+                .get("source_ports")
+                .and_then(|v| v.as_str())
+                .map(|v| {
+                    v.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
             action: opt(r, "action").unwrap_or_default(),
             enabled: enabled(r.get("enabled")),
             from_fmc: r.command.starts_with("fmc_"),
@@ -971,11 +1212,18 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     // An FTD's rules from its FMC are the policy; the access list
     // its CLI shows (`CSM_FW_ACL_`) is the same policy compiled, and its
     // `access-group` binding says nothing the zones do not.
-    if d.rows("fw_policy").iter().any(|r| r.command.starts_with("fmc_")) {
+    if d.rows("fw_policy")
+        .iter()
+        .any(|r| r.command.starts_with("fmc_"))
+    {
         b.policy_from = Some("fmc".into());
     }
     if b.policy_from.as_deref() == Some("fmc") {
-        let fmc_rows: Vec<&Row> = d.rows("fw_policy").iter().filter(|r| r.command.starts_with("fmc_")).collect();
+        let fmc_rows: Vec<&Row> = d
+            .rows("fw_policy")
+            .iter()
+            .filter(|r| r.command.starts_with("fmc_"))
+            .collect();
         if !fmc_rows.is_empty() {
             b.fw.retain(|p| p.from_fmc);
         }
@@ -985,7 +1233,13 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     for r in d.rows("tunnel") {
         let Some(name) = opt(r, "name") else { continue };
         let down = r.get("state").map(is_down).unwrap_or(false);
-        b.tunnels.push(Tunnel { name, kind: opt(r, "kind"), local_ip: r.get("local_ip").and_then(ip), remote_ip: r.get("remote_ip").and_then(ip), down });
+        b.tunnels.push(Tunnel {
+            name,
+            kind: opt(r, "kind"),
+            local_ip: r.get("local_ip").and_then(ip),
+            remote_ip: r.get("remote_ip").and_then(ip),
+            down,
+        });
     }
 }
 
@@ -995,8 +1249,30 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
 pub fn is_down(state: &str) -> bool {
     let s = state.trim().to_ascii_lowercase();
     let s = s.replace(['-', '_'], " ");
-    matches!(s.as_str(), "down" | "dn" | "administratively down" | "admin down" | "adm down" | "notconnect" | "not connect" | "notconnected" | "not connected" | "disabled" | "err disabled" | "errdisabled" | "lower layer down" | "inactive" | "shutdown" | "sfp not inserted" | "xcvr absent" | "notpresent" | "not present" | "link down" | "nolink")
-        || s.starts_with("admin")
+    matches!(
+        s.as_str(),
+        "down"
+            | "dn"
+            | "administratively down"
+            | "admin down"
+            | "adm down"
+            | "notconnect"
+            | "not connect"
+            | "notconnected"
+            | "not connected"
+            | "disabled"
+            | "err disabled"
+            | "errdisabled"
+            | "lower layer down"
+            | "inactive"
+            | "shutdown"
+            | "sfp not inserted"
+            | "xcvr absent"
+            | "notpresent"
+            | "not present"
+            | "link down"
+            | "nolink"
+    ) || s.starts_with("admin")
         || s.starts_with("err disabled")
 }
 
@@ -1029,37 +1305,79 @@ fn read_route_table(d: &DeviceIn, table: &str, into: &mut Vec<RouteEntry>) {
         let Some(p) = r.get("prefix") else { continue };
         // Iproute2 and esxcli write the default route as `default`.
         let v6 = r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false);
-        let p = if p.eq_ignore_ascii_case("default") { if v6 { "::/0" } else { "0.0.0.0/0" } } else { p };
+        let p = if p.eq_ignore_ascii_case("default") {
+            if v6 {
+                "::/0"
+            } else {
+                "0.0.0.0/0"
+            }
+        } else {
+            p
+        };
         let (net, len) = corelens_topology::identity::split_prefix(p, r.get("mask"));
         let Some(net_ip) = ip(&net) else { continue };
         // The kernel prints a route to one host without its length
         // (`10.0.0.12`). Only in the kernel's own table: an address with no
         // mask from another reader may be a classful network, and is left
         // out as it always was.
-        let one_host = || r.command.starts_with("ip_j_route").then_some(if net_ip.is_ipv4() { 32 } else { 128 });
-        let Some(len) = len.or_else(|| net_ip.is_unspecified().then_some(0)).or_else(one_host) else { continue };
+        let one_host = || {
+            r.command
+                .starts_with("ip_j_route")
+                .then_some(if net_ip.is_ipv4() { 32 } else { 128 })
+        };
+        let Some(len) = len
+            .or_else(|| net_ip.is_unspecified().then_some(0))
+            .or_else(one_host)
+        else {
+            continue;
+        };
         let vrf = vrf_name(r.get("vrf"));
         let net = Prefix::new(net_ip, len);
         let proto = r.get("proto").unwrap_or("").to_string();
         let hops_raw = r.list("next_hop");
         // IOS's template keeps a next hop's own table apart: `NEXTHOP_VRF`.
-        let row_nh_vrf = r.extra.get("nexthop_vrf").and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(|v| vrf_name(Some(v)));
+        let row_nh_vrf = r
+            .extra
+            .get("nexthop_vrf")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| vrf_name(Some(v)));
         let ifaces = r.list("interface");
         let mut next_hops = Vec::new();
         for (i, h) in hops_raw.iter().enumerate() {
             // An unspecified next hop (`0.0.0.0`, `::` — Windows' on-link) is no next hop.
-            let Some(a) = ip(h).filter(|a| !a.is_unspecified()) else { continue };
-            let nh_vrf = h.split_once('%').map(|(_, v)| vrf_name(Some(v))).or_else(|| row_nh_vrf.clone());
-            let iface = ifaces.get(i).cloned().or_else(|| (ifaces.len() == 1).then(|| ifaces[0].clone()));
-            next_hops.push(NextHop { ip: Some(a), iface, vrf: nh_vrf });
+            let Some(a) = ip(h).filter(|a| !a.is_unspecified()) else {
+                continue;
+            };
+            let nh_vrf = h
+                .split_once('%')
+                .map(|(_, v)| vrf_name(Some(v)))
+                .or_else(|| row_nh_vrf.clone());
+            let iface = ifaces
+                .get(i)
+                .cloned()
+                .or_else(|| (ifaces.len() == 1).then(|| ifaces[0].clone()));
+            next_hops.push(NextHop {
+                ip: Some(a),
+                iface,
+                vrf: nh_vrf,
+            });
         }
         if next_hops.is_empty() {
             for i in &ifaces {
-                next_hops.push(NextHop { ip: None, iface: Some(i.clone()), vrf: None });
+                next_hops.push(NextHop {
+                    ip: None,
+                    iface: Some(i.clone()),
+                    vrf: None,
+                });
             }
         }
         let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());
-        match into.iter_mut().find(|x| x.vrf == vrf && x.net == net && x.proto == proto) {
+        match into
+            .iter_mut()
+            .find(|x| x.vrf == vrf && x.net == net && x.proto == proto)
+        {
             Some(existing) => {
                 for h in next_hops {
                     if !existing.next_hops.contains(&h) {
@@ -1067,15 +1385,28 @@ fn read_route_table(d: &DeviceIn, table: &str, into: &mut Vec<RouteEntry>) {
                     }
                 }
             }
-            None => into.push(RouteEntry { vrf, net, proto, ad: num("ad"), metric: num("metric"), next_hops, command: if table == "fib" { format!("fib:{}", r.command) } else { r.command.clone() } }),
+            None => into.push(RouteEntry {
+                vrf,
+                net,
+                proto,
+                ad: num("ad"),
+                metric: num("metric"),
+                next_hops,
+                command: if table == "fib" {
+                    format!("fib:{}", r.command)
+                } else {
+                    r.command.clone()
+                },
+            }),
         }
     }
 }
 
-
 /// A service row's protocol and destination port in the `proto/port` form.
 fn object_service(r: &Row) -> String {
-    let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
+    let proto = opt(r, "protocol")
+        .unwrap_or_else(|| "ip".into())
+        .to_ascii_lowercase();
     let (op, a, z) = (opt(r, "port_op"), opt(r, "port_start"), opt(r, "port_end"));
     match (op.as_deref(), a, z) {
         (Some("eq"), Some(a), _) | (None, Some(a), None) => format!("{proto}/{a}"),
@@ -1091,7 +1422,14 @@ fn object_service(r: &Row) -> String {
 /// it after ` source `: an ASA template's operator and ports (`eq 514`,
 /// `range 1024 65535`), or PAN-OS's ports as written (`514`, `80,443`).
 fn object_source(r: &Row) -> Option<String> {
-    let extra = |k: &str| r.extra.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let extra = |k: &str| {
+        r.extra
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
     if let (Some(op), Some(a)) = (extra("src_operator"), extra("src_port_start")) {
         return Some(match extra("src_port_end") {
             Some(z) => format!("{op} {a} {z}"),
@@ -1112,7 +1450,10 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
         // A service row that names neither a protocol nor a port says
         // nothing it matches: never read as every service, whatever
         // source port it names.
-        if opt(r, "protocol").is_none() && opt(r, "port_op").is_none() && opt(r, "port_start").is_none() {
+        if opt(r, "protocol").is_none()
+            && opt(r, "port_op").is_none()
+            && opt(r, "port_start").is_none()
+        {
             return None;
         }
         let item = object_service(r);
@@ -1146,13 +1487,23 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
 /// differently in two scopes is held with no definition: it stays as
 /// written and decides nothing, never the union of both.
 fn read_objects(d: &DeviceIn, b: &mut Box_) {
-    let mut scoped: BTreeMap<(ObjectClass, String), BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    let mut scoped: BTreeMap<(ObjectClass, String), BTreeMap<String, Vec<String>>> =
+        BTreeMap::new();
     for r in d.rows("fw_object") {
         let Some(name) = opt(r, "name") else { continue };
         let class = object_class(r);
         let key = (class, name);
-        let scope = opt(r, "scope").or_else(|| r.extra.get("scope").and_then(|v| v.as_str()).map(|v| v.trim().to_string())).unwrap_or_default();
-        b.object_from.entry(key.clone()).or_insert_with(|| r.command.clone());
+        let scope = opt(r, "scope")
+            .or_else(|| {
+                r.extra
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .map(|v| v.trim().to_string())
+            })
+            .unwrap_or_default();
+        b.object_from
+            .entry(key.clone())
+            .or_insert_with(|| r.command.clone());
         let items = scoped.entry(key).or_default().entry(scope).or_default();
         // A FortiOS or PAN-OS group lists its members in one row.
         if let Some(m) = items_of_row(r) {
@@ -1191,8 +1542,20 @@ fn expand(items: &[String], class: ObjectClass, objects: &Objects) -> Vec<String
 }
 
 /// `expand`, noting in `used` each object it resolved.
-fn expand_noting(items: &[String], class: ObjectClass, objects: &Objects, used: &mut BTreeSet<(ObjectClass, String)>) -> Vec<String> {
-    fn go(item: &str, class: ObjectClass, objects: &Objects, depth: usize, out: &mut Vec<String>, used: &mut BTreeSet<(ObjectClass, String)>) {
+fn expand_noting(
+    items: &[String],
+    class: ObjectClass,
+    objects: &Objects,
+    used: &mut BTreeSet<(ObjectClass, String)>,
+) -> Vec<String> {
+    fn go(
+        item: &str,
+        class: ObjectClass,
+        objects: &Objects,
+        depth: usize,
+        out: &mut Vec<String>,
+        used: &mut BTreeSet<(ObjectClass, String)>,
+    ) {
         let key = (class, item.to_string());
         match objects.get(&key) {
             Some(members) if depth < 8 && !members.is_empty() => {
@@ -1245,13 +1608,22 @@ fn expand_policies(b: &mut Box_) {
         p.services = expand_noting(&p.services, ObjectClass::Service, &objects, &mut used);
         p.src_services = expand_noting(&p.src_services, ObjectClass::Service, &objects, &mut used);
         for key in &used {
-            if let Some(c) = b.object_from.get(key).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
+            if let Some(c) = b
+                .object_from
+                .get(key)
+                .filter(|c| *c != &p.command && !p.object_commands.contains(c))
+            {
                 p.object_commands.push(c.clone());
             }
         }
     }
     for n in &mut b.nat {
-        for f in [&mut n.orig_src, &mut n.orig_dst, &mut n.trans_src, &mut n.trans_dst] {
+        for f in [
+            &mut n.orig_src,
+            &mut n.orig_dst,
+            &mut n.trans_src,
+            &mut n.trans_dst,
+        ] {
             if let Some(v) = f.clone() {
                 let e = expand(std::slice::from_ref(&v), ObjectClass::Address, &objects);
                 if e.len() == 1 {
@@ -1269,10 +1641,12 @@ mod tests {
     #[test]
     fn an_asa_port_goes_by_its_interface_and_its_nameif() {
         let mut b = Box_::default();
-        b.zones.insert("dmz".into(), [key("GigabitEthernet1/3"), key("dmz")].into());
+        b.zones
+            .insert("dmz".into(), [key("GigabitEthernet1/3"), key("dmz")].into());
         b.security.insert("dmz".into(), 50);
         // A FortiOS zone of two ports is no other name of either.
-        b.zones.insert("lan".into(), [key("port2"), key("port3")].into());
+        b.zones
+            .insert("lan".into(), [key("port2"), key("port3")].into());
         let dmz: BTreeSet<String> = [key("GigabitEthernet1/3"), key("dmz")].into();
         assert_eq!(b.port_keys("Gi1/3"), dmz);
         assert_eq!(b.port_keys("dmz"), dmz);
@@ -1282,27 +1656,60 @@ mod tests {
 
     #[test]
     fn prefixes_in_every_spelling() {
-        assert_eq!(Prefix::parse("192.0.2.0/24").unwrap().to_string(), "192.0.2.0/24");
-        assert_eq!(Prefix::parse("192.0.2.9/255.255.255.0").unwrap().to_string(), "192.0.2.0/24");
-        assert_eq!(Prefix::parse("192.0.2.9 255.255.255.0").unwrap().to_string(), "192.0.2.0/24");
-        assert_eq!(Prefix::parse("192.0.2.9").unwrap().to_string(), "192.0.2.9/32");
+        assert_eq!(
+            Prefix::parse("192.0.2.0/24").unwrap().to_string(),
+            "192.0.2.0/24"
+        );
+        assert_eq!(
+            Prefix::parse("192.0.2.9/255.255.255.0")
+                .unwrap()
+                .to_string(),
+            "192.0.2.0/24"
+        );
+        assert_eq!(
+            Prefix::parse("192.0.2.9 255.255.255.0")
+                .unwrap()
+                .to_string(),
+            "192.0.2.0/24"
+        );
+        assert_eq!(
+            Prefix::parse("192.0.2.9").unwrap().to_string(),
+            "192.0.2.9/32"
+        );
         // IPv6, and never across families.
         let v6 = Prefix::parse("2001:db8:1::/48").unwrap();
         assert_eq!(v6.to_string(), "2001:db8:1::/48");
         assert!(v6.contains("2001:db8:1:2::10".parse().unwrap()));
         assert!(!v6.contains("2001:db8:2::10".parse().unwrap()));
-        assert!(Prefix::parse("::/0").unwrap().contains("2001:db8::1".parse().unwrap()));
-        assert!(!Prefix::parse("0.0.0.0/0").unwrap().contains("2001:db8::1".parse().unwrap()));
-        assert!(!Prefix::parse("::/0").unwrap().contains("192.0.2.1".parse().unwrap()));
+        assert!(Prefix::parse("::/0")
+            .unwrap()
+            .contains("2001:db8::1".parse().unwrap()));
+        assert!(!Prefix::parse("0.0.0.0/0")
+            .unwrap()
+            .contains("2001:db8::1".parse().unwrap()));
+        assert!(!Prefix::parse("::/0")
+            .unwrap()
+            .contains("192.0.2.1".parse().unwrap()));
         assert!(Prefix::parse("2001:db8::1").unwrap().is_host());
-        assert!(Prefix::parse("0.0.0.0/0").unwrap().contains("203.0.113.1".parse().unwrap()));
-        assert!(!Prefix::parse("192.0.2.0/25").unwrap().contains("192.0.2.200".parse().unwrap()));
+        assert!(Prefix::parse("0.0.0.0/0")
+            .unwrap()
+            .contains("203.0.113.1".parse().unwrap()));
+        assert!(!Prefix::parse("192.0.2.0/25")
+            .unwrap()
+            .contains("192.0.2.200".parse().unwrap()));
         assert_eq!(Prefix::parse("not an address"), None);
     }
 
     #[test]
     fn the_global_table_under_its_names() {
-        for v in [None, Some(""), Some("default"), Some("global"), Some("inet.0"), Some("master")] {
+        for v in [
+            None,
+            Some(""),
+            Some("default"),
+            Some("global"),
+            Some("inet.0"),
+            Some("master"),
+        ] {
             assert_eq!(vrf_name(v), "default");
         }
         assert_eq!(vrf_name(Some("BLUE.inet.0")), "BLUE");
@@ -1324,12 +1731,46 @@ mod tests {
     /// `default`, and Windows' on-link `0.0.0.0` next hop.
     #[test]
     fn a_default_written_as_a_word_and_an_unspecified_next_hop() {
-        let row = |cols: &[(&str, &str)]| Row { command: "x".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
-        let d = DeviceIn { device_id: "h".into(), tables: [("route".to_string(), vec![row(&[("prefix", "default"), ("next_hop", "192.0.2.1"), ("interface", "eth0")]), row(&[("prefix", "192.0.2.0/24"), ("next_hop", "0.0.0.0"), ("interface", "Ethernet0")])])].into(), ..Default::default() };
+        let row = |cols: &[(&str, &str)]| Row {
+            command: "x".into(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: Default::default(),
+            at: None,
+        };
+        let d = DeviceIn {
+            device_id: "h".into(),
+            tables: [(
+                "route".to_string(),
+                vec![
+                    row(&[
+                        ("prefix", "default"),
+                        ("next_hop", "192.0.2.1"),
+                        ("interface", "eth0"),
+                    ]),
+                    row(&[
+                        ("prefix", "192.0.2.0/24"),
+                        ("next_hop", "0.0.0.0"),
+                        ("interface", "Ethernet0"),
+                    ]),
+                ],
+            )]
+            .into(),
+            ..Default::default()
+        };
         let mut b = Box_::default();
         read_routes(&d, &mut b);
         assert_eq!(b.routes[0].net.to_string(), "0.0.0.0/0");
-        assert_eq!(b.routes[1].next_hops, vec![NextHop { ip: None, iface: Some("Ethernet0".into()), vrf: None }]);
+        assert_eq!(
+            b.routes[1].next_hops,
+            vec![NextHop {
+                ip: None,
+                iface: Some("Ethernet0".into()),
+                vrf: None
+            }]
+        );
     }
 
     /// An address and a service may share a name: PAN-OS and FortiOS
@@ -1337,11 +1778,31 @@ mod tests {
     /// the reader gave one, else by the step that listed the object.
     #[test]
     fn an_address_and_a_service_of_one_name_stay_apart() {
-        let row = |command: &str, cols: &[(&str, &str)]| Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
+        let row = |command: &str, cols: &[(&str, &str)]| Row {
+            command: command.into(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: Default::default(),
+            at: None,
+        };
         let device = |objects: Vec<Row>, name: &str| DeviceIn {
             device_id: "fw".into(),
             tables: [
-                ("fw_policy".to_string(), vec![row("policy", &[("name", "r1"), ("src_addr", "any"), ("dst_addr", name), ("services", name), ("action", "allow")])]),
+                (
+                    "fw_policy".to_string(),
+                    vec![row(
+                        "policy",
+                        &[
+                            ("name", "r1"),
+                            ("src_addr", "any"),
+                            ("dst_addr", name),
+                            ("services", name),
+                            ("action", "allow"),
+                        ],
+                    )],
+                ),
                 ("fw_object".to_string(), objects),
             ]
             .into(),
@@ -1350,23 +1811,61 @@ mod tests {
         // With the kind the reader gave.
         let b = Box_::of_device(&device(
             vec![
-                row("show_config_running", &[("name", "WEB"), ("kind", "address"), ("host", "192.0.2.10")]),
-                row("show_config_running", &[("name", "WEB"), ("kind", "service"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8080")]),
+                row(
+                    "show_config_running",
+                    &[("name", "WEB"), ("kind", "address"), ("host", "192.0.2.10")],
+                ),
+                row(
+                    "show_config_running",
+                    &[
+                        ("name", "WEB"),
+                        ("kind", "service"),
+                        ("protocol", "tcp"),
+                        ("port_op", "eq"),
+                        ("port_start", "8080"),
+                    ],
+                ),
             ],
             "WEB",
         ));
-        assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.10".to_string()], vec!["tcp/8080".to_string()]));
-        assert_eq!(b.fw[0].object_commands, vec!["show_config_running".to_string()]);
+        assert_eq!(
+            (b.fw[0].dst_addr.clone(), b.fw[0].services.clone()),
+            (vec!["192.0.2.10".to_string()], vec!["tcp/8080".to_string()])
+        );
+        assert_eq!(
+            b.fw[0].object_commands,
+            vec!["show_config_running".to_string()]
+        );
         // Without one, by the step: an ASA lists its network and service objects apart.
         let b = Box_::of_device(&device(
             vec![
-                row("show_running_config_object_network", &[("name", "APP"), ("host", "192.0.2.20")]),
-                row("show_running_config_object_service", &[("name", "APP"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8443")]),
+                row(
+                    "show_running_config_object_network",
+                    &[("name", "APP"), ("host", "192.0.2.20")],
+                ),
+                row(
+                    "show_running_config_object_service",
+                    &[
+                        ("name", "APP"),
+                        ("protocol", "tcp"),
+                        ("port_op", "eq"),
+                        ("port_start", "8443"),
+                    ],
+                ),
             ],
             "APP",
         ));
-        assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.20".to_string()], vec!["tcp/8443".to_string()]));
-        assert_eq!(b.fw[0].object_commands, vec!["show_running_config_object_network".to_string(), "show_running_config_object_service".to_string()]);
+        assert_eq!(
+            (b.fw[0].dst_addr.clone(), b.fw[0].services.clone()),
+            (vec!["192.0.2.20".to_string()], vec!["tcp/8443".to_string()])
+        );
+        assert_eq!(
+            b.fw[0].object_commands,
+            vec![
+                "show_running_config_object_network".to_string(),
+                "show_running_config_object_service".to_string()
+            ]
+        );
     }
 
     /// PAN-OS keeps an object of one name in `shared` and in each virtual
@@ -1378,32 +1877,78 @@ mod tests {
     fn a_pan_os_object_of_one_name_in_two_scopes_is_not_merged() {
         let row = |cols: &[(&str, &str)], scope: &str| Row {
             command: "show_config_running".into(),
-            columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-            extra: [("scope".to_string(), serde_json::Value::String(scope.to_string()))].into_iter().collect(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: [(
+                "scope".to_string(),
+                serde_json::Value::String(scope.to_string()),
+            )]
+            .into_iter()
+            .collect(),
             at: None,
         };
         let device = |objects: Vec<Row>| DeviceIn {
             device_id: "pa".into(),
             tables: [
-                ("fw_policy".to_string(), vec![Row { command: "policy".into(), columns: [("name", "r1"), ("src_addr", "any"), ("dst_addr", "WEB"), ("services", "tcp/443"), ("action", "allow")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }]),
+                (
+                    "fw_policy".to_string(),
+                    vec![Row {
+                        command: "policy".into(),
+                        columns: [
+                            ("name", "r1"),
+                            ("src_addr", "any"),
+                            ("dst_addr", "WEB"),
+                            ("services", "tcp/443"),
+                            ("action", "allow"),
+                        ]
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                        extra: Default::default(),
+                        at: None,
+                    }],
+                ),
                 ("fw_object".to_string(), objects),
             ]
             .into(),
             ..Default::default()
         };
-        let shared = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.1.10")], "shared");
-        let vsys1 = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.9.9")], "vsys1");
-        let vsys2 = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.8.8")], "vsys2");
-        for objects in [vec![shared.clone(), vsys1.clone()], vec![vsys1.clone(), vsys2]] {
+        let shared = row(
+            &[("name", "WEB"), ("kind", "address"), ("host", "10.0.1.10")],
+            "shared",
+        );
+        let vsys1 = row(
+            &[("name", "WEB"), ("kind", "address"), ("host", "10.0.9.9")],
+            "vsys1",
+        );
+        let vsys2 = row(
+            &[("name", "WEB"), ("kind", "address"), ("host", "10.0.8.8")],
+            "vsys2",
+        );
+        for objects in [
+            vec![shared.clone(), vsys1.clone()],
+            vec![vsys1.clone(), vsys2],
+        ] {
             let b = Box_::of_device(&device(objects.clone()));
-            assert!(!b.fw[0].dst_addr.iter().any(|a| a == "10.0.1.10" || a == "10.0.8.8"), "{:?} from {objects:#?}", b.fw[0].dst_addr);
+            assert!(
+                !b.fw[0]
+                    .dst_addr
+                    .iter()
+                    .any(|a| a == "10.0.1.10" || a == "10.0.8.8"),
+                "{:?} from {objects:#?}",
+                b.fw[0].dst_addr
+            );
             assert_eq!(b.fw[0].dst_addr, vec!["WEB".to_string()]);
         }
         // Defined once, or the same in every scope: resolved.
         let b = Box_::of_device(&device(vec![vsys1.clone()]));
         assert_eq!(b.fw[0].dst_addr, vec!["10.0.9.9".to_string()]);
         let mut again = vsys1.clone();
-        again.extra.insert("scope".into(), serde_json::Value::String("shared".into()));
+        again
+            .extra
+            .insert("scope".into(), serde_json::Value::String("shared".into()));
         let b = Box_::of_device(&device(vec![again, vsys1]));
         assert_eq!(b.fw[0].dst_addr, vec!["10.0.9.9".to_string()]);
     }
@@ -1415,20 +1960,64 @@ mod tests {
     fn a_service_object_keeps_its_source_port() {
         let row = |command: &str, cols: &[(&str, &str)], extra: &[(&str, &str)]| Row {
             command: command.into(),
-            columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-            extra: extra.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: extra
+                .iter()
+                .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+                .collect(),
             at: None,
         };
         let d = DeviceIn {
             device_id: "fw".into(),
             tables: [
-                ("fw_policy".to_string(), vec![row("policy", &[("name", "r1"), ("services", "SYSLOG-TLS, NTP-PINNED, HIGH-TO-WEB"), ("action", "allow")], &[])]),
+                (
+                    "fw_policy".to_string(),
+                    vec![row(
+                        "policy",
+                        &[
+                            ("name", "r1"),
+                            ("services", "SYSLOG-TLS, NTP-PINNED, HIGH-TO-WEB"),
+                            ("action", "allow"),
+                        ],
+                        &[],
+                    )],
+                ),
                 (
                     "fw_object".to_string(),
                     vec![
-                        row("show_config_running", &[("name", "SYSLOG-TLS"), ("kind", "service"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "6514")], &[("source_port", "514")]),
-                        row("show_running_config_object_service", &[("name", "NTP-PINNED"), ("protocol", "udp"), ("port_op", "eq"), ("port_start", "123")], &[("src_operator", "eq"), ("src_port_start", "123")]),
-                        row("show_running_config_object_service", &[("name", "HIGH-TO-WEB"), ("protocol", "tcp")], &[("src_operator", "range"), ("src_port_start", "1024"), ("src_port_end", "65535")]),
+                        row(
+                            "show_config_running",
+                            &[
+                                ("name", "SYSLOG-TLS"),
+                                ("kind", "service"),
+                                ("protocol", "tcp"),
+                                ("port_op", "eq"),
+                                ("port_start", "6514"),
+                            ],
+                            &[("source_port", "514")],
+                        ),
+                        row(
+                            "show_running_config_object_service",
+                            &[
+                                ("name", "NTP-PINNED"),
+                                ("protocol", "udp"),
+                                ("port_op", "eq"),
+                                ("port_start", "123"),
+                            ],
+                            &[("src_operator", "eq"), ("src_port_start", "123")],
+                        ),
+                        row(
+                            "show_running_config_object_service",
+                            &[("name", "HIGH-TO-WEB"), ("protocol", "tcp")],
+                            &[
+                                ("src_operator", "range"),
+                                ("src_port_start", "1024"),
+                                ("src_port_end", "65535"),
+                            ],
+                        ),
                     ],
                 ),
             ]
@@ -1436,7 +2025,14 @@ mod tests {
             ..Default::default()
         };
         let b = Box_::of_device(&d);
-        assert_eq!(b.fw[0].services, vec!["tcp/6514 source 514".to_string(), "udp/123 source eq 123".to_string(), "tcp source range 1024 65535".to_string()]);
+        assert_eq!(
+            b.fw[0].services,
+            vec![
+                "tcp/6514 source 514".to_string(),
+                "udp/123 source eq 123".to_string(),
+                "tcp source range 1024 65535".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -1471,8 +2067,14 @@ mod tests {
         // PE-A and PE-B both hold 10.1.1.1 — one in VRF CUST-A, the
         // other in CUST-B. The table the lookup happens in picks the box.
         let mut net = Net::default();
-        net.boxes.push(Box_ { name: "PE-A".into(), ..Default::default() });
-        net.boxes.push(Box_ { name: "PE-B".into(), ..Default::default() });
+        net.boxes.push(Box_ {
+            name: "PE-A".into(),
+            ..Default::default()
+        });
+        net.boxes.push(Box_ {
+            name: "PE-B".into(),
+            ..Default::default()
+        });
         let ip: IpAddr = "10.1.1.1".parse().unwrap();
         net.by_ip.insert(ip, 0);
         net.by_ip_vrf.insert(("CUST-A".into(), ip), 0);

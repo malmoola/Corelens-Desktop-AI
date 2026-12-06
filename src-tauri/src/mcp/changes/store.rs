@@ -36,15 +36,28 @@ pub fn put(conn: &Connection, c: &Change) -> rusqlite::Result<()> {
 }
 
 pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Change>> {
-    let body: Option<String> = conn.query_row("SELECT body FROM config_changes WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+    let body: Option<String> = conn
+        .query_row(
+            "SELECT body FROM config_changes WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
     Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
 }
 
 /// Newest first; one project's when named.
-pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Change>> {
+pub fn list(
+    conn: &Connection,
+    project_id: Option<&str>,
+    limit: i64,
+) -> rusqlite::Result<Vec<Change>> {
     let mut stmt = conn.prepare("SELECT body FROM config_changes WHERE (?1 IS NULL OR project_id = ?1) ORDER BY created_ms DESC LIMIT ?2")?;
     let rows = stmt.query_map(params![project_id, limit], |r| r.get::<_, String>(0))?;
-    Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect())
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter_map(|b| serde_json::from_str(&b).ok())
+        .collect())
 }
 
 /// The changes with a device at `address` that is still waiting: on the
@@ -56,7 +69,15 @@ pub fn waiting_at(conn: &Connection, address: &str) -> rusqlite::Result<Vec<Chan
     // their devices waits is told from the parsed record.
     let mut stmt = conn.prepare(r#"SELECT body FROM config_changes WHERE body LIKE '%"deviceRollingBack"%' OR body GLOB '*"confirmByMs":[0-9]*'"#)?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str::<Change>(&b).ok()).filter(|c| c.targets.iter().any(|t| t.address == address && t.waiting())).collect())
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter_map(|b| serde_json::from_str::<Change>(&b).ok())
+        .filter(|c| {
+            c.targets
+                .iter()
+                .any(|t| t.address == address && t.waiting())
+        })
+        .collect())
 }
 
 /// A change of `project_id` still open: a proposal waiting for its
@@ -69,7 +90,12 @@ pub fn open_in_project(conn: &Connection, project_id: &str) -> rusqlite::Result<
     let open = rows
         .filter_map(Result::ok)
         .filter_map(|b| serde_json::from_str::<Change>(&b).ok())
-        .find(|c| matches!(c.status, super::ChangeStatus::Pending | super::ChangeStatus::Running) || c.targets.iter().any(super::Target::waiting));
+        .find(|c| {
+            matches!(
+                c.status,
+                super::ChangeStatus::Pending | super::ChangeStatus::Running
+            ) || c.targets.iter().any(super::Target::waiting)
+        });
     Ok(open)
 }
 
@@ -94,7 +120,8 @@ pub fn refuse_delete(conn: &Connection, project_id: &str) -> Result<(), String> 
 /// many changes were closed.
 pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {
     let open: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT body FROM config_changes WHERE status IN ('pending', 'running')")?;
+        let mut stmt =
+            conn.prepare("SELECT body FROM config_changes WHERE status IN ('pending', 'running')")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.filter_map(Result::ok).collect()
     };
@@ -107,7 +134,9 @@ pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {
         }
     }
     let scheduled: Vec<String> = {
-        let mut stmt = conn.prepare(r#"SELECT body FROM config_changes WHERE body GLOB '*"readBackAtMs":[0-9]*'"#)?;
+        let mut stmt = conn.prepare(
+            r#"SELECT body FROM config_changes WHERE body GLOB '*"readBackAtMs":[0-9]*'"#,
+        )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.filter_map(Result::ok).collect()
     };
@@ -125,7 +154,10 @@ pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {
 /// Closed changes older than `days`.
 pub fn prune(conn: &Connection, now_ms: i64, days: i64) -> rusqlite::Result<usize> {
     let before = now_ms - days.max(1) * 86_400_000;
-    let removed = conn.execute("DELETE FROM config_changes WHERE created_ms < ?1 AND status NOT IN ('pending', 'running')", params![before])?;
+    let removed = conn.execute(
+        "DELETE FROM config_changes WHERE created_ms < ?1 AND status NOT IN ('pending', 'running')",
+        params![before],
+    )?;
     // A fingerprint is kept while its change is, and goes with it. One
     // younger than the cutoff may belong to a proposal still reading its
     // devices, whose change is not stored yet.
@@ -135,5 +167,9 @@ pub fn prune(conn: &Connection, now_ms: i64, days: i64) -> rusqlite::Result<usiz
 
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     let removed = conn.execute("DELETE FROM config_changes WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects)", [])?;
-    Ok(removed + conn.execute("DELETE FROM change_fingerprints WHERE project_id NOT IN (SELECT id FROM projects)", [])?)
+    Ok(removed
+        + conn.execute(
+            "DELETE FROM change_fingerprints WHERE project_id NOT IN (SELECT id FROM projects)",
+            [],
+        )?)
 }

@@ -122,8 +122,14 @@ pub fn parse_source_interface(out: &str) -> Option<String> {
             }
         }
         // Anything else on the line that is an address.
-        if let Some(ip) = t.split_whitespace().find(|f| is_ipv4(f) && **f != *"0.0.0.0") {
-            return Some(ip.trim_matches(|c: char| !c.is_ascii_digit() && c != '.').to_string());
+        if let Some(ip) = t
+            .split_whitespace()
+            .find(|f| is_ipv4(f) && **f != *"0.0.0.0")
+        {
+            return Some(
+                ip.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                    .to_string(),
+            );
         }
     }
     None
@@ -230,7 +236,10 @@ pub fn parse_vni_table(out: &str) -> Vec<Segment> {
         let fields: Vec<&str> = t.split_whitespace().collect();
         // The VNI is the first standalone number of five digits or so. Taking
         // "the second column" breaks the moment a platform adds one.
-        let Some(vni) = fields.iter().find_map(|f| f.parse::<u32>().ok().filter(|v| *v > 0)) else {
+        let Some(vni) = fields
+            .iter()
+            .find_map(|f| f.parse::<u32>().ok().filter(|v| *v > 0))
+        else {
             continue;
         };
         // `L2 [100]` on NX-OS; a bare VLAN column on Arista.
@@ -251,7 +260,12 @@ pub fn parse_vni_table(out: &str) -> Vec<Segment> {
             .filter(|k| *k == "L3")
             .and_then(|_| bracketed(t))
             .filter(|v| v.parse::<u32>().is_err());
-        found.push(Segment { vni, vlan, kind, vrf });
+        found.push(Segment {
+            vni,
+            vlan,
+            kind,
+            vrf,
+        });
     }
     found
 }
@@ -314,22 +328,33 @@ pub fn parse_peers(out: &str) -> Vec<Peer> {
             continue;
         }
         let lower = t.to_ascii_lowercase();
-        if lower.starts_with("interface") || lower.starts_with("remote vteps") || lower.starts_with("total") {
+        if lower.starts_with("interface")
+            || lower.starts_with("remote vteps")
+            || lower.starts_with("total")
+        {
             continue;
         }
         let fields: Vec<&str> = t.split_whitespace().collect();
-        let Some(address) = fields.iter().find(|f| is_ipv4(f)) else { continue };
+        let Some(address) = fields.iter().find(|f| is_ipv4(f)) else {
+            continue;
+        };
         let state = fields
             .iter()
             .find(|f| f.eq_ignore_ascii_case("Up") || f.eq_ignore_ascii_case("Down"))
             .map(|f| {
                 let mut c = f.chars();
                 match c.next() {
-                    Some(first) => first.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase(),
+                    Some(first) => {
+                        first.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase()
+                    }
                     None => String::new(),
                 }
             });
-        found.push(Peer { address: address.to_string(), state, vnis: Vec::new() });
+        found.push(Peer {
+            address: address.to_string(),
+            state,
+            vnis: Vec::new(),
+        });
     }
     found
 }
@@ -378,7 +403,10 @@ pub fn parse_evpn(out: &str) -> Vec<EvpnRoute> {
         // A next-hop continuation for the route above.
         if let Some(mut route) = pending.take() {
             if !t.starts_with('*') && !t.starts_with('[') {
-                route.next_hop = t.split_whitespace().find(|f| is_ipv4(f)).map(str::to_string);
+                route.next_hop = t
+                    .split_whitespace()
+                    .find(|f| is_ipv4(f))
+                    .map(str::to_string);
                 found.push(route);
                 continue;
             }
@@ -389,7 +417,9 @@ pub fn parse_evpn(out: &str) -> Vec<EvpnRoute> {
         let Some(open) = t.find('[') else { continue };
         let body = &t[open..];
         let parts = bracket_parts(body);
-        let Some(route_type) = parts.first().and_then(|p| p.parse::<u8>().ok()) else { continue };
+        let Some(route_type) = parts.first().and_then(|p| p.parse::<u8>().ok()) else {
+            continue;
+        };
         if route_type != 2 && route_type != 5 {
             continue;
         }
@@ -418,12 +448,24 @@ pub fn parse_evpn(out: &str) -> Vec<EvpnRoute> {
             // length is 0 and the address is the placeholder that means
             // "none". Reporting 0.0.0.0 as where a host lives is worse than
             // reporting nothing, because it looks like an answer.
-            _ => addresses.last().map(|a| a.to_string()).filter(|a| a != "0.0.0.0"),
+            _ => addresses
+                .last()
+                .map(|a| a.to_string())
+                .filter(|a| a != "0.0.0.0"),
         };
         // Some platforms print the VNI in the route distinguisher above; where
         // it is on the line, take it.
-        let vni = parts.iter().filter_map(|p| p.parse::<u32>().ok()).find(|n| *n > 4096);
-        pending = Some(EvpnRoute { route_type, vni, mac, address, next_hop: None });
+        let vni = parts
+            .iter()
+            .filter_map(|p| p.parse::<u32>().ok())
+            .find(|n| *n > 4096);
+        pending = Some(EvpnRoute {
+            route_type,
+            vni,
+            mac,
+            address,
+            next_hop: None,
+        });
     }
     if let Some(route) = pending {
         found.push(route);
@@ -458,7 +500,10 @@ pub fn parse_evpn_arista(out: &str) -> Vec<EvpnRoute> {
         // The next hop for the route above sits on its own line.
         if !t.contains("RD:") {
             if let Some(mut route) = pending.take() {
-                route.next_hop = t.split_whitespace().find(|f| is_ipv4(f)).map(str::to_string);
+                route.next_hop = t
+                    .split_whitespace()
+                    .find(|f| is_ipv4(f))
+                    .map(str::to_string);
                 found.push(route);
             }
             continue;
@@ -468,7 +513,9 @@ pub fn parse_evpn_arista(out: &str) -> Vec<EvpnRoute> {
         }
 
         let fields: Vec<&str> = t.split_whitespace().collect();
-        let Some(at) = fields.iter().position(|f| *f == "RD:") else { continue };
+        let Some(at) = fields.iter().position(|f| *f == "RD:") else {
+            continue;
+        };
         // The VNI is the right half of the route distinguisher where Arista
         // put one there; it is a convention, not a guarantee, so a value that
         // is not a number yields nothing rather than a wrong number.
@@ -548,13 +595,19 @@ pub fn parse_evpn_junos(out: &str) -> Vec<EvpnRoute> {
             }
             continue;
         }
-        if t.starts_with("to ") || t.starts_with("> ") || t.starts_with("via ") || t.starts_with("AS path:") {
+        if t.starts_with("to ")
+            || t.starts_with("> ")
+            || t.starts_with("via ")
+            || t.starts_with("AS path:")
+        {
             continue;
         }
 
         // An NLRI: `<type>:<rd>:<...>/<length>`.
         let nlri = t.split_whitespace().next().unwrap_or("");
-        let Some((head, _)) = nlri.split_once('/') else { continue };
+        let Some((head, _)) = nlri.split_once('/') else {
+            continue;
+        };
         let Some(route_type) = head.split(':').next().and_then(|n| n.parse::<u8>().ok()) else {
             continue;
         };
@@ -574,9 +627,15 @@ pub fn parse_evpn_junos(out: &str) -> Vec<EvpnRoute> {
                 // part that reads as one; the address is the host's only
                 // when it stands after the MAC. The first address on the
                 // line is the advertising router's own.
-                let at = parts.iter().skip(1).position(|p| normalise_mac(p).is_some()).map(|i| i + 1);
+                let at = parts
+                    .iter()
+                    .skip(1)
+                    .position(|p| normalise_mac(p).is_some())
+                    .map(|i| i + 1);
                 let mac = at.and_then(|i| normalise_mac(parts[i]));
-                let address = at.and_then(|i| parts.get(i + 1)).filter(|f| is_ipv4(f) && **f != "0.0.0.0");
+                let address = at
+                    .and_then(|i| parts.get(i + 1))
+                    .filter(|f| is_ipv4(f) && **f != "0.0.0.0");
                 (mac, address.map(|a| a.to_string()))
             }
             _ => {
@@ -591,7 +650,13 @@ pub fn parse_evpn_junos(out: &str) -> Vec<EvpnRoute> {
                 (None, address)
             }
         };
-        pending = Some(EvpnRoute { route_type, vni: None, mac, address, next_hop: None });
+        pending = Some(EvpnRoute {
+            route_type,
+            vni: None,
+            mac,
+            address,
+            next_hop: None,
+        });
     }
     if let Some(route) = pending {
         found.push(route);
@@ -604,7 +669,9 @@ fn bracket_parts(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = body;
     while let Some(open) = rest.find('[') {
-        let Some(close) = rest[open..].find(']') else { break };
+        let Some(close) = rest[open..].find(']') else {
+            break;
+        };
         out.push(rest[open + 1..open + close].trim().to_string());
         rest = &rest[open + close + 1..];
     }
@@ -665,7 +732,12 @@ Route Distinguisher: 65000:10100
         assert_eq!(s.len(), 3, "{s:?}");
         assert_eq!(
             s[0],
-            Segment { vni: 10100, vlan: Some(100), kind: Some("L2".into()), vrf: None }
+            Segment {
+                vni: 10100,
+                vlan: Some(100),
+                kind: Some("L2".into()),
+                vrf: None
+            }
         );
         // The legend above the heading and the row of dashes below it are not
         // segments, and neither is the row a pager stuck `--More--` on to.
@@ -753,7 +825,10 @@ Route Distinguisher: 65000:10100
         // wrong until they did. The other two are still hypotheses.
         assert!(OverlayDialect::NxOs.verified_against_hardware());
         for d in [OverlayDialect::Arista, OverlayDialect::Junos] {
-            assert!(!d.verified_against_hardware(), "{d:?} claims hardware it has not met");
+            assert!(
+                !d.verified_against_hardware(),
+                "{d:?} claims hardware it has not met"
+            );
         }
     }
 
@@ -796,7 +871,10 @@ BGP routing table information for VRF default\n\
     #[test]
     fn arista_lists_its_remote_vteps_as_bare_addresses() {
         let p = parse_peers(ARISTA_VTEP);
-        assert_eq!(p.iter().map(|x| x.address.as_str()).collect::<Vec<_>>(), ["198.51.100.4", "198.51.100.5"]);
+        assert_eq!(
+            p.iter().map(|x| x.address.as_str()).collect::<Vec<_>>(),
+            ["198.51.100.4", "198.51.100.5"]
+        );
     }
 
     #[test]
@@ -832,7 +910,10 @@ Logical System Name       Id  SVTEP-IP         IFL   L3-Idx  SVTEP-Mode\n\
     fn a_junos_host_route_has_the_hosts_address_or_none() {
         let r = parse_evpn(JUNOS_EVPN);
         assert_eq!(r[0].mac.as_deref(), Some("525400123456"));
-        assert_eq!(r[0].address, None, "the address in a MAC-only route is the advertising router's");
+        assert_eq!(
+            r[0].address, None,
+            "the address in a MAC-only route is the advertising router's"
+        );
         let with_address = "\
 bgp.evpn.0: 1 destinations, 1 routes (1 active, 0 holddown, 0 hidden)\n\
 2:198.51.100.4:1::10100::52:54:00:12:34:56::192.0.2.20/304 MAC/IP\n\
@@ -860,7 +941,10 @@ bgp.evpn.0: 3 destinations, 3 routes (3 active, 0 holddown, 0 hidden)\n\
         // SVTEP-IP is this device. Reading every address on the page would
         // list it as its own far end.
         let p = parse_peers(JUNOS_VTEP);
-        assert_eq!(p.iter().map(|x| x.address.as_str()).collect::<Vec<_>>(), ["198.51.100.4", "198.51.100.5"]);
+        assert_eq!(
+            p.iter().map(|x| x.address.as_str()).collect::<Vec<_>>(),
+            ["198.51.100.4", "198.51.100.5"]
+        );
     }
 
     #[test]

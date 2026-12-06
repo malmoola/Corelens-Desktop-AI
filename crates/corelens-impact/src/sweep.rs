@@ -105,7 +105,9 @@ pub enum FlowVerdict {
     /// Not judged: it could not be traced over the run as collected, or
     /// after the failure it leaves the collected network, needs tables
     /// that were not collected, or loops.
-    Unjudged { reason: String },
+    Unjudged {
+        reason: String,
+    },
 }
 
 /// One named flow, judged, with both traces cited hop by hop.
@@ -136,7 +138,11 @@ pub struct Sweep {
 /// matches them; one the run does not hold changes nothing, so a caller
 /// refuses unknown names before it sweeps.
 pub fn sweep(net: &Net, run: &Run, down: &Down, flows: &[Flow]) -> Sweep {
-    let down = Down { links: down.links.clone(), devices: down.devices.clone(), not_modelled: Vec::new() };
+    let down = Down {
+        links: down.links.clone(),
+        devices: down.devices.clone(),
+        not_modelled: Vec::new(),
+    };
     let marks = Marks::of(net, &down);
     let mut prefixes = Vec::new();
     for (i, b) in net.boxes.iter().enumerate() {
@@ -146,9 +152,22 @@ pub fn sweep(net: &Net, run: &Run, down: &Down, flows: &[Flow]) -> Sweep {
         prefixes.extend(routes_lost(&marks, run, i, b));
         prefixes.extend(behind_cut(net, run, &marks, i, b));
     }
-    prefixes.sort_by(|a, b| (name_key(&a.device), &a.vrf, a.order).cmp(&(name_key(&b.device), &b.vrf, b.order)));
-    let flows = retrace(net, run, &down, flows).into_iter().map(|impact| FlowSweep { result: judge(&impact), impact }).collect();
-    Sweep { limits: LIMITS.iter().map(|l| l.to_string()).collect(), down, prefixes, flows }
+    prefixes.sort_by(|a, b| {
+        (name_key(&a.device), &a.vrf, a.order).cmp(&(name_key(&b.device), &b.vrf, b.order))
+    });
+    let flows = retrace(net, run, &down, flows)
+        .into_iter()
+        .map(|impact| FlowSweep {
+            result: judge(&impact),
+            impact,
+        })
+        .collect();
+    Sweep {
+        limits: LIMITS.iter().map(|l| l.to_string()).collect(),
+        down,
+        prefixes,
+        flows,
+    }
 }
 
 /// What is marked down, by box.
@@ -160,10 +179,30 @@ struct Marks<'a> {
 
 impl<'a> Marks<'a> {
     fn of(net: &'a Net, down: &Down) -> Marks<'a> {
-        let devices = down.devices.iter().filter_map(|d| net.find_box(d)).collect();
+        let devices = down
+            .devices
+            .iter()
+            .filter_map(|d| net.find_box(d))
+            .collect();
         // A port by every name it goes by: an ASA's routes name it by its `nameif`.
-        let links = down.links.iter().filter_map(|l| net.find_box(&l.device).map(|b| net.boxes[b].port_keys(&l.interface).into_iter().map(move |k| (b, k)))).flatten().collect();
-        Marks { net, devices, links }
+        let links = down
+            .links
+            .iter()
+            .filter_map(|l| {
+                net.find_box(&l.device).map(|b| {
+                    net.boxes[b]
+                        .port_keys(&l.interface)
+                        .into_iter()
+                        .map(move |k| (b, k))
+                })
+            })
+            .flatten()
+            .collect();
+        Marks {
+            net,
+            devices,
+            links,
+        }
     }
 
     /// Whether a port carries nothing: marked down, marked at the far end
@@ -174,7 +213,10 @@ impl<'a> Marks<'a> {
         }
         match self.net.across(b, port) {
             Some((node, far)) => match self.net.by_node.get(&node) {
-                Some(&f) => self.devices.contains(&f) || far.is_some_and(|p| self.links.contains(&(f, port_key(&p)))),
+                Some(&f) => {
+                    self.devices.contains(&f)
+                        || far.is_some_and(|p| self.links.contains(&(f, port_key(&p))))
+                }
                 None => false,
             },
             None => false,
@@ -193,7 +235,11 @@ impl<'a> Marks<'a> {
         }
         let Some(ip) = nh.ip else { return true };
         let table = nh.vrf.as_deref().unwrap_or(vrf);
-        if self.net.box_at(table, ip).is_some_and(|o| o != b && self.devices.contains(&o)) {
+        if self
+            .net
+            .box_at(table, ip)
+            .is_some_and(|o| o != b && self.devices.contains(&o))
+        {
             return false;
         }
         if nh.iface.is_some() {
@@ -206,7 +252,10 @@ impl<'a> Marks<'a> {
             return true;
         }
         match longest(rib(bx), table, ip) {
-            Some(r) => r.next_hops.iter().any(|h| self.alive(b, table, h, depth + 1)),
+            Some(r) => r
+                .next_hops
+                .iter()
+                .any(|h| self.alive(b, table, h, depth + 1)),
             None => true,
         }
     }
@@ -223,7 +272,10 @@ fn rib(b: &Box_) -> &[RouteEntry] {
 }
 
 fn longest<'r>(routes: &'r [RouteEntry], vrf: &str, ip: IpAddr) -> Option<&'r RouteEntry> {
-    routes.iter().filter(|r| r.vrf == vrf && !r.next_hops.is_empty() && r.net.contains(ip)).max_by_key(|r| r.net.len)
+    routes
+        .iter()
+        .filter(|r| r.vrf == vrf && !r.next_hops.is_empty() && r.net.contains(ip))
+        .max_by_key(|r| r.net.len)
 }
 
 /// The reply a row read by `command` came from on `device`, preferring
@@ -231,14 +283,28 @@ fn longest<'r>(routes: &'r [RouteEntry], vrf: &str, ip: IpAddr) -> Option<&'r Ro
 fn cite_of(run: &Run, device: &str, command: &str, table: &str) -> Option<Cite> {
     let d = run.device(device)?;
     let step = command.strip_prefix("fib:").unwrap_or(command);
-    d.rows(table).iter().chain(d.tables.values().flatten()).find(|r| r.row.command == step).map(|r| r.cite.clone())
+    d.rows(table)
+        .iter()
+        .chain(d.tables.values().flatten())
+        .find(|r| r.row.command == step)
+        .map(|r| r.cite.clone())
 }
 
 /// The first reply in `table` on `device` whose row says `ip`.
 fn cite_ip(run: &Run, device: &str, table: &str, ip: IpAddr) -> Option<Cite> {
     let d = run.device(device)?;
-    let says = |v: &str| v.trim().split(['/', '%', ' ']).next().and_then(|a| a.trim().parse::<IpAddr>().ok()) == Some(ip);
-    d.rows(table).iter().find(|r| r.row.columns.values().any(|v| says(v))).or_else(|| d.rows(table).first()).map(|r| r.cite.clone())
+    let says = |v: &str| {
+        v.trim()
+            .split(['/', '%', ' '])
+            .next()
+            .and_then(|a| a.trim().parse::<IpAddr>().ok())
+            == Some(ip)
+    };
+    d.rows(table)
+        .iter()
+        .find(|r| r.row.columns.values().any(|v| says(v)))
+        .or_else(|| d.rows(table).first())
+        .map(|r| r.cite.clone())
 }
 
 /// The routes box `i` held with a next hop, and holds with none.
@@ -249,12 +315,26 @@ fn routes_lost(marks: &Marks<'_>, run: &Run, i: usize, b: &Box_) -> Vec<LostPref
             continue;
         }
         // Next hops the device already reported down carried nothing before.
-        let before: Vec<&NextHop> = r.next_hops.iter().filter(|h| h.iface.as_deref().is_none_or(|p| !b.down_ifaces.contains(&port_key(p)))).collect();
+        let before: Vec<&NextHop> = r
+            .next_hops
+            .iter()
+            .filter(|h| {
+                h.iface
+                    .as_deref()
+                    .is_none_or(|p| !b.down_ifaces.contains(&port_key(p)))
+            })
+            .collect();
         if before.is_empty() || before.iter().any(|h| marks.alive(i, &r.vrf, h, 0)) {
             continue;
         }
-        let loss = if r.is_connected() { Loss::ConnectedDown } else { Loss::NoNextHop };
-        let cites = cite_of(run, &b.name, &r.command, "route").into_iter().collect();
+        let loss = if r.is_connected() {
+            Loss::ConnectedDown
+        } else {
+            Loss::NoNextHop
+        };
+        let cites = cite_of(run, &b.name, &r.command, "route")
+            .into_iter()
+            .collect();
         out.entry((r.vrf.clone(), r.net)).or_insert(LostPrefix {
             device: b.name.clone(),
             vrf: r.vrf.clone(),
@@ -288,49 +368,119 @@ fn behind_cut(net: &Net, run: &Run, marks: &Marks<'_>, i: usize, b: &Box_) -> Ve
     let mut hosts: BTreeMap<(String, IpAddr), (String, Vec<Cite>, Where)> = BTreeMap::new();
     // A virtual address moves to another member of its group, as FHRP
     // would make it: it is not anyone's own.
-    let vips: BTreeSet<IpAddr> = net.boxes.iter().flat_map(|o| o.fhrp.iter().map(|f| f.vip)).collect();
+    let vips: BTreeSet<IpAddr> = net
+        .boxes
+        .iter()
+        .flat_map(|o| o.fhrp.iter().map(|f| f.vip))
+        .collect();
     for a in &b.addrs {
-        let Some(vlan) = a.iface.as_deref().and_then(svi_vlan) else { continue };
+        let Some(vlan) = a.iface.as_deref().and_then(svi_vlan) else {
+            continue;
+        };
         let subnet = a.subnet().filter(|s| !s.is_host());
         let mine = cite_ip(run, &b.name, "ip_address", a.ip);
         for (j, o) in net.boxes.iter().enumerate().filter(|(j, _)| *j != i) {
-            for oa in o.addrs.iter().filter(|x| !link_local(x.ip) && x.iface.as_deref().and_then(svi_vlan).as_deref() == Some(vlan.as_str())) {
+            for oa in o.addrs.iter().filter(|x| {
+                !link_local(x.ip)
+                    && x.iface.as_deref().and_then(svi_vlan).as_deref() == Some(vlan.as_str())
+            }) {
                 let theirs = oa.subnet().filter(|s| !s.is_host());
-                if subnet.zip(theirs).is_some_and(|(s, t)| s != t) || [subnet, theirs].into_iter().flatten().any(|s| edge_of(s, oa.ip)) || vips.contains(&oa.ip) {
+                if subnet.zip(theirs).is_some_and(|(s, t)| s != t)
+                    || [subnet, theirs]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| edge_of(s, oa.ip))
+                    || vips.contains(&oa.ip)
+                {
                     continue;
                 }
-                let cites = mine.iter().cloned().chain(cite_ip(run, &o.name, "ip_address", oa.ip)).collect();
-                hosts.entry((vlan.clone(), oa.ip)).or_insert_with(|| (a.vrf.clone(), cites, vec![(j, None)]));
+                let cites = mine
+                    .iter()
+                    .cloned()
+                    .chain(cite_ip(run, &o.name, "ip_address", oa.ip))
+                    .collect();
+                hosts
+                    .entry((vlan.clone(), oa.ip))
+                    .or_insert_with(|| (a.vrf.clone(), cites, vec![(j, None)]));
             }
         }
-        for e in b.arp.iter().filter(|e| e.iface.as_deref().and_then(svi_vlan).as_deref() == Some(vlan.as_str()) && !b.owns(e.ip) && !net.by_ip.contains_key(&e.ip) && !vips.contains(&e.ip)) {
+        for e in b.arp.iter().filter(|e| {
+            e.iface.as_deref().and_then(svi_vlan).as_deref() == Some(vlan.as_str())
+                && !b.owns(e.ip)
+                && !net.by_ip.contains_key(&e.ip)
+                && !vips.contains(&e.ip)
+        }) {
             let edges = edge_ports(net, &e.mac, &vlan);
             if edges.is_empty() {
                 continue;
             }
-            let cites = mine.iter().cloned().chain(cite_ip(run, &b.name, "arp", e.ip)).collect();
-            hosts.entry((vlan.clone(), e.ip)).or_insert_with(|| (a.vrf.clone(), cites, edges));
+            let cites = mine
+                .iter()
+                .cloned()
+                .chain(cite_ip(run, &b.name, "arp", e.ip))
+                .collect();
+            hosts
+                .entry((vlan.clone(), e.ip))
+                .or_insert_with(|| (a.vrf.clone(), cites, edges));
         }
     }
     let mut out = Vec::new();
     let mut reach: BTreeMap<String, (Reach, Reach)> = BTreeMap::new();
     for ((vlan, ip), (vrf, mut cites, at)) in hosts {
-        let (before, after) = reach.entry(vlan.clone()).or_insert_with(|| (Reach::from(marks, i, &vlan, false), Reach::from(marks, i, &vlan, true)));
-        let reached = |r: &Reach, cut: bool| at.iter().any(|(j, port)| r.parent.contains_key(j) && !(cut && (marks.devices.contains(j) || port.as_deref().is_some_and(|p| marks.port_down(*j, p)))));
+        let (before, after) = reach.entry(vlan.clone()).or_insert_with(|| {
+            (
+                Reach::from(marks, i, &vlan, false),
+                Reach::from(marks, i, &vlan, true),
+            )
+        });
+        let reached = |r: &Reach, cut: bool| {
+            at.iter().any(|(j, port)| {
+                r.parent.contains_key(j)
+                    && !(cut
+                        && (marks.devices.contains(j)
+                            || port.as_deref().is_some_and(|p| marks.port_down(*j, p))))
+            })
+        };
         if !reached(before, false) || reached(after, true) {
             continue;
         }
         // The way it was reached: each switch's own record of its neighbours.
-        let to = at.iter().map(|(j, _)| *j).find(|j| before.parent.contains_key(j)).unwrap_or(i);
+        let to = at
+            .iter()
+            .map(|(j, _)| *j)
+            .find(|j| before.parent.contains_key(j))
+            .unwrap_or(i);
         for j in before.way(to) {
             let name = &net.boxes[j].name;
-            let table = if run.device(name).is_some_and(|d| !d.rows("neighbor").is_empty()) { "neighbor" } else { "mac_table" };
-            if let Some(c) = run.device(name).and_then(|d| d.rows(table).first()).map(|r| r.cite.clone()).filter(|c| !cites.contains(c)) {
+            let table = if run
+                .device(name)
+                .is_some_and(|d| !d.rows("neighbor").is_empty())
+            {
+                "neighbor"
+            } else {
+                "mac_table"
+            };
+            if let Some(c) = run
+                .device(name)
+                .and_then(|d| d.rows(table).first())
+                .map(|r| r.cite.clone())
+                .filter(|c| !cites.contains(c))
+            {
                 cites.push(c);
             }
         }
         let host = Prefix::new(ip, if ip.is_ipv6() { 128 } else { 32 });
-        out.push(LostPrefix { device: b.name.clone(), vrf, prefix: host.to_string(), vlan: Some(vlan), loss: Loss::BehindCut, protocol: None, next_hops: 0, cites, order: (host, Loss::BehindCut) });
+        out.push(LostPrefix {
+            device: b.name.clone(),
+            vrf,
+            prefix: host.to_string(),
+            vlan: Some(vlan),
+            loss: Loss::BehindCut,
+            protocol: None,
+            next_hops: 0,
+            cites,
+            order: (host, Loss::BehindCut),
+        });
     }
     out
 }
@@ -338,7 +488,11 @@ fn behind_cut(net: &Net, run: &Run, marks: &Marks<'_>, i: usize, b: &Box_) -> Ve
 /// Whether `ip` is the subnet's own address or its broadcast address:
 /// no one's address.
 fn edge_of(s: Prefix, ip: IpAddr) -> bool {
-    let all = if s.v6 { u128::MAX } else { u128::from(u32::MAX) };
+    let all = if s.v6 {
+        u128::MAX
+    } else {
+        u128::from(u32::MAX)
+    };
     let host = Prefix::new(ip, if s.v6 { 128 } else { 32 }).addr;
     s.contains(ip) && (host == s.addr || host == s.addr | (!mask(s.len, s.v6) & all))
 }
@@ -348,8 +502,12 @@ fn edge_of(s: Prefix, ip: IpAddr) -> bool {
 fn edge_ports(net: &Net, mac: &str, vlan: &str) -> Vec<(usize, Option<String>)> {
     let mut out = Vec::new();
     for (j, bx) in net.boxes.iter().enumerate() {
-        for e in bx.macs.iter().filter(|e| e.mac == mac && e.vtep.is_none() && e.vlan.as_deref().is_none_or(|v| v == vlan)) {
-            let behind = net.across(j, &e.iface).and_then(|(n, _)| net.by_node.get(&n).copied());
+        for e in bx.macs.iter().filter(|e| {
+            e.mac == mac && e.vtep.is_none() && e.vlan.as_deref().is_none_or(|v| v == vlan)
+        }) {
+            let behind = net
+                .across(j, &e.iface)
+                .and_then(|(n, _)| net.by_node.get(&n).copied());
             if behind.is_none() && !out.contains(&(j, Some(e.iface.clone()))) {
                 out.push((j, Some(e.iface.clone())));
             }
@@ -373,7 +531,9 @@ impl Reach {
         let mut queue = std::collections::VecDeque::from([start]);
         let carries = |b: usize, p: &str| {
             let bx = &net.boxes[b];
-            bx.address_on(p).is_none() && bx.carries(p, vlan) != Some(false) && !bx.down_ifaces.contains(&port_key(p))
+            bx.address_on(p).is_none()
+                && bx.carries(p, vlan) != Some(false)
+                && !bx.down_ifaces.contains(&port_key(p))
         };
         let open = |b: usize, p: &str| carries(b, p) && !(cut && marks.port_down(b, p));
         while let Some(u) = queue.pop_front() {
@@ -389,13 +549,23 @@ impl Reach {
                 } else {
                     continue;
                 };
-                let Some(&v) = net.by_node.get(far) else { continue };
+                let Some(&v) = net.by_node.get(far) else {
+                    continue;
+                };
                 if parent.contains_key(&v) || (cut && marks.devices.contains(&v)) {
                     continue;
                 }
                 // A bundle is down with its own port; up, any member that
                 // is up carries it.
-                let pair = |k: usize| (mine.get(k).map(|p| p.1.as_str()), theirs.get(k).or_else(|| theirs.first()).map(|p| p.1.as_str()));
+                let pair = |k: usize| {
+                    (
+                        mine.get(k).map(|p| p.1.as_str()),
+                        theirs
+                            .get(k)
+                            .or_else(|| theirs.first())
+                            .map(|p| p.1.as_str()),
+                    )
+                };
                 let up = |k: usize| match pair(k) {
                     (Some(x), Some(y)) => open(u, x) && open(v, y),
                     (Some(x), None) => open(u, x),
@@ -431,7 +601,9 @@ impl Reach {
 /// Why an ending cannot be judged, where it cannot.
 fn unjudged(e: &Ending) -> Option<String> {
     match e {
-        Ending::Unmanaged { at, next_hop, .. } => Some(format!("leaves the collected network at {at}, toward {next_hop}")),
+        Ending::Unmanaged { at, next_hop, .. } => Some(format!(
+            "leaves the collected network at {at}, toward {next_hop}"
+        )),
         Ending::Insufficient { reason, .. } => Some(reason.clone()),
         Ending::Loop { at } => Some(format!("loops at {at}")),
         _ => None,
@@ -443,12 +615,29 @@ type Step = (String, Option<String>, Option<String>);
 
 /// The devices, ports and next hops of each path.
 fn ways(ps: &[CitedPath]) -> BTreeSet<Vec<Step>> {
-    ps.iter().map(|p| p.hops.iter().map(|h| (h.hop.device.clone(), h.hop.out_interface.clone(), h.hop.next_hop.clone())).collect()).collect()
+    ps.iter()
+        .map(|p| {
+            p.hops
+                .iter()
+                .map(|h| {
+                    (
+                        h.hop.device.clone(),
+                        h.hop.out_interface.clone(),
+                        h.hop.next_hop.clone(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Every address translation on the way, as written.
 fn nat(ps: &[CitedPath]) -> BTreeSet<String> {
-    ps.iter().flat_map(|p| &p.hops).flat_map(|h| &h.hop.nat).map(|r| serde_json::to_string(r).unwrap_or_default()).collect()
+    ps.iter()
+        .flat_map(|p| &p.hops)
+        .flat_map(|h| &h.hop.nat)
+        .map(|r| serde_json::to_string(r).unwrap_or_default())
+        .collect()
 }
 
 fn delivered(e: &Ending) -> bool {
@@ -462,8 +651,16 @@ fn denied(e: &Ending) -> bool {
 /// What a flow's two traces say happened to it.
 pub fn judge(f: &FlowImpact) -> FlowVerdict {
     let is = |ps: &[CitedPath], want: fn(&Ending) -> bool| ps.iter().any(|p| want(&p.ending));
-    if f.before.is_empty() || f.before.iter().all(|p| matches!(p.ending, Ending::Insufficient { .. })) {
-        let why = f.before.iter().find_map(|p| unjudged(&p.ending)).unwrap_or_else(|| "it could not be traced over the run as collected".into());
+    if f.before.is_empty()
+        || f.before
+            .iter()
+            .all(|p| matches!(p.ending, Ending::Insufficient { .. }))
+    {
+        let why = f
+            .before
+            .iter()
+            .find_map(|p| unjudged(&p.ending))
+            .unwrap_or_else(|| "it could not be traced over the run as collected".into());
         return FlowVerdict::Unjudged { reason: why };
     }
     if f.verdict == Verdict::Unchanged {
@@ -477,7 +674,9 @@ pub fn judge(f: &FlowImpact) -> FlowVerdict {
         (_, false) => FlowVerdict::NoPathInCollectedRoutes,
         (false, true) => FlowVerdict::VerdictChanged,
         (true, true) if nat(&f.before) != nat(&f.after) => FlowVerdict::NatChanged,
-        (true, true) if !f.narrowed.is_empty() && ways(&f.after).is_subset(&ways(&f.before)) => FlowVerdict::EcmpNarrowed,
+        (true, true) if !f.narrowed.is_empty() && ways(&f.after).is_subset(&ways(&f.before)) => {
+            FlowVerdict::EcmpNarrowed
+        }
         (true, true) => FlowVerdict::Rerouted,
     }
 }
@@ -488,28 +687,85 @@ mod tests {
     use crate::paths::{Narrowed, Origin};
 
     fn impact(verdict: Verdict, before: Vec<Ending>, after: Vec<Ending>) -> FlowImpact {
-        let paths = |es: Vec<Ending>| es.into_iter().map(|ending| CitedPath { hops: Vec::new(), ending }).collect();
-        FlowImpact { flow: Flow::new("A", "B", Origin::Proposal), verdict, before: paths(before), after: paths(after), narrowed: Vec::new(), warnings: Vec::new(), not_modelled: Vec::new() }
+        let paths = |es: Vec<Ending>| {
+            es.into_iter()
+                .map(|ending| CitedPath {
+                    hops: Vec::new(),
+                    ending,
+                })
+                .collect()
+        };
+        FlowImpact {
+            flow: Flow::new("A", "B", Origin::Proposal),
+            verdict,
+            before: paths(before),
+            after: paths(after),
+            narrowed: Vec::new(),
+            warnings: Vec::new(),
+            not_modelled: Vec::new(),
+        }
     }
 
     fn arrived() -> Ending {
-        Ending::Delivered { device: Some("B".into()), endpoint: None }
+        Ending::Delivered {
+            device: Some("B".into()),
+            endpoint: None,
+        }
     }
 
     #[test]
     fn each_ending_is_judged_and_the_ones_that_cannot_be_say_why() {
-        let dropped = || Ending::Dropped { at: "A".into(), reason: "no route".into() };
-        let denied = || Ending::Denied { at: "FW".into(), policy: None };
-        assert_eq!(judge(&impact(Verdict::Unchanged, vec![arrived()], vec![arrived()])), FlowVerdict::Unchanged);
-        assert_eq!(judge(&impact(Verdict::Stops, vec![arrived()], vec![dropped()])), FlowVerdict::NoPathInCollectedRoutes);
-        assert_eq!(judge(&impact(Verdict::Stops, vec![arrived()], vec![denied()])), FlowVerdict::VerdictChanged);
-        assert_eq!(judge(&impact(Verdict::Changed, vec![denied()], vec![arrived()])), FlowVerdict::VerdictChanged);
-        let unmanaged = Ending::Unmanaged { at: "A".into(), next_hop: "192.0.2.1".into(), mac: None, name: None };
-        assert!(matches!(judge(&impact(Verdict::Unknown, vec![arrived()], vec![unmanaged])), FlowVerdict::Unjudged { reason } if reason.contains("192.0.2.1")));
-        assert!(matches!(judge(&impact(Verdict::Stops, vec![arrived()], vec![Ending::Loop { at: "A".into() }])), FlowVerdict::Unjudged { reason } if reason.contains("loops")));
-        let insufficient = || Ending::Insufficient { at: None, reason: "the routing table was not collected".into() };
-        assert!(matches!(judge(&impact(Verdict::Unknown, vec![insufficient()], vec![insufficient()])), FlowVerdict::Unjudged { reason } if reason.contains("not collected")));
-        assert!(matches!(judge(&impact(Verdict::Unknown, vec![], vec![])), FlowVerdict::Unjudged { .. }));
+        let dropped = || Ending::Dropped {
+            at: "A".into(),
+            reason: "no route".into(),
+        };
+        let denied = || Ending::Denied {
+            at: "FW".into(),
+            policy: None,
+        };
+        assert_eq!(
+            judge(&impact(
+                Verdict::Unchanged,
+                vec![arrived()],
+                vec![arrived()]
+            )),
+            FlowVerdict::Unchanged
+        );
+        assert_eq!(
+            judge(&impact(Verdict::Stops, vec![arrived()], vec![dropped()])),
+            FlowVerdict::NoPathInCollectedRoutes
+        );
+        assert_eq!(
+            judge(&impact(Verdict::Stops, vec![arrived()], vec![denied()])),
+            FlowVerdict::VerdictChanged
+        );
+        assert_eq!(
+            judge(&impact(Verdict::Changed, vec![denied()], vec![arrived()])),
+            FlowVerdict::VerdictChanged
+        );
+        let unmanaged = Ending::Unmanaged {
+            at: "A".into(),
+            next_hop: "192.0.2.1".into(),
+            mac: None,
+            name: None,
+        };
+        assert!(
+            matches!(judge(&impact(Verdict::Unknown, vec![arrived()], vec![unmanaged])), FlowVerdict::Unjudged { reason } if reason.contains("192.0.2.1"))
+        );
+        assert!(
+            matches!(judge(&impact(Verdict::Stops, vec![arrived()], vec![Ending::Loop { at: "A".into() }])), FlowVerdict::Unjudged { reason } if reason.contains("loops"))
+        );
+        let insufficient = || Ending::Insufficient {
+            at: None,
+            reason: "the routing table was not collected".into(),
+        };
+        assert!(
+            matches!(judge(&impact(Verdict::Unknown, vec![insufficient()], vec![insufficient()])), FlowVerdict::Unjudged { reason } if reason.contains("not collected"))
+        );
+        assert!(matches!(
+            judge(&impact(Verdict::Unknown, vec![], vec![])),
+            FlowVerdict::Unjudged { .. }
+        ));
     }
 
     #[test]
@@ -537,11 +793,19 @@ mod tests {
             },
             cites: Vec::new(),
         };
-        let path = |out: &str| CitedPath { hops: vec![hop("R1", out)], ending: arrived() };
+        let path = |out: &str| CitedPath {
+            hops: vec![hop("R1", out)],
+            ending: arrived(),
+        };
         let mut f = impact(Verdict::Changed, vec![], vec![]);
         f.before = vec![path("Gi1"), path("Gi2")];
         f.after = vec![path("Gi2")];
-        f.narrowed = vec![Narrowed { device: "R1".into(), before: 2, after: 1, cite: None }];
+        f.narrowed = vec![Narrowed {
+            device: "R1".into(),
+            before: 2,
+            after: 1,
+            cite: None,
+        }];
         assert_eq!(judge(&f), FlowVerdict::EcmpNarrowed);
         f.after = vec![path("Gi3")];
         assert_eq!(judge(&f), FlowVerdict::Rerouted);
@@ -550,10 +814,18 @@ mod tests {
     #[test]
     fn every_result_states_its_limits() {
         let s = sweep(&Net::default(), &Run::default(), &Down::default(), &[]);
-        assert_eq!(s.limits, LIMITS.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            s.limits,
+            LIMITS.iter().map(|l| l.to_string()).collect::<Vec<_>>()
+        );
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["limits"].as_array().unwrap().len(), 4);
-        for word in ["not withdrawn", "not recomputed", "Only collected routes", "Flows are those named"] {
+        for word in [
+            "not withdrawn",
+            "not recomputed",
+            "Only collected routes",
+            "Flows are those named",
+        ] {
             assert!(LIMITS.iter().any(|l| l.contains(word)), "{word}");
         }
     }

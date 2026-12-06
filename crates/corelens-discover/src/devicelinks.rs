@@ -67,7 +67,9 @@ pub struct PortMedia {
 /// the families that answer it Cisco's way.
 pub fn port_question(version: &str) -> Option<&'static str> {
     let dialect = dialect_for(version);
-    dialect.reads_cisco_details().then(|| crate::vlans::commands_for(dialect.family())[2])
+    dialect
+        .reads_cisco_details()
+        .then(|| crate::vlans::commands_for(dialect.family())[2])
 }
 
 /// Every command that may be sent after the version: this family's
@@ -75,10 +77,19 @@ pub fn port_question(version: &str) -> Option<&'static str> {
 /// when the one before it read as nothing.
 pub fn questions(version: &str) -> Vec<String> {
     let dialect = dialect_for(version);
-    let mut asked: Vec<String> =
-        dialect.cdp_readings().iter().chain(dialect.lldp_readings()).map(|r| r.command.to_string()).collect();
+    let mut asked: Vec<String> = dialect
+        .cdp_readings()
+        .iter()
+        .chain(dialect.lldp_readings())
+        .map(|r| r.command.to_string())
+        .collect();
     asked.extend(port_question(version).map(str::to_string));
-    asked.extend(dialect.mac_table_readings().iter().map(|r| r.command.to_string()));
+    asked.extend(
+        dialect
+            .mac_table_readings()
+            .iter()
+            .map(|r| r.command.to_string()),
+    );
     asked.extend(INTERFACE_LISTINGS.iter().map(|c| c.to_string()));
     asked
 }
@@ -123,7 +134,11 @@ pub async fn read(device: &mut Device) -> DeviceLinks {
         let out = device.run(command).await.unwrap_or_default();
         ports = crate::vlans::parse_interface_status(&out)
             .into_iter()
-            .map(|p| PortMedia { port: p.port, media: p.media, speed: p.speed })
+            .map(|p| PortMedia {
+                port: p.port,
+                media: p.media,
+                speed: p.speed,
+            })
             .collect();
     }
     // Where CDP and LLDP say nothing — a firewall speaks neither — the
@@ -176,13 +191,21 @@ mod tests {
         let mut checked = 0;
         for dialect in crate::dialect::all() {
             let d: &dyn Dialect = dialect.as_ref();
-            let neighbours: Vec<&str> = d.cdp_readings().iter().chain(d.lldp_readings()).map(|r| r.command).collect();
+            let neighbours: Vec<&str> = d
+                .cdp_readings()
+                .iter()
+                .chain(d.lldp_readings())
+                .map(|r| r.command)
+                .collect();
             for a in &neighbours {
                 let l = a.to_ascii_lowercase();
                 assert!(
                     // Cumulus 5 prints its LLDP neighbours in its interface
                     // listing; that one command is the table there.
-                    ["cdp", "lldp", "neighbo", "remote-device"].iter().any(|w| l.contains(w)) || l == "nv show interface",
+                    ["cdp", "lldp", "neighbo", "remote-device"]
+                        .iter()
+                        .any(|w| l.contains(w))
+                        || l == "nv show interface",
                     "{}: `{a}` does not read a neighbour table",
                     d.name()
                 );
@@ -200,9 +223,27 @@ mod tests {
             never.extend(d.policy_route_readings().iter().map(|r| r.command));
             for a in &asked {
                 assert!(!never.contains(a), "{}: `{a}` reads the routes", d.name());
-                let words: Vec<String> = a.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric() && c != '-').map(str::to_string).collect();
-                for word in ["configure", "conf", "set", "delete", "write", "reload", "clear", "copy", "no"] {
-                    assert!(!words.iter().any(|w| w == word), "{}: `{a}` is not a read", d.name());
+                let words: Vec<String> = a
+                    .to_ascii_lowercase()
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                    .map(str::to_string)
+                    .collect();
+                for word in [
+                    "configure",
+                    "conf",
+                    "set",
+                    "delete",
+                    "write",
+                    "reload",
+                    "clear",
+                    "copy",
+                    "no",
+                ] {
+                    assert!(
+                        !words.iter().any(|w| w == word),
+                        "{}: `{a}` is not a read",
+                        d.name()
+                    );
                 }
                 checked += 1;
             }
@@ -213,17 +254,29 @@ mod tests {
     #[test]
     fn the_cisco_questions_are_the_two_tables_a_crawl_reads() {
         let asked = questions("Cisco IOS Software, C2960X Software, Version 15.2(7)E");
-        assert_eq!(asked.first().map(String::as_str), Some("show cdp neighbors detail"));
-        assert!(asked.iter().any(|c| c == "show lldp neighbors detail"), "{asked:?}");
+        assert_eq!(
+            asked.first().map(String::as_str),
+            Some("show cdp neighbors detail")
+        );
+        assert!(
+            asked.iter().any(|c| c == "show lldp neighbors detail"),
+            "{asked:?}"
+        );
         // Then its own port table, its MAC table and its interfaces; never
         // its ARP table.
-        assert!(asked.iter().any(|c| c == "show interfaces status"), "{asked:?}");
+        assert!(
+            asked.iter().any(|c| c == "show interfaces status"),
+            "{asked:?}"
+        );
         assert!(asked.iter().any(|c| c.starts_with("show mac")), "{asked:?}");
         assert!(!asked.iter().any(|c| c.contains("arp")), "{asked:?}");
         assert_eq!(asked.last().map(String::as_str), Some("show interfaces"));
         // Every one of them a read the backup's own rule would let through.
         for c in &asked {
-            assert!(crate::showcmd::check_read_only(c).is_ok(), "`{c}` is not a read");
+            assert!(
+                crate::showcmd::check_read_only(c).is_ok(),
+                "`{c}` is not a read"
+            );
         }
     }
 }

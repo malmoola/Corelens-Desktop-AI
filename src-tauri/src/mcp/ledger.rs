@@ -211,7 +211,11 @@ pub fn append(conn: &Connection, chain: &str, record: &Record) -> rusqlite::Resu
 
 fn append_now(conn: &Connection, chain: &str, record: &Record) -> rusqlite::Result<Appended> {
     let last: Option<(i64, String)> = conn
-        .query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+            params![chain],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
     let (seq, prev_hash) = match last {
         Some((seq, hash)) => (seq + 1, hash),
@@ -235,8 +239,15 @@ fn append_now(conn: &Connection, chain: &str, record: &Record) -> rusqlite::Resu
         "INSERT INTO ledger (chain, seq, at_ms, kind, project_id, actor, body_hash, prev_hash, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![row.chain, row.seq, row.at_ms, row.kind, row.project_id, row.actor, row.body_hash, row.prev_hash, hash],
     )?;
-    conn.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, ?2, ?3)", params![chain, seq, body])?;
-    Ok(Appended { chain: chain.to_string(), seq, hash })
+    conn.execute(
+        "INSERT INTO ledger_body (chain, seq, body) VALUES (?1, ?2, ?3)",
+        params![chain, seq, body],
+    )?;
+    Ok(Appended {
+        chain: chain.to_string(),
+        seq,
+        hash,
+    })
 }
 
 /// Who a record says acted when the application did it on its own, or on
@@ -250,7 +261,12 @@ pub const ENGINEER: &str = "the engineer";
 /// The account the person at this computer is signed in to, as the system
 /// names it: what a decision is recorded under.
 pub fn os_account() -> String {
-    ["USER", "USERNAME", "LOGNAME"].iter().find_map(|k| std::env::var(k).ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into())
+    ["USER", "USERNAME", "LOGNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// `value` with every string in it through the gate, keys included: a body
@@ -264,10 +280,19 @@ pub fn gated(value: Value, secrets: &redact::Secrets) -> Value {
         Value::String(s) => Value::String(text(&s)),
         Value::Array(a) if a.len() > 1 && a.iter().all(Value::is_string) => {
             let lines: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
-            Value::Array(redact::gate_lines(&lines, secrets).into_iter().map(|l| Value::String(l.unwrap_or_else(|_| redact::MARK.to_string()))).collect())
+            Value::Array(
+                redact::gate_lines(&lines, secrets)
+                    .into_iter()
+                    .map(|l| Value::String(l.unwrap_or_else(|_| redact::MARK.to_string())))
+                    .collect(),
+            )
         }
         Value::Array(a) => Value::Array(a.into_iter().map(|v| gated(v, secrets)).collect()),
-        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (text(&k), gated(v, secrets))).collect()),
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .map(|(k, v)| (text(&k), gated(v, secrets)))
+                .collect(),
+        ),
         other => other,
     }
 }
@@ -284,12 +309,31 @@ pub fn digest(text: &str) -> Value {
 /// first. Takes the database's lock for the append alone; every 500th
 /// record is then followed by a signed checkpoint of its chain. An error says
 /// why nothing was appended; the caller decides what that stops.
-pub fn note(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str>, kind: &str, actor: &str, body: Value) -> Result<Appended, String> {
-    let chain = project_id.map(project_chain).unwrap_or_else(|| APP_CHAIN.to_string());
-    let record = Record { at_ms: now_ms(), kind: kind.to_string(), project_id: project_id.map(str::to_string), actor: actor.to_string(), body: gated(body, secrets) };
+pub fn note(
+    state: &AppState,
+    secrets: &redact::Secrets,
+    project_id: Option<&str>,
+    kind: &str,
+    actor: &str,
+    body: Value,
+) -> Result<Appended, String> {
+    let chain = project_id
+        .map(project_chain)
+        .unwrap_or_else(|| APP_CHAIN.to_string());
+    let record = Record {
+        at_ms: now_ms(),
+        kind: kind.to_string(),
+        project_id: project_id.map(str::to_string),
+        actor: actor.to_string(),
+        body: gated(body, secrets),
+    };
     let appended = {
-        let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
-        append(&conn, &chain, &record).map_err(|e| format!("the ledger could not record {kind}: {e}"))?
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database could not be opened for writing".to_string())?;
+        append(&conn, &chain, &record)
+            .map_err(|e| format!("the ledger could not record {kind}: {e}"))?
     };
     super::ledger_sign::after_append(state, &chain, appended.seq);
     super::forward::wake();
@@ -298,7 +342,14 @@ pub fn note(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str
 
 /// [`note`] where a failure stops nothing: it is written to the
 /// application's log.
-pub fn note_logged(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str>, kind: &str, actor: &str, body: Value) -> Option<Appended> {
+pub fn note_logged(
+    state: &AppState,
+    secrets: &redact::Secrets,
+    project_id: Option<&str>,
+    kind: &str,
+    actor: &str,
+    body: Value,
+) -> Option<Appended> {
     match note(state, secrets, project_id, kind, actor, body) {
         Ok(a) => Some(a),
         Err(e) => {
@@ -309,15 +360,27 @@ pub fn note_logged(state: &AppState, secrets: &redact::Secrets, project_id: Opti
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Every record of a chain, oldest first: its kind and its body as kept.
-pub fn records(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<(i64, String, String, Value)>> {
+pub fn records(
+    conn: &Connection,
+    chain: &str,
+) -> rusqlite::Result<Vec<(i64, String, String, Value)>> {
     let mut q = conn.prepare("SELECT l.seq, l.kind, l.actor, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 ORDER BY l.seq")?;
     let rows = q.query_map(params![chain], |r| {
         let body: Option<String> = r.get(3)?;
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(Value::Null)))
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            body.and_then(|b| serde_json::from_str(&b).ok())
+                .unwrap_or(Value::Null),
+        ))
     })?;
     rows.collect()
 }
@@ -329,22 +392,42 @@ pub fn records(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<(i64, Str
 /// shows which bodies were; nor is a pruning's anchor, which says where the
 /// chain starts. Returns the `erased` record, or `None` when the range held
 /// no body to erase.
-pub fn erase(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, reason: &str, at_ms: i64, actor: &str) -> rusqlite::Result<Option<Appended>> {
+pub fn erase(
+    conn: &Connection,
+    chain: &str,
+    from_seq: i64,
+    to_seq: i64,
+    reason: &str,
+    at_ms: i64,
+    actor: &str,
+) -> rusqlite::Result<Option<Appended>> {
     in_transaction(conn, || {
         const ERASABLE: &str = "chain = ?1 AND seq BETWEEN ?2 AND ?3 AND erased IS NULL
              AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind IN ('erased', 'pruned'))";
         let seqs: Vec<i64> = {
-            let mut q = conn.prepare(&format!("SELECT seq FROM ledger_body WHERE {ERASABLE} ORDER BY seq"))?;
+            let mut q = conn.prepare(&format!(
+                "SELECT seq FROM ledger_body WHERE {ERASABLE} ORDER BY seq"
+            ))?;
             let rows = q.query_map(params![chain, from_seq, to_seq], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         under_permit(conn, chain, from_seq, to_seq, Permit::Erase, at_ms, || {
-            conn.execute(&format!("UPDATE ledger_body SET body = '', erased = ?4 WHERE {ERASABLE}"), params![chain, from_seq, to_seq, reason])
+            conn.execute(
+                &format!("UPDATE ledger_body SET body = '', erased = ?4 WHERE {ERASABLE}"),
+                params![chain, from_seq, to_seq, reason],
+            )
         })?;
         if seqs.is_empty() {
             return Ok(None);
         }
-        let project_id: Option<String> = conn.query_row("SELECT project_id FROM ledger WHERE chain = ?1 AND seq = ?2", params![chain, seqs[0]], |r| r.get(0)).optional()?.flatten();
+        let project_id: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM ledger WHERE chain = ?1 AND seq = ?2",
+                params![chain, seqs[0]],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
         let record = Record {
             at_ms,
             kind: ERASED_KIND.to_string(),
@@ -361,10 +444,19 @@ pub fn erase(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, reason:
 /// used by that statement and removed again in one transaction, whether the
 /// statement matched every record of the range, some or none. Returns how
 /// many records were removed.
-pub fn remove(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, at_ms: i64) -> rusqlite::Result<usize> {
+pub fn remove(
+    conn: &Connection,
+    chain: &str,
+    from_seq: i64,
+    to_seq: i64,
+    at_ms: i64,
+) -> rusqlite::Result<usize> {
     in_transaction(conn, || {
         under_permit(conn, chain, from_seq, to_seq, Permit::Delete, at_ms, || {
-            conn.execute("DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, from_seq, to_seq])
+            conn.execute(
+                "DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3",
+                params![chain, from_seq, to_seq],
+            )
         })
     })
 }
@@ -383,11 +475,20 @@ fn start_of(conn: &Connection, chain: &str) -> rusqlite::Result<(i64, String, Op
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((anchor_seq, body)) = anchor else { return Ok((1, GENESIS.to_string(), None)) };
-    let body: Value = body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(Value::Null);
-    match (body.get("below").and_then(Value::as_i64), body.get("link").and_then(Value::as_str)) {
+    let Some((anchor_seq, body)) = anchor else {
+        return Ok((1, GENESIS.to_string(), None));
+    };
+    let body: Value = body
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or(Value::Null);
+    match (
+        body.get("below").and_then(Value::as_i64),
+        body.get("link").and_then(Value::as_str),
+    ) {
         // An anchor names a start at or before itself.
-        (Some(below), Some(link)) if below >= 1 && below <= anchor_seq => Ok((below, link.to_string(), Some(anchor_seq))),
+        (Some(below), Some(link)) if below >= 1 && below <= anchor_seq => {
+            Ok((below, link.to_string(), Some(anchor_seq)))
+        }
         _ => Ok((1, GENESIS.to_string(), Some(anchor_seq))),
     }
 }
@@ -400,15 +501,30 @@ fn start_of(conn: &Connection, chain: &str) -> rusqlite::Result<(i64, String, Op
 /// `None` when nothing was old enough to go. A chain is never cut to fit a
 /// size: what is younger than the cutoff stays, whatever is older than it
 /// after it.
-pub fn prune(conn: &Connection, chain: &str, cutoff_ms: i64, at_ms: i64, keep_from: Option<i64>) -> rusqlite::Result<Option<Appended>> {
+pub fn prune(
+    conn: &Connection,
+    chain: &str,
+    cutoff_ms: i64,
+    at_ms: i64,
+    keep_from: Option<i64>,
+) -> rusqlite::Result<Option<Appended>> {
     in_transaction(conn, || {
         let (start, _, _) = start_of(conn, chain)?;
         let head: Option<(i64, String)> = conn
-            .query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+                params![chain],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        let Some((head_seq, head_hash)) = head else { return Ok(None) };
-        let first_young: Option<i64> =
-            conn.query_row("SELECT min(seq) FROM ledger WHERE chain = ?1 AND seq >= ?2 AND at_ms >= ?3", params![chain, start, cutoff_ms], |r| r.get(0))?;
+        let Some((head_seq, head_hash)) = head else {
+            return Ok(None);
+        };
+        let first_young: Option<i64> = conn.query_row(
+            "SELECT min(seq) FROM ledger WHERE chain = ?1 AND seq >= ?2 AND at_ms >= ?3",
+            params![chain, start, cutoff_ms],
+            |r| r.get(0),
+        )?;
         let mut below = first_young.unwrap_or(head_seq + 1);
         if let Some(keep) = keep_from {
             below = below.min(keep);
@@ -421,9 +537,17 @@ pub fn prune(conn: &Connection, chain: &str, cutoff_ms: i64, at_ms: i64, keep_fr
         let link: String = if below > head_seq {
             head_hash.clone()
         } else {
-            conn.query_row("SELECT prev_hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![chain, below], |r| r.get(0))?
+            conn.query_row(
+                "SELECT prev_hash FROM ledger WHERE chain = ?1 AND seq = ?2",
+                params![chain, below],
+                |r| r.get(0),
+            )?
         };
-        let removed: i64 = conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, start, below - 1], |r| r.get(0))?;
+        let removed: i64 = conn.query_row(
+            "SELECT count(*) FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3",
+            params![chain, start, below - 1],
+            |r| r.get(0),
+        )?;
         let record = Record {
             at_ms,
             kind: PRUNED_KIND.to_string(),
@@ -442,7 +566,10 @@ pub fn prune(conn: &Connection, chain: &str, cutoff_ms: i64, at_ms: i64, keep_fr
         // numbering even when every record before it goes.
         let anchor = append_now(conn, chain, &record)?;
         under_permit(conn, chain, start, below - 1, Permit::Delete, at_ms, || {
-            conn.execute("DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, start, below - 1])
+            conn.execute(
+                "DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3",
+                params![chain, start, below - 1],
+            )
         })?;
         Ok(Some(anchor))
     })
@@ -454,16 +581,35 @@ pub fn prune(conn: &Connection, chain: &str, cutoff_ms: i64, at_ms: i64, keep_fr
 /// application's chain a tombstone naming the chain, how many records it
 /// holds and its last record's number and hash, with who deleted it. One
 /// transaction. `None` when the project has no chain.
-pub fn forget_project(conn: &Connection, project_id: &str, at_ms: i64) -> rusqlite::Result<Option<Appended>> {
+pub fn forget_project(
+    conn: &Connection,
+    project_id: &str,
+    at_ms: i64,
+) -> rusqlite::Result<Option<Appended>> {
     let chain = project_chain(project_id);
     in_transaction(conn, || {
-        let last: Option<i64> = conn.query_row("SELECT max(seq) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
+        let last: Option<i64> = conn.query_row(
+            "SELECT max(seq) FROM ledger WHERE chain = ?1",
+            params![chain],
+            |r| r.get(0),
+        )?;
         let Some(last) = last else { return Ok(None) };
         let erasure = erase(conn, &chain, 1, last, DELETED_REASON, at_ms, ENGINEER)?;
-        let erased: i64 = conn.query_row("SELECT count(*) FROM ledger_body WHERE chain = ?1 AND erased IS NOT NULL", params![chain], |r| r.get(0))?;
-        let records: i64 = conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
-        let (head_seq, head_hash): (i64, String) =
-            conn.query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let erased: i64 = conn.query_row(
+            "SELECT count(*) FROM ledger_body WHERE chain = ?1 AND erased IS NOT NULL",
+            params![chain],
+            |r| r.get(0),
+        )?;
+        let records: i64 = conn.query_row(
+            "SELECT count(*) FROM ledger WHERE chain = ?1",
+            params![chain],
+            |r| r.get(0),
+        )?;
+        let (head_seq, head_hash): (i64, String) = conn.query_row(
+            "SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+            params![chain],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let record = Record {
             at_ms,
             kind: DELETED_KIND.to_string(),
@@ -488,26 +634,40 @@ pub fn forget_project(conn: &Connection, project_id: &str, at_ms: i64) -> rusqli
 /// not outlive the customer's workspace. Their numbers and hashes stay,
 /// with one `erased` record naming them and the reason, so the chain still
 /// verifies. Returns that record, or `None` when no body named it.
-pub fn forget_workspace(conn: &Connection, workspace_id: &str, at_ms: i64) -> rusqlite::Result<Option<Appended>> {
+pub fn forget_workspace(
+    conn: &Connection,
+    workspace_id: &str,
+    at_ms: i64,
+) -> rusqlite::Result<Option<Appended>> {
     in_transaction(conn, || {
         const ERASABLE: &str = "chain = ?1 AND erased IS NULL
              AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind IN ('erased', 'pruned'))";
         let seqs: Vec<i64> = {
-            let mut q = conn.prepare(&format!("SELECT seq, body FROM ledger_body WHERE {ERASABLE} ORDER BY seq"))?;
-            let rows = q.query_map(params![APP_CHAIN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut q = conn.prepare(&format!(
+                "SELECT seq, body FROM ledger_body WHERE {ERASABLE} ORDER BY seq"
+            ))?;
+            let rows = q.query_map(params![APP_CHAIN], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
             let mut seqs = Vec::new();
             for row in rows {
                 let (seq, body) = row?;
-                let named = serde_json::from_str::<Value>(&body).ok().is_some_and(|b| b.get("workspace").and_then(Value::as_str) == Some(workspace_id));
+                let named = serde_json::from_str::<Value>(&body).ok().is_some_and(|b| {
+                    b.get("workspace").and_then(Value::as_str) == Some(workspace_id)
+                });
                 if named {
                     seqs.push(seq);
                 }
             }
             seqs
         };
-        let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) else { return Ok(None) };
+        let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) else {
+            return Ok(None);
+        };
         under_permit(conn, APP_CHAIN, first, last, Permit::Erase, at_ms, || {
-            let mut q = conn.prepare(&format!("UPDATE ledger_body SET body = '', erased = ?3 WHERE {ERASABLE} AND seq = ?2"))?;
+            let mut q = conn.prepare(&format!(
+                "UPDATE ledger_body SET body = '', erased = ?3 WHERE {ERASABLE} AND seq = ?2"
+            ))?;
             for seq in &seqs {
                 q.execute(params![APP_CHAIN, seq, WORKSPACE_DELETED_REASON])?;
             }
@@ -534,7 +694,15 @@ enum Permit {
 /// Runs `f` with a permit for `from_seq..=to_seq` of a chain and removes the
 /// permit by its id afterwards, so it outlives nothing. The caller holds a
 /// transaction, so an error inside `f` takes the permit back with it.
-fn under_permit<T>(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, action: Permit, at_ms: i64, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+fn under_permit<T>(
+    conn: &Connection,
+    chain: &str,
+    from_seq: i64,
+    to_seq: i64,
+    action: Permit,
+    at_ms: i64,
+    f: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
     let permit = grant(conn, chain, from_seq, to_seq, action, at_ms)?;
     let out = f()?;
     conn.execute("DELETE FROM ledger_permit WHERE id = ?1", params![permit])?;
@@ -543,7 +711,14 @@ fn under_permit<T>(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, a
 
 /// Writes a permit row. Only [`under_permit`] calls it outside the tests,
 /// which is what keeps a permit from outliving the call that wanted it.
-fn grant(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, action: Permit, at_ms: i64) -> rusqlite::Result<i64> {
+fn grant(
+    conn: &Connection,
+    chain: &str,
+    from_seq: i64,
+    to_seq: i64,
+    action: Permit,
+    at_ms: i64,
+) -> rusqlite::Result<i64> {
     let action = match action {
         Permit::Delete => "delete",
         Permit::Erase => "erase",
@@ -715,12 +890,16 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
             break;
         }
         if start > 1 && Some(row.seq) == anchor && erased.is_none() {
-            let a: Value = serde_json::from_str(body.as_deref().unwrap_or_default()).unwrap_or(Value::Null);
+            let a: Value =
+                serde_json::from_str(body.as_deref().unwrap_or_default()).unwrap_or(Value::Null);
             pruned = Some(Pruned {
                 below: start,
                 anchor_seq: row.seq,
                 at_ms: row.at_ms,
-                cutoff_ms: a.get("cutoffMs").and_then(Value::as_i64).unwrap_or_default(),
+                cutoff_ms: a
+                    .get("cutoffMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
                 removed: a.get("removed").and_then(Value::as_i64).unwrap_or_default(),
             });
         }
@@ -729,9 +908,18 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
             None if row.kind == ERASED_KIND => {
                 // The body's hash was checked above, so what it names is
                 // what was recorded.
-                let erasure: Value = serde_json::from_str(body.as_deref().unwrap_or_default()).unwrap_or(Value::Null);
-                if let (Some(seqs), Some(why)) = (erasure.get("seqs").and_then(Value::as_array), erasure.get("reason").and_then(Value::as_str)) {
-                    named.extend(seqs.iter().filter_map(Value::as_i64).filter(|&n| n < row.seq).map(|n| (n, why.to_string())));
+                let erasure: Value = serde_json::from_str(body.as_deref().unwrap_or_default())
+                    .unwrap_or(Value::Null);
+                if let (Some(seqs), Some(why)) = (
+                    erasure.get("seqs").and_then(Value::as_array),
+                    erasure.get("reason").and_then(Value::as_str),
+                ) {
+                    named.extend(
+                        seqs.iter()
+                            .filter_map(Value::as_i64)
+                            .filter(|&n| n < row.seq)
+                            .map(|n| (n, why.to_string())),
+                    );
                 }
             }
             None => {}
@@ -743,7 +931,10 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     // Only a chain read to its end has had every `erased` record seen.
     if broken.is_none() {
         if let Some((seq, _)) = marked.into_iter().find(|m| !named.contains(m)) {
-            broken = Some(Broken { seq, reason: Break::ErasedUnrecorded });
+            broken = Some(Broken {
+                seq,
+                reason: Break::ErasedUnrecorded,
+            });
             checked = seq - start;
         }
     }
@@ -751,13 +942,30 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     // that anchor: if the anchor was not read, the gap is not declared, and
     // the chain is reported missing its first record.
     if start > 1 && pruned.is_none() && broken.is_none() {
-        broken = Some(Broken { seq: 1, reason: Break::Missing });
+        broken = Some(Broken {
+            seq: 1,
+            reason: Break::Missing,
+        });
         checked = 0;
     }
     let head = (broken.is_none() && checked > 0).then(|| (expected - 1, prev));
     let mut q = conn.prepare("SELECT seq, erased FROM ledger_body WHERE chain = ?1 AND seq >= ?2 AND erased IS NOT NULL ORDER BY seq")?;
-    let erased = q.query_map(params![chain, start], |r| Ok(ErasedBody { seq: r.get(0)?, reason: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
-    Ok(Verification { chain: chain.to_string(), checked, head, broken, erased, pruned })
+    let erased = q
+        .query_map(params![chain, start], |r| {
+            Ok(ErasedBody {
+                seq: r.get(0)?,
+                reason: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Verification {
+        chain: chain.to_string(),
+        checked,
+        head,
+        broken,
+        erased,
+        pruned,
+    })
 }
 
 /// The temporary table an export is read into when some of its records
@@ -776,12 +984,18 @@ pub fn withheld_table(conn: &Connection) -> rusqlite::Result<()> {
 /// The records of a chain whose body an export left out on purpose; none
 /// where the connection has no such table.
 fn withheld_of(conn: &Connection, chain: &str) -> rusqlite::Result<std::collections::HashSet<i64>> {
-    let made: i64 = conn.query_row("SELECT count(*) FROM sqlite_temp_master WHERE type = 'table' AND name = ?1", params![WITHHELD_TABLE], |r| r.get(0))?;
+    let made: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_temp_master WHERE type = 'table' AND name = ?1",
+        params![WITHHELD_TABLE],
+        |r| r.get(0),
+    )?;
     if made == 0 {
         return Ok(Default::default());
     }
     let mut q = conn.prepare("SELECT seq FROM temp.ledger_withheld WHERE chain = ?1")?;
-    let seqs = q.query_map(params![chain], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let seqs = q
+        .query_map(params![chain], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(seqs)
 }
 
@@ -817,16 +1031,31 @@ impl Row {
 
 /// Runs `f` in a transaction: a savepoint inside the caller's, or one begun
 /// here that takes the write lock at once. Rolled back on an error.
-fn in_transaction<T>(conn: &Connection, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+fn in_transaction<T>(
+    conn: &Connection,
+    f: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
     let outer = !conn.is_autocommit();
-    conn.execute_batch(if outer { "SAVEPOINT ledger_write" } else { "BEGIN IMMEDIATE" })?;
+    conn.execute_batch(if outer {
+        "SAVEPOINT ledger_write"
+    } else {
+        "BEGIN IMMEDIATE"
+    })?;
     match f() {
         Ok(v) => {
-            conn.execute_batch(if outer { "RELEASE ledger_write" } else { "COMMIT" })?;
+            conn.execute_batch(if outer {
+                "RELEASE ledger_write"
+            } else {
+                "COMMIT"
+            })?;
             Ok(v)
         }
         Err(e) => {
-            let _ = conn.execute_batch(if outer { "ROLLBACK TO ledger_write; RELEASE ledger_write" } else { "ROLLBACK" });
+            let _ = conn.execute_batch(if outer {
+                "ROLLBACK TO ledger_write; RELEASE ledger_write"
+            } else {
+                "ROLLBACK"
+            });
             Err(e)
         }
     }
@@ -900,7 +1129,13 @@ mod tests {
     }
 
     fn rec(n: i64) -> Record {
-        Record { at_ms: 1_000 + n, kind: "note".into(), project_id: Some("p1".into()), actor: "tester".into(), body: json!({ "n": n, "text": format!("record {n}") }) }
+        Record {
+            at_ms: 1_000 + n,
+            kind: "note".into(),
+            project_id: Some("p1".into()),
+            actor: "tester".into(),
+            body: json!({ "n": n, "text": format!("record {n}") }),
+        }
     }
 
     fn fill(c: &Connection, chain: &str, n: i64) {
@@ -928,7 +1163,10 @@ mod tests {
     #[test]
     fn canonical_json_sorts_keys_at_every_depth_and_keeps_array_order() {
         let v = json!({ "b": 1, "a": { "z": [3, 1, 2], "y": null }, "A": true });
-        assert_eq!(canonical(&v), r#"{"A":true,"a":{"y":null,"z":[3,1,2]},"b":1}"#);
+        assert_eq!(
+            canonical(&v),
+            r#"{"A":true,"a":{"y":null,"z":[3,1,2]},"b":1}"#
+        );
         // The same value built in another order encodes the same.
         let mut m = serde_json::Map::new();
         m.insert("A".into(), json!(true));
@@ -942,27 +1180,58 @@ mod tests {
         let v = json!({ "é": 1, "z": 2, "Z": 3, "": 4 });
         assert_eq!(canonical(&v), "{\"\":4,\"Z\":3,\"z\":2,\"é\":1}");
         let s = json!("quote \" back \\ tab \t nl \n bell \u{7} café ✓");
-        assert_eq!(canonical(&s), "\"quote \\\" back \\\\ tab \\t nl \\n bell \\u0007 café ✓\"");
+        assert_eq!(
+            canonical(&s),
+            "\"quote \\\" back \\\\ tab \\t nl \\n bell \\u0007 café ✓\""
+        );
         assert_eq!(canonical(&json!([])), "[]");
         assert_eq!(canonical(&json!({})), "{}");
-        assert_eq!(canonical(&json!([-7, 0, 9_007_199_254_740_993_i64, 1.5, false])), "[-7,0,9007199254740993,1.5,false]");
+        assert_eq!(
+            canonical(&json!([-7, 0, 9_007_199_254_740_993_i64, 1.5, false])),
+            "[-7,0,9007199254740993,1.5,false]"
+        );
     }
 
     #[test]
     fn hashes_are_sha256_in_lower_case_hex() {
-        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]
     fn a_record_hash_is_fixed_by_its_fields() {
         let c = db();
-        let a = append(&c, APP_CHAIN, &Record { at_ms: 5, kind: "k".into(), project_id: None, actor: "app".into(), body: json!({ "x": 1 }) }).unwrap();
+        let a = append(
+            &c,
+            APP_CHAIN,
+            &Record {
+                at_ms: 5,
+                kind: "k".into(),
+                project_id: None,
+                actor: "app".into(),
+                body: json!({ "x": 1 }),
+            },
+        )
+        .unwrap();
         assert_eq!(a.seq, 1);
         let body_hash = sha256_hex(br#"{"x":1}"#);
-        let fields = format!(r#"{{"actor":"app","atMs":5,"bodyHash":"{body_hash}","chain":"app","kind":"k","prevHash":"{GENESIS}","projectId":null,"seq":1}}"#);
+        let fields = format!(
+            r#"{{"actor":"app","atMs":5,"bodyHash":"{body_hash}","chain":"app","kind":"k","prevHash":"{GENESIS}","projectId":null,"seq":1}}"#
+        );
         assert_eq!(a.hash, sha256_hex(fields.as_bytes()));
-        let stored: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 1", [], |r| r.get(0)).unwrap();
+        let stored: String = c
+            .query_row(
+                "SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(stored, r#"{"x":1}"#);
     }
 
@@ -973,7 +1242,13 @@ mod tests {
         let v = verify(&c, "project:p1").unwrap();
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.checked, 10_000);
-        let last: String = c.query_row("SELECT hash FROM ledger WHERE chain = 'project:p1' AND seq = 10000", [], |r| r.get(0)).unwrap();
+        let last: String = c
+            .query_row(
+                "SELECT hash FROM ledger WHERE chain = 'project:p1' AND seq = 10000",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(v.head, Some((10_000, last)));
         assert!(v.erased.is_empty());
     }
@@ -1016,7 +1291,11 @@ mod tests {
         fill(&c, APP_CHAIN, 2);
         // A body row already in the way makes the second insert fail after
         // the first succeeded.
-        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES ('app', 3, 'stray')", []).unwrap();
+        c.execute(
+            "INSERT INTO ledger_body (chain, seq, body) VALUES ('app', 3, 'stray')",
+            [],
+        )
+        .unwrap();
         assert!(append(&c, APP_CHAIN, &rec(3)).is_err());
         assert_eq!(count(&c, "SELECT count(*) FROM ledger"), 2);
         assert!(c.is_autocommit(), "the transaction was closed");
@@ -1041,7 +1320,10 @@ mod tests {
         grant(&c, APP_CHAIN, 1, 3, Permit::Erase, 0).unwrap();
         refused(c.execute("UPDATE ledger SET kind = 'other' WHERE seq = 2", []));
         // An erase permit allows erasing a body, not rewriting it.
-        refused(c.execute("UPDATE ledger_body SET body = '{\"forged\":1}', erased = 'x' WHERE seq = 2", []));
+        refused(c.execute(
+            "UPDATE ledger_body SET body = '{\"forged\":1}', erased = 'x' WHERE seq = 2",
+            [],
+        ));
         refused(c.execute("UPDATE ledger_body SET body = '' WHERE seq = 2", []));
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
     }
@@ -1065,8 +1347,16 @@ mod tests {
         let c = db();
         fill(&c, APP_CHAIN, 6);
         assert_eq!(remove(&c, APP_CHAIN, 6, 6, 0).unwrap(), 1);
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE seq = 6"), 0, "the body went with it");
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "the permit is used up");
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM ledger_body WHERE seq = 6"),
+            0,
+            "the body went with it"
+        );
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM ledger_permit"),
+            0,
+            "the permit is used up"
+        );
         // A second delete is refused.
         refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 5", []));
 
@@ -1074,7 +1364,13 @@ mod tests {
         assert_eq!(remove(&c, APP_CHAIN, 3, 4, 0).unwrap(), 2);
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0);
         refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 2", []));
-        let left: Vec<i64> = c.prepare("SELECT seq FROM ledger ORDER BY seq").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let left: Vec<i64> = c
+            .prepare("SELECT seq FROM ledger ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(left, vec![1, 2, 5]);
     }
 
@@ -1083,9 +1379,19 @@ mod tests {
         let c = db();
         fill(&c, APP_CHAIN, 10);
         drop_triggers(&c);
-        c.execute("UPDATE ledger SET actor = 'someone else' WHERE chain = 'app' AND seq = 4", []).unwrap();
+        c.execute(
+            "UPDATE ledger SET actor = 'someone else' WHERE chain = 'app' AND seq = 4",
+            [],
+        )
+        .unwrap();
         let v = verify(&c, APP_CHAIN).unwrap();
-        assert_eq!(v.broken, Some(Broken { seq: 4, reason: Break::Altered }));
+        assert_eq!(
+            v.broken,
+            Some(Broken {
+                seq: 4,
+                reason: Break::Altered
+            })
+        );
         assert_eq!((v.checked, v.head), (3, None));
     }
 
@@ -1095,10 +1401,26 @@ mod tests {
         fill(&c, APP_CHAIN, 10);
         drop_triggers(&c);
         c.execute("UPDATE ledger_body SET body = '{\"n\":7,\"text\":\"something else\"}' WHERE chain = 'app' AND seq = 7", []).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 7, reason: Break::BodyAltered }));
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 7,
+                reason: Break::BodyAltered
+            })
+        );
         // A body that is simply gone is reported as such.
-        c.execute("DELETE FROM ledger_body WHERE chain = 'app' AND seq = 2", []).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::BodyMissing }));
+        c.execute(
+            "DELETE FROM ledger_body WHERE chain = 'app' AND seq = 2",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 2,
+                reason: Break::BodyMissing
+            })
+        );
     }
 
     #[test]
@@ -1106,13 +1428,30 @@ mod tests {
         let c = db();
         fill(&c, APP_CHAIN, 10);
         drop_triggers(&c);
-        c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 5", []).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 5, reason: Break::Missing }));
+        c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 5", [])
+            .unwrap();
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 5,
+                reason: Break::Missing
+            })
+        );
         // Renumbering the rest to close the gap is caught too.
         for s in 6..=10 {
-            c.execute("UPDATE ledger SET seq = seq - 1 WHERE chain = 'app' AND seq = ?1", params![s]).unwrap();
+            c.execute(
+                "UPDATE ledger SET seq = seq - 1 WHERE chain = 'app' AND seq = ?1",
+                params![s],
+            )
+            .unwrap();
         }
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 5, reason: Break::Altered }));
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 5,
+                reason: Break::Altered
+            })
+        );
     }
 
     #[test]
@@ -1120,7 +1459,13 @@ mod tests {
         let c = db();
         fill(&c, APP_CHAIN, 4);
         remove(&c, APP_CHAIN, 1, 1, 0).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 1, reason: Break::Missing }));
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 1,
+                reason: Break::Missing
+            })
+        );
     }
 
     #[test]
@@ -1138,7 +1483,13 @@ mod tests {
              UPDATE ledger_body SET seq = 7 WHERE chain = 'app' AND seq = -1;",
         )
         .unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 6, reason: Break::Altered }));
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 6,
+                reason: Break::Altered
+            })
+        );
     }
 
     #[test]
@@ -1148,35 +1499,91 @@ mod tests {
         drop_triggers(&c);
         // Row 4 rebuilt, its own hash correct, but linked to row 2 instead
         // of row 3: the order was changed.
-        let h2: String = c.query_row("SELECT hash FROM ledger WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
+        let h2: String = c
+            .query_row(
+                "SELECT hash FROM ledger WHERE chain = 'app' AND seq = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         let (at_ms, kind, project_id, actor, body_hash): (i64, String, Option<String>, String, String) = c
             .query_row("SELECT at_ms, kind, project_id, actor, body_hash FROM ledger WHERE chain = 'app' AND seq = 4", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .unwrap();
-        let row = Row { chain: APP_CHAIN.into(), seq: 4, at_ms, kind, project_id, actor, body_hash, prev_hash: h2.clone(), hash: String::new() };
-        c.execute("UPDATE ledger SET prev_hash = ?1, hash = ?2 WHERE chain = 'app' AND seq = 4", params![h2, row.computed_hash()]).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 4, reason: Break::Unlinked }));
+        let row = Row {
+            chain: APP_CHAIN.into(),
+            seq: 4,
+            at_ms,
+            kind,
+            project_id,
+            actor,
+            body_hash,
+            prev_hash: h2.clone(),
+            hash: String::new(),
+        };
+        c.execute(
+            "UPDATE ledger SET prev_hash = ?1, hash = ?2 WHERE chain = 'app' AND seq = 4",
+            params![h2, row.computed_hash()],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 4,
+                reason: Break::Unlinked
+            })
+        );
     }
 
     #[test]
     fn an_erased_body_verifies_and_is_listed_as_erased() {
         let c = db();
         fill(&c, "project:p1", 5);
-        let e = erase(&c, "project:p1", 2, 3, "held a secret", 9_000, "app").unwrap().expect("an erased record");
+        let e = erase(&c, "project:p1", 2, 3, "held a secret", 9_000, "app")
+            .unwrap()
+            .expect("an erased record");
         assert_eq!(e.seq, 6);
         let v = verify(&c, "project:p1").unwrap();
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.checked, 6);
-        assert_eq!(v.erased, vec![ErasedBody { seq: 2, reason: "held a secret".into() }, ErasedBody { seq: 3, reason: "held a secret".into() }]);
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE seq IN (2, 3) AND body = ''"), 2);
+        assert_eq!(
+            v.erased,
+            vec![
+                ErasedBody {
+                    seq: 2,
+                    reason: "held a secret".into()
+                },
+                ErasedBody {
+                    seq: 3,
+                    reason: "held a secret".into()
+                }
+            ]
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM ledger_body WHERE seq IN (2, 3) AND body = ''"
+            ),
+            2
+        );
         let (kind, body): (String, String) = c.query_row("SELECT l.kind, b.body FROM ledger l JOIN ledger_body b USING (chain, seq) WHERE l.chain = 'project:p1' AND l.seq = 6", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kind, ERASED_KIND);
         assert_eq!(body, r#"{"reason":"held a secret","seqs":[2,3]}"#);
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "the permit is used up");
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM ledger_permit"),
+            0,
+            "the permit is used up"
+        );
         // A body is erased once; erasing it again finds nothing.
-        assert_eq!(erase(&c, "project:p1", 2, 2, "again", 9_001, "app").unwrap(), None);
+        assert_eq!(
+            erase(&c, "project:p1", 2, 2, "again", 9_001, "app").unwrap(),
+            None
+        );
         // The erased record's own body says which bodies were erased, and is
         // never erased itself.
-        assert_eq!(erase(&c, "project:p1", 6, 6, "again", 9_001, "app").unwrap(), None);
+        assert_eq!(
+            erase(&c, "project:p1", 6, 6, "again", 9_001, "app").unwrap(),
+            None
+        );
         grant(&c, "project:p1", 6, 6, Permit::Erase, 0).unwrap();
         refused(c.execute("UPDATE ledger_body SET body = '', erased = 'again' WHERE chain = 'project:p1' AND seq = 6", []));
         c.execute("DELETE FROM ledger_permit", []).unwrap();
@@ -1202,7 +1609,13 @@ mod tests {
     fn a_replace_overwrites_neither_a_record_nor_a_body() {
         let c = db();
         fill(&c, APP_CHAIN, 3);
-        let body2: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
+        let body2: String = c
+            .query_row(
+                "SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         for sql in [
             "INSERT OR REPLACE INTO ledger_body (chain, seq, body) VALUES ('app', 2, 'forged')",
             "REPLACE INTO ledger_body (chain, seq, body, erased) VALUES ('app', 3, '', 'x')",
@@ -1215,16 +1628,34 @@ mod tests {
         // Not under a permit either.
         grant(&c, APP_CHAIN, 1, 3, Permit::Delete, 0).unwrap();
         grant(&c, APP_CHAIN, 1, 3, Permit::Erase, 0).unwrap();
-        refused(c.execute("REPLACE INTO ledger_body (chain, seq, body, erased) VALUES ('app', 2, '', 'x')", []));
+        refused(c.execute(
+            "REPLACE INTO ledger_body (chain, seq, body, erased) VALUES ('app', 2, '', 'x')",
+            [],
+        ));
         refused(c.execute("INSERT OR REPLACE INTO ledger SELECT chain, seq, at_ms, 'forged', project_id, actor, body_hash, prev_hash, hash FROM ledger WHERE chain = 'app' AND seq = 1", []));
         c.execute("DELETE FROM ledger_permit", []).unwrap();
         // A body is never written as erased: only an erasure marks it.
-        refused(c.execute("INSERT INTO ledger_body (chain, seq, body, erased) VALUES ('app', 4, '', 'x')", []));
-        let kept: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
+        refused(c.execute(
+            "INSERT INTO ledger_body (chain, seq, body, erased) VALUES ('app', 4, '', 'x')",
+            [],
+        ));
+        let kept: String = c
+            .query_row(
+                "SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(kept, body2);
         let v = verify(&c, APP_CHAIN).unwrap();
         assert!(v.ok() && v.erased.is_empty(), "{v:?}");
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger WHERE kind = 'forged' OR actor = 'someone else'"), 0);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM ledger WHERE kind = 'forged' OR actor = 'someone else'"
+            ),
+            0
+        );
     }
 
     #[test]
@@ -1233,7 +1664,11 @@ mod tests {
         fill(&c, APP_CHAIN, 4);
         drop_triggers(&c);
         // Marked erased with no erased record in the chain.
-        c.execute("UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'app' AND seq = 3", []).unwrap();
+        c.execute(
+            "UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'app' AND seq = 3",
+            [],
+        )
+        .unwrap();
         let v = verify(&c, APP_CHAIN).unwrap();
         assert_eq!(v.broken.as_ref().map(|b| b.seq), Some(3), "{v:?}");
         assert_eq!(v.broken.unwrap().reason, Break::ErasedUnrecorded);
@@ -1241,25 +1676,77 @@ mod tests {
 
         let c = db();
         fill(&c, APP_CHAIN, 4);
-        let body2: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
-        erase(&c, APP_CHAIN, 2, 2, "held a secret", 9_000, "app").unwrap().unwrap();
+        let body2: String = c
+            .query_row(
+                "SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        erase(&c, APP_CHAIN, 2, 2, "held a secret", 9_000, "app")
+            .unwrap()
+            .unwrap();
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
         drop_triggers(&c);
         // Marked erased, but with a body other than the empty text.
-        c.execute("UPDATE ledger_body SET body = '{\"anything\":1}' WHERE chain = 'app' AND seq = 2", []).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::BodyAltered }));
-        c.execute("UPDATE ledger_body SET body = ?1 WHERE chain = 'app' AND seq = 2", params![body2]).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::BodyAltered }));
+        c.execute(
+            "UPDATE ledger_body SET body = '{\"anything\":1}' WHERE chain = 'app' AND seq = 2",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 2,
+                reason: Break::BodyAltered
+            })
+        );
+        c.execute(
+            "UPDATE ledger_body SET body = ?1 WHERE chain = 'app' AND seq = 2",
+            params![body2],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 2,
+                reason: Break::BodyAltered
+            })
+        );
         // Erased properly, but a further body marked erased that the
         // erased record does not name.
-        c.execute("UPDATE ledger_body SET body = '' WHERE chain = 'app' AND seq = 2", []).unwrap();
+        c.execute(
+            "UPDATE ledger_body SET body = '' WHERE chain = 'app' AND seq = 2",
+            [],
+        )
+        .unwrap();
         c.execute("UPDATE ledger_body SET body = '', erased = 'held a secret' WHERE chain = 'app' AND seq = 4", []).unwrap();
         let v = verify(&c, APP_CHAIN).unwrap();
-        assert_eq!(v.broken, Some(Broken { seq: 4, reason: Break::ErasedUnrecorded }));
+        assert_eq!(
+            v.broken,
+            Some(Broken {
+                seq: 4,
+                reason: Break::ErasedUnrecorded
+            })
+        );
         // Named, but for another reason than the one kept with the body.
-        c.execute("UPDATE ledger_body SET body = ?1, erased = NULL WHERE chain = 'app' AND seq = 4", params![canonical(&rec(4).body)]).unwrap();
-        c.execute("UPDATE ledger_body SET erased = 'something else' WHERE chain = 'app' AND seq = 2", []).unwrap();
-        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::ErasedUnrecorded }));
+        c.execute(
+            "UPDATE ledger_body SET body = ?1, erased = NULL WHERE chain = 'app' AND seq = 4",
+            params![canonical(&rec(4).body)],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE ledger_body SET erased = 'something else' WHERE chain = 'app' AND seq = 2",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, APP_CHAIN).unwrap().broken,
+            Some(Broken {
+                seq: 2,
+                reason: Break::ErasedUnrecorded
+            })
+        );
     }
 
     #[test]
@@ -1269,23 +1756,47 @@ mod tests {
         // A removal that matches part of the range leaves nothing behind
         // that a later statement could use on the rest of it.
         assert_eq!(remove(&c, APP_CHAIN, 5, 9, 0).unwrap(), 1);
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "no permit outlives its statement");
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM ledger_permit"),
+            0,
+            "no permit outlives its statement"
+        );
         refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 4", []));
         // A removal of records not appended yet leaves no permit for them.
         assert_eq!(remove(&c, APP_CHAIN, 10, 10, 0).unwrap(), 0);
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "no permit outlives its statement");
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM ledger_permit"),
+            0,
+            "no permit outlives its statement"
+        );
         fill(&c, APP_CHAIN, 6);
-        assert_eq!(count(&c, "SELECT max(seq) FROM ledger WHERE chain = 'app'"), 10);
+        assert_eq!(
+            count(&c, "SELECT max(seq) FROM ledger WHERE chain = 'app'"),
+            10
+        );
         refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 10", []));
         // The same holds for an erasure.
-        assert_eq!(erase(&c, APP_CHAIN, 8, 20, "held a secret", 0, "app").unwrap().map(|a| a.seq), Some(11));
+        assert_eq!(
+            erase(&c, APP_CHAIN, 8, 20, "held a secret", 0, "app")
+                .unwrap()
+                .map(|a| a.seq),
+            Some(11)
+        );
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0);
-        refused(c.execute("UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'app' AND seq = 7", []));
+        refused(c.execute(
+            "UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'app' AND seq = 7",
+            [],
+        ));
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
     }
 
     fn seqs(c: &Connection, chain: &str) -> Vec<i64> {
-        c.prepare("SELECT seq FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap().query_map(params![chain], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        c.prepare("SELECT seq FROM ledger WHERE chain = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map(params![chain], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     }
 
     #[test]
@@ -1294,36 +1805,93 @@ mod tests {
         let p = project_chain("p1");
         // Records at 1001..=1010.
         fill(&c, &p, 10);
-        let anchor = prune(&c, &p, 1_006, 5_000, None).unwrap().expect("an anchor");
+        let anchor = prune(&c, &p, 1_006, 5_000, None)
+            .unwrap()
+            .expect("an anchor");
         assert_eq!(anchor.seq, 11);
-        assert_eq!(seqs(&c, &p), [6, 7, 8, 9, 10, 11], "records older than the cutoff went, from the start");
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE chain = 'project:p1' AND seq < 6"), 0, "their bodies with them");
-        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "the permit is used up");
+        assert_eq!(
+            seqs(&c, &p),
+            [6, 7, 8, 9, 10, 11],
+            "records older than the cutoff went, from the start"
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM ledger_body WHERE chain = 'project:p1' AND seq < 6"
+            ),
+            0,
+            "their bodies with them"
+        );
+        assert_eq!(
+            count(&c, "SELECT count(*) FROM ledger_permit"),
+            0,
+            "the permit is used up"
+        );
         let v = verify(&c, &p).unwrap();
         assert!(v.ok(), "{v:?}");
-        assert_eq!(v.pruned, Some(Pruned { below: 6, anchor_seq: 11, at_ms: 5_000, cutoff_ms: 1_006, removed: 5 }));
-        assert_eq!((v.checked, v.start(), v.read_to(), v.head.as_ref().map(|h| h.0)), (6, 6, 11, Some(11)));
+        assert_eq!(
+            v.pruned,
+            Some(Pruned {
+                below: 6,
+                anchor_seq: 11,
+                at_ms: 5_000,
+                cutoff_ms: 1_006,
+                removed: 5
+            })
+        );
+        assert_eq!(
+            (
+                v.checked,
+                v.start(),
+                v.read_to(),
+                v.head.as_ref().map(|h| h.0)
+            ),
+            (6, 6, 11, Some(11))
+        );
         let (_, kind, actor, body) = records(&c, &p).unwrap().pop().unwrap();
         assert_eq!((kind.as_str(), actor.as_str()), (PRUNED_KIND, CORELENS));
         let h5_gone = body["link"].as_str().unwrap().to_string();
         assert_eq!(body["head"]["seq"], 10);
-        assert_eq!(c.query_row("SELECT prev_hash FROM ledger WHERE chain = 'project:p1' AND seq = 6", [], |r| r.get::<_, String>(0)).unwrap(), h5_gone, "the anchor names what the first record kept links to");
+        assert_eq!(
+            c.query_row(
+                "SELECT prev_hash FROM ledger WHERE chain = 'project:p1' AND seq = 6",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            h5_gone,
+            "the anchor names what the first record kept links to"
+        );
         // Nothing is old enough now: no second anchor.
         assert_eq!(prune(&c, &p, 1_006, 5_001, None).unwrap(), None);
         // Appending goes on from the anchor, and a later pruning declares
         // the newer start; the anchor before it is pruned like any record.
         fill(&c, &p, 2);
         // The anchor, at 5000, is younger than this cutoff and stops it.
-        let anchor = prune(&c, &p, 4_000, 6_000, None).unwrap().expect("a second anchor");
+        let anchor = prune(&c, &p, 4_000, 6_000, None)
+            .unwrap()
+            .expect("a second anchor");
         assert_eq!((anchor.seq, seqs(&c, &p)), (14, vec![11, 12, 13, 14]));
         let v = verify(&c, &p).unwrap();
         assert!(v.ok(), "{v:?}");
-        assert_eq!(v.pruned.map(|g| (g.below, g.anchor_seq, g.removed)), Some((11, 14, 5)));
-        let anchor = prune(&c, &p, 5_500, 7_000, None).unwrap().expect("a third anchor");
-        assert_eq!((anchor.seq, seqs(&c, &p)), (15, vec![14, 15]), "the earlier anchor is pruned like any record");
+        assert_eq!(
+            v.pruned.map(|g| (g.below, g.anchor_seq, g.removed)),
+            Some((11, 14, 5))
+        );
+        let anchor = prune(&c, &p, 5_500, 7_000, None)
+            .unwrap()
+            .expect("a third anchor");
+        assert_eq!(
+            (anchor.seq, seqs(&c, &p)),
+            (15, vec![14, 15]),
+            "the earlier anchor is pruned like any record"
+        );
         let v = verify(&c, &p).unwrap();
         assert!(v.ok(), "{v:?}");
-        assert_eq!(v.pruned.map(|g| (g.below, g.anchor_seq, g.removed)), Some((14, 15, 3)));
+        assert_eq!(
+            v.pruned.map(|g| (g.below, g.anchor_seq, g.removed)),
+            Some((14, 15, 3))
+        );
     }
 
     #[test]
@@ -1333,7 +1901,15 @@ mod tests {
         fill(&c, &p, 3);
         // A record young enough to keep, then older ones after it: they
         // stay, since a chain is cut only from its start.
-        append(&c, &p, &Record { at_ms: 9_000, ..rec(4) }).unwrap();
+        append(
+            &c,
+            &p,
+            &Record {
+                at_ms: 9_000,
+                ..rec(4)
+            },
+        )
+        .unwrap();
         fill(&c, &p, 3);
         prune(&c, &p, 5_000, 10_000, None).unwrap().unwrap();
         assert_eq!(seqs(&c, &p), [4, 5, 6, 7, 8]);
@@ -1344,7 +1920,11 @@ mod tests {
         fill(&c, &q, 6);
         prune(&c, &q, 5_000, 10_000, Some(3)).unwrap().unwrap();
         assert_eq!(seqs(&c, &q), [3, 4, 5, 6, 7]);
-        assert_eq!(prune(&c, &q, 5_000, 10_001, Some(3)).unwrap(), None, "nothing more before it");
+        assert_eq!(
+            prune(&c, &q, 5_000, 10_001, Some(3)).unwrap(),
+            None,
+            "nothing more before it"
+        );
         assert!(verify(&c, &q).unwrap().ok());
     }
 
@@ -1356,7 +1936,10 @@ mod tests {
         assert_eq!((a.seq, seqs(&c, APP_CHAIN)), (5, vec![5]));
         let v = verify(&c, APP_CHAIN).unwrap();
         assert!(v.ok(), "{v:?}");
-        assert_eq!((v.checked, v.pruned.as_ref().map(|g| g.below)), (1, Some(5)));
+        assert_eq!(
+            (v.checked, v.pruned.as_ref().map(|g| g.below)),
+            (1, Some(5))
+        );
         assert_eq!(append(&c, APP_CHAIN, &rec(6)).unwrap().seq, 6);
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
     }
@@ -1369,7 +1952,12 @@ mod tests {
         prune(&c, &p, 1_004, 5_000, None).unwrap().unwrap();
         // The anchor's content is never erased: it is what says where the
         // chain starts.
-        assert_eq!(erase(&c, &p, 1, 11, "held a secret", 6_000, "app").unwrap().map(|a| a.seq), Some(12));
+        assert_eq!(
+            erase(&c, &p, 1, 11, "held a secret", 6_000, "app")
+                .unwrap()
+                .map(|a| a.seq),
+            Some(12)
+        );
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE chain = 'project:p1' AND seq = 11 AND erased IS NULL AND body <> ''"), 1);
         grant(&c, &p, 11, 11, Permit::Erase, 0).unwrap();
         refused(c.execute("UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'project:p1' AND seq = 11", []));
@@ -1380,19 +1968,51 @@ mod tests {
 
         drop_triggers(&c);
         // A record removed after the start is still missing.
-        c.execute("DELETE FROM ledger WHERE chain = 'project:p1' AND seq = 6", []).unwrap();
-        assert_eq!(verify(&c, &p).unwrap().broken, Some(Broken { seq: 6, reason: Break::Missing }));
+        c.execute(
+            "DELETE FROM ledger WHERE chain = 'project:p1' AND seq = 6",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, &p).unwrap().broken,
+            Some(Broken {
+                seq: 6,
+                reason: Break::Missing
+            })
+        );
         // The anchor's content altered to claim an earlier start is caught:
         // its hash is checked with the rest.
         let c = db();
         fill(&c, &p, 10);
         prune(&c, &p, 1_004, 5_000, None).unwrap().unwrap();
         drop_triggers(&c);
-        let link: String = c.query_row("SELECT prev_hash FROM ledger WHERE chain = 'project:p1' AND seq = 6", [], |r| r.get(0)).unwrap();
-        let forged = canonical(&json!({ "below": 6, "from": 1, "removed": 5, "cutoffMs": 1_006, "link": link, "head": { "seq": 10, "hash": "x" } }));
-        c.execute("UPDATE ledger_body SET body = ?1 WHERE chain = 'project:p1' AND seq = 11", params![forged]).unwrap();
-        c.execute("DELETE FROM ledger WHERE chain = 'project:p1' AND seq IN (4, 5)", []).unwrap();
-        assert_eq!(verify(&c, &p).unwrap().broken, Some(Broken { seq: 11, reason: Break::BodyAltered }));
+        let link: String = c
+            .query_row(
+                "SELECT prev_hash FROM ledger WHERE chain = 'project:p1' AND seq = 6",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let forged = canonical(
+            &json!({ "below": 6, "from": 1, "removed": 5, "cutoffMs": 1_006, "link": link, "head": { "seq": 10, "hash": "x" } }),
+        );
+        c.execute(
+            "UPDATE ledger_body SET body = ?1 WHERE chain = 'project:p1' AND seq = 11",
+            params![forged],
+        )
+        .unwrap();
+        c.execute(
+            "DELETE FROM ledger WHERE chain = 'project:p1' AND seq IN (4, 5)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            verify(&c, &p).unwrap().broken,
+            Some(Broken {
+                seq: 11,
+                reason: Break::BodyAltered
+            })
+        );
     }
 
     #[test]
@@ -1407,9 +2027,20 @@ mod tests {
             params![p],
         )
         .unwrap();
-        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 0, '{}')", params![p]).unwrap();
+        c.execute(
+            "INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 0, '{}')",
+            params![p],
+        )
+        .unwrap();
         let v = verify(&c, &p).unwrap();
-        assert_eq!(v.broken, Some(Broken { seq: 0, reason: Break::Altered }), "{v:?}");
+        assert_eq!(
+            v.broken,
+            Some(Broken {
+                seq: 0,
+                reason: Break::Altered
+            }),
+            "{v:?}"
+        );
         assert_eq!(v.head, None);
 
         // Put back into the range a pruning removed.
@@ -1423,9 +2054,20 @@ mod tests {
             params![p],
         )
         .unwrap();
-        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 3, '{}')", params![p]).unwrap();
+        c.execute(
+            "INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 3, '{}')",
+            params![p],
+        )
+        .unwrap();
         let v = verify(&c, &p).unwrap();
-        assert_eq!(v.broken, Some(Broken { seq: 3, reason: Break::Altered }), "{v:?}");
+        assert_eq!(
+            v.broken,
+            Some(Broken {
+                seq: 3,
+                reason: Break::Altered
+            }),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -1433,26 +2075,67 @@ mod tests {
         let c = db();
         let p = project_chain("p1");
         fill(&c, &p, 5);
-        erase(&c, &p, 2, 2, "held a secret", 2_000, "app").unwrap().unwrap();
+        erase(&c, &p, 2, 2, "held a secret", 2_000, "app")
+            .unwrap()
+            .unwrap();
         fill(&c, APP_CHAIN, 1);
-        let tomb = forget_project(&c, "p1", 9_000).unwrap().expect("a tombstone");
+        let tomb = forget_project(&c, "p1", 9_000)
+            .unwrap()
+            .expect("a tombstone");
         assert_eq!((tomb.chain.as_str(), tomb.seq), (APP_CHAIN, 2));
         // Every body is gone but the erasures' own, which hold only numbers
         // and a reason.
         let kept: Vec<(i64, String)> = c
             .prepare("SELECT seq, body FROM ledger_body WHERE chain = 'project:p1' AND body <> '' ORDER BY seq").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-        assert_eq!(kept, [(6, r#"{"reason":"held a secret","seqs":[2]}"#.to_string()), (7, format!(r#"{{"reason":"{DELETED_REASON}","seqs":[1,3,4,5]}}"#))]);
+        assert_eq!(
+            kept,
+            [
+                (6, r#"{"reason":"held a secret","seqs":[2]}"#.to_string()),
+                (
+                    7,
+                    format!(r#"{{"reason":"{DELETED_REASON}","seqs":[1,3,4,5]}}"#)
+                )
+            ]
+        );
         let v = verify(&c, &p).unwrap();
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.checked, 7);
-        assert_eq!(v.erased.iter().map(|e| (e.seq, e.reason.as_str())).collect::<Vec<_>>(), [(1, DELETED_REASON), (2, "held a secret"), (3, DELETED_REASON), (4, DELETED_REASON), (5, DELETED_REASON)]);
+        assert_eq!(
+            v.erased
+                .iter()
+                .map(|e| (e.seq, e.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (1, DELETED_REASON),
+                (2, "held a secret"),
+                (3, DELETED_REASON),
+                (4, DELETED_REASON),
+                (5, DELETED_REASON)
+            ]
+        );
         let (_, kind, actor, body) = records(&c, APP_CHAIN).unwrap().pop().unwrap();
         assert_eq!((kind.as_str(), actor.as_str()), (DELETED_KIND, ENGINEER));
-        let head: String = c.query_row("SELECT hash FROM ledger WHERE chain = 'project:p1' AND seq = 7", [], |r| r.get(0)).unwrap();
+        let head: String = c
+            .query_row(
+                "SELECT hash FROM ledger WHERE chain = 'project:p1' AND seq = 7",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(body["chain"], "project:p1");
-        assert_eq!((body["records"].as_i64(), body["erasedBodies"].as_i64(), body["erasure"].as_i64()), (Some(7), Some(5), Some(7)));
-        assert_eq!((body["head"]["seq"].as_i64(), body["head"]["hash"].as_str()), (Some(7), Some(head.as_str())));
+        assert_eq!(
+            (
+                body["records"].as_i64(),
+                body["erasedBodies"].as_i64(),
+                body["erasure"].as_i64()
+            ),
+            (Some(7), Some(5), Some(7))
+        );
+        assert_eq!(
+            (body["head"]["seq"].as_i64(), body["head"]["hash"].as_str()),
+            (Some(7), Some(head.as_str()))
+        );
         assert!(body["osAccount"].is_string());
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
         // A project with no chain leaves nothing to declare.

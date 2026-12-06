@@ -69,7 +69,10 @@ pub fn aruba_model_of(version: &str) -> Option<String> {
 fn heading_starts(header: &str) -> Vec<usize> {
     let b = header.as_bytes();
     (0..b.len())
-        .filter(|&i| !b[i].is_ascii_whitespace() && (i == 0 || (b[i - 1] == b' ' && (i == 1 || b[i - 2] == b' '))))
+        .filter(|&i| {
+            !b[i].is_ascii_whitespace()
+                && (i == 0 || (b[i - 1] == b' ' && (i == 1 || b[i - 2] == b' ')))
+        })
         .collect()
 }
 
@@ -81,7 +84,11 @@ pub fn aruba_serials_of(inventory: &str) -> Vec<String> {
         let t = line.trim();
         for label in ["Serial#:", "Serial Number:", "System Serial#:"] {
             if let Some(at) = t.find(label) {
-                let v = t[at + label.len()..].split_whitespace().next().unwrap_or("").to_string();
+                let v = t[at + label.len()..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
                 if !v.is_empty() && !out.contains(&v) {
                     out.push(v);
                 }
@@ -98,21 +105,32 @@ fn cell(row: &str, start: usize, end: Option<usize>) -> String {
     if start >= end {
         return String::new();
     }
-    chars[start..end].iter().collect::<String>().trim().to_string()
+    chars[start..end]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// The access points in a controller's table, as neighbours the controller
 /// reported. The headings are found by name, so the four layouts read alike.
 pub fn parse_ap_table(out: &str) -> Vec<Neighbor> {
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| (l.contains("AP Name") || l.trim_start().starts_with("Name")) && l.contains("IP Address")) else {
+    let Some(at) = lines.iter().position(|l| {
+        (l.contains("AP Name") || l.trim_start().starts_with("Name")) && l.contains("IP Address")
+    }) else {
         return Vec::new();
     };
     let header = lines[at];
     let name_col = header.find("AP Name").or_else(|| header.find("Name"));
-    let model_col = header.find("AP Model").or_else(|| header.find("AP Type")).or_else(|| header.find("Type"));
+    let model_col = header
+        .find("AP Model")
+        .or_else(|| header.find("AP Type"))
+        .or_else(|| header.find("Type"));
     let ip_col = header.find("IP Address");
-    let (Some(name_col), Some(ip_col)) = (name_col, ip_col) else { return Vec::new() };
+    let (Some(name_col), Some(ip_col)) = (name_col, ip_col) else {
+        return Vec::new();
+    };
     let starts = heading_starts(header);
     let end_of = |start: usize| starts.iter().find(|s| **s > start).copied();
     lines[at + 1..]
@@ -121,7 +139,9 @@ pub fn parse_ap_table(out: &str) -> Vec<Neighbor> {
         .filter_map(|row| {
             let name = cell(row, name_col, end_of(name_col));
             let ip = cell(row, ip_col, end_of(ip_col));
-            let model = model_col.map(|c| cell(row, c, end_of(c))).filter(|m| !m.is_empty() && m != "-");
+            let model = model_col
+                .map(|c| cell(row, c, end_of(c)))
+                .filter(|m| !m.is_empty() && m != "-");
             if name.is_empty() || name.starts_with('-') {
                 return None;
             }
@@ -129,7 +149,13 @@ pub fn parse_ap_table(out: &str) -> Vec<Neighbor> {
                 .split_whitespace()
                 .next()
                 .filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
-                .map(|a| vec![DeviceAddress { ip: a.to_string(), interface: None, is_management: true }])
+                .map(|a| {
+                    vec![DeviceAddress {
+                        ip: a.to_string(),
+                        interface: None,
+                        is_management: true,
+                    }]
+                })
                 .unwrap_or_default();
             Some(Neighbor {
                 serial: None,
@@ -167,24 +193,81 @@ mod tests {
         let (model, serials) = inventory_identity(INVENTORY);
         assert_eq!(model.as_deref(), Some("AIR-CT3504-K9"));
         assert_eq!(serials, ["FCH1234ABCD"]);
-        assert_eq!(crate::classify::classify(model.as_deref(), &[], None), DeviceClass::WirelessController);
+        assert_eq!(
+            crate::classify::classify(model.as_deref(), &[], None),
+            DeviceClass::WirelessController
+        );
         assert_eq!(aruba_model_of(ARUBA_VERSION).as_deref(), Some("ARUBA7005"));
         assert_eq!(aruba_serials_of("Supervisor Card\nSystem Serial#: CV0001234\nSC Serial#: CV0001234 (Date:09/26/26)\n"), ["CV0001234"]);
-        assert_eq!(crate::dialect::family_of(ARUBA_VERSION), crate::dialect::Family::ArubaController);
+        assert_eq!(
+            crate::dialect::family_of(ARUBA_VERSION),
+            crate::dialect::Family::ArubaController
+        );
         assert!(!verified_against_hardware());
     }
 
     #[test]
     fn every_layout_yields_its_access_points() {
         let aireos = parse_ap_table(AIREOS);
-        assert_eq!(aireos.iter().map(|n| (n.short_name.as_str(), n.platform.as_deref().unwrap(), n.addresses[0].ip.as_str())).collect::<Vec<_>>(), [("AP-LOBBY", "AIR-AP2802I-E-K9", "10.0.20.11"), ("AP-FLOOR2-EAST", "AIR-AP1852I-E-K9", "10.0.20.12")]);
-        assert!(aireos.iter().all(|n| n.class == DeviceClass::AccessPoint && n.discovered_by == Protocol::Controller));
+        assert_eq!(
+            aireos
+                .iter()
+                .map(|n| (
+                    n.short_name.as_str(),
+                    n.platform.as_deref().unwrap(),
+                    n.addresses[0].ip.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("AP-LOBBY", "AIR-AP2802I-E-K9", "10.0.20.11"),
+                ("AP-FLOOR2-EAST", "AIR-AP1852I-E-K9", "10.0.20.12")
+            ]
+        );
+        assert!(aireos.iter().all(
+            |n| n.class == DeviceClass::AccessPoint && n.discovered_by == Protocol::Controller
+        ));
         let c9800 = parse_ap_table(C9800);
-        assert_eq!(c9800.iter().map(|n| (n.short_name.as_str(), n.platform.as_deref().unwrap(), n.addresses[0].ip.as_str())).collect::<Vec<_>>(), [("AP-LOBBY", "C9120AXI-E", "10.0.20.11")]);
+        assert_eq!(
+            c9800
+                .iter()
+                .map(|n| (
+                    n.short_name.as_str(),
+                    n.platform.as_deref().unwrap(),
+                    n.addresses[0].ip.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [("AP-LOBBY", "C9120AXI-E", "10.0.20.11")]
+        );
         let arubaos = parse_ap_table(ARUBAOS);
-        assert_eq!(arubaos.iter().map(|n| (n.short_name.as_str(), n.platform.as_deref().unwrap(), n.addresses[0].ip.as_str())).collect::<Vec<_>>(), [("AP-LOBBY", "315", "10.0.20.11"), ("AP-FLOOR2", "535", "10.0.20.12")]);
+        assert_eq!(
+            arubaos
+                .iter()
+                .map(|n| (
+                    n.short_name.as_str(),
+                    n.platform.as_deref().unwrap(),
+                    n.addresses[0].ip.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("AP-LOBBY", "315", "10.0.20.11"),
+                ("AP-FLOOR2", "535", "10.0.20.12")
+            ]
+        );
         let instant = parse_ap_table(INSTANT);
-        assert_eq!(instant.iter().map(|n| (n.short_name.as_str(), n.platform.as_deref().unwrap(), n.addresses[0].ip.as_str())).collect::<Vec<_>>(), [("AP-LOBBY", "315", "10.0.20.11")]);
-        assert!(parse_ap_table("Incorrect usage.  Use the '?' or <TAB> key to list commands.").is_empty());
+        assert_eq!(
+            instant
+                .iter()
+                .map(|n| (
+                    n.short_name.as_str(),
+                    n.platform.as_deref().unwrap(),
+                    n.addresses[0].ip.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [("AP-LOBBY", "315", "10.0.20.11")]
+        );
+        assert!(
+            parse_ap_table("Incorrect usage.  Use the '?' or <TAB> key to list commands.")
+                .is_empty()
+        );
     }
 }

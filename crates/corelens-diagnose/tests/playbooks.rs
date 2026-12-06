@@ -32,17 +32,47 @@ fn device(lib: &Library, platform: &str, broken: bool) -> DeviceInput {
     let base = root().join("diagnose/fixtures").join(platform);
     let mut outputs = Vec::new();
     for c in pb.commands_for(Depth::Full, true) {
-        let text = if broken { read(&base.join("broken"), &c.id).or_else(|| read(&base.join("healthy"), &c.id)) } else { read(&base.join("healthy"), &c.id) };
+        let text = if broken {
+            read(&base.join("broken"), &c.id).or_else(|| read(&base.join("healthy"), &c.id))
+        } else {
+            read(&base.join("healthy"), &c.id)
+        };
         let text = text.unwrap_or_else(|| panic!("{platform}: no healthy fixture for {}", c.id));
         // Each answer a second after the one before, so a citation can be told apart.
         let at_ms = ANSWERED_MS + 1_000 * outputs.len() as i64;
-        outputs.push(Output { command_id: c.id.clone(), command: c.line(Some(&Default::default())).unwrap_or_else(|| c.command.clone()), text: Some(text), error: None, at_ms });
+        outputs.push(Output {
+            command_id: c.id.clone(),
+            command: c
+                .line(Some(&Default::default()))
+                .unwrap_or_else(|| c.command.clone()),
+            text: Some(text),
+            error: None,
+            at_ms,
+        });
     }
-    let stored = pb.drift.as_ref().and_then(|d| read(&base.join("healthy"), &d.running)).map(|text| Stored { name: "SW1-running.txt".into(), text });
-    DeviceInput { name: "SW1".into(), address: "192.0.2.1".into(), platform: platform.into(), outputs, stored, ..Default::default() }
+    let stored = pb
+        .drift
+        .as_ref()
+        .and_then(|d| read(&base.join("healthy"), &d.running))
+        .map(|text| Stored {
+            name: "SW1-running.txt".into(),
+            text,
+        });
+    DeviceInput {
+        name: "SW1".into(),
+        address: "192.0.2.1".into(),
+        platform: platform.into(),
+        outputs,
+        stored,
+        ..Default::default()
+    }
 }
 
-fn run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagnose::rules::Redact<'a>) -> Run<'a> {
+fn run<'a>(
+    devices: &'a [DeviceInput],
+    t: &'a Templates,
+    redact: corelens_diagnose::rules::Redact<'a>,
+) -> Run<'a> {
     Run {
         id: "t".into(),
         scope: Scope::Project,
@@ -56,7 +86,13 @@ fn run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagno
         previous: None,
         templates: Some(t),
         redact,
-        path: Some(corelens_diagnose::PathPlan { src: "a".into(), dst: "b".into(), chain: vec![("SW1".into(), String::new(), String::new())], others: Vec::new(), vlan: None }),
+        path: Some(corelens_diagnose::PathPlan {
+            src: "a".into(),
+            dst: "b".into(),
+            chain: vec![("SW1".into(), String::new(), String::new())],
+            others: Vec::new(),
+            vlan: None,
+        }),
         path_note: String::new(),
         probe: Vec::new(),
         patterns: &[],
@@ -76,10 +112,16 @@ fn every_check_is_silent_on_healthy_output_and_fires_on_broken() {
         let healthy = [device(&lib, &pb.platform, false)];
         let r = diagnose(&lib, &run(&healthy, &t, &same));
         for f in &r.findings {
-            problems.push(format!("{} healthy: {} fired: {}", pb.platform, f.check, f.says));
+            problems.push(format!(
+                "{} healthy: {} fired: {}",
+                pb.platform, f.check, f.says
+            ));
         }
         for n in &r.not_checked {
-            problems.push(format!("{} healthy: {} not checked: {}", pb.platform, n.check, n.why));
+            problems.push(format!(
+                "{} healthy: {} not checked: {}",
+                pb.platform, n.check, n.why
+            ));
         }
         let broken = [device(&lib, &pb.platform, true)];
         let r = diagnose(&lib, &run(&broken, &t, &same));
@@ -89,7 +131,10 @@ fn every_check_is_silent_on_healthy_output_and_fires_on_broken() {
             }
         }
         if let Some(d) = &pb.drift {
-            for id in ["drift.since_backup"].iter().chain(d.startup.as_ref().map(|_| &"drift.unsaved")) {
+            for id in ["drift.since_backup"]
+                .iter()
+                .chain(d.startup.as_ref().map(|_| &"drift.unsaved"))
+            {
                 if !r.findings.iter().any(|f| f.check == *id) {
                     problems.push(format!("{} broken: {id} did not fire", pb.platform));
                 }
@@ -101,14 +146,29 @@ fn every_check_is_silent_on_healthy_output_and_fires_on_broken() {
 
 /// A path run over the broken switch, entered on Gi0/1 and left by Gi0/2
 /// with VLAN 10, and a second equal-cost path through it.
-fn path_run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagnose::rules::Redact<'a>) -> Run<'a> {
+fn path_run<'a>(
+    devices: &'a [DeviceInput],
+    t: &'a Templates,
+    redact: corelens_diagnose::rules::Redact<'a>,
+) -> Run<'a> {
     let mut r = run(devices, t, redact);
-    r.scope = Scope::Path { src: "SW1".into(), dst: "192.0.2.200".into() };
+    r.scope = Scope::Path {
+        src: "SW1".into(),
+        dst: "192.0.2.200".into(),
+    };
     r.path = Some(corelens_diagnose::PathPlan {
         src: "SW1".into(),
         dst: "192.0.2.200".into(),
-        chain: vec![("SW1".into(), "GigabitEthernet0/1".into(), "GigabitEthernet0/2".into())],
-        others: vec![vec![("SW1".into(), "GigabitEthernet0/1".into(), "GigabitEthernet0/1".into())]],
+        chain: vec![(
+            "SW1".into(),
+            "GigabitEthernet0/1".into(),
+            "GigabitEthernet0/2".into(),
+        )],
+        others: vec![vec![(
+            "SW1".into(),
+            "GigabitEthernet0/1".into(),
+            "GigabitEthernet0/1".into(),
+        )]],
         vlan: Some(10),
     });
     r
@@ -122,12 +182,26 @@ fn findings_and_hops_cite_the_command_they_were_read_from_and_when() {
     let pb = lib.playbook("cisco_ios").unwrap();
     let devices = [device(&lib, "cisco_ios", true)];
     let r = diagnose(&lib, &path_run(&devices, &t, &same));
-    let answered = |id: &str| devices[0].outputs.iter().find(|o| o.command_id == id).map(|o| (o.command.clone(), o.at_ms)).unwrap();
+    let answered = |id: &str| {
+        devices[0]
+            .outputs
+            .iter()
+            .find(|o| o.command_id == id)
+            .map(|o| (o.command.clone(), o.at_ms))
+            .unwrap()
+    };
     // Every finding a playbook's check made cites that check's answer.
     let mut cited = 0;
     for f in &r.findings {
-        let Some(check) = pb.checks.iter().find(|c| c.id == f.check) else { continue };
-        assert_eq!((f.command.clone(), f.asked_ms), answered(&check.command), "{}", f.id);
+        let Some(check) = pb.checks.iter().find(|c| c.id == f.check) else {
+            continue;
+        };
+        assert_eq!(
+            (f.command.clone(), f.asked_ms),
+            answered(&check.command),
+            "{}",
+            f.id
+        );
         cited += 1;
     }
     assert!(cited > 10, "{cited} findings from the playbook's checks");
@@ -135,30 +209,117 @@ fn findings_and_hops_cite_the_command_they_were_read_from_and_when() {
     // and one compared with a kept backup cites the one it asked.
     let d = pb.drift.as_ref().unwrap();
     let cites = |check: &str| -> (Vec<(String, i64)>, String, i64) {
-        let f = r.findings.iter().find(|f| f.check == check).unwrap_or_else(|| panic!("{check} did not fire"));
-        assert!(f.cites.iter().all(|c| c.device == "SW1" && c.run.is_empty()), "{:?}", f.cites);
-        (f.cites.iter().map(|c| (c.command.clone(), c.at_ms)).collect(), f.command.clone(), f.asked_ms)
+        let f = r
+            .findings
+            .iter()
+            .find(|f| f.check == check)
+            .unwrap_or_else(|| panic!("{check} did not fire"));
+        assert!(
+            f.cites
+                .iter()
+                .all(|c| c.device == "SW1" && c.run.is_empty()),
+            "{:?}",
+            f.cites
+        );
+        (
+            f.cites
+                .iter()
+                .map(|c| (c.command.clone(), c.at_ms))
+                .collect(),
+            f.command.clone(),
+            f.asked_ms,
+        )
     };
-    assert_eq!(cites("drift.unsaved"), (vec![answered(&d.running), answered(d.startup.as_deref().unwrap())], String::new(), 0));
+    assert_eq!(
+        cites("drift.unsaved"),
+        (
+            vec![
+                answered(&d.running),
+                answered(d.startup.as_deref().unwrap())
+            ],
+            String::new(),
+            0
+        )
+    );
     let (running, at) = answered(&d.running);
-    assert_eq!(cites("drift.since_backup"), (vec![(running.clone(), at)], running, at));
+    assert_eq!(
+        cites("drift.since_backup"),
+        (vec![(running.clone(), at)], running, at)
+    );
     // The answers behind each table are kept, for the next run to cite.
-    assert!(r.sources.get("SW1").and_then(|s| s.get("counters")).is_some_and(|c| c.iter().all(|s| s.asked_ms >= ANSWERED_MS && !s.command.is_empty())), "{:?}", r.sources.get("SW1"));
+    assert!(
+        r.sources
+            .get("SW1")
+            .and_then(|s| s.get("counters"))
+            .is_some_and(|c| c
+                .iter()
+                .all(|s| s.asked_ms >= ANSWERED_MS && !s.command.is_empty())),
+        "{:?}",
+        r.sources.get("SW1")
+    );
     let path = r.path.as_ref().unwrap();
     let hop = &path.hops[0];
-    let errors = hop.checks.iter().find(|c| c.what == "GigabitEthernet0/2 errors").unwrap();
+    let errors = hop
+        .checks
+        .iter()
+        .find(|c| c.what == "GigabitEthernet0/2 errors")
+        .unwrap();
     assert!(errors.ok && errors.warn, "{errors:?}");
-    let counters = pb.commands.iter().find(|c| c.tables.iter().any(|m| m.name == "counters")).unwrap();
-    assert_eq!((errors.command.clone(), errors.asked_ms), answered(&counters.id));
-    let up = hop.checks.iter().find(|c| c.what == "GigabitEthernet0/1 (in) up").unwrap();
-    assert!(!up.command.is_empty() && up.asked_ms >= ANSWERED_MS, "{up:?}");
-    let no_route = hop.checks.iter().find(|c| c.finding == "path.no_route|sw1").unwrap();
-    assert!(!no_route.ok && !no_route.warn && no_route.command.contains("route"), "{no_route:?}");
+    let counters = pb
+        .commands
+        .iter()
+        .find(|c| c.tables.iter().any(|m| m.name == "counters"))
+        .unwrap();
+    assert_eq!(
+        (errors.command.clone(), errors.asked_ms),
+        answered(&counters.id)
+    );
+    let up = hop
+        .checks
+        .iter()
+        .find(|c| c.what == "GigabitEthernet0/1 (in) up")
+        .unwrap();
+    assert!(
+        !up.command.is_empty() && up.asked_ms >= ANSWERED_MS,
+        "{up:?}"
+    );
+    let no_route = hop
+        .checks
+        .iter()
+        .find(|c| c.finding == "path.no_route|sw1")
+        .unwrap();
+    assert!(
+        !no_route.ok && !no_route.warn && no_route.command.contains("route"),
+        "{no_route:?}"
+    );
     // The hop's faults are the switch's findings in the forwarding layers.
-    assert!(hop.faults.contains(&"l1.crc_errors|sw1|gigabitethernet0/2".to_string()), "{:?}", hop.faults);
-    assert!(hop.faults.contains(&"l2.err_disabled|sw1|gi0/3".to_string()), "{:?}", hop.faults);
-    assert!(!hop.faults.iter().any(|f| f.starts_with("health.") || f.starts_with("services.") || f.starts_with("drift.") || f.starts_with("path.")), "{:?}", hop.faults);
-    assert!(hop.faults.iter().all(|id| r.finding(id).is_some_and(|f| f.severity >= Severity::Warning)), "{:?}", hop.faults);
+    assert!(
+        hop.faults
+            .contains(&"l1.crc_errors|sw1|gigabitethernet0/2".to_string()),
+        "{:?}",
+        hop.faults
+    );
+    assert!(
+        hop.faults
+            .contains(&"l2.err_disabled|sw1|gi0/3".to_string()),
+        "{:?}",
+        hop.faults
+    );
+    assert!(
+        !hop.faults.iter().any(|f| f.starts_with("health.")
+            || f.starts_with("services.")
+            || f.starts_with("drift.")
+            || f.starts_with("path.")),
+        "{:?}",
+        hop.faults
+    );
+    assert!(
+        hop.faults.iter().all(|id| r
+            .finding(id)
+            .is_some_and(|f| f.severity >= Severity::Warning)),
+        "{:?}",
+        hop.faults
+    );
     // The break is where it was, and each path is its own leg.
     assert_eq!(path.first_break, Some(0));
     assert_eq!(path.legs.len(), 2);
@@ -172,14 +333,26 @@ fn findings_and_hops_cite_the_command_they_were_read_from_and_when() {
 /// still opens, every new field empty.
 #[test]
 fn a_report_stored_before_hops_cited_their_answers_still_opens() {
-    let body = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/stored/path-report.json")).unwrap();
+    let body = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/stored/path-report.json"),
+    )
+    .unwrap();
     let r: corelens_diagnose::model::Report = serde_json::from_str(&body).unwrap();
     let path = r.path.as_ref().unwrap();
     assert_eq!((path.hops.len(), path.first_break), (1, Some(0)));
     assert!(path.legs.is_empty());
     assert!(path.hops.iter().all(|h| h.faults.is_empty()));
-    assert!(path.hops.iter().flat_map(|h| &h.checks).all(|c| !c.warn && c.finding.is_empty() && c.command.is_empty() && c.asked_ms == 0));
-    assert!(!r.findings.is_empty() && r.findings.iter().all(|f| f.command.is_empty() && f.asked_ms == 0 && f.cites.is_empty()));
+    assert!(path
+        .hops
+        .iter()
+        .flat_map(|h| &h.checks)
+        .all(|c| !c.warn && c.finding.is_empty() && c.command.is_empty() && c.asked_ms == 0));
+    assert!(
+        !r.findings.is_empty()
+            && r.findings
+                .iter()
+                .all(|f| f.command.is_empty() && f.asked_ms == 0 && f.cites.is_empty())
+    );
     assert!(r.sources.is_empty());
     // And it is written back with the new fields.
     let again: serde_json::Value = serde_json::to_value(&r).unwrap();

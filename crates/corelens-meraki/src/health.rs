@@ -123,18 +123,45 @@ impl Code {
     pub fn group(self) -> Group {
         use Code::*;
         match self {
-            DeviceApplianceOffline | DeviceApOffline | DeviceSwitchOffline | UplinkDown
-            | UplinkDegraded | VpnPeerUnreachable | PortErrors | PortHalfDuplex | PortBlocked
-            | SwitchUplinkDown | SwitchStackMemberDown | PoeDarkPort | TopologyBrokenLink
-            | EventsRebootFailover | LicenceStatusNotOk | LicenceExpiring => Group::Fault,
+            DeviceApplianceOffline
+            | DeviceApOffline
+            | DeviceSwitchOffline
+            | UplinkDown
+            | UplinkDegraded
+            | VpnPeerUnreachable
+            | PortErrors
+            | PortHalfDuplex
+            | PortBlocked
+            | SwitchUplinkDown
+            | SwitchStackMemberDown
+            | PoeDarkPort
+            | TopologyBrokenLink
+            | EventsRebootFailover
+            | LicenceStatusNotOk
+            | LicenceExpiring => Group::Fault,
 
-            AmpDisabled | IdsDisabled | IdsNotPrevention | IdsRulesetNotSecurity
-            | ThreatsUnblocked | FwAnyAny | CfNoCategories => Group::Posture,
+            AmpDisabled
+            | IdsDisabled
+            | IdsNotPrevention
+            | IdsRulesetNotSecurity
+            | ThreatsUnblocked
+            | FwAnyAny
+            | CfNoCategories => Group::Posture,
 
-            AlertsMissing | AlertsNoRecipients | BackupMissing | TrafficAnalysisDisabled
-            | FirmwareUpdateAvailable | StpRstpDisabled | StpNoisy | EventsPower | Dot1xDenied
-            | WifiConnFailures | WifiHighChannelUtil | WifiRfInterference
-            | WifiClientRepeatFailures | WifiWeakSignal => Group::Operations,
+            AlertsMissing
+            | AlertsNoRecipients
+            | BackupMissing
+            | TrafficAnalysisDisabled
+            | FirmwareUpdateAvailable
+            | StpRstpDisabled
+            | StpNoisy
+            | EventsPower
+            | Dot1xDenied
+            | WifiConnFailures
+            | WifiHighChannelUtil
+            | WifiRfInterference
+            | WifiClientRepeatFailures
+            | WifiWeakSignal => Group::Operations,
         }
     }
 
@@ -142,15 +169,42 @@ impl Code {
     pub fn all() -> &'static [Code] {
         use Code::*;
         &[
-            DeviceApplianceOffline, DeviceApOffline, DeviceSwitchOffline, UplinkDown,
-            UplinkDegraded, VpnPeerUnreachable, PortErrors, PortHalfDuplex, PortBlocked,
-            SwitchUplinkDown, SwitchStackMemberDown, PoeDarkPort, TopologyBrokenLink,
-            EventsRebootFailover, LicenceStatusNotOk, LicenceExpiring,
-            AmpDisabled, IdsDisabled, IdsNotPrevention, IdsRulesetNotSecurity, ThreatsUnblocked,
-            FwAnyAny, CfNoCategories,
-            AlertsMissing, AlertsNoRecipients, BackupMissing, TrafficAnalysisDisabled,
-            FirmwareUpdateAvailable, StpRstpDisabled, StpNoisy, EventsPower, Dot1xDenied,
-            WifiConnFailures, WifiHighChannelUtil, WifiRfInterference, WifiClientRepeatFailures,
+            DeviceApplianceOffline,
+            DeviceApOffline,
+            DeviceSwitchOffline,
+            UplinkDown,
+            UplinkDegraded,
+            VpnPeerUnreachable,
+            PortErrors,
+            PortHalfDuplex,
+            PortBlocked,
+            SwitchUplinkDown,
+            SwitchStackMemberDown,
+            PoeDarkPort,
+            TopologyBrokenLink,
+            EventsRebootFailover,
+            LicenceStatusNotOk,
+            LicenceExpiring,
+            AmpDisabled,
+            IdsDisabled,
+            IdsNotPrevention,
+            IdsRulesetNotSecurity,
+            ThreatsUnblocked,
+            FwAnyAny,
+            CfNoCategories,
+            AlertsMissing,
+            AlertsNoRecipients,
+            BackupMissing,
+            TrafficAnalysisDisabled,
+            FirmwareUpdateAvailable,
+            StpRstpDisabled,
+            StpNoisy,
+            EventsPower,
+            Dot1xDenied,
+            WifiConnFailures,
+            WifiHighChannelUtil,
+            WifiRfInterference,
+            WifiClientRepeatFailures,
             WifiWeakSignal,
         ]
     }
@@ -246,7 +300,13 @@ impl Status {
 
     /// The order verdicts are counted and shown in, everywhere.
     pub fn order() -> &'static [Status] {
-        &[Status::Attention, Status::Advisory, Status::Manual, Status::Pass, Status::Na]
+        &[
+            Status::Attention,
+            Status::Advisory,
+            Status::Manual,
+            Status::Pass,
+            Status::Na,
+        ]
     }
 }
 
@@ -294,7 +354,11 @@ impl Profile {
 }
 
 fn codes_in(group: Group) -> Vec<Code> {
-    Code::all().iter().copied().filter(|c| c.group() == group).collect()
+    Code::all()
+        .iter()
+        .copied()
+        .filter(|c| c.group() == group)
+        .collect()
 }
 
 /// The four profiles, exactly as `meraki_healthcheck.py` grades them.
@@ -311,8 +375,14 @@ pub fn profiles() -> Vec<Profile> {
                   gaps are listed as advisories — worth doing, not urgent."
             .into(),
         thresholds: Thresholds {
-            latency_ms: 250.0, loss_pct: 3.0, chan_util_pct: 65.0, non_wifi_pct: 30.0,
-            wifi_fail_pct: 15.0, client_fail_count: 5.0, licence_days: 30.0, stp_event_count: 20.0,
+            latency_ms: 250.0,
+            loss_pct: 3.0,
+            chan_util_pct: 65.0,
+            non_wifi_pct: 30.0,
+            wifi_fail_pct: 15.0,
+            client_fail_count: 5.0,
+            licence_days: 30.0,
+            stp_event_count: 20.0,
         },
         default_severity: Severity::Advisory,
         actions: faults.clone(),
@@ -323,8 +393,13 @@ pub fn profiles() -> Vec<Profile> {
     // so alerting and backups matter more than at an SMB.
     let mut education_actions = faults.clone();
     education_actions.extend([
-        Code::CfNoCategories, Code::AmpDisabled, Code::IdsDisabled, Code::AlertsMissing,
-        Code::AlertsNoRecipients, Code::BackupMissing, Code::FirmwareUpdateAvailable,
+        Code::CfNoCategories,
+        Code::AmpDisabled,
+        Code::IdsDisabled,
+        Code::AlertsMissing,
+        Code::AlertsNoRecipients,
+        Code::BackupMissing,
+        Code::FirmwareUpdateAvailable,
     ]);
     let education = Profile {
         id: "education".into(),
@@ -333,8 +408,14 @@ pub fn profiles() -> Vec<Profile> {
                   to the action list."
             .into(),
         thresholds: Thresholds {
-            latency_ms: 200.0, loss_pct: 2.0, chan_util_pct: 60.0, non_wifi_pct: 25.0,
-            wifi_fail_pct: 10.0, client_fail_count: 4.0, licence_days: 45.0, stp_event_count: 15.0,
+            latency_ms: 200.0,
+            loss_pct: 2.0,
+            chan_util_pct: 60.0,
+            non_wifi_pct: 25.0,
+            wifi_fail_pct: 10.0,
+            client_fail_count: 4.0,
+            licence_days: 45.0,
+            stp_event_count: 15.0,
         },
         default_severity: Severity::Advisory,
         actions: education_actions,
@@ -344,10 +425,20 @@ pub fn profiles() -> Vec<Profile> {
     // active threat prevention, segmentation and resilience up to actions.
     let mut healthcare_actions = faults;
     healthcare_actions.extend([
-        Code::CfNoCategories, Code::AmpDisabled, Code::IdsDisabled, Code::IdsNotPrevention,
-        Code::ThreatsUnblocked, Code::FwAnyAny, Code::AlertsMissing, Code::AlertsNoRecipients,
-        Code::BackupMissing, Code::FirmwareUpdateAvailable, Code::TrafficAnalysisDisabled,
-        Code::StpRstpDisabled, Code::EventsPower, Code::WifiConnFailures,
+        Code::CfNoCategories,
+        Code::AmpDisabled,
+        Code::IdsDisabled,
+        Code::IdsNotPrevention,
+        Code::ThreatsUnblocked,
+        Code::FwAnyAny,
+        Code::AlertsMissing,
+        Code::AlertsNoRecipients,
+        Code::BackupMissing,
+        Code::FirmwareUpdateAvailable,
+        Code::TrafficAnalysisDisabled,
+        Code::StpRstpDisabled,
+        Code::EventsPower,
+        Code::WifiConnFailures,
     ]);
     let healthcare = Profile {
         id: "healthcare".into(),
@@ -356,8 +447,14 @@ pub fn profiles() -> Vec<Profile> {
                   network resilience to the action list."
             .into(),
         thresholds: Thresholds {
-            latency_ms: 150.0, loss_pct: 1.0, chan_util_pct: 50.0, non_wifi_pct: 20.0,
-            wifi_fail_pct: 7.0, client_fail_count: 3.0, licence_days: 60.0, stp_event_count: 10.0,
+            latency_ms: 150.0,
+            loss_pct: 1.0,
+            chan_util_pct: 50.0,
+            non_wifi_pct: 20.0,
+            wifi_fail_pct: 7.0,
+            client_fail_count: 3.0,
+            licence_days: 60.0,
+            stp_event_count: 10.0,
         },
         default_severity: Severity::Advisory,
         actions: healthcare_actions,
@@ -370,8 +467,14 @@ pub fn profiles() -> Vec<Profile> {
         label: "High security".into(),
         summary: "Every gap counts as an action. Nothing is treated as optional.".into(),
         thresholds: Thresholds {
-            latency_ms: 120.0, loss_pct: 1.0, chan_util_pct: 45.0, non_wifi_pct: 20.0,
-            wifi_fail_pct: 5.0, client_fail_count: 3.0, licence_days: 90.0, stp_event_count: 8.0,
+            latency_ms: 120.0,
+            loss_pct: 1.0,
+            chan_util_pct: 45.0,
+            non_wifi_pct: 20.0,
+            wifi_fail_pct: 5.0,
+            client_fail_count: 3.0,
+            licence_days: 90.0,
+            stp_event_count: 8.0,
         },
         default_severity: Severity::Action,
         actions: Code::all().to_vec(),
@@ -391,7 +494,12 @@ pub fn profile(id: &str) -> Profile {
     all.iter()
         .find(|p| p.id == wanted)
         .cloned()
-        .unwrap_or_else(|| all.iter().find(|p| p.id == DEFAULT_PROFILE).cloned().expect("the default profile exists"))
+        .unwrap_or_else(|| {
+            all.iter()
+                .find(|p| p.id == DEFAULT_PROFILE)
+                .cloned()
+                .expect("the default profile exists")
+        })
 }
 
 /// One finding, graded.
@@ -413,7 +521,10 @@ pub struct Flags<'a> {
 
 impl<'a> Flags<'a> {
     pub fn new(profile: &'a Profile) -> Flags<'a> {
-        Flags { profile, raised: Vec::new() }
+        Flags {
+            profile,
+            raised: Vec::new(),
+        }
     }
 
     pub fn add(&mut self, code: Code) {
@@ -483,17 +594,38 @@ pub struct Eval {
 
 impl Eval {
     pub fn pass(summary: impl Into<String>) -> Eval {
-        Eval { status: Status::Pass, summary: summary.into(), observations: Vec::new(), details: Vec::new(), steps: Vec::new(), findings: Vec::new() }
+        Eval {
+            status: Status::Pass,
+            summary: summary.into(),
+            observations: Vec::new(),
+            details: Vec::new(),
+            steps: Vec::new(),
+            findings: Vec::new(),
+        }
     }
 
     /// The API returned nothing for this item.
     pub fn manual(summary: impl Into<String>) -> Eval {
-        Eval { status: Status::Manual, summary: summary.into(), observations: Vec::new(), details: Vec::new(), steps: vec![MANUAL_HINT.into()], findings: Vec::new() }
+        Eval {
+            status: Status::Manual,
+            summary: summary.into(),
+            observations: Vec::new(),
+            details: Vec::new(),
+            steps: vec![MANUAL_HINT.into()],
+            findings: Vec::new(),
+        }
     }
 
     /// The check does not apply to this network.
     pub fn na(summary: impl Into<String>) -> Eval {
-        Eval { status: Status::Na, summary: summary.into(), observations: Vec::new(), details: Vec::new(), steps: Vec::new(), findings: Vec::new() }
+        Eval {
+            status: Status::Na,
+            summary: summary.into(),
+            observations: Vec::new(),
+            details: Vec::new(),
+            steps: Vec::new(),
+            findings: Vec::new(),
+        }
     }
 
     /// Graded from what an evaluator raised.
@@ -611,7 +743,13 @@ impl Report {
     pub fn action_items(&self) -> Vec<(&CheckResult, &Finding)> {
         self.checks
             .iter()
-            .flat_map(|c| c.eval.findings.iter().filter(|f| f.severity == Severity::Action).map(move |f| (c, f)))
+            .flat_map(|c| {
+                c.eval
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Action)
+                    .map(move |f| (c, f))
+            })
             .collect()
     }
 }
@@ -627,14 +765,26 @@ mod tests {
         // default silently. Here the compiler settles it — this checks the
         // lists agree with the enum.
         let all = Code::all();
-        assert_eq!(all.len(), 37, "a code was added to the enum and not to all()");
+        assert_eq!(
+            all.len(),
+            37,
+            "a code was added to the enum and not to all()"
+        );
         let mut sorted = all.to_vec();
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), all.len(), "a code is listed twice in all()");
         assert_eq!(all.iter().filter(|c| c.group() == Group::Fault).count(), 16);
-        assert_eq!(all.iter().filter(|c| c.group() == Group::Posture).count(), 7);
-        assert_eq!(all.iter().filter(|c| c.group() == Group::Operations).count(), 14);
+        assert_eq!(
+            all.iter().filter(|c| c.group() == Group::Posture).count(),
+            7
+        );
+        assert_eq!(
+            all.iter()
+                .filter(|c| c.group() == Group::Operations)
+                .count(),
+            14
+        );
     }
 
     #[test]
@@ -678,10 +828,19 @@ mod tests {
         let education = profile("education");
         // A funding condition, so an action here and not at an SMB.
         assert_eq!(education.severity(Code::CfNoCategories), Severity::Action);
-        assert_eq!(profile("smb").severity(Code::CfNoCategories), Severity::Advisory);
+        assert_eq!(
+            profile("smb").severity(Code::CfNoCategories),
+            Severity::Advisory
+        );
         // But education does not demand active prevention; healthcare does.
-        assert_eq!(education.severity(Code::IdsNotPrevention), Severity::Advisory);
-        assert_eq!(profile("healthcare").severity(Code::IdsNotPrevention), Severity::Action);
+        assert_eq!(
+            education.severity(Code::IdsNotPrevention),
+            Severity::Advisory
+        );
+        assert_eq!(
+            profile("healthcare").severity(Code::IdsNotPrevention),
+            Severity::Action
+        );
     }
 
     #[test]
@@ -694,8 +853,16 @@ mod tests {
 
     #[test]
     fn the_thresholds_tighten_as_the_bar_rises() {
-        let (smb, edu, hc, reg) = (profile("smb"), profile("education"), profile("healthcare"), profile("regulated"));
-        let latency: Vec<f64> = [&smb, &edu, &hc, &reg].iter().map(|p| p.thresholds.latency_ms).collect();
+        let (smb, edu, hc, reg) = (
+            profile("smb"),
+            profile("education"),
+            profile("healthcare"),
+            profile("regulated"),
+        );
+        let latency: Vec<f64> = [&smb, &edu, &hc, &reg]
+            .iter()
+            .map(|p| p.thresholds.latency_ms)
+            .collect();
         assert_eq!(latency, vec![250.0, 200.0, 150.0, 120.0]);
         // And the licence warning gets earlier, not later.
         assert!(reg.thresholds.licence_days > smb.thresholds.licence_days);
@@ -717,7 +884,11 @@ mod tests {
         let mut flags = Flags::new(&p);
         assert_eq!(flags.status(), Status::Pass, "nothing raised is a pass");
         flags.add(Code::IdsDisabled);
-        assert_eq!(flags.status(), Status::Advisory, "an advisory does not become an action");
+        assert_eq!(
+            flags.status(),
+            Status::Advisory,
+            "an advisory does not become an action"
+        );
         flags.add(Code::UplinkDown);
         assert_eq!(flags.status(), Status::Attention, "one action decides it");
     }
@@ -728,7 +899,10 @@ mod tests {
         assert_eq!(e.status, Status::Manual);
         assert_eq!(e.status.label(), "Not reported");
         assert_eq!(e.steps, vec![MANUAL_HINT.to_string()]);
-        assert!(e.findings.is_empty(), "nothing was found, so nothing is graded");
+        assert!(
+            e.findings.is_empty(),
+            "nothing was found, so nothing is graded"
+        );
     }
 
     fn report_with(checks: Vec<CheckResult>) -> Report {
@@ -772,7 +946,13 @@ mod tests {
 
         assert_eq!(
             report.tally(),
-            vec![(Status::Attention, 1), (Status::Advisory, 1), (Status::Manual, 1), (Status::Pass, 1), (Status::Na, 0)],
+            vec![
+                (Status::Attention, 1),
+                (Status::Advisory, 1),
+                (Status::Manual, 1),
+                (Status::Pass, 1),
+                (Status::Na, 0)
+            ],
         );
         // The advisory is reported, but it is not an action item.
         let actions = report.action_items();
@@ -795,7 +975,10 @@ mod tests {
         let under_smb = Eval::graded(a, summary);
         let under_regulated = Eval::graded(b, summary);
 
-        assert_eq!(under_smb.summary, under_regulated.summary, "the finding text must not move");
+        assert_eq!(
+            under_smb.summary, under_regulated.summary,
+            "the finding text must not move"
+        );
         assert_eq!(under_smb.status, Status::Advisory);
         assert_eq!(under_regulated.status, Status::Attention);
     }

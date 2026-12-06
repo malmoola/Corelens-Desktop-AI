@@ -66,9 +66,11 @@ impl CertIdentity {
     /// The device serial the certificate carries: the `serialNumber`
     /// attribute, else a common name that reads as a vendor serial.
     pub fn device_serial(&self) -> Option<&str> {
-        self.serial_number
-            .as_deref()
-            .or_else(|| self.common_name.as_deref().filter(|cn| looks_like_serial(cn)))
+        self.serial_number.as_deref().or_else(|| {
+            self.common_name
+                .as_deref()
+                .filter(|cn| looks_like_serial(cn))
+        })
     }
 }
 
@@ -81,15 +83,20 @@ pub fn looks_like_serial(s: &str) -> bool {
     let digits = s.bytes().filter(u8::is_ascii_digit).count();
     let letters = s.bytes().filter(u8::is_ascii_uppercase).count();
     (8..=20).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
         && digits >= 4
         && letters >= 2
 }
 
 /// Reads what a DER-encoded X.509 certificate says about its subject.
 pub fn read_certificate(der: &[u8]) -> Option<CertIdentity> {
-    let (0x30, cert, _) = tlv(der)? else { return None };
-    let (0x30, tbs, _) = tlv(cert)? else { return None };
+    let (0x30, cert, _) = tlv(der)? else {
+        return None;
+    };
+    let (0x30, tbs, _) = tlv(cert)? else {
+        return None;
+    };
     let fields = children(tbs)?;
 
     // tbsCertificate: [0] version (optional), serial, signature algorithm,
@@ -113,10 +120,13 @@ pub fn read_certificate(der: &[u8]) -> Option<CertIdentity> {
                 continue;
             }
             let parts = children(attribute)?;
-            let (Some(&(0x06, oid)), Some(&(value_tag, value))) = (parts.first(), parts.get(1)) else {
+            let (Some(&(0x06, oid)), Some(&(value_tag, value))) = (parts.first(), parts.get(1))
+            else {
                 continue;
             };
-            let Some(text) = der_string(value_tag, value) else { continue };
+            let Some(text) = der_string(value_tag, value) else {
+                continue;
+            };
             let slot = match oid {
                 [0x55, 0x04, 0x03] => &mut id.common_name,
                 [0x55, 0x04, 0x05] => &mut id.serial_number,
@@ -133,7 +143,9 @@ pub fn read_certificate(der: &[u8]) -> Option<CertIdentity> {
         if let Some(&(0x30, extensions)) = children(wrapped)?.first() {
             for (_, extension) in children(extensions)? {
                 let parts = children(extension)?;
-                let Some(&(0x06, [0x55, 0x1D, 0x11])) = parts.first() else { continue };
+                let Some(&(0x06, [0x55, 0x1D, 0x11])) = parts.first() else {
+                    continue;
+                };
                 let Some(&(_, value)) = parts.iter().rev().find(|(tag, _)| *tag == 0x04) else {
                     continue;
                 };
@@ -165,7 +177,9 @@ fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         if n == 0 || n > 4 || rest.len() < n {
             return None;
         }
-        let len = rest[..n].iter().fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
+        let len = rest[..n]
+            .iter()
+            .fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
         (len, &rest[n..])
     };
     if rest.len() < len {
@@ -247,7 +261,10 @@ mod tests {
             let _ = read_certificate(&CISCO_STYLE[..cut]);
         }
         assert_eq!(read_certificate(&[]), None);
-        assert_eq!(read_certificate(&[0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]), None);
+        assert_eq!(
+            read_certificate(&[0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]),
+            None
+        );
         assert_eq!(read_certificate(b"not a certificate at all"), None);
     }
 
@@ -260,24 +277,37 @@ mod tests {
         assert!(!looks_like_serial("SWITCH01"), "two digits is a name");
         assert!(!looks_like_serial("core-sw.example.test"));
         assert!(!looks_like_serial("LAB-EDGE-SW"));
-        assert!(!looks_like_serial("abc0000test"), "lower case is not a vendor serial");
+        assert!(
+            !looks_like_serial("abc0000test"),
+            "lower case is not a vendor serial"
+        );
     }
 
     #[test]
     fn an_address_or_localhost_is_not_offered_as_a_name() {
-        let by_ip = CertIdentity { common_name: Some("192.0.2.1".into()), ..Default::default() };
+        let by_ip = CertIdentity {
+            common_name: Some("192.0.2.1".into()),
+            ..Default::default()
+        };
         assert_eq!(by_ip.host_name(), None);
         let local = CertIdentity {
             common_name: Some("localhost".into()),
             dns_names: vec!["edge.example.test".into()],
             ..Default::default()
         };
-        assert_eq!(local.host_name(), Some("edge.example.test"), "falls back to a DNS name");
+        assert_eq!(
+            local.host_name(),
+            Some("edge.example.test"),
+            "falls back to a DNS name"
+        );
     }
 
     #[test]
     fn a_bmp_string_decodes() {
-        assert_eq!(der_string(0x1E, &[0x00, b'S', 0x00, b'W']).as_deref(), Some("SW"));
+        assert_eq!(
+            der_string(0x1E, &[0x00, b'S', 0x00, b'W']).as_deref(),
+            Some("SW")
+        );
         assert_eq!(der_string(0x1E, &[0x00]), None);
     }
 }

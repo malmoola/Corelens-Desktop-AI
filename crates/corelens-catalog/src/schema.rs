@@ -103,7 +103,8 @@ impl Catalog {
     /// the catalog's own.
     pub fn session_for(&self, version_text: &str) -> (&str, &Session) {
         for v in &self.session.variants {
-            if regex::Regex::new(&format!("(?m){}", v.when)).is_ok_and(|r| r.is_match(version_text)) {
+            if regex::Regex::new(&format!("(?m){}", v.when)).is_ok_and(|r| r.is_match(version_text))
+            {
                 return (v.os.as_str(), &v.session);
             }
         }
@@ -133,7 +134,17 @@ impl Catalog {
 
     /// Every refusal marker of the catalog's session and of its variants'.
     pub fn refusal_markers(&self) -> impl Iterator<Item = &str> {
-        self.session.failed_when_contains.iter().chain(self.session.variants.iter().flat_map(|v| v.session.failed_when_contains.iter())).map(String::as_str).filter(|m| !m.is_empty())
+        self.session
+            .failed_when_contains
+            .iter()
+            .chain(
+                self.session
+                    .variants
+                    .iter()
+                    .flat_map(|v| v.session.failed_when_contains.iter()),
+            )
+            .map(String::as_str)
+            .filter(|m| !m.is_empty())
     }
 
     fn spec_of(os: &str, session: &Session) -> (String, serde_json::Value) {
@@ -357,8 +368,34 @@ impl fmt::Display for Parser {
 /// and `l3_adjacency` are written by the topology builder, never by a
 /// command — a command feeding them had its rows dropped by the store
 pub const TABLES: &[&str] = &[
-    "device", "interface", "ip_address", "neighbor", "mac_table", "arp", "vlan", "lag", "stp", "vrf", "route", "routing_neighbor", "fhrp",
-    "policy_route", "nat_rule", "fw_zone", "fw_policy", "fw_binding", "fw_object", "tunnel", "trunk", "acl", "aaa_server", "ha_pair", "ap", "endpoint", "raw_config", "path_probe",
+    "device",
+    "interface",
+    "ip_address",
+    "neighbor",
+    "mac_table",
+    "arp",
+    "vlan",
+    "lag",
+    "stp",
+    "vrf",
+    "route",
+    "routing_neighbor",
+    "fhrp",
+    "policy_route",
+    "nat_rule",
+    "fw_zone",
+    "fw_policy",
+    "fw_binding",
+    "fw_object",
+    "tunnel",
+    "trunk",
+    "acl",
+    "aaa_server",
+    "ha_pair",
+    "ap",
+    "endpoint",
+    "raw_config",
+    "path_probe",
     // The forwarding table (CEF, `show forwarding`, Junos's
     // forwarding-table, a kernel's routes), which the path builder walks
     // in preference to the RIB.
@@ -367,7 +404,39 @@ pub const TABLES: &[&str] = &[
 
 /// The capability flags the spec defines, plus the few the catalogs needed.
 pub const FLAGS: &[&str] = &[
-    "switching", "routing", "vrf", "ospf", "eigrp", "bgp", "isis", "rip", "fhrp", "pbr", "nat", "ipsec", "gre", "dmvpn", "sdwan", "mpls",
-    "vxlan_evpn", "stack", "vss_svl", "vpc_mlag_vsx", "vpc", "ha", "fex", "cdp", "lldp", "wlc", "vdom", "vsys", "multi_context",
-    "structured_output", "fortilink", "advanced_routing", "l2vpn", "fw_zone", "proxmox",
+    "switching",
+    "routing",
+    "vrf",
+    "ospf",
+    "eigrp",
+    "bgp",
+    "isis",
+    "rip",
+    "fhrp",
+    "pbr",
+    "nat",
+    "ipsec",
+    "gre",
+    "dmvpn",
+    "sdwan",
+    "mpls",
+    "vxlan_evpn",
+    "stack",
+    "vss_svl",
+    "vpc_mlag_vsx",
+    "vpc",
+    "ha",
+    "fex",
+    "cdp",
+    "lldp",
+    "wlc",
+    "vdom",
+    "vsys",
+    "multi_context",
+    "structured_output",
+    "fortilink",
+    "advanced_routing",
+    "l2vpn",
+    "fw_zone",
+    "proxmox",
 ];

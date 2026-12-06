@@ -44,7 +44,14 @@ pub enum BackupPathError {
 pub const DEFAULT_PATTERN: &str = "{stamp}-{kind}-{device}-{address}-{site}-{date}";
 
 /// Every token a filename pattern may use.
-pub const PATTERN_TOKENS: &[&str] = &["{stamp}", "{kind}", "{device}", "{address}", "{site}", "{date}"];
+pub const PATTERN_TOKENS: &[&str] = &[
+    "{stamp}",
+    "{kind}",
+    "{device}",
+    "{address}",
+    "{site}",
+    "{date}",
+];
 
 /// Longest a rendered filename may be before `.txt`. `capture_path` sanitises
 /// the name the browser hands back with `safe_component`, which stops at
@@ -136,7 +143,11 @@ pub fn render_filename(
     let render = |cap: usize| {
         let device = {
             let d = token_value(name, cap);
-            if d.is_empty() { token_value(address, cap) } else { d }
+            if d.is_empty() {
+                token_value(address, cap)
+            } else {
+                d
+            }
         };
         let text = pattern
             .replace("{stamp}", &stamp)
@@ -295,7 +306,10 @@ pub fn backup_path_named(
     pattern: Option<&str>,
 ) -> Result<PathBuf, BackupPathError> {
     let dir = device_dir(root, name, address)?;
-    let pattern = pattern.map(str::trim).filter(|p| !p.is_empty()).unwrap_or(DEFAULT_PATTERN);
+    let pattern = pattern
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(DEFAULT_PATTERN);
     let file = render_filename(pattern, name, address, site, stamp, kind)?;
     let path = dir.join(file);
     if !is_inside(root, &path) {
@@ -380,7 +394,14 @@ mod tests {
 
     #[test]
     fn an_ordinary_device_gets_an_ordinary_path() {
-        let p = backup_path(&root(), "CORE-SW-01", "10.1.1.1", "20260828-101530", BackupKind::Running).unwrap();
+        let p = backup_path(
+            &root(),
+            "CORE-SW-01",
+            "10.1.1.1",
+            "20260828-101530",
+            BackupKind::Running,
+        )
+        .unwrap();
         // The folder still identifies the device, and now so does the
         // file, for when it is copied out of the folder.
         assert_eq!(
@@ -403,20 +424,36 @@ mod tests {
             "..\\..\\windows\\system32",
             "....//....//etc",
         ] {
-            let p = backup_path(&root(), hostile, "10.1.1.1", "20260828-101530", BackupKind::Running)
-                .expect("should fall back to a safe name, not fail");
+            let p = backup_path(
+                &root(),
+                hostile,
+                "10.1.1.1",
+                "20260828-101530",
+                BackupKind::Running,
+            )
+            .expect("should fall back to a safe name, not fail");
             assert!(
                 is_inside(&root(), &p),
                 "{hostile:?} produced {p:?}, which is outside the backup folder"
             );
-            assert!(!p.to_string_lossy().contains(".."), "{hostile:?} left a parent reference in {p:?}");
+            assert!(
+                !p.to_string_lossy().contains(".."),
+                "{hostile:?} left a parent reference in {p:?}"
+            );
         }
     }
 
     #[test]
     fn a_name_that_sanitises_to_nothing_falls_back_to_the_address() {
         // "../.." is all separators and dots; there is no name left.
-        let p = backup_path(&root(), "../..", "10.1.1.9", "20260828-101530", BackupKind::Running).unwrap();
+        let p = backup_path(
+            &root(),
+            "../..",
+            "10.1.1.9",
+            "20260828-101530",
+            BackupKind::Running,
+        )
+        .unwrap();
         // `{device}` falls back to the address, so a nameless device has it
         // twice in the default name. Repetitive rather than wrong, and the
         // alternative is a template renderer that silently drops a token
@@ -441,8 +478,14 @@ mod tests {
     fn no_backup_folder_chosen_is_its_own_error() {
         // Distinct from a bad name, because the UI response differs: one asks
         // the user to pick a folder, the other is a device problem.
-        let err = backup_path(Path::new(""), "SW1", "10.1.1.1", "20260828-101530", BackupKind::Running)
-            .unwrap_err();
+        let err = backup_path(
+            Path::new(""),
+            "SW1",
+            "10.1.1.1",
+            "20260828-101530",
+            BackupKind::Running,
+        )
+        .unwrap_err();
         assert_eq!(err, BackupPathError::NoRoot);
     }
 
@@ -457,7 +500,10 @@ mod tests {
     fn an_fqdn_survives_intact() {
         // Dots are legal in a filename and an FQDN is a perfectly good folder
         // name; only leading dots are a problem.
-        assert_eq!(safe_component("sw1.lab.example.com").unwrap(), "sw1.lab.example.com");
+        assert_eq!(
+            safe_component("sw1.lab.example.com").unwrap(),
+            "sw1.lab.example.com"
+        );
     }
 
     #[test]
@@ -479,9 +525,15 @@ mod tests {
     fn is_inside_is_not_fooled_by_a_shared_prefix() {
         // "/home/user/backups-elsewhere" starts with the root as a *string*
         // but is not inside it.
-        assert!(is_inside(&root(), Path::new("/home/user/backups/sw1/x.txt")));
+        assert!(is_inside(
+            &root(),
+            Path::new("/home/user/backups/sw1/x.txt")
+        ));
         assert!(is_inside(&root(), &root()));
-        assert!(!is_inside(&root(), Path::new("/home/user/backups-elsewhere/x.txt")));
+        assert!(!is_inside(
+            &root(),
+            Path::new("/home/user/backups-elsewhere/x.txt")
+        ));
         assert!(!is_inside(&root(), Path::new("/home/user")));
         assert!(!is_inside(&root(), Path::new("/etc/passwd")));
     }
@@ -489,7 +541,10 @@ mod tests {
     #[test]
     fn is_inside_refuses_to_judge_a_path_that_climbs() {
         // A lexical check cannot say where "root/../.." lands, so it says no.
-        assert!(!is_inside(&root(), Path::new("/home/user/backups/../../etc")));
+        assert!(!is_inside(
+            &root(),
+            Path::new("/home/user/backups/../../etc")
+        ));
     }
 
     #[test]
@@ -498,7 +553,10 @@ mod tests {
         let b = stamp(2026, 8, 28, 10, 15, 30);
         let c = stamp(2026, 12, 1, 0, 0, 0);
         assert_eq!(a, "20260828-090503");
-        assert!(a < b && b < c, "a directory listing should be in time order");
+        assert!(
+            a < b && b < c,
+            "a directory listing should be in time order"
+        );
     }
 
     #[test]
@@ -529,24 +587,47 @@ mod tests {
     #[test]
     fn the_default_name_says_which_device_it_came_from() {
         let named = backup_path_named(
-            &root(), "SW1", "192.0.2.1", "LAB", "20260828-101530", BackupKind::Startup, Some(DEFAULT_PATTERN),
+            &root(),
+            "SW1",
+            "192.0.2.1",
+            "LAB",
+            "20260828-101530",
+            BackupKind::Startup,
+            Some(DEFAULT_PATTERN),
         )
         .unwrap();
         assert_eq!(
             named,
-            root().join("SW1").join("20260828-101530-startup-config-SW1-192.0.2.1-LAB-2026-08-28.txt"),
+            root()
+                .join("SW1")
+                .join("20260828-101530-startup-config-SW1-192.0.2.1-LAB-2026-08-28.txt"),
         );
         // A blank pattern is the default, not an error, and the no-pattern
         // call is the same default by another name.
         let blank = backup_path_named(
-            &root(), "SW1", "192.0.2.1", "LAB", "20260828-101530", BackupKind::Startup, Some("  "),
+            &root(),
+            "SW1",
+            "192.0.2.1",
+            "LAB",
+            "20260828-101530",
+            BackupKind::Startup,
+            Some("  "),
         )
         .unwrap();
         assert_eq!(named, blank);
-        let old = backup_path(&root(), "SW1", "192.0.2.1", "20260828-101530", BackupKind::Startup).unwrap();
+        let old = backup_path(
+            &root(),
+            "SW1",
+            "192.0.2.1",
+            "20260828-101530",
+            BackupKind::Startup,
+        )
+        .unwrap();
         assert_eq!(
             old,
-            root().join("SW1").join("20260828-101530-startup-config-SW1-192.0.2.1-2026-08-28.txt"),
+            root()
+                .join("SW1")
+                .join("20260828-101530-startup-config-SW1-192.0.2.1-2026-08-28.txt"),
             "no Site is a token that renders to nothing, not a gap in the name",
         );
     }
@@ -557,11 +638,22 @@ mod tests {
     #[test]
     fn an_empty_token_leaves_no_gap() {
         for (site, expected) in [
-            ("LAB", "20260828-101530-running-config-SW1-192.0.2.1-LAB-2026-08-28.txt"),
-            ("", "20260828-101530-running-config-SW1-192.0.2.1-2026-08-28.txt"),
+            (
+                "LAB",
+                "20260828-101530-running-config-SW1-192.0.2.1-LAB-2026-08-28.txt",
+            ),
+            (
+                "",
+                "20260828-101530-running-config-SW1-192.0.2.1-2026-08-28.txt",
+            ),
         ] {
             let f = render_filename(
-                DEFAULT_PATTERN, "SW1", "192.0.2.1", site, "20260828-101530", BackupKind::Running,
+                DEFAULT_PATTERN,
+                "SW1",
+                "192.0.2.1",
+                site,
+                "20260828-101530",
+                BackupKind::Running,
             )
             .unwrap();
             assert_eq!(f, expected);
@@ -570,7 +662,12 @@ mod tests {
         // Every token empty but the required two, in a pattern of nothing but
         // separators, still leaves a usable name rather than `---`.
         let f = render_filename(
-            "{site}-{device}-{stamp}-{kind}", "", "", "", "20260828-101530", BackupKind::Running,
+            "{site}-{device}-{stamp}-{kind}",
+            "",
+            "",
+            "",
+            "20260828-101530",
+            BackupKind::Running,
         )
         .unwrap();
         assert_eq!(f, "20260828-101530-running-config.txt");
@@ -580,10 +677,17 @@ mod tests {
     fn a_pattern_fills_every_token_from_the_device() {
         let f = render_filename(
             "{site}_{device}_{date}_{address}_{stamp}_{kind}",
-            "EDGE-01", "192.0.2.7", "Lab Two", "20260828-101530", BackupKind::Running,
+            "EDGE-01",
+            "192.0.2.7",
+            "Lab Two",
+            "20260828-101530",
+            BackupKind::Running,
         )
         .unwrap();
-        assert_eq!(f, "Lab-Two_EDGE-01_2026-08-28_192.0.2.7_20260828-101530_running-config.txt");
+        assert_eq!(
+            f,
+            "Lab-Two_EDGE-01_2026-08-28_192.0.2.7_20260828-101530_running-config.txt"
+        );
     }
 
     #[test]
@@ -594,25 +698,44 @@ mod tests {
             (r"..\..\{device}-{stamp}-{kind}", r"..\..\evil", "x"),
             ("{device}-{stamp}-{kind}", "../../../../tmp/x", "/"),
         ] {
-            let p = backup_path_named(&root(), name, "192.0.2.1", site, "20260828-101530", BackupKind::Running, Some(pattern))
-                .unwrap();
+            let p = backup_path_named(
+                &root(),
+                name,
+                "192.0.2.1",
+                site,
+                "20260828-101530",
+                BackupKind::Running,
+                Some(pattern),
+            )
+            .unwrap();
             assert!(is_inside(&root(), &p), "{pattern} escaped: {}", p.display());
             // One folder for the device, one file in it — nothing deeper.
-            assert_eq!(p.strip_prefix(root()).unwrap().components().count(), 2, "{}", p.display());
+            assert_eq!(
+                p.strip_prefix(root()).unwrap().components().count(),
+                2,
+                "{}",
+                p.display()
+            );
         }
     }
 
     #[test]
     fn a_pattern_without_the_stamp_or_kind_is_refused() {
-        assert!(check_pattern("{device}-{kind}").unwrap_err().contains("{stamp}"));
-        assert!(check_pattern("{device}-{stamp}").unwrap_err().contains("{kind}"));
+        assert!(check_pattern("{device}-{kind}")
+            .unwrap_err()
+            .contains("{stamp}"));
+        assert!(check_pattern("{device}-{stamp}")
+            .unwrap_err()
+            .contains("{kind}"));
         assert!(check_pattern("").is_err());
         assert!(check_pattern("{stamp}-{kind}").is_ok());
     }
 
     #[test]
     fn an_unknown_or_broken_token_is_refused_instead_of_written_literally() {
-        assert!(check_pattern("{sit}-{stamp}-{kind}").unwrap_err().contains("{sit}"));
+        assert!(check_pattern("{sit}-{stamp}-{kind}")
+            .unwrap_err()
+            .contains("{sit}"));
         assert!(check_pattern("{stamp}-{kind}-{").is_err());
         assert!(check_pattern("{stamp}-{kind}}").is_err());
     }
@@ -620,8 +743,15 @@ mod tests {
     #[test]
     fn a_long_device_name_cannot_push_the_stamp_off_the_end() {
         let long = "A".repeat(300);
-        let f = render_filename("{device}-{site}-{stamp}-{kind}", &long, "", &long, "20260828-101530", BackupKind::Running)
-            .unwrap();
+        let f = render_filename(
+            "{device}-{site}-{stamp}-{kind}",
+            &long,
+            "",
+            &long,
+            "20260828-101530",
+            BackupKind::Running,
+        )
+        .unwrap();
         assert!(f.ends_with("-20260828-101530-running-config.txt"), "{f}");
         assert!(f.len() <= MAX_COMPONENT, "{}", f.len());
         // And what the browser hands back sanitises to the same name.
@@ -631,14 +761,28 @@ mod tests {
     #[test]
     fn a_pattern_padded_past_the_limit_is_refused_rather_than_cut() {
         let pattern = format!("{}-{{stamp}}-{{kind}}", "x".repeat(90));
-        let err = render_filename(&pattern, "SW1", "", "", "20260828-101530", BackupKind::Running).unwrap_err();
+        let err = render_filename(
+            &pattern,
+            "SW1",
+            "",
+            "",
+            "20260828-101530",
+            BackupKind::Running,
+        )
+        .unwrap_err();
         assert!(matches!(err, BackupPathError::BadPattern(_)));
     }
 
     #[test]
     fn the_stamp_is_found_wherever_the_pattern_put_it() {
-        assert_eq!(stamp_in("20260828-101530-running-config.txt"), Some("20260828-101530"));
-        assert_eq!(stamp_in("LAB_SW1_20260828-101530_show-commands.txt"), Some("20260828-101530"));
+        assert_eq!(
+            stamp_in("20260828-101530-running-config.txt"),
+            Some("20260828-101530")
+        );
+        assert_eq!(
+            stamp_in("LAB_SW1_20260828-101530_show-commands.txt"),
+            Some("20260828-101530")
+        );
         assert_eq!(stamp_in("no-stamp-here.txt"), None);
         assert_eq!(stamp_in("120260828-101530.txt"), None);
     }
