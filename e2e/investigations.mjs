@@ -16,7 +16,7 @@
 // investigation's incident report is saved for the customer or the
 // engineer, and a summary a model wrote goes in only once ticked as read.
 // Invented names and documentation-range addresses only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -146,8 +146,8 @@ check("and that scope and budget cannot grow without a new approval", /Neither t
 {
   const before = await dialog.locator('[data-hint="investigation-deadline"]').innerText();
   check("it shows its deadline", /^Counts as denied in (10:00|09:5\d)$/.test(before), before);
-  await settle(page);
-  const after = await dialog.locator('[data-hint="investigation-deadline"]').innerText();
+  // It goes down on the clock: wait for the next reading.
+  const after = await until(() => dialog.locator('[data-hint="investigation-deadline"]').innerText(), (t) => t !== before);
   check("and the deadline counts down", before !== after, `${before} → ${after}`);
 }
 await dialog.locator('[data-action="investigation-approve"]').click();
@@ -226,12 +226,16 @@ await settle(page);
 const sign = page.locator('[data-region="live-session"]');
 {
   check("the top bar shows the live session while it is on", (await sign.count()) === 1);
+  const since = Date.now();
   const first = await sign.locator('[data-hint="live-session-left"]').innerText();
   check("with the time left", /^Live session · (60:00|59:5\d) left$/.test(first), first);
-  await settle(page);
-  const later = await sign.locator('[data-hint="live-session-left"]').innerText();
   const secs = (s) => { const m = /(\d+):(\d+)/.exec(s); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
-  check("and it counts down each second", secs(later) < secs(first) && secs(first) - secs(later) <= 3, `${first} → ${later}`);
+  // It goes down on the clock: wait for a later reading. Each second shown
+  // gone is a second that passed: no more went than the time it took, and
+  // one more for where in its second the first reading fell.
+  const later = await until(() => sign.locator('[data-hint="live-session-left"]').innerText(), (t) => secs(t) < secs(first));
+  const took = Math.ceil((Date.now() - since) / 1000);
+  check("and it counts down each second", secs(later) < secs(first) && secs(first) - secs(later) <= took + 1, `${first} → ${later} in ${took} s`);
   check("Settings says it is on, for which devices", /SW1, SW2/.test(await setup.locator('[data-hint="live-session-until"]').innerText()));
 }
 
@@ -367,6 +371,8 @@ await setup.locator('[data-action="live-session-start"]').click();
 await settle(page);
 check("a session can be started for one minute", (await sent("live_session_start")).at(-1)?.args.minutes === 1 && (await sign.count()) === 1);
 const listsBefore = (await sent("investigation_list")).length;
+// The session runs out on the page's clock: wait until it has.
+await until(() => sign.count(), (n) => n === 0);
 await settle(page);
 check("when its time runs out the list is read again", (await sent("investigation_list")).length > listsBefore);
 check("and the countdown goes by itself", (await sign.count()) === 0);
