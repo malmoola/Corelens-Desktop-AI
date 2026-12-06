@@ -151,6 +151,9 @@ await page.evaluate(() => {
 await settle(page);
 await page.mouse.move(5, 5);
 await page.keyboard.press("F5");
+// Full screen is entered asynchronously, outside what the page schedules;
+// leaving presentation before it has been entered leaves the window full screen.
+await page.waitForFunction(() => document.fullscreenElement !== null);
 await settle(page);
 const chrome = () => page.evaluate(() => ({
   presenting: document.querySelector(".cv-workspace")?.classList.contains("is-presenting"),
