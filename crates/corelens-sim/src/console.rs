@@ -34,6 +34,10 @@ pub struct Asked {
     pub at_ms: u64,
     /// Whether the device had an answer for it.
     pub answered: bool,
+    /// The reply it was answered from, by its key in the device's replies
+    /// (`show-vlans`, or `ctx/show-route` inside a context), where it was
+    /// answered from one.
+    pub reply: Option<String>,
 }
 
 /// How the journal names a line typed at `enable`'s user-name question:
@@ -95,6 +99,8 @@ pub struct Console {
     quirk: Option<Quirk>,
     /// Commands typed so far, which a prompt that counts them shows.
     count: usize,
+    /// The reply the command being answered was read from, for the journal.
+    served: std::sync::Mutex<Option<String>>,
 }
 
 /// The question a command asked before it finishes.
@@ -216,6 +222,7 @@ impl Console {
             hop: None,
             quirk: None,
             count: 0,
+            served: std::sync::Mutex::new(None),
         }
     }
 
@@ -466,7 +473,7 @@ impl Console {
                 self.shown = n;
                 self.screen_from = 1;
                 if let Some(Ok(mut p)) = self.paged.as_ref().map(|p| p.lock()) {
-                    p.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered: true });
+                    p.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered: true, reply: None });
                 }
                 format!("{echo}{}\r\n{}", lines.join("\r\n"), self.marker()).into_bytes()
             }
@@ -548,7 +555,8 @@ impl Console {
 
     fn record(&self, command: &str, answered: bool) {
         if let Ok(mut j) = self.journal.lock() {
-            j.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered });
+            let reply = self.served.lock().ok().and_then(|mut s| s.take());
+            j.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered, reply });
         }
     }
 
@@ -571,6 +579,9 @@ impl Console {
 
     /// The reply to one command, and any change of mode it makes.
     fn answer(&mut self, command: &str) -> String {
+        if let Ok(mut s) = self.served.lock() {
+            *s = None;
+        }
         if let Some(reply) = self.documented_answer(command) {
             return reply;
         }
@@ -812,15 +823,25 @@ impl Console {
     fn lookup(&self, command: &str) -> Option<String> {
         let c = self.device.spec.aliases.get(command).map(String::as_str).unwrap_or(command);
         let key = slug(c);
+        let served = |k: &str| {
+            if let Ok(mut s) = self.served.lock() {
+                *s = Some(k.to_string());
+            }
+        };
         // Inside a context its own reply first, then the device's.
-        if let Some(r) = self.current_context().and_then(|ctx| self.device.replies.get(&in_context(ctx, &key))) {
+        if let Some((k, r)) = self.current_context().map(|ctx| in_context(ctx, &key)).and_then(|k| self.device.replies.get(&k).map(|r| (k, r))) {
+            served(&k);
             return Some(r.clone());
         }
         let base = self.device.replies.get(&key);
-        match self.effects.reply(&self.device.spec.name, &key, base) {
+        let found = match self.effects.reply(&self.device.spec.name, &key, base) {
             Some(laid) => laid,
             None => base.cloned(),
+        };
+        if found.is_some() && base.is_some() {
+            served(&key);
         }
+        found
     }
 
     fn reply(&self, command: &str) -> String {

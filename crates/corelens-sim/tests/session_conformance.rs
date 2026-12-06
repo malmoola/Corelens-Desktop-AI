@@ -543,7 +543,7 @@ async fn every_served_reply_reads_alike_through_both_engines() {
     }
     let mut table: BTreeMap<String, Tally> = BTreeMap::new();
     let mut differences = Vec::new();
-    let (mut served_whole, mut not_whole) = (0usize, Vec::new());
+    let (mut served_whole, mut not_whole, mut cases_in) = (0usize, Vec::new(), 0usize);
     for (subnet, ((set, os), cases)) in by_set_and_os.iter().enumerate() {
         let catalog = catalogs.iter().find(|c| &c.os == os).unwrap();
         let platform = platform_of(os).unwrap();
@@ -565,11 +565,48 @@ async fn every_served_reply_reads_alike_through_both_engines() {
                     not_whole.push(format!("{} `{}`: {} ({})", rel(&case.file), case.step.cmd, outcome.status, first_line(&normalised(&outcome.raw), &normalised(&case.raw))));
                 }
             }
+            // A fixture no engine was asked for (a session neither opened,
+            // or one that ended early) is not served either, however alike
+            // the two engines failed.
+            not_whole.extend(unserved(&per_device[i], &by_rust[i], &by_sidecar[i]));
+            cases_in += per_device[i].len();
         }
     }
     eprintln!("{served_whole} fixtures read back whole through the Rust session");
     assert!(not_whole.is_empty(), "fixtures the simulated device did not serve whole, so the comparison says nothing of them:\n{}", not_whole.join("\n"));
+    assert_eq!(served_whole, cases_in, "fixtures served whole, of those laid over the simulated devices");
     report(&table, &differences);
+}
+
+/// The fixtures laid over one device that an engine never read back:
+/// each one past the outcomes it answered, with how its session opened.
+fn unserved(cases: &[ReplyCase], rust: &Session, sidecar: &Session) -> Vec<String> {
+    let mut out = Vec::new();
+    for (engine, s) in [("rust", rust), ("sidecar", sidecar)] {
+        for case in cases.iter().skip(s.outcomes.len()) {
+            out.push(format!("{} `{}`: never read through the {engine} engine (opened: {})", rel(&case.file), case.step.cmd, s.opened));
+        }
+    }
+    out
+}
+
+/// Two engines that fail to open a device alike still leave its fixtures
+/// unserved: the comparison says nothing of them, and the run fails.
+#[test]
+fn a_device_neither_engine_opened_leaves_its_fixtures_unserved() {
+    let catalogs = catalogs();
+    let ios = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
+    let c = ios.commands.iter().find(|c| c.cmd == "show version").unwrap();
+    let case = ReplyCase { set: "test", file: repo().join("crates/corelens-sim/networks/campus/core-1/show-version.txt"), os: "cisco_ios".into(), step: step_for(c), also: Vec::new(), raw: String::new() };
+    let failed = Session { opened: "status=auth".into(), ..Default::default() };
+    let mut differences = Vec::new();
+    compare_sessions("test", |_| "f".into(), "D", &failed, &failed, &mut differences, &mut Tally::default());
+    assert!(differences.is_empty(), "alike failures are no difference between the engines");
+    let left = unserved(std::slice::from_ref(&case), &failed, &failed);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.iter().all(|l| l.contains("never read") && l.contains("status=auth")), "{left:?}");
+    let read = Session { opened: "status=ok".into(), outcomes: vec![("show version".into(), CommandOutcome::default())], ..Default::default() };
+    assert!(unserved(std::slice::from_ref(&case), &read, &read).is_empty());
 }
 
 /// A reply's lines with their ends as a session hands them over: no
@@ -947,8 +984,40 @@ enum Treated {
     NotRun(String),
 }
 
-/// Every fixture file, and how the suite treats it.
-fn inventory(catalogs: &[Catalog]) -> BTreeMap<String, Treated> {
+/// Every simulated network's reply files (repository paths) a collection
+/// asks for: each healthy network collected whole, pager on, through the
+/// Rust session engine, and every reply its devices answered from. The
+/// conformance run collects the same networks through both engines and
+/// holds them to the same commands, so these are the replies both read.
+async fn replies_a_collection_reads(catalogs: &[Catalog]) -> BTreeSet<String> {
+    let rust = RustStart::new(templates_dir());
+    let mut out = BTreeSet::new();
+    for path in networks() {
+        let net = Network::load(&path).unwrap().paging_on();
+        let sim = Simulator::start(&net, None, 0).await.unwrap();
+        let mut engine = rust.start().await.unwrap();
+        for d in &net.devices {
+            let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: d.spec.os_hint.clone(), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+            let auth = Auth { username: d.login.username.clone(), password: d.login.password.clone(), enable: d.login.enable.clone(), private_key: None };
+            collect_device(&mut engine, catalogs, &target, &auth, &options(), &Quiet).await;
+        }
+        engine.quit().await;
+        let mut files: BTreeMap<String, BTreeMap<String, PathBuf>> = BTreeMap::new();
+        for a in sim.asked() {
+            let Some(key) = a.reply else { continue };
+            let of_device = files.entry(a.device.clone()).or_insert_with(|| net.reply_files(&a.device));
+            if let Some(f) = of_device.get(&key) {
+                out.insert(rel(f));
+            }
+        }
+    }
+    out
+}
+
+/// Every fixture file, and how the suite treats it. `read` is every
+/// simulated network reply a collection asks for
+/// ([`replies_a_collection_reads`]).
+fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, Treated> {
     let mut out: BTreeMap<String, Treated> = BTreeMap::new();
     let (cases, not_run) = all_reply_cases(catalogs);
     // Every ntc capture is parsed by both engines; those a served catalog reads are also run in a session.
@@ -992,8 +1061,14 @@ fn inventory(catalogs: &[Catalog]) -> BTreeMap<String, Treated> {
             Treated::NotRun("what a configuration change does to the network; the engines never configure".into())
         } else if r.ends_with(".md") {
             Treated::NotRun("a README".into())
+        } else if r.ends_with("/network.yaml") {
+            Treated::Session("a simulated network's description, each of its devices collected by both engines".into())
+        } else if r.ends_with("/truth.yaml") {
+            Treated::NotRun("the network's true cabling, which discovery is scored against; not a reply".into())
+        } else if read.contains(&r) {
+            Treated::Session("simulated network reply, read by both engines' collections".into())
         } else {
-            Treated::Session("simulated network, collected whole by both engines".into())
+            Treated::NotRun("simulated network reply no collection asks for: read by Diagnose's playbooks (through corelens_discover::ssh, not a session engine), or by a command its catalog's gates leave out on that device".into())
         };
         out.insert(r, what);
     }
@@ -1017,10 +1092,11 @@ fn inventory(catalogs: &[Catalog]) -> BTreeMap<String, Treated> {
 /// Every fixture file the repository holds for devices is run by the
 /// suite, or listed with why it cannot be: none is passed over in silence.
 /// Prints the inventory.
-#[test]
-fn every_fixture_is_accounted_for() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_fixture_is_accounted_for() {
     let catalogs = catalogs();
-    let inv = inventory(&catalogs);
+    let read = replies_a_collection_reads(&catalogs).await;
+    let inv = inventory(&catalogs, &read);
     let mut counts: BTreeMap<(u8, String), usize> = BTreeMap::new();
     for t in inv.values() {
         let key = match t {
@@ -1047,6 +1123,13 @@ fn every_fixture_is_accounted_for() {
     let unknown: Vec<String> = found.iter().map(|d| rel(d)).filter(|d| !known.contains(d.as_str())).collect();
     assert!(unknown.is_empty(), "a fixture folder the session conformance inventory does not know: {unknown:?}");
 
+    // A simulated network's reply counts as run in a session only where a
+    // collection was answered from it.
+    for (f, t) in &inv {
+        if f.starts_with("crates/corelens-sim/networks/") && !f.contains("/scenarios/") && !f.ends_with("/network.yaml") && matches!(t, Treated::Session(_)) {
+            assert!(read.contains(f), "{f} is counted as read in a session, and no collection asked for it");
+        }
+    }
     // Every served catalog's reply fixtures are run in a session.
     let session = inv.values().filter(|t| matches!(t, Treated::Session(_))).count();
     assert!(session > 300, "only {session} fixtures run through both engines' sessions");

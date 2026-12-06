@@ -339,6 +339,24 @@ fn replies_in(dir: &Path) -> Result<BTreeMap<String, String>, LoadError> {
 }
 
 impl Network {
+    /// The file each of a device's replies was read from, by its key (as
+    /// `Asked::reply` names it); empty for a device not in the network.
+    pub fn reply_files(&self, device: &str) -> BTreeMap<String, PathBuf> {
+        let mut out = BTreeMap::new();
+        let Some(d) = self.spec.devices.iter().find(|d| d.name == device) else { return out };
+        let dir = self.root.join(d.dir.clone().unwrap_or_else(|| d.name.to_lowercase()));
+        let files_in = |dir: &Path| -> Vec<(String, PathBuf)> {
+            let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).filter_map(|p| p.file_name().and_then(|n| n.to_str()).and_then(file_slug).map(|k| (k, p.clone()))).collect();
+            found.sort();
+            found
+        };
+        out.extend(files_in(&dir));
+        for c in d.contexts.iter().map(String::as_str).chain(["global"]) {
+            out.extend(files_in(&dir.join(c)).into_iter().map(|(k, p)| (in_context(c, &k), p)));
+        }
+        out
+    }
+
     pub fn load(root: impl AsRef<Path>) -> Result<Network, LoadError> {
         let root = root.as_ref().to_path_buf();
         let path = root.join("network.yaml");
