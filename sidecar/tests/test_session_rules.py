@@ -169,14 +169,16 @@ def test_a_catalog_s_escalate_prompt_is_read_as_a_pattern_as_the_rust_engine_rea
     # Scrapli takes a response that is not `^…$` as literal text, so
     # `(?i)password` waited for those very characters and the 300 series'
     # `Password:` was never answered. Each catalog's escalate prompt is a
-    # pattern, searched as the Rust engine searches it.
+    # pattern, searched as the Rust engine searches it. It is the password's
+    # question alone: the secret is never typed where `enable` asks a user
+    # name first (an AOS-S manager user, an ICX `aaa authentication enable`).
     import pathlib
 
     import yaml
     from scrapli.channel.base_channel import BaseChannel
 
     catalogs = pathlib.Path(__file__).parents[2] / "resources/catalog"
-    for os_name, asked in [("cisco_s300", "Password:"), ("aruba_os", "Password:"), ("ruckus_icx", "User Name:"), ("aoss", "Username: "), ("cisco_ios", "Password: ")]:
+    for os_name, asked in [("cisco_s300", "Password:"), ("aruba_os", "Password:"), ("ruckus_icx", "Password:"), ("aoss", "Password: "), ("cisco_ios", "Password: ")]:
         spec = yaml.safe_load((catalogs / f"{os_name}.yaml").read_text())["session"]
         level = spec["privilege_levels"][spec["default_privilege"]]
         conn = FakeConn(prompt="SW1>")
@@ -187,6 +189,8 @@ def test_a_catalog_s_escalate_prompt_is_read_as_a_pattern_as_the_rust_engine_rea
         pattern = BaseChannel._get_prompt_pattern(class_pattern="x", pattern=step[1])
         assert pattern.search(f"{level['escalate']}\n{asked}".encode()), (os_name, step[1])
         assert not pattern.search(f"{level['escalate']}\nSW1#".encode()), (os_name, step[1])
+        for user_name in ("User Name:", "Username: ", "login: "):
+            assert not pattern.search(f"{level['escalate']}\n{user_name}".encode()), (os_name, step[1], user_name)
 
 
 def test_an_escalate_prompt_is_waited_for_as_the_pattern_it_is():
