@@ -221,7 +221,18 @@ await welcome().locator('[data-action="welcome-finish"]').click();
 await settle(page);
 check("made but not marked, again", /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()));
 await page.evaluate(() => { window.__failLocalOnly = false; });
-await welcome().locator('[data-field="welcome-workspace-name"]').fill("Ren Co Ltd").catch(() => undefined);
+{
+  // Typed into as a person would: a field that cannot be changed takes
+  // nothing, where waiting for it to become editable only waited out the
+  // harness's hang guard.
+  const field = welcome().locator('[data-field="welcome-workspace-name"]');
+  check("the name of the workspace made cannot be changed under it", !(await field.isEditable()));
+  await field.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Ltd");
+  await settle(page);
+  check("and typing into it changes nothing", (await field.inputValue()) === "Ren Co", await field.inputValue());
+}
 await welcome().locator('[data-action="welcome-finish"]').click();
 await settle(page);
 const renamed = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
