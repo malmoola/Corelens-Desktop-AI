@@ -7,7 +7,7 @@
 // And a link's end dragged round a device: a gesture the system takes over
 // ends in `pointercancel`, not `pointerup`, and the end, its port dots and its
 // snap ring must not go on following the pointer.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, frames, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -128,15 +128,18 @@ async function touchIntoLine() {
   await page.mouse.move(m.x + 38 + 30, anchor.y + 38 + 120, { steps: 8 });
   let py = anchor.y + 38 + 2;
   await page.mouse.move(m.x + 38 + 50, py, { steps: 10 });
+  // Held at the canvas's edge the drag scrolls the diagram on every frame,
+  // so the page never comes to rest: each step waits for frames drawn since
+  // the last move instead.
   for (let i = 0; i < 6; i++) {
-    await settle(page);
+    await frames(page);
     const dy = anchor.y + 2 - (await named("MOVER").boundingBox()).y;
     if (Math.abs(dy) < 1) break;
     py += dy;
     await page.mouse.move(m.x + 38 + 50, py, { steps: 2 });
   }
-  await settle(page);
-  check("a guide shows before the window loses focus", (await guides()) >= 1, `${await guides()}`);
+  const shown = await until(guides, (g) => g >= 1);
+  check("a guide shows before the window loses focus", shown >= 1, `${shown}`);
   // Where the diagram is scrolled to, and where the device is kept.
   const scrolled = () => page.evaluate(() => getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
   const kept = () => page.evaluate(() => {
