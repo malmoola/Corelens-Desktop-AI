@@ -9,7 +9,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/security.mjs
 //     CPU=6 node e2e/security.mjs   # the same on a page slowed six times
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -114,16 +114,14 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 await page.goto(URL, { waitUntil: "networkidle" });
 await settle(page);
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
-// Waits until `ok` holds, for at most `ms`; answers whether it did.
-const until = async (ok, ms = 15000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await settle(page)) if (await ok()) return true;
-  return ok();
-};
+// Waits until `ok` holds and answers whether it did; the harness's hang
+// guard is the only limit, so a slow machine is not a failure.
+const holds = async (ok) => (await until(ok, (v) => v === true)) === true;
 // The page has started once its start screen is drawn and it has asked
 // the keychain; how long that takes depends on the machine and the dev
 // server, so the checks below wait for it rather than for a fixed time.
 await page.locator('[data-action="app-settings"]').waitFor();
-await until(async () => (await calls("unlock_vault_from_keychain")).length > 0);
+await holds(async () => (await calls("unlock_vault_from_keychain")).length > 0);
 // A second ask would come from the same start, so give it the time a
 // start takes before counting.
 await settle(page);
@@ -134,7 +132,7 @@ check("the app asks the keychain once, at start", (await calls("unlock_vault_fro
 check("the start screen itself lists no saved credentials until Settings is pressed", (await page.locator(".cv-vault").count()) === 0);
 await page.locator('[data-action="app-settings"]').click();
 const keep = page.getByLabel("Open by itself on this computer");
-check("an open vault offers to open by itself, and shows that it does", await until(async () => (await keep.count()) === 1 && (await keep.isChecked())));
+check("an open vault offers to open by itself, and shows that it does", await holds(async () => (await keep.count()) === 1 && (await keep.isChecked())));
 await keep.click();
 await settle(page);
 check("unticking forgets the kept key", (await calls("forget_vault_key")).length === 1 && !(await keep.isChecked()));
