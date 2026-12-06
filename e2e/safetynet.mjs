@@ -9,7 +9,7 @@
 // assumes nothing; the read-back's outcome is shown when Rust reports it;
 // on a held device, Keep is possible until the keep proposal's own
 // deadline. Invented names and documentation-range addresses only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -161,23 +161,30 @@ await settle(page);
   check("when Corelens reads it back is the time Rust gave", (await timer.locator('[data-hint="timer-read-back"]').innerText()).includes(`reads it back at ${await shownAt(readBackAt)}`));
   check("and until when Corelens confirms, the margin taken off the deadline", (await timer.locator('[data-hint="timer-confirm-by"]').innerText()).includes(`only before ${await shownAt(deadline - 30000)}`));
   const before = at.match(/(\d{2}):(\d{2}) left/);
-  await settle(page);
-  const after = (await timer.locator('[data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/);
+  // The countdown goes on the clock, once a second: wait for a later reading.
+  const secs = (m) => Number(m[1]) * 60 + Number(m[2]);
+  const after = await until(async () => (await timer.locator('[data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/),
+    (m) => !before || (m && secs(m) < secs(before)));
   check("and the countdown runs", before && after && Number(after[1]) * 60 + Number(after[2]) < Number(before[1]) * 60 + Number(before[2]), `${before?.[0]} → ${after?.[0]}`);
 }
 
 // ------------------------------------------------- the countdown reaches zero: nothing is done here
+// The deadline passes on this window's clock soon after; the read-back is
+// due well after that, so a loaded machine still sees the time between the
+// two before the second one passes.
 const soon = Date.now() + 1500;
+const READ_BACK_AFTER = 15000;
 const calls = (await changeCalls()).length;
-await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "deviceRollingBack", confirmByMs: soon, readBackAtMs: soon + 2500, message: "Held, not confirmed: a check failed." })] });
-await settle(page);
+await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "deviceRollingBack", confirmByMs: soon, readBackAtMs: soon + READ_BACK_AFTER, message: "Held, not confirmed: a check failed." })] });
+const dueTimer = card("SW1").locator('[data-region="confirm-timer"]');
+await until(() => dueTimer.getAttribute("data-phase"), (ph) => ph === "due");
 {
   const timer = card("SW1").locator('[data-region="confirm-timer"]');
   check("past the deadline by this window's clock, it says the deadline passed and assumes nothing", (await timer.getAttribute("data-phase")) === "due" && (await timer.locator('[data-hint="timer-deadline"]').innerText()).includes(`deadline passed at ${await shownAt(soon)}`) && /not assumed/.test(await timer.innerText()));
-  check("and that Corelens reads it back at the time Rust gave", (await timer.locator('[data-hint="timer-read-back"]').innerText()).includes(`reads it back at ${await shownAt(soon + 2500)}`));
+  check("and that Corelens reads it back at the time Rust gave", (await timer.locator('[data-hint="timer-read-back"]').innerText()).includes(`reads it back at ${await shownAt(soon + READ_BACK_AFTER)}`));
   check("the device is still shown waiting, not rolled back", (await card("SW1").getAttribute("data-target-status")) === "deviceRollingBack");
-  await page.waitForTimeout(Math.max(0, soon + 2500 - Date.now()) + 1200);
-  check("past the read-back time it waits for what the read-back finds", /what it finds is shown here/.test(await timer.locator('[data-hint="timer-read-back"]').innerText()));
+  const readBack = await until(() => timer.locator('[data-hint="timer-read-back"]').innerText(), (t) => /what it finds is shown here/.test(t));
+  check("past the read-back time it waits for what the read-back finds", /what it finds is shown here/.test(readBack) && Date.now() >= soon + READ_BACK_AFTER, readBack);
   check("the countdown reaching zero sent nothing", (await changeCalls()).length === calls, JSON.stringify((await changeCalls()).slice(calls)));
   check("Read it now is still the engineer's to click", (await card("SW1").locator('[data-action="change-read-back"]').count()) === 1);
 }
