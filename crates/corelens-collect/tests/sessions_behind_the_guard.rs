@@ -10,8 +10,14 @@ use std::sync::{Arc, Mutex};
 
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target, Transport, ViaHop};
-use corelens_collect::session::{guarded_run, Allowed, CollectorSession, Reply, SessionError};
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::session::{Allowed, CollectorSession, Reply, SessionError};
+use corelens_collect::sidecar::Auth;
+// The guard is driven through the fake sidecar only on Unix (see below).
+#[cfg(unix)]
+use corelens_collect::{
+    session::guarded_run,
+    sidecar::{Sidecar, SidecarLocation},
+};
 use serde_json::{json, Value};
 
 fn repo() -> PathBuf {
@@ -27,6 +33,7 @@ fn auth() -> Auth {
     }
 }
 
+#[cfg(unix)]
 fn shared_cases() -> Vec<(String, String)> {
     let text = std::fs::read_to_string(repo().join("resources/catalog/allowlist-cases.json"))
         .expect("allowlist-cases.json beside the catalogs");
@@ -45,6 +52,7 @@ fn shared_cases() -> Vec<(String, String)> {
 /// A `python`-shaped location that runs the fake sidecar with this script.
 /// The one test here that starts a process writes its wrapper before
 /// starting anything, so no other start can hold it open for writing.
+#[cfg(unix)]
 fn fake_location(script: &Value) -> SidecarLocation {
     let name = if cfg!(windows) {
         "fake_sidecar.exe"

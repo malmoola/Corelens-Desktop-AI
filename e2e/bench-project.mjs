@@ -6,7 +6,6 @@
 //
 // Imported for its fixture only; running it does nothing. The `bench-` prefix
 // keeps it out of scripts/run-harnesses.sh.
-/* eslint-env node */
 import { createHash } from "node:crypto";
 
 export const NOW = 1756000000000;

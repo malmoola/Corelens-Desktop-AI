@@ -1,4 +1,3 @@
-/* eslint-env node */
 /**
  * scripts/fmt-at-merge.sh, run on a small repository of its own: a main, and
  * a branch shaped like the rustfmt one (the rustfmt.toml commit, the
@@ -83,7 +82,10 @@ function repository() {
   return { repo, git, write, commit, run, fmt, tip };
 }
 
-describe('scripts/fmt-at-merge.sh', () => {
+// fmt-at-merge.sh is a bash script run on the Linux machine that merges the
+// formatting; it never runs on Windows, and its stand-in cargo is a bash
+// script Windows cannot start. The same rule as bench-gate's process tests.
+describe.skipIf(process.platform === 'win32')('scripts/fmt-at-merge.sh', () => {
   it('rebuilds the branch on main and names the new formatting commit for git blame', () => {
     const r = repository();
     r.write('c.rs', 'fn c() {}\n');

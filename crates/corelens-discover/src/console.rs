@@ -354,8 +354,10 @@ pub struct Console {
     to_port: std::sync::mpsc::Sender<ToPort>,
     from_device: mpsc::Receiver<Result<Vec<u8>, String>>,
     stop: Arc<AtomicBool>,
-    /// For tests: what the port's thread has done (`Reads`).
+    /// For tests: what the port's thread has done (`Reads`). Only the
+    /// pseudo-terminal tests read it, and they run on Unix.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     reads: Arc<Reads>,
 }
 

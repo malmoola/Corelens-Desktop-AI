@@ -60,7 +60,6 @@
 // the page left to go quiet. Gestures longer than 60 steps go back and forth
 // over the ground the 60-step gesture covers rather than off the page. A pan
 // starts on empty canvas: a middle press on a device does not pan.
-/* eslint-env node */
 import { writeFileSync } from "node:fs";
 import { KNOWN_LINK_SUMS, linkSum, project } from "./bench-project.mjs";
 import {

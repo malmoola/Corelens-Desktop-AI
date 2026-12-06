@@ -33,7 +33,6 @@
 // Exits 1 when a line is worse than base or the runs cannot be compared, and
 // with CHECK=1 also when head fails the budget. The `bench-` prefix keeps it
 // out of scripts/run-harnesses.sh.
-/* eslint-env node */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { FRAME_MS, judge, kindOf, medians } from "./bench-lib.mjs";

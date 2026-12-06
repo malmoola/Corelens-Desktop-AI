@@ -2,6 +2,33 @@
 
 Newest first.
 
+## 2.24.5 — 2026-12-06
+
+A second way of talking to devices is built in, switched off: nothing
+changes in how Corelens collects unless you turn it on. The rest of this
+release is work on Corelens itself that you do not see.
+
+**New, off by default: the Rust session engine**
+- **Settings → Session engines** chooses, per kind of device, what carries a
+  collection's sessions: the Python collector, which every kind of device
+  uses as before, or the new Rust session engine. The Python collector
+  stays the default and stays in the installer.
+- **A run can compare the two engines.** With the comparison ticked, each
+  device gets two logins, one after the other and never at once: the
+  collection's own, then a second through the other engine sending the same
+  read-only commands. A difference is recorded as where it was (device,
+  command, line), never as what the device said.
+- **Older switches.** The Rust engine offers SHA-1 key exchange, CBC ciphers
+  and SHA-1 MACs only to the addresses you name for them.
+- **Not yet checked on real equipment.** Both engines agree on every
+  simulated network; how the Rust engine meets real devices is what the
+  comparison is for.
+
+**Behind the scenes**
+- The tests no longer depend on timing, so a slow machine cannot fail them.
+- The Rust code follows one standard layout, and the code checker is
+  current and runs on every change.
+
 ## 2.24.4 — 2026-12-06
 
 Drawing a link between two devices shows the line again while you drag it.
