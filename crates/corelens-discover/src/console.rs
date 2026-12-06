@@ -351,6 +351,22 @@ pub struct Console {
     to_port: std::sync::mpsc::Sender<ToPort>,
     from_device: mpsc::Receiver<Result<Vec<u8>, String>>,
     stop: Arc<AtomicBool>,
+    /// For tests: what the port's thread has done (`Reads`).
+    #[cfg(test)]
+    reads: Arc<Reads>,
+}
+
+/// For tests: the reads the port's thread has made, seen from inside it.
+#[cfg(test)]
+#[derive(Default)]
+struct Reads {
+    /// How many reads it has begun.
+    begun: std::sync::atomic::AtomicUsize,
+    /// How many it had begun when it last wrote what was typed.
+    begun_at_write: std::sync::atomic::AtomicUsize,
+    /// The longest a read could block, in microseconds: the largest timeout
+    /// the port had as any read began.
+    longest_wait_us: std::sync::atomic::AtomicU64,
 }
 
 impl Console {
@@ -403,6 +419,10 @@ impl Console {
         let (to_port, asks) = std::sync::mpsc::channel::<ToPort>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        #[cfg(test)]
+        let reads = Arc::new(Reads::default());
+        #[cfg(test)]
+        let counted = Arc::clone(&reads);
         // A thread, not a task: a serial port blocks, and the wait is short
         // so that what is typed goes out at once and closing is noticed.
         std::thread::Builder::new()
@@ -414,6 +434,9 @@ impl Console {
                     while let Ok(ask) = asks.try_recv() {
                         match ask {
                             ToPort::Bytes(bytes) => {
+                                // Noted before the write, so it is there by the time the bytes are.
+                                #[cfg(test)]
+                                counted.begun_at_write.store(counted.begun.load(Ordering::SeqCst), Ordering::SeqCst);
                                 if let Err(e) = port.write_all(&bytes).and_then(|()| port.flush()) {
                                     let _ = tx.blocking_send(Err(e.to_string()));
                                     return;
@@ -427,6 +450,12 @@ impl Console {
                                 let _ = done.send(held);
                             }
                         }
+                    }
+                    #[cfg(test)]
+                    {
+                        let wait = u64::try_from(port.timeout().as_micros()).unwrap_or(u64::MAX);
+                        counted.longest_wait_us.fetch_max(wait, Ordering::SeqCst);
+                        counted.begun.fetch_add(1, Ordering::SeqCst);
                     }
                     match port.read(&mut buffer) {
                         // Nothing was said in this wait. Not the end of
@@ -463,6 +492,8 @@ impl Console {
             to_port,
             from_device,
             stop,
+            #[cfg(test)]
+            reads,
         })
     }
 
@@ -742,25 +773,39 @@ mod tests {
 
         /// Each keystroke reaches the device at once, while the console is
         /// waiting on the device: never behind a read that has to time out.
+        ///
+        /// Counted in the port thread's own reads rather than timed, so a
+        /// busy machine cannot fail it: a key typed while a read is under
+        /// way is written when that read ends, or, typed just as the next
+        /// one began, when that one ends. So at most one read begins between
+        /// a key being typed and it being written; and no read may block for
+        /// longer than a moment, which is checked against the timeout the
+        /// port actually had as each read began, not against the constant
+        /// meant to set it.
         #[tokio::test(flavor = "multi_thread")]
         async fn every_keystroke_reaches_the_device_at_once() {
             let (mut console, mut device) = pair();
-            let mut took = Vec::new();
+            // Only so that a key never written fails rather than hangs.
+            serialport::SerialPort::set_timeout(&mut device, Duration::from_secs(60)).expect("a timeout on the device's end");
+            // Typed once the console is waiting on the device: its thread
+            // has begun a read. The deadline only turns a hang into a failure.
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while console.reads.begun.load(Ordering::SeqCst) == 0 {
+                assert!(std::time::Instant::now() < deadline, "the console never began to read the port");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             for key in b"show version" {
-                let sent = std::time::Instant::now();
+                let before = console.reads.begun.load(Ordering::SeqCst);
                 console.send(&[*key]).expect("typed");
                 let mut one = [0u8; 1];
                 device.read_exact(&mut one).expect("the device hears it");
                 assert_eq!(one[0], *key);
-                took.push(sent.elapsed());
+                let written = console.reads.begun_at_write.load(Ordering::SeqCst);
+                assert!(written <= before + 1, "{:?} waited behind {} reads", *key as char, written - before);
             }
-            // A key held behind a read waits on every keystroke, so the
-            // typical one shows it; a single slow one is the machine being
-            // busy, and even that stays far short of a read's wait.
-            took.sort();
-            let typical = took[took.len() / 2];
-            assert!(typical < Duration::from_millis(60), "the typical keystroke took {typical:?}: {took:?}");
-            assert!(took.iter().all(|t| *t < BREAK), "a keystroke took as long as a break: {took:?}");
+            // What a keystroke can wait is one read: each was short.
+            let longest = Duration::from_micros(console.reads.longest_wait_us.load(Ordering::SeqCst));
+            assert!(longest < Duration::from_millis(60), "a read could block for {longest:?}, and a keystroke wait as long");
         }
 
         #[tokio::test(flavor = "multi_thread")]

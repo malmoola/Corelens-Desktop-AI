@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/readable.mjs
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -55,11 +55,12 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
-const settle = () => page.waitForTimeout(250);
+const settle = () => idle(page);
 
 // --------------------------------------------------------- the page tabs
 // What each tab shows of its name, and what it says when pointed at.

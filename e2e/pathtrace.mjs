@@ -12,7 +12,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/pathtrace.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -140,10 +140,11 @@ await page.addInitScript(({ p, c }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Path-Trace" }).click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const panel = page.locator(".cv-pathtrace");
 const field = (label) =>
@@ -161,10 +162,10 @@ check("the panel reads a saved crawl run rather than the network",
 await field("Source").selectOption({ label: "EDGE" });
 await field("Destination").fill("10.40.50.9");
 await go.click();
-await page.waitForTimeout(400);
+await settle(page);
 check("each hop says it was looked up in the routing table", (await panel.locator(".cv-trace-table").count()) > 0 && (await panel.locator(".cv-trace-table").first().innerText()) === "routing table",
   (await panel.locator(".cv-trace-table").allInnerTexts()).join(" | "));
-await page.waitForTimeout(600);
+await settle(page);
 
 const rows = () => page.locator('[data-region="trace-path"] tbody tr');
 check("it walks hop by hop", (await rows().count()) === 2, String(await rows().count()));
@@ -202,7 +203,7 @@ check("and every calculated path carries the caveat", /Not evaluated: ACLs, fire
   const measure = panel.locator('[data-region="measure"]');
   await measure.locator("select").first().selectOption("cred-ssh");
   await measure.locator("button", { hasText: "Measure from EDGE" }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const asked = await page.evaluate(() => window.__calls?.filter?.((c) => c.cmd === "traceroute_from_device").at(-1)?.args ?? null);
   const mrows = () => panel.locator('[data-region="measured"] tbody tr');
   check("the source device's own traceroute is asked for, to the destination, with the chosen login",
@@ -220,14 +221,14 @@ check("and every calculated path carries the caveat", /Not evaluated: ACLs, fire
   // another path's, and every row read "not on the calculated path".
   const ranBefore = await page.evaluate(() => window.__traceroutes ?? 0);
   await field("VRF").fill("CORP");
-  await page.waitForTimeout(200);
+  await settle(page);
   await measure.locator("button", { hasText: "Measure from EDGE" }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
   check("with a VRF named, the device's own traceroute is not asked for",
     (await page.evaluate(() => window.__traceroutes ?? 0)) === ranBefore && /asked in its global table/.test(await panel.textContent()),
     `${await page.evaluate(() => window.__traceroutes ?? 0)} call(s) after ${ranBefore}`);
   await field("VRF").fill("");
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
@@ -235,11 +236,11 @@ if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 // --------------------------------------------------- simulating a failure
 
 await page.locator('[data-region="simulate"] summary').click();
-await page.waitForTimeout(300);
+await settle(page);
 const targets = page.locator('[data-region="simulate"] input[type="checkbox"]');
 check("the failure simulation offers the devices on the path", (await targets.count()) === 2);
 await page.locator('[data-region="simulate"] .cv-check', { hasText: "CORE" }).locator("input").check();
-await page.waitForTimeout(600);
+await settle(page);
 
 const after = await rows().allInnerTexts();
 check("taking CORE out finds the alternate route EDGE already holds",
@@ -248,17 +249,17 @@ check("and says that is the table's second choice, not a reconvergence",
   /preferred route's next hop is on a device this simulation removed/.test(await panel.textContent()));
 
 await page.locator('[data-region="simulate"] .cv-check', { hasText: "SPARE" }).locator("input").check();
-await page.waitForTimeout(600);
+await settle(page);
 check("with every way out taken away, it says unreachable rather than inventing one",
   /Stops at EDGE/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
 
 // ------------------------------------------------- what it refuses to do
 
 await page.locator("button", { hasText: /^Clear$/ }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await field("VRF").fill("CUSTOMER-A");
 await go.click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a VRF nothing holds a table for says so rather than using the global one",
   /Insufficient routing data/.test(await panel.textContent()) &&
   /holds a routing table for VRF/.test(await panel.textContent()) &&
@@ -269,7 +270,7 @@ await field("VRF").fill("");
 await field("Source").selectOption({ label: "EDGE" });
 await field("Destination").fill("198.51.100.7");
 await go.click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a destination with no route says which device would drop it",
   /Stops at EDGE/.test(await panel.textContent()) && /no route to 198\.51\.100\.7/.test(await panel.textContent()),
   (await panel.textContent()).slice(0, 300));
@@ -277,7 +278,7 @@ check("a destination with no route says which device would drop it",
 await field("Source").selectOption({ label: "DARK" });
 await field("Destination").fill("10.40.50.9");
 await go.click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a device whose routing table was never collected says exactly that",
   /routing table was not collected/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
 
@@ -297,13 +298,13 @@ const pagesNow = () => page.evaluate(() => window.__cvStore.getState().doc.pages
 const originalBefore = await page.evaluate(() => JSON.stringify(window.__cvStore.getState().doc.pages[0]));
 
 await page.locator("button", { hasText: /^Clear$/ }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await field("Application").fill("Customer Portal");
 await field("Source").selectOption({ label: "FW-01" });
 await field("Destination").fill("203.0.113.50");
 await field("Port").fill("443");
 await go.click();
-await page.waitForTimeout(600);
+await settle(page);
 
 const appText = await panel.textContent();
 check("a NAT is followed and the lookup after it uses the new address",
@@ -314,7 +315,7 @@ check("and the load balancer's VIP picks a real member",
   appText.slice(0, 500));
 
 await panel.locator("button", { hasText: "Create application path page" }).click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const madePages = await pagesNow();
 check("a new page is created through the existing Pages system", madePages.length === 2, JSON.stringify(madePages));
@@ -334,15 +335,15 @@ check("nothing is left highlighted on the original",
 
 // A second application makes a second page rather than editing the first.
 await page.locator(".cv-page-tab, .cv-pages button", { hasText: "Core" }).first().click().catch(() => {});
-await page.waitForTimeout(400);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Path-Trace" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 await field("Application").fill("Reporting");
 await field("Port").fill("8443");
 await go.click();
-await page.waitForTimeout(500);
+await settle(page);
 await panel.locator("button", { hasText: "Create application path page" }).click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const three = await pagesNow();
 check("a second application makes a third page, independent of the first two",

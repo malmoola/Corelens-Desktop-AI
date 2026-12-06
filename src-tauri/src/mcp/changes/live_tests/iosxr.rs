@@ -195,10 +195,9 @@ async fn ios_xr_a_held_change_is_never_confirmed_and_the_device_puts_it_back() {
     assert!(!asked[trial + 1..].iter().any(|a| a == "commit" || a == "end" || a == "abort"), "nothing confirmed or left it: {asked:?}");
     assert!(lab.proposed(&c.id, 0, Kind::Keep).is_empty() && lab.proposed(&c.id, 0, Kind::Rollback).is_empty());
     assert!(t.message.contains("cannot be kept"), "{}", t.message);
-    let started = std::time::Instant::now();
-    while lab.dev.unconfirmed() && started.elapsed() < Duration::from_secs(10) {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The session's end reaches the fake a moment later.
+    let reverted = tokio::time::timeout(Duration::from_secs(120), crate::test_wait::until(|| (!lab.dev.unconfirmed()).then_some(()))).await;
+    assert!(reverted.is_ok(), "the session's end never reverted the trial commit");
     assert_eq!(lab.dev.running(), before, "the session ended unconfirmed");
     let after = lab.read_back(&c.id, 0).await;
     assert_eq!(after.targets[0].status, TargetStatus::RolledBack, "{}", after.targets[0].message);

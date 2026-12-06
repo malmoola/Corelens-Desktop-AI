@@ -48,18 +48,14 @@ async fn a_keep_whose_confirm_fails_as_the_timer_runs_out_records_the_device_rol
     let before = lab.dev.running();
     let (c, keep) = held_with_keep(&lab).await;
     lab.dev.refuse("configure confirm");
-    lab.dev.delay("configure confirm", 1_500);
-    let mark = lab.dev.asked().len();
+    // The refusal is made as the confirm arrives and held back; meanwhile
+    // the device's timer runs out.
+    lab.dev.hold("configure confirm");
     let expire = async {
-        for _ in 0..3000 {
-            if lab.asked_since(mark).iter().any(|a| a == "configure confirm") {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                lab.dev.expire_confirm();
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the keep never sent its confirm");
+        let waited = tokio::time::timeout(Duration::from_secs(120), crate::test_wait::until(|| (lab.dev.held("configure confirm") > 0).then_some(()))).await;
+        waited.expect("the keep never sent its confirm");
+        lab.dev.expire_confirm();
+        lab.dev.unhold("configure confirm");
     };
     let (done, ()) = tokio::join!(lab.settle(&keep.id, |k| (vec![0], vec![k.targets[0].device.clone()])), expire);
     assert_eq!(lab.dev.running(), before, "the device put itself back");

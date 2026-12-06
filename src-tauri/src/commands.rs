@@ -1169,8 +1169,10 @@ mod export_tests {
 
     #[test]
     fn rejects_a_payload_that_is_not_base64() {
-        let path = std::env::temp_dir().join("corelens-should-not-appear");
-        std::fs::remove_file(&path).ok();
+        // A folder of the test's own: a fixed name in the shared temporary
+        // folder is shared with every other run on the machine.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("should-not-appear");
 
         let err = write_export(&path, "not base64!!").unwrap_err();
 
@@ -1181,7 +1183,8 @@ mod export_tests {
 
     #[test]
     fn reports_the_path_when_the_directory_does_not_exist() {
-        let path = std::env::temp_dir().join("corelens-no-such-dir").join("x.svg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no-such-dir").join("x.svg");
         let err = write_export(&path, "").unwrap_err();
         assert!(err.contains("Could not write"), "unexpected error: {err}");
     }

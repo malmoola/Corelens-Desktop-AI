@@ -28,6 +28,20 @@ impl Ollama {
         self.base.trim_end_matches('/')
     }
 
+    /// Where the address is the unspecified one (`0.0.0.0` or `[::]`), the
+    /// same address on loopback, to suggest in its place.
+    fn listening_address_instead(&self) -> Option<String> {
+        let mut url = reqwest::Url::parse(self.base()).ok()?;
+        let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']');
+        let loopback = match host.parse::<std::net::IpAddr>().ok()? {
+            std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1",
+            std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]",
+            _ => return None,
+        };
+        url.set_host(Some(loopback)).ok()?;
+        Some(url.as_str().trim_end_matches('/').to_string())
+    }
+
     pub fn tags_url(&self) -> String {
         format!("{}/api/tags", self.base())
     }
@@ -97,7 +111,13 @@ impl Provider for Ollama {
     }
 
     fn unreachable(&self, e: &str) -> ProviderError {
-        ProviderError::NotRunning(format!("Ollama is not answering at {} ({e}). Start it (the Ollama app, or `ollama serve`) and try again.", self.base()))
+        match self.listening_address_instead() {
+            Some(instead) => ProviderError::NotRunning(format!(
+                "Ollama is not answering at {} ({e}). That is the address Ollama listens on, not one to reach it at, and not every system connects to it: for an Ollama on this computer use {instead} in Settings → AI.",
+                self.base()
+            )),
+            None => ProviderError::NotRunning(format!("Ollama is not answering at {} ({e}). Start it (the Ollama app, or `ollama serve`) and try again.", self.base())),
+        }
     }
 }
 
@@ -202,12 +222,25 @@ mod tests {
         assert_eq!(r.usage, Usage { input_tokens: 169, output_tokens: 15, ..Default::default() });
     }
 
+    /// `0.0.0.0` is where an Ollama started with `OLLAMA_HOST=0.0.0.0`
+    /// listens, and is often copied into the address to reach it. Windows
+    /// refuses to connect to it, so the failure says what to use instead.
+    #[test]
+    fn an_address_ollama_listens_on_is_said_to_be_one_to_listen_on_only() {
+        for (base, instead) in [("http://0.0.0.0:11434", "http://127.0.0.1:11434"), ("http://[::]:11434/", "http://[::1]:11434")] {
+            let p = Ollama { model: "llama2".into(), base: base.into() };
+            let said = p.unreachable("The requested address is not valid in its context.").to_string();
+            assert!(said.contains("Ollama is not answering") && said.contains(&format!("use {instead}")), "{said}");
+        }
+    }
+
     #[test]
     fn a_model_without_tools_and_one_not_pulled_are_said_plainly() {
         let p = Ollama { model: "llama2".into(), base: DEFAULT_BASE.into() };
         assert!(p.error(400, None, r#"{"error":"registry.ollama.ai/library/llama2:latest does not support tools"}"#).to_string().contains("cannot call tools"));
         assert!(p.error(404, None, r#"{"error":"model \"llama2\" not found, try pulling it first"}"#).to_string().contains("ollama pull llama2"));
         assert!(p.unreachable("connection refused").to_string().contains("Ollama is not answering"));
+        assert!(!p.unreachable("connection refused").to_string().contains("listens on"), "an address to reach is not questioned");
         assert_eq!(calls_tools(&json!({ "capabilities": ["completion", "tools"] })), Some(true));
         assert_eq!(calls_tools(&json!({ "capabilities": ["completion"] })), Some(false));
     }

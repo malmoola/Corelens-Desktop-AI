@@ -23,8 +23,19 @@ $uploadUrl = "https://www.virustotal.com/api/v3/files"
 if ($file.Length -gt 32MB) {
   $uploadUrl = (Invoke-RestMethod -Headers $headers -Uri "https://www.virustotal.com/api/v3/files/upload_url").data
 }
-$form = @{ file = $file }
-$analysis = (Invoke-RestMethod -Method Post -Headers $headers -Uri $uploadUrl -Form $form).data.id
+# The upload goes through curl: PowerShell's -Form quotes the multipart
+# boundary, which the large-file upload address refuses as a malformed body.
+# The key reaches curl in a header file, never on its command line.
+$headerFile = New-TemporaryFile
+try {
+  Set-Content -Path $headerFile -Value "x-apikey: $key" -NoNewline -Encoding ascii
+  $raw = & curl.exe --silent --show-error --fail-with-body --request POST --header "@$($headerFile.FullName)" --form "file=@$($file.FullName)" $uploadUrl
+  if ($LASTEXITCODE -ne 0) { Fail "upload of $($file.Name) failed (curl exit $LASTEXITCODE): $raw" }
+} finally {
+  Remove-Item -Force $headerFile -ErrorAction SilentlyContinue
+}
+$analysis = ($raw | ConvertFrom-Json).data.id
+if ([string]::IsNullOrWhiteSpace($analysis)) { Fail "VirusTotal gave no analysis id for $($file.Name): $raw" }
 $deadline = (Get-Date).AddMinutes(20)
 do {
   Start-Sleep -Seconds 30

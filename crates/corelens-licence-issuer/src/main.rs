@@ -316,6 +316,9 @@ mod tests {
         }
         // A path that climbs out of the tree with .. is outside it.
         let outside = std::env::temp_dir().join(format!("corelens-issuer-outside-{}", std::process::id()));
+        // Emptied first: a run that died here, in a process with the same id,
+        // left its key behind, and a key is never written over.
+        let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(&outside).unwrap();
         let climbing = scratch.join("sub/../..").join(outside.file_name().unwrap()).join("key");
         let r = run(&args(&["keygen", "--out", climbing.to_str().unwrap()]), Date::today());

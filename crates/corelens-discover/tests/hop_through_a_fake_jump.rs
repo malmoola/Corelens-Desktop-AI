@@ -102,7 +102,10 @@ impl server::Handler for JumpHost {
     }
 }
 
-async fn start(port: u16) {
+/// Starts the jump host on a port the system picks, and returns the port.
+/// Bound once and kept: picked, let go and bound again, another program
+/// could be handed it in between.
+async fn start() -> u16 {
     let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(30)),
@@ -110,7 +113,8 @@ async fn start(port: u16) {
         keys: vec![key],
         ..Default::default()
     });
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let config = Arc::clone(&config);
@@ -119,19 +123,12 @@ async fn start(port: u16) {
             });
         }
     });
-}
-
-async fn free_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
     port
 }
 
 #[tokio::test]
 async fn a_device_hops_from_a_jump_host_into_the_next_device() {
-    let port = free_port().await;
-    start(port).await;
+    let port = start().await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let creds = Credentials { username: "netops".into(), password: Secret::new("correct-horse"), enable_password: None };
     let options = SshOptions { port, connect_timeout: Duration::from_secs(5), auth_timeout: Duration::from_secs(10), command_timeout: Duration::from_secs(10), ..SshOptions::default() };
@@ -154,8 +151,7 @@ async fn a_device_hops_from_a_jump_host_into_the_next_device() {
 
 #[tokio::test]
 async fn a_hop_to_a_dead_address_fails_with_a_reason() {
-    let port = free_port().await;
-    start(port).await;
+    let port = start().await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let creds = Credentials { username: "netops".into(), password: Secret::new("correct-horse"), enable_password: None };
     let options = SshOptions { port, connect_timeout: Duration::from_secs(5), auth_timeout: Duration::from_secs(3), command_timeout: Duration::from_secs(3), ..SshOptions::default() };
@@ -185,8 +181,7 @@ async fn read_until(shell: &mut corelens_discover::ssh::Shell, needle: &str) -> 
 
 #[tokio::test]
 async fn a_shell_opened_through_a_jump_is_a_shell_on_the_far_device() {
-    let port = free_port().await;
-    start(port).await;
+    let port = start().await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     // The first login is refused by the jump; the second is the one that
     // gets in, and so the one the hop is made with.
@@ -215,8 +210,7 @@ async fn a_shell_opened_through_a_jump_is_a_shell_on_the_far_device() {
 /// on the device passed through, under the engineer's login.
 #[tokio::test]
 async fn a_target_that_is_not_an_address_is_never_typed_on_the_device_passed_through() {
-    let port = free_port().await;
-    start(port).await;
+    let port = start().await;
     let logins = [Credentials { username: "netops".into(), password: Secret::new("correct-horse"), enable_password: None }];
     for target in ["198.51.100.4; touch /tmp/x", "198.51.100.4\nreload", "198.51.100.4 && reboot", "$(reboot)198.51.100.4", "-oProxyCommand=x 198.51.100.4"] {
         let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
@@ -241,8 +235,7 @@ async fn a_target_that_is_not_an_address_is_never_typed_on_the_device_passed_thr
 
 #[tokio::test]
 async fn a_jump_that_cannot_reach_the_target_says_which_device_it_could_not_reach() {
-    let port = free_port().await;
-    start(port).await;
+    let port = start().await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let logins = [Credentials { username: "netops".into(), password: Secret::new("correct-horse"), enable_password: None }];
     let options = SshOptions { port, connect_timeout: Duration::from_secs(5), auth_timeout: Duration::from_secs(3), command_timeout: Duration::from_secs(3), ..SshOptions::default() };

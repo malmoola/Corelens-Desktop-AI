@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/roomy.mjs
-import { chromium } from "playwright";
+import { HANG_MS, chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = Date.now();
@@ -46,8 +46,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const width = (sel) => page.evaluate((sel) => {
@@ -57,7 +58,7 @@ const width = (sel) => page.evaluate((sel) => {
   return getComputedStyle(el).display === "none" ? 0 : Math.round(r.width);
 }, sel);
 const scale = () => st(() => Number(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")));
-const settle = () => page.waitForTimeout(400);
+const settle = () => idle(page);
 
 // --- the interface's size follows the window --------------------------------
 const small = await scale();
@@ -114,20 +115,35 @@ check("a shape list folded by hand stays folded", (await width(".cv-palette")) =
 await st(() => window.__cvStore.getState().setPaletteOpen(true));
 
 // Presenting with the terminal open on the right: the diagram is the whole window.
+// The browser puts the window back from full screen a moment after the
+// page has left it, and refuses a resize until then: tried until it takes.
+const resize = async (size) => {
+  const deadline = Date.now() + HANG_MS;
+  for (;;) {
+    try { return await page.setViewportSize(size); } catch (e) {
+      if (!/restore it to normal state first/.test(String(e)) || Date.now() > deadline) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
 for (const w of [1000, 1900]) {
-  await page.setViewportSize({ width: w, height: 900 });
+  await resize({ width: w, height: 900 });
   await settle();
   await page.locator(".react-flow__pane").click({ position: { x: 150, y: 300 } });
   await page.keyboard.press("F5");
+  // Full screen is entered asynchronously, outside what the page schedules;
+  // Escape before it has been entered would leave the window full screen.
+  await page.waitForFunction(() => document.fullscreenElement !== null);
   await settle();
   const shown = await width(".react-flow");
   check(`presenting at ${w} px fills the window, terminal open or not`, shown >= w - 4, `${shown}px of ${w}`);
   await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.fullscreenElement === null);
   await settle();
 }
 
 // --- the keys -----------------------------------------------------------------
-await page.setViewportSize({ width: 1500, height: 900 });
+await resize({ width: 1500, height: 900 });
 await settle();
 await page.locator(".react-flow__pane").click({ position: { x: 200, y: 300 } });
 const zoom = () => st(() => document.querySelector(".react-flow__viewport")?.style.transform ?? "");
@@ -154,7 +170,7 @@ await page.reload({ waitUntil: "networkidle" });
 await settle();
 check("the size chosen is remembered", Math.abs((await scale()) - 0.6) < 0.001, String(await scale()));
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(600);
+await idle(page);
 await page.locator(".react-flow__pane").click({ position: { x: 200, y: 300 } });
 await page.keyboard.press("Control+Shift+Digit0");
 await settle();

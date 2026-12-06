@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/validation.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -43,7 +43,7 @@ await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 await page.addInitScript(({ p }) => {
   const listeners = {}, callbacks = {};
@@ -109,25 +109,26 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const select = (id) => st((id) => window.__cvStore.getState().select(id, null), id);
 const probes = () => st(() => window.__cvStore.getState().doc.probes);
 
 await select("a");
-await page.waitForTimeout(300);
+await settle(page);
 const inspector = page.locator(".cv-inspector");
 await inspectorTab("Checks");
 await inspector.locator("button", { hasText: /^Add probe$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const editor = inspector.locator(".cv-probe").first();
 const typeSelect = editor.locator(".cv-field", { hasText: /^Type/ }).locator("select");
 
 // ------------------------------------------------------------ UDP
 await typeSelect.selectOption("udp");
-await page.waitForTimeout(150);
+await settle(page);
 check("a probe can check a UDP service", (await editor.locator(".cv-field", { hasText: /^Send/ }).count()) === 1);
 check("defaulting to port 53", (await editor.locator(".cv-field", { hasText: /^Port/ }).locator("input").inputValue()) === "53");
 await editor.locator(".cv-field", { hasText: /^Send/ }).locator("select").selectOption("ntp");
@@ -147,12 +148,12 @@ check("a DNS probe can ask one server for one record type", saved.dnsServer === 
 
 // ------------------------------------------------------- SNMP uptime
 await typeSelect.selectOption("snmp");
-await page.waitForTimeout(300);
+await settle(page);
 const cred = editor.getByLabel("Saved SNMP credential for this check");
 check("an SNMP uptime probe offers the vault's SNMP credentials", (await cred.locator("option").allTextContents()).join("|") === "None|Read-only SNMP");
 await cred.selectOption("snmp-ro");
 await editor.locator("button", { hasText: /^Test now$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const sent = await st(() => window.__calls.filter((c) => c.cmd === "test_probe_now").at(-1)?.args.config);
 check("and sends only the credential's id to be tested", sent?.kind === "snmp" && sent?.snmp_credential_id === "snmp-ro" && !JSON.stringify(sent).includes("community"),
   JSON.stringify(sent));
@@ -162,15 +163,15 @@ check("a restart reads as reachable, with what happened", /OK — Restarted: up 
 await editor.locator("button", { hasText: /^Save as template$/ }).click();
 await editor.getByLabel("Template name").fill("Core SNMP uptime");
 await editor.locator(".cv-probe-template-save button", { hasText: "Save" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 const templates = await st(() => window.__cvStore.getState().doc.probeTemplates);
 check("a probe saves as a template without its target", templates?.length === 1 && templates[0].name === "Core SNMP uptime" &&
   templates[0].snmpCredentialId === "snmp-ro" && !JSON.stringify(templates).includes("192.0.2.10"), JSON.stringify(templates));
 
 await select("b");
-await page.waitForTimeout(300);
+await settle(page);
 await inspector.getByLabel("Add a probe from a template").selectOption({ label: "Core SNMP uptime" });
-await page.waitForTimeout(200);
+await settle(page);
 const forB = (await probes()).filter((p) => p.objectId === "b");
 check("another device gets it from the template, aimed at its own address", forB.length === 1 && forB[0].target === "192.0.2.11" && forB[0].kind === "snmp",
   JSON.stringify(forB));
@@ -179,10 +180,10 @@ await st(() => {
   const s = window.__cvStore.getState();
   s.onNodesChange(["b", "c", "d"].map((id) => ({ type: "select", id, selected: true })));
 });
-await page.waitForTimeout(300);
+await settle(page);
 const past = await st(() => window.__cvStore.getState().past.length);
 await inspector.getByLabel("Add a check from a template to the selection").selectOption({ label: "Core SNMP uptime" });
-await page.waitForTimeout(200);
+await settle(page);
 const all = await probes();
 check("a selection gets it at once, each device aimed at its own address",
   all.filter((p) => p.name === "Core SNMP uptime" && p.objectId === "c" && p.target === "192.0.2.12").length === 1 &&
@@ -197,7 +198,7 @@ await st(() => {
   s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: n.id === "b" })));
   s.select("b", null);
 });
-await page.waitForTimeout(300);
+await settle(page);
 const bProbe = (await probes()).find((p) => p.objectId === "b");
 await page.evaluate((id) => {
   // Samples are the run's, so a run is going when they arrive —
@@ -210,13 +211,13 @@ await page.evaluate((id) => {
   }));
   window.__cvStore.setState({ session: { id: null, state: "stopped", startedAt: null } });
 }, bProbe.id);
-await page.waitForTimeout(300);
+await settle(page);
 const history = inspector.locator(".cv-probe-history").first();
 check("a probe shows its live results as a sparkline", (await history.locator("svg.cv-sparkline path.cv-sparkline-line").count()) === 1 &&
   (await history.locator("rect.cv-sparkline-bar").count()) === 5);
 check("with availability and the response time range", /5 results · 80% up · 4–7 ms/.test(await history.textContent()), await history.textContent());
 await history.getByLabel("History window").selectOption({ label: "24 hours" });
-await page.waitForTimeout(300);
+await settle(page);
 const asked = await st(() => window.__calls.filter((c) => c.cmd === "probe_history").at(-1)?.args);
 check("and a stored window, asked for by probe and time", asked?.probeId === bProbe.id && asked.sinceMs > Date.now() - 86_400_000 - 60_000, JSON.stringify(asked));
 check("drawn the same way", /40 results · 97\.5% up · 3–7 ms/.test(await history.textContent()) &&
@@ -224,19 +225,19 @@ check("drawn the same way", /40 results · 97\.5% up · 3–7 ms/.test(await his
 
 // ------------------------------------------------------------ path check
 await page.locator(".cv-panel button", { hasText: /^Path check$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const pathPanel = page.locator(".cv-path-check");
 await pathPanel.locator("label", { hasText: /^To/ }).locator("select").selectOption({ label: "SW-C (192.0.2.12)" });
 await pathPanel.locator("label", { hasText: /^Protocol/ }).locator("select").selectOption("tcp");
 await pathPanel.locator("button", { hasText: /^Check$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const fromMachine = await st(() => window.__calls.filter((c) => c.cmd === "test_probe_now").at(-1)?.args.config);
 check("from this machine, a path check tests the protocol and port", fromMachine?.kind === "tcp" && fromMachine?.tcp_port === 443 && fromMachine?.target === "192.0.2.12",
   JSON.stringify(fromMachine));
 check("and says whether it got through", /Reachable\. From this machine to SW-C \(192\.0\.2\.12 TCP 443\): Connected/.test(await pathPanel.locator(".cv-path-result").textContent()));
 
 await pathPanel.locator("label", { hasText: /^From/ }).locator("select").selectOption({ label: "SW-A (192.0.2.10)" });
-await page.waitForTimeout(200);
+await settle(page);
 const hops = await pathPanel.locator(".cv-path-hop").allTextContents();
 check("from a device, the drawn path between them is shown hop by hop", hops.join(" → ") === "SW-A → SW-B → SW-C", hops.join(" → "));
 check("with the first hop that is down named", /Down on the drawing at the link after SW-B/.test(await pathPanel.textContent()), await pathPanel.textContent());
@@ -244,7 +245,7 @@ check("with the first hop that is down named", /Down on the drawing at the link 
 // login chosen it read "Not reachable. Choose a saved SSH credential…", the
 // words for a ping that ran and got no reply.
 await pathPanel.locator("button", { hasText: /^Check$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const said = (await pathPanel.locator(".cv-path-result").textContent().catch(() => "")) ?? "";
   check("a check that could not be made says so, and why, not \"Not reachable\"",
@@ -253,7 +254,7 @@ await page.waitForTimeout(300);
 }
 await pathPanel.getByLabel("Saved SSH credential for the source device").selectOption("ssh-ro");
 await pathPanel.locator("button", { hasText: /^Check$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const fromDevice = await st(() => window.__calls.filter((c) => c.cmd === "ping_from_device").at(-1)?.args);
 check("and the device's own ping is asked for, by address and credential id", JSON.stringify(fromDevice) ===
   JSON.stringify({ device: "192.0.2.10", credentialId: "ssh-ro", target: "192.0.2.12", count: 3 }), JSON.stringify(fromDevice));
@@ -262,12 +263,12 @@ check("with its result", /Reachable\. SW-A pinged SW-C \(192\.0\.2\.12\): 2 of 3
 // ------------------------------------------------------- compare
 // Comparing two runs is watching what changed: the dock's Monitor group.
 await page.locator(".cv-panel .cv-tabs button", { hasText: /^Compare runs$/ }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const cmp = page.locator(".cv-compare");
 await cmp.locator("label", { hasText: /^First/ }).locator("select").selectOption({ index: 2 });
 await cmp.locator("label", { hasText: /^Second/ }).locator("select").selectOption({ index: 1 });
 await cmp.locator("button", { hasText: /^Compare$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 let cmpRows = await cmp.locator("tbody tr").evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent).join("|")));
 check("two sessions compared show what got worse, worst first", JSON.stringify(cmpRows) === JSON.stringify([
   "SW-B — Core SNMP uptime|▼ Less available|100%|90%",
@@ -275,19 +276,19 @@ check("two sessions compared show what got worse, worst first", JSON.stringify(c
   "SW-B — Core SNMP uptime|▼ Slower on average|3 ms|30 ms",
 ]), JSON.stringify(cmpRows));
 await cmp.locator("button", { hasText: /^Save as Markdown$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const md = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("and save as Markdown", md.startsWith("# Validation sessions compared") && md.includes("| SW-B — Core SNMP uptime | Less available | 100% | 90% |"), md.slice(0, 200));
 await cmp.locator("button", { hasText: /^Crawls$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 await cmp.locator("label", { hasText: /^First/ }).locator("select").selectOption({ index: 2 });
 await cmp.locator("label", { hasText: /^Second/ }).locator("select").selectOption({ index: 1 });
 await cmp.locator("button", { hasText: /^Compare$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 cmpRows = await cmp.locator("tbody tr").evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent).join("|")));
 check("two crawls compared show firmware that changed", JSON.stringify(cmpRows) === JSON.stringify(["SW-A|Firmware changed|15.2(6)E|15.2(7)E"]), JSON.stringify(cmpRows));
 await cmp.locator("button", { hasText: /^Save as CSV$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const csvOut = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("and save as CSV", csvOut === "What,Change,First,Second\r\nSW-A,Firmware changed,15.2(6)E,15.2(7)E", JSON.stringify(csvOut));
 

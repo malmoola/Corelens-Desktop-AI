@@ -470,6 +470,39 @@ pub fn follow_local_only(state: &AppState) -> usize {
 /// is written after it.
 static SENDING: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+/// Which destinations a record is being written to at this moment, and how
+/// many records each has been handed, keyed by the destination's port: a
+/// test waits on it for the worker to be held inside a write rather than
+/// guessing with a sleep.
+#[cfg(test)]
+pub(crate) mod writing {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// Port to (records begun, a write in progress).
+    static WRITES: Mutex<Option<HashMap<u16, (u64, bool)>>> = Mutex::new(None);
+
+    pub(crate) fn began(port: u16) {
+        let mut w = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        let e = w.get_or_insert_with(HashMap::new).entry(port).or_default();
+        *e = (e.0 + 1, true);
+    }
+
+    pub(crate) fn ended(port: u16) {
+        let mut w = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = w.get_or_insert_with(HashMap::new).get_mut(&port) {
+            e.1 = false;
+        }
+    }
+
+    /// The number of records begun to `port`, and whether one is being
+    /// written now.
+    pub(crate) fn to(port: u16) -> (u64, bool) {
+        let w = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        w.as_ref().and_then(|m| m.get(&port).copied()).unwrap_or_default()
+    }
+}
+
 /// Saves a change that may turn local only on for a project (a switch
 /// turned, a project moved or placed), once no record checked before it
 /// is still being written, at most the write timeout. Nothing that
@@ -762,11 +795,15 @@ impl Link {
 /// only the time left.
 fn write_by(sock: &mut TcpStream, mut data: &[u8], deadline: std::time::Instant) -> std::io::Result<()> {
     while !data.is_empty() {
+        #[cfg(test)]
+        let looked = std::time::Instant::now();
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the message was not taken in time"));
         }
         sock.set_write_timeout(Some(left))?;
+        #[cfg(test)]
+        write_times::given(looked, sock.write_timeout().ok().flatten(), deadline);
         match sock.write(data) {
             Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
             Ok(n) => data = &data[n..],
@@ -775,6 +812,45 @@ fn write_by(sock: &mut TcpStream, mut data: &[u8], deadline: std::time::Instant)
         }
     }
     Ok(())
+}
+
+/// What each write of a message was given, for a test on the thread that
+/// asked: when the time left was looked at, the timeout the socket held for
+/// the write, and the message's deadline. A test checks every write was
+/// begun in time and given no more than the time left, which does not
+/// depend on how busy the machine is.
+#[cfg(test)]
+pub(crate) mod write_times {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    pub(crate) struct Given {
+        pub(crate) looked: Instant,
+        pub(crate) timeout: Option<Duration>,
+        pub(crate) deadline: Instant,
+    }
+
+    thread_local! {
+        static GIVEN: RefCell<Option<Vec<Given>>> = const { RefCell::new(None) };
+    }
+
+    /// From now on, this thread's writes are kept.
+    pub(crate) fn watch() {
+        GIVEN.with(|g| *g.borrow_mut() = Some(Vec::new()));
+    }
+
+    pub(crate) fn given(looked: Instant, timeout: Option<Duration>, deadline: Instant) {
+        GIVEN.with(|g| {
+            if let Some(kept) = g.borrow_mut().as_mut() {
+                kept.push(Given { looked, timeout, deadline });
+            }
+        });
+    }
+
+    /// The writes kept since [`watch`], which stops keeping them.
+    pub(crate) fn taken() -> Vec<Given> {
+        GIVEN.with(|g| g.borrow_mut().take().unwrap_or_default())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -907,7 +983,12 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
             continue;
         };
         let Some(open) = links.0.get_mut(project_id) else { continue };
-        if let Err(e) = open.link.send(&message(&record, c.destination.transport.limit())) {
+        #[cfg(test)]
+        writing::began(c.destination.port);
+        let written = open.link.send(&message(&record, c.destination.transport.limit()));
+        #[cfg(test)]
+        writing::ended(c.destination.port);
+        if let Err(e) = written {
             if let Some(first) = links.0.remove(project_id).and_then(|o| o.first) {
                 send_again_from(state, project_id, c.generation, &first)?;
             }

@@ -11,7 +11,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/meraki.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -177,12 +177,13 @@ await page.addInitScript((built) => {
 }, { smb: report("smb"), regulated: report("regulated") });
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 // Settings, on the rail — where a user would look for it.
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 
 const meraki = page.locator(".cv-meraki");
 check("Meraki is on the Settings screen", (await meraki.count()) === 1);
@@ -195,7 +196,7 @@ check("only Meraki keys are offered as the key",
   JSON.stringify(keyOptions));
 
 await meraki.locator("button", { hasText: "Connect" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 
 const customerOptions = await meraki.locator("select").nth(1).locator("option").allTextContents();
 check("the customers come back from the key and are picked, not typed",
@@ -203,7 +204,7 @@ check("the customers come back from the key and are picked, not typed",
   JSON.stringify(customerOptions));
 
 await meraki.locator("select").nth(1).selectOption("111");
-await page.waitForTimeout(600);
+await settle(page);
 
 const networkOptions = await meraki.locator("select").nth(2).locator("option").allTextContents();
 check("choosing a customer loads its networks",
@@ -212,15 +213,15 @@ check("choosing a customer loads its networks",
 
 // The backup, over the whole customer when no single network is chosen.
 await meraki.locator("button", { hasText: "Back up configuration" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 const note = await meraki.locator(".cv-saved-note").first().innerText().catch(() => "");
 check("a backup says where it was written", /Meraki-Example-Group/.test(note), note);
 check("and says so when the key could not read everything", /9 of 10/.test(note), note);
 
 await meraki.locator("select").nth(2).selectOption("N_1");
-await page.waitForTimeout(300);
+await settle(page);
 await meraki.locator("button", { hasText: "Run health check" }).first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const reportView = page.locator(".cv-meraki-report");
 check("the health check renders on screen", (await reportView.count()) === 1);
@@ -270,7 +271,7 @@ check("every item names where in the dashboard it is",
   (await reportView.locator(".cv-meraki-nav").count()) === 5);
 
 await reportView.locator(".cv-meraki-check-head", { hasText: "Device Status" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 const body = await reportView.locator(".cv-meraki-check-body").first().innerText();
 check("an item shows what it covers", /checklist/i.test(body) && /Uplink status/.test(body));
 check("an item shows what was observed", /observed/i.test(body));
@@ -285,9 +286,9 @@ check("the report never names the tool that made it",
 
 // The profile changes the grading and nothing else. Same network, read again.
 await meraki.locator("select").last().selectOption("regulated");
-await page.waitForTimeout(300);
+await settle(page);
 await meraki.locator("button", { hasText: "Run health check" }).first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const regulatedRows = await reportView.locator(".cv-meraki-actions").first().locator("tbody tr").count();
 check("a stricter profile promotes the same finding to an action",
@@ -299,13 +300,13 @@ check("and the finding's own words do not change",
 
 // The estate onto the diagram, the same way everything else lands.
 await meraki.locator("button", { hasText: "Add to diagram" }).first().click();
-await page.waitForTimeout(900);
+await settle(page);
 const placedNote = await meraki.locator(".cv-saved-note").first().innerText().catch(() => "");
 check("a Meraki estate can be placed on the diagram",
   /Placed 2 devices/.test(placedNote), placedNote);
 
 await page.locator(".cv-crumb-home").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 const nodeLabels = await page.locator(".react-flow__node").allTextContents();
 check("the devices are really on the canvas, not just counted",
   nodeLabels.join(" ").includes("Core switch") && nodeLabels.join(" ").includes("Front desk AP"),

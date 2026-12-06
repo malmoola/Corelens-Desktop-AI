@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/ipamlab.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -84,11 +84,12 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 if (await page.locator(".cv-recovery").count()) {
   await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // ------------------------------------------------------------- the tab itself
@@ -103,7 +104,7 @@ check("and the bottom panel no longer carries it",
   (await panelTabs.allInnerTexts()).join(", "));
 
 await page.locator(".cv-btn-register").click();
-await page.waitForTimeout(500);
+await settle(page);
 check("the register takes the screen", (await page.locator(".cv-register").count()) === 1);
 check("the diagram and the bottom panel give way to it",
   (await page.locator(".cv-panel").count()) === 0 &&
@@ -126,7 +127,7 @@ const view = async (name) => {
   if (await tab.count()) return tab.first();
   if ((await page.locator('[data-region="subnet-tools"]').count()) === 0) {
     await tab.page().locator(".cv-register-tabs button", { hasText: "Addresses" }).click();
-    await page.waitForTimeout(200);
+    await settle(page);
   }
   return page.locator('[data-region="subnet-tools"] button', { hasText: name }).first();
 };
@@ -137,7 +138,7 @@ const view = async (name) => {
 // uses, so the check is that the view agrees with the register rather than
 // that it renders.
 await (await view("Utilisation")).click();
-await page.waitForTimeout(400);
+await settle(page);
 const dashRows = await page.locator(".cv-dash-table tbody tr").count();
 check("the utilisation view lists every subnet the register holds",
   dashRows === (await page.evaluate(() => window.__cvStore.getState().doc.ipam?.subnets?.length ?? 0)),
@@ -153,9 +154,9 @@ const percents = await page.locator(".cv-dash-table tbody tr .cv-bar-value").all
 const nums = percents.map((p) => Number(p.replace("%", "")));
 check("fullest first", nums.every((n, i) => i === 0 || nums[i - 1] >= n), percents.join(" "));
 await (await view("Addresses")).click();
-await page.waitForTimeout(300);
+await settle(page);
 await (await view("Hierarchy")).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("switching to the hierarchy shows the containers",
   (await page.locator(".cv-lab-container").count()) > 0);
 
@@ -180,7 +181,7 @@ check("and a subnet in no container is listed apart",
 
 // Taking a subnet out of a container's free space.
 await containerRow("198.51.100.0/22").locator("button", { hasText: "Take a subnet from this" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const takeForm = page.locator(".cv-ipam-form-row .cv-ipam-add").first();
 const blockPick = takeForm.locator('.cv-field', { has: page.locator('span:text-is("Which block")') }).locator("select");
 const offered = await blockPick.locator("option").allInnerTexts();
@@ -192,7 +193,7 @@ await takeForm.locator('.cv-field', { has: page.locator('span:text-is("Name")') 
 await takeForm.locator('.cv-field', { has: page.locator('span:text-is("VLAN")') }).locator("input").fill("140");
 await takeForm.locator('.cv-field', { has: page.locator('span:text-is("Note")') }).locator("input").fill("For the new APs");
 await takeForm.locator("button", { hasText: "Take it" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const taken = await page.evaluate(() =>
   window.__cvStore.getState().doc.ipam.subnets.find((x) => x.cidr === "198.51.101.0/26"));
 check("taking one adds it to the register", Boolean(taken), JSON.stringify(taken));
@@ -203,28 +204,28 @@ check("inside the container it came from", taken?.containerId === "c2");
 
 // A block other than the first can be chosen.
 await containerRow("198.51.100.0/22").locator("button", { hasText: "Take a subnet from this" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first()
   .locator('.cv-field', { has: page.locator('span:text-is("Which block")') })
   .locator("select").selectOption("198.51.101.128/26");
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first()
   .locator('.cv-field', { has: page.locator('span:text-is("Name")') }).locator("input").fill("Spare");
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first().locator("button", { hasText: "Take it" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a block further down the list can be taken instead",
   (await page.evaluate(() => window.__cvStore.getState().doc.ipam.subnets.map((s) => s.cidr)))
     .includes("198.51.101.128/26"));
 
 // A container can be edited, which it could not be at all.
 await containerRow("198.51.0.0/16").locator("button", { hasText: "Edit" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const editForm = page.locator(".cv-ipam-form-row .cv-ipam-add").first();
 await editForm.locator('.cv-field', { has: page.locator('span:text-is("Name")') })
   .locator("input").fill("All of our space, renamed");
 await editForm.locator('.cv-field', { has: page.locator('span:text-is("Note")') })
   .locator("input").fill("Owned since 2019");
 await editForm.locator("button", { hasText: "Save" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const renamed = await page.evaluate(() =>
   window.__cvStore.getState().doc.ipam.containers.find((c) => c.id === "c1"));
 check("a container can be renamed", renamed?.name === "All of our space, renamed", JSON.stringify(renamed));
@@ -234,16 +235,16 @@ check("the row shows the new name",
 
 // Its prefix can be corrected too, and a bad one is refused.
 await containerRow("198.51.0.0/16").locator("button", { hasText: "Edit" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first()
   .locator('.cv-field', { has: page.locator('span:text-is("Subnet")') }).locator("input").fill("not a subnet");
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first().locator("button", { hasText: "Save" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a container's prefix is validated like any other",
   (await page.locator(".cv-problem").innerText()).includes("not an IPv4 subnet"),
   (await page.locator(".cv-problem").innerText()).slice(0, 80));
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first().locator("button", { hasText: "Cancel" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 
 // A container with every address given out says what is using it.
 await page.evaluate(() => {
@@ -251,22 +252,22 @@ await page.evaluate(() => {
   st.addIpamContainer({ name: "Filled", cidr: "203.0.113.0/24" });
   st.addIpamSubnet("203.0.113.0/24", { name: "All of it" });
 });
-await page.waitForTimeout(500);
+await settle(page);
 await containerRow("203.0.113.0/24").locator("button", { hasText: "Take a subnet from this" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const whyNot = await page.locator(".cv-ipam-form-row .cv-help").first().innerText();
 check("a full container says what is using the space, not just that none is free",
   whyNot.includes("203.0.113.0/24") && whyNot.includes("All of it"), whyNot.slice(0, 160));
 await page.locator(".cv-ipam-form-row .cv-ipam-add").first().locator("button", { hasText: "Cancel" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 
 // A routing table of its own.
 await page.locator("button", { hasText: "Routing tables" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator('.cv-field', { has: page.locator('span:text-is("Add routing table")') })
   .locator("input").fill("Lab");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const vrfs = await page.evaluate(() => window.__cvStore.getState().doc.ipam.vrfs ?? []);
 check("a routing table can be added", vrfs.length === 1 && vrfs[0].name === "Lab", JSON.stringify(vrfs));
 check("and the default one is offered beside it",
@@ -275,7 +276,7 @@ check("and the default one is offered beside it",
 // ------------------------------------------------------- the wizard
 
 await (await view("Allocate")).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("the wizard asks in four steps", (await page.locator(".cv-lab-wizard section").count()) === 4);
 check("and refuses to start without a subnet",
   await page.locator("button", { hasText: "Allocate it" }).first().isDisabled());
@@ -283,30 +284,30 @@ check("and refuses to start without a subnet",
 const subnetPick = page.locator('.cv-field', { has: page.locator('span:text-is("Which subnet")') })
   .locator("select");
 await subnetPick.selectOption({ index: 1 });
-await page.waitForTimeout(400);
+await settle(page);
 check("choosing a subnet offers its next free address",
   (await page.locator(".cv-lab-view").innerText()).includes("192.0.2.1"),
   (await page.locator(".cv-lab-view").innerText()).slice(0, 120));
 
 // A specific address inside the DHCP pool is refused, and says why.
 await page.locator('input[type="radio"]').nth(1).check();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator('.cv-field', { has: page.locator('span:text-is("Address")') }).locator("input").fill("192.0.2.60");
-await page.waitForTimeout(400);
+await settle(page);
 let problems = await page.locator(".cv-lab-problems").innerText();
 check("an address inside a DHCP pool is refused", problems.includes("DHCP pool Staff laptops"), problems.slice(0, 120));
 check("and it will not allocate", await page.locator("button", { hasText: "Allocate it" }).first().isDisabled());
 
 // The broadcast address is refused too.
 await page.locator('.cv-field', { has: page.locator('span:text-is("Address")') }).locator("input").fill("192.0.2.255");
-await page.waitForTimeout(400);
+await settle(page);
 problems = await page.locator(".cv-lab-problems").innerText();
 check("so is the broadcast address", problems.includes("broadcast"), problems.slice(0, 120));
 
 // A duplicate MAC anywhere in the project is caught.
 await page.locator('.cv-field', { has: page.locator('span:text-is("Address")') }).locator("input").fill("192.0.2.90");
 await page.locator('.cv-field', { has: page.locator('span:text-is("MAC")') }).locator("input").fill("00:00:5E:00:53:23");
-await page.waitForTimeout(400);
+await settle(page);
 problems = await page.locator(".cv-lab-problems").innerText();
 check("a MAC already used elsewhere is caught, whatever its case",
   problems.includes("192.0.2.40"), problems.slice(0, 160));
@@ -315,11 +316,11 @@ check("a MAC already used elsewhere is caught, whatever its case",
 await page.locator('.cv-field', { has: page.locator('span:text-is("MAC")') }).locator("input").fill("00:00:5e:00:53:44");
 await page.locator('.cv-field', { has: page.locator('span:text-is("Name")') }).locator("input").first().fill("New camera");
 await page.locator('.cv-field', { has: page.locator('span:text-is("Owner")') }).locator("input").fill("Security");
-await page.waitForTimeout(400);
+await settle(page);
 check("a clean address passes every check",
   (await page.locator(".cv-lab-view").innerText()).includes("passes every check"));
 await page.locator("button", { hasText: "Allocate it" }).first().click();
-await page.waitForTimeout(500);
+await settle(page);
 const made = await page.evaluate(() =>
   window.__cvStore.getState().doc.ipam.entries.find((e) => e.address === "192.0.2.90"));
 check("allocating writes the whole record",
@@ -329,10 +330,10 @@ check("allocating writes the whole record",
 // ------------------------------------------------- split, and merge
 
 await (await view("Split & merge")).click();
-await page.waitForTimeout(400);
+await settle(page);
 const splitPick = page.locator('.cv-field', { has: page.locator('span:text-is("Subnet")') }).locator("select");
 await splitPick.selectOption({ label: "192.0.2.0/24 · Office" });
-await page.waitForTimeout(400);
+await settle(page);
 check("a split is reviewed before it happens",
   (await page.locator(".cv-lab-view table tbody tr").count()) === 4,
   `${await page.locator(".cv-lab-view table tbody tr").count()} row(s)`);
@@ -355,11 +356,11 @@ await page.evaluate(() => {
 
 // Splitting the other subnet, which nothing straddles, works.
 await splitPick.selectOption({ label: "198.51.100.0/24 · Voice" });
-await page.waitForTimeout(400);
+await settle(page);
 check("a split with nothing in the way is offered",
   !(await page.locator("button", { hasText: "Split it" }).first().isDisabled()));
 await page.locator("button", { hasText: "Split it" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 const after = await page.evaluate(() => window.__cvStore.getState().doc.ipam.subnets.map((s) => s.cidr));
 check("the subnet becomes its children", after.includes("198.51.100.0/26") && !after.includes("198.51.100.0/24"),
   JSON.stringify(after));
@@ -383,24 +384,24 @@ const secondPick = page.locator('.cv-field', { has: page.locator('span:text-is("
 // theirs, and it says so.
 await firstPick.selectOption({ label: "198.51.100.64/26" });
 await secondPick.selectOption({ label: "198.51.100.128/26" });
-await page.waitForTimeout(400);
+await settle(page);
 check("two that touch but are not halves of one block are refused",
   (await page.locator(".cv-problem").innerText()).includes("halves of one"),
   (await page.locator(".cv-problem").innerText()).slice(0, 120));
 await firstPick.selectOption({ label: "198.51.100.0/26" });
 await secondPick.selectOption({ label: "198.51.100.64/26" });
-await page.waitForTimeout(400);
+await settle(page);
 check("two real halves say what they would become",
   (await page.locator(".cv-lab-view").innerText()).includes("198.51.100.0/25"));
 await page.locator("button", { hasText: "Merge them" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 const merged = await page.evaluate(() => window.__cvStore.getState().doc.ipam.subnets.map((s) => s.cidr));
 check("and merging makes the one", merged.includes("198.51.100.0/25"), JSON.stringify(merged));
 
 // ------------------------------------------------------ the history
 
 await (await view("History")).click();
-await page.waitForTimeout(400);
+await settle(page);
 const history = await page.locator(".cv-lab-view table tbody tr").allInnerTexts();
 check("every change is in the history", history.length >= 5, `${history.length} row(s)`);
 check("the newest is first", history[0]?.includes("Merged subnet 198.51.100.0/25"), history[0]?.slice(0, 80));
@@ -412,14 +413,14 @@ check("and a split says what it became",
 
 // Undo reaches all of it, because the register is part of the document.
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(500);
+await settle(page);
 check("one undo puts the merge back",
   (await page.evaluate(() => window.__cvStore.getState().doc.ipam.subnets.map((s) => s.cidr)))
     .includes("198.51.100.64/26"));
 
 // And the way back.
 await page.locator(".cv-register .cv-crumb-home").click();
-await page.waitForTimeout(500);
+await settle(page);
 check("leaving comes back to the diagram", (await page.locator(".cv-register").count()) === 0);
 check("with the bottom panel where it was", (await page.locator(".cv-panel").count()) === 1);
 check("and the diagram still on the page", (await page.locator(".react-flow").count()) === 1);
@@ -427,7 +428,7 @@ check("and the diagram still on the page", (await page.locator(".react-flow").co
 // ------------------------------------------------ the guide, in the app
 
 await page.locator(".cv-btn-help").click();
-await page.waitForTimeout(600);
+await settle(page);
 check("Help opens the guide on a screen of its own", (await page.locator(".cv-helpscreen").count()) === 1);
 check("with the diagram and panel out of the way",
   (await page.locator(".cv-panel").count()) === 0 && (await page.locator(".cv-main.is-behind").count()) === 1);
@@ -438,7 +439,7 @@ check("and the first section is shown", (await page.locator(".cv-help-h2").inner
 
 // The search reads the body, not only the headings.
 await page.locator(".cv-help-search").fill("passphrase");
-await page.waitForTimeout(400);
+await settle(page);
 const hits = await page.locator(".cv-help-navitem").allInnerTexts();
 check("searching finds sections by what is inside them",
   hits.length > 0 && hits.length < sections.length, `${hits.length} of ${sections.length}`);
@@ -446,12 +447,12 @@ check("and the body follows the search", hits.includes(await page.locator(".cv-h
   await page.locator(".cv-help-h2").innerText());
 
 await page.locator(".cv-help-search").fill("nothing in here matches this");
-await page.waitForTimeout(400);
+await settle(page);
 check("a search that finds nothing says so",
   (await page.locator(".cv-help-body").innerText()).includes("Nothing in the guide matches"));
 
 await page.locator(".cv-helpscreen .cv-crumb-home").click();
-await page.waitForTimeout(500);
+await settle(page);
 check("and it gives the diagram back", (await page.locator(".cv-helpscreen").count()) === 0);
 check("with the bottom panel where it was", (await page.locator(".cv-panel").count()) === 1);
 

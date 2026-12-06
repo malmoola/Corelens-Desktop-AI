@@ -9,7 +9,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/beforeafter.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -116,10 +116,11 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 
 const openBackups = async () => {
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.locator("button", { hasText: "Backups" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 
 await openBackups();
@@ -137,14 +138,14 @@ check("runs read as dates with a device count",
   await after.locator("option").first().innerText());
 
 await after.selectOption("20260828-090000");
-await page.waitForTimeout(150);
+await settle(page);
 check("the same run on both sides cannot be compared", await compare.isDisabled());
 check("and says why", (await section.innerText()).includes("Pick two different runs"));
 await after.selectOption("20260828-110000");
-await page.waitForTimeout(150);
+await settle(page);
 
 await compare.click();
-await page.waitForTimeout(400);
+await settle(page);
 const call = await page.evaluate(() => window.__cvCalls.at(-1));
 check("the chosen pair is what is asked for",
   call?.args?.before === "20260828-090000" && call?.args?.after === "20260828-110000", JSON.stringify(call));
@@ -174,13 +175,13 @@ check("a device missing from the after run is listed, not dropped",
   (await devices.filter({ hasText: "LAB-FW-C" }).innerText()).includes("only in the before run"));
 
 await section.locator(".cv-check", { hasText: "Only what changed" }).locator("input").uncheck();
-await page.waitForTimeout(200);
+await settle(page);
 check("unticking the filter shows the unchanged device too", (await devices.count()) === 4);
 check("and the unchanged command", (await showA.innerText()).includes("show cdp neighbors"));
 
 await page.evaluate(() => { window.__cvCompareFails = true; });
 await compare.click();
-await page.waitForTimeout(400);
+await settle(page);
 const problem = await page.locator(".cv-discover-problem").first().innerText().catch(() => "");
 check("a refusal from the backend is shown as it said it", problem.includes("is not a backup run"), problem);
 check("and the button is usable again", !(await compare.isDisabled()));
@@ -200,15 +201,15 @@ await page.evaluate(() => localStorage.removeItem("cv.e2e.ba.oneRun"));
 await openBackups();
 {
   await page.locator(".cv-backup-list button", { hasText: "EXAMPLE-SW" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-backup-captures button", { hasText: "Diff to previous" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const lines = () => page.locator(".cv-diff-body > span").count();
   check("a diff longer than is drawn says how many lines differ", /250 lines differ/.test(await page.locator(".cv-diff").innerText()));
   const more = page.locator('[data-region="diff-more"]');
   check("and how many of them are not shown", (await lines()) === 200 && /50 more are not/.test(await more.innerText().catch(() => "")), `${await lines()} line(s); ${await more.innerText().catch(() => "nothing said")}`);
   await more.getByRole("button", { name: "Show all" }).click().catch(() => undefined);
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Show all draws every one", (await lines()) === 250 && (await more.count()) === 0, `${await lines()} line(s)`);
 }
 

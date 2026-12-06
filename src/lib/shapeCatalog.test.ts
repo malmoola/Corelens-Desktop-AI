@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { DEVICE_LABEL, ICONS, PALETTE_GROUPS } from '../components/icons';
@@ -33,8 +34,7 @@ describe('the built-in shapes', () => {
     }
   });
 
-  it('draws no two device classes with the same glyph', async () => {
-    const { renderToStaticMarkup } = await import('react-dom/server');
+  it('draws no two device classes with the same glyph', () => {
     const seen = new Map<string, DeviceType>();
     // `cloud` is the plain shape the private cloud's outline also uses on
     // purpose; everything else must be told apart at a glance.

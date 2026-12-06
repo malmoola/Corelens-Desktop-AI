@@ -23,3 +23,5 @@ hex = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+# A clock the tests hold, for calls that wait.
+tokio = { version = "1", features = ["test-util"] }

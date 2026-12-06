@@ -8,7 +8,7 @@
 //
 //     npm run dev
 //     node e2e/menus.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -72,8 +72,9 @@ await page.addInitScript(({ p }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 /** Where a surface is, and whether its own content fits or scrolls. */
 const measure = (selector) => page.evaluate(({ selector }) => {
@@ -103,12 +104,12 @@ const measure = (selector) => page.evaluate(({ selector }) => {
 }, { selector });
 const inside = (m) => m && m.top >= 0 && m.left >= 0 && m.bottom <= m.vh + 1 && m.right <= m.vw + 1 && m.reachedEnd && (m.lastBottom === null || m.lastBottom <= m.vh + 1);
 const expectInside = async (name, selector) => {
-  await page.waitForTimeout(350);
+  await settle(page);
   const m = await measure(selector);
   check(`${name} is inside the window, to its last entry`, inside(m), m ? JSON.stringify(m) : "not found");
   return m;
 };
-const close = async () => { await page.keyboard.press("Escape"); await page.mouse.click(5, H - 5).catch(() => {}); await page.waitForTimeout(250); };
+const close = async () => { await page.keyboard.press("Escape"); await page.mouse.click(5, H - 5).catch(() => {}); await settle(page); };
 
 // ------------------------------------------------------- right-click menus
 
@@ -135,7 +136,7 @@ await expectInside("a device's menu", ".cv-menu");
 // Escape by itself, with no click to help it: the menu goes, and the
 // device it was opened on stays chosen (the nearest thing first).
 await page.keyboard.press("Escape");
-await page.waitForTimeout(250);
+await settle(page);
 check("Escape alone closes a right-click menu", (await page.locator(".cv-menu").count()) === 0);
 check("and leaves the device it was opened on selected", (await page.evaluate(() => window.__cvStore.getState().selectedNodeId)) !== null,
   String(await page.evaluate(() => window.__cvStore.getState().selectedNodeId)));
@@ -148,31 +149,31 @@ await close();
     const pg = s.doc.pages ? s.doc.pages.find((p) => p.id === s.doc.activePageId) ?? s.doc.pages[0] : s.doc;
     s.onNodesChange(pg.nodes.map((n) => ({ type: "select", id: n.id, selected: ["DEVICE-5", "DEVICE-6"].includes(n.data?.label) })));
   });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".react-flow__node", { hasText: "DEVICE-5" }).first().click({ button: "right" });
-  await page.waitForTimeout(250);
+  await settle(page);
   const group = page.locator(".cv-menu > button.has-submenu", { hasText: "Line up and space" });
   check("the eight line-up items are one entry that opens them", (await group.count()) === 1 && (await page.locator(".cv-menu > button", { hasText: "Line up their left edges" }).count()) === 0);
   await group.hover();
-  await page.waitForTimeout(200);
+  await settle(page);
   const sub = await measure(".cv-submenu");
   check("pointing at it opens its items beside it, inside the window", !!sub && inside(sub) && (await page.locator(".cv-submenu button").count()) === 8, JSON.stringify(sub));
   await page.mouse.move(5, 5);
   await group.focus();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(200);
+  await settle(page);
   const inSub = await page.evaluate(() => !!document.activeElement?.closest(".cv-submenu"));
   check("→ opens it and moves into it", inSub);
   await page.keyboard.press("ArrowDown");
   const second = await page.evaluate(() => document.activeElement?.textContent ?? "");
   check("↓ moves within it", /Line up their centres/.test(second), second);
   await page.keyboard.press("ArrowLeft");
-  await page.waitForTimeout(150);
+  await settle(page);
   const back = await page.evaluate(() => ({ open: !!document.querySelector(".cv-submenu"), on: document.activeElement?.textContent ?? "" }));
   check("← closes it and goes back to its entry", !back.open && /Line up and space/.test(back.on), JSON.stringify(back));
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Escape closes the menu with its submenu", (await page.locator(".cv-menu").count()) === 0);
 }
 await close();
@@ -180,19 +181,19 @@ await close();
 {
   const exp = page.locator("details.cv-dropdown", { has: page.locator("summary", { hasText: "Export" }) });
   await exp.locator("summary").first().click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const open = await exp.locator(".cv-dropdown-group").evaluateAll((gs) => gs.map((g) => `${g.dataset.group}:${g.dataset.open}`));
   check("Export is four sections, all closed at first", open.join(",") === "diagram:false,tables:false,reports:false,project:false", open.join(","));
   const tall = await measure(".cv-dropdown[open] .cv-dropdown-menu");
   check("so it fits the window without scrolling", !!tall && !tall.scrolls && tall.bottom <= H, JSON.stringify(tall));
   await exp.locator('.cv-dropdown-group[data-group="tables"] > .cv-dropdown-section').click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const after = await exp.evaluate((d) => ({ menu: d.open, tables: d.querySelector('[data-group="tables"]').dataset.open === "true" }));
   check("a section's heading opens it and leaves the menu open", after.menu && after.tables, JSON.stringify(after));
   check("its entries are there to choose", await exp.locator("button", { hasText: "Ports as CSV" }).isVisible());
   await exp.evaluate((d) => { d.open = false; });
   await exp.locator("summary").first().click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("next time it opens with the section used last", await exp.evaluate((d) => d.querySelector('[data-group="tables"]').dataset.open === "true"));
   // Back to every section closed, for the checks after this one.
   await exp.locator('.cv-dropdown-group[data-group="tables"] > .cv-dropdown-section').click();
@@ -214,7 +215,7 @@ await close();
 // falls under the canvas toolbar and cannot be clicked.
 for (const width of [1000, 900]) {
   await page.setViewportSize({ width, height: H });
-  await page.waitForTimeout(300);
+  await settle(page);
   const covered = await page.evaluate(() => {
     const bar = document.querySelector(".cv-topbar");
     const out = [];
@@ -232,7 +233,7 @@ for (const width of [1000, 900]) {
   check(`at ${width} px every top-bar control can be clicked`, covered.length === 0, JSON.stringify(covered));
 }
 await page.setViewportSize({ width: W, height: H });
-await page.waitForTimeout(300);
+await settle(page);
 
 // ---------------------------------------------- every dropdown on the screen
 
@@ -244,7 +245,7 @@ for (let i = 0; i < dropdowns; i++) {
   if (!(await summary.isVisible().catch(() => false))) continue;
   const name = ((await summary.getAttribute("aria-label")) ?? (await summary.getAttribute("title")) ?? (await summary.innerText()) ?? `#${i}`).trim().split("\n")[0].slice(0, 40);
   await summary.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const m = await page.evaluate((i) => {
     const d = document.querySelectorAll("details.cv-dropdown")[i];
     const el = d?.querySelector(".cv-dropdown-menu");
@@ -296,7 +297,7 @@ await expectInside("the About dialog", ".cv-modal");
 // one command there is for that. As a plain link it asked for a new window,
 // which the application refuses, and nothing happened.
 await page.locator(".cv-modal a", { hasText: "github.com" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const opened = await page.evaluate(() => (window.__asked ?? []).filter((c) => c.cmd === "open_external_url").map((c) => c.args.url));
   check("the publisher's link in About is opened by the system's browser", JSON.stringify(opened) === JSON.stringify(["https://github.com/Ritaj-LLC/corelens-desktop-ai-public"]), JSON.stringify(opened));
@@ -307,7 +308,7 @@ if ((await page.locator(".cv-modal").count()) > 0) await page.locator(".cv-modal
 
 // And the same menus on a window shorter still, where nothing fits whole.
 await page.setViewportSize({ width: 900, height: 380 });
-await page.waitForTimeout(300);
+await settle(page);
 {
   const p2 = await page.locator(".react-flow__pane").boundingBox();
   await page.mouse.click(p2.x + p2.width / 2, p2.y + p2.height / 2, { button: "right" });
@@ -315,8 +316,13 @@ await page.waitForTimeout(300);
   await close();
   const more = page.locator("details.cv-more > summary");
   // On a window this narrow the toolbar may lie over it; then it cannot be
-  // opened at all, which is not what this is checking.
-  if (await more.click({ timeout: 1500 }).then(() => true, () => false)) {
+  // opened at all, which is not what this is checking. Whether it does is
+  // read from what is on top at its middle, not from how long a click took.
+  const box = await more.boundingBox();
+  const reachable = box !== null && await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("details.cv-more > summary"),
+    { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  if (reachable) {
+    await more.click();
     await expectInside("on a window 380 high, the More menu", "details.cv-more .cv-dropdown-menu");
     await close();
   }
@@ -326,7 +332,7 @@ await page.waitForTimeout(300);
 // frame of their own until one of them is on.
 {
   await page.setViewportSize({ width: 1500, height: 900 });
-  await page.waitForTimeout(300);
+  await settle(page);
   const look = (sel) => page.locator(sel).evaluate((el) => {
     const cs = getComputedStyle(el);
     return { border: cs.borderTopColor, bg: cs.backgroundColor };
@@ -342,7 +348,7 @@ await page.waitForTimeout(300);
 // through the middle of the time.
 {
   await page.setViewportSize({ width: 1000, height: 700 });
-  await page.waitForTimeout(400);
+  await settle(page);
   const cut = await page.evaluate(() => {
     const el = document.querySelector(".cv-save-state .cv-save-text") ?? document.querySelector(".cv-save-state");
     const cs = getComputedStyle(el);

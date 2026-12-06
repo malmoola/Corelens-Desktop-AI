@@ -9,7 +9,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/workspaces.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -119,7 +119,7 @@ const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 200)));
   await page.addInitScript(stub, { now: NOW, names: [] });
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(500);
+  await settle(page);
 
   const map = page.locator('[data-region="start-map"]');
   const pick = map.locator('select[data-field="workspace"]');
@@ -130,7 +130,7 @@ const calls = (page, cmd) => page.evaluate((c) => window.__calls.filter((x) => x
   await map.locator('input[data-field="workspace-local-only"]').check();
   await map.getByLabel("Address or name to start from").fill("192.0.2.1");
   await map.locator('button[type="submit"]').click();
-  await page.waitForTimeout(1200);
+  await settle(page);
   const made = await calls(page, "create_workspace");
   check("a new workspace named there is made first", made.length === 1 && made[0].name === "Example Corp A", JSON.stringify(made));
   const set = await calls(page, "set_workspace_setting");
@@ -148,7 +148,7 @@ const errors = [];
 page.on("pageerror", (e) => errors.push(String(e).slice(0, 200)));
 await page.addInitScript(stub, { now: NOW, names: ["Branch refresh", "Core swap", "Wireless survey"] });
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 
 const region = page.locator('[data-region="projects"]');
 const rail = page.locator('[data-region="project-workspaces"]');
@@ -163,7 +163,7 @@ const newWorkspace = async (name, localOnly) => {
   await dialog.locator('input[data-field="workspace-name"]').fill(name);
   if (localOnly) await dialog.locator('input[data-field="workspace-local-only"]').check();
   await dialog.locator('[data-action="workspace-create"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 
 // ------------------------------------------------ before any workspace
@@ -185,7 +185,7 @@ await rail.locator('[data-action="workspace-new"]').click();
   const dialog = page.locator('[data-region="workspace-create"]');
   await dialog.locator('input[data-field="workspace-name"]').fill("example corp a");
   await dialog.locator('[data-action="workspace-create"]').click();
-  await page.waitForTimeout(250);
+  await settle(page);
   check("a second workspace of the same name is refused, and says why", /already a workspace called “example corp a”/.test(await dialog.locator(".cv-error").innerText()));
   await dialog.locator("button", { hasText: /^Cancel$/ }).click();
 }
@@ -195,7 +195,7 @@ check("a workspace not ticked is not local only", (await page.evaluate(() => Obj
 await page.evaluate(() => { window.__db.settings[window.__db.workspaces[1].id] = { mcpAllowed: "1" }; });
 
 await railItem("All workspaces").click();
-await page.waitForTimeout(200);
+await settle(page);
 check("projects are grouped under their workspaces; empty ones stay in the rail", JSON.stringify(await groupNames()) === JSON.stringify(["Unassigned"]), JSON.stringify(await groupNames()));
 check("Unassigned can be neither renamed nor deleted",
   (await region.locator('.cv-ws-group[data-workspace="unassigned"] [data-action="workspace-rename"], .cv-ws-group[data-workspace="unassigned"] [data-action="workspace-delete"]').count()) === 0);
@@ -204,62 +204,62 @@ check("Unassigned can be neither renamed nor deleted",
 const moveDialog = page.locator('[data-region="workspace-move"]');
 const notes = () => moveDialog.locator("[data-note]").evaluateAll((els) => els.map((e) => e.getAttribute("data-note")));
 await projectRow("Core swap").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
-await page.waitForTimeout(300);
+await settle(page);
 check("Move to workspace asks first", (await moveDialog.count()) === 1 && /Move “Core swap” to Example Corp B\?/.test(await moveDialog.locator("h2").innerText()));
 check("saying B's logins can be used, the bridge is allowed and local only is off",
   JSON.stringify(await notes()) === JSON.stringify(["sharedLogins", "bridgeAllowed", "notLocalOnly"]), JSON.stringify(await notes()));
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 check("Escape keeps it where it is and moves nothing", (await moveDialog.count()) === 0 && (await calls(page, "move_project_to_workspace")).length === 0);
 
 await projectRow("Core swap").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
-await page.waitForTimeout(300);
+await settle(page);
 await moveDialog.locator('[data-action="workspace-move-confirm"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("confirmed, it moves", JSON.stringify(await calls(page, "move_project_to_workspace")) === JSON.stringify([{ id: "p2", workspaceId: await page.evaluate(() => window.__db.workspaces[1].id) }]));
 check("and is listed under its new workspace", JSON.stringify(await groupNames()) === JSON.stringify(["Unassigned", "Example Corp B"]), JSON.stringify(await groupNames()));
 
 await projectRow("Core swap").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp A" });
-await page.waitForTimeout(300);
+await settle(page);
 check("into a local-only workspace from another: logins left behind and gained, nothing about local only or the bridge",
   JSON.stringify(await notes()) === JSON.stringify(["leavesLogins", "sharedLogins"]), JSON.stringify(await notes()));
 await moveDialog.locator('[data-action="workspace-move-confirm"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await projectRow("Core swap").locator('select[data-field="workspace-move"]').selectOption({ label: "Unassigned" });
-await page.waitForTimeout(300);
+await settle(page);
 check("out of a local-only workspace into one that is not: said, and that it was",
   JSON.stringify(await notes()) === JSON.stringify(["leavesLogins", "notLocalOnly", "leavesLocalOnly"]), JSON.stringify(await notes()));
 await moveDialog.locator("button", { hasText: "Keep it where it is" }).click();
 
 await page.evaluate(() => { window.__db.appLocalOnly = true; });
 await projectRow("Branch refresh").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
-await page.waitForTimeout(300);
+await settle(page);
 check("with this computer's Local only on, it says that still holds",
   JSON.stringify(await notes()) === JSON.stringify(["sharedLogins", "bridgeAllowed", "appLocalOnly"]), JSON.stringify(await notes()));
 await moveDialog.locator("button", { hasText: "Keep it where it is" }).click();
 await page.evaluate(() => { window.__logins = { "Example Corp A": 0, "Example Corp B": 0 }; });
 await projectRow("Branch refresh").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
-await page.waitForTimeout(300);
+await settle(page);
 check("a workspace that keeps no logins is not said to share any",
   JSON.stringify(await notes()) === JSON.stringify(["bridgeAllowed", "appLocalOnly"]), JSON.stringify(await notes()));
 await moveDialog.locator("button", { hasText: "Keep it where it is" }).click();
 await page.evaluate(() => { delete window.__logins; });
 await projectRow("Branch refresh").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
-await page.waitForTimeout(300);
+await settle(page);
 await moveDialog.locator('[data-action="workspace-move-confirm"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.evaluate(() => { window.__db.appLocalOnly = false; });
 
 // ---------------------------------------------------------------- search
 const search = page.locator(".cv-proj-search");
 await search.fill("corp a");
-await page.waitForTimeout(150);
+await settle(page);
 check("search finds projects by their workspace's name", JSON.stringify(await names()) === JSON.stringify(["Core swap"]), JSON.stringify(await names()));
 await search.fill("corp b");
-await page.waitForTimeout(150);
+await settle(page);
 check("each workspace's own", JSON.stringify(await names()) === JSON.stringify(["Branch refresh"]), JSON.stringify(await names()));
 await search.fill("wireless");
-await page.waitForTimeout(150);
+await settle(page);
 check("and still by a project's own name", JSON.stringify(await names()) === JSON.stringify(["Wireless survey"]), JSON.stringify(await names()));
 await search.fill("");
 
@@ -268,16 +268,16 @@ const groupA = () => region.locator(".cv-ws-group", { has: page.locator(".cv-ws-
 await groupA().locator('[data-action="workspace-rename"]').click();
 await region.locator('.cv-ws-group input[aria-label="Workspace name"]').fill("example corp b");
 await region.locator('[data-action="workspace-rename-confirm"]').click();
-await page.waitForTimeout(250);
+await settle(page);
 check("a rename onto another's name is refused, and says why", /already a workspace called “example corp b”/.test(await region.locator(".cv-pfolder-problem").innerText()));
 await region.locator('.cv-ws-group input[aria-label="Workspace name"]').fill("Example Corp C");
 await region.locator('[data-action="workspace-rename-confirm"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a rename shows in the list and the rail", (await groupNames()).includes("Example Corp C") && (await railItem("Example Corp C").count()) === 1, JSON.stringify(await groupNames()));
 
 // ------------------------------------------------------ a new project's workspace
 await railItem("Example Corp B").click();
-await page.waitForTimeout(150);
+await settle(page);
 await page.locator("button", { hasText: "Create project" }).first().click();
 {
   const dialog = page.locator('[role="dialog"][aria-label="Create project"]');
@@ -287,22 +287,22 @@ await page.locator("button", { hasText: "Create project" }).first().click();
   await pick.selectOption({ label: "New workspace…" });
   await dialog.locator('input[data-field="workspace-name"]').fill("Example Corp C");
   await dialog.locator('[data-action="project-create"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a new workspace whose name is taken is refused there, and nothing is made",
     (await dialog.count()) === 1 && /already a workspace called “Example Corp C”/.test(await dialog.locator(".cv-error").innerText()) && (await calls(page, "save_project")).length === 0);
   await pick.selectOption({ label: "Example Corp B" });
   await dialog.locator('[data-action="project-create"]').click();
-  await page.waitForTimeout(1200);
+  await settle(page);
   const saves = await calls(page, "save_project");
   const bid = await page.evaluate(() => window.__db.workspaces.find((w) => w.name === "Example Corp B").id);
   check("the project is made in the workspace chosen", saves.length >= 1 && saves[0].workspaceId === bid, JSON.stringify(saves.map((s) => s.workspaceId)));
   await page.evaluate(() => window.__cvStore.getState().closeProject());
-  await page.waitForTimeout(800);
+  await settle(page);
 }
 
 // ---------------------------------------------------------------- delete
 await railItem("All workspaces").click();
-await page.waitForTimeout(200);
+await settle(page);
 const groupB = region.locator(".cv-ws-group", { has: page.locator(".cv-ws-group-name", { hasText: "Example Corp B" }) });
 await groupB.locator('[data-action="workspace-delete"]').click();
 {
@@ -315,7 +315,7 @@ await groupB.locator('[data-action="workspace-delete"]').click();
     && /output read from devices/.test(await dialog.locator('[data-hint="workspace-delete-ledger-holds"]').innerText())
     && /Other workspaces’ names are replaced/.test(await dialog.locator('[data-hint="workspace-delete-ledger-holds"]').innerText()));
   await offers.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const bid = await page.evaluate(() => window.__db.workspaces.find((w) => w.name === "Example Corp B").id);
   const asked = await calls(page, "audit_export_workspace");
   check("the workspace's ledger is asked for by the workspace's id and saved under its name before anything goes",
@@ -330,7 +330,7 @@ await groupB.locator('[data-action="workspace-delete"]').click();
   await dialog.locator('input[data-field="workspace-delete-name"]').fill("example corp b");
   check("in any case", await confirm.isEnabled());
   await confirm.click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("the workspace goes with its projects", (await page.evaluate(() => window.__db.workspaces.map((w) => w.name).join())) === "Example Corp C"
     && JSON.stringify((await names()).sort()) === JSON.stringify(["Core swap", "Wireless survey"]), JSON.stringify(await names()));
   check("which is said", /Deleted the workspace Example Corp B and its 2 projects/.test(await page.locator('[data-region="workspace-notice"]').innerText()));

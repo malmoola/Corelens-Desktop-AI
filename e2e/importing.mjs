@@ -9,7 +9,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/importing.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -133,8 +133,9 @@ await page.addInitScript(({ p, walkDevice, drawing, netbox }) => {
 }, { p: project, walkDevice, drawing, netbox });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const allNodes = () => st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.nodes));
@@ -154,7 +155,7 @@ const openTab = async (name) => {
   if (IMPORTS[name]) {
     if (!(await dialog.count())) {
       await page.locator('[data-region="import"]').first().click();
-      await page.waitForTimeout(250);
+      await settle(page);
       if (!keyboardWalked) {
         keyboardWalked = true;
         const walked = await walkKeyboard(page, '[data-region="import-dialog"]');
@@ -164,24 +165,24 @@ const openTab = async (name) => {
     const both = dialog.locator(".cv-import-head .cv-link-btn");
     if (await both.count()) {
       await both.click();
-      await page.waitForTimeout(150);
+      await settle(page);
     }
     await dialog.locator(`[data-source="${IMPORTS[name]}"]`).click();
-    await page.waitForTimeout(250);
+    await settle(page);
     return;
   }
   if (await dialog.count()) {
     await dialog.locator(".cv-import-close").click();
-    await page.waitForTimeout(200);
+    await settle(page);
   }
   if (name === "Racks") {
     await page.locator(".cv-nav-item", { hasText: /^Racks$/ }).click();
-    await page.waitForTimeout(250);
+    await settle(page);
     return;
   }
   if (await page.locator(".cv-tools").count()) {
     await page.locator(".cv-tools .cv-crumb-home").first().click();
-    await page.waitForTimeout(250);
+    await settle(page);
   }
   await page.locator(".cv-panel .cv-tabs button", { hasText: name === "Compare" ? "Compare runs" : name }).first().click();
 };
@@ -195,55 +196,55 @@ const clearExports = () => st(() => { window.__exports = []; });
 
 // ------------------------------------------------------ SNMP walks
 await tab("Discover devices");
-await page.waitForTimeout(300);
+await settle(page);
 await panel.getByLabel("Open SNMP walk files").setInputFiles([{ name: "access-sw7.txt", mimeType: "text/plain", buffer: Buffer.from("SNMPv2-MIB::sysName.0 = STRING: ACCESS-SW7\n") }]);
-await page.waitForTimeout(500);
+await settle(page);
 const walkCall = (await calls("read_snmp_walk"))[0];
 check("a saved walk is read by the backend as text", walkCall?.args.text.includes("sysName"), JSON.stringify(walkCall?.args));
 check("its device and the neighbour it reports land in the table", (await panel.locator("tr", { hasText: "ACCESS-SW7" }).count()) === 1 && (await panel.locator("tr", { hasText: "EDGE-SW2" }).count()) === 1);
 check("and what the walk could not use is said", /12 rows named by MIBs this does not read/.test(await panel.locator(".cv-discover-problem").textContent()));
 await panel.locator("button", { hasText: /^Add \d+/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await panel.locator("button", { hasText: /^Apply \d+ change/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const walked = await nodeByLabel("ACCESS-SW7");
 check("and reviewed onto the diagram like a crawl", walked && walked.data.serial === "FOC0000X0BB", JSON.stringify(walked?.data));
 
 // ------------------------------------------------------- Nmap XML
 await tab("Ping sweep");
-await page.waitForTimeout(300);
+await settle(page);
 await panel.getByLabel("Open an Nmap XML report").setInputFiles([{ name: "scan.xml", mimeType: "text/xml", buffer: Buffer.from("<nmaprun/>") }]);
-await page.waitForTimeout(500);
+await settle(page);
 check("an Nmap report fills the sweep's rows", (await panel.locator("tr", { hasText: "192.0.2.9" }).count()) === 1 && /2 hosts up in scan\.xml \(of 10 scanned\)/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
 await panel.locator("button", { hasText: /^Add 2 to diagram/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const nas = (await allNodes()).find((n) => n.data.addresses?.[0]?.address === "192.0.2.5");
 check("and its hosts are added as a sweep's would be", nas && /nas1/.test(nas.data.label + (nas.data.hostname ?? "")), JSON.stringify(nas?.data));
 
 // ------------------------------------------------ spreadsheet mapping
 await tab("From a file");
-await page.waitForTimeout(300);
+await settle(page);
 await st(() => { window.__picked = "/home/user/inventory.xlsx"; });
 await panel.locator("button", { hasText: "Choose a file" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const mapper = panel.locator(".cv-import-map");
 check("a workbook opens on its first sheet with rows", (await mapper.getByLabel("Column for Name").count()) === 1 || (await panel.locator("select").first().count()) === 1);
 await mapper.locator("select").first().selectOption({ label: "Devices" });
-await page.waitForTimeout(200);
+await settle(page);
 check("the title line above the table is passed over", (await mapper.locator('input[type="number"]').inputValue()) === "2");
 check("columns are matched from their own names", (await mapper.getByLabel("Column for Name").inputValue()) === "0" && (await mapper.getByLabel("Column for Address").inputValue()) === "1" && (await mapper.getByLabel("Column for Rack").inputValue()) === "4");
 await mapper.getByLabel("Column for Address").selectOption({ label: "Backup IP" });
-await page.waitForTimeout(200);
+await settle(page);
 check("and a guess can be changed before anything is added", (await panel.locator("td", { hasText: "198.51.100.61" }).count()) === 1);
 await panel.locator("button", { hasText: /^Add 2 to diagram/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const xl = await nodeByLabel("XL-SW1");
 check("the rows arrive with the mapped fields", xl?.data.addresses?.[0]?.address === "198.51.100.61" && xl.data.site === "Lab" && xl.data.rack === "R02", JSON.stringify(xl?.data));
 
 // ------------------------------------------- an inventory kept by site
 await st(() => { window.__picked = "/home/user/by-site.xlsx"; });
 await panel.locator("button", { hasText: "Choose a file" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("top rack unit, height and the device it connects to are matched from their headers",
   (await mapper.getByLabel("Column for Top rack unit").inputValue()) === "3" && (await mapper.getByLabel("Column for Height (U)").inputValue()) === "4" &&
     (await mapper.getByLabel("Column for Connects to").inputValue()) === "5");
@@ -252,7 +253,7 @@ check("the heading rows and the links to come are said before anything is added"
 {
   const edgesBefore = await st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.edges).length);
   await panel.locator("button", { hasText: /^Add 3 to diagram/ }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const core = await nodeByLabel("BS-CORE-1");
   const acc1 = await nodeByLabel("BS-ACC-1");
   const acc2 = await nodeByLabel("BS-ACC-2");
@@ -278,10 +279,10 @@ check("the heading rows and the links to come are said before anything is added"
 // ------------------------------------------------------------ NetBox
 await st(() => { window.__picked = "/home/user/netbox.json"; });
 await panel.locator("button", { hasText: "Choose a file" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a NetBox export is previewed as devices and cables", /2 devices and 1 cable from NetBox/.test(await panel.textContent()));
 await panel.locator("button", { hasText: /^Add 3 to diagram/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const nb = await nodeByLabel("NB-CORE1");
 check("with role, site, rack and position", nb?.data.deviceType === "core-switch" && nb.data.rack === "R01" && nb.data.rackU === 40 && nb.data.serial === "NB0001", JSON.stringify(nb?.data));
 const nbEdge = await st(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.data?.sourcePortLabel === "Te1/0/1"));
@@ -289,14 +290,14 @@ check("and the cable between them", nbEdge?.data.targetPortLabel === "port1", JS
 
 // ------------------------------------------------ a drawing
 await tab("From a drawing");
-await page.waitForTimeout(300);
+await settle(page);
 await st(() => { window.__picked = "/home/user/network.drawio"; });
 await panel.locator("button", { hasText: "Choose a drawing" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a draw.io drawing is read by its own reader", (await calls("import_drawio")).length === 1 && (await calls("import_visio")).length === 0);
 check("and previewed with what it left out", /not joined to two shapes/.test(await panel.textContent()));
 await panel.locator("button", { hasText: "Add to diagram" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const drawn = await nodeByLabel("DRAWN-RTR");
 check("a drawn label keeps its formatting", drawn?.data.labelStyle?.bold === true && drawn.data.labelStyle.color === "#ff0000" && drawn.data.labelStyle.size === 16, JSON.stringify(drawn?.data.labelStyle));
 const drawnEdge = await st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.edges).find((e) => e.data?.sourcePortLabel === "Gi0/0" && e.data?.targetPortLabel === "Gi1/0/1"));
@@ -304,16 +305,16 @@ check("and a routed line keeps its bend", drawnEdge?.data.waypoints?.length === 
 
 // ------------------------------------------------------------- exports
 await st(() => window.__cvStore.getState().setActivePage?.("p1"));
-await page.waitForTimeout(300);
+await settle(page);
 const menu = page.locator(".cv-dropdown").filter({ has: page.locator("summary", { hasText: "Export" }) });
 const exportButton = async (name) => {
   await menu.locator("summary").click();
-  await page.waitForTimeout(150);
+  await settle(page);
   await menu.locator("button", { hasText: name }).first().click();
-  await page.waitForTimeout(600);
+  await settle(page);
 };
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 const pagesCount = await st(() => window.__cvStore.getState().doc.pages.length);
 await menu.getByLabel("Pages to export").selectOption("all");
 await menu.locator("summary").click();
@@ -344,7 +345,7 @@ check("each type's glyph goes once, and imported artwork as a picture its device
 const statusLine = () => st(() => window.__cvStore.getState().statusMessage ?? "");
 check("the status line says the file holds imported artwork", /^Saved .*diagram\.vsdx — it includes artwork from imported stencils/.test(await statusLine()), await statusLine());
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 await menu.getByLabel(/Vendor-safe export/).check();
 await menu.locator("summary").click();
 await exportButton("Diagram for Visio");
@@ -354,14 +355,14 @@ check("vendor-safe: no picture is sent, and the device has its glyph instead",
   safeVsdx?.images?.length === 0 && safeVsdx.pages[0].shapes.every((sh) => !sh.image) && JSON.stringify(safeVsdx).indexOf("data:image") === -1,
   JSON.stringify(safeVsdx?.images));
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 await menu.getByLabel(/Vendor-safe export/).uncheck();
 await menu.locator("summary").click();
 
 // "This page": the tables and the package narrow to the open page, not
 // only the drawings.
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 await menu.getByLabel("Pages to export").selectOption("page");
 await menu.locator("summary").click();
 await clearExports();
@@ -392,7 +393,7 @@ check("and a package exported with This page is a one-page project, with that pa
   onePage?.document?.pages?.length === 1 && onePage.document.pages[0].name === "Core" && onePage.document.activePageId === "p1" && onePage.document.probes.length > 0 && onePage.document.probes.every((p) => onCore.has(p.objectId)),
   JSON.stringify({ pages: onePage?.document?.pages?.map((p) => p.name), probes: onePage?.document?.probes?.length }));
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 await menu.getByLabel("Pages to export").selectOption("all");
 await menu.locator("summary").click();
 
@@ -437,16 +438,16 @@ const offline = [];
 viewer.on("request", (r) => { if (!r.url().startsWith("data:") && !r.url().startsWith("about:")) offline.push(r.url()); });
 viewer.on("pageerror", (e) => console.log("HTML PAGE EXCEPTION:", String(e).slice(0, 300)));
 await viewer.setContent(html, { waitUntil: "load" });
-await viewer.waitForTimeout(300);
+await settle(viewer);
 const box = await viewer.locator('.stage:not([hidden]) [data-node="a"]').boundingBox();
 await viewer.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-await viewer.waitForTimeout(200);
+await settle(viewer);
 if (process.env.SHOT) await viewer.screenshot({ path: process.env.SHOT });
 check("and a click on a device opens its details", (await viewer.locator("#details h2").textContent()) === "CORE-SW1" && /FOC0000X0AA/.test(await viewer.locator("#details").textContent()));
 await viewer.locator("#search").fill("198.51.100.2");
-await viewer.waitForTimeout(150);
+await settle(viewer);
 await viewer.locator("#results button", { hasText: "BR-SW1" }).click();
-await viewer.waitForTimeout(200);
+await settle(viewer);
 check("search finds a device on another page and goes to it", (await viewer.locator('[role=tab][aria-selected="true"]').textContent()) === "Branch" && (await viewer.locator("#details h2").textContent()) === "BR-SW1");
 check("nothing is fetched from anywhere", offline.length === 0, offline.join(", "));
 await viewer.close();

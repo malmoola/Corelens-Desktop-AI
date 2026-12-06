@@ -277,8 +277,8 @@ fn ledger_export(lab: &Lab) -> (String, String) {
 /// Runs `--verify-audit` on `ledger` with `--key` for each of `keys` and a
 /// `--change-record` for each file, written beside each other for the run.
 fn verify_audit(ledger: &str, keys: &[&str], files: &[(&str, &[u8])]) -> (i32, String) {
-    let dir = std::env::temp_dir().join(format!("corelens-record-verify-{}-{}", std::process::id(), chain::sha256_hex(ledger.as_bytes())));
-    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
     let ledger_path = dir.join("ledger.jsonl");
     std::fs::write(&ledger_path, ledger).unwrap();
     let mut args = vec!["corelens-desktop-ai".to_string(), "--verify-audit".to_string(), ledger_path.display().to_string()];
@@ -290,9 +290,7 @@ fn verify_audit(ledger: &str, keys: &[&str], files: &[(&str, &[u8])]) -> (i32, S
         std::fs::write(&p, bytes).unwrap();
         args.extend(["--change-record".to_string(), p.display().to_string()]);
     }
-    let out = crate::mcp::ledger_file::run_cli(&args);
-    let _ = std::fs::remove_dir_all(&dir);
-    out
+    crate::mcp::ledger_file::run_cli(&args)
 }
 
 /// The sequence of the export record the ledger keeps for `bytes`.

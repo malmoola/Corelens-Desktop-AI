@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/importworkspace.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -84,7 +84,7 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(600);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const calls = (cmd) => st((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
@@ -92,7 +92,7 @@ const question = page.locator('[data-region="import-workspace"]');
 const importFile = async (workspace) => {
   await st((f) => { window.__file = f; window.__calls = []; }, file(workspace));
   await page.locator("button", { hasText: /^Import project$/ }).click();
-  await page.waitForTimeout(600);
+  await settle(page);
 };
 const notes = async () => question.locator("[data-note]").evaluateAll((els) => els.map((e) => e.dataset.note));
 const made = async () => (await calls("save_project")).filter((a) => a.package.meta.id !== "here");
@@ -107,12 +107,12 @@ check("joining is said to make the workspace local only and keep assistants out,
 check("the confirm names the workspace", /Bring it into Example Customer/.test(await question.locator('[data-action="import-workspace-confirm"]').textContent()));
 
 await question.locator('[data-field="import-workspace"]').selectOption("w-quiet");
-await page.waitForTimeout(400);
+await settle(page);
 check("another workspace can be chosen, and what joining it changes follows the choice", JSON.stringify(await notes()) === "[]", JSON.stringify(await notes()));
 await question.locator('[data-field="import-workspace"]').selectOption("w-example");
-await page.waitForTimeout(400);
+await settle(page);
 await question.locator('[data-action="import-workspace-confirm"]').click();
-await page.waitForTimeout(900);
+await settle(page);
 const placed = (await calls("place_imported_project")).at(-1);
 check("confirmed, the workspace chosen is made ready with the file's switches",
   placed?.workspaceId === "w-example" && placed?.newName === null && placed?.fromLocalOnly === true && placed?.fromAssistants === false, JSON.stringify(placed));
@@ -121,11 +121,11 @@ check("the status line says the workspace became local only", /Example Customer 
 
 // --- Not now ------------------------------------------------------------------
 await st(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(600);
+await settle(page);
 await importFile({ name: "Example Customer", localOnly: false, assistants: true });
 check("a project from a laxer workspace changes nothing where it lands", JSON.stringify(await notes()) === JSON.stringify(["notLocalOnly", "assistantsIn"]), JSON.stringify(await notes()));
 await question.locator("button", { hasText: "Not now" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("Not now brings nothing in and changes no workspace", (await question.count()) === 0 && (await made()).length === 0 && (await calls("place_imported_project")).length === 0);
 
 // --- A file from before workspaces -----------------------------------------------
@@ -133,12 +133,12 @@ await importFile(undefined);
 check("a file from before workspaces says it holds nothing and starts on Unassigned",
   (await question.locator('[data-note="noStamp"]').count()) === 1 && (await question.locator('[data-field="import-workspace"]').inputValue()) === "unassigned");
 await question.locator('[data-field="import-workspace"]').selectOption({ label: "New workspace…" });
-await page.waitForTimeout(300);
+await settle(page);
 check("a new workspace needs a name before it can be confirmed", await question.locator('[data-action="import-workspace-confirm"]').isDisabled());
 await question.locator('[data-field="import-workspace-name"]').fill("Fresh Customer");
-await page.waitForTimeout(300);
+await settle(page);
 await question.locator('[data-action="import-workspace-confirm"]').click();
-await page.waitForTimeout(900);
+await settle(page);
 const fresh = (await calls("place_imported_project")).at(-1);
 check("it goes where the person put it, with no switches claimed for it",
   fresh?.workspaceId === null && fresh?.newName === "Fresh Customer" && fresh?.fromLocalOnly === null && fresh?.fromAssistants === null, JSON.stringify(fresh));
@@ -146,26 +146,26 @@ check("and is made in the workspace made for it", (await made()).some((a) => a.w
 
 // --- A workspace name that is not here -----------------------------------------------
 await st(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(600);
+await settle(page);
 await importFile({ name: "Brand New Co", localOnly: true, assistants: false });
 check("a name not here proposes a new workspace of that name",
   (await question.locator('[data-hint="import-new-proposed"]').count()) === 1 && (await question.locator('[data-field="import-workspace-name"]').inputValue()) === "Brand New Co"
   && /Make Brand New Co and bring it in/.test(await question.locator('[data-action="import-workspace-confirm"]').textContent()));
 await page.keyboard.press("Escape");
-await page.waitForTimeout(300);
+await settle(page);
 check("Escape leaves it, nothing made", (await question.count()) === 0 && (await made()).length === 0);
 
 // --- What an export carries --------------------------------------------------------
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 const menu = page.locator(".cv-dropdown").filter({ has: page.locator("summary", { hasText: "Export" }) });
 const exportButton = async (name) => {
   await menu.locator("summary").click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const section = menu.locator('[data-group="project"] .cv-dropdown-section');
   if ((await section.count()) && (await section.getAttribute("aria-expanded")) !== "true") await section.click();
   await menu.locator("button", { hasText: name }).first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
 };
 await st(() => { window.__exports = []; });
 await exportButton("Project package (.corelens)");

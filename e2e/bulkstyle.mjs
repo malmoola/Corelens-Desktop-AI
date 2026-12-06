@@ -2,7 +2,7 @@
 // note selected together, resized, given a face and a size, styled from one
 // of them with Copy style and Paste style, and every change taken back by one
 // Undo. Stubbed backend.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -54,8 +54,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const insp = page.locator(".cv-inspector");
@@ -66,7 +67,7 @@ const selectAll = async () => {
   // A click on a device puts the keys on the diagram; Ctrl+A takes the rest.
   await page.locator('.react-flow__node[data-id="d2"]').click();
   await page.keyboard.press("Control+a");
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 
 await selectAll();
@@ -91,7 +92,7 @@ await width.fill("240");
 await width.press("Enter");
 await height.fill("120");
 await height.press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 let after = await nodesNow();
 const devs = after.filter((n) => n.id.startsWith("d") && n.id !== "d22");
 check("every unlocked device is 240 by 120", devs.every((n) => n.w === 240 && n.h === 120), JSON.stringify(devs.slice(0, 2)));
@@ -108,18 +109,18 @@ check("the canvas draws the new size", (await page.locator('.react-flow__node[da
 check("width and height were two steps", (await steps()) - stepsBefore === 2, `${(await steps()) - stepsBefore}`);
 
 await bulk.getByRole("button", { name: "Larger" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("Larger makes every unlocked shape a step larger", after.filter((n) => n.id.startsWith("d") && n.id !== "d22").every((n) => n.w === 300 && n.h === 150), JSON.stringify(after[0]));
 
 // ------------------------------------------------------------- text
 const font = bulk.getByLabel("Font of every selected shape");
 await font.selectOption("serif");
-await page.waitForTimeout(200);
+await settle(page);
 const size = bulk.getByLabel("Text size of every selected shape");
 await size.fill("20");
 await size.press("Enter");
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("every device's name is set in serif at 20", after.filter((n) => n.id.startsWith("d")).every((n) => n.data.labelStyle?.font === "serif" && n.data.labelStyle?.size === 20));
 check("and the note's text", (() => { const m = after.find((n) => n.id === "memo").data; return m.font === "serif" && m.fontSize === 20; })());
@@ -127,23 +128,23 @@ const labelFont = await page.locator(".react-flow__node", { hasText: "SW-01" }).
 check("the canvas draws the name in the face and size chosen", /Times New Roman|Liberation Serif|serif/.test(labelFont.fontFamily) && labelFont.fontSize === "20px", `${labelFont.fontFamily} ${labelFont.fontSize}`);
 check("the font now reads as one value", (await font.inputValue()) === "serif");
 await bulk.getByLabel("Bold, every selected name").click();
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("Bold sets every device's name bold", after.filter((n) => n.id.startsWith("d")).every((n) => n.data.labelStyle?.bold === true));
 
 // ------------------------------------------------------------- one undo each
 await selectAll();
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("one undo takes bold off every name, and only that", after.filter((n) => n.id.startsWith("d")).every((n) => !n.data.labelStyle?.bold && n.data.labelStyle?.size === 20));
 await page.keyboard.press("Control+z");
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("two more take back the size and the face", after.every((n) => !n.data.labelStyle && !n.data.font) && after.find((n) => n.id === "memo").data.fontSize === 13);
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("one more takes back Larger on all of them at once", after.filter((n) => n.id.startsWith("d") && n.id !== "d22").every((n) => n.w === 240 && n.h === 120));
 
@@ -153,7 +154,7 @@ await st(() => {
   s.selectNone();
 });
 await page.locator(".react-flow__node", { hasText: "SW-01" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 await st(() => window.__cvStore.getState().styleNodesText(["d0"], { font: "mono", italic: true, color: "#aa0000" }));
 await page.locator(".react-flow__node", { hasText: "SW-01" }).first().click({ button: "right" });
 await page.locator(".cv-menu button", { hasText: /^Copy style$/ }).click();
@@ -162,13 +163,13 @@ await selectAll();
 const pasteSteps = await steps();
 await page.locator(".react-flow__node", { hasText: "SW-05" }).first().click({ button: "right" });
 await page.locator(".cv-menu button", { hasText: /^Paste style$/ }).click();
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("Paste style puts the name style on every selected device", after.filter((n) => n.id.startsWith("d")).every((n) => n.data.labelStyle?.font === "mono" && n.data.labelStyle?.italic && n.data.labelStyle?.color === "#aa0000"));
 check("and the face and colour on the note", (() => { const m = after.find((n) => n.id === "memo").data; return m.font === "mono" && m.textColor === "#aa0000"; })());
 check("as one step", (await steps()) - pasteSteps === 1, `${(await steps()) - pasteSteps}`);
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("one undo takes it off all of them", after.filter((n) => n.id !== "d0" && n.id.startsWith("d")).every((n) => !n.data.labelStyle));
 
@@ -177,7 +178,7 @@ await bulk.getByLabel("Size too").check();
 await st(() => window.__cvStore.getState().resizeNodes(["d0"], { kind: "set", width: 200, height: 100 }));
 await st(() => window.__cvStore.getState().copyStyle("d0"));
 await bulk.getByRole("button", { name: "Paste style" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 after = await nodesNow();
 check("Paste style with Size too sizes every unlocked shape like the one copied", after.filter((n) => n.id.startsWith("d") && n.id !== "d22").every((n) => n.w === 200 && n.h === 100));
 check("and says the locked one kept its size", /1 locked shape was left as it is/.test(await statusLine()), await statusLine());

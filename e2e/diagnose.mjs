@@ -9,7 +9,7 @@
 // leg, a hop's evidence in the drawer, a large page's folded fan, and a
 // report's findings on their devices and links. Invented names and
 // documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -172,9 +172,9 @@ await page.addInitScript(({ p, rep, inv, done }) => {
 }, { p: project, rep: report, inv: investigated, done: settled });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
@@ -185,7 +185,7 @@ const panel = page.locator('[data-region="diagnose"]');
 check("the top bar has Diagnose", (await page.locator('[data-action="diagnose-open"]').count()) === 1);
 check("the panel is closed until asked for", (await panel.count()) === 0);
 await page.locator('[data-action="diagnose-open"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Diagnose opens the panel on the whole project", (await panel.count()) === 1 && (await panel.locator('[data-field="diagnose-scope-project"]').isChecked()));
 check("it lists earlier diagnoses", /Gi0\/3 is err-disabled/.test(await panel.locator('[data-region="diagnose-history"]').innerText()));
 check("it says it only reads", /Read-only/.test(await panel.innerText()));
@@ -208,9 +208,9 @@ check("and waits for one to be chosen", await panel.locator('[data-action="diagn
 // an empty list kept from the first moment was counted and found empty.
 await page.evaluate(() => window.__cvStore.getState().selectNone());
 await panel.locator('[data-field="diagnose-scope-devices"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 await page.evaluate(() => window.__cvStore.getState().selectOnly("n1", null));
-await page.waitForTimeout(300);
+await settle(page);
 check("a device selected after the scope was chosen is named, and can be diagnosed",
   /SW1/.test(await panel.locator('[data-hint="diagnose-targets"]').innerText().catch(() => "")) && !(await panel.locator('[data-action="diagnose-run"]').isDisabled()),
   await panel.locator('[data-hint="diagnose-targets"]').innerText().catch(() => "no hint"));
@@ -228,19 +228,19 @@ check("a run starts as automatic: the quick checks first, deeper only when they 
   await panel.locator('[data-field="diagnose-budget"]').fill("2");
   check("a budget below what identifies a device is refused before Run", (await panel.locator('[data-hint="diagnose-budget-low"]').count()) === 1 && (await panel.locator('[data-action="diagnose-run"]').isDisabled()));
   await panel.locator('[data-field="diagnose-budget"]').fill("4");
-  await page.waitForTimeout(100);
+  await settle(page);
   const over = await pv.locator('[data-platform="cisco_ios"] li[data-over]').allInnerTexts();
   check("the preview marks what a budget leaves unsent", over.length === 1 && /show ip arp.*not sent/.test(over[0]) && /budget stops at 4/.test(await pv.locator('[data-platform="cisco_ios"] > summary').innerText()), over.join(" | "));
 }
 await panel.locator('[data-field="diagnose-focus-routing"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 check("ticking a specialist narrows the preview to it", JSON.stringify((await sent("diagnose_preview")).at(-1)?.args.specialists) === '["routing"]');
 await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
-await page.waitForTimeout(200);
+await settle(page);
 check("the preview follows the depth", (await sent("diagnose_preview")).at(-1)?.args.depth === "full" && (await panel.locator('[data-region="diagnose-preview"] li[data-then]').count()) === 0);
 await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");
 await panel.locator('[data-action="diagnose-run"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const started = (await sent("diagnose_start")).at(-1)?.args;
 check("Run sends the scope, the depth, the symptom, the budget and the specialists", started?.scope === "project" && started.depth === "full" && started.symptom === "phones get no IP" && started.budget === 4 && JSON.stringify(started.specialists) === '["routing"]', JSON.stringify(started));
 
@@ -248,19 +248,19 @@ check("Run sends the scope, the depth, the symptom, the budget and the specialis
 await emit("corelens://diagnose", progress({ kind: "started", devices: ["SW1", "SW2"] }));
 await emit("corelens://diagnose", progress({ device: "SW1", state: "running", done: 4, total: 22, command: "show vlan brief" }));
 await emit("corelens://diagnose", progress({ device: "SW2", state: "unreachable", error: "There is no route from this computer to 192.0.2.11" }));
-await page.waitForTimeout(250);
+await settle(page);
 const live = panel.locator('[data-region="diagnose-progress"]');
 check("each device's progress is shown as it arrives", /SW1 reading · 4\/22 · show vlan brief/.test(await live.innerText()), await live.innerText());
 check("a device not reached says why", (await live.locator('[data-device="SW2"][data-state="unreachable"]').count()) === 1 && /no route/.test(await live.innerText()));
 const bar = Number(await live.locator("progress").getAttribute("value"));
 check("the bar counts finished devices and commands", bar > 0.5 && bar < 0.6, String(bar));
 await panel.locator('[data-action="diagnose-cancel"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Stop asks Rust to stop that run", (await sent("diagnose_cancel")).at(-1)?.args.runId === "d1");
 
 // ------------------------------------------------- the report
 await emit("corelens://diagnose", progress({ kind: "finished", summary: report.summary }));
-await page.waitForTimeout(400);
+await settle(page);
 const rep = panel.locator('[data-region="diagnose-report"]');
 check("when it finishes the report is fetched and shown", (await sent("diagnose_get")).at(-1)?.args.runId === "d1" && (await rep.count()) === 1);
 check("the summary leads", /Most likely cause: VLAN 20/.test(await rep.locator('[data-region="diagnose-summary"]').innerText()));
@@ -287,12 +287,12 @@ check("the plan shows the exact commands", /switchport trunk allowed vlan add 20
 check("a step without a safe value is by hand, with no commands", (await rep.locator('[data-step="2"][data-state="manual"] pre').count()) === 0 && /by hand/.test(await rep.locator('[data-step="2"]').innerText()));
 check("Review fix plan waits for a proposal to be pending", await rep.locator('[data-action="diagnose-review"]').isDisabled());
 await emit("corelens://change", change("c1", "pending"));
-await page.waitForTimeout(300);
+await settle(page);
 check("a fix plan's proposal does not cover the report by itself", (await page.locator('[data-region="change-approval"]').count()) === 0);
 check("a pending step says it waits for approval", (await rep.locator('[data-step="1"][data-state="pending"]').count()) === 1);
 check("Review fix plan counts what waits", /Review fix plan \(1\)/.test(await rep.locator('[data-action="diagnose-review"]').innerText()));
 await rep.locator('[data-action="diagnose-review"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("and opens the approval dialog on it", (await page.locator('[data-region="change-approval"]').count()) === 1 && /SW2/.test(await page.locator('[data-region="change-approval"]').innerText()));
 check("nothing was decided by opening it", (await sent("change_decide")).length === 0);
 {
@@ -303,18 +303,18 @@ check("nothing was decided by opening it", (await sent("change_decide")).length 
   await dlg.locator('[data-field="change-tick"]').check();
   check("ticked but not typed, the fix step cannot be approved", await go.isDisabled());
   await dlg.locator('[data-field="change-typed"]').fill("SW2");
-  await page.waitForTimeout(100);
+  await settle(page);
   check("the step's device name typed exactly unlocks Approve", !(await go.isDisabled()));
   check("and typing it decided nothing", (await sent("change_decide")).length === 0);
 }
 await page.locator('[data-region="change-approval"] [data-action="change-deny"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 await emit("corelens://change", change("c1", "denied"));
 await page.locator('[data-region="change-approval"] [data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(300);
+await settle(page);
 check("a denied step can be proposed again", (await rep.locator('[data-step="1"][data-state="denied"] [data-action="diagnose-propose-again"]').count()) === 1);
 await rep.locator('[data-action="diagnose-propose-again"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Propose again names the run and the step", JSON.stringify((await sent("diagnose_propose")).at(-1)?.args) === '{"runId":"d1","seq":1}');
 {
   const sp = rep.locator('[data-region="diagnose-specialists"]');
@@ -333,11 +333,11 @@ check("Propose again names the run and the step", JSON.stringify((await sent("di
   const done = change("c1", "done");
   done.targets = done.targets.map((x) => ({ ...x, status: "verified" }));
   await emit("corelens://change", done);
-  await page.waitForTimeout(300);
+  await settle(page);
   await rep.locator('[data-step="1"] [data-action="diagnose-keep-pattern"]').click();
   check("keeping a verified fix asks first, saying what another customer's project will see", /never this complaint's words or these commands/.test(await rep.locator('[data-region="diagnose-keep-ask"]').innerText()) && (await sent("diagnose_pattern_save")).length === 0);
   await rep.locator('[data-action="diagnose-keep-yes"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and Keep it saves that run's step", JSON.stringify((await sent("diagnose_pattern_save")).at(-1)?.args) === '{"runId":"d1","seq":1}' && (await rep.locator('[data-hint="diagnose-pattern-kept"]').count()) === 1);
 }
 check("a finding lists each answer it was read from, device, command and time",
@@ -352,14 +352,14 @@ check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/
   const ov = page.locator('[data-region="diagnosis-overlay"]');
   check("a report with no path is not drawn until asked", (await ov.count()) === 0 && !(await rep.locator('[data-field="diagnose-show-on-map"]').isChecked()));
   await rep.locator('[data-field="diagnose-show-on-map"]').check();
-  await page.waitForTimeout(500);
+  await settle(page);
   check("Show on map draws it", (await ov.count()) === 1 && (await ov.getAttribute("data-kind")) === "findings");
   check("the trunk finding marks the SW1-SW2 link", (await ov.locator('.cv-diag-linkmark[data-edge="e1"][data-severity="critical"]').count()) === 1);
   check("SW1 is ringed for its worst finding, critical", (await ov.locator('.cv-diag-device.is-critical[data-node="n1"]').count()) === 1);
   check("SW2, not reached, is marked not checked", (await ov.locator('.cv-diag-unchecked[data-node="n2"]').count()) === 1 && /not checked/.test(await ov.innerText()));
   check("the top cause is badged 1", (await ov.locator('[data-region="diagnosis-cause"][data-edge="e1"]').innerText()) === "1");
   await ov.locator('[data-region="diagnosis-cause"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const text = await page.locator('.cv-drawer[data-kind="diagnoseFinding"]').innerText().catch(() => "");
   check("its drawer shows the finding, its evidence, the command and the time",
     /VLAN missing on one end of a trunk/.test(text) && /allowed: 1,10/.test(text) && /Read from SW2: show interfaces trunk at /.test(text) && /most likely cause/i.test(text), text.slice(0, 300));
@@ -370,7 +370,7 @@ check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/
     const group = page.locator('.cv-dropdown-group[data-group="diagram"]');
     if ((await group.getAttribute("data-open")) !== "true") await group.locator(".cv-dropdown-section").click();
     await group.locator("button", { hasText: label }).click();
-    await page.waitForTimeout(400);
+    await settle(page);
   };
   const lastSaved = async () => page.evaluate(() => { const c = window.__calls.filter((x) => x.cmd === "save_export").at(-1); return c ? decodeURIComponent(escape(atob(c.args.contentsB64))) : ""; });
   await exportDiagram("Diagram as SVG");
@@ -379,15 +379,15 @@ check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/
   await exportDiagram("Diagram as PDF");
   check("and so does the diagram PDF", ((await sent("diagram_pdf")).at(-1)?.args.svg ?? "").includes('class="cv-diag" data-run="d1"'));
   await rep.locator('[data-field="diagnose-show-on-map"]').uncheck();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("unticked, it goes off the map", (await ov.count()) === 0);
   await exportDiagram("Diagram as SVG");
   check("and off the exported picture", !(await lastSaved()).includes("cv-diag") && (await lastSaved()).includes("SW1"));
 }
 await rep.locator('[data-action="diagnose-export-md"]').click();
-await page.waitForTimeout(250);
+await settle(page);
 await rep.locator('[data-action="diagnose-export-pdf"]').click();
-await page.waitForTimeout(250);
+await settle(page);
 check("Markdown and PDF are made by Rust and saved", (await sent("diagnose_export_md")).length === 1 && (await sent("diagnose_export_pdf")).length === 1 && (await sent("save_export")).length >= 2);
 {
   const map = (await sent("diagnose_export_pdf")).at(-1)?.args.mapSvg ?? "";
@@ -395,7 +395,7 @@ check("Markdown and PDF are made by Rust and saved", (await sent("diagnose_expor
   check("drawn with the imported artwork while vendor-safe is off", map.includes(ART));
   await rep.locator('[data-field="diagnose-export-vendor-safe"]').check();
   await rep.locator('[data-action="diagnose-export-pdf"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const safe = (await sent("diagnose_export_pdf")).at(-1)?.args.mapSvg ?? "";
   check("with vendor-safe on, the map page carries no imported art", safe.includes("cv-diag") && !safe.includes(ART) && !safe.includes("data:image"));
   await page.locator('.cv-topbar-actions summary.cv-btn', { hasText: "Export" }).click();
@@ -405,7 +405,7 @@ check("Markdown and PDF are made by Rust and saved", (await sent("diagnose_expor
   check("and nothing of a diagnosis is written into the project", (await sent("save_project")).every((c) => !JSON.stringify(c.args).includes("cv-diag") && !JSON.stringify(c.args).includes('"d1"')));
 }
 await rep.locator('[data-action="diagnose-explain"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const ask = await page.locator('[data-field="ai-chat-input"]').inputValue().catch(() => "");
 check("Ask AI to explain opens the chat with the question written", /diagnosis d1/.test(ask) && /VLAN 20/.test(ask), ask);
 check("and sends nothing until the engineer does", (await sent("ai_chat_send")).length === 0);
@@ -413,18 +413,18 @@ await page.locator('[data-region="ai-chat-collapse"]').click().catch(() => undef
 
 // ------------------------------------------------- an investigation's unknowns and next check
 await panel.locator('[data-region="diagnose-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator('[data-action="diagnose-open"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await panel.locator('[data-action="diagnose-open-report"]').first().click();
-await page.waitForTimeout(400);
+await settle(page);
 {
   const r0 = panel.locator('[data-region="diagnose-report"][data-run="d0"]');
   const unknown = r0.locator('[data-region="diagnose-unknowns"]');
   const next = r0.locator('[data-region="diagnose-next-check"]');
   check("an earlier run opens from the history", (await sent("diagnose_get")).at(-1)?.args.runId === "d0" && (await r0.count()) === 1);
   await r0.locator('[data-action="diagnose-export-pdf"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   {
     const map = (await sent("diagnose_export_pdf")).at(-1);
     check("a report exported later from the history carries its own map page", map?.args.runId === "d0" && (map?.args.mapSvg ?? "").includes('data-run="d0"'));
@@ -444,11 +444,11 @@ await page.waitForTimeout(400);
 
 // ------------------------------------------------- a settled investigation
 await panel.locator('[data-region="diagnose-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator('[data-action="diagnose-open"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await panel.locator('[data-action="diagnose-open-report"]').nth(1).click();
-await page.waitForTimeout(400);
+await settle(page);
 {
   const r9 = panel.locator('[data-region="diagnose-report"][data-run="d9"]');
   const next = r9.locator('[data-region="diagnose-next-check"]');
@@ -458,48 +458,48 @@ await page.waitForTimeout(400);
 
 // ------------------------------------------------- the other Diagnose buttons
 await panel.locator('[data-region="diagnose-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("the panel closes", (await panel.count()) === 0);
 const before = (await sent("diagnose_start")).length;
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click({ button: "right" });
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagnose" }).hover();
 await page.locator(".cv-menu button", { hasText: "Diagnose this device" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a device's menu diagnoses it", JSON.stringify((await sent("diagnose_start")).at(-1)?.args.targets) === '["SW1"]' && (await sent("diagnose_start")).length === before + 1);
 check("and the panel opens on its progress", (await panel.locator('[data-region="diagnose-progress"]').count()) === 1);
 await panel.locator('[data-region="diagnose-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(`.cv-edge-hit path[data-id="e1"]`).first().click({ button: "right", force: true });
-await page.waitForTimeout(200);
+await settle(page);
 const linkItem = page.locator(".cv-menu button", { hasText: "Diagnose this link" });
 if (await linkItem.count()) {
   await linkItem.click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 check("a link's menu diagnoses both its ends", JSON.stringify((await sent("diagnose_start")).at(-1)?.args.targets) === '["SW1","SW2"]', JSON.stringify((await sent("diagnose_start")).at(-1)?.args));
 await panel.locator('[data-region="diagnose-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 await page.keyboard.press("Escape");
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator('[data-action="diagnose-device"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the inspector's Diagnose runs on that device", JSON.stringify((await sent("diagnose_start")).at(-1)?.args.targets) === '["SW1"]' && (await sent("diagnose_start")).length === before + 3);
 await panel.locator('[data-region="diagnose-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
 await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ modifiers: ["Control"] });
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ button: "right" });
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagnose" }).hover();
 await page.locator(".cv-menu button", { hasText: "Diagnose the path between these two" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("two selected devices offer the path between them, in the form", (await panel.locator('[data-field="diagnose-scope-path"]').isChecked()) && (await panel.locator('[data-field="diagnose-src"]').inputValue()) !== "" && (await panel.locator('[data-field="diagnose-dst"]').inputValue()) !== "");
 await panel.locator('[data-field="diagnose-port"]').fill("8443");
 await panel.locator('[data-action="diagnose-run"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const path = (await sent("diagnose_start")).at(-1)?.args;
 check("and runs it with the port", path?.scope === "path" && [path.src, path.dst].sort().join() === "SW1,SW2" && path.port === 8443, JSON.stringify(path));
 
@@ -592,20 +592,20 @@ const mapPage = await browser.newPage({ viewport: { width: 1500, height: 1000 } 
 const mp = mapPage;
 mp.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await mp.goto(URL, { waitUntil: "networkidle" });
-await mp.waitForTimeout(500);
+await settle(mp);
 await mp.locator(".cv-project-open").first().click();
-await mp.waitForTimeout(800);
+await settle(mp);
 const mstore = (fn, arg) => mp.evaluate(([f, a]) => new Function("s", "a", `return (${f})(s, a)`)(window.__cvStore, a), [fn.toString(), arg]);
 const activeName = () => mstore((s) => { const d = s.getState().doc; return d.pages.find((p) => p.id === d.activePageId).name; });
 const diagStreams = () => mp.evaluate(async () => [...(await import("/src/components/edges/dotStreams.ts")).dotStreams().keys()].filter((k) => k.startsWith("diag:")));
 const overlay = mp.locator('[data-region="diagnosis-overlay"]');
 const mpanel = mp.locator('[data-region="diagnose"]');
 const openReport = async (id) => {
-  if (!(await mpanel.count())) { await mp.locator('[data-action="diagnose-open"]').click(); await mp.waitForTimeout(300); }
-  if (await mpanel.locator('[data-action="diagnose-new"]').count()) { await mpanel.locator('[data-action="diagnose-new"]').click(); await mp.waitForTimeout(200); }
+  if (!(await mpanel.count())) { await mp.locator('[data-action="diagnose-open"]').click(); await settle(mp); }
+  if (await mpanel.locator('[data-action="diagnose-new"]').count()) { await mpanel.locator('[data-action="diagnose-new"]').click(); await settle(mp); }
   const order = ["dp", "dold", "dbig"];
   await mpanel.locator('[data-action="diagnose-open-report"]').nth(order.indexOf(id)).click();
-  await mp.waitForTimeout(700);
+  await settle(mp);
 };
 
 // ------------------------------------------------- the path drawn
@@ -620,7 +620,7 @@ check("a step the drawing has no link for is a dashed ghost, said to be not on t
 check("the hops on another page are listed, with a way to it", /Campus/.test(await mpanel.locator('[data-region="diagnose-off-page"]').innerText()));
 check("the rest of the page is dimmed: the canvas's highlight is the diagnosis's", await mstore((s) => s.getState().highlightOwner === "diagnosis" && s.getState().canvasHighlight.has("fw1") && !s.getState().canvasHighlight.has("pm-none")));
 await mpanel.locator('[data-region="diagnose-off-page"] [data-action="diagnose-go-to-page"]').first().click();
-await mp.waitForTimeout(600);
+await settle(mp);
 check("going to the other page draws the path there", (await activeName()) === "Campus" && (await overlay.count()) === 1);
 {
   const marked = await overlay.locator(".cv-diag-step").evaluateAll((gs) => gs.map((g) => `${g.dataset.edge}${g.dataset.forward === "true" ? "" : "<"}:${g.dataset.leg}`).sort());
@@ -631,18 +631,18 @@ check("going to the other page draws the path there", (await activeName()) === "
 check("the hop with CRC errors is marked degraded, by its own shape", (await overlay.locator('.cv-diag-ring.is-degraded[data-node="sw1"]').count()) === 1 && (await overlay.locator('.cv-diag-badge.is-degraded[data-node="sw1"]').count()) === 1);
 check("dots move along the path", (await overlay.getAttribute("data-animated")) === "true" && (await diagStreams()).length >= 3, (await diagStreams()).join(","));
 await mp.locator('[data-region="diagnose-path"] li[data-hop="0:2"]').hover();
-await mp.waitForTimeout(150);
+await settle(mp);
 check("pointing at a hop in the report lights its badge", (await overlay.locator('.cv-diag-badge.is-hover[data-node="sw2"]').count()) === 1);
 check("the legend names the marks", (await mpanel.locator('[data-region="diagnose-legend"] li').count()) === 5);
 await mstore((s) => s.setState((st) => ({ settings: { ...st.settings, reduceMotion: true } })));
-await mp.waitForTimeout(200);
+await settle(mp);
 check("with Reduce motion, nothing moves", (await overlay.getAttribute("data-animated")) === "false" && (await diagStreams()).length === 0);
 await mstore((s) => s.setState((st) => ({ settings: { ...st.settings, reduceMotion: false } })));
-await mp.waitForTimeout(200);
+await settle(mp);
 
 // ------------------------------------------------- a hop's evidence
 await overlay.locator('.cv-diag-badge[data-node="sw2"]').click();
-await mp.waitForTimeout(300);
+await settle(mp);
 {
   const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
   const text = await drawer.innerText().catch(() => "");
@@ -650,27 +650,27 @@ await mp.waitForTimeout(300);
   check("clicking hop 3 shows its device, the command and the time asked", /Hop 3: SW2/.test(text) && text.includes(`Asked show interfaces status at ${time}`), text.slice(0, 300));
   check("and the counters row its checks read", (await drawer.locator('[data-table="counters"] td', { hasText: "731" }).count()) === 1);
   await drawer.locator('[data-action="diagnosis-select-device"]').click();
-  await mp.waitForTimeout(200);
+  await settle(mp);
   check("its button selects the device on the map", (await mstore((s) => s.getState().selectedNodeId)) === "sw2");
 }
 await mp.keyboard.press("Escape");
-await mp.waitForTimeout(200);
+await settle(mp);
 check("Escape closes it", (await mp.locator(".cv-drawer").count()) === 0);
 await overlay.locator('.cv-diag-badge[data-node="sw1"]').focus();
 await mp.keyboard.press("Enter");
-await mp.waitForTimeout(300);
+await settle(mp);
 check("Enter on a badge opens it from the keyboard", /Hop 2: SW1/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
 await mp.locator(".cv-drawer .cv-check input").check();
 await mstore((s) => s.getState().selectOnly("r1", null));
-await mp.waitForTimeout(300);
+await settle(mp);
 check("pinned, it stays while the selection moves", /Hop 2: SW1/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
 await mp.keyboard.press("Escape");
-await mp.waitForTimeout(200);
+await settle(mp);
 await mpanel.locator('[data-region="diagnose-off-page"] [data-action="diagnose-go-to-page"]').first().click();
-await mp.waitForTimeout(500);
+await settle(mp);
 await overlay.locator('.cv-diag-badge[data-node="fw1"]').focus();
 await mp.keyboard.press(" ");
-await mp.waitForTimeout(300);
+await settle(mp);
 {
   const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
   const ev = await drawer.locator('pre[data-hint="diagnosis-evidence"]').first().innerText().catch(() => "");
@@ -678,63 +678,63 @@ await mp.waitForTimeout(300);
     ev === "policy 7 action deny <script>x</script>" && (await drawer.locator("script, b").count()) === 0 && (await drawer.locator('[data-verdict="fail"]').count()) === 1, ev);
 }
 await mp.keyboard.press("Escape");
-await mp.waitForTimeout(200);
+await settle(mp);
 
 // ------------------------------------------------- another tool takes the highlight
 await mstore((s) => s.getState().setCanvasHighlight(new Set(["fw1", "sw3"]), "path"));
-await mp.waitForTimeout(300);
+await settle(mp);
 check("a traced path lighting the canvas hides the overlay, and its own highlight wins",
   (await overlay.count()) === 0 && !(await mpanel.locator('[data-field="diagnose-show-on-map"]').isChecked()) && (await mstore((s) => s.getState().highlightOwner)) === "path" && (await diagStreams()).length === 0);
 await mstore((s) => s.getState().setCanvasHighlight(null, "path"));
 await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
-await mp.waitForTimeout(400);
+await settle(mp);
 check("Show on map draws it again", (await overlay.count()) === 1);
 
 // ------------------------------------------------- the dock's filter holds words
 {
   const filterBox = mp.locator('input[aria-label="Filter the list"]');
   await mpanel.locator('[data-field="diagnose-show-on-map"]').uncheck();
-  await mp.waitForTimeout(300);
+  await settle(mp);
   await mstore((s) => { const d = s.getState().doc; if (d.activePageId !== "pm1") s.getState().setActivePage("pm1"); });
-  await mp.waitForTimeout(300);
+  await settle(mp);
   await filterBox.fill("sw");
-  await mp.waitForTimeout(300);
+  await settle(mp);
   check("words in the dock's filter light the canvas", (await mstore((s) => s.getState().highlightOwner)) === "filter");
   // Showing the diagnosis switches to the page of its break.
   await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
-  await mp.waitForTimeout(500);
+  await settle(mp);
   check("with words in the dock's filter, Show on map keeps the map through its own page switch",
     (await activeName()) === "Edge" && (await overlay.count()) === 1 && (await mstore((s) => s.getState().highlightOwner)) === "diagnosis" && (await mpanel.locator('[data-field="diagnose-show-on-map"]').isChecked()));
   await mstore((s) => s.getState().updateNodeData("sw3", { label: "SW3 renamed" }));
-  await mp.waitForTimeout(400);
+  await settle(mp);
   check("…and through an edit to the diagram", (await overlay.count()) === 1 && (await mstore((s) => s.getState().highlightOwner)) === "diagnosis");
   await mstore((s) => s.getState().updateNodeData("sw3", { label: "SW3" }));
   await filterBox.fill("fw");
-  await mp.waitForTimeout(300);
+  await settle(mp);
   check("new words in the filter take the highlight, and the diagnosis off the map", (await overlay.count()) === 0 && (await mstore((s) => s.getState().highlightOwner)) === "filter");
   await filterBox.fill("");
-  await mp.waitForTimeout(200);
+  await settle(mp);
   await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
-  await mp.waitForTimeout(400);
+  await settle(mp);
 }
 await mpanel.locator('[data-action="diagnose-new"]').click();
-await mp.waitForTimeout(300);
+await settle(mp);
 check("closing the report takes the overlay off and every one of its dot streams", (await overlay.count()) === 0 && (await diagStreams()).length === 0 && (await mstore((s) => s.getState().canvasHighlight)) === null);
 
 // ------------------------------------------------- a report from before hops were cited
 await openReport("dold");
-await mp.waitForTimeout(300);
+await settle(mp);
 await overlay.locator('.cv-diag-badge[data-node="fw1"]').click();
-await mp.waitForTimeout(300);
+await settle(mp);
 check("a report stored before commands were recorded says not recorded", /not recorded at not recorded/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
 await mp.keyboard.press("Escape");
 
 // ------------------------------------------------- a large page, the hop in a folded fan
 await openReport("dbig");
-await mp.waitForTimeout(800);
+await settle(mp);
 check("the large page opens", (await activeName()) === "Large");
 await mstore((s) => s.getState().requestFit());
-await mp.waitForTimeout(1200);
+await settle(mp);
 {
   const zoom = await mp.evaluate(() => { const m = document.querySelector(".react-flow__viewport").style.transform.match(/scale\(([\d.]+)\)/); return m ? Number(m[1]) : 0; });
   check("fitted to the window, the view is below the far zoom", zoom > 0 && zoom < 0.4, String(zoom));
@@ -743,7 +743,7 @@ await mp.waitForTimeout(1200);
   const box = await badge.boundingBox();
   check("the break's ring and badge are drawn at that zoom, big enough to press", (await overlay.locator('.cv-diag-ring.is-break[data-node="leaf3"]').count()) === 1 && box && box.width >= 20, JSON.stringify(box));
   await badge.click();
-  await mp.waitForTimeout(300);
+  await settle(mp);
   check("and the badge opens its hop", /Hop 3: LEAF3/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
   await mp.keyboard.press("Escape");
 }

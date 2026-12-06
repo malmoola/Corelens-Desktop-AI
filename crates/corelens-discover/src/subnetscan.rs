@@ -128,11 +128,29 @@ mod tests {
 
     /// Only what accepts on the login port is returned: two listeners on
     /// 127.0.0.0/29 are found, the rest of the subnet is not.
+    ///
+    /// One port on all six addresses, taken again from the start if any of
+    /// them already has it: the two listening, the other four held bound and
+    /// never listening, so they refuse whatever else runs on this machine.
     #[tokio::test]
     async fn only_addresses_that_accept_on_the_login_port_are_found() {
-        let a = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
-        let port = a.local_addr().unwrap().port();
-        let Ok(b) = tokio::net::TcpListener::bind(("127.0.0.5", port)).await else { return };
+        let mut tries = 0;
+        let (port, a, b, _refusing) = 'pick: loop {
+            tries += 1;
+            assert!(tries <= 1_000, "no port was free on all of 127.0.0.0/29");
+            let a = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+            let port = a.local_addr().unwrap().port();
+            let Ok(b) = tokio::net::TcpListener::bind(("127.0.0.5", port)).await else { continue };
+            let mut held = Vec::new();
+            for ip in ["127.0.0.1", "127.0.0.3", "127.0.0.4", "127.0.0.6"] {
+                let socket = tokio::net::TcpSocket::new_v4().unwrap();
+                if socket.bind(std::net::SocketAddr::new(ip.parse().unwrap(), port)).is_err() {
+                    continue 'pick;
+                }
+                held.push(socket);
+            }
+            break (port, a, b, held);
+        };
         let subnets = parse_scan_subnets(&["127.0.0.0/29".into()]).unwrap();
         let got = sweep_login_port(&subnets, port, Duration::from_millis(500), &CancellationToken::new()).await;
         drop((a, b));

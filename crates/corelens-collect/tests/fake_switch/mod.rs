@@ -38,14 +38,10 @@ impl Tap {
     }
 }
 
-/// How many times any client offered this switch a password.
-pub static PASSWORDS_OFFERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 impl server::Handler for FakeSwitch {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<SshAuth, Self::Error> {
-        PASSWORDS_OFFERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.tap.offered.fetch_add(1, Ordering::SeqCst);
         if password == "correct-horse-fixture" {
             Ok(SshAuth::Accept)

@@ -51,38 +51,72 @@ struct Server {
     port: u16,
     got: Arc<Mutex<Vec<Got>>>,
     connections: Arc<Mutex<usize>>,
+    /// Connections read to their end: each is read whole before the next
+    /// is accepted.
+    ended: Arc<Mutex<usize>>,
+    /// Looks at the listener that found no connection waiting.
+    idle: Arc<Mutex<u64>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     tls: Option<Arc<rustls::ServerConfig>>,
+    /// The port held, bound and not listening, while the server is
+    /// stopped: a connection to it is refused, and no other socket on the
+    /// machine can take it before the server comes back.
+    reserved: Option<socket2::Socket>,
+}
+
+/// The longest a test waits for what it waits on: only a hang guard, far
+/// beyond what anything here takes on a machine however busy.
+const HANG: Duration = Duration::from_secs(120);
+
+/// Looks at `done` until it holds; failing, after [`HANG`], with `what`.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + HANG;
+    while !done() {
+        assert!(Instant::now() < deadline, "waited {HANG:?} for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A socket bound to `port` on loopback without listening: it keeps the
+/// port, and a connection to it is refused. None where the system will not
+/// bind it while the port is still being let go.
+fn reserve(port: u16) -> Option<socket2::Socket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).ok()?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true).ok()?;
+    socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into()).ok()?;
+    Some(socket)
 }
 
 impl Server {
     fn start(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>) -> Server {
-        Server::start_slow(port, tls, got, Duration::ZERO)
+        Server::start_held(port, tls, got, None)
     }
 
-    /// A server that waits `delay` after accepting a connection before it
-    /// answers on it: over TLS, before the handshake.
-    fn start_slow(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>, delay: Duration) -> Server {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let listener = loop {
-            match TcpListener::bind(("127.0.0.1", port)) {
-                Ok(l) => break l,
-                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => panic!("the port could not be bound again: {e}"),
-            }
-        };
+    /// A server that, after accepting a connection, waits while `held` is
+    /// set before it answers on it: over TLS, before the handshake.
+    fn start_held(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>, held: Option<Arc<AtomicBool>>) -> Server {
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        Server::on(listener, tls, got, held)
+    }
+
+    /// A server on a listener already bound.
+    fn on(listener: TcpListener, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>, held: Option<Arc<AtomicBool>>) -> Server {
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(Mutex::new(0));
-        let (s, g, c, t) = (stop.clone(), got.clone(), connections.clone(), tls.clone());
+        let (connections, ended, idle) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+        let (s, g, c, e, i, t) = (stop.clone(), got.clone(), connections.clone(), ended.clone(), idle.clone(), tls.clone());
         let thread = std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((sock, _)) => {
                         *c.lock().unwrap() += 1;
-                        std::thread::sleep(delay);
+                        while held.as_ref().is_some_and(|h| h.load(Ordering::SeqCst)) && !s.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                         sock.set_nonblocking(false).unwrap();
                         sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
                         match &t {
@@ -92,54 +126,83 @@ impl Server {
                                 read_frames(rustls::StreamOwned::new(conn, sock), &s, &g);
                             }
                         }
+                        *e.lock().unwrap() += 1;
                     }
-                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => {
+                        *i.lock().unwrap() += 1;
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
             }
         });
-        Server { port, got, connections, stop, thread: Some(thread), tls }
+        Server { port, got, connections, ended, idle, stop, thread: Some(thread), tls, reserved: None }
     }
 
-    fn stop(&mut self) {
+    fn halt(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             t.join().unwrap();
         }
     }
 
+    /// Stops listening; the port is kept, so connecting to it is refused
+    /// until the server comes back.
+    fn stop(&mut self) {
+        self.halt();
+        self.reserved = reserve(self.port);
+    }
+
     /// The same server again, on the same port, keeping what it received.
     fn restart(&mut self) {
-        self.stop();
-        *self = Server::start(self.port, self.tls.clone(), self.got.clone());
+        self.halt();
+        let reserved = self.reserved.take();
+        drop(reserved);
+        // Bound again at once; a moment while the system lets go of the
+        // port is waited out.
+        let deadline = Instant::now() + HANG;
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", self.port)) {
+                Ok(l) => break l,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => panic!("the port could not be bound again: {e}"),
+            }
+        };
+        *self = Server::on(listener, self.tls.clone(), self.got.clone(), None);
     }
 
     fn received(&self) -> Vec<Got> {
         self.got.lock().unwrap().clone()
     }
 
-    /// Waits until `n` messages arrived, or a few seconds.
+    /// Waits until at least `n` messages arrived.
     fn wait_for(&self, n: usize) -> Vec<Got> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.got.lock().unwrap().len() < n && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // And a moment more, so one too many would be seen.
-        std::thread::sleep(Duration::from_millis(50));
+        wait_until(&format!("{n} messages to arrive"), || self.got.lock().unwrap().len() >= n);
         self.received()
     }
-}
 
-impl Server {
-    /// What arrived, after a moment for anything still on its way.
-    fn settle(&self) -> Vec<Got> {
-        std::thread::sleep(Duration::from_millis(300));
+    /// Waits until a connection has been accepted: the worker is then
+    /// opening it, held until the server is released.
+    fn wait_for_connection(&self) {
+        wait_until("the worker to dial", || *self.connections.lock().unwrap() > 0);
+    }
+
+    /// Everything that was ever sent to it, once every connection to it
+    /// has been closed by the sender: each accepted one is read to its
+    /// end, and a look at the listener begun after this was called found
+    /// none waiting, so nothing is still on its way.
+    fn quiet(&self) -> Vec<Got> {
+        let from = *self.idle.lock().unwrap();
+        wait_until("every connection to be read to its end and none to wait", || {
+            // Two looks on: the second was begun after this call.
+            *self.idle.lock().unwrap() >= from + 2 && *self.ended.lock().unwrap() == *self.connections.lock().unwrap()
+        });
         self.received()
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop();
+        self.halt();
     }
 }
 
@@ -223,7 +286,7 @@ fn a_loopback_listener_receives_every_record_after_opt_in_and_nothing_before() {
     }
     let mut links = Links::default();
     assert_eq!(pump(&state, P, &mut links).unwrap(), 0, "off by default: nothing is sent");
-    assert!(server.settle().is_empty() && *server.connections.lock().unwrap() == 0, "and nothing is even dialled");
+    assert!(server.quiet().is_empty() && *server.connections.lock().unwrap() == 0, "and nothing is even dialled");
     let before = head_seq(&state);
     let on = turn_on_to(&state, server.port, "tcp", None);
     assert!(on.enabled && on.sent_seq == before && on.pending == 1, "{on:?}");
@@ -251,7 +314,8 @@ fn a_loopback_listener_receives_every_record_after_opt_in_and_nothing_before() {
         assert_eq!(ledger::sha256_hex(ledger::canonical(&Value::Object(fields)).as_bytes()), g.record["hash"].as_str().unwrap(), "seq {seq}");
     }
     assert_eq!(pump(&state, P, &mut links).unwrap(), 0, "a second pass sends nothing again");
-    assert_eq!(server.settle().len(), 4);
+    drop(links);
+    assert_eq!(server.quiet().len(), 4);
     let s = status_of(&state);
     assert_eq!((s.sent_seq, s.pending, s.last_error.as_deref()), (before + 4, 0, None));
 }
@@ -269,6 +333,7 @@ fn outage(transport: &str) {
     let mut links = Links::default();
     assert_eq!(pump(&state, P, &mut links).unwrap(), 2);
     assert_eq!(server.wait_for(2).len(), 2);
+    assert_eq!(writing::to(server.port).0, 2, "each record is written once");
 
     server.stop();
     for n in 3..=7 {
@@ -284,7 +349,10 @@ fn outage(transport: &str) {
     server.restart();
     note(&state, 8);
     assert_eq!(pump(&state, P, &mut links).unwrap(), 6);
-    let got = server.wait_for(8);
+    // Closed by the sender, so everything it sent is read: one record too
+    // many would be seen.
+    drop(links);
+    let got = server.quiet();
     assert_eq!(seqs(&got), (start + 1..=start + 8).collect::<Vec<_>>(), "every record once, in order");
     for w in got.windows(2) {
         assert_eq!(w[1].record["prevHash"], w[0].record["hash"], "each links to the one before");
@@ -317,7 +385,7 @@ fn tls_verifies_the_servers_certificate() {
         let mut links = Links::default();
         let refused = pump(&state, P, &mut links).unwrap_err();
         assert!(refused.contains("TLS") && refused.to_lowercase().contains("certificate"), "{refused}");
-        assert!(server.settle().is_empty());
+        assert!(server.quiet().is_empty());
         let s = status_of(&state);
         assert_eq!(s.pending, 1, "{s:?}");
         assert!(s.last_error.as_deref().is_some_and(|e| e.contains("certificate")), "{s:?}");
@@ -343,7 +411,7 @@ fn turning_it_off_stops_sending_at_once() {
     note(&state, 2);
     assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
     assert!(links.0.is_empty(), "the connection is closed");
-    assert_eq!(server.settle().len(), 1, "nothing after turning it off, the record written just before included");
+    assert_eq!(server.quiet().len(), 1, "nothing after turning it off, the record written just before included");
     let kinds: Vec<String> = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain(P)).unwrap().into_iter().map(|(_, k, ..)| k).collect();
     assert!(kinds.contains(&OFF_KIND.to_string()), "turning it off is recorded here: {kinds:?}");
     let again_from = head_seq(&state);
@@ -352,6 +420,8 @@ fn turning_it_off_stops_sending_at_once() {
     let got = server.wait_for(2);
     assert_eq!(seqs(&got)[1], again_from + 1, "on again: from then on");
     assert_eq!(got[1].record["kind"], ON_KIND);
+    drop(links);
+    assert_eq!(server.quiet().len(), 2, "and nothing more");
 }
 
 /// A send that raced with turning off, or on again, never moves the cursor
@@ -400,7 +470,8 @@ fn a_message_holds_the_record_as_kept_and_nothing_more() {
     ledger::note(&state, &Secrets::default(), None, "app.note", "test", json!({ "workspace": "Example Corp B" })).unwrap();
     let mut links = Links::default();
     let sent = pump(&state, P, &mut links).unwrap();
-    let got = server.wait_for(sent);
+    drop(links);
+    let got = server.quiet();
     assert_eq!(got.len(), sent);
     let all = format!("{got:?}");
     for leaked in ["$1$mERr", "fixture-vault-value-7", "Example Corp B", "app.note"] {
@@ -503,7 +574,8 @@ fn nothing_is_dialled_while_it_is_off() {
 fn turning_it_off_while_the_connection_opens_sends_nothing() {
     let state = state();
     let (ca, tls) = authority("Example syslog CA");
-    let server = Server::start_slow(0, Some(tls), Default::default(), Duration::from_millis(800));
+    let held = Arc::new(AtomicBool::new(true));
+    let server = Server::start_held(0, Some(tls), Default::default(), Some(held.clone()));
     turn_on_to(&state, server.port, "tls", Some(&ca));
     std::thread::scope(|s| {
         let pumping = s.spawn(|| {
@@ -511,14 +583,16 @@ fn turning_it_off_while_the_connection_opens_sends_nothing() {
             let sent = pump(&state, P, &mut links);
             (sent, links.0.is_empty())
         });
-        std::thread::sleep(Duration::from_millis(300));
+        server.wait_for_connection();
         let off = set(&state, P, false, None, None, None, None).unwrap();
         assert!(!off.enabled, "{off:?}");
+        assert!(!pumping.is_finished(), "the connection is still being opened");
+        held.store(false, Ordering::SeqCst);
         let (sent, closed) = pumping.join().unwrap();
         assert_eq!(sent.unwrap(), 0);
         assert!(closed, "the connection is closed");
     });
-    assert!(server.wait_for(1).is_empty(), "nothing reaches the server after turning it off");
+    assert!(server.quiet().is_empty(), "nothing reaches the server after turning it off");
 }
 
 /// A body erased while the connection is still being opened goes as
@@ -527,16 +601,19 @@ fn turning_it_off_while_the_connection_opens_sends_nothing() {
 fn a_body_erased_while_the_connection_opens_goes_as_erased() {
     let state = state();
     let (ca, tls) = authority("Example syslog CA");
-    let server = Server::start_slow(0, Some(tls), Default::default(), Duration::from_millis(800));
+    let held = Arc::new(AtomicBool::new(true));
+    let server = Server::start_held(0, Some(tls), Default::default(), Some(held.clone()));
     turn_on_to(&state, server.port, "tls", Some(&ca));
     let first = head_seq(&state);
     std::thread::scope(|s| {
         let pumping = s.spawn(|| pump(&state, P, &mut Links::default()));
-        std::thread::sleep(Duration::from_millis(300));
+        server.wait_for_connection();
         {
             let conn = state.db.lock().unwrap();
             ledger::erase(&conn, &ledger::project_chain(P), first, first, "held a secret", 5, "test").unwrap();
         }
+        assert!(!pumping.is_finished(), "the connection is still being opened");
+        held.store(false, Ordering::SeqCst);
         assert_eq!(pumping.join().unwrap().unwrap(), 2, "the record, and the record of erasing it");
     });
     let got = server.wait_for(2);
@@ -561,15 +638,22 @@ fn records_a_server_reset_unread_are_sent_again() {
     }
     let mut links = Links::default();
     assert_eq!(pump(&state, P, &mut links).unwrap(), 6);
-    // Accepted and never read: closing it now resets the connection.
+    // Accepted and never read: closing it once what was sent is there
+    // resets the connection.
     let (held, _) = listener.accept().unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    held.set_read_timeout(Some(HANG)).unwrap();
+    assert!(held.peek(&mut [0u8; 1]).expect("what was sent arrives") > 0);
     drop(held);
-    drop(listener);
-    let server = Server::start(port, None, Default::default());
-    std::thread::sleep(Duration::from_millis(100));
-    pump(&state, P, &mut links).unwrap();
-    let got = server.wait_for(6);
+    // The server comes back on the same listener, so the port is never
+    // free for another socket to take meanwhile.
+    let server = Server::on(listener, None, Default::default(), None);
+    // The next pass after the reset reaches the worker sends again; one
+    // before it finds nothing new to send.
+    wait_until("the records to be sent again", || {
+        pump(&state, P, &mut links).unwrap();
+        server.received().len() >= 6
+    });
+    let got = server.received();
     let mut arrived = seqs(&got);
     arrived.dedup();
     assert_eq!(arrived, (start + 1..=start + 6).collect::<Vec<_>>(), "every record reaches the server that came back");
@@ -642,7 +726,7 @@ fn local_only_turned_on_later_stops_sending() {
         note(&state, 2);
         let refused = pump(&state, P, &mut links).unwrap_err();
         assert!(refused.contains("Local only"), "moved {moved}: {refused}");
-        assert_eq!(server.settle().len(), 1, "moved {moved}: nothing more was sent");
+        assert_eq!(server.quiet().len(), 1, "moved {moved}: nothing more was sent");
         let s = status_of(&state);
         assert!(!s.enabled && s.pending == 0, "moved {moved}: turned off, nothing waits: {s:?}");
         assert!(s.last_error.as_deref().is_some_and(|e| e.contains("Local only")), "moved {moved}: {s:?}");
@@ -706,12 +790,12 @@ fn local_only_turns_forwarding_off_with_its_reason() {
         let (_, kind, _, body) = kept.last().unwrap();
         assert_eq!(kind, OFF_KIND, "{how:?}: the ledger says it was turned off");
         assert_eq!(body["reason"], "localOnly", "{how:?}: and why: {body}");
-        assert_eq!(server.settle().len(), 1, "{how:?}: nothing more was sent");
+        assert_eq!(server.quiet().len(), 1, "{how:?}: nothing more was sent");
         // Off stays off once local only is turned off again.
         switch(&state, false);
         assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
         assert!(!status_of(&state).enabled, "{how:?}: still off");
-        assert_eq!(server.settle().len(), 1);
+        assert_eq!(server.quiet().len(), 1);
     }
 }
 
@@ -737,7 +821,8 @@ fn records_written_while_local_only_was_on_are_never_sent() {
         assert!(again.enabled, "{how:?}: {again:?}");
         let after = note(&state, 4).seq;
         while pump(&state, P, &mut links).unwrap() > 0 {}
-        let got = server.settle();
+        drop(links);
+        let got = server.quiet();
         let sent = seqs(&got);
         assert!(sent.iter().all(|s| !kept_here.contains(s)), "{how:?}: {sent:?} holds one of {kept_here:?}");
         assert!(sent.contains(&after), "{how:?}: what is written after turning on again is sent: {sent:?}");
@@ -768,7 +853,7 @@ fn local_only_coming_on_is_followed_at_once() {
         assert_eq!(pump(&state, P, &mut links).unwrap(), 0, "{how:?}");
         let s = status_of(&state);
         assert!(!s.enabled && s.off_reason.as_deref() == Some("localOnly"), "{how:?}: {s:?}");
-        assert_eq!(server.settle().len(), 1, "{how:?}: nothing more was sent");
+        assert_eq!(server.quiet().len(), 1, "{how:?}: nothing more was sent");
     }
 }
 
@@ -882,7 +967,10 @@ fn a_message_is_written_within_its_time_or_not_at_all() {
     let (ca, tls) = authority("Example syslog CA");
     for (transport, config) in [(Transport::Tcp, None), (Transport::Tls, Some(tls))] {
         let stop = Arc::new(AtomicBool::new(false));
-        let (port, server) = trickling_server(config, 64 * 1024, Duration::from_millis(10), stop.clone());
+        // A trickle of 400 KB a second: a message that waited for each
+        // write to move something, rather than for its whole time, would
+        // take half a minute or more once the buffers between are full.
+        let (port, server) = trickling_server(config, 4 * 1024, Duration::from_millis(10), stop.clone());
         let ca = (transport == Transport::Tls).then(|| ca.clone());
         let to = Destination::checked("127.0.0.1", Some(port), transport, ca.as_deref()).unwrap();
         let mut link = Link::open(&to).unwrap();
@@ -890,12 +978,34 @@ fn a_message_is_written_within_its_time_or_not_at_all() {
         // Far more than the trickle takes away in that time, once the
         // buffers between are full; each write still moves some of it.
         let message = vec![b'x'; 16 * 1024 * 1024];
+        // Room for a busy machine to be late in waking the sender, and
+        // still far short of the time the trickle would take.
+        let late = Duration::from_secs(5);
+        // The system keeps a write's timeout in its own ticks, and may round
+        // it up by one.
+        let tick = Duration::from_millis(20);
         let mut gave_up = false;
         for _ in 0..16 {
+            write_times::watch();
             let started = Instant::now();
             let sent = link.send_within(&message, within);
             let took = started.elapsed();
-            assert!(took < within + Duration::from_millis(700), "{transport:?}: a send took {took:?}, more than its {within:?}");
+            assert!(took < within + late, "{transport:?}: a send took {took:?}, more than its {within:?}");
+            // However late the machine runs, what the sender asks for is
+            // exact: every write begun before the message's deadline, and
+            // given no longer than what is left of it.
+            let writes = write_times::taken();
+            assert!(!writes.is_empty(), "{transport:?}: the message was written");
+            for (i, w) in writes.iter().enumerate() {
+                assert!(w.deadline == writes[0].deadline, "{transport:?}: write {i} worked to a deadline of its own");
+                assert!(w.looked < w.deadline, "{transport:?}: write {i} was begun after the deadline");
+                let timeout = w.timeout.unwrap_or_else(|| panic!("{transport:?}: write {i} was given no time limit"));
+                assert!(
+                    w.looked + timeout <= w.deadline + tick,
+                    "{transport:?}: write {i} was given {timeout:?} with {:?} left",
+                    w.deadline - w.looked
+                );
+            }
             if sent.is_err() {
                 gave_up = true;
                 break;
@@ -909,9 +1019,16 @@ fn a_message_is_written_within_its_time_or_not_at_all() {
 }
 
 /// A server that accepts and reads nothing until told to, then reads every
-/// frame it is sent.
+/// frame it is sent. Its receive buffer is made as small as the system
+/// allows before the connection is accepted, so the connection fills after
+/// little more than one record whatever the system's loopback would hold.
 fn held_server(go: Arc<AtomicBool>, got: Arc<Mutex<Vec<Got>>>, stop: Arc<AtomicBool>) -> (u16, JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    socket.listen(1).unwrap();
+    let listener: TcpListener = socket.into();
     let port = listener.local_addr().unwrap().port();
     let thread = std::thread::spawn(move || {
         let (sock, _) = listener.accept().unwrap();
@@ -924,6 +1041,26 @@ fn held_server(go: Arc<AtomicBool>, got: Arc<Mutex<Vec<Got>>>, stop: Arc<AtomicB
     (port, thread)
 }
 
+/// Waits until the worker writing to `port` is held inside one write: a
+/// record begun and not finished, and no other begun, for `still`. Returns
+/// how many records it had begun, the held one included.
+fn held_in_a_write(port: u16, still: Duration, finished: impl Fn() -> bool) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = writing::to(port);
+    let mut since = Instant::now();
+    loop {
+        assert!(!finished(), "the worker finished: the connection never filled");
+        let now = writing::to(port);
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        } else if now.1 && since.elapsed() >= still {
+            return now.0;
+        }
+        assert!(Instant::now() < deadline, "the worker was never held inside a write: {now:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Local only coming on waits for a record already being written, and
 /// once the change is saved nothing more is written: no record checked
 /// before it leaves after it.
@@ -934,16 +1071,17 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
     let (go, stop, got) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
     let (port, server) = held_server(go.clone(), got.clone(), stop.clone());
     turn_on_to(&state, port, "tcp", None);
-    // More than the connection holds while the server reads nothing.
+    // More than the connection holds while the server reads nothing, even
+    // where the system will not make the buffers small.
     let pad = "x".repeat(60_000);
-    for n in 0..120 {
+    for n in 0..600 {
         ledger::note(&state, &Secrets::default(), Some(P), "note", "test", json!({ "n": n, "pad": pad })).unwrap();
     }
     std::thread::scope(|s| {
         let pumping = s.spawn(|| pump(&state, P, &mut Links::default()));
-        // The pump is now stuck writing a record it checked under local only off.
-        std::thread::sleep(Duration::from_millis(1500));
-        assert!(!pumping.is_finished(), "the connection filled");
+        // The worker is now stuck writing a record it checked under local
+        // only off.
+        let held = held_in_a_write(port, Duration::from_secs(1), || pumping.is_finished());
         let saved = Arc::new(AtomicBool::new(false));
         let saving = {
             let saved = saved.clone();
@@ -954,14 +1092,32 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
                 state.db.lock().unwrap().query_row("SELECT sent_seq FROM syslog_forward WHERE project_id = ?1", [P], |r| r.get::<_, i64>(0)).unwrap()
             })
         };
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(!saved.load(Ordering::SeqCst), "local only is not saved while a record checked before it is still being written");
+        // As long as that record is still being written, the save waits.
+        let watched = Instant::now();
+        while watched.elapsed() < Duration::from_millis(500) {
+            let done = saved.load(Ordering::SeqCst);
+            assert!(!(done && writing::to(port) == (held, true)), "local only is not saved while a record checked before it is still being written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Windows can still finish a write that seemed stuck (it grows its
+        // buffers); then the save goes through after that record, which is
+        // what is promised. Where the record is still being written, the save
+        // must still be waiting.
+        if writing::to(port) == (held, true) {
+            assert!(!saved.load(Ordering::SeqCst), "local only is not saved while a record checked before it is still being written");
+        }
         go.store(true, Ordering::SeqCst);
         let sent_when_saved = saving.join().unwrap();
         let refused = pumping.join().unwrap().unwrap_err();
         assert!(refused.contains("Local only"), "{refused}");
-        // Everything that ever leaves was handed over before the save.
-        std::thread::sleep(Duration::from_millis(500));
+        // The worker has closed the connection: once the server has read to
+        // its end, it holds everything that ever left, and all of it was
+        // handed over before the save.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.is_finished() {
+            assert!(Instant::now() < deadline, "the server never saw the connection end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let received = seqs(&got.lock().unwrap());
         assert!(received.iter().all(|s| *s <= sent_when_saved), "sent after local only was saved: {received:?} beyond {sent_when_saved}");
         assert!(!status_of(&state).enabled);

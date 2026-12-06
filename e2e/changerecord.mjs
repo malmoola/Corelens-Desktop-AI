@@ -4,7 +4,7 @@
 // a High device's typed name; a decided change exports its record as JSON
 // and as PDF through Rust, which is asked for exactly that change and
 // format. Invented names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -78,9 +78,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
@@ -89,7 +89,7 @@ const field = (name) => dialog.locator(`[data-field="${name}"]`);
 
 // ------------------------------------------------- a proposer's values, as given by it
 await emit("corelens://change", change("c0ffee71"));
-await page.waitForTimeout(300);
+await settle(page);
 check("the dialog opens with the change board's fields", (await dialog.locator('[data-region="change-request"]').count()) === 1);
 check("the proposer's ticket, class and window are filled in", (await field("change-ticket").inputValue()) === "CHG-1001" && (await field("change-class").inputValue()) === "emergency" && /22:00/.test(await field("change-window").inputValue()));
 check("they are said to be as given by the proposer", /As given by the proposer, test-client 1/.test(await dialog.locator('[data-hint="change-request-by"]').innerText()));
@@ -106,20 +106,20 @@ check("typing the name turns it on", !(await approve.isDisabled()));
 await field("change-ticket").fill("CHG-1002");
 check("editing a field drops the as-given note", !/As given by the proposer/.test(await dialog.locator('[data-hint="change-request-by"]').innerText()));
 await approve.click();
-await page.waitForTimeout(200);
+await settle(page);
 {
   const d = (await sent("change_decide")).at(-1)?.args;
   check("the decision carries the name typed and the request as left", JSON.stringify(d?.approve) === "[0]" && d?.typed?.[0] === "SW1" && d?.request?.ticket === "CHG-1002" && d?.request?.changeType === "emergency" && d?.request?.confirmed === false, JSON.stringify(d));
 }
 await emit("corelens://change", change("c0ffee71", { status: "done", decidedMs: Date.now(), decidedBy: "operator", request: { ticket: "CHG-1002", changeType: "emergency", window: "2026-12-05 22:00-23:00 UTC", by: "engineer" } }, [target({ status: "verified" })]));
-await page.waitForTimeout(300);
+await settle(page);
 check("a decided change shows what it recorded for the board and who gave it", /CHG-1002/.test(await dialog.locator('[data-hint="change-request-shown"]').innerText()) && /the engineer/.test(await dialog.locator('[data-hint="change-request-shown"]').innerText()));
 
 // ------------------------------------------------- the export
 await dialog.locator('[data-action="change-record-json"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await dialog.locator('[data-action="change-record-pdf"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const asked = await sent("change_record_export");
   check("each export asks Rust for that change in that format", asked.length === 2 && asked[0].args.id === "c0ffee71" && asked[0].args.format === "json" && asked[1].args.format === "pdf", JSON.stringify(asked.map((a) => a.args)));
@@ -128,26 +128,26 @@ await page.waitForTimeout(300);
   check("neither sent a decision", (await sent("change_decide")).length === 1);
 }
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- confirmed as given, and a denial that sends none
 await emit("corelens://change", change("c0ffee72", { request: { ticket: "CHG-5", changeType: "standard", window: "", by: "proposer" } }, [target({ assessment: { class: "low", hardBlocks: [], summary: "" } })]));
-await page.waitForTimeout(300);
+await settle(page);
 await field("change-request-confirmed").check();
 await dialog.locator('[data-field="change-tick"]').check();
 await dialog.locator('[data-action="change-approve"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 {
   const d = (await sent("change_decide")).at(-1)?.args;
   check("ticked as right, the request goes with confirmed set", d?.id === "c0ffee72" && d?.request?.confirmed === true && d?.request?.ticket === "CHG-5", JSON.stringify(d));
 }
 await emit("corelens://change", change("c0ffee72", { status: "denied", decidedMs: Date.now(), decidedBy: "operator" }));
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 await emit("corelens://change", change("c0ffee73"));
-await page.waitForTimeout(300);
+await settle(page);
 await dialog.locator('[data-action="change-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("a denial carries no request", (await sent("change_decide")).at(-1)?.args.request === null);
 
 await browser.close();

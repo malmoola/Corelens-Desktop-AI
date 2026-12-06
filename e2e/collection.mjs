@@ -3,7 +3,7 @@
 // reason), the command log with status, duration and rows, a kept reply,
 // and the tables a run filled. Stubbed backend. Invented names and
 // documentation addresses.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -98,7 +98,7 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 // and the engine's own view (the old Collect tab) are under Advanced, folded.
 const advanced = async () => {
   const d = page.locator("details.cv-discover-advanced");
-  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
+  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await settle(page); }
 };
 await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
   const listeners = {}, callbacks = {};
@@ -154,8 +154,9 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
 await advanced();
 await page.waitForSelector('[data-region="collect"]');
@@ -194,7 +195,7 @@ check("a table shows its rows by column", (await region.locator('[data-region="c
 const shadowTick = region.locator("label.cv-check", { hasText: "Shadow the Rust parser" }).locator("input");
 check("the shadow tick starts off", !(await shadowTick.isChecked()));
 await shadowTick.check();
-await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "set_setting" && c.args.key === "collectorShadow"), null, { timeout: 5000 }).catch(() => {});
+await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "set_setting" && c.args.key === "collectorShadow")).catch(() => {});
 check("ticking it stores the project setting", await page.evaluate(() => window.__calls.some((c) => c.cmd === "set_setting" && c.args.key === "collectorShadow" && c.args.value === "true")));
 const versionRow = region.locator('[data-region="collect-log"] tbody tr').nth(1);
 check("the log shows a mismatch, with what differed on hover", (await versionRow.textContent()).includes("mismatch") && (await versionRow.locator("td[title]").getAttribute("title")).includes("field uptime"));
@@ -213,7 +214,7 @@ const built = await page.evaluate(() => window.__calls.find((c) => c.cmd === "co
 // The built topology written out, three ways.
 for (const [label, ext, needle] of [["Export JSON", "json", '"links"'], ["Export CSV", "csv", "a_device,a_port,b_device"], ["Export markdown", "md", "# Topology from collection col-1"]]) {
   await region.locator('[data-region="collect-topology-export"] button', { hasText: label }).click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const saved = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args ?? null);
   const target = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "pick_export_target").at(-1)?.args ?? null);
   const body = saved ? Buffer.from(saved.contentsB64, "base64").toString("utf8") : "";
@@ -227,7 +228,7 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"links"'], ["Export
   check("the comparison offers the earlier run and not the one selected", (await against.locator('option[value="col-0"]').count()) === 1 && (await against.locator('option[value="col-1"]').count()) === 0);
   await against.selectOption("col-0");
   await diff.getByRole("button", { name: "Compare" }).click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const asked = await page.evaluate(() => window.__calls.find((c) => c.cmd === "collection_diff")?.args ?? null);
   check("Compare asks for the earlier run against this one", asked?.before === "col-0" && asked?.after === "col-1", JSON.stringify(asked));
   const counts = (await diff.locator('[data-region="collect-diff-counts"]').textContent()) ?? "";
@@ -236,7 +237,7 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"links"'], ["Export
   check("each change is a row, a lost one marked", (await rows.count()) === 3 && ((await rows.nth(1).getAttribute("class")) ?? "").includes("is-warning") && ((await rows.nth(1).textContent()) ?? "").includes("link gone"));
   check("a changed route shows before and after", ((await rows.nth(2).textContent()) ?? "").includes("198.51.100.9") && ((await rows.nth(2).textContent()) ?? "").includes("198.51.100.13"));
   await diff.getByRole("button", { name: "Export markdown" }).click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const saved = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args ?? null);
   const body = saved ? Buffer.from(saved.contentsB64, "base64").toString("utf8") : "";
   check("the comparison exports as markdown", body.includes("# Collection runs compared") && body.includes("SW-A Gi1/0/1"), body.slice(0, 120));
@@ -257,30 +258,30 @@ check("its evidence is one click away", (await linkRows.nth(1).textContent()).in
   const patternInput = last.locator('input[data-field="description-pattern"]');
   await patternInput.fill("^TO (\\S+)");
   await last.getByRole("button", { name: "Save pattern" }).click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("a description pattern without its device and port groups is refused, and not stored", ((await region.locator(".cv-problem").textContent()) ?? "").includes("needs a (?P<device>") && !(await page.evaluate(() => "linkDescriptionPattern" in (window.__settings ?? {}))));
   await patternInput.fill("^TO (?P<device>\\S+) (?P<port>\\S+)");
   await last.getByRole("button", { name: "Save pattern" }).click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("a description pattern with both groups is stored with the project", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "linkDescriptionPattern").at(-1)?.args.value)) === "^TO (?P<device>\\S+) (?P<port>\\S+)");
   await last.getByRole("button", { name: "Add link" }).click();
   check("a link entered by hand needs both ends", ((await region.locator(".cv-problem").textContent()) ?? "").includes("needs both devices and both ports"));
   for (const [field, value] of [["a", "SW-A"], ["aPort", "Gi1/0/1"], ["b", "FW-1"], ["bPort", "Gi1/2"]]) await last.locator(`input[data-field="manual-${field}"]`).fill(value);
   await last.getByRole("button", { name: "Add link" }).click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const stored = await page.evaluate(() => JSON.parse(window.__settings.manualLinks ?? "[]"));
   check("a link entered by hand is stored with the project", stored.length === 1 && stored[0].a === "SW-A" && stored[0].bPort === "Gi1/2", JSON.stringify(stored));
   check("it is listed, and the form is empty again", (await last.locator('[data-region="collect-manual-links"] tbody tr').count()) === 1 && (await last.locator('input[data-field="manual-a"]').inputValue()) === "");
   await topoRegion.getByRole("button", { name: "Build topology" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const kinds = await region.locator('[data-region="collect-topology-links"] tbody tr td[data-kind]').allTextContents();
   check("built again, the link entered by hand is marked as such and the CDP cable on its port is gone", kinds.some((k) => k.startsWith("entered by hand")) && !kinds.some((k) => k.startsWith("cdp")), kinds.join(" | "));
   await last.locator('[data-region="collect-manual-links"] button', { hasText: "Remove" }).click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("removing the last one clears the setting", !(await page.evaluate(() => "manualLinks" in window.__settings)));
 }
 await topoRegion.getByRole("button", { name: "Review and draw" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const crawlPanelText = (await page.locator(".cv-panel").textContent()) ?? "";
 check("Review and draw opens Discover devices with the built devices", crawlPanelText.includes("Topology from collection run col-1: 2 devices") && crawlPanelText.includes("SW-A") && crawlPanelText.includes("SW-B"));
 await advanced();
@@ -302,7 +303,7 @@ await region.locator('select[aria-label="SNMP if SSH fails"]').selectOption("cre
 const sessionTick = region.locator('input[data-field="session-shadow"]');
 check("with the session-engine switch off, no comparison is offered", (await sessionTick.count()) === 0 && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
 await region.getByRole("button", { name: "Preview plan" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 const started = await page.evaluate(() => window.__calls.find((c) => c.cmd === "start_collection"));
 check("a run not ticked asks for no comparison", !!started && started.args.input.sessionShadow === undefined, JSON.stringify(started?.args.input));
 check("Preview plan sends the input with planOnly and the saved login", !!started && started.args.input.planOnly === true && started.args.input.credentialId === "cred-ssh" && started.args.input.targets.includes("192.0.2.11") && started.args.credentials === undefined);
@@ -318,14 +319,14 @@ await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "devi
 // The switch turned on for the copy: the form, shown again, offers the comparison.
 await page.evaluate(() => { window.__enginesOn = true; });
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Backups" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "step", runId: "col-2", deviceId: "dev-9", cmd: "show version", context: null, status: "ok", rows: 1, durationMs: 42 }));
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
 await advanced();
-await page.waitForTimeout(400);
+await settle(page);
 check("a run keeps going while the tab is away: the step reported meanwhile is in the live log", /show version/.test(await page.locator('[data-region="collect"]').innerText()) && (await page.evaluate(() => window.__cvStore.getState().collectionRun.busy)) === true, (await page.locator('[data-region="collect"]').innerText()).slice(0, 200));
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: false }));
-await page.waitForTimeout(400);
+await settle(page);
 check("and its finish is acted on when the tab is back", (await page.evaluate(() => window.__cvStore.getState().collectionRun.busy)) === false && (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "list_collection_runs").length)) >= 2);
 
 // The two session engines compared on the next run: the note says every

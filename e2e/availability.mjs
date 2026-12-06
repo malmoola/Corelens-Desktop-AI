@@ -4,7 +4,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/availability.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = Date.now();
@@ -72,16 +72,17 @@ await page.addInitScript(({ p, history }) => {
 }, { p: project, history });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const menu = page.locator(".cv-dropdown").filter({ has: page.locator("summary", { hasText: "Export" }) });
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("Export offers the availability report beside the events", (await menu.locator('[data-export="availability"]').count()) === 1);
 await menu.locator('[data-export="availability"]').click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const asked = await st(() => window.__asked);
 check("it reads the whole recorded history, not only what the dock loaded", asked.some((a) => a.limit >= 100000), JSON.stringify(asked));
@@ -111,9 +112,9 @@ await viewer.close();
 // Nothing recorded: said, and nothing written.
 await st(() => { window.__history = []; window.__exports = []; });
 await menu.locator("summary").click();
-await page.waitForTimeout(150);
+await settle(page);
 await menu.locator('[data-export="availability"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 check("with no history it says so and writes nothing",
   (await st(() => window.__exports)).length === 0 && /nothing to report/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")));
 
