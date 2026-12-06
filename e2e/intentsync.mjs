@@ -36,8 +36,9 @@ await page.addInitScript(({ p, runs }) => {
   let next = 1;
   window.__calls = [];
   window.__runs = runs;
-  // A delay, in ms, for the intent checks' answer about a run.
-  window.__delay = {};
+  // Runs whose intent checks' answer is held until the harness lets it go.
+  window.__hold = {};
+  window.__release = {};
   window.__cvEmit = (event, payload) => {
     for (const id of listeners[event] ?? []) callbacks[id]?.({ event, id, payload });
   };
@@ -69,8 +70,8 @@ await page.addInitScript(({ p, runs }) => {
         const before = args.against ? args.assertions.assertions.map((a) => verdict(a, args.against)) : [];
         const transitions = before.length ? results.flatMap((r, i) => (r.verdict !== before[i].verdict ? [{ id: r.id, from: before[i].verdict, to: r.verdict }] : [])) : [];
         const answer = { run: args.runId, source: "live", startedMs: 0, times: "Corelens's clock when the reply arrived", results, ...(args.against ? { against: args.against, transitions } : {}) };
-        const delay = window.__delay[args.runId] ?? 0;
-        return new Promise((resolve) => setTimeout(() => resolve(answer), delay));
+        if (!window.__hold[args.runId]) return Promise.resolve(answer);
+        return new Promise((resolve) => { window.__release[args.runId] = () => resolve(answer); });
       }
       if (cmd === "intent_drafts") return Promise.resolve([]);
       return Promise.resolve([]);
@@ -137,9 +138,13 @@ check("a run that finished after the tab opened shows its transitions against th
 check("and the timeline and the intent checks agree on it", (await row("c4").getAttribute("data-checkable")) === "yes" && (await panel.locator('[data-region="chosen-run"]').getAttribute("data-run")) === "c4");
 
 // Two changes opened one after the other; the first answer comes last.
-await page.evaluate(() => { window.__delay = { c3: 900 }; });
+await page.evaluate(() => { window.__hold = { c3: true }; });
 await transitions("c3").locator('[data-action="open-intent"]').first().click();
+await page.waitForFunction(() => typeof window.__release.c3 === "function");
 await transitions("c2").locator('[data-action="open-intent"]').first().click();
+// The second change's answer is in; only then does the first one's come.
+await settle(page);
+await page.evaluate(() => { window.__hold = {}; window.__release.c3(); });
 await settle(page);
 const opened = (await evaluations()).slice(-2).map((a) => `${a.runId}<${a.against}`);
 check("both changes were checked, each against the run before it", JSON.stringify(opened) === '["c3<c2","c2<c1"]', JSON.stringify(opened));
