@@ -7,7 +7,7 @@
 // off with the reason. The stub answers as Rust does and records
 // every message the page sends. Invented names and documentation addresses
 // only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -71,6 +71,14 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 await page.goto(URL, { waitUntil: "networkidle" });
 await settle(page);
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
+// While forwarding is on the page reads the state again on a timer of its
+// own: this waits for the next of those reads, and for the page to be done
+// with its answer.
+const nextRead = async () => {
+  const before = (await sent("forward_status")).length;
+  await until(async () => (await sent("forward_status")).length, (n) => n > before);
+  await settle(page);
+};
 
 // ------------------------------------------------- the start screen has none
 await page.locator('[data-action="app-settings"]').click();
@@ -140,7 +148,7 @@ check("the form is locked while it is on, and says why",
 
 // What was sent, and a server that did not answer, as the worker reports them.
 await page.evaluate(({ now }) => { window.__forward = { ...window.__forward, sentSeq: 14, headSeq: 16, pending: 2, lastSentMs: now, lastError: "The TLS connection to syslog.example.net:6514 failed: invalid peer certificate: UnknownIssuer", lastErrorMs: now }; }, { now: NOW });
-await settle(page);
+await nextRead();
 check("while on, the state is read again on its own", (await sent("forward_status")).length >= 2);
 check("records waiting and the last sent are shown", /2 records are waiting to be sent\. Last sent at /.test(await part.locator('[data-hint="forward-queue"]').innerText()));
 const err = await part.locator('[data-hint="forward-error"]').innerText().catch(() => "");
@@ -163,7 +171,7 @@ await part.locator('[data-action="forward-on"]').click();
 await settle(page);
 check("on again", (await part.getAttribute("data-on")) === "true");
 await page.evaluate(({ now }) => { window.__forward = { ...window.__forward, enabled: false, pending: 0, lastError: "Local only was turned on for this project's workspace or this computer, so forwarding was turned off.", lastErrorMs: now, offReason: "localOnly" }; }, { now: NOW });
-await settle(page);
+await nextRead();
 const why = await part.locator('[data-hint="forward-local-only-off"]').innerText().catch(() => "");
 check("forwarding local only turned off reads as off, with the reason and that nothing meanwhile is sent",
   (await part.getAttribute("data-on")) === "false" && /Off: nothing is sent/.test(await part.locator('[data-hint="forward-state"]').innerText())
