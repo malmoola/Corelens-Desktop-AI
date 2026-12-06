@@ -214,3 +214,32 @@ def test_a_shell_catalog_s_prompt_is_every_common_shell_s_and_never_a_json_line(
             assert re.search(s.conn.comms_prompt_pattern, f"output line\n{p}", re.M | re.I), (os_name, p)
         for r in replies:
             assert not re.search(s.conn.comms_prompt_pattern, f"{r}\n", re.M | re.I), (os_name, r)
+
+
+def test_vyos_and_edgeos_open_with_the_pager_off_and_the_wide_terminal_their_driver_gave():
+    # scrapli_community's vyos_vyos on_open widened the terminal
+    # (`stty cols 100000`) and left the pager on. The catalog's paging steps
+    # now turn the pager off; the width stays, so EdgeOS, whose catalog sets
+    # no width of its own, is not read at an 80-column terminal.
+    import pathlib
+
+    import yaml
+
+    for os_name, wanted in (("ubiquiti_edgeos", ["stty cols 100000", "terminal length 0"]), ("vyos", ["set terminal length 0", "set terminal width 512"])):
+        # BaseLoader keeps the key `off` a word, as the collector sends it.
+        catalog = yaml.load((pathlib.Path(__file__).parents[2] / f"resources/catalog/{os_name}.yaml").read_text(), Loader=yaml.BaseLoader)
+        s = Session("t", "192.0.2.1", 22, os_name, AUTH, catalog["session"], TIMEOUTS, lambda *a, **k: None)
+        sent = []
+
+        class Conn:
+            default_desired_privilege_level = "exec"
+
+            def acquire_priv(self, desired_priv):
+                pass
+
+            def send_command(self, command, timeout_ops=None):
+                sent.append(command)
+
+        s._catalog_paging_on_open(Conn())
+        for w in wanted:
+            assert w in sent, (os_name, sent)
