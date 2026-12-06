@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2.24.4 — 2026-12-06
+
+Drawing a link between two devices shows the line again while you drag it.
+
+**Fixed**
+- **The link being drawn is visible.** In 2.24.0 to 2.24.3 the line that follows
+  the pointer from one device to another was not painted until the link was
+  made, so it looked as if nothing was happening. It shows again from the
+  moment the drag starts.
+
 ## 2.24.3 — 2026-12-05
 
 The same as 2.24.1 and 2.24.2 for anyone using Corelens: one more release
