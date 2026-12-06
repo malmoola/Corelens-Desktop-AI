@@ -27,16 +27,21 @@ cache=$(mktemp -d "${TMPDIR:-/tmp}/corelens-harness-vite.XXXXXX")
 # during a run, and watching the whole tree runs into the system's limit on
 # file watchers. The server says which port it is listening on once it is;
 # that line, not something answering on the port, is what the run waits for:
-# with runs side by side, whatever answers may be another run's server.
-PORT="$PORT" CACHE="$cache" node --input-type=module -e '
+# with runs side by side, whatever answers may be another run's server. The
+# page's import() calls are counted as work in progress (see
+# scripts/harness-imports.mjs), so a harness's settle waits for them.
+PORT="$PORT" CACHE="$cache" PLUGIN="$PWD/scripts/harness-imports.mjs" node --input-type=module -e '
   const http = await import("node:http");
+  const { pathToFileURL } = await import("node:url");
   const { createServer } = await import("vite");
+  const trackImports = (await import(pathToFileURL(process.env.PLUGIN).href)).default;
   // The HTTP server is made here rather than by Vite, which reads a port of
   // 0 as "the default" rather than as "any free one".
   const httpServer = http.createServer();
   const vite = await createServer({
     cacheDir: process.env.CACHE,
     appType: "spa",
+    plugins: [trackImports()],
     server: { middlewareMode: true, hmr: { server: httpServer }, watch: { ignored: [() => true] } },
   });
   httpServer.on("request", vite.middlewares);

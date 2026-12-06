@@ -98,6 +98,19 @@ function tracker(longMs) {
       return req;
     };
   }
+  // A module loaded by import(): the harness runs' dev server hands the page
+  // its code with each import() passed through here (see
+  // scripts/harness-imports.mjs). The browser fetches the module and what it
+  // imports by itself, with nothing of the page's own outstanding, so without
+  // this the page looked idle between one module arriving and the next one
+  // being asked for. The promise handed back is the import's own.
+  window.__cvImport = (loading) => {
+    io++;
+    let done = false;
+    const end = () => { if (!done) { done = true; ioDone(); } };
+    loading.then(end, end);
+    return loading;
+  };
   // A worker answers each request it is sent (the layout worker does).
   if (window.Worker) {
     const W = window.Worker;
@@ -130,7 +143,7 @@ function tracker(longMs) {
   const busy = () => {
     const out = [];
     for (const t of timers.values()) out.push(`timer ${t.delay} ms set ${Math.round(performance.now() - t.since)} ms ago at ${t.at}`);
-    if (io) out.push(`${io} fetch/IndexedDB/worker request(s) outstanding`);
+    if (io) out.push(`${io} fetch/IndexedDB/worker/import() request(s) outstanding`);
     for (const a of document.getAnimations?.() ?? []) {
       if (a.playState !== "running") continue;
       const iters = a.effect?.getTiming?.().iterations;
@@ -140,6 +153,7 @@ function tracker(longMs) {
     return out;
   };
   window.__cvIdle = {
+    importsTracked: () => document.querySelector('meta[name="cv-imports-tracked"]') !== null,
     async quiet() {
       const before = mutations;
       const pending0 = busy();
@@ -191,9 +205,14 @@ export const chromium = {
 /** Waits until the page has finished what has been set off in it: see the
  *  top of this file. Fails, saying what is still going on, if it has not
  *  come to rest within `timeout`. */
+let untrackedSaid = false;
 export async function settle(page, { timeout = HANG_MS } = {}) {
   const deadline = Date.now() + timeout;
   let last = null;
+  if (!untrackedSaid && await page.evaluate(() => window.__cvIdle?.importsTracked() === false)) {
+    untrackedSaid = true;
+    console.error("settle: this page's server does not count its import() calls (start it as scripts/run-harnesses.sh does, with scripts/harness-imports.mjs), so settle may return while a module is still loading");
+  }
   for (;;) {
     const state = await page.evaluate(() => window.__cvIdle ? window.__cvIdle.quiet() : null);
     if (state === null) throw new Error("settle: this page was not opened through e2e/harness.mjs, so it cannot tell when it is idle");
