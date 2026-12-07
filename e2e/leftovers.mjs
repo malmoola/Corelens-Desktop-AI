@@ -30,7 +30,8 @@ const project = {
   meta: { id: "gd", name: "Guides", customer: "", site: "", ticket: "", engineer: "", description: "", createdAt: NOW, updatedAt: NOW, archived: false },
   documentVersion: 1,
   document: {
-    nodes: [dev("a", "ANCHOR-A", 0, 0), dev("b", "ANCHOR-B", 300, 0), dev("m", "MOVER", 600, 160)],
+    nodes: [dev("a", "ANCHOR-A", 0, 0), dev("b", "ANCHOR-B", 300, 0), dev("m", "MOVER", 600, 160),
+      { id: "memo", type: "note", position: { x: 150, y: 160 }, width: 76, height: 40, data: { title: "", body: "memo", variant: "sticky", fontSize: 12 } }],
     edges: [{
       id: "e1", source: "a", target: "b", sourceHandle: "b", targetHandle: "t", type: "live",
       data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType: "straight", direction: "none", width: 2, color: "#7c8fa3", enabled: true, maintenance: false, lineStyle: "solid", healthRule: { type: "manual", manualStatus: "unknown" } },
@@ -168,6 +169,56 @@ async function touchIntoLine() {
   // The drag scrolled the diagram while it was held at the edge, by an
   // amount that depends on how long that took. Fitted to the window again,
   // so what the next step clicks is on the screen.
+  await page.evaluate(() => window.__cvStore.getState().requestFit());
+  await settle(page);
+}
+
+// --- a drag that lines up and spaces evenly at once -------------------------
+// A note shorter than the devices in the row, put with its middle level with
+// theirs and as far after the last as that one is from the one before, is
+// given two lines on one axis: the middle it lines up with and the one that
+// says the gaps are equal. Both run from the row's first device: the same
+// line, drawn twice, and none of either may be left behind.
+{
+  const a = await named("ANCHOR-A").boundingBox();
+  const b = await named("ANCHOR-B").boundingBox();
+  // The row: the anchors, and the device the drags above put in line with
+  // them.
+  const last = await named("MOVER").boundingBox();
+  const s = await named("memo").boundingBox();
+  const goal = () => ({ x: last.x + last.width + (last.x - (b.x + b.width)), y: a.y + a.height / 2 - s.height / 2 });
+  let at = [s.x + s.width / 2, s.y + s.height / 2];
+  await page.mouse.move(at[0], at[1]);
+  await page.mouse.down();
+  at = [goal().x + s.width / 2 + 20, goal().y + s.height / 2 + 40];
+  await page.mouse.move(at[0], at[1], { steps: 12 });
+  // Measured and corrected: the device trails the pointer by the drag's
+  // threshold.
+  for (let i = 0; i < 8; i++) {
+    await settle(page);
+    const now = await named("memo").boundingBox();
+    const dx = goal().x + 1 - now.x;
+    const dy = goal().y + 1 - now.y;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) break;
+    at = [at[0] + dx, at[1] + dy];
+    await page.mouse.move(at[0], at[1], { steps: 2 });
+  }
+  await settle(page);
+  const lines = () => page.locator(".cv-guide.is-horizontal").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().y)));
+  const level = Math.round(a.y + a.height / 2);
+  const held = await lines();
+  check("in line and evenly spaced, the line shows through the middles", held.length >= 1 && held.every((y) => Math.abs(y - level) <= 1), JSON.stringify({ held, level }));
+  // On a little, out of line, and back: the lines drawn change as it goes.
+  for (const dy of [4, 12, 4, 0]) {
+    await page.mouse.move(at[0] + dy, at[1] + dy, { steps: 2 });
+    await settle(page);
+  }
+  await page.mouse.up();
+  await settle(page);
+  check("and none is left when the mouse is let go", (await guides()) === 0, `${await guides()} left: ${JSON.stringify(await lines())}`);
+  // The note back where it was, and the diagram fitted to the window again,
+  // for what follows.
+  await page.keyboard.press("Control+z");
   await page.evaluate(() => window.__cvStore.getState().requestFit());
   await settle(page);
 }
