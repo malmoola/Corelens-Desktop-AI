@@ -369,6 +369,28 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p corelens-desktop-ai --all-targets --no-default-features --features custom-protocol,store -- -D warnings
 
+      # Windows-only clippy findings (dead code or imports that only Unix
+      # tests use) used to surface first on the release tag's Windows run and
+      # stop it. Every pull request is held to Windows clippy here, cross-
+      # checked on the Linux runner; the desktop crate needs a built front end,
+      # so a placeholder page stands in when none was built yet.
+      - name: Clippy, for Windows
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y gcc-mingw-w64-x86-64
+          fi
+          rustup target add x86_64-pc-windows-gnu
+          mkdir -p dist && { [ -f dist/index.html ] || echo '<!doctype html><title>placeholder</title>' > dist/index.html; }
+          if ! cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --message-format=short -- -D warnings 2>&1 | tee clippy-windows.txt; then
+            grep -E "(warning|error)(\[|:)" clippy-windows.txt | head -40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
+
       # Known vulnerabilities, on a push or a pull request. What ships — every
       # Rust crate, and the npm packages bundled into the app — fails the
       # build. On a tag or a run by hand the same checks run in the `audit`
