@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
 
 import { VaultSettings } from './VaultSettings';
 import { HostKeySettings } from './HostKeySettings';
@@ -12,6 +12,7 @@ import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { LicenceSettings } from './LicenceSettings';
 import { SessionEngineSettings } from './SessionEngineSettings';
+import { SettingsSectionContext, settingsTabId, useSettingsSection } from './settingsSection';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { activePage } from '../lib/pages';
@@ -33,63 +34,86 @@ const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates',
 /** A project's sections, inside the project. */
 const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
+/** Where the section last chosen is kept, for this computer: one each for
+ *  the application's settings and a project's. */
+const REMEMBERED = (group: string) => `corelens.settings.section.${group}`;
+const remembered = (group: string, sections: readonly string[]): string | null => {
+  try {
+    const id = localStorage.getItem(REMEMBERED(group));
+    return id && sections.includes(id) ? id : null;
+  } catch {
+    return null;
+  }
+};
+
+/** One settings section: shown while its entry in the list is the one chosen. */
+function Section({ id, children, ...rest }: { id: string; children: ReactNode } & HTMLAttributes<HTMLElement>) {
+  const section = useSettingsSection();
+  return <section {...rest} {...section(id)}>{children}</section>;
+}
+
 /**
- * Two panes: the sections down the left, the content capped at a reading
- * width on the right, the nav following whichever section is in view.
- * The same frame for the application's settings and for a project's.
+ * Two panes: the sections down the left, as a list of tabs, and on the
+ * right the one section chosen, capped at a reading width. The same frame
+ * for the application's settings and for a project's. The first visit
+ * opens the first section; after that, the one last chosen here.
  */
 function SettingsFrame({ group, sections, region, lead, at, children }: { group: 'application' | 'project'; sections: readonly (AppSection | ProjectSection)[]; region: string; lead?: ReactNode; at?: string; children: ReactNode }) {
-  const reduceMotion = useStore((s) => s.settings.reduceMotion);
-  const [current, setCurrent] = useState<string>(sections[0] ?? '');
+  const [current, setCurrent] = useState<string>(() => (at && sections.includes(at as never) ? at : null) ?? remembered(group, sections) ?? sections[0] ?? '');
   const mainRef = useRef<HTMLDivElement>(null);
-  // A section chosen in the nav stays current while the scroll settles,
-  // and after it when the last sections are too short to reach the top.
-  const chosenAt = useRef(0);
-  // Which section is in view, for the nav: the topmost one that crosses
-  // the upper part of the scrolling box.
-  useEffect(() => {
-    const root = mainRef.current?.closest('.cv-tools-body, .cv-welcome') ?? null;
-    const found = [...(mainRef.current?.querySelectorAll<HTMLElement>('[data-settings-section]') ?? [])];
-    if (found.length === 0) return;
-    const seen = new Map<string, number>();
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const id = (e.target as HTMLElement).dataset.settingsSection ?? '';
-          if (e.isIntersecting) seen.set(id, e.boundingClientRect.top);
-          else seen.delete(id);
-        }
-        const top = [...seen.entries()].sort((a, b) => a[1] - b[1])[0];
-        if (top && Date.now() - chosenAt.current > 1000) setCurrent(top[0]);
-      },
-      { root, rootMargin: '0px 0px -60% 0px', threshold: 0 },
-    );
-    found.forEach((el) => io.observe(el));
-    return () => io.disconnect();
-    // A section shown later (Session engines, once the switch is read) is observed too.
-  }, [sections.length]);
-  const goTo = (id: string) => {
-    // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
-    chosenAt.current = Date.now();
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
+  const choose = (id: string) => {
     setCurrent(id);
+    // A section chosen from far down a long one starts at its top.
+    const frame = mainRef.current;
+    const root = frame?.closest('.cv-tools-body, .cv-welcome');
+    if (frame && root && frame.getBoundingClientRect().top < root.getBoundingClientRect().top) frame.scrollIntoView({ block: 'start' });
+    try {
+      localStorage.setItem(REMEMBERED(group), id);
+    } catch {
+      // Not kept: the next visit opens where it would have anyway.
+    }
   };
-  // Opened at a section — Updates, from the top bar's notice.
+  // Opened at a section: Licence from its notice, Updates from the top bar's sign.
   useEffect(() => {
-    if (!at) return;
-    chosenAt.current = Date.now();
-    document.getElementById(`settings-${at}`)?.scrollIntoView({ block: 'start' });
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
+    if (!at || !sections.includes(at as never)) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request and acts on it
     setCurrent(at);
-  }, [at]);
+  }, [at, sections]);
+
+  // The list is a tab list with one tab stop: the arrows, Home and End move
+  // the focus, Enter or Space (the buttons' own) shows the section.
+  const [focusAt, setFocusAt] = useState<number | null>(null);
+  const stop = focusAt ?? Math.max(0, sections.indexOf(current as never));
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKey = (e: React.KeyboardEvent) => {
+    const from = tabs.current.findIndex((b) => b === document.activeElement);
+    if (from < 0) return;
+    const to = e.key === 'ArrowDown' ? from + 1 : e.key === 'ArrowUp' ? from - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? sections.length - 1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    const n = (to + sections.length) % sections.length;
+    setFocusAt(n);
+    tabs.current[n]?.focus();
+  };
   return (
     <div className="cv-settings" ref={mainRef} data-settings={group}>
       <nav className="cv-settings-nav" aria-label={t('settings.sections')}>
-        <div className="cv-settings-nav-group">
-          <span className="cv-settings-nav-title">{t(`settings.group.${group}`)}</span>
-          {sections.map((id) => (
-            <button key={id} type="button" className={`cv-settings-nav-item${current === id ? ' is-current' : ''}`} aria-current={current === id ? 'true' : undefined}
-              onClick={() => goTo(id)}>
+        <div className="cv-settings-nav-group" role="tablist" aria-orientation="vertical" aria-label={t(`settings.group.${group}`)} onKeyDown={onKey}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusAt(null);
+          }}>
+          <span className="cv-settings-nav-title" aria-hidden="true">{t(`settings.group.${group}`)}</span>
+          {sections.map((id, n) => (
+            <button key={id} ref={(el) => {
+              tabs.current[n] = el;
+            }}
+              type="button" role="tab" id={settingsTabId(id)} data-section={id} aria-controls={`settings-${id}`}
+              aria-selected={current === id} tabIndex={n === stop ? 0 : -1}
+              className={`cv-settings-nav-item${current === id ? ' is-current' : ''}`}
+              onClick={() => {
+                setFocusAt(n);
+                choose(id);
+              }}>
               {t(`settings.section.${id}`)}
             </button>
           ))}
@@ -100,7 +124,7 @@ function SettingsFrame({ group, sections, region, lead, at, children }: { group:
         <div className="cv-settings-group" data-region={region}>
           <h2 className="cv-settings-group-title">{t(`settings.group.${group}`)}</h2>
           {lead}
-          {children}
+          <SettingsSectionContext.Provider value={current}>{children}</SettingsSectionContext.Provider>
         </div>
       </div>
     </div>
@@ -140,7 +164,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   return (
     <SettingsFrame group="application" sections={APP_SECTIONS} region="settings-application" at={at}
       lead={<p className="cv-help" data-hint="settings-where">{t('settings.appLead')}</p>}>
-      <section id="settings-display" data-settings-section="display" className="cv-settings-block" data-region="display">
+      <Section id="display" className="cv-settings-block" data-region="display">
         <h2>{t('settings.display')}</h2>
         <p className="cv-help">{t('settings.displayHint')}</p>
         <div className="cv-field cv-field-narrow">
@@ -185,8 +209,8 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
             {TIME_FORMATS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
           </select>
         </label>
-      </section>
-      <section id="settings-terminal" data-settings-section="terminal" className="cv-settings-block">
+      </Section>
+      <Section id="terminal" className="cv-settings-block">
         <h2>{t('settings.terminal')}</h2>
         <p className="cv-help">{t('settings.terminalHint')}</p>
         <div className="cv-row">
@@ -211,18 +235,18 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
             onChange={(e) => setTerminal({ logByDefault: e.target.checked })} />
           {t('settings.logByDefault')}
         </label>
-      </section>
+      </Section>
       <LicenceSettings />
       {/* The App Store's copy has no update check: the store updates it. */}
       {edition === 'store' ? (
-      <section id="settings-updates" data-settings-section="updates" className="cv-settings-block" data-region="updates-store">
+      <Section id="updates" className="cv-settings-block" data-region="updates-store">
         <h2>{t('settings.updates')}</h2>
         <p className="cv-help">{t('settings.updatesStore')}</p>
-      </section>
+      </Section>
       ) : (
       /* The one host nobody typed in. Nothing is sent until the button is
          pressed or the tick, off until somebody ticks it, is on. */
-      <section id="settings-updates" data-settings-section="updates" className="cv-settings-block" data-region="updates">
+      <Section id="updates" className="cv-settings-block" data-region="updates">
         <h2>{t('settings.updates')}</h2>
         <p className="cv-help">{t('settings.updatesHint')}</p>
         <div className="cv-row cv-update-row">
@@ -255,14 +279,14 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         </label>
         <p className="cv-help">{t('settings.updateOnStartHint')}</p>
         <p className="cv-help">{t('settings.updateReleases')}</p>
-      </section>
+      </Section>
       )}
       <SharedSettings />
-      <section id="settings-vault" data-settings-section="vault" className="cv-settings-block" data-region="machine-vault">
+      <Section id="vault" className="cv-settings-block" data-region="machine-vault">
         {/* The vault's own lock and passphrase. No login is listed: each
             belongs to a project. */}
         <VaultSettings scope="machine" />
-      </section>
+      </Section>
       <AiSettings scope="app" />
       {/* The ledger: the application's chain, or a workspace's. */}
       <AuditSettings where="app" />
@@ -273,11 +297,11 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <SessionEngineSettings />
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}
-      <section id="settings-support" data-settings-section="support" className="cv-settings-block" data-region="support">
+      <Section id="support" className="cv-settings-block" data-region="support">
         <h2>{t('settings.support')}</h2>
         <p className="cv-help">{t('settings.supportHint')}</p>
         <DiagnosticBundleButton />
-      </section>
+      </Section>
     </SettingsFrame>
   );
 }
@@ -334,7 +358,7 @@ export function SettingsView() {
   return (
     <SettingsFrame group="project" sections={PROJECT_SECTIONS} region="settings-project"
       lead={<p className="cv-help" data-hint="settings-where">{t('settings.projectLead')}</p>}>
-      <section id="settings-logins" data-settings-section="logins" className="cv-settings-block">
+      <Section id="logins" className="cv-settings-block">
         <h2>{t('settings.globalLogins')}</h2>
         <p className="cv-help">{t('settings.globalHint')}</p>
         {!isDesktop ? (
@@ -400,10 +424,10 @@ export function SettingsView() {
         </p>
         {pruned > 0 && <p className="cv-help cv-settings-pruned">{t('settings.pruned', { count: pruned })}</p>}
         {elsewhere > 0 && <p className="cv-help cv-settings-pruned" data-hint="logins-elsewhere">{t('settings.loginsElsewhere', { count: elsewhere })}</p>}
-      </section>
+      </Section>
 
       {/* How the page being drawn is drawn: a page's own, saved with it. */}
-      <section id="settings-page" data-settings-section="page" className="cv-settings-block" data-region="page-drawing">
+      <Section id="page" className="cv-settings-block" data-region="page-drawing">
         <h2>{t('settings.page')}</h2>
         <label className="cv-check cv-switch" title={t('settings.foldParallelHint')}>
           <input type="checkbox" data-field="fold-parallel" checked={foldParallel}
@@ -411,17 +435,17 @@ export function SettingsView() {
           <span>{t('settings.foldParallel')}</span>
         </label>
         <p className="cv-help">{t('settings.foldParallelHint')}</p>
-      </section>
+      </Section>
 
       {/* This project's folders, chosen where the project is open. */}
-      <section id="settings-folders" data-settings-section="folders" className="cv-settings-block" data-region="project-folders">
+      <Section id="folders" className="cv-settings-block" data-region="project-folders">
         <FolderSettings />
-      </section>
+      </Section>
 
       {/* The server a Cisco device sends its configuration to when a backup
           is asked for over SNMP, and the login it is given. A project's,
           like the folders. The tick itself is on the Backups tab. */}
-      <section id="settings-sftp" data-settings-section="sftp" className="cv-settings-block" data-region="snmp-backup">
+      <Section id="sftp" className="cv-settings-block" data-region="snmp-backup">
         <h2>{t('settings.sftp')}</h2>
         <p className="cv-help">{t('settings.sftpHint')}</p>
         <div className="cv-row">
@@ -449,24 +473,24 @@ export function SettingsView() {
           credentialId={settings.sftpCredentialId || undefined}
           onChange={(id) => keepSftp('sftpCredentialId', id ?? '')}
         />
-      </section>
+      </Section>
 
       {/* "make sure it goes to the settings at the top menu with
           options to select the customers and networks". */}
-      <section id="settings-meraki" data-settings-section="meraki" className="cv-settings-block" data-region="meraki">
+      <Section id="meraki" className="cv-settings-block" data-region="meraki">
         <MerakiSettings credentials={saved} />
-      </section>
+      </Section>
 
-      <section id="settings-credentials" data-settings-section="credentials" className="cv-settings-block" data-region="project-credentials">
+      <Section id="credentials" className="cv-settings-block" data-region="project-credentials">
         <h2>{t('settings.projectCredentials')}</h2>
         <p className="cv-help">{t('settings.projectCredentialsHint')}</p>
         {/* This project's logins and no other's: named, never shown. */}
         <VaultSettings scope="project" />
-      </section>
+      </Section>
 
-      <section id="settings-hostkeys" data-settings-section="hostkeys" className="cv-settings-block" data-region="project-hostkeys">
+      <Section id="hostkeys" className="cv-settings-block" data-region="project-hostkeys">
         <HostKeySettings />
-      </section>
+      </Section>
       <AiSettings scope="project" />
       {/* The ledger: this project's chain, its workspace's, or the application's. */}
       <AuditSettings where="project" />

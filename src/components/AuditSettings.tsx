@@ -16,6 +16,7 @@ import { useStore } from '../state/store';
 import { AuditVerify } from './AuditVerify';
 import { SyslogForwarding } from './SyslogForwarding';
 import { workspaceLabel } from './Workspaces';
+import { useSettingsSection } from './settingsSection';
 
 type Kind = AuditScope['kind'];
 
@@ -36,6 +37,7 @@ function bodyText(r: LedgerRecord): string {
 }
 
 export function AuditSettings({ where }: { where: 'app' | 'project' }) {
+  const section = useSettingsSection();
   const meta = useStore((s) => s.meta);
   const tree = useStore((s) => s.workspaceTree);
   const projects = useStore((s) => s.projects);
@@ -110,7 +112,7 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
   const filtered = !!(asked.kind || asked.device || asked.fromMs || asked.toMs);
 
   return (
-    <section id="settings-audit" data-settings-section="audit" className="cv-settings-block" data-region="audit" data-scope={kind}>
+    <section {...section('audit')} className="cv-settings-block" data-region="audit" data-scope={kind}>
       <h2>{t('settings.audit')}</h2>
       <p className="cv-help">{t('audit.lead')}</p>
       <div className="cv-audit-proves" data-hint="audit-proves" role="note">

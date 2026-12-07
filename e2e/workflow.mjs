@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/workflow.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -492,6 +492,7 @@ await page.evaluate(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "display");
 await page.locator("label", { hasText: /^High contrast$/ }).locator("input").check();
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();

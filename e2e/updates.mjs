@@ -9,7 +9,7 @@
 // out of resources. What the stubbed backend keeps (the one setting) lives
 // here, in the harness, and is handed to each page.
 import { readFileSync } from "node:fs";
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -87,6 +87,7 @@ const openSettings = async () => {
   await start();
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
+  await openSettingsSection(page, "updates");
   return page.locator('[data-region="updates"]');
 };
 /** Into the project, where the top bar is. */
@@ -196,6 +197,7 @@ await page.evaluate(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "updates");
 updates = page.locator('[data-region="updates"]');
 check("but Settings says why, for whoever looks", /Could not check/.test(await updates.locator('[data-hint="updates"]').innerText()));
 

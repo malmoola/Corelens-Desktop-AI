@@ -8,7 +8,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/interact.mjs [outdir]
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const out = process.argv[2] ?? null;
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -3425,6 +3425,7 @@ await dismissRecovery();
   await settle(page);
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
+  await openSettingsSection(page, "display");
   check("the picker is in the start screen's Settings and follows the setting",
     (await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).count()) === 1
       && (await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).inputValue()) === "local-12");

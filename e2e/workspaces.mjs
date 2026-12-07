@@ -28,6 +28,8 @@ const stub = ({ now, names }) => {
     placement: Object.fromEntries(names.map((_, i) => [`p${i + 1}`, "unassigned"])),
     settings: {},
     appLocalOnly: false,
+    folders: [],
+    folderPlacement: {},
   };
   window.__db = db;
   window.__calls = [];
@@ -53,7 +55,7 @@ const stub = ({ now, names }) => {
         return Promise.resolve(null);
       }
       if (cmd === "load_project") return Promise.resolve(window.__saved?.[args.id] ?? null);
-      if (cmd === "list_project_folders") return Promise.resolve({ folders: [], placement: {} });
+      if (cmd === "list_project_folders") return Promise.resolve({ folders: db.folders, placement: db.folderPlacement });
       if (cmd === "list_workspaces") {
         const sorted = [...db.workspaces].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
         return Promise.resolve({ workspaces: [{ id: "unassigned", name: "Unassigned", createdMs: 0, unassigned: true }, ...sorted], placement: db.placement });
@@ -338,6 +340,137 @@ await groupB.locator('[data-action="workspace-delete"]').click();
 }
 
 check("no error on the page throughout", errors.length === 0, errors.join(" | "));
+
+
+// ------------------------------------------- which filter is chosen, by look
+// The rail has two groups, the folders and the workspaces, each with its own
+// filter. The one the person chose in each group has the look of the chosen
+// section in Settings' list, and nothing else does: not a filter that is only
+// the default, and not New workspace. aria-current still names the filter
+// in force, default or not.
+{
+  const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e).slice(0, 200)));
+  await page.addInitScript(stub, { now: NOW, names: ["Branch refresh", "Core swap"] });
+  await page.addInitScript(() => {
+    window.__db.folders.push({ id: "f1", name: "Example Folder", parentId: null });
+    window.__db.folderPlacement.p1 = "f1";
+    window.__db.workspaces.push({ id: "w1", name: "Example Customer", createdMs: 0, unassigned: false });
+    window.__db.placement.p2 = "w1";
+  });
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
+
+  // What makes an entry look chosen: its colours and its left rule.
+  const LOOK = ["color", "backgroundColor", "borderLeftColor", "borderLeftWidth", "borderLeftStyle", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "outlineStyle", "boxShadow"];
+  const lookOf = (locator) => locator.evaluate((el, keys) => {
+    const cs = getComputedStyle(el);
+    return JSON.stringify(keys.map((k) => cs[k]));
+  }, LOOK);
+  // Neither hovered nor focused: a focus ring is not the chosen look.
+  const away = async () => {
+    await page.mouse.move(1, 1);
+    await page.evaluate(() => document.activeElement?.blur());
+  };
+
+  // The chosen look, and the look of one not chosen, from Settings' list.
+  await page.locator('[data-action="app-settings"]').click();
+  await settle(page);
+  await away();
+  const settingsChosen = await lookOf(page.locator(".cv-settings-nav-item.is-current"));
+  const settingsOther = await lookOf(page.locator(".cv-settings-nav-item:not(.is-current)").first());
+  check("Settings' list has a chosen look apart from the rest", settingsChosen !== settingsOther, settingsChosen);
+  await page.locator('[data-action="app-settings"]').click();
+  await settle(page);
+
+  const folders = page.locator('[data-region="project-folders"] > .cv-proj-side-item');
+  const workspaces = page.locator('[data-region="project-workspaces"] .cv-proj-side-item');
+  /** The entries of a group that look chosen, by their first line. */
+  const lookChosen = async (group) => {
+    await away();
+    const out = [];
+    for (const el of await group.all()) if ((await lookOf(el)) === settingsChosen) out.push((await el.innerText()).split("\n")[0]);
+    return out;
+  };
+  const current = (group) => group.evaluateAll((els) => els.filter((e) => e.getAttribute("aria-current") === "true").map((e) => e.innerText.split("\n")[0]));
+  const say = async () => JSON.stringify({ folders: await lookChosen(folders), workspaces: await lookChosen(workspaces) });
+
+  check("each group has a heading that says which it is",
+    JSON.stringify(await page.locator('[data-region="project-folders"] > .cv-proj-side-heading, [data-region="project-workspaces"] > .cv-proj-side-heading').allInnerTexts()).toLowerCase() === '["folders","workspaces"]');
+  check("on first load, with both filters at their defaults, nothing looks chosen",
+    (await lookChosen(folders)).length === 0 && (await lookChosen(workspaces)).length === 0, await say());
+  await away();
+  check("the defaults look like any entry not chosen",
+    (await lookOf(folders.filter({ hasText: "All projects" }))) === (await lookOf(folders.filter({ hasText: "Archived" })))
+    && (await lookOf(workspaces.filter({ hasText: "All workspaces" }))) === (await lookOf(workspaces.filter({ hasText: "Unassigned" }))),
+    JSON.stringify([await lookOf(folders.filter({ hasText: "All projects" })), await lookOf(folders.filter({ hasText: "Archived" }))]));
+  check("though aria-current still names the filters in force",
+    JSON.stringify(await current(folders)) === '["All projects"]' && JSON.stringify(await current(workspaces)) === '["All workspaces"]');
+
+  await folders.filter({ hasText: "Example Folder" }).click();
+  await settle(page);
+  check("a folder chosen: it alone in its group looks chosen, as Settings' chosen section does",
+    JSON.stringify(await lookChosen(folders)) === '["Example Folder"]' && (await lookChosen(workspaces)).length === 0, await say());
+  check("and is the current one", JSON.stringify(await current(folders)) === '["Example Folder"]');
+
+  await workspaces.filter({ hasText: "Example Customer" }).click();
+  await settle(page);
+  check("a workspace chosen as well: one chosen look in each group",
+    JSON.stringify(await lookChosen(folders)) === '["Example Folder"]' && JSON.stringify(await lookChosen(workspaces)) === '["Example Customer"]', await say());
+
+  await folders.filter({ hasText: "Archived" }).click();
+  await settle(page);
+  check("Archived chosen moves the folder group's chosen look, the workspace's stays",
+    JSON.stringify(await lookChosen(folders)) === '["Archived"]' && JSON.stringify(await lookChosen(workspaces)) === '["Example Customer"]', await say());
+
+  await folders.filter({ hasText: "All projects" }).click();
+  await workspaces.filter({ hasText: "All workspaces" }).click();
+  await settle(page);
+  check("All projects and All workspaces, chosen by the person, look chosen",
+    JSON.stringify(await lookChosen(folders)) === '["All projects"]' && JSON.stringify(await lookChosen(workspaces)) === '["All workspaces"]', await say());
+
+  // All projects chosen is kept across a project opened and closed, as a
+  // chosen folder is: the list goes while the project is open.
+  await page.evaluate(() => window.__cvStore.getState().createProject({ name: "Example Project" }));
+  await settle(page);
+  check("with a project open the list is gone", (await folders.count()) === 0);
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await settle(page);
+  check("All projects chosen before a project was opened still looks chosen once it is closed",
+    JSON.stringify(await lookChosen(folders)) === '["All projects"]', await say());
+
+  // A folder chosen after All projects takes the choice from it: going back
+  // to the top through the path above the list is not choosing All projects,
+  // as All workspaces is not marked when a workspace is turned off.
+  await folders.filter({ hasText: "All projects" }).click();
+  await folders.filter({ hasText: "Example Folder" }).click();
+  await settle(page);
+  await page.locator('.cv-pfolder-crumbs button.cv-pfolder-crumb').first().click();
+  await settle(page);
+  check("back at the top through the path, after a folder was chosen, All projects is current but not marked",
+    (await lookChosen(folders)).length === 0 && JSON.stringify(await current(folders)) === '["All projects"]', await say());
+  await folders.filter({ hasText: "All projects" }).click();
+  await folders.filter({ hasText: "Archived" }).click();
+  await page.locator('label', { hasText: "Show archived" }).locator("input").uncheck();
+  await settle(page);
+  check("likewise after Archived was chosen and archived projects hidden again",
+    (await lookChosen(folders)).length === 0 && JSON.stringify(await current(folders)) === '["All projects"]', await say());
+
+  // Keyboard: Enter on a focused entry chooses it the same way.
+  await workspaces.filter({ hasText: "Unassigned" }).focus();
+  await page.keyboard.press("Enter");
+  await settle(page);
+  check("Enter on an entry chooses it, with the chosen look and aria-current",
+    JSON.stringify(await lookChosen(workspaces)) === '["Unassigned"]' && JSON.stringify(await current(workspaces)) === '["Unassigned"]', await say());
+
+  const make = page.locator('[data-region="project-workspaces"] [data-action="workspace-new"]');
+  await away();
+  check("New workspace is an action: never the chosen look, never current",
+    (await lookOf(make)) !== settingsChosen && (await make.getAttribute("aria-current")) === null && (await make.getAttribute("aria-selected")) === null);
+  check("no error on the page", errors.length === 0, errors.join(" | "));
+  await page.close();
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

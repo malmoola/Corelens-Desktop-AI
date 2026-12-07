@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/start.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 
@@ -122,7 +122,10 @@ await settle(page);
   const now = await fresh.locator(".cv-settings-nav-item.is-current").innerText();
   check("its nav moves to a section", now === "AI", now);
   check("the button now leads back", /Back to projects/.test(await button.innerText()));
-  {
+  // Settings shows one section at a time: each is shown in turn, and its
+  // dropdowns measured.
+  for (const id of await fresh.locator(".cv-settings-nav-item").evaluateAll((els) => els.map((el) => el.dataset.section))) {
+    await openSettingsSection(fresh, id);
     const clipped = await fresh.locator('[data-region="settings-application"]').evaluate((root) => [...(root ?? document).querySelectorAll("select")].flatMap((el) => {
     const r = el.getBoundingClientRect();
     if (!r.width) return [];
@@ -133,7 +136,7 @@ await settle(page);
     const need = c.measureText(text).width + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
     return need > r.width + 1 ? [`"${text}" needs ${Math.round(need)} has ${Math.round(r.width)}`] : [];
   }));
-    check("no dropdown in the application's settings is narrower than what it says", clipped.length === 0, clipped.join(" | "));
+    check(`no dropdown in the application's settings (${id}) is narrower than what it says`, clipped.length === 0, clipped.join(" | "));
   }
   await button.click();
   await settle(fresh);

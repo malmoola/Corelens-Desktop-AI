@@ -16,7 +16,7 @@
 // investigation's incident report is saved for the customer or the
 // engineer, and a summary a model wrote goes in only once ticked as read.
 // Invented names and documentation-range addresses only.
-import { chromium, settle, until } from "./harness.mjs";
+import { chromium, settle, until, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -202,6 +202,7 @@ await page.evaluate((c) => {
 // ------------------------------------------------- Settings → AI: the live session
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 const setup = page.locator('[data-region="live-session-setup"]');
 check("a project's Settings → AI has the live session", (await setup.count()) === 1 && /Live session/.test(await setup.locator("h3").innerText()));
 {

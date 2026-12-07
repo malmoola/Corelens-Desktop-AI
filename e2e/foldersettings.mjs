@@ -4,7 +4,7 @@
 // buttons whose save the backend refuses. The stub refuses exactly as
 // `set_setting` does: a project key with no project is an error.
 // Invented paths only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -67,7 +67,7 @@ check("the start screen offers no project folder", (await page.locator(".cv-fold
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
 const start = page.locator('[data-region="settings-application"]');
-check("nor do the application's settings", (await start.locator(".cv-folders").count()) === 0 && !/Configuration backups|Exports/.test(await start.innerText()));
+check("nor do the application's settings", (await start.locator(".cv-folders").count()) === 0 && !/Configuration backups|Exports/.test(await start.textContent()));
 check("which say where a project's folders are chosen instead",
   /folders/.test(await start.locator('[data-hint="settings-where"]').innerText()) && /inside that project/.test(await start.locator('[data-hint="settings-where"]').innerText()));
 await page.locator('[data-action="app-settings"]').click();
@@ -78,6 +78,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "folders");
 const inSettings = page.locator('[data-region="project-folders"] .cv-folders');
 check("the project's Settings has its folders", (await inSettings.count()) === 1);
 await inSettings.locator(".cv-folder-row", { hasText: "Configuration backups" }).locator("button", { hasText: "Choose folder" }).click();
@@ -88,6 +89,7 @@ check("and shows it once kept", (await inSettings.innerText()).includes("/home/e
 
 // The SFTP server a Cisco sends its configuration to under a backup over
 // SNMP is a project's too, and is typed here.
+await openSettingsSection(page, "sftp");
 const sftp = page.locator('[data-region="snmp-backup"]');
 check("Settings names the SFTP server for backups over SNMP", (await sftp.count()) === 1);
 check("and says nothing listens on this machine", /Nothing listens on this machine/.test(await sftp.innerText()), (await sftp.innerText()).slice(0, 300));
@@ -104,6 +106,7 @@ check("the server's login is typed beside it, as its own kind", (await sftp.loca
 check("and that login form has no enable password", (await sftp.locator('.cv-cred-override[data-kind="sftp"]').innerText()).indexOf("Enable") === -1);
 
 // A refused save is said, where it happened.
+await openSettingsSection(page, "folders");
 await page.evaluate(() => { window.__refuseNext = "The disk said no."; });
 await inSettings.locator(".cv-folder-row", { hasText: "Exports" }).locator("button", { hasText: "Choose folder" }).click();
 await settle(page);
@@ -135,6 +138,7 @@ await page.evaluate(() => window.__cvStore.getState().createProject({ name: "Mad
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "folders");
 const fresh = page.locator('[data-region="project-folders"] .cv-folders');
 await fresh.locator(".cv-folder-row", { hasText: "Configuration backups" }).locator("button", { hasText: "Choose folder" }).click();
 await settle(page);

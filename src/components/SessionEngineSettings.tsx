@@ -14,6 +14,7 @@ import { ipc, type OsEngine, type SessionEngineSwitch, type ShadowPeriodLine } f
 import { publishSessionEngineSwitch, useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
 import { saveExport } from '../lib/exports';
 import { useStore } from '../state/store';
+import { useSettingsSection } from './settingsSection';
 
 const when = (ms: number) => (ms > 0 ? new Date(ms).toLocaleDateString() : '');
 
@@ -70,10 +71,11 @@ export type SessionEnginesViewProps = {
 };
 
 export function SessionEnginesView(p: SessionEnginesViewProps) {
+  const section = useSettingsSection();
   const { sw, rows, period } = p;
   const environment = rows?.some((r) => r.environment) ?? false;
   return (
-    <section id="settings-engines" data-settings-section="engines" className="cv-settings-block" data-region="session-engines" data-switch={sw.on ? 'on' : 'off'}>
+    <section {...section('engines')} className="cv-settings-block" data-region="session-engines" data-switch={sw.on ? 'on' : 'off'}>
       <h2>{t('settings.engines')}</h2>
       {/* The switch first: off, the default, nothing below changes how a
           collection runs. Set by the start-up variable, it is shown on and

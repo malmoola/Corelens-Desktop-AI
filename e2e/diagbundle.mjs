@@ -5,7 +5,7 @@
 // sizes are shown before anything is written; Save always asks where (no
 // standing folder); the bundle written is the one the preview showed; a
 // cancelled dialog writes nothing; a failure says why. Invented names only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -84,6 +84,7 @@ const dialog = () => page.locator('[data-region="diagnostic-bundle"]');
 await start("ok");
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "support");
 const support = page.locator('[data-region="support"]');
 check("the application's Settings has a Support block", (await support.count()) === 1);
 check("it says logs and crash reports are never uploaded", /never uploads logs or crash reports/.test(await support.innerText()), (await support.innerText()).slice(0, 300));
@@ -125,6 +126,7 @@ check("Close closes it", (await dialog().count()) === 0);
 await start("cancel");
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "support");
 await page.locator('[data-region="support"] [data-action="export-diagnostic-bundle"]').click();
 await settle(page);
 await dialog().locator('[data-action="bundle-save"]').click();
@@ -139,6 +141,7 @@ check("Escape closes it", (await dialog().count()) === 0);
 await start("broken");
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "support");
 await page.locator('[data-region="support"] [data-action="export-diagnostic-bundle"]').click();
 await settle(page);
 check("a bundle that cannot be made says why", /could not be made: The local database could not be read/.test(await dialog().locator('[data-hint="bundle-failed"]').innerText()));

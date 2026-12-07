@@ -8,7 +8,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/security.mjs
 //     CPU=6 node e2e/security.mjs   # the same on a page slowed six times
-import { chromium, settle, until } from "./harness.mjs";
+import { chromium, settle, until, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -130,6 +130,7 @@ check("the app asks the keychain once, at start", (await calls("unlock_vault_fro
 // The vault's lock is one of the application's settings, on the start screen.
 check("the start screen itself lists no saved credentials until Settings is pressed", (await page.locator(".cv-vault").count()) === 0);
 await page.locator('[data-action="app-settings"]').click();
+await openSettingsSection(page, "vault");
 const keep = page.getByLabel("Open by itself on this computer");
 check("an open vault offers to open by itself, and shows that it does", await holds(async () => (await keep.count()) === 1 && (await keep.isChecked())));
 await keep.click();
@@ -167,6 +168,7 @@ check("a start the backend refuses for coming too often says why", shown.some((t
 // ------------------------------------------------------- the use log
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "credentials");
 check("inside the project its logins are named, with no secret and no eye", (await page.locator('[data-region="project-credentials"] .cv-vault-table tr', { hasText: "Read-only SSH" }).count()) === 1 && (await page.locator(".cv-eye").count()) === 0 && !/Secret/.test(await page.locator('[data-region="project-credentials"] .cv-vault-table thead').textContent()));
 // ------------------------------- logins kept for a whole workspace
 // A login is the project's or every project of its workspace's. The choice
@@ -268,6 +270,7 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   await settle(page);
   await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
   await settle(page);
+  await openSettingsSection(page, "credentials");
   const region2 = page.locator('[data-region="project-credentials"]');
   await region2.locator('[data-action="add-credential"]').click();
   await settle(page);
@@ -295,6 +298,7 @@ check("and its host keys have a section of their own", (await page.locator('[dat
 // so a pinned certificate's was asked for as host "tls" and an IPv6 host's
 // as "[2001", nothing was removed, and the line said "Forgot".
 {
+  await openSettingsSection(page, "hostkeys");
   const keys = page.locator('[data-region="project-hostkeys"]');
   for (const id of ["tls:192.0.2.10:443", "[2001:db8::10]:22"]) {
     await keys.locator("tr", { hasText: id }).getByRole("button").click();
@@ -314,6 +318,7 @@ await page.locator(".cv-nav-item").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "credentials");
 await page.getByText("Where they were used").click();
 await settle(page);
 const log = page.locator(".cv-credential-use");
@@ -367,6 +372,7 @@ check("back to the project, the project's log is asked for again", (await calls(
 // refusal's text is not sent at all.
 {
   await page.evaluate(() => { window.__brokenHostKeys = true; });
+  await openSettingsSection(page, "hostkeys");
   await page.locator('[data-region="project-hostkeys"] tr', { hasText: "192.0.2.10:22" }).first().getByRole("button").click();
   await settle(page);
   const rendered = await calls("log_client_error");

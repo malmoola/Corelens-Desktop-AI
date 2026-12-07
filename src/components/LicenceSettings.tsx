@@ -4,6 +4,7 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type LicenceView } from '../lib/ipc';
 import { licenceLoadFailure, licenceNotice, licenceReason, licenceSentence } from '../lib/licence';
 import { useStore } from '../state/store';
+import { useSettingsSection } from './settingsSection';
 
 /** The licence state as Rust last worked it out, kept current by its event. */
 export function useLicence(): [LicenceView | null, (v: LicenceView) => void] {
@@ -91,6 +92,7 @@ function LicenceRequest({ view }: { view: LicenceView }) {
  * read-only keeps and stops. Loading is never refused, whatever the state.
  */
 export function LicenceSettings() {
+  const section = useSettingsSection();
   const [view, setView] = useLicence();
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
@@ -111,7 +113,7 @@ export function LicenceSettings() {
   };
   const tone = view ? licenceNotice(view)?.tone : undefined;
   return (
-    <section id="settings-licence" data-settings-section="licence" className="cv-settings-block" data-region="licence">
+    <section {...section('licence')} className="cv-settings-block" data-region="licence">
       <h2>{t('licence.title')}</h2>
       <p className="cv-help">{t('licence.hint')}</p>
       {view && (
