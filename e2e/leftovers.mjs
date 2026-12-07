@@ -449,11 +449,26 @@ for (const how of ["pointercancel", "blur"]) {
   await settle(page);
   const lasso = () => page.locator(".react-flow__selection").count();
   check(`${how}: a selection box is drawn while the button is held`, (await lasso()) === 1, `${await lasso()}`);
+  // Taken to the canvas's edge, the box scrolls the diagram along on every
+  // frame for as long as it is held.
+  const scrolled = () => page.evaluate(() => getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
+  const still = await scrolled();
+  await page.mouse.move(room.x + room.width - 5, from.y + 90, { steps: 4 });
+  const moving = await until(scrolled, (t) => t !== still);
+  check(`${how}: held at the edge, the box scrolls the diagram`, moving !== still, moving);
   if (how === "pointercancel") {
     await page.locator(".react-flow__pane").dispatchEvent("pointercancel", { bubbles: true, pointerId: 1, pointerType: "mouse", isPrimary: true });
   } else {
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   }
+  // Read over frames drawn since: a diagram scrolling by itself never
+  // comes to rest.
+  await frames(page, 3);
+  const then = await scrolled();
+  await frames(page, 30);
+  check(`${how}: the diagram stops scrolling with the box gone`, (await scrolled()) === then, `${then} -> ${await scrolled()}`);
+  // Back from the edge, where nothing scrolls whatever is still held.
+  await page.mouse.move(from.x + 160, from.y + 90, { steps: 4 });
   await settle(page);
   check(`${how}: the selection box is gone`, (await lasso()) === 0, `${await lasso()} left`);
   await page.mouse.move(from.x + 260, from.y + 40, { steps: 4 });

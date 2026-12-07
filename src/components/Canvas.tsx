@@ -431,12 +431,17 @@ export function Canvas() {
     const clear = (e: Event) => {
       guidesLive.current = false;
       useDragOverlay.getState().showGuides([]);
-      // A selection box is taken away by React Flow when the button comes up
+      // A selection box is ended by React Flow when the button comes up
       // over the canvas, and on nothing else: a cancelled gesture, or a
       // button let go in another window, left it drawn and following the
-      // pointer.
-      if (e.type !== 'pointerup' && rfStore.getState().userSelectionRect) {
-        rfStore.setState({ userSelectionActive: false, userSelectionRect: null });
+      // pointer, and held at the canvas's edge, the diagram scrolling on by
+      // itself. So the button-up it is waiting for is given to it, and it
+      // ends the box, the scrolling and the selection the box made.
+      const { userSelectionRect, domNode } = rfStore.getState();
+      if (e.type !== 'pointerup' && userSelectionRect) {
+        const pane = domNode?.querySelector('.react-flow__pane');
+        pane?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, isPrimary: true, pointerType: 'mouse' }));
+        if (rfStore.getState().userSelectionRect) rfStore.setState({ userSelectionActive: false, userSelectionRect: null });
       }
     };
     for (const ev of ['pointerup', 'pointercancel', 'blur'] as const) window.addEventListener(ev, clear);
