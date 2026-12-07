@@ -526,6 +526,13 @@ interface Store {
   folderTree: FolderTree;
   projectFolderId: string | null;
   setProjectFolder: (id: string | null) => void;
+  /** All projects was chosen in the rail, and no folder since: only then
+   *  does it look chosen. Kept here with the folder, so it outlasts a
+   *  project opened and closed as the folder does. */
+  projectAllPicked: boolean;
+  pickAllProjects: () => void;
+  /** Archived chosen: the folder group's choice is no longer All projects. */
+  unpickAllProjects: () => void;
   /** The customer workspaces and which one each project is in. */
   workspaceTree: WorkspaceTree;
   /** Deletes a workspace with every project in it; how many went. */
@@ -1999,7 +2006,10 @@ export const useStore = create<Store>((set, get) => ({
   projects: [],
   folderTree: EMPTY_TREE,
   projectFolderId: null,
-  setProjectFolder: (id) => set({ projectFolderId: id }),
+  setProjectFolder: (id) => set({ projectFolderId: id, projectAllPicked: false }),
+  projectAllPicked: false,
+  pickAllProjects: () => set({ projectFolderId: null, projectAllPicked: true }),
+  unpickAllProjects: () => set({ projectAllPicked: false }),
   workspaceTree: EMPTY_WORKSPACES,
   async deleteWorkspace(id) {
     const ids = Object.entries(get().workspaceTree.placement).filter(([, w]) => w === id).map(([p]) => p);

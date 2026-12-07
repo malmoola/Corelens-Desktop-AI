@@ -88,7 +88,9 @@ export function ProjectScreen() {
   const [wsHere, setWsHere] = useState<string | null>(null);
   // The rail shows the chosen look only on a filter the person chose: a
   // default (all) is current for aria-current but not marked until picked.
-  const [allProjectsPicked, setAllProjectsPicked] = useState(false);
+  const allProjectsPicked = useStore((s) => s.projectAllPicked);
+  const pickAllProjects = useStore((s) => s.pickAllProjects);
+  const unpickAllProjects = useStore((s) => s.unpickAllProjects);
   const [allWorkspacesPicked, setAllWorkspacesPicked] = useState(false);
   const grouped = wsTree.workspaces.length > 1;
   const wsById = (id: string) => wsTree.workspaces.find((w) => w.id === id) ?? wsTree.workspaces[0]!;
@@ -465,7 +467,7 @@ export function ProjectScreen() {
             <input
               type="checkbox"
               checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
+              onChange={(e) => { setShowArchived(e.target.checked); if (e.target.checked) unpickAllProjects(); }}
             />
             {t('projectScreen.showArchived')}
           </label>
@@ -522,7 +524,7 @@ export function ProjectScreen() {
           <span className="cv-proj-side-heading">{t('projectScreen.folders')}</span>
           <button type="button" className={`cv-proj-side-item${!showArchived && here === null && allProjectsPicked ? ' is-current' : ''}`}
             aria-current={!showArchived && here === null ? 'true' : undefined}
-            onClick={() => { setShowArchived(false); setHere(null); setAllProjectsPicked(true); }}>
+            onClick={() => { setShowArchived(false); pickAllProjects(); }}>
             <span>{t('projectScreen.allProjects')}</span>
             <span className="cv-proj-side-count">{live.length}</span>
           </button>
@@ -539,7 +541,7 @@ export function ProjectScreen() {
           })}
           <button type="button" className={`cv-proj-side-item${showArchived ? ' is-current' : ''}`}
             aria-current={showArchived ? 'true' : undefined}
-            onClick={() => setShowArchived(true)}>
+            onClick={() => { setShowArchived(true); unpickAllProjects(); }}>
             <span>{t('projectScreen.archived')}</span>
             <span className="cv-proj-side-count">{projects.filter((p) => p.archived).length}</span>
           </button>

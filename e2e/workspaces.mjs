@@ -430,6 +430,33 @@ check("no error on the page throughout", errors.length === 0, errors.join(" | ")
   check("All projects and All workspaces, chosen by the person, look chosen",
     JSON.stringify(await lookChosen(folders)) === '["All projects"]' && JSON.stringify(await lookChosen(workspaces)) === '["All workspaces"]', await say());
 
+  // All projects chosen is kept across a project opened and closed, as a
+  // chosen folder is: the list goes while the project is open.
+  await page.evaluate(() => window.__cvStore.getState().createProject({ name: "Example Project" }));
+  await settle(page);
+  check("with a project open the list is gone", (await folders.count()) === 0);
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await settle(page);
+  check("All projects chosen before a project was opened still looks chosen once it is closed",
+    JSON.stringify(await lookChosen(folders)) === '["All projects"]', await say());
+
+  // A folder chosen after All projects takes the choice from it: going back
+  // to the top through the path above the list is not choosing All projects,
+  // as All workspaces is not marked when a workspace is turned off.
+  await folders.filter({ hasText: "All projects" }).click();
+  await folders.filter({ hasText: "Example Folder" }).click();
+  await settle(page);
+  await page.locator('.cv-pfolder-crumbs button.cv-pfolder-crumb').first().click();
+  await settle(page);
+  check("back at the top through the path, after a folder was chosen, All projects is current but not marked",
+    (await lookChosen(folders)).length === 0 && JSON.stringify(await current(folders)) === '["All projects"]', await say());
+  await folders.filter({ hasText: "All projects" }).click();
+  await folders.filter({ hasText: "Archived" }).click();
+  await page.locator('label', { hasText: "Show archived" }).locator("input").uncheck();
+  await settle(page);
+  check("likewise after Archived was chosen and archived projects hidden again",
+    (await lookChosen(folders)).length === 0 && JSON.stringify(await current(folders)) === '["All projects"]', await say());
+
   // Keyboard: Enter on a focused entry chooses it the same way.
   await workspaces.filter({ hasText: "Unassigned" }).focus();
   await page.keyboard.press("Enter");
