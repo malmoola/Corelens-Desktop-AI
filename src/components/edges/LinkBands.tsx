@@ -24,6 +24,7 @@ import { activePage } from '../../lib/pages';
 import { followPointer } from '../../lib/pointerDrag';
 import { CLOUD_PATH, RING_GAP, ROUNDED_RADIUS, canvasShapeOf, type Pt, type Shape } from '../../lib/linkLayout';
 import { linkLayoutOf } from '../../state/linkLayoutStore';
+import { useDragOverlay } from '../../state/dragOverlay';
 import {
   BAND_INNER,
   BAND_OUTER,
@@ -101,16 +102,21 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   // under the pointer renders nothing here.
   const live = hover !== null || ghost !== null;
   const zoom = useFlowStore(live ? zoomOf : still);
-  // The selected devices that show a band: a few, never a page's worth.
+  // The selected devices that show a band, a few, never a page's worth, and
+  // where each stands: a band is drawn again when its device is moved (a
+  // drop, a nudge, an arrange), not left where the device was.
   const selectedKey = useStore((s) => {
     const ids: string[] = [];
     for (const n of activePage(s.doc).nodes) {
       if (!n.selected || !hasBand(n)) continue;
-      ids.push(n.id);
+      ids.push(`${n.id}\t${n.position.x}\t${n.position.y}\t${n.width ?? ''}\t${n.height ?? ''}`);
       if (ids.length > SELECTED_BANDS) return '';
     }
     return ids.join('\n');
   });
+  // A band marks a device at rest. While a drag is in flight the document
+  // still has the devices where they were, so none is drawn until the drop.
+  const dragging = useDragOverlay((s) => s.moved !== null);
 
   const nodesNow = useCallback(() => flowStore.getState().nodes as TopoNode[], [flowStore]);
 
@@ -312,7 +318,15 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   // The stroke is the band: its middle sits between how far it reaches
   // inside the outline and how far outside.
   const inset = (BAND_INNER - BAND_OUTER) / 2 / k;
-  const selected = selectedKey ? selectedKey.split('\n') : [];
+  const selected = selectedKey && !dragging ? selectedKey.split('\n').map((l) => l.split('\t')[0]!) : [];
+  // Where a selected device stands is the document's: the canvas's own
+  // copy can still be a frame behind a move.
+  const page = selected.length > 0 ? activePage(useStore.getState().doc).nodes : [];
+  const atRest = (id: string): TopoNode | undefined => {
+    const n = byId(id);
+    const d = page.find((x) => x.id === id);
+    return n && d ? { ...n, position: d.position, width: d.width, height: d.height } : n;
+  };
   const hovered = hover ? byId(hover) : undefined;
   const from = ghost ? byId(ghost.from) : undefined;
   const grips = hovered && !ghost ? deviceEnds(hovered.id) : [];
@@ -326,7 +340,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
         {selected
           .filter((id) => id !== hover)
           .map((id) => {
-            const n = byId(id);
+            const n = atRest(id);
             return n ? <BandShape key={id} s={shapeOf(n)} inset={inset} id={id} className="cv-link-band is-selected" /> : null;
           })}
         {from && from.id !== hover && <BandShape s={shapeOf(from)} inset={inset} id={from.id} className="cv-link-band is-from" />}
