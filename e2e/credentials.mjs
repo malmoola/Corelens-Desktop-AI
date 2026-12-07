@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/credentials.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -365,6 +365,7 @@ const settings = async () => {
 };
 
 await settings();
+await openSettingsSection(page, "credentials");
 const mine = page.locator('[data-region="project-credentials"]');
 check("this project's Settings lists the login it uses",
   /CORE-SW1|netadmin/.test(await mine.textContent()), (await mine.textContent()).slice(0, 200));
@@ -372,6 +373,7 @@ check("this project's Settings lists the login it uses",
 // A project keeps several logins. Save one for the project; a place
 // for the next appears, and the first stays.
 {
+  await openSettingsSection(page, "logins");
   const logins = page.locator('[data-region="project-logins"]');
   const first = logins.locator('.cv-cred-override[data-kind="ssh"]').first();
   await field(first, "Username").fill("backup-reader");
@@ -396,6 +398,7 @@ await settle(page);
 await page.locator(".cv-project-open", { hasText: "Other" }).first().click();
 await settle(page);
 await settings();
+await openSettingsSection(page, "credentials");
 
 const theirs = await page.locator('[data-region="project-credentials"]').textContent();
 check("another project does not show the first one's logins",

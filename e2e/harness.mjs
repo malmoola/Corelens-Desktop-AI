@@ -288,3 +288,10 @@ export async function recordStore(page, pick) {
   }, pick.toString());
   return () => page.evaluate((k) => window.__cvRecorded[k], key);
 }
+
+/** Shows one section of the Settings open on the page (`ai`, `licence`,
+ *  `sftp`…): Settings shows one section at a time, picked in its list. */
+export async function openSettingsSection(page, id) {
+  await page.locator(`.cv-settings-nav-item[data-section="${id}"]`).click();
+  await settle(page);
+}

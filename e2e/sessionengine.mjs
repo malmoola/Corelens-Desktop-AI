@@ -78,6 +78,7 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 await page.goto(URL, { waitUntil: "networkidle" });
 await page.waitForTimeout(500);
 await page.locator('[data-action="app-settings"]').click();
+await page.locator('.cv-settings-nav-item[data-section="engines"]').click();
 await page.waitForTimeout(600);
 
 // No start-up variable and the switch off, the default: the section is
@@ -159,6 +160,7 @@ check("and the choice made is kept, not forgotten", await page.evaluate(() => wi
 await page.evaluate(() => localStorage.setItem("harness.variable", "rust"));
 await page.reload({ waitUntil: "networkidle" });
 await page.locator('[data-action="app-settings"]').click();
+await page.locator('.cv-settings-nav-item[data-section="engines"]').click();
 await section.locator('[data-hint="engine-switch-variable"]').waitFor();
 check("set by the start-up variable, the switch shows on and says so", (await engineSwitch.isChecked()) && (await engineSwitch.isDisabled()) && /CORELENS_SESSION_ENGINE=rust/.test(await section.locator('[data-hint="engine-switch-variable"]').innerText()));
 check("and every OS is on the Rust engine", (await section.locator('[data-hint="engines-environment"]').count()) === 1 && (await section.locator('tr[data-engine="rust"]').count()) === 3);

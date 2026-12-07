@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/shared.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -173,6 +173,7 @@ check("no banner: nobody else has it open", (await banner.count()) === 0);
 // ------------------------------------------------------------ settings
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "folders");
 const appShared = page.locator('[data-region="shared-settings"]');
 check("a project's Settings leaves the shared projects folder to the application's", (await appShared.count()) === 0);
 const copy = page.locator('[data-region="shared-copy"]');
@@ -191,6 +192,7 @@ await st(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "shared");
 check("the start screen's Settings has the shared projects folder", (await appShared.count()) === 1 && (await appShared.locator("code").textContent()) === ROOT);
 check("and says what never goes there", /Saved logins never go there/.test(await appShared.innerText()));
 await page.locator('[data-action="app-settings"]').click();

@@ -3,7 +3,7 @@
 // reason), the command log with status, duration and rows, a kept reply,
 // and the tables a run filled. Stubbed backend. Invented names and
 // documentation addresses.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -374,6 +374,7 @@ const openCollect = async () => {
 const toSettings = async () => {
   await page.evaluate(() => window.__cvStore.getState().closeProject());
   await page.locator('[data-action="app-settings"]').click();
+  await openSettingsSection(page, "engines");
   await engineSwitch.waitFor();
 };
 await page.evaluate(() => { window.__enginesOn = false; });

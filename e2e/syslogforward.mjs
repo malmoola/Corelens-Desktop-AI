@@ -7,7 +7,7 @@
 // off with the reason. The stub answers as Rust does and records
 // every message the page sends. Invented names and documentation addresses
 // only.
-import { chromium, settle, until } from "./harness.mjs";
+import { chromium, settle, until, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -83,6 +83,7 @@ const nextRead = async () => {
 // ------------------------------------------------- the start screen has none
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "audit");
 check("the start screen's Settings → Audit has no forwarding: it is set per project", (await page.locator('[data-region="audit-forward"]').count()) === 0);
 check("and nothing about forwarding was asked", (await sent("forward_status")).length === 0);
 await page.locator('[data-action="app-settings"]').click();
@@ -93,6 +94,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "audit");
 const part = page.locator('[data-region="audit"] [data-region="audit-forward"]');
 check("a project's Settings → Audit has forwarding", (await part.count()) === 1);
 const words = await part.innerText();

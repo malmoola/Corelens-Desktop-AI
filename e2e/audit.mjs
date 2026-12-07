@@ -12,7 +12,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/audit.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -118,6 +118,7 @@ const last = async (cmd) => (await sent(cmd)).at(-1);
 // ------------------------------------------------- the start screen
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "audit");
 const audit = page.locator('[data-region="audit"]');
 check("the application's Settings lists Audit in its sections", (await page.locator(".cv-settings-nav-item", { hasText: /^Audit$/ }).count()) === 1);
 check("and has the Audit section", (await audit.count()) === 1 && (await audit.getAttribute("data-scope")) === "app");
@@ -213,6 +214,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "audit");
 const inner = page.locator('[data-region="audit"]');
 check("a project's Settings has Audit too", (await inner.count()) === 1 && (await page.locator(".cv-settings-nav-item", { hasText: /^Audit$/ }).count()) === 1);
 check("starting at the project, with three scopes", (await inner.getAttribute("data-scope")) === "project"

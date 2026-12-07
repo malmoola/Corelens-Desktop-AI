@@ -7,7 +7,7 @@
 // a medium-risk one with a tick, approve, deny, a rollback planned after a failed verification, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -453,6 +453,7 @@ await page.evaluate((s) => { window.__settings = s; }, settings(false));
 // Inside the project, its own: the change record and its chat.
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 const mine = page.locator('[data-region="ai-project"]');
 for (const region of ["ai-documents", "ai-mcp-activity", "ai-changes", "ai-project-chat"]) {
   check(`a project's Settings → AI in this project has its ${region} part`, (await mine.locator(`[data-region="${region}"]`).count()) === 1);
@@ -467,6 +468,7 @@ await page.evaluate(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "ai");
 const ai = page.locator('[data-region="ai"]');
 for (const region of ["ai-chat-settings", "ai-providers", "ai-documents", "ai-mcp", "ai-retention"]) {
   check(`the start screen's Settings → AI has its ${region} part`, (await ai.locator(`[data-region="${region}"]`).count()) === 1);

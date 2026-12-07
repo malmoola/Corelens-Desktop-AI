@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { readStamp } from '../lib/workspaces';
 import { ImportWorkspaceDialog } from './Workspaces';
+import { useSettingsSection } from './settingsSection';
 
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -118,6 +119,7 @@ export function SharedProjectsSection() {
 
 /** Settings → Application: the company folder, chosen once. */
 export function SharedSettings() {
+  const section = useSettingsSection();
   const folder = useStore((s) => s.settings.sharedProjectsFolder);
   const [problem, setProblem] = useState<string | null>(null);
   const act = (run: () => Promise<unknown>) => {
@@ -125,7 +127,7 @@ export function SharedSettings() {
     void run().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
   return (
-    <section id="settings-shared" data-settings-section="shared" className="cv-settings-block" data-region="shared-settings">
+    <section {...section('shared')} className="cv-settings-block" data-region="shared-settings">
       <h2>{t('settings.section.shared')}</h2>
       {!isDesktop ? (
         <p className="cv-help">{t('shared.needsApp')}</p>

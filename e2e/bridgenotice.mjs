@@ -2,7 +2,7 @@
 // assistants in: the notice names those workspaces, each can be kept out
 // from it, and Got it puts it away. The stub stands in for the backend and
 // records every message the page sends. Invented names only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 
@@ -63,6 +63,7 @@ await page.goto(URL, { waitUntil: "networkidle" });
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "ai");
 
 const notice = page.locator('[data-region="mcp-allowed-notice"]');
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);

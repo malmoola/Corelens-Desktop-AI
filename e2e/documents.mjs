@@ -6,7 +6,7 @@
 // and the chat's Runbooks list (no folder, a runbook's Parts with their
 // progress, Start and Continue asking the chat, Start over, nothing sent
 // while a turn runs). Invented names and documentation-range addresses only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -108,6 +108,7 @@ await settle(page);
 // ------------------------------------------------- Settings → AI → Documents
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 const docs = page.locator('[data-region="ai-documents"]');
 check("a project's Settings → AI in this project has a Documents part", (await docs.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-documents"]').count()) === 1);
 check("it has the project's folder and its workspace's, side by side", (await docs.locator('[data-region="docs-folder-project"]').count()) === 1 && (await docs.locator('[data-region="docs-folder-library"]').count()) === 1 && /workspace/.test(await docs.locator('[data-region="docs-folder-library"]').innerText()));
@@ -168,6 +169,7 @@ check("the list is read again when a turn ends, since the chat records steps", (
 // ------------------------------------------------- the workspace's folder, inside the project
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 const lib = page.locator('[data-region="ai-project"] [data-region="ai-documents"]');
 const chosen = (await sent("library_folder_set")).length;
 await page.evaluate(() => { window.__pick = null; });
@@ -186,6 +188,7 @@ await page.evaluate(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "ai");
 const app = page.locator('[data-region="ai"] [data-region="ai-documents"]');
 check("the start screen's Settings → AI has no documents folder and says it belongs to a workspace", (await app.locator('[data-region="docs-folder-library"]').count()) === 0 && (await app.locator('[data-region="docs-folder-project"]').count()) === 0 && /belongs to a workspace/.test(await app.locator('[data-hint="docs-per-workspace"]').innerText()));
 

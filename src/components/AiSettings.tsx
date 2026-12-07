@@ -10,6 +10,7 @@ import { modelChoices } from '../lib/aiModels';
 import { onPrivacyChanged, UNASSIGNED, workspaceOf, workspacePrivacy, type Workspace, type WorkspaceKey, type WorkspaceSettings } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
+import { useSettingsSection } from './settingsSection';
 
 /**
  * AI's settings, in two places. The application's (`app`, on the start
@@ -19,6 +20,7 @@ import { LiveSessionSetup } from './Investigations';
  * session and investigations, its change record, and clearing its chat.
  */
 export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
+  const section = useSettingsSection();
   // One copy of the settings and of the models each provider listed, so the
   // chat's model and the provider's model are the same choice wherever it
   // is made.
@@ -26,7 +28,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
   const [listed, setListed] = useState<Partial<Record<AiProviderId, AiModel[]>>>({});
   if (scope === 'project') {
     return (
-      <section id="settings-aiproject" data-settings-section="aiproject" className="cv-settings-block" data-region="ai-project">
+      <section {...section('aiproject')} className="cv-settings-block" data-region="ai-project">
         <h2>{t('settings.aiProject')}</h2>
         <WorkspacePrivacySection />
         <DocumentsSection />
@@ -38,7 +40,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
     );
   }
   return (
-    <section id="settings-ai" data-settings-section="ai" className="cv-settings-block" data-region="ai">
+    <section {...section('ai')} className="cv-settings-block" data-region="ai">
       <h2>{t('settings.ai')}</h2>
       <ChatSection ai={shared} listed={listed} />
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />

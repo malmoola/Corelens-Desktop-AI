@@ -2170,6 +2170,9 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-settings-banner { margin: 0; padding: 0.46153846rem 0.76923077rem; background: var(--notice-bg); border: 1px solid var(--notice-line); border-radius: var(--radius); color: var(--notice-text); font-size: var(--text-sm); }
 .cv-settings-block { display: flex; flex-direction: column; gap: 0.61538462rem; padding: 1.23076923rem 0 0.61538462rem; border-top: 1px solid var(--line); margin-top: 0.61538462rem; }
 .cv-settings-group > .cv-settings-block:first-of-type { border-top: 0; margin-top: 0; padding-top: 0.30769231rem; }
+/* One section at a time: the others wait out of sight, and the one shown has no rule above it. */
+.cv-settings-block[hidden] { display: none; }
+.cv-settings-block[role="tabpanel"] { border-top: 0; margin-top: 0; padding-top: 0.30769231rem; }
 /* Controls at a reading width: a text field twenty rem, a select to its words. */
 /* A field in a column stack is as tall as its content: the general rule's
    flex-basis is a width in a row, and was a height here — the empty bands. */

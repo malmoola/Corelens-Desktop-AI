@@ -8,7 +8,7 @@
 // offers that project's chain to save first. The stub answers as Rust does
 // and records every message the page sends. Invented names and obviously
 // fake fingerprints only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -93,6 +93,7 @@ const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd ==
 // ------------------------------------------------- the application's chain, on the start screen
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "audit");
 let ledger = page.locator('[data-region="audit"] [data-region="ai-ledger"]');
 check("the start screen's Settings → Audit has the ledger", (await ledger.count()) === 1);
 check("and Settings → AI no longer does", (await page.locator('[data-region="ai"] [data-region="ai-ledger"]').count()) === 0);
@@ -148,6 +149,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "audit");
 ledger = page.locator('[data-region="audit"] [data-region="ai-ledger"]');
 check("a project's Settings → Audit has the ledger as well", (await ledger.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-ledger"]').count()) === 0);
 await ledger.locator('[data-action="ledger-verify"]').click();
@@ -176,6 +178,7 @@ check("a gap whose record no pinned key signed is not intact, and says why",
 await page.evaluate(() => { window.__gap = false; });
 
 // Clear empties the activity list only, and says the ledger keeps the calls.
+await openSettingsSection(page, "aiproject");
 const activity = page.locator('[data-region="ai-project"] [data-region="ai-mcp-activity"]');
 await activity.locator('[data-action="ai-refresh"]').click();
 await settle(page);
@@ -190,6 +193,7 @@ const cleared = await sent("mcp_clear_activity");
 check("and clears the open project's list", cleared.length === 1 && cleared[0].args.allProjects === false, JSON.stringify(cleared));
 
 // A key that is not the one the chain was signed with.
+await openSettingsSection(page, "audit");
 await ledger.locator('[data-field="ledger-key"]').fill(OTHER.toUpperCase().match(/.{4}/g).join(" "));
 await ledger.locator('[data-field="ledger-key"]').press("Enter");
 await settle(page);

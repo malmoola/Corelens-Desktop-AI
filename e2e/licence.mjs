@@ -9,7 +9,7 @@
 // computer is refused with that reason. The state itself is worked out in
 // Rust; the stub stands in for it. Invented customers, licence ids and
 // request codes only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -81,6 +81,7 @@ const open = async (view, loads = null, width = 1500) => {
 const openSettings = async (page) => {
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
+  await openSettingsSection(page, "licence");
 };
 
 // ------------------------------------------------------------ the trial

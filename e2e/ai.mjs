@@ -4,7 +4,7 @@
 // status strip naming the tool while a call runs. The stub stands in for
 // the backend and records every message the page sends. Invented names and
 // documentation-range addresses only.
-import { chromium, recordTexts, settle } from "./harness.mjs";
+import { chromium, recordTexts, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -114,6 +114,7 @@ await settle(page);
 // The application's settings are on the start screen, before any project.
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "ai");
 
 const ai = page.locator('[data-region="ai"]');
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
@@ -191,6 +192,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 const mine = page.locator('[data-region="ai-project"]');
 check("a project's Settings has AI in this project, and not the application's AI", (await mine.count()) === 1 && (await ai.count()) === 0 && (await page.locator('[data-field="mcp-enabled"]').count()) === 0);
 const rows = mine.locator('[data-region="ai-activity"] li');
@@ -247,6 +249,7 @@ await page.evaluate(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "ai");
 await ai.locator('[data-field="mcp-enabled"]').uncheck();
 await settle(page);
 const off = await sent("mcp_set_enabled");
@@ -276,6 +279,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 const wsBox = page.locator('[data-region="ai-workspace"]');
 const sign = page.locator('[data-region="workspace-sign"]');
 const signState = async () => ((await sign.count()) === 1 ? await sign.getAttribute("data-state") : "none");
@@ -309,6 +313,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 check("the top bar shows the other workspace's own state: assistants kept out", (await signState()) === "assistantsOut", await signState());
 check("a project in another workspace shows that workspace's own state", /This workspace: Other Org/.test(await wsBox.innerText()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
 
@@ -320,6 +325,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 check("while this computer's local only is on, the workspace's controls are held and say why",
   (await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && (await wsBox.locator('[data-field="ws-local-only"]').isDisabled()) && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isDisabled())
   && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "app", await wsBox.innerText());
@@ -331,6 +337,7 @@ await page.evaluate(() => window.__cvStore.getState().closeProject());
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
+await openSettingsSection(page, "ai");
 const every = page.locator('[data-region="ai-every-workspace"]');
 const wsRow = (id) => every.locator(`tr[data-workspace="${id}"]`);
 check("the application's Settings lists every workspace with its two switches",
@@ -376,6 +383,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "aiproject");
 check("a project of Other Org shows the switches set on the start screen, and the top bar says local only",
   /This workspace: Other Org/.test(await wsBox.innerText()) && (await wsBox.locator('[data-field="ws-local-only"]').isChecked())
   && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "workspace" && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked())

@@ -906,7 +906,8 @@ interface Store {
   importAsSeparateProject: (pkg: ProjectPackageFile) => Promise<void>;
   takePendingImport: () => ProjectPackageFile | null;
   /** The application's settings on the start screen: closed, or open at a
-   *  section (`''` for the top). Only ever shown with no project open. */
+   *  section (`''` for the one last chosen, or the first). Only ever shown
+   *  with no project open. */
   appSettings: string | null;
   setAppSettings: (section: string | null) => void;
   /** A newer release, from inside a project: the project is saved and

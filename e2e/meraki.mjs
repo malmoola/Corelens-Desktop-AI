@@ -11,7 +11,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/meraki.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -184,6 +184,7 @@ await settle(page);
 // Settings, on the rail — where a user would look for it.
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
+await openSettingsSection(page, "meraki");
 
 const meraki = page.locator(".cv-meraki");
 check("Meraki is on the Settings screen", (await meraki.count()) === 1);
