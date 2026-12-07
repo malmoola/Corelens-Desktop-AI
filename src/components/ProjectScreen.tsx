@@ -86,6 +86,10 @@ export function ProjectScreen() {
   // is one besides Unassigned; the rail can narrow the list to one.
   const wsTree = useStore((s) => s.workspaceTree);
   const [wsHere, setWsHere] = useState<string | null>(null);
+  // The rail shows the chosen look only on a filter the person chose: a
+  // default (all) is current for aria-current but not marked until picked.
+  const [allProjectsPicked, setAllProjectsPicked] = useState(false);
+  const [allWorkspacesPicked, setAllWorkspacesPicked] = useState(false);
   const grouped = wsTree.workspaces.length > 1;
   const wsById = (id: string) => wsTree.workspaces.find((w) => w.id === id) ?? wsTree.workspaces[0]!;
   const wsNameOf = (projectId: string) => workspaceLabel(wsById(workspaceOf(wsTree, projectId)));
@@ -515,9 +519,10 @@ export function ProjectScreen() {
         {!firstRun && (
         <div className="cv-proj">
         <aside className="cv-proj-side" aria-label={t('projectScreen.folders')} data-region="project-folders">
-          <button type="button" className={`cv-proj-side-item${!showArchived && here === null ? ' is-current' : ''}`}
+          <span className="cv-proj-side-heading">{t('projectScreen.folders')}</span>
+          <button type="button" className={`cv-proj-side-item${!showArchived && here === null && allProjectsPicked ? ' is-current' : ''}`}
             aria-current={!showArchived && here === null ? 'true' : undefined}
-            onClick={() => { setShowArchived(false); setHere(null); }}>
+            onClick={() => { setShowArchived(false); setHere(null); setAllProjectsPicked(true); }}>
             <span>{t('projectScreen.allProjects')}</span>
             <span className="cv-proj-side-count">{live.length}</span>
           </button>
@@ -542,9 +547,9 @@ export function ProjectScreen() {
           <div className="cv-proj-side-group" role="group" aria-label={t('workspaces.title')} data-region="project-workspaces">
             <span className="cv-proj-side-heading">{t('workspaces.title')}</span>
             {grouped && (
-              <button type="button" className={`cv-proj-side-item${wsHere === null ? ' is-current' : ''}`}
+              <button type="button" className={`cv-proj-side-item${wsHere === null && allWorkspacesPicked ? ' is-current' : ''}`}
                 aria-current={wsHere === null ? 'true' : undefined} data-workspace=""
-                onClick={() => setWsHere(null)}>
+                onClick={() => { setWsHere(null); setAllWorkspacesPicked(true); }}>
                 <span>{t('workspaces.all')}</span>
               </button>
             )}
@@ -552,7 +557,7 @@ export function ProjectScreen() {
               <button key={w.id} type="button" className={`cv-proj-side-item${wsHere === w.id ? ' is-current' : ''}`}
                 aria-current={wsHere === w.id ? 'true' : undefined} data-workspace={w.id}
                 title={w.unassigned ? t('workspaces.unassignedHint') : undefined}
-                onClick={() => setWsHere(wsHere === w.id ? null : w.id)}>
+                onClick={() => { setWsHere(wsHere === w.id ? null : w.id); setAllWorkspacesPicked(false); }}>
                 <span>{workspaceLabel(w)}</span>
                 <span className="cv-proj-side-count">{wsCounts[w.id] ?? 0}</span>
               </button>
