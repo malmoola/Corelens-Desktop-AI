@@ -6,7 +6,10 @@
 // canvas as a thin line, or a dot where it was short, until the app restarts.
 // And a link's end dragged round a device: a gesture the system takes over
 // ends in `pointercancel`, not `pointerup`, and the end, its port dots and its
-// snap ring must not go on following the pointer.
+// snap ring must not go on following the pointer. A selected device's band
+// is drawn where the device is, not where a drag picked it up. And the box
+// drawn on empty canvas to select goes when its press is cancelled or the
+// window loses the pointer.
 import { chromium, frames, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -27,7 +30,8 @@ const project = {
   meta: { id: "gd", name: "Guides", customer: "", site: "", ticket: "", engineer: "", description: "", createdAt: NOW, updatedAt: NOW, archived: false },
   documentVersion: 1,
   document: {
-    nodes: [dev("a", "ANCHOR-A", 0, 0), dev("b", "ANCHOR-B", 300, 0), dev("m", "MOVER", 600, 160)],
+    nodes: [dev("a", "ANCHOR-A", 0, 0), dev("b", "ANCHOR-B", 300, 0), dev("m", "MOVER", 600, 160),
+      { id: "memo", type: "note", position: { x: 150, y: 160 }, width: 76, height: 40, data: { title: "", body: "memo", variant: "sticky", fontSize: 12 } }],
     edges: [{
       id: "e1", source: "a", target: "b", sourceHandle: "b", targetHandle: "t", type: "live",
       data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType: "straight", direction: "none", width: 2, color: "#7c8fa3", enabled: true, maintenance: false, lineStyle: "solid", healthRule: { type: "manual", manualStatus: "unknown" } },
@@ -169,6 +173,92 @@ async function touchIntoLine() {
   await settle(page);
 }
 
+// --- a drag that lines up and spaces evenly at once -------------------------
+// A note shorter than the devices in the row, put with its middle level with
+// theirs and as far after the last as that one is from the one before, is
+// given two lines on one axis: the middle it lines up with and the one that
+// says the gaps are equal. Both run from the row's first device: the same
+// line, drawn twice, and none of either may be left behind.
+{
+  const a = await named("ANCHOR-A").boundingBox();
+  const b = await named("ANCHOR-B").boundingBox();
+  // The row: the anchors, and the device the drags above put in line with
+  // them.
+  const last = await named("MOVER").boundingBox();
+  const s = await named("memo").boundingBox();
+  const goal = () => ({ x: last.x + last.width + (last.x - (b.x + b.width)), y: a.y + a.height / 2 - s.height / 2 });
+  let at = [s.x + s.width / 2, s.y + s.height / 2];
+  await page.mouse.move(at[0], at[1]);
+  await page.mouse.down();
+  at = [goal().x + s.width / 2 + 20, goal().y + s.height / 2 + 40];
+  await page.mouse.move(at[0], at[1], { steps: 12 });
+  // Measured and corrected: the device trails the pointer by the drag's
+  // threshold.
+  for (let i = 0; i < 8; i++) {
+    await settle(page);
+    const now = await named("memo").boundingBox();
+    const dx = goal().x + 1 - now.x;
+    const dy = goal().y + 1 - now.y;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) break;
+    at = [at[0] + dx, at[1] + dy];
+    await page.mouse.move(at[0], at[1], { steps: 2 });
+  }
+  await settle(page);
+  const lines = () => page.locator(".cv-guide.is-horizontal").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().y)));
+  const level = Math.round(a.y + a.height / 2);
+  const held = await lines();
+  check("in line and evenly spaced, the line shows through the middles", held.length >= 1 && held.every((y) => Math.abs(y - level) <= 1), JSON.stringify({ held, level }));
+  // On a little, out of line, and back: the lines drawn change as it goes.
+  for (const dy of [4, 12, 4, 0]) {
+    await page.mouse.move(at[0] + dy, at[1] + dy, { steps: 2 });
+    await settle(page);
+  }
+  await page.mouse.up();
+  await settle(page);
+  check("and none is left when the mouse is let go", (await guides()) === 0, `${await guides()} left: ${JSON.stringify(await lines())}`);
+  // The note back where it was, and the diagram fitted to the window again,
+  // for what follows.
+  await page.keyboard.press("Control+z");
+  await page.evaluate(() => window.__cvStore.getState().requestFit());
+  await settle(page);
+}
+
+// --- Escape, and a cancelled gesture, while a device is held -----------------
+for (const how of ["Escape", "pointercancel"]) {
+  const anchor = await named("ANCHOR-B").boundingBox();
+  const m = await named("MOVER").boundingBox();
+  await page.mouse.move(m.x + m.width / 2, m.y + m.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(m.x + m.width / 2 - 10, anchor.y + anchor.height / 2 + 140, { steps: 10 });
+  let py = anchor.y + anchor.height / 2 + 2;
+  await page.mouse.move(m.x + m.width / 2 - 30, py, { steps: 12 });
+  await settle(page);
+  // Measured and corrected until the device is level with the anchors.
+  for (let i = 0; i < 6 && (await guides()) === 0; i++) {
+    const dy = anchor.y - (await named("MOVER").boundingBox()).y;
+    if (Math.abs(dy) < 1) break;
+    py += dy;
+    await page.mouse.move(m.x + m.width / 2 - 30, py, { steps: 2 });
+    await settle(page);
+  }
+  check(`${how}: a guide shows on a mouse drag`, (await guides()) >= 1, `${await guides()}`);
+  if (how === "Escape") await page.keyboard.press("Escape");
+  else await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1, pointerType: "mouse" })));
+  await settle(page);
+  check(`${how}: the guides go`, (await guides()) === 0, `${await guides()} left`);
+  if (how === "pointercancel") {
+    // Nobody is holding the device any more: no guide is drawn for it again.
+    await page.mouse.move(m.x + m.width / 2 - 32, py, { steps: 3 });
+    await settle(page);
+    check(`${how}: …and are not drawn again as the pointer moves`, (await guides()) === 0, `${await guides()} left`);
+  }
+  await page.mouse.up();
+  await settle(page);
+  check(`${how}: no guide is left once the button comes up`, (await guides()) === 0, `${await guides()} left`);
+}
+await page.evaluate(() => window.__cvStore.getState().requestFit());
+await settle(page);
+
 // --- a link's end, its drag cancelled -----------------------------------------
 {
   // Clicked where the link itself is on top. A forced click at its middle
@@ -258,6 +348,136 @@ async function touchIntoLine() {
     check("let go on empty canvas, nothing is made", (await edges()) === n0);
     check("…and the line and the bands are gone", (await drawn()) === 0, `${await drawn()} left`);
   }
+}
+
+// --- a selected device's band, once it has been dragged -----------------------
+// A selected device shows a faint band round it. It belongs to the device at
+// rest: one drawn where the device was before a drag, a nudge or an arrange,
+// is a ring of nothing left on the canvas.
+/** Selection bands drawn away from the device they belong to. */
+const strayBands = () => page.evaluate(() => [...document.querySelectorAll(".cv-link-band.is-selected")].filter((b) => {
+  const r = b.getBoundingClientRect();
+  const d = document.querySelector(`.react-flow__node[data-id="${CSS.escape(b.getAttribute("data-node"))}"]`)?.getBoundingClientRect();
+  return !d || Math.abs(r.x + r.width / 2 - (d.x + d.width / 2)) > 2 || Math.abs(r.y + r.height / 2 - (d.y + d.height / 2)) > 2;
+}).length);
+/** How many pixels of two screenshots of one region differ. */
+const differing = (a, b) => page.evaluate(async ([a, b]) => {
+  const read = async (data) => {
+    const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+    const cv = new OffscreenCanvas(bmp.width, bmp.height);
+    const cx = cv.getContext("2d");
+    cx.drawImage(bmp, 0, 0);
+    return cx.getImageData(0, 0, bmp.width, bmp.height).data;
+  };
+  const [p, q] = [await read(a), await read(b)];
+  let n = 0;
+  for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 12) n++;
+  return n;
+}, [a.toString("base64"), b.toString("base64")]);
+const selectNone = () => page.evaluate(() => window.__cvStore.getState().selectNone());
+const pane = () => page.locator(".react-flow__pane").boundingBox();
+/** Takes `label` by its middle and moves it down by `dy`, still held. */
+async function holdAndMove(label, dy) {
+  const m = await named(label).boundingBox();
+  await page.mouse.move(m.x + m.width / 2, m.y + m.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(m.x + m.width / 2 + 7, m.y + m.height / 2 + dy, { steps: 12 });
+  await settle(page);
+}
+{
+  await selectNone();
+  await page.evaluate(() => window.__cvStore.getState().requestFit());
+  await settle(page);
+  await named("MOVER").click();
+  await page.mouse.move(20, 600);
+  await settle(page);
+  const band = page.locator('.cv-link-band.is-selected[data-node="m"]');
+  check("a selected device shows its band", (await band.count()) === 1, `${await band.count()}`);
+  const r = await band.boundingBox();
+  const was = { x: r.x - 8, y: r.y - 8, width: r.width + 16, height: r.height + 16 };
+  const room = await pane();
+  const m = await named("MOVER").boundingBox();
+  await holdAndMove("MOVER", Math.min(220, room.y + room.height - 40 - (m.y + m.height)));
+  check("while the device is held, no band is drawn away from it", (await strayBands()) === 0, `${await strayBands()}`);
+  await page.mouse.up();
+  await page.mouse.move(20, 600);
+  await settle(page);
+  check("once it is put down, no band is drawn away from it", (await strayBands()) === 0, `${await strayBands()}`);
+  // Read from the pixels: where the device was looks the same as once
+  // nothing at all is selected.
+  const dropped = await page.screenshot({ clip: was });
+  await selectNone();
+  await settle(page);
+  const clean = await page.screenshot({ clip: was });
+  const n = await differing(dropped, clean);
+  check("…and nothing is painted where it was", n === 0, `${n} pixels differ`);
+}
+{
+  // Two selected devices dragged as one.
+  await named("ANCHOR-B").click();
+  await page.keyboard.down("Control");
+  await named("MOVER").click();
+  await page.keyboard.up("Control");
+  await page.mouse.move(20, 600);
+  await settle(page);
+  check("two selected devices show their bands", (await page.locator(".cv-link-band.is-selected").count()) === 2);
+  await holdAndMove("MOVER", -90);
+  check("while two are held, no band is drawn away from them", (await strayBands()) === 0, `${await strayBands()}`);
+  await page.mouse.up();
+  await page.mouse.move(20, 600);
+  await settle(page);
+  check("once they are put down, no band is drawn away from them", (await strayBands()) === 0, `${await strayBands()}`);
+  // Moved by the keyboard: the band goes with the device.
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await settle(page);
+  check("nudged with the keyboard, no band is drawn away from them", (await strayBands()) === 0, `${await strayBands()}`);
+  await selectNone();
+  await settle(page);
+}
+
+// --- a selection box whose drag ends without the button coming up -----------
+// The box drawn on empty canvas to catch devices goes when the press is
+// over: a gesture the system takes over ends in `pointercancel`, and a
+// button let go in another window never comes up here at all.
+for (const how of ["pointercancel", "blur"]) {
+  const room = await pane();
+  const from = { x: room.x + 30, y: room.y + room.height - 150 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 160, from.y + 90, { steps: 10 });
+  await settle(page);
+  const lasso = () => page.locator(".react-flow__selection").count();
+  check(`${how}: a selection box is drawn while the button is held`, (await lasso()) === 1, `${await lasso()}`);
+  // Taken to the canvas's edge, the box scrolls the diagram along on every
+  // frame for as long as it is held.
+  const scrolled = () => page.evaluate(() => getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
+  const still = await scrolled();
+  await page.mouse.move(room.x + room.width - 5, from.y + 90, { steps: 4 });
+  const moving = await until(scrolled, (t) => t !== still);
+  check(`${how}: held at the edge, the box scrolls the diagram`, moving !== still, moving);
+  if (how === "pointercancel") {
+    await page.locator(".react-flow__pane").dispatchEvent("pointercancel", { bubbles: true, pointerId: 1, pointerType: "mouse", isPrimary: true });
+  } else {
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  }
+  // Read over frames drawn since: a diagram scrolling by itself never
+  // comes to rest.
+  await frames(page, 3);
+  const then = await scrolled();
+  await frames(page, 30);
+  check(`${how}: the diagram stops scrolling with the box gone`, (await scrolled()) === then, `${then} -> ${await scrolled()}`);
+  // Back from the edge, where nothing scrolls whatever is still held.
+  await page.mouse.move(from.x + 160, from.y + 90, { steps: 4 });
+  await settle(page);
+  check(`${how}: the selection box is gone`, (await lasso()) === 0, `${await lasso()} left`);
+  await page.mouse.move(from.x + 260, from.y + 40, { steps: 4 });
+  await settle(page);
+  check(`${how}: …and does not follow the pointer after`, (await lasso()) === 0, `${await lasso()} left`);
+  await page.mouse.up();
+  await settle(page);
+  await selectNone();
+  await settle(page);
 }
 
 // --- nothing drawn as a dot ------------------------------------------------

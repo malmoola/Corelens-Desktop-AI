@@ -214,9 +214,13 @@ export const AlignmentGuides = memo(function AlignmentGuides() {
   return (
     <ViewportPortal>
       {/* A guide shorter than a device is a dot, not a line to align to. */}
-      {guides.filter((g) => g.to - g.from >= 4).map((g) => (
+      {/* Keyed by place in the list: two guides can be the same line (a
+          middle lined up with and an even gap ending on it), and two
+          children with one key were each left on the canvas after the
+          drag, a line nothing takes away. */}
+      {guides.filter((g) => g.to - g.from >= 4).map((g, i) => (
         <div
-          key={`${g.orientation}-${g.at}-${g.from}`}
+          key={i}
           className={`cv-guide is-${g.orientation}`}
           style={
             g.orientation === 'vertical'

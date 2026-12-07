@@ -428,15 +428,30 @@ export function Canvas() {
   // focus) would otherwise draw them again every frame.
   const guidesLive = useRef(false);
   useEffect(() => {
-    const clear = () => {
+    const clear = (e: Event) => {
       guidesLive.current = false;
       useDragOverlay.getState().showGuides([]);
+      // A selection box is ended by React Flow when the button comes up
+      // over the canvas, and on nothing else: a cancelled gesture, or a
+      // button let go in another window, left it drawn and following the
+      // pointer, and held at the canvas's edge, the diagram scrolling on by
+      // itself. So the button-up it is waiting for is given to it, and it
+      // ends the box, the scrolling and the selection the box made.
+      const { userSelectionRect, domNode } = rfStore.getState();
+      if (e.type !== 'pointerup' && userSelectionRect) {
+        const pane = domNode?.querySelector('.react-flow__pane');
+        pane?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, isPrimary: true, pointerType: 'mouse' }));
+        if (rfStore.getState().userSelectionRect) rfStore.setState({ userSelectionActive: false, userSelectionRect: null });
+      }
     };
     for (const ev of ['pointerup', 'pointercancel', 'blur'] as const) window.addEventListener(ev, clear);
     return () => {
       for (const ev of ['pointerup', 'pointercancel', 'blur'] as const) window.removeEventListener(ev, clear);
+      // The guides are kept outside the canvas: a canvas closed mid-drag
+      // does not leave them for the next one to draw.
+      useDragOverlay.getState().showGuides([]);
     };
-  }, []);
+  }, [rfStore]);
   /** The devices drawn now: the page's, less what a view, a fold or a
    *  filter has taken off it. Read by what selects (Ctrl+A, the lasso). */
   const drawnNow = useRef<ReadonlySet<string>>(new Set());
