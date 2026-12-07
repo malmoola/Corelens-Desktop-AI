@@ -786,6 +786,15 @@ signatures and the `latest.json` the app's update check reads. The Linux bundle 
 the AppImage in a container with no WebKit installed are in the workflow,
 switched off.
 
+Every pull request is also held to clippy for Windows, cross-checked on Linux, so code that only Unix tests use cannot stop a release's Windows run. To check it locally, with the MinGW toolchain installed (`gcc-mingw-w64-x86-64` on Debian and Ubuntu):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+```
+
+A script test that starts `bash` is skipped on Windows with `describe.skipIf(process.platform === 'win32')`, as `scripts/fmt-at-merge.test.mjs` and `scripts/bench-gate.test.mjs` are; Windows has no bash on its runners.
+
 ### Formatting
 
 The Rust code is kept in rustfmt's default style (`rustfmt.toml`). Run
