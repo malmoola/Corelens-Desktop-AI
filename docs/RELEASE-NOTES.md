@@ -2,6 +2,27 @@
 
 Newest first.
 
+## 2.24.7 — 2026-12-07
+
+Settings opens one section at a time, the project list marks only what you
+chose, and a drag leaves nothing behind on the diagram.
+
+**Changed**
+- **Settings shows one section at a time.** Choose a section in the list and
+  only that section is shown, instead of one long page. The section you
+  chose last is remembered on this computer, and buttons elsewhere that lead
+  to Settings (the licence, updates, AI) open the right section.
+- **The project screen's list marks only what you chose.** One selected
+  style, the same as in Settings, on the item actually chosen in each group.
+
+**Fixed**
+- **Alignment guides no longer stay on the diagram after a drag.** A device
+  lined up with a row and spaced from it at the same time could leave its
+  guide lines behind.
+- **Other things a drag left behind are cleared too:** a selected device's
+  outline left where the device had been, and a selection box left after a
+  press was cancelled or the window lost focus.
+
 ## 2.24.6 — 2026-12-06
 
 The Rust session engine can now be turned on from Settings.
