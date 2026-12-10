@@ -663,6 +663,7 @@ fn apply_snmp_fallback(
                     shadow: None,
                     engine: Some("snmp".into()),
                     finished_ms,
+                    stall: None,
                 };
                 let sr = corelens_collect::run::StepResult { step, outcome };
                 sink.event(RunEvent::Step(&sr));
@@ -907,31 +908,35 @@ fn write_device_log(dir: &Path, run: &DeviceRun, log: &[String], secrets: &[Stri
         out.push_str(&format!("  {l}\n"));
     }
     out.push_str("\ncommands: status, milliseconds, engine, command, error\n");
-    let mut line = |status: &str, ms: u64, engine: Option<&str>, cmd: &str, error: Option<&str>| {
+    let mut line = |cmd: &str, o: &corelens_collect::run::CommandOutcome| {
         out.push_str(&format!(
-            "  {status}\t{ms}\t{}\t{}\t{}\n",
-            engine.unwrap_or("-"),
+            "  {}\t{}\t{}\t{}\t{}\n",
+            o.status,
+            o.duration_ms,
+            o.engine.as_deref().unwrap_or("-"),
             clean(cmd),
-            error.map(clean).unwrap_or_default()
+            o.error.as_deref().map(clean).unwrap_or_default()
         ));
+        // Where a command that timed out was stuck, and the end of what
+        // it sent, its line breaks written as `\n` so it stays one line.
+        if let Some(stall) = &o.stall {
+            let tail = corelens_discover::support::redact(
+                &corelens_collect::scrub::scrub(&stall.tail),
+                secrets,
+            )
+            .trim_end()
+            .replace('\n', "\\n");
+            out.push_str(&format!(
+                "    stalled: {}\n    it ended: {tail}\n",
+                clean(&stall.summary())
+            ));
+        }
     };
     for p in &run.probes {
-        line(
-            &p.outcome.status,
-            p.outcome.duration_ms,
-            p.outcome.engine.as_deref(),
-            &p.cmd,
-            p.outcome.error.as_deref(),
-        );
+        line(&p.cmd, &p.outcome);
     }
     for r in &run.results {
-        line(
-            &r.outcome.status,
-            r.outcome.duration_ms,
-            r.outcome.engine.as_deref(),
-            &r.step.cmd,
-            r.outcome.error.as_deref(),
-        );
+        line(&r.step.cmd, &r.outcome);
     }
     let host_dir = dir.join(run.host.replace(['/', '\\', ':'], "-"));
     let _ = std::fs::create_dir_all(&host_dir);
@@ -3863,6 +3868,14 @@ mod tests {
                         duration_ms: 60_000,
                         engine: Some("rust".into()),
                         error: Some("timed out; the session is closed".into()),
+                        stall: Some(corelens_collect::run::Stall {
+                            phase: "prompt".into(),
+                            bytes: 120,
+                            quiet_ms: 59_000,
+                            tail: format!(
+                                "Gi1/0/1   1   0  up\nusername admin secret {secret}\n --More-- "
+                            ),
+                        }),
                         ..Default::default()
                     },
                 },
@@ -3873,6 +3886,19 @@ mod tests {
         super::persist_device(&state, "run-1", &run, Some(dir.path()), &[secret.into()]).unwrap();
         let text = std::fs::read_to_string(dir.path().join("192.0.2.1/device-log.txt")).unwrap();
         assert!(text.contains("stopped: timeout"), "{text}");
+        // Where the command was stuck and how its reply ended, masked.
+        assert!(
+            text.contains(
+                "    stalled: waited for the prompt; 120 bytes arrived, then nothing for 59000 ms\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "    it ended: Gi1/0/1   1   0  up\\nusername [value removed]\\n --More--\n"
+            ),
+            "{text}"
+        );
         assert!(
             text.contains("ok\t412\trust\tshow ip ospf neighbor"),
             "{text}"

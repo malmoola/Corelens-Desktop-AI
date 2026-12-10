@@ -27,8 +27,8 @@ use sha2::Sha256;
 use corelens_catalog::Catalog;
 
 use crate::run::{
-    is_server_kind, open_by_policy, settle, sidecar_parser, CommandOutcome, DeviceRun, RunOptions,
-    Target,
+    is_server_kind, open_by_policy, session_went, settle, sidecar_parser, CommandOutcome,
+    DeviceRun, RunOptions, Target,
 };
 use crate::scrub::scrub;
 use crate::session::{guarded_run, CollectorSession};
@@ -101,8 +101,8 @@ pub struct DeviceShadow {
     pub compared: usize,
     pub mismatches: Vec<Locator>,
     /// Why the second session ended before every command was compared: a
-    /// status word (`auth`, `host_key`, `timeout`, `engine`, …), never a
-    /// message, which could quote the device.
+    /// status word (`auth`, `host_key`, `timeout`, `connection`, `engine`,
+    /// …), never a message, which could quote the device.
     pub failure: Option<String>,
 }
 
@@ -321,9 +321,12 @@ pub async fn replay<S: CollectorSession>(
                 break;
             }
         };
+        // A timed-out command took the session with it, as does a
+        // connection the engine found dead.
         let timed_out = reply.status == "timeout";
+        let gone_with = session_went(&reply);
         let mut outcome: CommandOutcome = reply.into();
-        if !timed_out {
+        if !gone_with {
             settle(&mut outcome, step, catalog, &also, options);
         }
         if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
@@ -339,9 +342,10 @@ pub async fn replay<S: CollectorSession>(
         ) {
             out.mismatches.push(found);
         }
-        if timed_out {
-            // The command took the session with it, as it would a collection's.
-            out.failure = Some("timeout".into());
+        if gone_with {
+            // The command took the session with it, as it would a
+            // collection's: nothing after it is asked of a session that is gone.
+            out.failure = Some(if timed_out { "timeout" } else { "connection" }.into());
             return out;
         }
     }
@@ -499,5 +503,157 @@ mod tests {
             engine: Some("snmp".into()),
             ..Default::default()
         }));
+    }
+
+    /// The second engine as a device whose connection dies under the
+    /// second command: the first answers, the second says the connection
+    /// was lost and took the session with it, and the session is gone for
+    /// anything asked after it.
+    struct DiesOnSecond {
+        asked: Vec<String>,
+    }
+
+    impl CollectorSession for DiesOnSecond {
+        async fn open(
+            &mut self,
+            session: &str,
+            _host: &str,
+            _port: u16,
+            _os: &str,
+            _auth: &Auth,
+            _spec: &Value,
+            _connect_ms: u64,
+            _auth_ms: u64,
+            _known: Option<&str>,
+            _transport: &str,
+            _via: &[crate::run::ViaHop],
+        ) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                session: Some(session.into()),
+                ..Default::default()
+            })
+        }
+        async fn run(
+            &mut self,
+            _session: &str,
+            cmd: &crate::session::Allowed,
+            _parser: &str,
+            _also: &[String],
+            _timeout_ms: u64,
+        ) -> Result<crate::sidecar::Reply, SidecarError> {
+            self.asked.push(cmd.as_str().to_string());
+            let mut reply = crate::sidecar::Reply {
+                status: "error".into(),
+                error: Some("no such session".into()),
+                ..Default::default()
+            };
+            match self.asked.len() {
+                1 => {
+                    reply.status = "ok".into();
+                    reply.error = None;
+                    reply.raw = "x".into();
+                }
+                2 => {
+                    reply.error = Some("connection lost: 192.0.2.10 closed the session".into());
+                    reply
+                        .extra
+                        .insert("session_closed".into(), Value::Bool(true));
+                }
+                _ => {}
+            }
+            Ok(reply)
+        }
+        async fn switch(
+            &mut self,
+            _session: &str,
+            _kind: &str,
+            _name: Option<&str>,
+        ) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                ..Default::default()
+            })
+        }
+        async fn close(&mut self, _session: &str) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                ..Default::default()
+            })
+        }
+        async fn quit(self) {}
+    }
+
+    /// A connection the second engine found dead ends the comparison as a
+    /// timeout does: nothing after it is asked of the session it took
+    /// with it, and the end is said as a lost connection, not counted as a
+    /// difference on every command left.
+    #[tokio::test]
+    async fn a_lost_connection_ends_the_comparison_as_a_timeout_does() {
+        let catalogs = corelens_catalog::load_dir(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/catalog"
+        )))
+        .unwrap();
+        let step = |cmd: &str| crate::run::StepResult {
+            step: corelens_catalog::Step {
+                id: cmd.replace(' ', "_"),
+                cmd: cmd.into(),
+                gate: "always".into(),
+                because: Vec::new(),
+                parser: "none".into(),
+                feeds: Vec::new(),
+                weight: corelens_catalog::Weight::Light,
+                timeout: 30,
+                verified: corelens_catalog::Verified::Lab,
+                context: None,
+                scope: None,
+            },
+            outcome: ok("x"),
+        };
+        let primary = DeviceRun {
+            host: "192.0.2.10".into(),
+            os: Some("cisco_ios".into()),
+            results: [
+                "show version",
+                "show clock",
+                "show vlan brief",
+                "show ip arp",
+            ]
+            .into_iter()
+            .map(step)
+            .collect(),
+            ..Default::default()
+        };
+        let target = Target {
+            host: "192.0.2.10".into(),
+            port: 22,
+            os_hint: Some("cisco_ios".into()),
+            role_override: None,
+            known_host_key: None,
+            transport: Default::default(),
+            via: Vec::new(),
+        };
+        let auth = Auth {
+            username: "reader".into(),
+            password: "not-a-real-password".into(),
+            enable: None,
+            private_key: None,
+        };
+        let mut engine = DiesOnSecond { asked: Vec::new() };
+        let out = replay(
+            &mut engine,
+            &catalogs,
+            &target,
+            &auth,
+            &RunOptions::default(),
+            &primary,
+            &key(9),
+        )
+        .await;
+        assert_eq!(engine.asked, ["show version", "show clock"]);
+        assert_eq!(out.compared, 2);
+        assert_eq!(out.mismatches.len(), 1, "{:?}", out.mismatches);
+        assert_eq!(out.failure.as_deref(), Some("connection"));
     }
 }

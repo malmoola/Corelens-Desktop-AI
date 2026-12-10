@@ -666,6 +666,7 @@ pub async fn collect_for(
             shadow: None,
             engine: Some("api".into()),
             finished_ms: crate::run::now_ms(),
+            stall: None,
         };
         let sr = crate::run::StepResult { step, outcome };
         sink.event(crate::run::RunEvent::Step(&sr));

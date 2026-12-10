@@ -57,6 +57,15 @@ impl Hidden {
     pub fn new(secret: &str) -> Hidden {
         Hidden(secret.to_string())
     }
+
+    /// `text` with every appearance of the secret masked, for keeping
+    /// what a device sent; the secret itself still never leaves.
+    pub fn masked(&self, text: &str) -> String {
+        if self.0.is_empty() {
+            return text.to_string();
+        }
+        text.replace(self.0.as_str(), "[redacted]")
+    }
 }
 
 /// A user name to type at a login the device draws in its shell: one

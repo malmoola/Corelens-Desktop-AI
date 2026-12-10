@@ -30,6 +30,8 @@ export function reasonFor(code: string): string {
       return t('discover.failure.hostKey');
     case 'timeout':
       return t('discover.failure.timeout');
+    case 'connection':
+      return t('discover.failure.connection');
     case 'unrecognised':
       return t('discover.failure.unrecognised');
     case 'sidecar':

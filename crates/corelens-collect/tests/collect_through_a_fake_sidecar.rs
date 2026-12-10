@@ -1137,6 +1137,176 @@ async fn a_second_timed_out_command_ends_the_device() {
     slot.quit().await;
 }
 
+/// A connection found dead mid-command takes the session with it as a
+/// timeout does: the session is opened again, once, the rest are asked on
+/// it, and the log says the connection was lost, not that it timed out.
+/// Without this every command after it would be asked of a dead session.
+#[tokio::test]
+async fn a_lost_connection_is_opened_again_once_and_the_rest_are_asked() {
+    use corelens_collect::collector::SidecarSlot;
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut script = catalyst_script();
+    script["show cdp neighbors detail"]["status_once"] = json!("error");
+    script["show cdp neighbors detail"]["once_extra"] = json!({
+        "error": "connection lost: 192.0.2.10 closed the session during \"show cdp neighbors detail\"",
+        "session_closed": true
+    });
+    let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
+    let never = tokio_util::sync::CancellationToken::new();
+    let run = slot
+        .collect(
+            &catalogs,
+            &Target {
+                host: "192.0.2.10".into(),
+                port: 22,
+                os_hint: None,
+                role_override: None,
+                known_host_key: None,
+                transport: Default::default(),
+                via: Vec::new(),
+            },
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let reopened: Vec<&String> = run
+        .log
+        .iter()
+        .filter(|l| l.contains("opening it again"))
+        .collect();
+    assert_eq!(reopened.len(), 1, "{:?}", run.log);
+    assert!(
+        reopened[0].contains("lost the connection") && !reopened[0].contains("timed out"),
+        "{:?}",
+        reopened
+    );
+    assert_eq!(
+        run.results
+            .iter()
+            .filter(|r| r.step.cmd == "show cdp neighbors detail")
+            .count(),
+        1,
+        "the command that lost the connection is asked once"
+    );
+    assert!(
+        run.results
+            .iter()
+            .any(|r| r.step.cmd == "show running-config" && r.outcome.status == "ok"),
+        "what comes after it is asked on the new session: {:?}",
+        run.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()
+    );
+    slot.quit().await;
+}
+
+/// A second lost connection on the session opened again ends the device,
+/// said as a lost connection rather than a timeout.
+#[tokio::test]
+async fn a_second_lost_connection_ends_the_device_as_one() {
+    use corelens_collect::collector::SidecarSlot;
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut script = catalyst_script();
+    for cmd in ["show cdp neighbors detail", "show running-config"] {
+        script[cmd]["status_once"] = json!("error");
+        script[cmd]["once_extra"] = json!({"error": "connection lost", "session_closed": true});
+    }
+    let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
+    let never = tokio_util::sync::CancellationToken::new();
+    let run = slot
+        .collect(
+            &catalogs,
+            &Target {
+                host: "192.0.2.10".into(),
+                port: 22,
+                os_hint: None,
+                role_override: None,
+                known_host_key: None,
+                transport: Default::default(),
+                via: Vec::new(),
+            },
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.failure.as_deref(), Some("connection"), "{:?}", run.log);
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l == "the device's connection was lost"),
+        "{:?}",
+        run.log
+    );
+    slot.quit().await;
+}
+
+/// Where an engine says a command that timed out was stuck, the outcome
+/// keeps it and the run's log says it in one line, without the reply's end.
+#[tokio::test]
+async fn where_a_timed_out_command_was_stuck_is_kept_and_logged() {
+    use corelens_collect::collector::SidecarSlot;
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut script = catalyst_script();
+    script["show cdp neighbors detail"]["status_once"] = json!("timeout");
+    script["show cdp neighbors detail"]["once_extra"] = json!({
+        "stall": {"phase": "echo", "bytes": 0, "quiet_ms": 30000, "tail": "SW-A#"}
+    });
+    let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
+    let never = tokio_util::sync::CancellationToken::new();
+    let run = slot
+        .collect(
+            &catalogs,
+            &Target {
+                host: "192.0.2.10".into(),
+                port: 22,
+                os_hint: None,
+                role_override: None,
+                known_host_key: None,
+                transport: Default::default(),
+                via: Vec::new(),
+            },
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .unwrap();
+    let stuck = run
+        .results
+        .iter()
+        .find(|r| r.step.cmd == "show cdp neighbors detail")
+        .expect("the command is recorded");
+    assert_eq!(stuck.outcome.status, "timeout");
+    let stall = stuck.outcome.stall.as_ref().expect("the stall is kept");
+    assert_eq!(
+        (
+            stall.phase.as_str(),
+            stall.bytes,
+            stall.quiet_ms,
+            stall.tail.as_str()
+        ),
+        ("echo", 0, 30000, "SW-A#")
+    );
+    assert!(
+        run.log.iter().any(|l| l
+            == "`show cdp neighbors detail`: waited for the command's echo; 0 bytes arrived, then nothing for 30000 ms"),
+        "{:?}",
+        run.log
+    );
+    assert!(
+        !run.log.iter().any(|l| l.contains("SW-A#")),
+        "{:?}",
+        run.log
+    );
+    slot.quit().await;
+}
+
 /// A command the host refused on its last run is not asked again —
 /// the step is logged as skipped and never reaches the sidecar.
 #[tokio::test]
