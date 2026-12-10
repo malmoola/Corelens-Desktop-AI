@@ -129,7 +129,8 @@ impl Cleaner {
 
 /// Whether what arrived ends at a pager's marker: one in its last 80
 /// characters with nothing after it but blanks and backspaces. A marker
-/// with text after it is text, not a pager waiting for its key.
+/// with text or a line end after it is text, not a pager waiting for its
+/// key: a pager waits on the marker's own line.
 pub fn at_marker(arrived: &[u8]) -> bool {
     // Eighty characters are at most four times as many bytes: a long
     // reply is not decoded whole for every chunk.
@@ -141,7 +142,7 @@ pub fn at_marker(arrived: &[u8]) -> bool {
     };
     tail[last.end()..]
         .chars()
-        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\x08'))
+        .all(|c| matches!(c, ' ' | '\t' | '\x08'))
 }
 
 /// ASCII white space as Python's `bytes.split()` and `bytes.rstrip()` see it.
@@ -394,6 +395,10 @@ mod tests {
         assert!(at_marker(b"one\n  ---- More ----"));
         assert!(!at_marker(b"description --More-- here\nmore text"));
         assert!(!at_marker(b"one\nSW1#"));
+        // A pager waits on the marker's own line: one a line end follows
+        // is the end of a line of the reply.
+        assert!(!at_marker(b"Gi1/0/1  spare --More--\n"));
+        assert!(at_marker(b"one\n --More-- \x08\x08"));
     }
 
     #[test]

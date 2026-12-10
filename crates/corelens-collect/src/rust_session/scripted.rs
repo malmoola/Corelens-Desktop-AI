@@ -889,6 +889,37 @@ async fn a_marker_in_the_middle_of_a_reply_is_text() {
     );
 }
 
+/// A marker at the end of a line of the reply, a packet ending just after
+/// that line, is text too: a pager waits on the marker's own line, so no
+/// key is pressed and the line is kept as the device sent it.
+#[tokio::test]
+async fn a_marker_ending_a_line_of_the_reply_is_text() {
+    let cmd = "show interfaces description";
+    let link = Replay::new(&[
+        &[cmd.as_bytes()],
+        &[
+            b"\r\nGi1/0/1  up  up  spare --More--\r\n",
+            b"Gi1/0/2  up  up  access\r\nSW1#",
+        ],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(ios(), link);
+    let (out, _) = l
+        .send(&allowed(cmd), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Gi1/0/1  up  up  spare --More--\nGi1/0/2  up  up  access"
+    );
+    assert!(!l.paged_unasked);
+    assert_eq!(
+        *written.lock().unwrap(),
+        [cmd.as_bytes().to_vec(), b"\n".to_vec()],
+        "no pager's key"
+    );
+}
+
 /// An opening step the device refuses (command authorization) is noted
 /// with the device's words, and the session goes on to the next step.
 #[tokio::test]
