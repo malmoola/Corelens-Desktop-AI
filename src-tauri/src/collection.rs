@@ -121,6 +121,29 @@ pub struct CollectionInput {
     /// compared. Off unless ticked for the run; never kept.
     #[serde(default)]
     pub session_shadow: bool,
+    /// One session engine for every device on this run alone, the first
+    /// identification included, whatever Settings chose per OS. Absent,
+    /// each OS is on the engine Settings gives it. Needs the switch that
+    /// lets the Rust session engine be used; never kept.
+    #[serde(default)]
+    pub session_engine_override: Option<RunSessionEngine>,
+}
+
+/// The session engine a run asked for, for every device on it.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RunSessionEngine {
+    Rust,
+    Sidecar,
+}
+
+impl RunSessionEngine {
+    pub fn kind(self) -> corelens_collect::engine::Kind {
+        match self {
+            RunSessionEngine::Rust => corelens_collect::engine::Kind::Rust,
+            RunSessionEngine::Sidecar => corelens_collect::engine::Kind::Sidecar,
+        }
+    }
 }
 
 /// How far a collection follows neighbours from its seeds.
@@ -1387,6 +1410,8 @@ struct RunPlan {
     location: SidecarLocation,
     /// Which engine each OS's sessions go through.
     engines: corelens_collect::engine::Choice,
+    /// The one engine the run asked for, for every device, if it did.
+    engine_override: Option<corelens_collect::engine::Kind>,
     /// With the two engines compared on this run, the key its locators
     /// are hashed with and what the key was made from.
     session_shadow: Option<(corelens_collect::shadow::ShadowKey, &'static str)>,
@@ -1430,6 +1455,10 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "planOnly": plan.options.plan_only,
         // Every device logged in to a second time, by the other engine.
         "sessionShadow": plan.session_shadow.is_some(),
+        // Whose engines the run used: Settings', or the one it asked for
+        // every device; and whether any OS went through the Rust engine.
+        "sessionEngines": plan.engine_override.map_or("settings", |k| k.name()),
+        "anyRust": plan.engines.any_rust(),
     });
     if let Err(e) = crate::device_ledger::started(
         state,
@@ -1479,6 +1508,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         options,
         location,
         engines,
+        engine_override: _,
         session_shadow,
         host_keys,
         diagnostic,
@@ -1490,7 +1520,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         login: _,
     } = plan;
     // Each OS on its engine: the sidecar, unless its catalog, a choice in
-    // Settings (with the switch on) or CORELENS_SESSION_ENGINE=rust moved it.
+    // Settings (with the switch on), CORELENS_SESSION_ENGINE=rust or the
+    // run's own engine for every device moved it.
     let location = corelens_collect::engine::EngineLocation::with_choice(location, engines);
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
@@ -2111,18 +2142,25 @@ pub async fn start_collection(
     let catalogs = load_catalogs(&app)?;
     let location = sidecar_location(&app)?;
     // Each OS's engine: its catalog's, or a choice made in Settings, or
-    // every OS on the Rust engine where the environment says so.
-    // A choice made in Settings, and a comparison, only where the switch
-    // is on (the Settings switch or the start-up variable), read now so a
-    // change in Settings applies to this collection; off, the default,
-    // the sidecar.
+    // every OS on the Rust engine where the environment says so, or every
+    // OS on the one engine this run asked for.
+    // A choice made in Settings, the run's own engine, and a comparison,
+    // only where the switch is on (the Settings switch or the start-up
+    // variable), read now so a change in Settings applies to this
+    // collection; off, the default, the sidecar. Refused here, before a
+    // job or a run is opened; a preview is held to it too, since it
+    // logs in to identify each device.
+    let engine_override = input.session_engine_override.map(RunSessionEngine::kind);
     let (switch, engines) = {
         let conn = state.db.lock().map_err(db_err)?;
         let switch = crate::session_shadow::switch(&conn);
-        (
+        let engines = crate::session_shadow::run_choice(
             switch,
-            switch.choice(&catalogs, &crate::session_shadow::chosen(&conn)),
-        )
+            &catalogs,
+            &crate::session_shadow::chosen(&conn),
+            engine_override,
+        )?;
+        (switch, engines)
     };
     // Only for a run that will send commands, and only when ticked.
     if input.session_shadow && !input.plan_only {
@@ -2259,6 +2297,7 @@ pub async fn start_collection(
         options,
         location,
         engines,
+        engine_override,
         session_shadow,
         host_keys,
         diagnostic,
@@ -2913,6 +2952,7 @@ mod tests {
                 templates_dir: PathBuf::from("/nonexistent"),
             },
             engines: Default::default(),
+            engine_override: None,
             session_shadow: None,
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
@@ -3028,6 +3068,7 @@ mod tests {
             },
             location,
             engines: corelens_collect::engine::Choice::sidecar(),
+            engine_override: Some(corelens_collect::engine::Kind::Sidecar),
             session_shadow: Some(crate::session_shadow::run_key(&state)),
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
@@ -3116,6 +3157,10 @@ mod tests {
             .unwrap()
             .3;
         assert_eq!(started["sessionShadow"], serde_json::json!(true));
+        // And that it asked for the sidecar for every device, so none went
+        // through the Rust engine.
+        assert_eq!(started["sessionEngines"], serde_json::json!("sidecar"));
+        assert_eq!(started["anyRust"], serde_json::json!(false));
         // Read the store back: nothing any of the three switches answered.
         let kept = crate::session_shadow::everything_kept(&conn);
         let mut checked = 0;
@@ -3240,6 +3285,7 @@ mod tests {
             },
             location,
             engines: Default::default(),
+            engine_override: None,
             session_shadow: None,
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
@@ -3344,6 +3390,11 @@ mod tests {
                 started["sessionShadow"],
                 json!(false),
                 "no second login asked for"
+            );
+            assert_eq!(
+                started["sessionEngines"],
+                json!("settings"),
+                "no engine asked for the run"
             );
             let ended = &records
                 .iter()

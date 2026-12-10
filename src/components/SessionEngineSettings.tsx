@@ -5,9 +5,10 @@
  * (the Python sidecar unless chosen otherwise), whether the Rust engine's
  * session for that OS has met a real device, and the compare period — the
  * runs that compared the two engines, per OS — with its export and Clear.
- * Nothing here contacts a device.
+ * Several OSes, ticked or all of them, can be moved to the Rust engine or
+ * back to each catalog's own in one change. Nothing here contacts a device.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { t } from '../i18n';
 import { ipc, type OsEngine, type SessionEngineSwitch, type ShadowPeriodLine } from '../lib/ipc';
@@ -52,6 +53,47 @@ export function changeEngineSwitch(sw: SessionEngineSwitch, on: boolean, io: Eng
     .finally(io.reloadEngines);
 }
 
+/** A change to several OSes at once: to the Rust engine, or back to each
+ *  catalog's own. */
+export type BulkTarget = 'rust' | 'default';
+
+/**
+ * The OSes a change to several at once would move, in the list's order:
+ * those in `scope` (every OS when null) whose kept choice is not what the
+ * change would keep. A choice equal to the catalog's own is never kept,
+ * the same rule a single choice and the backend follow.
+ */
+export function bulkChanges(rows: OsEngine[], scope: ReadonlySet<string> | null, target: BulkTarget): string[] {
+  return rows
+    .filter((r) => scope === null || scope.has(r.os))
+    .filter((r) => {
+      const want = target === 'default' || r.catalog === 'rust' ? null : 'rust';
+      return (r.chosen ?? null) !== want;
+    })
+    .map((r) => r.os);
+}
+
+export type BulkIo = {
+  setMany: (oses: string[], engine: 'rust' | null) => Promise<OsEngine[]>;
+  reload: () => void;
+  fail: (e: unknown) => void;
+};
+
+/**
+ * Send a change to several OSes as one, which the backend takes whole or
+ * refuses whole; whatever the answer, the list is read again once it is
+ * in, since a list read started earlier may have been served before it.
+ * True when the change was taken.
+ */
+export function applyBulk(oses: string[], engine: 'rust' | null, io: BulkIo): Promise<boolean> {
+  return io.setMany(oses, engine)
+    .then(() => true, (e: unknown) => { io.fail(e); return false; })
+    .finally(io.reload);
+}
+
+/** A change to the Rust engine waiting for its confirmation. */
+export type BulkAsk = { oses: string[]; unverified: number };
+
 /** What the section shows; the state and the backend calls are the caller's. */
 export type SessionEnginesViewProps = {
   sw: SessionEngineSwitch;
@@ -68,12 +110,52 @@ export type SessionEnginesViewProps = {
   onClearAsk: () => void;
   onClearYes: () => void;
   onClearNo: () => void;
+  /** The OSes ticked for a change to several at once. */
+  ticked: ReadonlySet<string>;
+  bulkAsk: BulkAsk | null;
+  bulkNote: string | null;
+  /** Whether a change to several OSes is on its way to the backend. */
+  bulking?: boolean;
+  onTick: (os: string, on: boolean) => void;
+  onTickAll: (on: boolean) => void;
+  onBulk: (target: BulkTarget) => void;
+  onBulkYes: () => void;
+  onBulkNo: () => void;
 };
 
 export function SessionEnginesView(p: SessionEnginesViewProps) {
   const section = useSettingsSection();
   const { sw, rows, period } = p;
   const environment = rows?.some((r) => r.environment) ?? false;
+  // Nothing is chosen while the switch is off, while the start-up variable
+  // puts every OS on the Rust engine, or while a change is on its way.
+  const locked = !sw.on || environment || p.switching === true || p.bulking === true;
+  // While the Rust question is open the ticks are held, so what it names
+  // is what its answer sends.
+  const tickLocked = locked || p.bulkAsk !== null;
+  const list = rows ?? [];
+  const tickedCount = list.filter((r) => p.ticked.has(r.os)).length;
+  const allTicked = list.length > 0 && tickedCount === list.length;
+  // Several OSes on an unverified Rust session: said once, above the list.
+  const unverifiedRust = list.filter((r) => r.engine === 'rust' && r.rustSession !== 'lab').length;
+  const unverifiedOnce = unverifiedRust > 1;
+  let bulkControls: ReactNode;
+  if (p.bulkAsk) {
+    bulkControls = (
+      <span data-region="engine-bulk-confirm">
+        {t('settings.engineBulkConfirmRust', { count: p.bulkAsk.oses.length, unverified: p.bulkAsk.unverified })}{' '}
+        <button type="button" className="cv-btn is-danger" data-action="engine-bulk-yes" disabled={locked} onClick={p.onBulkYes}>{t('settings.engineBulkConfirmYes')}</button>
+        <button type="button" className="cv-btn" onClick={p.onBulkNo}>{t('settings.engineBulkConfirmNo')}</button>
+      </span>
+    );
+  } else {
+    bulkControls = (
+      <>
+        <button type="button" className="cv-btn" data-action="engine-bulk-rust" disabled={locked} onClick={() => p.onBulk('rust')}>{t('settings.engineBulkRust')}</button>
+        <button type="button" className="cv-btn" data-action="engine-bulk-default" disabled={locked} onClick={() => p.onBulk('default')}>{t('settings.engineBulkDefault')}</button>
+      </>
+    );
+  }
   return (
     <section {...section('engines')} className="cv-settings-block" data-region="session-engines" data-switch={sw.on ? 'on' : 'off'}>
       <h2>{t('settings.engines')}</h2>
@@ -90,19 +172,41 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
       {!sw.on && <p className="cv-help" data-hint="engines-off">{t('settings.engineSwitchOff')}</p>}
       {environment && <p className="cv-help" data-hint="engines-environment">{t('settings.enginesEnvironment')}</p>}
       {rows && rows.length > 0 && (
+        <div className="cv-row cv-engine-bulk" data-region="session-engine-bulk">
+          <span>{tickedCount > 0 ? t('settings.engineBulkScopeTicked', { count: tickedCount }) : t('settings.engineBulkScopeAll')}</span>
+          {bulkControls}
+          {p.bulkNote && <span className="cv-help" data-hint="engine-bulk-note">{p.bulkNote}</span>}
+        </div>
+      )}
+      {unverifiedOnce && <p className="cv-help" data-hint="engines-unverified-many">{t('settings.engineUnverifiedMany', { count: unverifiedRust })}</p>}
+      {rows && rows.length > 0 && (
         <table className="cv-tr-table" data-region="session-engine-list">
-          <thead><tr><th>{t('settings.engineOs')}</th><th>{t('settings.engineChoice')}</th><th>{t('settings.engineRustSession')}</th></tr></thead>
+          <thead>
+            <tr>
+              <th className="cv-engine-tick">
+                {/* Some ticked, not all: the box shows it as neither. */}
+                <input type="checkbox" data-field="session-engine-tick-all" aria-label={t('settings.engineBulkTickAll')} checked={allTicked} disabled={tickLocked}
+                  ref={(el) => { if (el) el.indeterminate = tickedCount > 0 && !allTicked; }}
+                  onChange={(e) => p.onTickAll(e.target.checked)} />
+              </th>
+              <th>{t('settings.engineOs')}</th><th>{t('settings.engineChoice')}</th><th>{t('settings.engineRustSession')}</th>
+            </tr>
+          </thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.os} data-os={r.os} data-engine={r.engine}>
+                <td className="cv-engine-tick">
+                  <input type="checkbox" data-field="session-engine-tick" aria-label={t('settings.engineBulkTick', { name: `${r.vendor} ${r.name}` })} checked={p.ticked.has(r.os)} disabled={tickLocked}
+                    onChange={(e) => p.onTick(r.os, e.target.checked)} />
+                </td>
                 <td>{r.vendor} {r.name}</td>
                 <td>
-                  <select className="cv-input" data-field="session-engine" aria-label={`${t('settings.engineChoice')}: ${r.vendor} ${r.name}`} value={r.engine} disabled={!sw.on || r.environment}
+                  <select className="cv-input" data-field="session-engine" aria-label={`${t('settings.engineChoice')}: ${r.vendor} ${r.name}`} value={r.engine} disabled={!sw.on || r.environment || p.bulking === true}
                     onChange={(e) => p.onChoose(r, e.target.value === 'rust' ? 'rust' : 'sidecar')}>
                     <option value="sidecar">{t('settings.engineSidecar')}</option>
                     <option value="rust">{t('settings.engineRust')}</option>
                   </select>
-                  {r.engine === 'rust' && r.rustSession !== 'lab' && (
+                  {!unverifiedOnce && r.engine === 'rust' && r.rustSession !== 'lab' && (
                     <p className="cv-field-hint" data-hint="engine-unverified">{t('settings.engineUnverifiedChosen', { name: `${r.vendor} ${r.name}` })}</p>
                   )}
                 </td>
@@ -160,6 +264,10 @@ export function SessionEngineSettings() {
   const [note, setNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [bulkAsk, setBulkAsk] = useState<BulkAsk | null>(null);
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
+  const [bulking, setBulking] = useState(false);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
 
   const loadEngines = useMemo(() => latestRead(() => ipc.sessionEngines(), setRows, (e: unknown) => { setRows([]); fail(e); }), []);
@@ -189,6 +297,49 @@ export function SessionEngineSettings() {
     void ipc.sessionEngineSet(row.os, engine === row.catalog ? null : engine).then(setRows).catch(fail);
   };
 
+  const tick = (os: string, on: boolean) => {
+    setBulkNote(null);
+    setTicked((was) => {
+      const next = new Set(was);
+      if (on) next.add(os); else next.delete(os);
+      return next;
+    });
+  };
+  const tickAll = (on: boolean) => {
+    setBulkNote(null);
+    setTicked(on ? new Set((rows ?? []).map((r) => r.os)) : new Set());
+  };
+
+  const sendBulk = (oses: string[], engine: 'rust' | null) => {
+    setProblem(null);
+    setBulkAsk(null);
+    setBulking(true);
+    void applyBulk(oses, engine, {
+      setMany: (o, e) => ipc.sessionEngineSetMany(o, e),
+      reload: loadEngines,
+      fail,
+    }).then((ok) => {
+      if (!ok) return;
+      setBulkNote(t('settings.engineBulkDone', { count: oses.length }));
+      setTicked(new Set());
+    }).finally(() => setBulking(false));
+  };
+
+  // Every OS when none is ticked; the Rust engine only after a question
+  // where any of them has a Rust session that has not met a device.
+  const bulk = (target: BulkTarget) => {
+    setProblem(null);
+    const list = rows ?? [];
+    const oses = bulkChanges(list, ticked.size > 0 ? ticked : null, target);
+    if (oses.length === 0) { setBulkNote(t('settings.engineBulkNothing')); return; }
+    setBulkNote(null);
+    if (target === 'rust') {
+      const unverified = list.filter((r) => oses.includes(r.os) && r.rustSession !== 'lab').length;
+      if (unverified > 0) { setBulkAsk({ oses, unverified }); return; }
+    }
+    sendBulk(oses, target === 'rust' ? 'rust' : null);
+  };
+
   const exportAll = () => {
     setProblem(null);
     void ipc.sessionShadowExport()
@@ -205,6 +356,9 @@ export function SessionEngineSettings() {
   return (
     <SessionEnginesView sw={sw} rows={rows} period={period} problem={problem} note={note} confirming={confirming} switching={switching}
       onSwitch={setSwitch} onChoose={choose} onExport={exportAll}
-      onClearAsk={() => { setNote(null); setConfirming(true); }} onClearYes={clearAll} onClearNo={() => setConfirming(false)} />
+      onClearAsk={() => { setNote(null); setConfirming(true); }} onClearYes={clearAll} onClearNo={() => setConfirming(false)}
+      ticked={ticked} bulkAsk={bulkAsk} bulkNote={bulkNote} bulking={bulking}
+      onTick={tick} onTickAll={tickAll} onBulk={bulk}
+      onBulkYes={() => { if (bulkAsk) sendBulk(bulkAsk.oses, 'rust'); }} onBulkNo={() => setBulkAsk(null)} />
   );
 }

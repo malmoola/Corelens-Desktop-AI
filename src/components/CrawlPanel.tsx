@@ -50,6 +50,7 @@ import { activePage } from '../lib/pages';
 import { loginKindsFromSetting, loginKindsToSetting, oneOf } from '../lib/scanMemory';
 
 import { ChromeIcon } from './chromeIcons';
+import { useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
 const CLASS_LABEL: Record<DeviceClassName, string> = {
   router: 'Router',
   switch: 'Switch',
@@ -271,7 +272,9 @@ export function CrawlPanel({
   const discoverRun = useStore((s) => s.discoverRun);
   const [status, setStatus] = useKept(crawlStatus);
   const running = runningClassic || discoverRun !== null;
-  const classicOnly = engine === 'collector';
+  // The collector chosen: the controls only the classic crawler reads say
+  // so, and the ones only the collector reads are offered.
+  const collectorChosen = engine === 'collector';
   useEffect(() => {
     watchDiscoverRuns();
   }, []);
@@ -300,12 +303,24 @@ export function CrawlPanel({
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
   // The devices the older SSH algorithms are allowed for, by address. Only
-  // the Rust session engine tells them apart, so only it shows the field.
+  // the Rust session engine tells them apart, so the field is offered
+  // wherever an OS can be on it: the start-up variable, or the switch in
+  // Settings (an OS chosen there, or this run's own engine). Which OS is
+  // on which engine is read when the run starts, so the list is sent
+  // whenever the field is offered; the sidecar ignores it.
   const [legacySsh, setLegacySsh] = useState('');
   const [rustSessions, setRustSessions] = useState(false);
   useEffect(() => {
     void ipc.appInfo().then((i) => setRustSessions(i.sessionEngine === 'rust')).catch(() => setRustSessions(false));
   }, []);
+  const engineSwitch = useSessionEngineSwitchState();
+  const enginesOn = engineSwitch.on;
+  // One session engine for every device on this run, or as Settings has
+  // each OS. Never saved: a run that tests the Rust engine is not the
+  // next run's default.
+  const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
+  const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
+  const legacyOffered = collectorChosen && (rustSessions || enginesOn);
   // Silent devices — the ones that announce nothing — are drawn only when
   // asked for. A flat /24 can hold two hundred, and drawing them all buries
   // the topology the diagram exists to show.
@@ -517,7 +532,8 @@ export function CrawlPanel({
             loginClasses,
             transport,
             hopThrough,
-            legacySshHosts: rustSessions ? legacySsh.split(/[\s,]+/).filter(Boolean) : undefined,
+            legacySshHosts: legacyOffered ? legacySsh.split(/[\s,]+/).filter(Boolean) : undefined,
+            sessionEngineOverride,
             apiCredentialId: apiCredentialId || undefined,
             snmpCredentialId: snmpSaved || undefined,
             follow: { maxHops, maxDevices: 500, subnetLimit: subnets.join(', ') || undefined, followAnywhere },
@@ -1008,7 +1024,7 @@ export function CrawlPanel({
         </p>
       )}
 
-      {engine === 'collector' && rustSessions && (
+      {legacyOffered && (
         <label className="cv-field" data-region="legacy-ssh">
           <span>{t('discover.legacySsh')}</span>
           <input
@@ -1019,6 +1035,7 @@ export function CrawlPanel({
             onChange={(e) => setLegacySsh(e.target.value)}
           />
           <span className="cv-help">{t('discover.legacySshHelp')}</span>
+          {!rustSessions && <span className="cv-help" data-hint="legacy-ssh-switch">{t('discover.legacySshSwitchHint')}</span>}
         </label>
       )}
 
@@ -1055,12 +1072,13 @@ export function CrawlPanel({
       </details>
 
       <div className="cv-discover-form">
-        <label className="cv-check cv-check-inline" title={classicOnly ? t('discover.pushAlwaysCollector') : undefined}>
-          {/* The collector logs in to one device at a time whatever is ticked; the tick says so rather than going dim. */}
-          <input type="checkbox" checked={classicOnly || secondFactor} disabled={running || classicOnly}
+        <label className="cv-check cv-check-inline" title={collectorChosen ? t('discover.pushCollector') : undefined}>
+          {/* The collector works on four devices at once whatever is ticked, so
+              the tick is off and held there, and the note says what to use instead. */}
+          <input type="checkbox" checked={!collectorChosen && secondFactor} disabled={running || collectorChosen}
             onChange={(e) => setSecondFactor(e.target.checked)} />
           These devices use Duo or another push factor — log in one at a time
-          {classicOnly && <span className="cv-help" data-region="push-note"> {t('discover.pushAlwaysCollector')}</span>}
+          {collectorChosen && <span className="cv-help" data-region="push-note"> {t('discover.pushCollector')}</span>}
         </label>
       </div>
       <CredentialRules disabled={running} />
@@ -1183,32 +1201,36 @@ export function CrawlPanel({
       <section className="cv-step" data-step="options" aria-labelledby="cv-step-options">
         <h4 className="cv-step-head" id="cv-step-options"><b>3</b> {t('discover.step.options')}</h4>
       {/* What cannot apply to the collector says so, beside the controls, rather than going dim and silent. */}
-      {classicOnly && <p className="cv-help" data-region="options-classic-note">{t('discover.optionsClassicOnly')}</p>}
+      {collectorChosen && <p className="cv-help" data-region="options-classic-note">{t('discover.optionsClassicOnly')}</p>}
       <div className="cv-discover-form">
         <label className="cv-field cv-field-narrow" title="How many devices to work on at the same time. A push factor still logs in one at a time.">
           <span>At once</span>
-          <select className="cv-input" value={concurrency} disabled={running || classicOnly}
+          {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
+          <select className="cv-input" value={concurrency} disabled={running || collectorChosen}
             onChange={(e) => setConcurrency(Number(e.target.value))}>
             {[1, 2, 4, 8, 16, 32].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
         <label className="cv-field cv-field-narrow" title="How long one device may take — login and every command — before the crawl moves on">
           <span>Give up after</span>
-          <select className="cv-input" value={perHost} disabled={running || classicOnly}
+          {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
+          <select className="cv-input" value={perHost} disabled={running || collectorChosen}
             onChange={(e) => setPerHost(Number(e.target.value))}>
             {[[60, '1 min'], [120, '2 min'], [300, '5 min'], [600, '10 min']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </label>
         <label className="cv-field cv-field-narrow" title="Tries again when nothing answered. A refused login is never retried.">
           <span>Retries</span>
-          <select className="cv-input" value={retries} disabled={running || classicOnly}
+          {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
+          <select className="cv-input" value={retries} disabled={running || collectorChosen}
             onChange={(e) => setRetries(Number(e.target.value))}>
             {[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
       </div>
-      <fieldset className="cv-crawl-details" disabled={running || classicOnly}>
+      <fieldset className="cv-crawl-details" disabled={running || collectorChosen}>
         <legend>Also read from each device</legend>
+        {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
         {([
           ['vlans', 'Ports and VLANs', 'show interfaces status, show vlan brief, show interfaces trunk'],
           ['spanningTree', 'Spanning tree', 'show spanning-tree'],
@@ -1290,9 +1312,8 @@ export function CrawlPanel({
             <option value="classic">{t('discover.engineClassic')}</option>
           </select>
         </label>
-        {classicOnly && <span className="cv-help" data-region="discover-engine-note">{t('discover.collectorIgnores')}</span>}
         {!running && (
-          <button type="button" className="cv-btn" disabled={!seed.trim() || classicOnly}
+          <button type="button" className="cv-btn" disabled={!seed.trim() || collectorChosen}
             title="Show what this run would do, without sending anything to the network"
             onClick={() => {
               void ipc.listCredentials().catch(() => []).then((saved) => {
@@ -1322,7 +1343,72 @@ export function CrawlPanel({
           </label>
         )}
       </div>
-        {advanced && <CollectionPanel />}
+      {/* Who logs in, apart from which program discovers: offered while the
+          switch lets the Rust session engine be used. It governs the
+          collector's runs, Discover's and the Collect form's below alike,
+          so it stays under the classic crawler too, tagged. */}
+      {enginesOn && (
+        <label className="cv-field" data-region="run-session-engine">
+          <span>
+            {t('discover.runSessionEngine')}
+            {!collectorChosen && <span className="cv-engine-tag" data-engine-tag="collector">{t('discover.tag.collector')}</span>}
+          </span>
+          <select className="cv-input" data-field="run-session-engine" value={runEngine} disabled={running}
+            onChange={(e) => setRunEngine(oneOf(e.target.value, ['settings', 'rust', 'sidecar'] as const) ?? 'settings')}>
+            <option value="settings">{t('discover.runSessionEngineSettings')}</option>
+            <option value="rust">{t('discover.runSessionEngineRust')}</option>
+            <option value="sidecar">{t('discover.runSessionEngineSidecar')}</option>
+          </select>
+          <span className="cv-help" data-hint="run-session-engine-hint">
+            {runEngine === 'rust' ? t('discover.runSessionEngineRustHint')
+              : runEngine === 'sidecar' ? t('discover.runSessionEngineSidecarHint')
+                : engineSwitch.variable === 'rust' ? t('discover.runSessionEngineVariableHint')
+                  : t('discover.runSessionEngineSettingsHint')}
+          </span>
+          {!collectorChosen && <span className="cv-help">{t('discover.runSessionEngineClassicHint')}</span>}
+        </label>
+      )}
+      {/* What each engine reads of this form: kept true when a control
+          changes engine, beside the controls above and the tags on them. */}
+      <div className="cv-engine-note" data-region="discover-engine-note">
+        <div className="cv-engine-uses">
+          <div data-engine-list="both">
+            <h5>{t('discover.uses.both')}</h5>
+            <ul>
+              <li>{t('discover.uses.login')}</li>
+              <li>{t('discover.uses.rules')}</li>
+              <li>{t('discover.uses.telnet')}</li>
+              <li>{t('discover.uses.classes')}</li>
+              <li>{t('discover.uses.limits')}</li>
+              <li>{t('discover.uses.scan')}</li>
+              <li>{t('discover.uses.hop')}</li>
+              <li>{t('discover.uses.diagnostic')}</li>
+            </ul>
+          </div>
+          <div data-engine-list="collector" aria-current={collectorChosen ? 'true' : undefined}>
+            <h5>{t('discover.uses.collector')}</h5>
+            <ul>
+              <li>{t('discover.uses.api')}</li>
+              <li>{t('discover.uses.snmpSaved')}</li>
+              <li>{t('discover.uses.legacySsh')}</li>
+              <li>{t('discover.uses.sessionEngine')}</li>
+            </ul>
+          </div>
+          <div data-engine-list="classic" aria-current={collectorChosen ? undefined : 'true'}>
+            <h5>{t('discover.uses.classic')}</h5>
+            <ul>
+              <li>{t('discover.uses.seedRanges')}</li>
+              <li>{t('discover.uses.snmpTyped')}</li>
+              <li>{t('discover.uses.push')}</li>
+              <li>{t('discover.uses.pace')}</li>
+              <li>{t('discover.uses.alsoRead')}</li>
+              <li>{t('discover.uses.dryRun')}</li>
+            </ul>
+          </div>
+        </div>
+        <p className="cv-engine-uses-foot">{t('discover.uses.why')}</p>
+      </div>
+        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} />}
       </details>
 
 <div className="cv-discover-run">

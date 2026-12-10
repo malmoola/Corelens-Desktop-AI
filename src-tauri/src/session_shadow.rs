@@ -7,7 +7,9 @@
 //! (a person's "Let me use the Rust session engine" in Settings, kept as
 //! `sessionEngineSwitch`, or the start-up variable). The choice is kept
 //! on this computer as one setting, `sessionEngines`, which only
-//! [`session_engine_set`] writes and only with `rust` or `sidecar`. Beside
+//! [`session_engine_set`] and [`session_engine_set_many`] write, and only
+//! with `rust` or `sidecar`. A run may also ask for one engine for every
+//! device, for that run alone ([`run_choice`]). Beside
 //! each OS is whether the Rust engine's session for it has met hardware
 //! (the catalog's `session_verified`, apart from the commands'
 //! `verified:`): `unverified` until a support capture says otherwise.
@@ -37,7 +39,7 @@ use sha2::Sha256;
 use tauri::{AppHandle, State};
 
 use corelens_catalog::Catalog;
-use corelens_collect::engine::Switch;
+use corelens_collect::engine::{Choice, Kind, Switch};
 use corelens_collect::scrub::scrub;
 use corelens_collect::shadow::{DeviceShadow, ShadowKey};
 
@@ -448,6 +450,30 @@ pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
     }
 }
 
+/// The engine each OS of a run's sessions goes through: as `switch` and
+/// Settings give it, or, where the run asks for one engine (`over`), every
+/// OS on that engine for this run alone, the first identification
+/// included. A run's own engine is a choice of engine like any other, so
+/// it needs the switch; it wins over Settings and over the start-up
+/// variable, being the most particular choice made.
+pub fn run_choice(
+    switch: Switch,
+    catalogs: &[Catalog],
+    chosen: &BTreeMap<String, String>,
+    over: Option<Kind>,
+) -> CmdResult<Choice> {
+    match over {
+        None => Ok(switch.choice(catalogs, chosen)),
+        Some(kind) => {
+            switch_allows(switch, "Choosing the session engine for a run")?;
+            Ok(match kind {
+                Kind::Rust => Choice::every_os_rust(),
+                Kind::Sidecar => Choice::sidecar(),
+            })
+        }
+    }
+}
+
 /// Choose the engine for one OS: `rust`, `sidecar`, or nothing for its
 /// catalog's own. A choice equal to the catalog's is not kept.
 pub fn set_engine(
@@ -456,12 +482,19 @@ pub fn set_engine(
     os: &str,
     engine: Option<&str>,
 ) -> CmdResult<()> {
-    let Some(catalog) = catalogs
-        .iter()
-        .find(|c| c.os == os && c.fingerprint.is_some())
-    else {
-        return Err(format!("There is no OS {os:?} to choose an engine for."));
-    };
+    set_engines(conn, catalogs, &[os.to_string()], engine)
+}
+
+/// Choose one engine for several OSes at once, as [`set_engine`] does for
+/// one: every OS is checked before anything is written, and the choices
+/// are written together, so a list naming an OS that is not there changes
+/// none of them.
+pub fn set_engines(
+    conn: &Connection,
+    catalogs: &[Catalog],
+    oses: &[String],
+    engine: Option<&str>,
+) -> CmdResult<()> {
     if let Some(e) = engine {
         if e != "rust" && e != "sidecar" {
             return Err(format!(
@@ -469,13 +502,28 @@ pub fn set_engine(
             ));
         }
     }
+    let mut found = Vec::with_capacity(oses.len());
+    for os in oses {
+        let Some(catalog) = catalogs
+            .iter()
+            .find(|c| &c.os == os && c.fingerprint.is_some())
+        else {
+            return Err(format!("There is no OS {os:?} to choose an engine for."));
+        };
+        found.push(catalog);
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
     let mut all = chosen(conn);
-    match engine {
-        Some(e) if e != catalog.session_engine() => {
-            all.insert(os.to_string(), e.to_string());
-        }
-        _ => {
-            all.remove(os);
+    for catalog in found {
+        match engine {
+            Some(e) if e != catalog.session_engine() => {
+                all.insert(catalog.os.clone(), e.to_string());
+            }
+            _ => {
+                all.remove(&catalog.os);
+            }
         }
     }
     let value = if all.is_empty() {
@@ -498,6 +546,23 @@ pub fn session_engine_set(
     let switch = switch(&conn);
     switch_allows(switch, "Choosing a session engine")?;
     set_engine(&conn, &catalogs, &os, engine.as_deref())?;
+    Ok(engines(&catalogs, &chosen(&conn), switch))
+}
+
+/// Several OSes moved to one engine, or back to each catalog's own, in
+/// one write: Settings' change to every OS or to the ones ticked.
+#[tauri::command(async)]
+pub fn session_engine_set_many(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    oses: Vec<String>,
+    engine: Option<String>,
+) -> CmdResult<Vec<OsEngine>> {
+    let catalogs = crate::collection::load_catalogs(&app)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    let switch = switch(&conn);
+    switch_allows(switch, "Choosing a session engine")?;
+    set_engines(&conn, &catalogs, &oses, engine.as_deref())?;
     Ok(engines(&catalogs, &chosen(&conn), switch))
 }
 
@@ -978,6 +1043,102 @@ mod tests {
         );
         set_switch(&c, true).unwrap();
         assert_eq!(rust_for(&c), corelens_collect::engine::Kind::Rust);
+    }
+
+    /// Several OSes are moved at once with one write: every one to the
+    /// engine named, or back to its catalog's own; a list naming an OS
+    /// that is not there, or a word that is not an engine, changes none.
+    #[test]
+    fn several_oses_are_chosen_at_once_or_none_is() {
+        let c = db();
+        let catalogs = catalogs();
+        let two = ["cisco_asa".to_string(), "fortios".to_string()];
+        set_engines(&c, &catalogs, &two, Some("rust")).unwrap();
+        assert_eq!(
+            chosen(&c),
+            [
+                ("cisco_asa".to_string(), "rust".to_string()),
+                ("fortios".to_string(), "rust".to_string())
+            ]
+            .into()
+        );
+        let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
+        assert_eq!(
+            listed.iter().filter(|e| e.engine == "rust").count(),
+            2,
+            "only the two named moved"
+        );
+        // One unknown OS in the list: nothing at all is changed.
+        let with_unknown = ["cisco_ios".to_string(), "nonesuch".to_string()];
+        assert!(set_engines(&c, &catalogs, &with_unknown, Some("rust")).is_err());
+        assert!(set_engines(&c, &catalogs, &["meraki".to_string()], Some("rust")).is_err());
+        assert!(set_engines(&c, &catalogs, &two, Some("python")).is_err());
+        assert_eq!(chosen(&c).len(), 2, "a refused list changed something");
+        assert!(!chosen(&c).contains_key("cisco_ios"));
+        // The sidecar, every catalog's own as shipped, is no choice to keep.
+        set_engines(&c, &catalogs, &two[..1], Some("sidecar")).unwrap();
+        assert_eq!(
+            chosen(&c),
+            [("fortios".to_string(), "rust".to_string())].into()
+        );
+        // Back to each catalog's own: every choice named is forgotten, and
+        // with none left there is no setting at all.
+        set_engines(&c, &catalogs, &two, None).unwrap();
+        assert!(chosen(&c).is_empty());
+        assert_eq!(crate::db::all_settings(&c).unwrap().get(ENGINES_KEY), None);
+        // An empty list changes nothing and is no error.
+        set_engines(&c, &catalogs, &[], Some("rust")).unwrap();
+        assert!(chosen(&c).is_empty());
+    }
+
+    /// A run's own session engine, chosen for that run alone, needs the
+    /// switch like every other choice of engine: off, it is refused
+    /// whichever engine it names, and a run with none is on the sidecar.
+    #[test]
+    fn a_run_override_needs_the_switch() {
+        let c = db();
+        let catalogs = catalogs();
+        set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
+        for over in [Kind::Rust, Kind::Sidecar] {
+            let refused = run_choice(Switch::Off, &catalogs, &chosen(&c), Some(over)).unwrap_err();
+            assert!(
+                refused.starts_with("Choosing the session engine for a run is off")
+                    && refused.contains("Settings → Session engines"),
+                "{refused}"
+            );
+        }
+        let none = run_choice(Switch::Off, &catalogs, &chosen(&c), None).unwrap();
+        assert!(!none.any_rust(), "the switch off moved an OS");
+    }
+
+    /// With the switch on, a run's own engine puts every OS on it for that
+    /// run, whatever Settings or the start-up variable chose; with none
+    /// given, each OS is as Settings has it.
+    #[test]
+    fn a_run_override_puts_every_os_on_one_engine() {
+        let c = db();
+        let catalogs = catalogs();
+        set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
+        let settings = run_choice(Switch::Choose, &catalogs, &chosen(&c), None).unwrap();
+        assert_eq!(
+            (settings.for_os("cisco_asa"), settings.for_os("cisco_ios")),
+            (Kind::Rust, Kind::Sidecar)
+        );
+        let sidecar =
+            run_choice(Switch::Choose, &catalogs, &chosen(&c), Some(Kind::Sidecar)).unwrap();
+        assert_eq!(sidecar.for_os("cisco_asa"), Kind::Sidecar);
+        assert!(!sidecar.any_rust());
+        let rust = run_choice(Switch::Choose, &catalogs, &chosen(&c), Some(Kind::Rust)).unwrap();
+        assert!(rust.every(), "the first identification too");
+        assert_eq!(rust.for_os("cisco_ios"), Kind::Rust);
+        // The start-up variable's every-OS-on-Rust gives way to a run that
+        // asked for the sidecar.
+        let under_variable =
+            run_choice(Switch::Rust, &catalogs, &chosen(&c), Some(Kind::Sidecar)).unwrap();
+        assert!(!under_variable.any_rust());
+        assert!(run_choice(Switch::Rust, &catalogs, &chosen(&c), None)
+            .unwrap()
+            .every());
     }
 
     /// Only this computer's own setting, written by the Settings switch,

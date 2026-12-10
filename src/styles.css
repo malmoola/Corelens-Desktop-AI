@@ -1137,6 +1137,21 @@ details.cv-discover-advanced > summary { cursor: pointer; list-style: none; }
 details.cv-discover-advanced > summary::-webkit-details-marker { display: none; }
 details.cv-discover-advanced > summary::after { content: '▸'; color: var(--text-faint); margin-left: auto; }
 details.cv-discover-advanced[open] > summary::after { content: '▾'; }
+/* Which engine a control belongs to: a tag beside one that does not apply
+   to the engine chosen, and the three lists under Advanced. */
+.cv-engine-tag {
+  display: inline-block; margin-left: 0.46153846rem; padding: 0 0.46153846rem; border: 1px solid var(--line-strong); border-radius: 9px;
+  font-size: var(--text-xs); font-weight: 400; color: var(--text-faint); white-space: nowrap;
+}
+.cv-engine-uses { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.61538462rem; margin: 0.46153846rem 0; font-size: var(--text-sm); color: var(--text-dim); }
+.cv-engine-uses > div { border: 1px solid var(--line); border-radius: 6px; padding: 0.38461538rem 0.61538462rem; }
+.cv-engine-uses > div[aria-current="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.cv-engine-uses h5 { margin: 0 0 0.23076923rem; font-size: var(--text-sm); font-weight: 600; color: var(--text); }
+.cv-engine-uses ul { margin: 0; padding-left: 1.07692308rem; }
+.cv-engine-uses-foot { margin: 0; font-size: var(--text-sm); color: var(--text-faint); }
+/* Settings → Session engines: the change to several OSes at once. */
+.cv-engine-bulk { align-items: center; margin-top: 0.61538462rem; }
+.cv-tr-table .cv-engine-tick { width: 1.53846154rem; }
 /* The device inspector's action row, its tabs, and the Status tab's list. */
 .cv-inspector-actions { display: flex; flex-wrap: wrap; gap: 0.30769231rem; margin: 0 0 0.76923077rem; }
 .cv-inspector-tabs { margin: 0 0 0.92307692rem; padding-bottom: 0.46153846rem; border-bottom: 1px solid var(--line); gap: 0.15384615rem; }
