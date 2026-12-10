@@ -851,6 +851,55 @@ fn persist_device(
     Ok(commands)
 }
 
+/// The device's own account of a run, beside its replies in a kept
+/// diagnostic: whether and why it stopped, its log, and each command's
+/// status, time and engine. A device that answered nothing still gets one,
+/// so a diagnostic says why its folder is empty. Redacted like the replies.
+fn write_device_log(dir: &Path, run: &DeviceRun, log: &[String], secrets: &[String]) {
+    let clean = |t: &str| {
+        corelens_discover::support::redact(&corelens_collect::scrub::scrub(t), secrets)
+            .trim_end()
+            .replace('\n', " ")
+    };
+    let mut out = String::new();
+    out.push_str(&format!("os: {}\n", run.os.as_deref().unwrap_or("not identified")));
+    out.push_str(&format!(
+        "stopped: {}\n",
+        run.failure
+            .as_deref()
+            .map(clean)
+            .unwrap_or_else(|| "no: every planned command was asked".into())
+    ));
+    if !run.reached_via.is_empty() {
+        out.push_str(&format!("reached through: {}\n", run.reached_via.join(" > ")));
+    }
+    out.push_str("\nlog:\n");
+    for l in log {
+        out.push_str(&format!("  {l}\n"));
+    }
+    out.push_str("\ncommands: status, milliseconds, engine, command, error\n");
+    let mut line = |status: &str, ms: u64, engine: Option<&str>, cmd: &str, error: Option<&str>| {
+        out.push_str(&format!(
+            "  {status}\t{ms}\t{}\t{}\t{}\n",
+            engine.unwrap_or("-"),
+            clean(cmd),
+            error.map(clean).unwrap_or_default()
+        ));
+    };
+    for p in &run.probes {
+        line(&p.outcome.status, p.outcome.duration_ms, p.outcome.engine.as_deref(), &p.cmd, p.outcome.error.as_deref());
+    }
+    for r in &run.results {
+        line(&r.outcome.status, r.outcome.duration_ms, r.outcome.engine.as_deref(), &r.step.cmd, r.outcome.error.as_deref());
+    }
+    let host_dir = dir.join(run.host.replace(['/', '\\', ':'], "-"));
+    let _ = std::fs::create_dir_all(&host_dir);
+    let path = host_dir.join("device-log.txt");
+    if std::fs::write(&path, out).is_ok() {
+        crate::db::owner_only(&path);
+    }
+}
+
 /// `persist_device` on a connection the caller holds, inside whatever
 /// transaction it has open.
 fn persist_device_in(
@@ -876,6 +925,9 @@ fn persist_device_in(
                 .to_string()
         })
         .collect();
+    if let Some(dir) = diagnostic {
+        write_device_log(dir, run, &log, secrets);
+    }
     cdb::write_device(
         conn,
         run_id,
@@ -3677,6 +3729,99 @@ mod tests {
             "a capture taken for a refusal"
         );
         assert!(e.rows > 0, "no rows from `{cmd}`");
+    }
+
+    /// A kept diagnostic holds each device's own log beside its replies:
+    /// why it stopped, each command's status and time, redacted; and a
+    /// device that answered nothing still has one saying why.
+    #[test]
+    fn a_kept_diagnostic_says_why_each_device_stopped_and_how_long_each_command_took() {
+        use std::sync::{Arc, Mutex};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        let (engine, _rx) = corelens_probe::Engine::new(1);
+        let state = crate::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(None),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("p1".into())),
+            open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
+        };
+        let step = |cmd: &str| corelens_catalog::Step {
+            id: cmd.replace(' ', "_"),
+            cmd: cmd.into(),
+            gate: "always".into(),
+            because: vec![],
+            parser: "raw".into(),
+            feeds: vec![],
+            weight: corelens_catalog::Weight::Light,
+            timeout: 60,
+            verified: corelens_catalog::Verified::Docs,
+            context: None,
+            scope: None,
+        };
+        let secret = "not-a-real-password";
+        let run = corelens_collect::run::DeviceRun {
+            host: "192.0.2.1".into(),
+            os: Some("cisco_ios".into()),
+            failure: Some("timeout".into()),
+            log: vec![format!("login with {secret} accepted")],
+            results: vec![
+                corelens_collect::run::StepResult {
+                    step: step("show ip ospf neighbor"),
+                    outcome: corelens_collect::run::CommandOutcome {
+                        status: "ok".into(),
+                        raw: "Neighbor ID".into(),
+                        duration_ms: 412,
+                        engine: Some("rust".into()),
+                        ..Default::default()
+                    },
+                },
+                corelens_collect::run::StepResult {
+                    step: step("show ip ospf interface brief"),
+                    outcome: corelens_collect::run::CommandOutcome {
+                        status: "timeout".into(),
+                        duration_ms: 60_000,
+                        engine: Some("rust".into()),
+                        error: Some("timed out; the session is closed".into()),
+                        ..Default::default()
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        super::persist_device(&state, "run-1", &run, Some(dir.path()), &[secret.into()]).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("192.0.2.1/device-log.txt")).unwrap();
+        assert!(text.contains("stopped: timeout"), "{text}");
+        assert!(text.contains("ok\t412\trust\tshow ip ospf neighbor"), "{text}");
+        assert!(
+            text.contains("timeout\t60000\trust\tshow ip ospf interface brief\ttimed out; the session is closed"),
+            "{text}"
+        );
+        assert!(!text.contains(secret), "the log is redacted: {text}");
+
+        // A device that answered nothing: its folder holds the log alone.
+        let silent = corelens_collect::run::DeviceRun {
+            host: "192.0.2.2".into(),
+            failure: Some("auth".into()),
+            log: vec!["the login was refused".into()],
+            ..Default::default()
+        };
+        super::persist_device(&state, "run-1", &silent, Some(dir.path()), &[]).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("192.0.2.2/device-log.txt")).unwrap();
+        assert!(text.contains("stopped: auth") && text.contains("the login was refused"), "{text}");
+        assert!(text.contains("os: not identified"), "{text}");
     }
 
     /// With no diagnostic folder asked for, every reply is still kept with

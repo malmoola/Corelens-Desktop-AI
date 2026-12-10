@@ -1011,11 +1011,13 @@ async fn a_sidecar_that_cannot_start_is_the_runs_end() {
     slot.quit().await;
 }
 
-/// A command that times out takes the device's SSH session with
-/// it. The device ends there as `timeout`, with what it had; the sidecar is
-/// not the one at fault, so the next device still uses it.
+/// A command that times out takes the device's SSH session with it. One
+/// slow command does not cost the device every command after it: the
+/// session is opened again, once, the rest are asked, and the one that
+/// timed out is not asked again. The sidecar is not the one at fault, so the
+/// next device still uses it.
 #[tokio::test]
-async fn a_timed_out_command_ends_the_device_and_keeps_the_sidecar() {
+async fn a_timed_out_command_is_not_asked_again_and_the_rest_are_asked_on_a_new_session() {
     use corelens_collect::collector::SidecarSlot;
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let mut script = catalyst_script();
@@ -1042,22 +1044,29 @@ async fn a_timed_out_command_ends_the_device_and_keeps_the_sidecar() {
         )
         .await
         .unwrap();
-    assert_eq!(first.failure.as_deref(), Some("timeout"), "{:?}", first.log);
+    let asked = |cmd: &str| first.results.iter().filter(|r| r.step.cmd == cmd).count();
+    assert_eq!(first.failure, None, "{:?}", first.log);
+    assert!(asked("show version") > 0, "what came before it stands");
+    assert_eq!(asked("show cdp neighbors detail"), 1, "the slow command is asked once");
     assert!(
-        first.results.iter().any(|r| r.step.cmd == "show version"),
-        "what came before it stands"
-    );
-    assert!(
-        !first
-            .results
-            .iter()
-            .any(|r| r.step.cmd == "show running-config"),
-        "nothing after it is asked: {:?}",
         first
             .results
             .iter()
-            .map(|r| &r.step.cmd)
-            .collect::<Vec<_>>()
+            .any(|r| r.step.cmd == "show cdp neighbors detail" && r.outcome.status == "timeout"),
+        "and recorded as timed out"
+    );
+    assert!(
+        first
+            .results
+            .iter()
+            .any(|r| r.step.cmd == "show running-config" && r.outcome.status == "ok"),
+        "what comes after it is asked on the new session: {:?}",
+        first.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()
+    );
+    assert!(
+        first.log.iter().any(|l| l.contains("opening it again")),
+        "the log says the session was opened again: {:?}",
+        first.log
     );
     assert!(!slot.lost());
     let second = slot
@@ -1072,6 +1081,48 @@ async fn a_timed_out_command_ends_the_device_and_keeps_the_sidecar() {
         .await
         .unwrap();
     assert_eq!(second.failure, None, "{:?}", second.log);
+    slot.quit().await;
+}
+
+/// A second command timing out on the session opened again ends the
+/// device there, as `timeout`, with what it had: a device that keeps
+/// stalling is not reconnected to without end.
+#[tokio::test]
+async fn a_second_timed_out_command_ends_the_device() {
+    use corelens_collect::collector::SidecarSlot;
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut script = catalyst_script();
+    script["show cdp neighbors detail"]["status_once"] = json!("timeout");
+    script["show running-config"]["status_once"] = json!("timeout");
+    let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
+    let never = tokio_util::sync::CancellationToken::new();
+    let run = slot
+        .collect(
+            &catalogs,
+            &Target {
+                host: "192.0.2.10".into(),
+                port: 22,
+                os_hint: None,
+                role_override: None,
+                known_host_key: None,
+                transport: Default::default(),
+                via: Vec::new(),
+            },
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+            &never,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.failure.as_deref(), Some("timeout"), "{:?}", run.log);
+    assert_eq!(
+        run.log.iter().filter(|l| l.contains("opening it again")).count(),
+        1,
+        "opened again once: {:?}",
+        run.log
+    );
+    assert!(run.results.iter().any(|r| r.step.cmd == "show version"));
     slot.quit().await;
 }
 

@@ -458,7 +458,7 @@ impl TelnetDevice {
     }
 
     pub async fn close(mut self) {
-        let _ = self.stream.shutdown().await;
+        let _ = tokio::time::timeout(crate::ssh::CLOSE_WAIT, self.stream.shutdown()).await;
     }
 
     async fn write_line(&mut self, text: &str) -> Result<(), SshError> {

@@ -306,6 +306,11 @@ impl Link for Console {
 }
 
 fn live(spec: Value, console: Console) -> Live<Console> {
+    live_on(spec, console)
+}
+
+/// A session over any link, made as `live` makes one over a console.
+fn live_on<L: Link>(spec: Value, console: L) -> Live<L> {
     let patterns = Arc::new(Patterns::default());
     let prompt = patterns.get("mi", &prompt_pattern(&spec)).unwrap();
     let answers_more = spec
@@ -426,6 +431,54 @@ async fn a_prompt_that_never_comes_is_a_timeout() {
         .await
         .unwrap_err();
     assert_eq!(e.status(), "timeout");
+}
+
+/// A connection that has stopped taking anything: a write never
+/// completes and the close is never answered, as on a link that went
+/// half-dead. Neither may hold the session past its deadlines.
+struct Wedged;
+
+impl Link for Wedged {
+    async fn send_bytes(&mut self, _bytes: &[u8]) -> Result<(), String> {
+        std::future::pending().await
+    }
+
+    async fn next_bytes(&mut self, wait: Duration) -> Received {
+        tokio::time::sleep(wait).await;
+        Received::Quiet
+    }
+
+    async fn close(self) {
+        std::future::pending().await
+    }
+}
+
+/// A command written to a device that takes nothing is a timeout in the
+/// command's own time, not a wait for the operating system to give the
+/// connection up.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_takes_nothing_written_times_out_and_does_not_hang() {
+    let mut l = live_on(json!({}), Wedged);
+    let started = tokio::time::Instant::now();
+    let sent = tokio::time::timeout(
+        Duration::from_secs(600),
+        l.send(&allowed("show ip ospf interface brief"), Duration::from_secs(60), &[]),
+    )
+    .await
+    .expect("the command waited past ten minutes");
+    assert_eq!(sent.unwrap_err().status(), "timeout");
+    assert!(started.elapsed() <= Duration::from_secs(60), "{:?}", started.elapsed());
+}
+
+/// Closing a session to a device that no longer answers ends in a bounded
+/// time: the run goes on to its next device.
+#[tokio::test(start_paused = true)]
+async fn closing_a_device_that_never_answers_the_close_returns() {
+    let started = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(600), live_on(json!({}), Wedged).close())
+        .await
+        .expect("the close waited past ten minutes");
+    assert!(started.elapsed() <= Duration::from_secs(60), "{:?}", started.elapsed());
 }
 
 // ---------------------------------------------------- privilege_levels, escalate
