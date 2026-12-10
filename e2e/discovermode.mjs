@@ -1,7 +1,10 @@
 // Discover as a mode — the crawl form in four steps (where to start,
 // how to log in, what to read and keep, Advanced), the engine's own view (the
 // old Collect tab) folded under Advanced, Ping sweep as Discover's second tab,
-// and the Discover button at the end. Stubbed backend; nothing is sent.
+// and the Discover button at the end; which controls belong to which
+// engine; and, with the Rust session engine allowed in Settings, the
+// session engine for one run and the older SSH algorithms. Stubbed
+// backend; nothing is sent to a network.
 import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -25,10 +28,12 @@ await page.addInitScript(({ p }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   localStorage.setItem("corelens.view.panelOpen", "1");
   let next = 1;
+  window.__calls = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
-    invoke(cmd) {
+    invoke(cmd, args = {}) {
+      window.__calls.push({ cmd, args });
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
@@ -36,6 +41,10 @@ await page.addInitScript(({ p }) => {
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       // Which engine carries a collection's sessions: the sidecar, unless the run below asks for the Rust one.
       if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: localStorage.getItem("harness.sessionEngine") ?? "sidecar" });
+      // The Settings switch that lets the Rust session engine be used: off
+      // unless the harness turns it on.
+      if (cmd === "session_engine_switch") { const on = localStorage.getItem("harness.switch") === "on"; return Promise.resolve({ on, setting: on, variable: null }); }
+      if (cmd === "start_collection") return Promise.resolve(`col-${next++}`);
       if (cmd === "list_collection_runs" || cmd === "list_crawl_runs" || cmd === "list_credentials") return Promise.resolve([]);
       // The sweep's subnet list asks what a subnet holds; an array back is not an answer.
       if (cmd === "describe_subnet") return Promise.resolve({ network: "192.0.2.0", broadcast: "192.0.2.255", prefix: 24, hosts: 254 });
@@ -89,6 +98,10 @@ check("the Discover button comes after the steps, not inside one",
   (await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).count()) === 1 && (await form.locator(".cv-step .cv-discover-run").count()) === 0);
 check("and is disabled until there is a seed and a login", await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).isDisabled());
 check("with the sidecar carrying sessions, no field for older SSH algorithms", (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
+{
+  const title = await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").getAttribute("title");
+  check("the seed field's help says the collector works on four devices at once, not one", /four devices at once/.test(title) && !/one device at a time/.test(title), title);
+}
 
 // ------------------------------------------------------------- Advanced
 
@@ -98,6 +111,8 @@ check("so the engine choice is out of sight", await page.locator('[data-field="d
 await adv.locator("summary").click();
 await settle(page);
 check("unfolded, it offers the engine", await page.locator('[data-field="discover-engine"]').isVisible());
+check("named as the discovery engine, apart from the session engine", /^Discovery engine$/.test((await page.locator("label", { has: page.locator('[data-field="discover-engine"]') }).locator("span").first().textContent()).trim()));
+check("with the switch off, no session engine for the run is offered", (await page.locator('[data-field="run-session-engine"]').count()) === 0);
 check("the collector by default", (await page.locator('[data-field="discover-engine"]').inputValue()) === "collector");
 check("a dry run and the SNMP walks", (await adv.locator("button", { hasText: /^Dry run$/ }).count()) === 1 && (await adv.getByLabel("Open SNMP walk files").count()) === 1);
 check("and the engine's own view — the old Collect tab", (await adv.locator('[data-region="collect"]').count()) === 1 && (await adv.locator('[data-region="collect-runs"]').count()) === 1);
@@ -136,11 +151,26 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   await engine.selectOption("collector");
   await settle(page);
   const push = step("logins").locator("label.cv-check", { hasText: /Duo or another push factor/ });
-  check("with the collector the push-factor tick is on, held, and says the collector always logs in one at a time", (await push.locator("input").isChecked()) && (await push.locator("input").isDisabled()) && /one device at a time/.test(await push.locator('[data-region="push-note"]').textContent()));
-  check("and the controls that are the classic crawler's say so beside them", /classic crawler/.test(await step("options").locator('[data-region="options-classic-note"]').textContent()));
+  const pushNote = await push.locator('[data-region="push-note"]').textContent();
+  // The collector works on four devices at once and has no way to wait
+  // for a push approval, so the tick must not claim it logs in one at a time.
+  check("with the collector the push-factor tick is off and held, and says the collector works on four devices at once", !(await push.locator("input").isChecked()) && (await push.locator("input").isDisabled()) && /four devices at once/.test(pushNote) && /classic crawler/.test(pushNote) && !/one device at a time/.test(pushNote), pushNote);
+  const optionsNote = await step("options").locator('[data-region="options-classic-note"]').textContent();
+  check("and the controls that are the classic crawler's say so beside them, without claiming one device at a time", /classic crawler/.test(optionsNote) && /four devices at once/.test(optionsNote) && !/one device at a time/.test(optionsNote), optionsNote);
+  const engineNote = page.locator('[data-region="discover-engine-note"]');
+  const lists = async () => engineNote.locator("[data-engine-list]").evaluateAll((els) => els.map((e) => [e.dataset.engineList, e.getAttribute("aria-current")]));
+  check("Advanced lists what both engines use, what only the collector uses and what only the classic crawler uses, the collector's marked", JSON.stringify(await lists()) === JSON.stringify([["both", null], ["collector", "true"], ["classic", null]]), JSON.stringify(await lists()));
+  check("and none of it says the collector works one device at a time", (await engineNote.count()) === 1 && !/one device at a time/.test(await engineNote.textContent()) && /four devices at once/.test(await engineNote.textContent()));
+  const atOnce = step("options").locator("label", { hasText: "At once" });
+  check("with the collector, At once carries the classic crawler's tag", (await atOnce.locator('[data-engine-tag="classic"]').count()) === 1 && /Classic crawler/.test(await atOnce.locator('[data-engine-tag="classic"]').textContent().catch(() => "")));
+  check("and so does Also read from each device", (await step("options").locator('fieldset.cv-crawl-details > [data-engine-tag="classic"]').count()) === 1);
   await engine.selectOption("classic");
   await settle(page);
   check("with the classic crawler the push-factor tick is the operator's own", !(await push.locator("input").isDisabled()) && (await push.locator("input").isChecked()) === false);
+  check("the engine note is still there, the classic crawler's list marked", JSON.stringify(await lists()) === JSON.stringify([["both", null], ["collector", null], ["classic", "true"]]), JSON.stringify(await lists()));
+  check("and no classic tag shows where it applies", (await step("options").locator('[data-engine-tag]').count()) === 0);
+  await engine.selectOption("collector");
+  await settle(page);
 }
 
 
@@ -187,6 +217,83 @@ await page.waitForTimeout(400);
   await page.locator('[data-field="discover-engine"]').selectOption("collector");
   await st(() => localStorage.removeItem("harness.sessionEngine"));
 }
+
+// ------------------------------------------------------------- the session engine for one run
+
+// The Settings switch on, app_info still saying the sidecar (no start-up
+// variable): Settings can put an OS on the Rust engine, so the field for
+// older SSH algorithms is offered and its addresses sent.
+await st(() => localStorage.setItem("harness.switch", "on"));
+const openDiscover = async () => {
+  await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  await page.locator(".cv-nav-item", { hasText: /^Discover$/ }).click();
+  await settle(page);
+  if (!(await page.locator("details.cv-discover-advanced").evaluate((el) => el.open))) await page.locator("details.cv-discover-advanced summary").click();
+  await settle(page);
+};
+await openDiscover();
+{
+  const legacy = page.locator('[data-region="legacy-ssh"]');
+  check("with the switch on in Settings, the field for older SSH algorithms is offered though no start-up variable is set", (await legacy.count()) === 1, String(await legacy.count()));
+  if (await legacy.count()) {
+    check("and says only OSes on the Rust engine use it", /Rust session engine/.test(await legacy.locator('[data-hint="legacy-ssh-switch"]').textContent().catch(() => "")));
+    await legacy.locator("input").fill("192.0.2.12 192.0.2.13");
+  }
+  const runEngine = page.locator('[data-field="run-session-engine"]');
+  check("with the switch on, Advanced offers the session engine for this run", (await runEngine.count()) === 1 && (await runEngine.isVisible()));
+  if (await runEngine.count()) {
+    check("as in Settings by default, of three choices", (await runEngine.inputValue()) === "settings" && JSON.stringify(await runEngine.locator("option").evaluateAll((os) => os.map((o) => o.value))) === JSON.stringify(["settings", "rust", "sidecar"]));
+    const hint = () => page.locator('[data-region="run-session-engine"] [data-hint="run-session-engine-hint"]').textContent();
+    check("with a hint for what As in Settings means", /Settings/.test(await hint()), await hint());
+    await page.locator('[data-field="discover-engine"]').selectOption("classic");
+    await settle(page);
+    check("with the classic crawler chosen it stays, for the Collect form below, tagged as the collector's", (await runEngine.count()) === 1 && (await page.locator('[data-region="run-session-engine"] [data-engine-tag="collector"]').count()) === 1);
+    await page.locator('[data-field="discover-engine"]').selectOption("collector");
+    await settle(page);
+    check("and the tag goes under the collector", (await page.locator('[data-region="run-session-engine"] [data-engine-tag]').count()) === 0);
+    const collect = page.locator('[data-region="collect"]');
+    const lastStart = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args.input ?? null);
+    await collect.locator('[data-field="collect-targets"]').fill("192.0.2.20");
+    await collect.locator("label", { hasText: "Username" }).locator("input").fill("reader");
+    await collect.getByRole("button", { name: "Preview plan" }).click();
+    await settle(page);
+    let input = await lastStart();
+    check("As in Settings, the Collect form's preview sends no run engine", input !== null && input.planOnly === true && !("sessionEngineOverride" in input), JSON.stringify(input));
+    await st(() => window.__cvStore.getState().setCollectionRun({ busy: false }));
+    await runEngine.selectOption("rust");
+    await settle(page);
+    check("the Rust engine for every device says the first identification goes through it too, and that it is not kept", /first identification/.test(await hint()) && /Not kept/.test(await hint()), await hint());
+    await collect.getByRole("button", { name: "Preview plan" }).click();
+    await settle(page);
+    input = await lastStart();
+    check("the Collect form's preview sends the same run engine", input?.planOnly === true && input?.sessionEngineOverride === "rust", JSON.stringify(input));
+    await st(() => window.__cvStore.getState().setCollectionRun({ busy: false }));
+    await runEngine.selectOption("sidecar");
+    await settle(page);
+    check("the Python sidecar for every device says so", /Python sidecar/.test(await hint()) && /Not kept/.test(await hint()), await hint());
+    await runEngine.selectOption("rust");
+    await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10");
+    await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+    await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+    await settle(page);
+    const before = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+    await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
+    await settle(page);
+    const starts = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+    input = starts[starts.length - 1]?.args.input ?? null;
+    check("Discover sends the run engine with its collection", starts.length === before + 1 && input?.planOnly === false && input?.sessionEngineOverride === "rust", JSON.stringify(input));
+    check("and the addresses allowed the older SSH algorithms", JSON.stringify(input?.legacySshHosts) === JSON.stringify(["192.0.2.12", "192.0.2.13"]), JSON.stringify(input?.legacySshHosts));
+    check("the run engine is not saved with the scan settings", await page.evaluate(() => !window.__calls.some((c) => c.cmd === "set_setting" && /^(rust|sidecar)$/.test(String(c.args.value)))));
+  }
+}
+await openDiscover();
+check("opened again, the session engine for the run is back to as in Settings", (await page.locator('[data-field="run-session-engine"]').inputValue().catch(() => "")) === "settings");
+await st(() => localStorage.removeItem("harness.switch"));
+await openDiscover();
+check("with the switch off again, no run engine and no older SSH field", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
 
 await browser.close();
 if (failures) {

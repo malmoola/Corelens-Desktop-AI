@@ -1000,8 +1000,13 @@ result fills the same table and review
 below. **Classic crawler** is the older engine, kept while the collector meets
 the rest of your estate; the rest of this section describes it. The controls
 it alone reads — At once, Give up after, Retries, Also read from each device —
-say so beside them when the collector is chosen; Telnet, the second login and
-the device classes work with either engine.
+carry a *Classic crawler* tag when the collector is chosen; Telnet, the second
+login and the device classes work with either engine. Under **Advanced**, three
+short lists say what both engines use, what only the collector uses and what
+only the classic crawler uses, the engine chosen marked. The collector works on
+four devices at once, so its push-factor tick stays off: for devices behind Duo
+or another push factor, choose the classic crawler, which logs in one at a
+time when that is ticked.
 
 **Reach devices by hopping through the ones that found them.** Tick this on
 the Discover form and either engine, instead of opening an SSH session
@@ -1227,8 +1232,9 @@ stops a fault from scanning a network in a loop.
 
 **Seeds.** **Seed devices** takes several at once: addresses or hostnames,
 separated by commas. With the collector a seed is a device; a range is refused,
-with a pointer to Ping sweep or the classic crawler, because the collector
-visits one device at a time. The classic crawler also takes ranges up to a /20,
+with a pointer to Ping sweep or the classic crawler; list the range's subnet
+and tick its **Scan** box to have the collector log in to what answers there.
+The collector works on four devices at once. The classic crawler also takes ranges up to a /20,
 first narrowed to the addresses that accept a connection on the login port.
 **From CSV…** adds the address column of a spreadsheet.
 
@@ -2223,6 +2229,20 @@ Python collector carries every session unless you choose otherwise.
 - Turned off again, every kind of device goes back to the Python collector
   at the next collection. Your choices per kind of device are kept for when
   you turn it on again.
+- Several kinds of device can be changed at once: tick them in the list (or
+  tick none for every one), then press **To the Rust session engine** or
+  **Back to each catalog’s default**. Moving them to the Rust engine asks
+  first, saying how many have not met a real device yet. The change is made
+  whole or, if refused, not at all.
+- On, **Discover → Advanced** also offers **Session engine for this run**:
+  as in Settings, the Rust session engine for every device, or the Python
+  collector for every device. It applies to that run alone (Discover with
+  the Corelens collector, and the Collect form under it) and is never kept;
+  with the Rust engine, the first identification of each device goes
+  through it too.
+- On, the Discover form offers **Older SSH algorithms for these devices
+  only** whenever the collector is chosen. Only devices whose kind is on
+  the Rust session engine use it; the Python collector ignores it.
 - **Compare period** lists, per kind of device, the runs that compared the
   two engines. It stays readable, with **Export** and **Clear**, whether the
   switch is on or off.

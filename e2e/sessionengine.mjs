@@ -3,7 +3,9 @@
 // and the compare period still readable while it is off; on, every OS on
 // the Python sidecar until chosen otherwise, the Rust engine's session marked unverified (never as having
 // met a device), a choice for one OS sent as that OS alone, the compare
-// period per OS, its export and Clear behind a confirmation. The stub
+// period per OS, its export and Clear behind a confirmation; several OSes
+// ticked, or every OS, moved to the Rust engine (after a question) or back
+// to each catalog's own in one change. The stub
 // stands in for the backend and records what the page sends. Invented
 // names only.
 import { chromium } from "playwright";
@@ -59,6 +61,10 @@ await page.addInitScript(({ oses, period }) => {
       if (cmd === "session_engines") return Promise.resolve(rows());
       if (cmd === "session_engine_set") {
         if (args.engine) window.__chosen[args.os] = args.engine; else delete window.__chosen[args.os];
+        return Promise.resolve(rows());
+      }
+      if (cmd === "session_engine_set_many") {
+        for (const os of args.oses) { if (args.engine) window.__chosen[os] = args.engine; else delete window.__chosen[os]; }
         return Promise.resolve(rows());
       }
       if (cmd === "session_shadow_report") return Promise.resolve(window.__period);
@@ -155,6 +161,51 @@ await page.waitForFunction(() => [...document.querySelectorAll('select[data-fiel
 check("turned off, the click is sent as off and every OS is shown on the sidecar again", (await sent("session_engine_switch_set")).pop()?.args.on === false && !(await engineSwitch.isChecked()));
 check("and the choice made is kept, not forgotten", await page.evaluate(() => window.__chosen.cisco_ios === "rust"));
 
+// Several OSes at once. Off, nothing can be ticked or changed in bulk.
+const bulkBar = section.locator('[data-region="session-engine-bulk"]');
+const ticks = section.locator('input[data-field="session-engine-tick"]');
+const tickAll = section.locator('input[data-field="session-engine-tick-all"]');
+check("off, no OS can be ticked and no bulk change is offered", (await ticks.count()) === 3 && (await ticks.evaluateAll((els) => els.every((e) => e.disabled))) && (await tickAll.isDisabled())
+  && (await bulkBar.locator('[data-action="engine-bulk-rust"]').isDisabled()) && (await bulkBar.locator('[data-action="engine-bulk-default"]').isDisabled()));
+await engineSwitch.check();
+await page.waitForFunction(() => [...document.querySelectorAll('input[data-field="session-engine-tick"]')].every((e) => !e.disabled));
+check("on, the bar says it changes every OS until some are ticked", /Change every OS:/.test(await bulkBar.innerText()));
+await section.locator('tr[data-os="cisco_asa"] input[data-field="session-engine-tick"]').check();
+await section.locator('tr[data-os="fortios"] input[data-field="session-engine-tick"]').check();
+check("two ticked: the bar counts them, and the box for every OS shows some ticked", /Change the 2 ticked OSes:/.test(await bulkBar.innerText()) && (await tickAll.evaluate((e) => e.indeterminate && !e.checked)));
+const manyBefore = (await sent("session_engine_set_many")).length;
+const oneBefore = (await sent("session_engine_set")).length;
+await bulkBar.locator('[data-action="engine-bulk-rust"]').click();
+const confirmRust = section.locator('[data-region="engine-bulk-confirm"]');
+await confirmRust.waitFor();
+check("to the Rust engine asks first, saying how many have not met a device, and sends nothing yet", /Put 2 OSes on the Rust session engine\? 2 of them have not met a real device yet/.test(await confirmRust.innerText()) && (await sent("session_engine_set_many")).length === manyBefore);
+await confirmRust.getByRole("button", { name: "Leave them as they are" }).click();
+await page.waitForTimeout(200);
+check("Leave them as they are changes nothing and keeps the ticks", (await confirmRust.count()) === 0 && (await sent("session_engine_set_many")).length === manyBefore && (await ticks.evaluateAll((els) => els.filter((e) => e.checked).length)) === 2);
+await bulkBar.locator('[data-action="engine-bulk-rust"]').click();
+await section.locator('[data-action="engine-bulk-yes"]').click();
+await section.locator('[data-hint="engine-bulk-note"]').waitFor();
+const many = (await sent("session_engine_set_many")).slice(manyBefore);
+check("confirmed, the two ticked OSes are sent in one change, to the Rust engine", many.length === 1 && JSON.stringify(many[0].args.oses) === JSON.stringify(["cisco_asa", "fortios"]) && many[0].args.engine === "rust" && (await sent("session_engine_set")).length === oneBefore, JSON.stringify(many));
+check("the list shows them on it, the other OS as it was, and says how many changed", (await page.evaluate(() => JSON.stringify(window.__chosen))) === JSON.stringify({ cisco_ios: "rust", cisco_asa: "rust", fortios: "rust" })
+  && /2 OSes changed/.test(await section.locator('[data-hint="engine-bulk-note"]').innerText()) && (await section.locator('tr[data-engine="rust"]').count()) === 3);
+check("and the ticks are cleared", (await ticks.evaluateAll((els) => els.every((e) => !e.checked))) && /Change every OS:/.test(await bulkBar.innerText()));
+check("several OSes on an unverified Rust session say so once, not under each row", (await section.locator('[data-hint="engines-unverified-many"]').count()) === 1 && (await section.locator('[data-hint="engine-unverified"]').count()) === 0);
+await bulkBar.locator('[data-action="engine-bulk-default"]').click();
+await page.waitForFunction(() => /3 OSes changed/.test(document.querySelector('[data-hint="engine-bulk-note"]')?.textContent ?? ""));
+const back3 = (await sent("session_engine_set_many")).pop();
+check("back to each catalog's own, with nothing ticked, sends every OS with a choice, at once and without asking", JSON.stringify(back3.args.oses) === JSON.stringify(["cisco_asa", "cisco_ios", "fortios"]) && back3.args.engine === null && (await page.evaluate(() => Object.keys(window.__chosen).length)) === 0, JSON.stringify(back3));
+const before3 = (await sent("session_engine_set_many")).length;
+await bulkBar.locator('[data-action="engine-bulk-default"]').click();
+await page.waitForFunction(() => /Nothing to change/.test(document.querySelector('[data-hint="engine-bulk-note"]')?.textContent ?? ""));
+check("again, nothing is sent and the note says there was nothing to change", (await sent("session_engine_set_many")).length === before3);
+await tickAll.check();
+check("the box for every OS ticks every OS", (await ticks.evaluateAll((els) => els.every((e) => e.checked))) && /Change the 3 ticked OSes:/.test(await bulkBar.innerText()));
+await tickAll.uncheck();
+check("and unticks them", await ticks.evaluateAll((els) => els.every((e) => !e.checked)));
+await engineSwitch.uncheck();
+await section.locator('[data-hint="engines-off"]').waitFor();
+
 // Started with CORELENS_SESSION_ENGINE=rust: the switch shows on, says
 // the start-up variable set it, and cannot be turned off here.
 await page.evaluate(() => localStorage.setItem("harness.variable", "rust"));
@@ -164,6 +215,7 @@ await page.locator('.cv-settings-nav-item[data-section="engines"]').click();
 await section.locator('[data-hint="engine-switch-variable"]').waitFor();
 check("set by the start-up variable, the switch shows on and says so", (await engineSwitch.isChecked()) && (await engineSwitch.isDisabled()) && /CORELENS_SESSION_ENGINE=rust/.test(await section.locator('[data-hint="engine-switch-variable"]').innerText()));
 check("and every OS is on the Rust engine", (await section.locator('[data-hint="engines-environment"]').count()) === 1 && (await section.locator('tr[data-engine="rust"]').count()) === 3);
+check("with the variable on rust, nothing can be ticked or changed in bulk", (await section.locator('input[data-field="session-engine-tick"]').evaluateAll((els) => els.every((e) => e.disabled))) && (await section.locator('[data-action="engine-bulk-rust"]').isDisabled()) && (await section.locator('[data-action="engine-bulk-default"]').isDisabled()));
 await page.evaluate(() => localStorage.removeItem("harness.variable"));
 
 await browser.close();
