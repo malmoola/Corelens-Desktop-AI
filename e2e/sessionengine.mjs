@@ -179,6 +179,7 @@ await bulkBar.locator('[data-action="engine-bulk-rust"]').click();
 const confirmRust = section.locator('[data-region="engine-bulk-confirm"]');
 await confirmRust.waitFor();
 check("to the Rust engine asks first, saying how many have not met a device, and sends nothing yet", /Put 2 OSes on the Rust session engine\? 2 of them have not met a real device yet/.test(await confirmRust.innerText()) && (await sent("session_engine_set_many")).length === manyBefore);
+check("while it asks, the ticks are held", (await ticks.evaluateAll((els) => els.every((e) => e.disabled))) && (await tickAll.isDisabled()));
 await confirmRust.getByRole("button", { name: "Leave them as they are" }).click();
 await page.waitForTimeout(200);
 check("Leave them as they are changes nothing and keeps the ticks", (await confirmRust.count()) === 0 && (await sent("session_engine_set_many")).length === manyBefore && (await ticks.evaluateAll((els) => els.filter((e) => e.checked).length)) === 2);

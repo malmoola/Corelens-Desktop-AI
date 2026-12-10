@@ -130,6 +130,9 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
   // Nothing is chosen while the switch is off, while the start-up variable
   // puts every OS on the Rust engine, or while a change is on its way.
   const locked = !sw.on || environment || p.switching === true || p.bulking === true;
+  // While the Rust question is open the ticks are held, so what it names
+  // is what its answer sends.
+  const tickLocked = locked || p.bulkAsk !== null;
   const list = rows ?? [];
   const tickedCount = list.filter((r) => p.ticked.has(r.os)).length;
   const allTicked = list.length > 0 && tickedCount === list.length;
@@ -182,7 +185,7 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
             <tr>
               <th className="cv-engine-tick">
                 {/* Some ticked, not all: the box shows it as neither. */}
-                <input type="checkbox" data-field="session-engine-tick-all" aria-label={t('settings.engineBulkTickAll')} checked={allTicked} disabled={locked}
+                <input type="checkbox" data-field="session-engine-tick-all" aria-label={t('settings.engineBulkTickAll')} checked={allTicked} disabled={tickLocked}
                   ref={(el) => { if (el) el.indeterminate = tickedCount > 0 && !allTicked; }}
                   onChange={(e) => p.onTickAll(e.target.checked)} />
               </th>
@@ -193,7 +196,7 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
             {rows.map((r) => (
               <tr key={r.os} data-os={r.os} data-engine={r.engine}>
                 <td className="cv-engine-tick">
-                  <input type="checkbox" data-field="session-engine-tick" aria-label={t('settings.engineBulkTick', { name: `${r.vendor} ${r.name}` })} checked={p.ticked.has(r.os)} disabled={locked}
+                  <input type="checkbox" data-field="session-engine-tick" aria-label={t('settings.engineBulkTick', { name: `${r.vendor} ${r.name}` })} checked={p.ticked.has(r.os)} disabled={tickLocked}
                     onChange={(e) => p.onTick(r.os, e.target.checked)} />
                 </td>
                 <td>{r.vendor} {r.name}</td>

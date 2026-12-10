@@ -126,6 +126,14 @@ describe('Settings → Session engines', () => {
     expect(html).toContain('data-action="engine-bulk-yes"');
   });
 
+  it('while it asks, the ticks are held, so the question and what it sends stay the OSes it named', () => {
+    const { tags } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar'), row('fortios', 'sidecar')], PERIOD,
+      { ticked: new Set(['cisco_asa', 'cisco_ios']), bulkAsk: { oses: ['cisco_asa', 'cisco_ios'], unverified: 2 } });
+    const ticks = tags('input').filter((a) => /data-field="session-engine-tick(-all)?"/.test(a));
+    expect(ticks).toHaveLength(4);
+    expect(ticks.every((a) => a.includes('disabled'))).toBe(true);
+  });
+
   it('with several OSes on the Rust engine unverified, says so once rather than under every row', () => {
     const { html } = render(ON, [row('cisco_asa', 'rust'), row('cisco_ios', 'rust'), row('fortios', 'sidecar')]);
     expect(html).toContain('data-hint="engines-unverified-many"');
