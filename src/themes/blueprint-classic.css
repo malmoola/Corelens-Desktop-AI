@@ -1,0 +1,271 @@
+/*
+ * Blueprint Classic: the canvas as a printed network drawing.
+ *
+ * Every rule is scoped to the canvas carrying data-theme="blueprint-classic",
+ * so choosing the standard theme again removes all of it at once: nothing
+ * here is set anywhere else, and nothing is left behind. The tokens are the
+ * ones in blueprint-classic.ts, by the same names (a test holds them
+ * together). The chrome is not touched: it stays dark, as it always does.
+ */
+.cv-canvas[data-theme="blueprint-classic"] {
+  --bp-canvas: #FFFFFF;
+  --bp-workspace: #E9ECEF;
+  --bp-grid: #F1F3F5;
+  --bp-text: #111111;
+  --bp-text-muted: #333333;
+  --bp-meta: #1F3FBF;
+  --bp-link-fabric: #1A1A1A;
+  --bp-link-access: #5B5BD6;
+  --bp-link-untrust: #D62828;
+  --bp-link-trust: #2B9348;
+  --bp-boundary: #2BAE4A;
+  --bp-wan-bolt: #F2C200;
+  --bp-cloud-fill: #CFE3F5;
+  --bp-cloud-stroke: #2B5C8A;
+  --bp-router: #1E88C7;
+  --bp-core: #0D6EAB;
+  --bp-alarm: #D32F2F;
+  --bp-select: #1E88C7;
+  --bp-star: #FFD43B;
+  --bp-star-stroke: #B08900;
+  --bp-frame: #1F2328;
+  --bp-annotation: #9AA5B1;
+  --bp-font: Arial, Helvetica, Inter, sans-serif;
+
+  /* The canvas's own ground tokens, taken from the theme's, so everything
+     that already reads them (the page, its grid, names, halos, sections)
+     follows without a rule of its own. */
+  --desk: var(--bp-workspace);
+  --page: var(--bp-canvas);
+  --page-border: var(--bp-frame);
+  --grid-minor: var(--bp-grid);
+  --grid-major: var(--bp-grid);
+  --ink: var(--bp-text);
+  --ink-muted: var(--bp-text-muted);
+  --canvas-accent: var(--bp-select);
+  --label-ink: var(--bp-text);
+  --label-muted: var(--bp-text-muted);
+  --label-halo: var(--bp-canvas);
+  --label-bg: var(--bp-canvas);
+  --zone-fill: transparent;
+  --zone-line: var(--bp-boundary);
+  --zone-title: transparent;
+  background: var(--bp-workspace);
+  font-family: var(--bp-font);
+}
+
+/* The sheet: white, a one-pixel frame, no shadow. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-page {
+  background: var(--bp-canvas);
+  border: 1px solid var(--bp-frame);
+  box-shadow: none;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-page-grid path { stroke: var(--bp-grid); }
+
+/* React Flow's own node box carries nothing: the art is the device. */
+.cv-canvas[data-theme="blueprint-classic"] .react-flow__node {
+  background: none; border: 0; box-shadow: none; border-radius: 0; padding: 0;
+}
+
+/* Handles: small squares, seen only on a device under the pointer. */
+.cv-canvas[data-theme="blueprint-classic"] .react-flow__handle {
+  width: 6px; height: 6px; min-width: 0; min-height: 0;
+  border-radius: 0; background: var(--bp-canvas); border: 1px solid var(--bp-frame);
+}
+
+/* Lines stay one width at every zoom and end square. */
+.cv-canvas[data-theme="blueprint-classic"] .react-flow__edge-path,
+.cv-canvas[data-theme="blueprint-classic"] .react-flow__connection-path {
+  vector-effect: non-scaling-stroke;
+  shape-rendering: geometricPrecision;
+  stroke-linecap: square;
+}
+
+/* The minimap and the controls: white, square, framed, flat. */
+.cv-canvas[data-theme="blueprint-classic"] .react-flow__minimap,
+.cv-canvas[data-theme="blueprint-classic"] .react-flow__controls {
+  background: var(--bp-canvas);
+  border: 1px solid var(--bp-frame);
+  border-radius: 0;
+  box-shadow: none;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-minimap svg { border-radius: 0; }
+
+/* ------------------------------------------------------------- devices */
+
+/* Names: bold capitals, tight, two lines at most, never cut short; the
+   halo keeps them readable where a link runs under them. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label {
+  font-family: var(--bp-font);
+  font-weight: 700;
+  font-size: 10.5px;
+  line-height: 1.05;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  color: var(--bp-text);
+  max-width: 132px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  margin-top: 4px;
+  /* A two-pixel halo in the sheet's colour. Drawn as a shadow rather than a
+     stroke painted under the fill: an engine without paint-order on HTML
+     text would paint that stroke over the letters and thin them. */
+  text-shadow:
+    0 0 2px var(--bp-canvas), 0 0 2px var(--bp-canvas),
+    1px 1px 0 var(--bp-canvas), -1px -1px 0 var(--bp-canvas),
+    1px -1px 0 var(--bp-canvas), -1px 1px 0 var(--bp-canvas);
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > :is(.cv-glyph-addr, .cv-glyph-status, .cv-node-links, .cv-node-maint) {
+  font-family: var(--bp-font);
+  color: var(--bp-text-muted);
+  line-height: 1.05;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-art { shape-rendering: crispEdges; }
+
+/* Selected: a square outline, four pixels clear of the art. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node.is-selected::after {
+  inset: -4px;
+  border: 2px solid var(--bp-select);
+  border-radius: 0;
+  background: none;
+}
+/* Under the pointer: the same outline, lighter, with a soft glow; nothing
+   grows. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node:not(.is-selected):hover::after {
+  content: ''; position: absolute; inset: -2px; pointer-events: none;
+  border: 2px solid var(--bp-select);
+  border-radius: 0;
+  filter: drop-shadow(0 0 4px rgb(30 136 199 / 0.25));
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node:hover .react-flow__handle { visibility: visible; }
+
+/* Down: a red outline and a small red dot at the top right. A warning keeps
+   its own colour, which still means something here. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-ring {
+  inset: -3px; border-width: 2px; border-radius: 0; opacity: 1;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-ring.is-down { border-color: var(--bp-alarm) !important; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-badge {
+  top: -6px; right: -6px; bottom: auto;
+  width: 6px; height: 6px; border: 0; font-size: 0;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-badge.is-down { background: var(--bp-alarm) !important; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-badge > [aria-hidden] { display: none; }
+
+/* Cards: no card. The theme draws devices as art; a page set to cards keeps
+   its boxes, flat and framed in ink. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-node:not(.cv-zone):not(.cv-node-shape) {
+  background: var(--bp-canvas);
+  border-radius: 0;
+  box-shadow: none;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-node-label {
+  font-family: var(--bp-font);
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--bp-text);
+}
+
+/* A cloud shape: the carrier's colours. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-node[data-shape="cloud"] .cv-node-outline path {
+  fill: var(--bp-cloud-fill);
+  stroke: var(--bp-cloud-stroke);
+  stroke-width: 1.5px;
+}
+
+/* --------------------------------------------------------------- zones */
+
+/* An area: no fill, its title large and bold at the bottom left. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone {
+  background: transparent;
+  border: 2.5px dashed var(--bp-boundary);
+  /* Over the colour the device component writes on the element. */
+  border-color: var(--bp-boundary) !important;
+  border-radius: 0;
+  align-items: flex-end;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-boundary-outline rect { stroke: var(--bp-boundary); }
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-boundary-outline rect { rx: 0; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-body { align-self: flex-end; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-text {
+  background: transparent;
+  padding: 0 0 6px 10px;
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-label {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--bp-text);
+}
+
+/* ---------------------------------------------------------- annotations */
+
+.cv-canvas[data-theme="blueprint-classic"] .cv-note {
+  background: var(--bp-canvas) !important;
+  border: 1px dashed var(--bp-annotation) !important;
+  border-radius: 4px;
+  color: var(--bp-text) !important;
+  font-family: var(--bp-font);
+  font-size: 9px;
+  line-height: 1.3;
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------- links */
+
+.cv-canvas[data-theme="blueprint-classic"] :is(.cv-edge-label, .cv-edge-port) {
+  font-family: var(--bp-font);
+  color: var(--bp-text);
+}
+.cv-bp-bolt { position: absolute; pointer-events: none; }
+.cv-bp-bolt path { fill: var(--bp-wan-bolt); stroke: var(--bp-text); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+
+/* --------------------------------------------- legend and title block */
+
+.cv-canvas[data-theme="blueprint-classic"] .cv-bp-legend,
+.cv-canvas[data-theme="blueprint-classic"] .cv-bp-title {
+  background: var(--bp-canvas);
+  border: 1px solid var(--bp-frame);
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--bp-text);
+  font-family: var(--bp-font);
+}
+.cv-bp-legend { padding: 6px 8px; font-size: 10px; display: grid; gap: 3px; min-width: 9.5rem; }
+.cv-bp-legend-head { font-weight: 700; text-transform: uppercase; font-size: 9px; letter-spacing: 0.04em; }
+.cv-bp-legend-row { display: flex; align-items: center; gap: 8px; }
+.cv-bp-legend-row svg { flex: none; }
+.cv-bp-title {
+  display: grid;
+  grid-template-columns: auto auto auto 1.4fr 1.8fr auto;
+  font-size: 10px;
+  min-width: 36rem;
+}
+.cv-bp-title > dl {
+  margin: 0;
+  border-left: 1px solid var(--bp-frame);
+  padding: 3px 7px 4px;
+  display: grid; align-content: start; gap: 1px;
+}
+.cv-bp-title > dl:first-child { border-left: 0; }
+.cv-bp-title .is-centred { text-align: center; }
+.cv-bp-title dt { font-size: 9px; font-weight: 700; color: var(--bp-text); }
+.cv-bp-title dd { margin: 0; color: var(--bp-meta); font-weight: 400; }
+
+/* A picture being made of the canvas shows the drawing, not the tools. */
+.cv-canvas[data-theme="blueprint-classic"].is-exporting :is(.react-flow__handle, .react-flow__minimap, .react-flow__controls) {
+  display: none;
+}
+
+/* Clear of the page tabs, which lie over the foot of the canvas, and of the
+   minimap in the same corner when it is shown. */
+.cv-bp-legend.react-flow__panel,
+.cv-bp-title.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px); }
+/* Above the minimap rather than beside it: beside it, a narrow canvas put
+   the legend over the title block. */
+.react-flow:has(.cv-minimap) .cv-bp-legend.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px + 150px + 10px); }
+@media (max-width: 1320px), (max-height: 860px) {
+  .react-flow:has(.cv-minimap) .cv-bp-legend.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px + 92px + 10px); }
+}
+.cv-bp-title dd { white-space: nowrap; }

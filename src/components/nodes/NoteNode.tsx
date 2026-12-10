@@ -9,6 +9,7 @@ import { inlinePieces, noteBlocks } from '../../lib/noteMarkdown';
 import { t } from '../../i18n';
 import { fontStack } from '../../lib/textStyle';
 import { ChromeIcon } from '../chromeIcons';
+import { groundFor } from '../../themes/blueprint-classic';
 
 /** Every link — in body text or the note's own Link field — opens the same
  *  way: through the one Rust command that actually leaves the app.
@@ -85,7 +86,7 @@ export function inline(text: string) {
 function NoteNodeInner({ data, selected }: NodeProps) {
   const d = data as NoteNodeData;
   const reduceMotion = useStore((s) => s.settings.reduceMotion);
-  const ground = useStore((s) => s.settings.ground);
+  const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const fallback = notePalette(d.variant ?? 'plain', ground);
   return (
     <div

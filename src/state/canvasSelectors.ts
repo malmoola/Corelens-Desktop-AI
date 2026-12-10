@@ -24,6 +24,7 @@ import { canvasShapeOf } from '../lib/linkLayout';
 import { activePage, pageNodeById } from '../lib/pages';
 import { nameBlockHeight } from '../lib/portLabels';
 import type { DeviceNodeData } from '../types/domain';
+import { BLUEPRINT_THEME, blueprintKind, groundFor, type LinkEnd } from '../themes/blueprint-classic';
 import { useRef } from 'react';
 
 import { probesOf, useStore, type TopoNode } from './store';
@@ -115,6 +116,16 @@ function endOf(page: ReturnType<typeof activePage>, id: string, nodeStyle: 'glyp
   };
 }
 
+/** Each end of a link as Blueprint Classic sees it. */
+function blueprintEnds(page: ReturnType<typeof activePage>, source: string, target: string): [LinkEnd, LinkEnd] {
+  const end = (id: string): LinkEnd => {
+    const n = pageNodeById(page, id);
+    const d = n?.type === 'device' ? (n.data as DeviceNodeData) : null;
+    return d ? { kind: blueprintKind(d.deviceType, d.role, d.label), deviceType: d.deviceType } : { kind: null, deviceType: '' };
+  };
+  return [end(source), end(target)];
+}
+
 export function linkViewOf(s: State, ask: LinkAsk) {
   const page = activePage(s.doc);
   const counts = ask.portChips ? linkCountsOf(page.edges) : null;
@@ -122,9 +133,17 @@ export function linkViewOf(s: State, ask: LinkAsk) {
   const nodeStyle = page.canvas.nodeStyle ?? 'glyph';
   const from = endOf(page, ask.source, nodeStyle);
   const to = endOf(page, ask.target, nodeStyle);
+  const theme = s.settings.canvasTheme;
+  // What is at each end, for the theme that colours a link by what it joins.
+  const ends = theme === BLUEPRINT_THEME ? blueprintEnds(page, ask.source, ask.target) : null;
   return {
     reduceMotion: s.settings.reduceMotion,
-    ground: s.settings.ground,
+    ground: groundFor(theme, s.settings.ground),
+    theme,
+    sourceKind: ends?.[0].kind ?? null,
+    sourceType: ends?.[0].deviceType ?? '',
+    targetKind: ends?.[1].kind ?? null,
+    targetType: ends?.[1].deviceType ?? '',
     nodeStyle,
     jumpsEnabled: page.canvas.lineJumps ?? true,
     sourceSelected: from.selected,
@@ -166,7 +185,8 @@ export function deviceViewOf(s: State, id: string) {
     running: s.session.state === 'running',
     nodeStyle: page.canvas.nodeStyle ?? 'glyph',
     glyphVariant: page.canvas.glyphVariant ?? 'outline',
-    ground: s.settings.ground,
+    ground: groundFor(s.settings.canvasTheme, s.settings.ground),
+    theme: s.settings.canvasTheme,
     editingNow: s.editingNodeId === id,
     hit: lit ? lit.has(id) : false,
     dimmed: lit ? !lit.has(id) : false,

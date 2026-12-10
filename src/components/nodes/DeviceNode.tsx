@@ -19,6 +19,8 @@ import type { DeviceNodeData, HealthStatus, ProbeRuntime } from '../../types/dom
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../../types/domain';
 import { t } from '../../i18n';
 import { ChromeIcon } from '../chromeIcons';
+import { BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
+import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
 
 /** The monitored-objects table, brought to the cursor. While validation is
  *  running, the row for this device's primary probe — last result, round-trip
@@ -211,7 +213,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
   // chips can be read round says how many it has (`links`); the chips wait
   // to be asked for, and close up the stylesheet hides this again.
   const {
-    status, running, nodeStyle, glyphVariant: pageGlyphVariant, ground, editingNow, hit, dimmed,
+    status, running, nodeStyle, glyphVariant: pageGlyphVariant, ground, theme, editingNow, hit, dimmed,
     colourBy, links, live,
   } = useStore(useSameFields((s) => deviceViewOf(s, id)));
   // The card waits a beat so a cursor crossing the canvas does not strobe
@@ -347,9 +349,18 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
             all this element's own children: a wrapper round the drawing and
             another round the text were two more boxes per device for the
             engine to lay out and hit-test, and they held nothing up. */}
-        {alarm && mark && <span className="cv-glyph-ring" style={{ borderColor: mark }} aria-hidden="true" />}
+        {alarm && mark && <span className={`cv-glyph-ring is-${status}`} style={{ borderColor: mark }} aria-hidden="true" />}
         {d.imageDataUrl ? (
           <img className={`cv-glyph-art is-${status}`} src={d.imageDataUrl} alt="" />
+        ) : theme === BLUEPRINT_THEME ? (
+          // The theme's own art; a colour picked for the device belongs to
+          // the standard look and is not painted over it.
+          <BlueprintGlyph
+            className={`cv-glyph-art is-${status}`}
+            kind={blueprintKind(d.deviceType, d.role, d.label)}
+            type={d.deviceType}
+            stacked={stacked}
+          />
         ) : (
           <DeviceGlyph
             className={`cv-glyph-art is-${status}`}
@@ -363,7 +374,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
         {alarm && mark && (
           <span
             key={status}
-            className="cv-glyph-badge cv-status-pulse"
+            className={`cv-glyph-badge cv-status-pulse is-${status}`}
             style={{ background: mark }}
             title={`${STATUS_LABEL[status]}${live?.lastSummary ? ` — ${live.lastSummary}` : ''}`}
           >
@@ -553,6 +564,8 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
           <div className="cv-node-icon" style={{ color: d.style?.iconColor ?? color }}>
             {d.imageDataUrl ? (
               <img src={d.imageDataUrl} alt="" className="cv-node-image" />
+            ) : theme === BLUEPRINT_THEME ? (
+              <BlueprintGlyph kind={blueprintKind(d.deviceType, d.role, d.label)} type={d.deviceType} stacked={stacked} />
             ) : (
               <DeviceGlyph type={d.deviceType} stacked={stacked} solid={solid} color={d.style?.iconColor ?? color} />
             )}

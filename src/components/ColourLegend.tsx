@@ -13,6 +13,7 @@ import { activePage } from '../lib/pages';
 import { drawnLegend } from '../lib/drawnLinks';
 import { linkMarkColours } from '../theme';
 import { t } from '../i18n';
+import { groundFor } from '../themes/blueprint-classic';
 
 const WHAT: Record<ColourBy, string> = {
   health: 'Health',
@@ -27,7 +28,7 @@ export const ColourLegend = memo(function ColourLegend() {
   const edges = useStore((s) => activePage(s.doc).edges);
   const hideManagement = useStore((s) => activePage(s.doc).canvas.hideManagement);
   const colourBy = useStore((s) => activePage(s.doc).canvas.colourBy ?? 'health');
-  const ground = useStore((s) => s.settings.ground);
+  const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const setCanvas = useStore((s) => s.setCanvas);
 
   const items = useMemo(

@@ -281,10 +281,10 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (103), MIT/Apache-2.0 (33)
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 |
 | ecb | 0.1.2 | MIT |
-| ecdsa | 0.17.0 | Apache-2.0 OR MIT |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause |
-| elliptic-curve | 0.14.1 | Apache-2.0 OR MIT |
+| elliptic-curve | 0.14.3 | Apache-2.0 OR MIT |
 | embed_plist | 1.2.2 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | endi | 1.1.1 | MIT |
@@ -514,7 +514,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (103), MIT/Apache-2.0 (33)
 | osakit | 0.3.1 | MIT OR Apache-2.0 |
 | p256 | 0.14.0 | Apache-2.0 OR MIT |
 | p384 | 0.14.0 | Apache-2.0 OR MIT |
-| p521 | 0.14.0 | Apache-2.0 OR MIT |
+| p521 | 0.14.1 | Apache-2.0 OR MIT |
 | pageant | 0.2.2 | Apache-2.0 |
 | pango | 0.18.3 | MIT |
 | pango-sys | 0.18.0 | MIT |
@@ -651,7 +651,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (103), MIT/Apache-2.0 (33)
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 |
-| serde_json | 1.0.151 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.1 | MIT OR Apache-2.0 |
@@ -2163,7 +2163,7 @@ THIS SOFTWARE.
 - displaydoc 0.2.7
 - dns-lookup 4.0.1
 - document-features 0.2.12
-- elliptic-curve 0.14.1
+- elliptic-curve 0.14.3
 - embed_plist 1.2.2
 - encoding_rs 0.8.44
 - equivalent 1.0.2
@@ -2245,7 +2245,7 @@ THIS SOFTWARE.
 - ordered-stream 0.2.0
 - p256 0.14.0
 - p384 0.14.0
-- p521 0.14.0
+- p521 0.14.1
 - parking 2.2.1
 - parking_lot 0.12.5
 - parking_lot_core 0.9.12
@@ -2670,7 +2670,7 @@ limitations under the License.
 - serde_core 1.0.229
 - serde_derive 1.0.229
 - serde_derive_internals 0.29.1
-- serde_json 1.0.151
+- serde_json 1.0.157
 - serde_repr 0.1.21
 - servo_arc 0.4.3
 - servo_arc 0.5.0
@@ -2769,7 +2769,7 @@ DEALINGS IN THE SOFTWARE.
 - serde_core 1.0.229
 - serde_derive 1.0.229
 - serde_derive_internals 0.29.1
-- serde_json 1.0.151
+- serde_json 1.0.157
 - serde_repr 0.1.21
 - serde_urlencoded 0.7.1
 - simdutf8 0.1.5
@@ -5428,7 +5428,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 4 components
 
-- ecdsa 0.17.0
+- ecdsa 0.17.1
 - ed25519 3.0.0
 - rfc6979 0.6.0
 - signature 3.0.0
@@ -5463,9 +5463,9 @@ DEALINGS IN THE SOFTWARE.
 
 ### 4 components
 
-- elliptic-curve 0.14.1
+- elliptic-curve 0.14.3
 - p256 0.14.0
-- p521 0.14.0
+- p521 0.14.1
 - password-hash 0.6.1
 
 ```
@@ -6432,7 +6432,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### 3 components
 
-- ecdsa 0.17.0
+- ecdsa 0.17.1
 - ed25519 3.0.0
 - rfc6979 0.6.0
 

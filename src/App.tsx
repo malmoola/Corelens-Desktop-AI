@@ -44,6 +44,7 @@ import { DESKTOP_APP_URL } from './components/EmptyState';
 import { hearSessions } from './components/sshFeed';
 import { t } from './i18n';
 import { installRowKeys } from './lib/rowKeys';
+import { groundFor } from './themes/blueprint-classic';
 
 /** The smallest interface scale high contrast allows. */
 const CONTRAST_SCALE_FLOOR = 1.15;
@@ -95,7 +96,7 @@ export default function App() {
   // Maximise is a bottom-dock idea: a right dock already takes a column, and
   // the canvas must not vanish when a tall tab opens beside it.
   const dockMax = useStore((s) => s.dockMax) && dockSide === 'bottom';
-  const ground = useStore((s) => s.settings.ground);
+  const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const applyEngineEvent = useStore((s) => s.applyEngineEvent);
   // Read above the early return: a hook after one is called conditionally,
   // which React rejects and which broke the move from the launcher into a

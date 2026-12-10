@@ -18,6 +18,7 @@ import { useStore } from '../state/store';
 import { CanvasFilterMenu } from './CanvasFilterMenu';
 import { CanvasTypeFilter } from './CanvasTypeFilter';
 import { ChromeIcon, IconButton } from './chromeIcons';
+import { BLUEPRINT_THEME } from '../themes/blueprint-classic';
 import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
 import { arrangeWithElk } from './elkArrange';
 import { foldableRoles, holdersBelow, holdersOfRole, ROLE_WORD, siteKeys } from '../lib/clusters';
@@ -35,6 +36,8 @@ export function CanvasToolbar() {
   const rf = useReactFlow();
   const gridSnap = useStore((s) => Boolean(s.doc.gridSnap));
   const ground = useStore((s) => s.settings.ground);
+  const blueprint = useStore((s) => s.settings.canvasTheme === BLUEPRINT_THEME);
+  const titleBlock = useStore((s) => s.settings.blueprintTitleBlock);
   const minimap = useStore((s) => s.settings.minimap);
   const pg = useStore((s) => activePage(s.doc));
   const tool = useStore((s) => s.inkTool);
@@ -211,8 +214,16 @@ export function CanvasToolbar() {
         {/* Whether dragging snaps to the grid, always in sight. */}
         <IconButton icon="snap" label={t('canvasTools.snap')} shortcut="Ctrl+Shift+G" pressed={gridSnap} region="snap-toggle"
           onClick={() => useStore.getState().setGridSnap(!gridSnap)} />
-        <IconButton icon="ground" label={ground === 'light' ? t('canvasTools.groundDark') : t('canvasTools.groundLight')} pressed={ground === 'light'} region="ground-toggle"
+        <IconButton icon="ground" label={blueprint ? t('canvasTools.groundInTheme') : ground === 'light' ? t('canvasTools.groundDark') : t('canvasTools.groundLight')} pressed={blueprint || ground === 'light'} region="ground-toggle"
+          disabled={blueprint}
           onClick={() => useStore.getState().setSettings({ ground: ground === 'light' ? 'dark' : 'light' })} />
+        {/* The canvas theme: the standard look, or Blueprint Classic. */}
+        <IconButton icon="blueprint" label={t('canvasTools.blueprintOn')} pressed={blueprint} region="theme-toggle"
+          onClick={() => useStore.getState().setSettings({ canvasTheme: blueprint ? 'standard' : BLUEPRINT_THEME })} />
+        {blueprint && (
+          <IconButton icon="page" label={t('blueprint.titleBlock')} pressed={titleBlock} region="title-block-toggle"
+            onClick={() => useStore.getState().setSettings({ blueprintTitleBlock: !titleBlock })} />
+        )}
       </div>
       <span className="cv-strip-sep" />
 

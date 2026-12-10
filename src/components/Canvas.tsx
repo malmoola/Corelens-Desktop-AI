@@ -60,6 +60,8 @@ import { isFoldId } from '../lib/bundles';
 import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
+import { BLUEPRINT_THEME, groundFor } from '../themes/blueprint-classic';
+import { BlueprintLegend, BlueprintTitleBlock } from '../themes/blueprint-classic/BlueprintPanels';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
 
 /** Links caught by a box or a lasso, with a folded line standing for the
@@ -404,8 +406,11 @@ export function Canvas() {
       st.setStatusMessage(t('canvas.linksSelected', { links: t('plural.link', { count: links.length }) }));
     });
   }, [rfStore]);
-  const ground = useStore((s) => s.settings.ground);
+  const theme = useStore((s) => s.settings.canvasTheme);
+  const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const settings = useStore((s) => s.settings);
+  const blueprint = theme === BLUEPRINT_THEME;
+  const titleBlock = blueprint && settings.blueprintTitleBlock;
 
   const [finding, setFinding] = useState(false);
   const [help, setHelp] = useState(false);
@@ -2060,15 +2065,18 @@ export function Canvas() {
           />
         )}
         {minimap && <HealthMiniMap health={minimapHealth} ground={ground} />}
+        {blueprint && !presenting && <BlueprintLegend />}
+        {titleBlock && <BlueprintTitleBlock />}
         <EdgeHitLayer onHost={setHitHost} />
       </>
     ),
-    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold],
+    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, blueprint, titleBlock],
   );
 
   return (
     <div
       className={`cv-canvas${panning ? ' is-panning' : ''}`}
+      data-theme={blueprint ? theme : undefined}
       ref={wrapper}
       onPointerDownCapture={(e) => {
         if (e.button === 0) pointerHeld.current = { x: e.clientX, y: e.clientY };

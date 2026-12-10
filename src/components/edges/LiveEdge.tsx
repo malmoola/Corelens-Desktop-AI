@@ -19,6 +19,7 @@ import { linkViewOf, useSameFields } from '../../state/canvasSelectors';
 import { describeRule, shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
 import { capPath, capsFor, doubleWidths, strokeFor } from '../../lib/linkStyle';
+import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintStroke } from '../../themes/blueprint-classic';
 import { lineColourOf } from '../../lib/drawnLinks';
 import { drawnSaidText } from '../drawnSaid';
 import { ManyLinksSelected } from './manyLinks';
@@ -326,7 +327,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
   const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
   const {
-    reduceMotion, ground, nodeStyle, jumpsEnabled, status, along,
+    reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
     sourceCrowded, targetCrowded, picked, fills, live,
   } = useStore(useSameFields((s) => linkViewOf(s, {
@@ -422,6 +423,34 @@ function LiveEdgeInner(props: EdgeProps) {
   // A link nobody is watching is a drawing's line, in a neutral grey —
   // not the colour of a probe that has not answered.
   const color = status === 'unknown' ? canvasPalette(ground).linkNeutral : statusColors(ground)[status];
+  // A leader carries nothing, so nothing travels along it.
+  const animate = !isLeader && shouldAnimate(status, reduceMotion);
+  const duration = SPEED_SECONDS[status] ?? 3;
+  const direction = data.direction ?? 'forward';
+  // What the link is goes into the stroke — a bundle doubled, a tunnel
+  // dashed, a logical hop dotted, a transit circuit heavier — so it still
+  // reads when every label is hidden.
+  const plainStroke = strokeFor(data, status);
+  // Blueprint Classic strokes a link by what it joins rather than by what
+  // is watching it: its role's colour and width, the alarm colour dashed
+  // when it is down. A colour given by hand, or a drawn link no device
+  // confirms, keeps its own colour; what the link is keeps its dash.
+  const bp = theme === BLUEPRINT_THEME && !isLeader
+    ? blueprintStroke(
+        data,
+        status,
+        { kind: sourceKind, deviceType: sourceType },
+        { kind: targetKind, deviceType: targetType },
+        CANVAS_INK,
+        {
+          own: (data.colorMode === 'fixed' && data.color) || data.drawnCheck === 'unmet' ? lineColourOf(data, ground) : null,
+          warning: statusColors(ground).warning,
+          kindDash: status === 'down' ? undefined : plainStroke.dash,
+        },
+      )
+    : null;
+  const stroke = bp ? { ...plainStroke, width: bp.width, dash: bp.dash } : plainStroke;
+  const width = isLeader ? (data.width ?? 2) : stroke.width;
   // The line can be given a colour of its own — a fibre run, a carrier
   // circuit, a VLAN — without the link ceasing to be a live one. Everything
   // that reports health keeps the status colour: the travelling dots, the
@@ -432,16 +461,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // lose the choice entirely.
   const lineColor = isLeader
     ? 'var(--text-faint)'
-    : (lineColourOf(data, ground) ?? color);
-  // A leader carries nothing, so nothing travels along it.
-  const animate = !isLeader && shouldAnimate(status, reduceMotion);
-  const duration = SPEED_SECONDS[status] ?? 3;
-  const direction = data.direction ?? 'forward';
-  // What the link is goes into the stroke — a bundle doubled, a tunnel
-  // dashed, a logical hop dotted, a transit circuit heavier — so it still
-  // reads when every label is hidden.
-  const stroke = strokeFor(data, status);
-  const width = isLeader ? (data.width ?? 2) : stroke.width;
+    : (bp?.color ?? lineColourOf(data, ground) ?? color);
   const double = !isLeader && stroke.double;
   // A traced path points its links the way the packet goes (`along`).
 
@@ -865,9 +885,9 @@ function LiveEdgeInner(props: EdgeProps) {
     >
       <path
         d={shape.d}
-        fill={shape.filled ? lineColor : 'none'}
-        stroke={lineColor}
-        strokeWidth={shape.filled ? 0 : 1.4}
+        // As style, not attributes: the colour may be a CSS variable, which
+        // an SVG attribute does not resolve.
+        style={{ fill: shape.filled ? lineColor : 'none', stroke: lineColor, strokeWidth: shape.filled ? 0 : 1.4 }}
       />
     </marker>
   );
@@ -1003,6 +1023,20 @@ function LiveEdgeInner(props: EdgeProps) {
           visible line without taking the device underneath it away from the
           pointer. */}
       <InLabelLayer hosts={hitHost} band={band}>
+        {bp?.wan && (
+          // A carrier circuit: a bolt at the middle of the line.
+          <svg
+            className="cv-bp-bolt"
+            data-edge={id}
+            width="14"
+            height="14"
+            viewBox="-7 -7 14 14"
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+            aria-hidden
+          >
+            <path d={WAN_BOLT_PATH} />
+          </svg>
+        )}
         {fold && (
           <button
             type="button"
