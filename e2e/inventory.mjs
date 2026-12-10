@@ -39,6 +39,8 @@ const project = {
           inventory: { collectedAt: READ, ports: [], vlans: [], routes: [], spanningTree: [] } }),
         device("b", "SW-2", 200, 0, "192.0.2.12", { vendor: "Contoso", model: "CS-9000", serial: "FAKE0002", osVersion: ios("4.1(2)"), site: "Site A" }),
         device("c", "SW-10", 400, 0, "192.0.2.13", { vendor: "Contoso", model: "CS-9000", serial: "FAKE0003", osVersion: ios("4.0(9)"), site: "Site B" }),
+        // A model whose name starts with another's: the other's button must not catch it.
+        device("e", "SW-20", 600, 0, "192.0.2.20", { vendor: "Contoso", model: "CS-9000X", serial: "FAKE0005", osVersion: ios("4.1(2)"), site: "Site A" }),
         device("d", "FW-1", 200, 250, "192.0.2.1", { deviceType: "firewall", vendor: "Fabrikam", model: "FX-100", serial: "FAKE0004", osVersion: "7.2.5", site: "Site B" }),
         { id: "box", type: "device", position: { x: 600, y: 300 }, width: 120, height: 80, data: { label: "A drawn box", deviceType: "rectangle", tags: [], addresses: [], locked: false, maintenance: false, showDetails: true } },
       ],
@@ -92,8 +94,8 @@ const heads = await screen.locator(".cv-inventory-table thead th").allInnerTexts
 check("with what a device is, where, what it runs, when it was read and its lifecycle",
   JSON.stringify(heads.map((h) => h.trim())) === JSON.stringify(["Device", "Address", "Vendor", "Model", "Serial", "Release", "Site", "Rack", "Last read", "Lifecycle"]), heads.join(" | "));
 check("every device once, sorted by name the way a person reads it, and no drawn box",
-  JSON.stringify(await names()) === JSON.stringify(["FW-1", "SW-1", "SW-2", "SW-10"]), (await names()).join(","));
-check("the count says how many are shown", /4 of 4 devices shown/.test(await screen.locator('[data-region="inventory-count"]').innerText()));
+  JSON.stringify(await names()) === JSON.stringify(["FW-1", "SW-1", "SW-2", "SW-10", "SW-20"]), (await names()).join(","));
+check("the count says how many are shown", /5 of 5 devices shown/.test(await screen.locator('[data-region="inventory-count"]').innerText()));
 const sw1 = screen.locator('tr[data-node="a"]');
 const sw1Text = (await sw1.innerText()).replace(/\s+/g, " ");
 check("a row carries the release read from the version line, the rack and U, the last read and the lifecycle",
@@ -123,16 +125,20 @@ check("a quoted value and an exclusion narrow as in the register", JSON.stringif
 await filter.fill("fake0002");
 await settle(page);
 check("a bare word finds a serial", JSON.stringify(await names()) === JSON.stringify(["SW-2"]), (await names()).join(","));
-check("and the count follows the filter", /1 of 4 devices shown/.test(await screen.locator('[data-region="inventory-count"]').innerText()));
+check("and the count follows the filter", /1 of 5 devices shown/.test(await screen.locator('[data-region="inventory-count"]').innerText()));
 await filter.fill("nothing-like-this");
 await settle(page);
 check("a filter that matches nothing says so", (await screen.locator('[data-region="inventory-nomatch"]').count()) === 1);
 await screen.getByRole("button", { name: "Clear the filter" }).click();
 await settle(page);
-check("Clear the filter shows every device again", (await names()).length === 4);
+check("Clear the filter shows every device again", (await names()).length === 5);
 await models.locator('li[data-model="CS-9000"] button').click();
 await settle(page);
-check("a model's button filters the table to it", JSON.stringify(await names()) === JSON.stringify(["SW-1", "SW-2", "SW-10"]) && (await filter.inputValue()) === "model:CS-9000 vendor:Contoso", `${(await names()).join(",")} / ${await filter.inputValue()}`);
+const csButton = models.locator('li[data-model="CS-9000"] button');
+check("a model's button shows that model alone, not one whose name merely starts the same",
+  JSON.stringify(await names()) === JSON.stringify(["SW-1", "SW-2", "SW-10"]) && (await csButton.getAttribute("aria-pressed")) === "true", `${(await names()).join(",")} / ${await csButton.getAttribute("aria-pressed")}`);
+check("and leaves the typed filter as it was", (await filter.inputValue()) === "");
+check("the count follows the model chosen", /3 of 5 devices shown/.test(await screen.locator('[data-region="inventory-count"]').innerText()));
 
 // ------------------------------------------------------------- sort
 const sortBy = (col) => screen.locator(`.cv-inventory-table thead button[data-column="${col}"]`).click();
@@ -159,6 +165,10 @@ await screen.getByRole("button", { name: "Export Excel" }).click();
 await settle(page);
 const xlsx = await saved();
 check("Export Excel saves a workbook of the same rows", (await calls("pick_export_target")).at(-1)?.args.filename === "inventory-lab-inventory.xlsx" && xlsx.subarray(0, 2).toString() === "PK" && xlsx.includes(Buffer.from("FAKE0003")) && !xlsx.includes(Buffer.from("FW-1")));
+
+await csButton.click();
+await settle(page);
+check("the model's button pressed again shows every model", (await names()).length === 5 && (await csButton.getAttribute("aria-pressed")) === "false");
 
 // ------------------------------------------------------------- lifecycle
 const life = page.locator('[data-region="inventory-lifecycle"]');
@@ -188,8 +198,8 @@ const menuItem = async (text) => {
 for (const [mode, label, heading, expect] of [
   ["site", "Colour devices by site", "Site", ["Site A", "Site B"]],
   ["vendor", "Colour devices by vendor", "Vendor", ["Contoso", "Fabrikam"]],
-  ["model", "Colour devices by model", "Model", ["Contoso CS-9000", "Fabrikam FX-100"]],
-  ["version", "Colour devices by software version", "Software version", ["Contoso CS-9000 4.0(9)", "Contoso CS-9000 4.1(2)", "Fabrikam FX-100 7.2.5"]],
+  ["model", "Colour devices by model", "Model", ["Contoso CS-9000", "Contoso CS-9000X", "Fabrikam FX-100"]],
+  ["version", "Colour devices by software version", "Software version", ["Contoso CS-9000 4.0(9)", "Contoso CS-9000 4.1(2)", "Contoso CS-9000X 4.1(2)", "Fabrikam FX-100 7.2.5"]],
 ]) {
   const item = await menuItem(label);
   check(`the canvas menu offers ${label.toLowerCase()}`, (await item.count()) === 1);

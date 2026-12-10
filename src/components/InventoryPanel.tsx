@@ -10,8 +10,8 @@ import { useMemo, useState } from 'react';
 import { saveExport, slug } from '../lib/exports';
 import {
   INVENTORY_COLUMNS,
+  filterInventory,
   inventoryCsv,
-  inventoryRowMatches,
   inventoryRows,
   inventoryWorkbook,
   modelVersions,
@@ -31,9 +31,6 @@ const NO_ROWS: LifecycleRow[] = [];
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-/** A value with a space in it is quoted, so the filter keeps it whole. */
-const quoted = (v: string) => (/\s/.test(v) ? `"${v}"` : v);
-
 export function InventoryPanel() {
   const pages = useStore((s) => s.doc.pages);
   const lifecycle = useStore((s) => s.doc.lifecycle) ?? NO_ROWS;
@@ -41,6 +38,8 @@ export function InventoryPanel() {
   const exportFolder = useStore((s) => s.settings.exportFolder);
   const timeFormat = useStore((s) => s.settings.timeFormat);
   const [query, setQuery] = useState('');
+  // One model chosen from the counts above the table, by its vendor-and-model key.
+  const [picked, setPicked] = useState<string | null>(null);
   const [sort, setSort] = useState<{ key: InventoryColumn; dir: 1 | -1 }>({ key: 'label', dir: 1 });
   const [problem, setProblem] = useState<string | null>(null);
   const today = new Date().toISOString().slice(0, 10);
@@ -48,9 +47,11 @@ export function InventoryPanel() {
   const rows = useMemo(() => inventoryRows({ pages }, lifecycle, today), [pages, lifecycle, today]);
   const models = useMemo(() => modelVersions(rows), [rows]);
   const terms = useMemo(() => parseInventoryQuery(query), [query]);
+  // A chosen model that is no longer on the project chooses nothing.
+  const model = picked !== null && models.some((m) => m.key === picked) ? picked : null;
   const shown = useMemo(
-    () => sortInventory(rows.filter((r) => inventoryRowMatches(r, terms)), sort.key, sort.dir),
-    [rows, terms, sort],
+    () => sortInventory(filterInventory(rows, terms, model), sort.key, sort.dir),
+    [rows, terms, model, sort],
   );
 
   const save = (name: string, content: string | Uint8Array, mime: string) => {
@@ -94,12 +95,13 @@ export function InventoryPanel() {
                   // The devices whose release is known and is not the usual one.
                   const differ = m.usual ? m.versions.filter((v) => v.release && v.release !== m.usual).reduce((n, v) => n + v.count, 0) : 0;
                   return (
-                    <li key={`${m.vendor}\u0000${m.model}`} data-model={m.model}>
+                    <li key={m.key} data-model={m.model}>
                       <button
                         type="button"
-                        className="cv-chip"
-                        title={t('inventory.modelFilter', { model: m.model })}
-                        onClick={() => setQuery(`model:${quoted(m.model)}${m.vendor ? ` vendor:${quoted(m.vendor)}` : ''}`)}
+                        className={`cv-chip${model === m.key ? ' is-on' : ''}`}
+                        aria-pressed={model === m.key}
+                        title={t(model === m.key ? 'inventory.modelAll' : 'inventory.modelFilter', { model: m.model })}
+                        onClick={() => setPicked(model === m.key ? null : m.key)}
                       >
                         {[m.vendor, m.model].filter(Boolean).join(' ')} <b>{m.devices}</b>
                       </button>
@@ -128,8 +130,8 @@ export function InventoryPanel() {
               placeholder={t('inventory.filter')}
               onChange={(e) => setQuery(e.target.value)}
             />
-            {query && (
-              <button type="button" className="cv-btn cv-btn-small" onClick={() => setQuery('')}>{t('inventory.clearFilter')}</button>
+            {(query || model) && (
+              <button type="button" className="cv-btn cv-btn-small" onClick={() => { setQuery(''); setPicked(null); }}>{t('inventory.clearFilter')}</button>
             )}
             <span className="cv-help" data-region="inventory-count">{t('inventory.shown', { shown: shown.length, count: rows.length })}</span>
             <button type="button" className="cv-btn cv-btn-small" title={t('inventory.exportTitle')} disabled={shown.length === 0}

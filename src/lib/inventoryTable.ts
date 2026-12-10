@@ -57,6 +57,9 @@ const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 const modelKey = (vendor: string, model: string) => (model.trim() ? `${norm(vendor)}\u0000${norm(model)}` : null);
 
 export interface ModelVersions {
+  /** The vendor and model as one key, for choosing this model alone
+   *  (`filterInventory`). */
+  key: string;
   vendor: string;
   model: string;
   devices: number;
@@ -85,14 +88,14 @@ export function modelVersions(rows: readonly ModelRowFields[]): ModelVersions[] 
     g.counts.set(r.release, (g.counts.get(r.release) ?? 0) + 1);
   }
   const out: ModelVersions[] = [];
-  for (const g of groups.values()) {
+  for (const [key, g] of groups) {
     const versions = [...g.counts.entries()]
       .map(([release, count]) => ({ release, count }))
       .sort((a, b) => Number(a.release === '') - Number(b.release === '') || b.count - a.count || a.release.localeCompare(b.release, undefined, { numeric: true }));
     const known = versions.filter((v) => v.release !== '');
     const top = known[0];
     const usual = top && (known.length === 1 || known[1]!.count < top.count) ? top.release : null;
-    out.push({ vendor: g.vendor, model: g.model, devices: g.devices, versions, usual });
+    out.push({ key, vendor: g.vendor, model: g.model, devices: g.devices, versions, usual });
   }
   return out.sort((a, b) => a.model.localeCompare(b.model, undefined, { numeric: true }) || a.vendor.localeCompare(b.vendor));
 }
@@ -182,6 +185,16 @@ export function inventoryRowMatches(row: InventoryRow, terms: readonly QueryTerm
     },
     exact: (field) => EXACT.has(field),
   });
+}
+
+/**
+ * The rows the screen shows: those the typed filter matches and, where a
+ * model is chosen (a `ModelVersions.key`), only that vendor's model. The
+ * model is compared whole, not as text the way `model:` is, so choosing
+ * one model does not also show another whose name merely starts the same.
+ */
+export function filterInventory(rows: readonly InventoryRow[], terms: readonly QueryTerm[], model: string | null): InventoryRow[] {
+  return rows.filter((r) => (model === null || modelKey(r.vendor, r.model) === model) && inventoryRowMatches(r, terms));
 }
 
 // -------------------------------------------------------------------- sort

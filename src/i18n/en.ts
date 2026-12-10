@@ -1202,6 +1202,7 @@ export const en = {
   'inventory.clearFilter': 'Clear the filter',
   'inventory.models': 'Software per model',
   'inventory.modelFilter': 'Show only {model}',
+  'inventory.modelAll': 'Show every model again',
   'inventory.release': '{release} ({count})',
   'inventory.noVersion': 'no version reported ({count})',
   'inventory.differ': { one: '{count} differs from {usual}', other: '{count} differ from {usual}' },

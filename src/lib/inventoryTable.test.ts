@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseCsv } from './csv';
 import {
+  filterInventory,
   inventoryCsv,
   inventoryRowMatches,
   inventoryRows,
@@ -128,6 +129,36 @@ describe('filtering the inventory', () => {
     expect(shown('drift:yes')).toEqual(['SW-10']);
     expect(shown('lifecycle:unsold')).toEqual(['SW-1', 'SW-10', 'SW-2', 'SW-3']);
     expect(shown('vendor:contoso -lifecycle:unsold')).toEqual([]);
+  });
+});
+
+describe('showing one model', () => {
+  // A Contoso model named like CS-9000 but longer, and another vendor's
+  // CS-9000: neither is the Contoso CS-9000.
+  const d = doc();
+  d.pages[0]!.nodes.push(
+    device('SW-20', { vendor: 'Contoso', model: 'CS-9000X', osVersion: '4.1(2)' }),
+    device('OTHER-1', { vendor: 'Northwind', model: 'CS-9000', osVersion: '1.0' }),
+  );
+  const rows = inventoryRows(d, [], '2026-01-01');
+  const models = modelVersions(rows);
+  const key = (vendor: string, model: string) => models.find((m) => m.vendor === vendor && m.model === model)!.key;
+  const shown = (q: string, model: string | null) => filterInventory(rows, parseInventoryQuery(q), model).map((r) => r.label).sort();
+
+  it('shows that vendor and model alone, not one whose name merely starts the same', () => {
+    expect(shown('', key('Contoso', 'CS-9000'))).toEqual(['SW-1', 'SW-10', 'SW-2', 'SW-3']);
+    expect(shown('', key('Contoso', 'CS-9000X'))).toEqual(['SW-20']);
+    expect(shown('', key('Northwind', 'CS-9000'))).toEqual(['OTHER-1']);
+  });
+
+  it('applies the typed filter as well, and every device with no model chosen', () => {
+    expect(shown('site:"site a"', key('Contoso', 'CS-9000'))).toEqual(['SW-1', 'SW-2']);
+    expect(shown('', null)).toHaveLength(rows.length);
+  });
+
+  it('matches a model whose name differs only in case and spacing', () => {
+    const r = inventoryRows({ pages: [{ ...d.pages[0]!, nodes: [device('X-1', { vendor: 'contoso ', model: 'cs-9000' })] }] }, [], '2026-01-01');
+    expect(filterInventory(r, [], key('Contoso', 'CS-9000')).map((x) => x.label)).toEqual(['X-1']);
   });
 });
 
