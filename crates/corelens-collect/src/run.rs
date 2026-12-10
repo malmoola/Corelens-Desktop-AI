@@ -1001,7 +1001,9 @@ pub async fn collect_device<S: CollectorSession>(
                             again.error.unwrap_or_default()
                         ));
                     }
-                    Err(e) => run.log.push(format!("the session could not be opened again: {e}")),
+                    Err(e) => run
+                        .log
+                        .push(format!("the session could not be opened again: {e}")),
                 }
             }
             // The device's session went, not the sidecar.

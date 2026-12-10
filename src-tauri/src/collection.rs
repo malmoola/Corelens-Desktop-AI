@@ -862,7 +862,10 @@ fn write_device_log(dir: &Path, run: &DeviceRun, log: &[String], secrets: &[Stri
             .replace('\n', " ")
     };
     let mut out = String::new();
-    out.push_str(&format!("os: {}\n", run.os.as_deref().unwrap_or("not identified")));
+    out.push_str(&format!(
+        "os: {}\n",
+        run.os.as_deref().unwrap_or("not identified")
+    ));
     out.push_str(&format!(
         "stopped: {}\n",
         run.failure
@@ -871,7 +874,10 @@ fn write_device_log(dir: &Path, run: &DeviceRun, log: &[String], secrets: &[Stri
             .unwrap_or_else(|| "no: every planned command was asked".into())
     ));
     if !run.reached_via.is_empty() {
-        out.push_str(&format!("reached through: {}\n", run.reached_via.join(" > ")));
+        out.push_str(&format!(
+            "reached through: {}\n",
+            run.reached_via.join(" > ")
+        ));
     }
     out.push_str("\nlog:\n");
     for l in log {
@@ -887,10 +893,22 @@ fn write_device_log(dir: &Path, run: &DeviceRun, log: &[String], secrets: &[Stri
         ));
     };
     for p in &run.probes {
-        line(&p.outcome.status, p.outcome.duration_ms, p.outcome.engine.as_deref(), &p.cmd, p.outcome.error.as_deref());
+        line(
+            &p.outcome.status,
+            p.outcome.duration_ms,
+            p.outcome.engine.as_deref(),
+            &p.cmd,
+            p.outcome.error.as_deref(),
+        );
     }
     for r in &run.results {
-        line(&r.outcome.status, r.outcome.duration_ms, r.outcome.engine.as_deref(), &r.step.cmd, r.outcome.error.as_deref());
+        line(
+            &r.outcome.status,
+            r.outcome.duration_ms,
+            r.outcome.engine.as_deref(),
+            &r.step.cmd,
+            r.outcome.error.as_deref(),
+        );
     }
     let host_dir = dir.join(run.host.replace(['/', '\\', ':'], "-"));
     let _ = std::fs::create_dir_all(&host_dir);
@@ -3804,7 +3822,10 @@ mod tests {
         super::persist_device(&state, "run-1", &run, Some(dir.path()), &[secret.into()]).unwrap();
         let text = std::fs::read_to_string(dir.path().join("192.0.2.1/device-log.txt")).unwrap();
         assert!(text.contains("stopped: timeout"), "{text}");
-        assert!(text.contains("ok\t412\trust\tshow ip ospf neighbor"), "{text}");
+        assert!(
+            text.contains("ok\t412\trust\tshow ip ospf neighbor"),
+            "{text}"
+        );
         assert!(
             text.contains("timeout\t60000\trust\tshow ip ospf interface brief\ttimed out; the session is closed"),
             "{text}"
@@ -3820,7 +3841,10 @@ mod tests {
         };
         super::persist_device(&state, "run-1", &silent, Some(dir.path()), &[]).unwrap();
         let text = std::fs::read_to_string(dir.path().join("192.0.2.2/device-log.txt")).unwrap();
-        assert!(text.contains("stopped: auth") && text.contains("the login was refused"), "{text}");
+        assert!(
+            text.contains("stopped: auth") && text.contains("the login was refused"),
+            "{text}"
+        );
         assert!(text.contains("os: not identified"), "{text}");
     }
 

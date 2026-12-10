@@ -462,12 +462,20 @@ async fn a_device_that_takes_nothing_written_times_out_and_does_not_hang() {
     let started = tokio::time::Instant::now();
     let sent = tokio::time::timeout(
         Duration::from_secs(600),
-        l.send(&allowed("show ip ospf interface brief"), Duration::from_secs(60), &[]),
+        l.send(
+            &allowed("show ip ospf interface brief"),
+            Duration::from_secs(60),
+            &[],
+        ),
     )
     .await
     .expect("the command waited past ten minutes");
     assert_eq!(sent.unwrap_err().status(), "timeout");
-    assert!(started.elapsed() <= Duration::from_secs(60), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() <= Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// Closing a session to a device that no longer answers ends in a bounded
@@ -478,7 +486,11 @@ async fn closing_a_device_that_never_answers_the_close_returns() {
     tokio::time::timeout(Duration::from_secs(600), live_on(json!({}), Wedged).close())
         .await
         .expect("the close waited past ten minutes");
-    assert!(started.elapsed() <= Duration::from_secs(60), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() <= Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 // ---------------------------------------------------- privilege_levels, escalate

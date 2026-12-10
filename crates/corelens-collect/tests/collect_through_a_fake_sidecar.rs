@@ -1047,7 +1047,11 @@ async fn a_timed_out_command_is_not_asked_again_and_the_rest_are_asked_on_a_new_
     let asked = |cmd: &str| first.results.iter().filter(|r| r.step.cmd == cmd).count();
     assert_eq!(first.failure, None, "{:?}", first.log);
     assert!(asked("show version") > 0, "what came before it stands");
-    assert_eq!(asked("show cdp neighbors detail"), 1, "the slow command is asked once");
+    assert_eq!(
+        asked("show cdp neighbors detail"),
+        1,
+        "the slow command is asked once"
+    );
     assert!(
         first
             .results
@@ -1061,7 +1065,11 @@ async fn a_timed_out_command_is_not_asked_again_and_the_rest_are_asked_on_a_new_
             .iter()
             .any(|r| r.step.cmd == "show running-config" && r.outcome.status == "ok"),
         "what comes after it is asked on the new session: {:?}",
-        first.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()
+        first
+            .results
+            .iter()
+            .map(|r| &r.step.cmd)
+            .collect::<Vec<_>>()
     );
     assert!(
         first.log.iter().any(|l| l.contains("opening it again")),
@@ -1117,7 +1125,10 @@ async fn a_second_timed_out_command_ends_the_device() {
         .unwrap();
     assert_eq!(run.failure.as_deref(), Some("timeout"), "{:?}", run.log);
     assert_eq!(
-        run.log.iter().filter(|l| l.contains("opening it again")).count(),
+        run.log
+            .iter()
+            .filter(|l| l.contains("opening it again"))
+            .count(),
         1,
         "opened again once: {:?}",
         run.log
