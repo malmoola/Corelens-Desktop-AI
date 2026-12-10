@@ -98,7 +98,13 @@ pub fn assemble(addresses: Vec<RawAddress>, default: Option<RawDefault>) -> Loca
         let default_route =
             default.interface.as_deref() == Some(raw.name.as_str()) || default.source == Some(a);
         if let Some(seen) = interfaces.iter_mut().find(|i| i.subnet == subnet) {
-            seen.default_route |= default_route;
+            // Listed once, by the interface the default route uses when it
+            // is one of them, so the row names the way out it marks.
+            if default_route && !seen.default_route {
+                seen.name = raw.name;
+                seen.address = a.to_string();
+                seen.default_route = true;
+            }
             continue;
         }
         interfaces.push(LocalInterface {
@@ -530,6 +536,27 @@ docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0                   
         );
         assert_eq!(nets.gateway, None);
         assert_eq!(assemble(Vec::new(), None), LocalNetworks::default());
+    }
+
+    #[test]
+    fn a_subnet_on_two_interfaces_is_named_by_the_one_the_default_route_uses() {
+        // Wired and wireless on the same subnet, the wireless listed second
+        // but carrying the default route: the one row says so.
+        let nets = assemble(
+            vec![
+                raw("eth0", [192, 0, 2, 10], 24),
+                raw("wlan0", [192, 0, 2, 20], 24),
+            ],
+            Some(RawDefault {
+                interface: Some("wlan0".into()),
+                source: None,
+                gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            }),
+        );
+        assert_eq!(nets.interfaces.len(), 1);
+        assert_eq!(nets.interfaces[0].name, "wlan0");
+        assert_eq!(nets.interfaces[0].address, "192.0.2.20");
+        assert!(nets.interfaces[0].default_route);
     }
 
     #[test]

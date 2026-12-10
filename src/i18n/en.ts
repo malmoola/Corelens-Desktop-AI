@@ -1168,7 +1168,7 @@ export const en = {
   // The sweep's own port list and its export.
   'sweep.portList': 'Which ports',
   'sweep.portsHint': 'TCP ports to try on each host that answers, separated by commas. Empty means the common list. Sixty-four at most.',
-  'sweep.toDiscover': { one: 'Log in to the {count} with SSH or Telnet', other: 'Log in to the {count} with SSH or Telnet' },
+  'sweep.toDiscover': { one: 'Log in to the one with SSH or Telnet', other: 'Log in to the {count} with SSH or Telnet' },
   'sweep.toDiscoverNone': 'Log in with SSH or Telnet',
   'sweep.toDiscoverHint': 'Hands the ticked hosts with SSH (22) or Telnet (23) open to Discover devices as seeds. Nothing is sent until Collect is pressed there. The sweep tries TCP ports only, so a device that answers SNMP and nothing else is not among them.',
   'sweep.handedOver': { one: '{count} address handed to Discover devices. Choose the login and press Collect.', other: '{count} addresses handed to Discover devices. Choose the login and press Collect.' },

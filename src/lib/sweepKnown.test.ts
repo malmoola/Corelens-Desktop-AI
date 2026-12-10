@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
-  gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, seedsFromHits, sweepPatch, type SweptHost,
+  gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, MAX_SWEEP_HOSTS, seedsFromHits, sweepPatch, type SweptHost,
 } from './sweepKnown';
 
 describe('a first guess at the gateway', () => {
@@ -25,9 +27,9 @@ describe('this machine\'s own networks, offered', () => {
   const nets = {
     gateway: '192.0.2.1',
     interfaces: [
-      { subnet: '192.0.2.0/24' },
-      { subnet: '198.51.100.0/24' },
-      { subnet: '192.0.2.0/24' },
+      { subnet: '192.0.2.0/24', hosts: 254 },
+      { subnet: '198.51.100.0/24', hosts: 254 },
+      { subnet: '192.0.2.0/24', hosts: 254 },
     ],
   };
 
@@ -49,6 +51,34 @@ describe('this machine\'s own networks, offered', () => {
     expect(machineSubnets(nets)).toEqual(['192.0.2.0/24', '198.51.100.0/24']);
     expect(machineSubnets(null)).toEqual([]);
     expect(machineSubnets({ interfaces: [] })).toEqual([]);
+  });
+
+  it('fills only as many subnets as one sweep may take together', () => {
+    // A container bridge's /16 beside the subnet the default route uses:
+    // both together are more than a sweep takes, and a fill that the Sweep
+    // button then refuses is no help.
+    const crowded = {
+      interfaces: [
+        { subnet: '192.0.2.0/24', hosts: 254 },
+        { subnet: '172.17.0.0/16', hosts: 65534 },
+        { subnet: '198.51.100.0/24', hosts: 254 },
+      ],
+    };
+    expect(machineSubnets(crowded)).toEqual(['192.0.2.0/24', '198.51.100.0/24']);
+    const total = (list: string[]) =>
+      list.reduce((n, s) => n + (crowded.interfaces.find((i) => i.subnet === s)?.hosts ?? 0), 0);
+    expect(total(machineSubnets(crowded))).toBeLessThanOrEqual(MAX_SWEEP_HOSTS);
+    // The default route's subnet alone is always offered, whatever its size.
+    expect(machineSubnets({ interfaces: [{ subnet: '10.0.0.0/16', hosts: 65534 }, { subnet: '192.0.2.0/24', hosts: 254 }] }))
+      .toEqual(['10.0.0.0/16']);
+  });
+
+  it('holds to the limit the backend holds a sweep to', () => {
+    const rust = readFileSync(new URL('../../crates/corelens-probe/src/sweep.rs', import.meta.url), 'utf8');
+    const m = /pub const MAX_SWEEP_HOSTS: u32 = ([\d_]+);/.exec(rust);
+    const backend = m?.[1];
+    expect(backend, 'the backend\'s limit was not found').toBeDefined();
+    expect(Number((backend ?? '').replace(/_/g, ''))).toBe(MAX_SWEEP_HOSTS);
   });
 });
 

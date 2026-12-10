@@ -134,6 +134,8 @@ await page.addInitScript(({ p }) => {
         interfaces: [
           { name: "eth0", address: "192.0.2.10", prefix: 24, subnet: "192.0.2.0/24", hosts: 254, defaultRoute: true },
           { name: "wlan0", address: "198.51.100.20", prefix: 24, subnet: "198.51.100.0/24", hosts: 254, defaultRoute: false },
+          // A container bridge: with the others, more than one sweep takes.
+          { name: "docker0", address: "172.17.0.1", prefix: 16, subnet: "172.17.0.0/16", hosts: 65534, defaultRoute: false },
         ],
         gateway: "192.0.2.1",
       });
@@ -518,6 +520,7 @@ if (process.env.CV_SHOT) {
   const title = (await own.getAttribute("title")) ?? "";
   check("and the offer says which, and which the default route uses",
     /192\.0\.2\.0\/24 on eth0, the default route/.test(title) && /198\.51\.100\.0\/24 on wlan0/.test(title), title);
+  check("but not a subnet that would take the list past what one sweep takes", !/172\.17\./.test(title), title);
   const sweepsBefore = await page.evaluate(() => window.__cvSweepCalls.length);
   await own.click();
   await settle(page);

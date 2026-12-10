@@ -76,10 +76,27 @@ export function gatewayOffer(nets: { gateway: string | null } | null, typed: str
   return g;
 }
 
+/** The most addresses one sweep takes, all its subnets together. Mirrors
+ *  `sweep::MAX_SWEEP_HOSTS`, which `start_sweep` holds a run to. */
+export const MAX_SWEEP_HOSTS = 65534;
+
 /** This machine's subnets as a sweep's list, the default route's first,
- *  each once. */
-export function machineSubnets(nets: { interfaces: { subnet: string }[] } | null): string[] {
-  return [...new Set((nets?.interfaces ?? []).map((i) => i.subnet.trim()).filter(Boolean))];
+ *  each once, and no more of them than one sweep takes together: a subnet
+ *  that would carry the list past that (a container bridge's /16 beside
+ *  the office /24) is left out, so the filled list can be swept as it is.
+ *  The first is always kept; each subnet alone is within the limit. */
+export function machineSubnets(nets: { interfaces: { subnet: string; hosts: number }[] } | null): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const i of nets?.interfaces ?? []) {
+    const subnet = i.subnet.trim();
+    if (!subnet || out.includes(subnet)) continue;
+    const hosts = Number.isFinite(i.hosts) && i.hosts > 0 ? i.hosts : 0;
+    if (out.length && total + hosts > MAX_SWEEP_HOSTS) continue;
+    out.push(subnet);
+    total += hosts;
+  }
+  return out;
 }
 
 /** The drawn device this host is, or null when nothing on the diagram is. */

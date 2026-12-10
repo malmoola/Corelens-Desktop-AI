@@ -319,7 +319,8 @@ export function DiscoverPanel() {
         {ownSubnets.length > 0 && (
           <button type="button" className="cv-btn cv-btn-small cv-sweep-own-subnets" disabled={running}
             title={t('sweep.machineSubnetsHint', {
-              list: (localNets?.interfaces ?? []).map((i) => t(i.defaultRoute ? 'sweep.defaultRoute' : 'sweep.onInterface', { subnet: i.subnet, name: i.name })).join('; '),
+              list: (localNets?.interfaces ?? []).filter((i) => ownSubnets.includes(i.subnet.trim()))
+                .map((i) => t(i.defaultRoute ? 'sweep.defaultRoute' : 'sweep.onInterface', { subnet: i.subnet, name: i.name })).join('; '),
             })}
             onClick={() => setSubnets(ownSubnets)}>
             {t('sweep.machineSubnets')}
