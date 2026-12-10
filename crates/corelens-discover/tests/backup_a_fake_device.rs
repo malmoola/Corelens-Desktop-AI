@@ -51,6 +51,92 @@ struct FakeSwitch {
     /// configuration as `show running-config`. From Cisco's documentation
     /// of the FTD command line, not a capture.
     ftd: bool,
+    /// Where `show running-config` waits, shared by several devices, to see
+    /// how many of them are being read at once.
+    gate: Option<Arc<Gate>>,
+}
+
+/// A place several fake devices pass through while their configuration is
+/// read: it counts how many are inside together, and holds each one there
+/// until enough have arrived, for a fixed while, or until it is opened.
+struct Gate {
+    inside: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    /// How many have arrived so far.
+    arrived: tokio::sync::watch::Sender<usize>,
+    /// Opens the gate for everyone once this many have arrived.
+    meet: usize,
+    /// Each is held this long instead of waiting for the gate to open.
+    hold: Option<Duration>,
+    open: tokio::sync::watch::Sender<bool>,
+}
+
+impl Gate {
+    fn new(meet: usize, hold: Option<Duration>) -> Arc<Gate> {
+        Arc::new(Gate {
+            inside: Default::default(),
+            peak: Default::default(),
+            arrived: tokio::sync::watch::Sender::new(0),
+            meet,
+            hold,
+            open: tokio::sync::watch::Sender::new(false),
+        })
+    }
+
+    /// Holds every arrival until `meet` of them are inside together.
+    fn meeting(meet: usize) -> Arc<Gate> {
+        Gate::new(meet, None)
+    }
+
+    /// Holds every arrival for `hold`, whoever else is there.
+    fn holding(hold: Duration) -> Arc<Gate> {
+        Gate::new(usize::MAX, Some(hold))
+    }
+
+    /// Holds every arrival until [`Gate::release`].
+    fn closed() -> Arc<Gate> {
+        Gate::new(usize::MAX, None)
+    }
+
+    fn release(&self) {
+        self.open.send_replace(true);
+    }
+
+    /// The most that were ever inside at once.
+    fn peak(&self) -> usize {
+        self.peak.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn arrivals(&self) -> usize {
+        *self.arrived.borrow()
+    }
+
+    async fn until_arrived(&self, n: usize) {
+        let mut seen = self.arrived.subscribe();
+        let _ = seen.wait_for(|a| *a >= n).await;
+    }
+
+    async fn pass(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.inside.fetch_add(1, SeqCst) + 1;
+        self.peak.fetch_max(now, SeqCst);
+        let mut count = 0;
+        self.arrived.send_modify(|a| {
+            *a += 1;
+            count = *a;
+        });
+        if count >= self.meet {
+            self.release();
+        }
+        match self.hold {
+            Some(hold) => tokio::time::sleep(hold).await,
+            None => {
+                let mut open = self.open.subscribe();
+                let _ = open.wait_for(|o| *o).await;
+            }
+        }
+        self.inside.fetch_sub(1, SeqCst);
+    }
 }
 
 /// An FTD's `show running-config`, as the FTD CLI prints it. Invented values.
@@ -196,6 +282,12 @@ impl server::Handler for FakeSwitch {
             return Ok(());
         }
 
+        if command == "show running-config" && is_enabled {
+            if let Some(gate) = &self.gate {
+                gate.pass().await;
+            }
+        }
+
         // A Nexus leaf, by its name: every table per VRF, the way NX-OS
         // prints them. The shapes are written from the platform's
         // documented output, not captured; the addresses are the
@@ -275,6 +367,7 @@ async fn start_any(
         received: Arc::clone(&received),
         fortios,
         ftd,
+        gate: None,
     };
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -1381,6 +1474,7 @@ async fn start_once(hostname: &str) -> u16 {
         received: Arc::new(std::sync::Mutex::new(Vec::new())),
         fortios: None,
         ftd: false,
+        gate: None,
     };
     tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
@@ -1438,5 +1532,246 @@ async fn ssh_then_telnet_sends_nothing_over_telnet_after_a_login_was_refused() {
         0,
         "a login went to the telnet port"
     );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Fake devices on loopback addresses of their own, all on one port, as a
+/// backup dials every device on the same port, each passing `gate`.
+///
+/// The port is found by binding it on every address at once, and taken
+/// again from the start if any address already has it.
+async fn start_on(devices: &[(&str, &str)], gate: &Arc<Gate>) -> u16 {
+    'pick: for _ in 0..1_000 {
+        let first = tokio::net::TcpListener::bind((devices[0].0, 0))
+            .await
+            .unwrap();
+        let port = first.local_addr().unwrap().port();
+        let mut listeners = vec![first];
+        for (ip, _) in &devices[1..] {
+            let Ok(l) = tokio::net::TcpListener::bind((*ip, port)).await else {
+                continue 'pick;
+            };
+            listeners.push(l);
+        }
+        for (listener, (_, hostname)) in listeners.into_iter().zip(devices) {
+            let key =
+                russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                    .unwrap();
+            let config = Arc::new(server::Config {
+                inactivity_timeout: Some(Duration::from_secs(600)),
+                auth_rejection_time: Duration::from_millis(1),
+                keys: vec![key],
+                ..Default::default()
+            });
+            let switch = FakeSwitch {
+                hostname: hostname.to_string(),
+                stuck_in_user_mode: false,
+                enabled: Arc::new(std::sync::Mutex::new(false)),
+                received: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fortios: None,
+                ftd: false,
+                gate: Some(Arc::clone(gate)),
+            };
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let config = Arc::clone(&config);
+                    let switch = FakeSwitch {
+                        enabled: Arc::new(std::sync::Mutex::new(false)),
+                        ..switch.clone()
+                    };
+                    tokio::spawn(async move {
+                        let _ = server::run_stream(config, stream, switch).await;
+                    });
+                }
+            });
+        }
+        return port;
+    }
+    panic!("no port was free on every one of {devices:?}");
+}
+
+fn listed(devices: &[(&str, &str)]) -> Vec<BackupTarget> {
+    devices
+        .iter()
+        .map(|(ip, name)| BackupTarget {
+            address: ip.to_string(),
+            name: name.to_string(),
+            commands: Vec::new(),
+            site: String::new(),
+        })
+        .collect()
+}
+
+/// Options for a run whose devices may wait at a gate: a command is given
+/// far longer than any of them waits there.
+fn patient(root: std::path::PathBuf, port: u16) -> BackupOptions {
+    let mut o = options(root, port, vec![BackupKind::Running]);
+    o.ssh.command_timeout = Duration::from_secs(600);
+    o
+}
+
+/// Four devices are read side by side, and a fifth and sixth only as one of
+/// those has finished. Each device is held at its configuration until four
+/// are being read together: one after another, the first would wait there
+/// until its command timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn four_devices_are_backed_up_at_once_and_never_more() {
+    let devices = [
+        ("127.0.3.1", "PAR-SW-1"),
+        ("127.0.3.2", "PAR-SW-2"),
+        ("127.0.3.3", "PAR-SW-3"),
+        ("127.0.3.4", "PAR-SW-4"),
+        ("127.0.3.5", "PAR-SW-5"),
+        ("127.0.3.6", "PAR-SW-6"),
+    ];
+    let gate = Gate::meeting(4);
+    let port = start_on(&devices, &gate).await;
+    let root = temp_root("four-at-once");
+    let (tx, _rx) = mpsc::channel(1024);
+    let run = tokio::time::timeout(
+        Duration::from_secs(120),
+        run_backups(
+            listed(&devices),
+            creds("correct-horse"),
+            patient(root.clone(), port),
+            Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+            "20261210-120000".into(),
+            tx,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("the devices were never read together: the run waited at the first");
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    assert_eq!(
+        gate.peak(),
+        4,
+        "four devices are read at once, never more than four"
+    );
+    // Whatever order they finished in, the run lists them as they were
+    // listed, so one run reads the same as the next.
+    let names: Vec<&str> = run.saved.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        devices.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
+        "{names:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Under the second-factor tick nobody can approve four pushes at once:
+/// one device is logged in to and read at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_a_second_factor_one_device_is_backed_up_at_a_time() {
+    let devices = [
+        ("127.0.4.1", "DUO-SW-1"),
+        ("127.0.4.2", "DUO-SW-2"),
+        ("127.0.4.3", "DUO-SW-3"),
+    ];
+    // Each device is held while it is read, so that another being read
+    // beside it would be inside with it.
+    let gate = Gate::holding(Duration::from_millis(300));
+    let port = start_on(&devices, &gate).await;
+    let root = temp_root("second-factor-serial");
+    let mut opts = patient(root.clone(), port);
+    opts.second_factor = true;
+    let (tx, _rx) = mpsc::channel(1024);
+    let run = run_backups(
+        listed(&devices),
+        creds("correct-horse"),
+        opts,
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        "20261210-120000".into(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    assert_eq!(run.saved.len(), 3);
+    assert_eq!(gate.arrivals(), 3);
+    assert_eq!(gate.peak(), 1, "two devices were read at the same time");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Stop starts no other device, and the ones already being read are let
+/// finish: a configuration half read is not filed, and a login under way
+/// is not cut off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_lets_the_devices_under_way_finish_and_starts_no_other() {
+    let devices = [
+        ("127.0.5.1", "STOP-SW-1"),
+        ("127.0.5.2", "STOP-SW-2"),
+        ("127.0.5.3", "STOP-SW-3"),
+        ("127.0.5.4", "STOP-SW-4"),
+        ("127.0.5.5", "STOP-SW-5"),
+        ("127.0.5.6", "STOP-SW-6"),
+    ];
+    let gate = Gate::closed();
+    let port = start_on(&devices, &gate).await;
+    let root = temp_root("stop-in-flight");
+    let (tx, mut rx) = mpsc::channel(1024);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let cancel = CancellationToken::new();
+    let run = tokio::spawn(run_backups(
+        listed(&devices),
+        creds("correct-horse"),
+        patient(root.clone(), port),
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        "20261210-120000".into(),
+        tx,
+        cancel.clone(),
+    ));
+    // Run one after another, the first device holds the gate alone and the
+    // rest never come; four together is the run's own doing.
+    let together = tokio::time::timeout(Duration::from_secs(120), gate.until_arrived(4)).await;
+    cancel.cancel();
+    gate.release();
+    let run = tokio::time::timeout(Duration::from_secs(300), run)
+        .await
+        .expect("the run ended")
+        .unwrap();
+    drain.await.unwrap();
+    assert!(together.is_ok(), "four devices were never read together");
+    assert!(run.cancelled);
+    assert_eq!(gate.arrivals(), 4, "a device was started after Stop");
+    let names: Vec<&str> = run.saved.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["STOP-SW-1", "STOP-SW-2", "STOP-SW-3", "STOP-SW-4"],
+        "the four under way were filed whole"
+    );
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Two devices that call themselves the same, read at the same time: each
+/// configuration is kept, neither written over the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_devices_of_one_name_read_together_are_both_kept() {
+    let devices = [("127.0.6.1", "SAME-NAME"), ("127.0.6.2", "SAME-NAME")];
+    let gate = Gate::meeting(2);
+    let port = start_on(&devices, &gate).await;
+    let root = temp_root("same-name-together");
+    let (tx, _rx) = mpsc::channel(1024);
+    let run = tokio::time::timeout(
+        Duration::from_secs(120),
+        run_backups(
+            listed(&devices),
+            creds("correct-horse"),
+            patient(root.clone(), port),
+            Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+            "20261210-120000".into(),
+            tx,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("the two were never read together: the run waited at the first");
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    assert_eq!(run.saved.len(), 2);
+    assert_ne!(run.saved[0].path, run.saved[1].path, "{:?}", run.saved);
+    for s in &run.saved {
+        assert!(std::path::Path::new(&s.path).exists(), "{}", s.path);
+    }
     std::fs::remove_dir_all(&root).ok();
 }
