@@ -21,7 +21,7 @@ use corelens_discover::snmp::SnmpAuth;
 use corelens_discover::snmp_backup::{SftpServer, SnmpCopy};
 use corelens_discover::ssh::{Credentials, Secret, SshOptions};
 
-use support::{sftp_server, snmp_agent, Copying, Seen, CC_COPY_ENTRY};
+use support::{sftp_server, snmp_agent, snmp_agent_at, Agent, Copying, Seen, CC_COPY_ENTRY};
 
 const COMMUNITY: &str = "not-a-real-rw-community";
 const SYS_NAME: &str = "SNMP-CORE-01";
@@ -134,7 +134,7 @@ fn notes(events: &[BackupEvent]) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_config_asked_for_over_snmp_is_fetched_from_the_sftp_server_and_filed() {
-    let expected_path = format!("/configs/{SYS_NAME}-running-config-{STAMP}.cfg");
+    let expected_path = format!("/configs/{SYS_NAME}-127.0.0.1-running-config-{STAMP}.cfg");
     let sftp = sftp_server(
         SFTP_USER,
         SFTP_PASSWORD,
@@ -235,8 +235,8 @@ async fn a_running_config_asked_for_over_snmp_is_fetched_from_the_sftp_server_an
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_configurations_travel_as_two_files() {
-    let running = format!("/configs/{SYS_NAME}-running-config-{STAMP}.cfg");
-    let startup = format!("/configs/{SYS_NAME}-startup-config-{STAMP}.cfg");
+    let running = format!("/configs/{SYS_NAME}-127.0.0.1-running-config-{STAMP}.cfg");
+    let startup = format!("/configs/{SYS_NAME}-127.0.0.1-startup-config-{STAMP}.cfg");
     let sftp = sftp_server(
         SFTP_USER,
         SFTP_PASSWORD,
@@ -402,7 +402,9 @@ async fn a_file_the_server_does_not_have_blames_the_server_not_the_device() {
     let reason = &run.failed[0].reason;
     assert!(reason.contains("has no file at"), "{reason}");
     assert!(
-        reason.contains(&format!("/configs/{SYS_NAME}-running-config-{STAMP}.cfg")),
+        reason.contains(&format!(
+            "/configs/{SYS_NAME}-127.0.0.1-running-config-{STAMP}.cfg"
+        )),
         "{reason}"
     );
     assert!(
@@ -414,7 +416,7 @@ async fn a_file_the_server_does_not_have_blames_the_server_not_the_device() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_sftp_login_is_reported_as_the_servers_refusal() {
-    let expected_path = format!("/configs/{SYS_NAME}-running-config-{STAMP}.cfg");
+    let expected_path = format!("/configs/{SYS_NAME}-127.0.0.1-running-config-{STAMP}.cfg");
     let sftp = sftp_server(
         "someone-else",
         "another-fake-password",
@@ -443,8 +445,8 @@ async fn a_wrong_sftp_login_is_reported_as_the_servers_refusal() {
 /// anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_write_is_asked_about_before_the_device_is_told() {
-    let running = format!("/configs/{SYS_NAME}-running-config-{STAMP}.cfg");
-    let startup = format!("/configs/{SYS_NAME}-startup-config-{STAMP}.cfg");
+    let running = format!("/configs/{SYS_NAME}-127.0.0.1-running-config-{STAMP}.cfg");
+    let startup = format!("/configs/{SYS_NAME}-127.0.0.1-startup-config-{STAMP}.cfg");
     let sftp = sftp_server(
         SFTP_USER,
         SFTP_PASSWORD,
@@ -532,5 +534,98 @@ async fn a_refused_write_leaves_the_device_untold() {
         "{}",
         run.failed[0].reason
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Two devices that call themselves the same, each on an address of its
+/// own and on one SNMP port, as a backup reaches every device.
+async fn two_agents_of_one_name(name: &'static str, first: &str, second: &str) -> (Agent, Agent) {
+    for _ in 0..1_000 {
+        let a = snmp_agent_at((first, 0), COMMUNITY, name, Copying::Succeeds)
+            .await
+            .unwrap();
+        if let Ok(b) = snmp_agent_at((second, a.port), COMMUNITY, name, Copying::Succeeds).await {
+            return (a, b);
+        }
+    }
+    panic!("no SNMP port was free on both {first} and {second}");
+}
+
+/// The file a device is told to send names it by its address as well as
+/// its name. Devices are backed up side by side, and two that call
+/// themselves the same were told the one file on the server: each could
+/// fetch the other's configuration and file it as its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_devices_of_one_name_send_two_files_and_each_files_its_own() {
+    const NAME: &str = "SNMP-SAME-01";
+    let (first, second) = ("127.0.7.1", "127.0.7.2");
+    let config_of = |address: &str| {
+        let last = address.rsplit('.').next().unwrap();
+        CONFIG.replace("198.51.100.1", &format!("198.51.100.{last}"))
+    };
+    let remote = |address: &str| format!("/configs/{NAME}-{address}-running-config-{STAMP}.cfg");
+    let sftp = sftp_server(
+        SFTP_USER,
+        SFTP_PASSWORD,
+        HashMap::from([
+            (remote(first), config_of(first).into_bytes()),
+            (remote(second), config_of(second).into_bytes()),
+        ]),
+    )
+    .await;
+    let (agent_a, agent_b) = two_agents_of_one_name(NAME, first, second).await;
+    let root = temp_root("same-name");
+    let (tx, mut rx) = mpsc::channel(256);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let targets = [first, second]
+        .into_iter()
+        .map(|address| BackupTarget {
+            address: address.into(),
+            name: "typed-name".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        })
+        .collect();
+    let run = run_backups(
+        targets,
+        no_ssh_login(),
+        options(
+            root.clone(),
+            agent_a.port,
+            sftp.port,
+            vec![BackupKind::Running],
+        ),
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        STAMP.to_string(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    drain.await.unwrap();
+
+    let told = |agent: &Agent| -> String {
+        let sets = agent.sets.lock().unwrap().clone();
+        let prefix = format!("{CC_COPY_ENTRY}.6.");
+        sets.iter()
+            .flatten()
+            .find(|(oid, _)| oid.starts_with(&prefix))
+            .map(|(_, v)| v.text())
+            .unwrap_or_else(|| panic!("no file name was written: {sets:?}"))
+    };
+    let (told_a, told_b) = (told(&agent_a), told(&agent_b));
+    assert_ne!(told_a, told_b, "two devices were told the one file");
+    assert_eq!(told_a, remote(first));
+    assert_eq!(told_b, remote(second));
+
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    assert_eq!(run.saved.len(), 2, "{:?}", run.saved);
+    for saved in &run.saved {
+        assert_eq!(
+            std::fs::read_to_string(&saved.path).unwrap(),
+            config_of(&saved.address),
+            "{} filed another device's configuration",
+            saved.address
+        );
+    }
     let _ = std::fs::remove_dir_all(root);
 }

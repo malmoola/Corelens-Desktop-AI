@@ -252,23 +252,33 @@ fn fresh_row() -> u64 {
     u64::from(u32::from_be_bytes(bytes) % 0x7fff_fffe) + 1
 }
 
-/// The file name a configuration is sent under: the device's own name
-/// where the characters are safe on any server, the kind, and the run's
-/// stamp, so two devices and two runs never collide.
-pub fn file_name(device: &str, kind: BackupKind, stamp: &str) -> String {
-    let safe: String = device
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe = safe.trim_matches('_');
-    let safe = if safe.is_empty() { "device" } else { safe };
-    format!("{safe}-{}-{stamp}.cfg", kind.slug())
+/// The file name a configuration is sent under: the device's own name and
+/// address where the characters are safe on any server, the kind, and the
+/// run's stamp, so two devices and two runs never collide. The address is
+/// there because devices are backed up side by side and two can call
+/// themselves the same: told one file, each could fetch the other's.
+pub fn file_name(device: &str, address: &str, kind: BackupKind, stamp: &str) -> String {
+    let safe = |text: &str| -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string()
+    };
+    let name = safe(device);
+    let name = if name.is_empty() { "device" } else { &name };
+    let address = safe(address);
+    if address.is_empty() {
+        format!("{name}-{}-{stamp}.cfg", kind.slug())
+    } else {
+        format!("{name}-{address}-{}-{stamp}.cfg", kind.slug())
+    }
 }
 
 /// The device's own name from `sysName.0`, or nothing when it does not
@@ -485,17 +495,28 @@ mod tests {
     #[test]
     fn the_file_name_is_safe_on_any_server_and_unique_per_device_kind_and_run() {
         assert_eq!(
-            file_name("core-sw-01", BackupKind::Running, "20260101-120000"),
-            "core-sw-01-running-config-20260101-120000.cfg"
+            file_name(
+                "core-sw-01",
+                "192.0.2.1",
+                BackupKind::Running,
+                "20260101-120000"
+            ),
+            "core-sw-01-192.0.2.1-running-config-20260101-120000.cfg"
         );
-        // A name with spaces or a slash cannot become a path on the server.
+        // A name with spaces or a slash cannot become a path on the server,
+        // nor can an IPv6 address's colons.
         assert_eq!(
-            file_name("edge fw/1", BackupKind::Startup, "s"),
-            "edge_fw_1-startup-config-s.cfg"
+            file_name("edge fw/1", "2001:db8::1", BackupKind::Startup, "s"),
+            "edge_fw_1-2001_db8__1-startup-config-s.cfg"
         );
         assert_eq!(
-            file_name("", BackupKind::Running, "s"),
-            "device-running-config-s.cfg"
+            file_name("", "192.0.2.1", BackupKind::Running, "s"),
+            "device-192.0.2.1-running-config-s.cfg"
+        );
+        // Two devices of one name are two files.
+        assert_ne!(
+            file_name("Switch", "192.0.2.1", BackupKind::Running, "s"),
+            file_name("Switch", "192.0.2.2", BackupKind::Running, "s")
         );
     }
 

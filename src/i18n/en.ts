@@ -1400,6 +1400,8 @@ export const en = {
   'backup.snmpHint': 'One SNMP write — a row in Cisco’s configuration-copy table — asks the device to send the file to the project’s SFTP server. A device without that table, or that refuses the write, is read over SSH as usual.',
   'backup.snmpCost': 'The device logs in to {server} itself, so it is given that login inside the SNMP write: encrypted under v3 with privacy, in clear under v2c. The file lands on your server and stays there; Corelens reads a copy. A device without Cisco’s copy table is read over SSH instead.',
   'backup.snmpNoServer': 'Name the SFTP server under Settings first.',
+  'backup.retryFailed': { one: 'Back up the device that failed', other: 'Back up the {count} that failed' },
+  'backup.retryFailedHint': 'Backs up only the devices that failed, again, with the login and the choices now on this form.',
   'backup.needFolder': 'Choose where this project\'s configurations are written first. They are written there and nowhere else.',
   // Folders on the project screen.
   'folders.new': 'New folder',
