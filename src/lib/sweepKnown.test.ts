@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readText } from './sourceText.fixture';
 
 import { describe, expect, it } from 'vitest';
 
@@ -74,7 +74,7 @@ describe('this machine\'s own networks, offered', () => {
   });
 
   it('holds to the limit the backend holds a sweep to', () => {
-    const rust = readFileSync(new URL('../../crates/corelens-probe/src/sweep.rs', import.meta.url), 'utf8');
+    const rust = readText(new URL('../../crates/corelens-probe/src/sweep.rs', import.meta.url));
     const m = /pub const MAX_SWEEP_HOSTS: u32 = ([\d_]+);/.exec(rust);
     const backend = m?.[1];
     expect(backend, 'the backend\'s limit was not found').toBeDefined();
