@@ -28,7 +28,7 @@ const CANVAS = [
   '.cv-canvas', '.cv-page', '.react-flow', '.cv-node', '.cv-note', '.cv-glyph', '.cv-sheet',
   '.cv-port', '.cv-rack', '.cv-zone', '.cv-label', '.cv-edge', '.cv-link', '.cv-lasso',
   '.cv-resize-handle', '.cv-connector', '.cv-anchor', '.cv-waypoint', '.cv-marker', '.cv-ink',
-  '.cv-guide', '.cv-callout', '.cv-minimap', '.cv-welcome', '.cv-comment-pin',
+  '.cv-guide', '.cv-callout', '.cv-minimap', '.cv-comment-pin',
   '.cv-hop', '.cv-packet', '.cv-stack', '.cv-group', '.cv-page-grid', '.cv-dim',
   '.cv-connection-snap', '.cv-diag',
 ];

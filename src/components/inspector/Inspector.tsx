@@ -21,6 +21,7 @@ import { SavedCredentialSelect } from '../CredentialPicker';
 import { portNames } from '../../lib/shapeCatalog';
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_FONTS, isStyled, isTextFont, safeSize, type TextAlign, type TextFont, type TextStyle } from '../../lib/textStyle';
 import { CABLES, CABLE_TYPES, isCableType } from '../../lib/cables';
+import { DRAWING_ROLES } from '../../themes/blueprint-classic';
 import { BOUNDARIES, BOUNDARY_KINDS, boundaryIdProblem, isBoundaryKind } from '../../lib/boundaries';
 import { uid } from '../../lib/id';
 import { serialCount } from '../../lib/serials';
@@ -1875,6 +1876,15 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
         <label className="cv-check">
           <input
             type="checkbox"
+            data-field="starred"
+            checked={Boolean(d.starred)}
+            onChange={(e) => update(nodeId, { starred: e.target.checked || undefined })}
+          />
+          {tr('inspector.starred')}
+        </label>
+        <label className="cv-check">
+          <input
+            type="checkbox"
             checked={d.maintenance}
             onChange={(e) => update(nodeId, { maintenance: e.target.checked })}
           />
@@ -2830,6 +2840,23 @@ function LinkInspector({ edgeId }: { edgeId: string }) {
             <option value="auto">{tr('inspector.linkKindAuto', { kind: tr(`inspector.linkKind.${kindOf({ ...d, linkKind: 'auto' })}`) })}</option>
             {(['cable', 'bundle', 'tunnel', 'logical', 'transit', 'management'] as const).map((k) => (
               <option key={k} value={k}>{tr(`inspector.linkKind.${k}`)}</option>
+            ))}
+          </select>
+        </Field>
+      )}
+
+      {d.kind !== 'leader' && (
+        <Field label={tr('inspector.drawingRole')} hint={tr('inspector.drawingRoleHint')}>
+          <select
+            className="cv-input"
+            aria-label={tr('inspector.drawingRole')}
+            data-field="drawing-role"
+            value={d.drawingRole ?? 'auto'}
+            onChange={(e) => update(edgeId, { drawingRole: e.target.value as LinkData['drawingRole'] })}
+          >
+            <option value="auto">{tr('inspector.drawingRoleAuto')}</option>
+            {DRAWING_ROLES.map((r) => (
+              <option key={r} value={r}>{tr(`blueprint.role.${r}`)}</option>
             ))}
           </select>
         </Field>

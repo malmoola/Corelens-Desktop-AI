@@ -4,14 +4,17 @@ import { describe, expect, it } from 'vitest';
 
 import { readText } from '../lib/sourceText.fixture';
 import { renderDiagramSvg } from '../lib/diagram';
+import { capsFor } from '../lib/linkStyle';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { ProjectMeta } from '../types/domain';
 import {
   BLUEPRINT,
   EDGE_ROLE_STYLE,
   LINK_ROLES,
+  blueprintCaps,
   blueprintKind,
   blueprintStroke,
+  DRAWING_ROLES,
   bpVarName,
   groundFor,
   isWanLink,
@@ -134,6 +137,42 @@ describe('a link’s role', () => {
   });
 });
 
+describe('a role given by hand', () => {
+  const end = (deviceType: string): LinkEnd => ({ kind: blueprintKind(deviceType), deviceType });
+  const ink = (t: BlueprintToken) => t;
+
+  it('wins over the role the ends would give, for every role the legend shows', () => {
+    for (const role of LINK_ROLES) {
+      const s = blueprintStroke({ drawingRole: role }, 'healthy', end('router'), end('router'), ink);
+      expect(s.role).toBe(role);
+      expect(s.color).toBe(EDGE_ROLE_STYLE[role].token);
+      expect(s.width).toBe(EDGE_ROLE_STYLE[role].width);
+      expect(s.dash).toBe(EDGE_ROLE_STYLE[role].dash);
+    }
+  });
+
+  it('makes a carrier circuit with a bolt, drawn as fabric', () => {
+    const s = blueprintStroke({ drawingRole: 'wan' }, 'healthy', end('router'), end('core-switch'), ink);
+    expect(s.wan).toBe(true);
+    expect(s.role).toBe('fabric');
+    expect(DRAWING_ROLES).toEqual(['fabric', 'access', 'untrust', 'trust', 'boundary', 'wan']);
+  });
+
+  it('wins over a colour the link carries for the standard look, but not over down', () => {
+    expect(blueprintStroke({ drawingRole: 'trust' }, 'healthy', end('router'), end('router'), ink, { own: '#123456' }).color).toBe('linkTrust');
+    expect(blueprintStroke({ drawingRole: 'auto' }, 'healthy', end('router'), end('router'), ink, { own: '#123456' }).color).toBe('#123456');
+    expect(blueprintStroke({ drawingRole: 'trust' }, 'down', end('router'), end('router'), ink).color).toBe('alarm');
+  });
+});
+
+describe('arrowheads', () => {
+  it('are not drawn from a link’s direction in the theme, but ends chosen by hand and a traced path keep theirs', () => {
+    expect(capsFor(blueprintCaps({ direction: 'forward' }))).toEqual({ start: 'none', end: 'none' });
+    expect(capsFor(blueprintCaps({ direction: 'both', endCap: 'diamond' as const }))).toEqual({ start: 'none', end: 'diamond' });
+    expect(capsFor(blueprintCaps({ direction: 'forward' }), 1)).toEqual({ start: 'none', end: 'arrow' });
+  });
+});
+
 describe('the ground', () => {
   it('is white in the theme whatever the toggle says, and the toggle’s otherwise', () => {
     expect(groundFor('blueprint-classic', 'dark')).toBe('light');
@@ -167,6 +206,27 @@ describe('the export', () => {
     expect(svg).toContain(BLUEPRINT.meta);
     // Standalone: no stylesheet variable survives into the file.
     expect(svg).not.toContain('var(--');
+  });
+
+  it('draws a role given by hand, no arrowhead from the direction, and the star', () => {
+    const marked = [dev('a', 0, 'router', 'a'), { ...dev('b', 300, 'router', 'b'), data: { label: 'b', deviceType: 'router', tags: [], addresses: [], starred: true } } as unknown as TopoNode];
+    const svg = renderDiagramSvg({
+      meta, nodes: marked, edges: [edge('e', 'a', 'b', { drawingRole: 'untrust', direction: 'forward' })],
+      nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: false, nodeStyle: 'glyph', ground: 'dark', theme: 'blueprint-classic', now: new Date(0),
+    });
+    expect(svg).toContain(BLUEPRINT.linkUntrust);
+    expect(svg).not.toContain('marker-end');
+    expect(svg.match(/class="cv-star"/g)).toHaveLength(1);
+    expect(svg).toContain(BLUEPRINT.star);
+  });
+
+  it('draws the star without the theme too, and no star where none was given', () => {
+    const svg = renderDiagramSvg({
+      meta, nodes: [{ ...dev('s', 0, 'router', 's'), data: { label: 's', deviceType: 'router', tags: [], addresses: [], starred: true } } as unknown as TopoNode],
+      edges: [], nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: false, nodeStyle: 'card', ground: 'dark', now: new Date(0),
+    });
+    expect(svg.match(/class="cv-star"/g)).toHaveLength(1);
+    expect(render('blueprint-classic')).not.toContain('class="cv-star"');
   });
 
   it('draws none of it without the theme', () => {

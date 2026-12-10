@@ -166,6 +166,9 @@ export const PROBE_DEFAULTS = {
 } as const;
 
 export interface DeviceNodeData extends Record<string, unknown> {
+  /** Marked with a star on the drawing: a device someone wants found at a
+   *  glance. */
+  starred?: boolean;
   /** Which views this device appears on. Unset means every view — an object
    *  that has never been assigned belongs to all of them. */
   layers?: string[];
@@ -468,6 +471,10 @@ export interface LinkData extends Record<string, unknown> {
    *  a tunnel, a layer-3 hop, a bundle a crawl found, a WAN circuit — and a
    *  choice here wins over all of that. */
   linkKind?: LinkKind | 'auto';
+  /** What the link is in a network drawing, for Blueprint Classic: its
+   *  colour and line there. Unset or 'auto' works it out from the devices
+   *  at its ends; 'wan' is a carrier circuit, drawn with a bolt. */
+  drawingRole?: 'auto' | 'fabric' | 'access' | 'untrust' | 'trust' | 'boundary' | 'wan';
   /** What the devices at its ends said about this drawn link, the last
    *  time they were asked: 'met' where one of them reports it, 'unmet'
    *  where at least one was asked and neither does. Unset is never asked. */

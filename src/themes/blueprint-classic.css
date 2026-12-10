@@ -269,3 +269,6 @@
   .react-flow:has(.cv-minimap) .cv-bp-legend.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px + 92px + 10px); }
 }
 .cv-bp-title dd { white-space: nowrap; }
+
+/* A starred device's star, in the theme's own colours. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-star { fill: var(--bp-star); stroke: var(--bp-star-stroke); }

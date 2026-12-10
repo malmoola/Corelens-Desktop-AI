@@ -19,7 +19,7 @@ import { linkViewOf, useSameFields } from '../../state/canvasSelectors';
 import { describeRule, shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
 import { capPath, capsFor, doubleWidths, strokeFor } from '../../lib/linkStyle';
-import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintStroke } from '../../themes/blueprint-classic';
+import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintCaps, blueprintStroke } from '../../themes/blueprint-classic';
 import { lineColourOf } from '../../lib/drawnLinks';
 import { drawnSaidText } from '../drawnSaid';
 import { ManyLinksSelected } from './manyLinks';
@@ -844,7 +844,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const dash = isLeader ? (data.lineStyle === 'solid' ? undefined : '4 4') : stroke.dash;
   const caps = isLeader
     ? { start: data.startCap ?? 'none', end: data.endCap ?? 'none' }
-    : capsFor(data, along);
+    : capsFor(theme === BLUEPRINT_THEME ? blueprintCaps(data) : data, along);
 
   // The dots that travel a live link are not drawn here: the link says what
   // its stream is, and one canvas draws every stream on the page in a single
