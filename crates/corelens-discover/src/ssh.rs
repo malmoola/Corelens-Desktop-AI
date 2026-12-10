@@ -35,6 +35,11 @@ use crate::screen::Screen;
 /// How long a close waits for the device to acknowledge it.
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a write may wait for the connection to take it. A line is a few
+/// bytes; a connection that takes none in this time has stopped, and waiting
+/// on is waiting for the operating system to give it up.
+pub(crate) const WRITE_WAIT: Duration = Duration::from_secs(15);
+
 /// The terminal Corelens claims to be when it opens a shell, and the answer it
 /// gives when a device asks how big that terminal is. The two must
 /// agree: a device that measures the screen and is told something other than
@@ -977,18 +982,25 @@ impl Device {
         &self.sent_at_login
     }
 
+    /// Writes `bytes` to the shell, giving up after [`WRITE_WAIT`] when the
+    /// connection takes nothing: every write to a device goes through here.
+    async fn put(&mut self, bytes: &[u8], host: String) -> Result<(), SshError> {
+        match timeout(WRITE_WAIT, self.channel.data(bytes)).await {
+            Ok(sent) => sent.map_err(|e| SshError::Protocol { host, source: e }),
+            Err(_) => Err(SshError::Unanswered {
+                host,
+                what: "what was written to it",
+                wait: WRITE_WAIT,
+            }),
+        }
+    }
+
     /// Writes `bytes` to the shell as they are, for a caller that drives
     /// the conversation itself (a session opened with
     /// [`Device::connect_bare`]). Nothing is logged: the bytes may be a
     /// secret.
     pub async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), SshError> {
-        self.channel
-            .data(bytes)
-            .await
-            .map_err(|e| SshError::Protocol {
-                host: self.host.clone(),
-                source: e,
-            })
+        self.put(bytes, self.host.clone()).await
     }
 
     /// The next bytes the device sends, waiting at most `wait` for them.
@@ -1016,13 +1028,8 @@ impl Device {
     /// prompt removed.
     pub async fn run(&mut self, command: &str) -> Result<String, SshError> {
         self.back_in_step(command).await?;
-        self.channel
-            .data(format!("{command}\n").as_bytes())
-            .await
-            .map_err(|e| SshError::Protocol {
-                host: self.host.clone(),
-                source: e,
-            })?;
+        self.put(format!("{command}\n").as_bytes(), self.host.clone())
+            .await?;
 
         // The command is named and the output counted, never written
         // down. A `show running-config` is the most sensitive thing on a
@@ -1335,7 +1342,7 @@ impl Device {
                     "{}: it asked where the cursor was; answered row {row}, column {col}",
                     self.host,
                 );
-                let _ = self.channel.data(replies.as_slice()).await;
+                let _ = self.put(replies.as_slice(), self.host.clone()).await;
             }
 
             // One table for everything a device holds the
@@ -1365,7 +1372,7 @@ impl Device {
                         self.host,
                         crate::cli::visible_text(buffer.lines().last().unwrap_or("")),
                     );
-                    let _ = self.channel.data(reply).await;
+                    let _ = self.put(reply, self.host.clone()).await;
                     answered_line = Some(line_start);
                 }
             }
@@ -1383,7 +1390,7 @@ impl Device {
                         self.answers.iter().find(|(q, _)| last.contains(q.as_str()))
                     {
                         let reply = reply.clone();
-                        let _ = self.channel.data(reply.as_slice()).await;
+                        let _ = self.put(reply.as_slice(), self.host.clone()).await;
                         answered_question = Some(question_start);
                         continue;
                     }
@@ -1457,13 +1464,7 @@ impl Device {
             return Ok(true);
         }
         self.back_in_step("enable").await?;
-        self.channel
-            .data(&b"enable\n"[..])
-            .await
-            .map_err(|e| SshError::Protocol {
-                host: self.host.clone(),
-                source: e,
-            })?;
+        self.put(&b"enable\n"[..], self.host.clone()).await?;
 
         // The device answers with a password prompt, which is not a CLI prompt,
         // so the ordinary read loop would wait for one that never comes.
@@ -1499,7 +1500,9 @@ impl Device {
                             password.map(|p| p.expose()).unwrap_or("")
                         };
                         given = true;
-                        let _ = self.channel.data(format!("{secret}\n").as_bytes()).await;
+                        let _ = self
+                            .put(format!("{secret}\n").as_bytes(), self.host.clone())
+                            .await;
                         buffer.clear();
                     }
                 }
@@ -1591,13 +1594,8 @@ impl Device {
         });
         let command = dialect.ssh_command(user, address);
         self.back_in_step(&command).await?;
-        self.channel
-            .data(format!("{command}\n").as_bytes())
-            .await
-            .map_err(|e| SshError::Protocol {
-                host: via.clone(),
-                source: e,
-            })?;
+        self.put(format!("{command}\n").as_bytes(), via.clone())
+            .await?;
 
         let mut state = Hop::new(&self.prompt.text);
         let mut buffer = String::new();
@@ -1640,26 +1638,16 @@ impl Device {
             match state.advance(&rendered) {
                 HopAction::Wait => {}
                 HopAction::Send(line) => {
-                    self.channel
-                        .data(format!("{line}\n").as_bytes())
-                        .await
-                        .map_err(|e| SshError::Protocol {
-                            host: via.clone(),
-                            source: e,
-                        })?;
+                    self.put(format!("{line}\n").as_bytes(), via.clone())
+                        .await?;
                     buffer.clear();
                 }
                 HopAction::SendPassword => {
                     say(SshProgress::Authenticating {
                         host: address.to_string(),
                     });
-                    self.channel
-                        .data(format!("{}\n", password.expose()).as_bytes())
-                        .await
-                        .map_err(|e| SshError::Protocol {
-                            host: via.clone(),
-                            source: e,
-                        })?;
+                    self.put(format!("{}\n", password.expose()).as_bytes(), via.clone())
+                        .await?;
                     buffer.clear();
                 }
                 HopAction::Failed(e) => return Err(to_err(e)),
