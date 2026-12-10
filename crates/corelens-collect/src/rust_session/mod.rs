@@ -122,6 +122,22 @@ const BANNER_WAIT: Duration = Duration::from_secs(1);
 /// The least the SSH banner, the channel and the shell are waited for,
 /// however short the login's own wait.
 pub const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long a write may wait for the connection to take it. A command is a
+/// few bytes; a connection that takes none in this time has stopped, and
+/// waiting on is waiting for the operating system to give it up, which can
+/// take a quarter of an hour.
+const WRITE_WAIT: Duration = Duration::from_secs(15);
+
+/// How long a session is given to close, once for the device's own
+/// leaving (context, paging, log-out) and once for the connection. A device
+/// that answers neither is dropped, and the run goes on.
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+/// Close `link`, or give it up after [`CLOSE_WAIT`].
+async fn close_link<L: Link>(link: L) {
+    let _ = tokio::time::timeout(CLOSE_WAIT, link.close()).await;
+}
 /// The most a reply may grow to before it is given up on.
 const MAX_REPLY_BYTES: usize = corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES;
 
@@ -498,10 +514,14 @@ impl<L: Link> Live<L> {
             Out::Return => self.line_end.as_bytes().to_vec(),
             other => other.bytes(),
         };
-        self.device
-            .send_bytes(&bytes)
-            .await
-            .map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
+        match tokio::time::timeout(WRITE_WAIT, self.device.send_bytes(&bytes)).await {
+            Ok(sent) => sent.map_err(|e| Trouble::Closed(format!("connection lost: {e}"))),
+            Err(_) => Err(Trouble::Timeout(format!(
+                "{} took nothing written for {} s",
+                self.host,
+                WRITE_WAIT.as_secs()
+            ))),
+        }
     }
 
     /// The next chunk, as scrapli reads one, before `deadline`.
@@ -1208,11 +1228,14 @@ impl<L: Link> Live<L> {
     async fn close(mut self) {
         if self.dead.is_none() {
             // A device that went away is still closed.
-            let _ = self.leave_context().await;
-            let _ = self.restore_paging().await;
-            let _ = self.on_close().await;
+            let _ = tokio::time::timeout(CLOSE_WAIT, async {
+                let _ = self.leave_context().await;
+                let _ = self.restore_paging().await;
+                let _ = self.on_close().await;
+            })
+            .await;
         }
-        self.device.close().await;
+        close_link(self.device).await;
     }
 }
 
@@ -1439,7 +1462,7 @@ impl RustSession {
                 {
                     Ok(p) => p,
                     Err(t) => {
-                        device.close().await;
+                        close_link(device).await;
                         return answer(t.status(), t.message());
                     }
                 };
@@ -1449,7 +1472,7 @@ impl RustSession {
                         .hop_from(&from, *dialect, &auth.username, next, &password)
                         .await
                     {
-                        device.close().await;
+                        close_link(device).await;
                         let status = match &e {
                             SshError::Hop { reason, .. }
                                 if reason
@@ -1530,7 +1553,7 @@ impl RustSession {
         let shown = match prepared {
             Ok(()) => live.get_prompt().await.unwrap_or_default(),
             Err(t) => {
-                live.device.close().await;
+                close_link(live.device).await;
                 return answer(t.status(), t.message());
             }
         };

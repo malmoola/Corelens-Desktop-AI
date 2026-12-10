@@ -32,6 +32,9 @@ use tokio::time::timeout;
 use crate::cli::{extract_output, find_prompt, prompt_drawn, Prompt};
 use crate::screen::Screen;
 
+/// How long a close waits for the device to acknowledge it.
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
 /// The terminal Corelens claims to be when it opens a shell, and the answer it
 /// gives when a device asks how big that terminal is. The two must
 /// agree: a device that measures the screen and is told something other than
@@ -1710,11 +1713,16 @@ impl Device {
     }
 
     pub async fn close(self) {
-        let _ = self.channel.eof().await;
-        let _ = self
-            .handle
-            .disconnect(Disconnect::ByApplication, "", "English")
-            .await;
+        // A device that stopped answering would hold these until the
+        // operating system gives the connection up; it is dropped instead.
+        let _ = timeout(CLOSE_WAIT, async {
+            let _ = self.channel.eof().await;
+            let _ = self
+                .handle
+                .disconnect(Disconnect::ByApplication, "", "English")
+                .await;
+        })
+        .await;
     }
 }
 
@@ -1943,11 +1951,16 @@ impl Shell {
     }
 
     pub async fn close(self) {
-        let _ = self.channel.eof().await;
-        let _ = self
-            .handle
-            .disconnect(Disconnect::ByApplication, "", "English")
-            .await;
+        // A device that stopped answering would hold these until the
+        // operating system gives the connection up; it is dropped instead.
+        let _ = timeout(CLOSE_WAIT, async {
+            let _ = self.channel.eof().await;
+            let _ = self
+                .handle
+                .disconnect(Disconnect::ByApplication, "", "English")
+                .await;
+        })
+        .await;
     }
 }
 

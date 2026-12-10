@@ -932,6 +932,8 @@ pub async fn collect_device<S: CollectorSession>(
 
     // 4. Plan and run; a second pass for the VRFs and AAA servers the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();
+    // Whether the session has been opened again after a command timed out.
+    let mut reopened = false;
     for pass in 0..2 {
         let mut p = plan(catalog, &facts);
         if options.light_only {
@@ -952,11 +954,58 @@ pub async fn collect_device<S: CollectorSession>(
         if steps.is_empty() {
             break;
         }
-        if let Err(e) = run_steps(
-            conn, &session, catalog, &steps, &mut run, &mut ran, sink, options,
-        )
-        .await
-        {
+        let mut steps = steps;
+        loop {
+            let Err(e) = run_steps(
+                conn, &session, catalog, &steps, &mut run, &mut ran, sink, options,
+            )
+            .await
+            else {
+                break;
+            };
+            // A command that timed out took the session with it. One slow
+            // command should not cost the device every command after it:
+            // the session is opened again, once, and the rest are asked; the
+            // one that timed out is not asked again.
+            if matches!(e, SidecarError::SessionGone) && !reopened {
+                reopened = true;
+                let timed_out = run
+                    .results
+                    .last()
+                    .map(|r| r.step.cmd.clone())
+                    .unwrap_or_default();
+                run.log.push(format!(
+                    "`{timed_out}` timed out and took the session with it; opening it again for the commands after it"
+                ));
+                match open_by_policy(
+                    conn,
+                    &session,
+                    target,
+                    &session_os,
+                    auth,
+                    &spec,
+                    options,
+                    known.as_deref(),
+                    &mut run,
+                )
+                .await
+                {
+                    Ok(again) if again.status == "ok" => {
+                        steps.retain(|s| !ran.contains(&step_key(s)));
+                        continue;
+                    }
+                    Ok(again) => {
+                        run.log.push(format!(
+                            "the session could not be opened again ({}): {}",
+                            again.status,
+                            again.error.unwrap_or_default()
+                        ));
+                    }
+                    Err(e) => run
+                        .log
+                        .push(format!("the session could not be opened again: {e}")),
+                }
+            }
             // The device's session went, not the sidecar.
             run.failure = Some(
                 if matches!(e, SidecarError::SessionGone) {

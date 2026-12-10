@@ -36,7 +36,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_yaml_ng = "0.10"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 # A fake switch for the real sidecar to log into (tests/real_sidecar_against_a_fake_switch.rs).
 russh = "0.65"
 rand = "0.10"
