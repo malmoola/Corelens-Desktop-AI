@@ -104,6 +104,7 @@
     delete_credential: ["id"],
     delete_project: ["id"],
     describe_subnet: ["subnet"],
+    local_networks: [],
     diagram_pdf: ["svg"],
     diagram_pdf_pages: ["svgs"],
     diagram_vsdx: ["drawing"],

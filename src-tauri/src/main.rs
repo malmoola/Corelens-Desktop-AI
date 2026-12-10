@@ -658,6 +658,7 @@ fn main() {
             commands::start_sweep,
             commands::cancel_sweep,
             commands::describe_subnet,
+            commands::local_networks,
             discovery::start_crawl,
             collection::start_collection,
             collection::cancel_collection,

@@ -128,6 +128,15 @@ await page.addInitScript(({ p }) => {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args) {
       if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
+      window.__cvCalls = [...(window.__cvCalls ?? []), cmd];
+      // This machine's own networks, as the system would report them.
+      if (cmd === "local_networks") return Promise.resolve({
+        interfaces: [
+          { name: "eth0", address: "192.0.2.10", prefix: 24, subnet: "192.0.2.0/24", hosts: 254, defaultRoute: true },
+          { name: "wlan0", address: "198.51.100.20", prefix: 24, subnet: "198.51.100.0/24", hosts: 254, defaultRoute: false },
+        ],
+        gateway: "192.0.2.1",
+      });
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt,
         updated_at: p.meta.updatedAt, archived: false };
@@ -444,6 +453,78 @@ if (process.env.CV_SHOT) {
   await settle(page);
   check("what answered while the tab was away is in the table", (await table().count()) === hits.length, `${await table().count()} of ${hits.length}`);
   check("and the sweep that ended meanwhile is not still running", (await page.locator(".cv-panel button", { hasText: /^Stop$/ }).count()) === 0 && new RegExp(`${hits.length} of 254 addresses answered`).test(await page.locator(".cv-panel").textContent()));
+}
+
+// ------------------------------------------------ rows as hosts answer
+// Rows and the count arrive while the sweep is still running, not all at
+// the end.
+{
+  const tab = (name) => page.locator(".cv-panel .cv-tabs button", { hasText: name }).first();
+  await tab("Ping sweep").click();
+  await settle(page);
+  await page.locator("button", { hasText: /^Sweep$/ }).first().click();
+  await settle(page);
+  await page.evaluate((rows) => {
+    window.__cvEmit("corelens://sweep", { kind: "started", total: 254 });
+    for (const r of rows.slice(0, 3)) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
+    window.__cvEmit("corelens://sweep", { kind: "progress", done: 40, total: 254 });
+  }, hits);
+  await settle(page);
+  const status = await page.locator(".cv-discover-status").innerText();
+  check("rows are in the table while the sweep is still running",
+    (await page.locator(".cv-discover-table tbody tr").count()) === 3 && (await page.locator("button", { hasText: /^Stop$/ }).count()) >= 1,
+    String(await page.locator(".cv-discover-table tbody tr").count()));
+  check("and the count moves with them", /Scanning 40 of 254/.test(status) && /3 found/.test(status), status);
+  await page.evaluate((rows) => {
+    for (const r of rows.slice(3)) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
+    window.__cvEmit("corelens://sweep", { kind: "finished", alive: rows.length, scanned: 254, cancelled: false });
+  }, hits);
+  await settle(page);
+  check("and the rest are there when it ends", (await page.locator(".cv-discover-table tbody tr").count()) === hits.length);
+}
+
+// ------------------------------------------------ to Discover devices
+// The ticked hosts with SSH or Telnet open become Discover devices' seeds,
+// and nothing is started.
+{
+  const loginable = hits.filter((h) => h.ports.some((p) => p.port === 22 || p.port === 23)).map((h) => h.ip);
+  const hand = page.locator(".cv-sweep-to-discover");
+  check("the hand-over counts the ticked hosts with SSH or Telnet",
+    (await hand.innerText()) === `Log in to the ${loginable.length} with SSH or Telnet`, await hand.innerText());
+  await page.locator("button", { hasText: "Select none" }).first().click();
+  check("with nothing ticked there is nothing to hand over", await hand.isDisabled());
+  await page.locator("button", { hasText: "Select all" }).first().click();
+  await rowFor("192.168.77.213").locator("input[type=checkbox]").uncheck();
+  const expected = loginable.filter((ip) => ip !== "192.168.77.213");
+  await page.evaluate(() => { window.__cvCalls = []; });
+  await hand.click();
+  await settle(page);
+  const seedBox = page.locator(".cv-field", { hasText: "Seed devices" }).locator("input");
+  check("Discover devices opens", (await seedBox.count()) === 1);
+  const seeded = await seedBox.inputValue().catch(() => "");
+  check("with exactly the ticked hosts that can be logged in to as its seeds", seeded === expected.join(", "), seeded);
+  const sentAfter = await page.evaluate(() => window.__cvCalls ?? []);
+  check("and nothing is dialled until Collect is pressed",
+    !sentAfter.some((c) => /^(start_crawl|start_collection|start_backup|ssh_|read_gateway_arp)/.test(c)), sentAfter.join(","));
+}
+
+// ------------------------------------------------ this machine's subnets
+{
+  const tab = (name) => page.locator(".cv-panel .cv-tabs button", { hasText: name }).first();
+  await tab("Ping sweep").click();
+  await settle(page);
+  const own = page.locator(".cv-sweep-own-subnets");
+  check("this machine's subnets are offered", (await own.count()) === 1);
+  const title = (await own.getAttribute("title")) ?? "";
+  check("and the offer says which, and which the default route uses",
+    /192\.0\.2\.0\/24 on eth0, the default route/.test(title) && /198\.51\.100\.0\/24 on wlan0/.test(title), title);
+  const sweepsBefore = await page.evaluate(() => window.__cvSweepCalls.length);
+  await own.click();
+  await settle(page);
+  const rows = await page.locator(".cv-subnet-row input").evaluateAll((els) => els.map((e) => e.value));
+  check("pressing it fills the list with them, the default route's first",
+    JSON.stringify(rows.filter(Boolean)) === JSON.stringify(["192.0.2.0/24", "198.51.100.0/24"]), JSON.stringify(rows));
+  check("and sweeps nothing", (await page.evaluate(() => window.__cvSweepCalls.length)) === sweepsBefore);
 }
 
 await browser.close();

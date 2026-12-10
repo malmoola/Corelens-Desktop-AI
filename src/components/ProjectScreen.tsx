@@ -5,7 +5,8 @@ import { SAMPLES } from '../lib/samples';
 import { readSummary } from '../lib/projectSummary';
 import { STATUS_COLOR } from './edges/LiveEdge';
 import { TEMPLATES, templateById } from '../lib/templates';
-import { ipc, isDesktop, type ImportTarget } from '../lib/ipc';
+import { ipc, isDesktop, type ImportTarget, type LocalNetworks } from '../lib/ipc';
+import { gatewayOffer } from '../lib/sweepKnown';
 import { saveExport, slug } from '../lib/exports';
 import { SharedProjectsSection } from './SharedProjects';
 import { AppSettingsView } from './SettingsView';
@@ -177,6 +178,18 @@ export function ProjectScreen() {
   // Nothing yet, not even archived: the screen is a way in, not a list.
   const firstRun = projects.length === 0;
   const [seed, setSeed] = useState('');
+  // This machine's default gateway, read from its own route table, is
+  // offered as the seed: on a laptop plugged into a port of the network
+  // it is the usual first device. Offered, never typed in for the person,
+  // and nothing is dialled until Start discovery is pressed.
+  const [localNets, setLocalNets] = useState<LocalNetworks | null>(null);
+  useEffect(() => {
+    if (!firstRun || !isDesktop) return;
+    let gone = false;
+    void ipc.localNetworks().then((n) => { if (!gone) setLocalNets(n); }).catch(() => undefined);
+    return () => { gone = true; };
+  }, [firstRun]);
+  const offer = gatewayOffer(localNets, seed);
   const [mapInto, setMapInto] = useState<WorkspaceChoice>(choiceOf(UNASSIGNED));
   const [mapProblem, setMapProblem] = useState<string | null>(null);
   const mapNetwork = () => {
@@ -408,7 +421,7 @@ export function ProjectScreen() {
                   <input
                     className="cv-input cv-mono"
                     value={seed}
-                    placeholder="192.0.2.1"
+                    placeholder={localNets?.gateway ?? '192.0.2.1'}
                     aria-label={t('start.seed')}
                     disabled={!isDesktop}
                     onChange={(e) => setSeed(e.target.value)}
@@ -417,6 +430,14 @@ export function ProjectScreen() {
                     {t('start.startDiscovery')}
                   </button>
                 </div>
+                {offer && (
+                  <p className="cv-start-note" data-hint="start-gateway">
+                    {t('start.gatewayHint', { gateway: offer })}{' '}
+                    <button type="button" className="cv-link-btn" onClick={() => setSeed(offer)}>
+                      {t('start.useGateway')}
+                    </button>
+                  </p>
+                )}
                 <WorkspacePicker tree={wsTree} value={mapInto} onChange={setMapInto} />
                 {mapProblem && <p className="cv-error" role="alert">{mapProblem}</p>}
                 {!isDesktop && <p className="cv-start-note">{t('start.mapNeedsApp')}</p>}

@@ -30,6 +30,13 @@ dns-lookup = "4"
 # datagram kind (icmp_socket.rs). Already in the tree through tokio.
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"
+# This machine's interface addresses (localnet.rs), from getifaddrs.
+libc = "0.2"
+
+# This machine's adapters, addresses and gateways (localnet.rs), as numbers
+# rather than the text of a command that changes with the system's language.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [dev-dependencies]
 serde_json = "1"

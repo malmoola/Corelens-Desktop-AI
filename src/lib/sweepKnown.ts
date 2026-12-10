@@ -61,6 +61,27 @@ export function gatewayGuess(cidr: string): string {
   return [24, 16, 8, 0].map((shift) => Math.floor(first / 2 ** shift) % 256).join('.');
 }
 
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/**
+ * The gateway this machine's default route goes through, offered as a
+ * seed while the seed box is empty. Never once something is typed there:
+ * an offer only, taken by pressing, and nothing a person wrote is replaced.
+ */
+export function gatewayOffer(nets: { gateway: string | null } | null, typed: string): string | null {
+  if (typed.trim()) return null;
+  const g = nets?.gateway?.trim() ?? '';
+  const m = IPV4.exec(g);
+  if (!m || m.slice(1).some((o) => Number(o) > 255)) return null;
+  return g;
+}
+
+/** This machine's subnets as a sweep's list, the default route's first,
+ *  each once. */
+export function machineSubnets(nets: { interfaces: { subnet: string }[] } | null): string[] {
+  return [...new Set((nets?.interfaces ?? []).map((i) => i.subnet.trim()).filter(Boolean))];
+}
+
 /** The drawn device this host is, or null when nothing on the diagram is. */
 export function knownOnDiagram(nodes: DrawnNodes, host: SweptHost): KnownDevice | null {
   const id = findDrawnNode(nodes, { mac: host.mac, address: host.ip, name: host.hostname });
@@ -101,4 +122,59 @@ export function sweepPatch(existing: Partial<DeviceNodeData>, host: SweptHost): 
   if (host.ports.length) patch.openPorts = host.ports.map((p) => `${p.port}/${p.service}`).join(', ');
   if (!text(existing.discoveredVia)) patch.discoveredVia = SWEEP;
   return patch;
+}
+
+/**
+ * What the diagram knows of each row, worked out once per row.
+ *
+ * Asked again for every row each time one arrived, a sweep that found a few
+ * thousand hosts searched the diagram millions of times over its run. The
+ * answers are kept until the diagram changes (`source`, the document) and
+ * looked up again for a row whose MAC or name changed.
+ */
+export class KnownIndex {
+  private source: unknown = undefined;
+  private nodes: DrawnNodes = [];
+  private byIp = new Map<string, { key: string; known: KnownDevice | null }>();
+
+  lookup(source: unknown, nodesOf: () => DrawnNodes, hosts: readonly SweptHost[]): Map<string, KnownDevice | null> {
+    if (source !== this.source) {
+      this.source = source;
+      this.nodes = nodesOf();
+      this.byIp.clear();
+    }
+    const out = new Map<string, KnownDevice | null>();
+    for (const h of hosts) {
+      const key = `${h.mac ?? ''}|${h.hostname ?? ''}`;
+      let held = this.byIp.get(h.ip);
+      if (!held || held.key !== key) {
+        held = { key, known: knownOnDiagram(this.nodes, h) };
+        this.byIp.set(h.ip, held);
+      }
+      out.set(h.ip, held.known);
+    }
+    return out;
+  }
+}
+
+/** The ports a crawl logs in on: SSH and Telnet. */
+export const LOGIN_PORTS: readonly number[] = [22, 23];
+
+/**
+ * The ticked rows Discover devices could log in to, as seeds: those with
+ * SSH or Telnet open, each address once, in the table's order.
+ *
+ * The sweep tries TCP ports only, so a device that answers SNMP and nothing
+ * else is never among them.
+ */
+export function seedsFromHits(hits: readonly (SweptHost & { picked: boolean })[]): string[] {
+  const seeds: string[] = [];
+  const seen = new Set<string>();
+  for (const h of hits) {
+    if (!h.picked || seen.has(h.ip)) continue;
+    if (!h.ports.some((p) => LOGIN_PORTS.includes(p.port))) continue;
+    seen.add(h.ip);
+    seeds.push(h.ip);
+  }
+  return seeds;
 }

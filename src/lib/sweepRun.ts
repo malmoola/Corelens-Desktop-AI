@@ -10,6 +10,7 @@
 import { ipc } from './ipc';
 import type { SweepEvent, SweepHit } from './ipc';
 import { kept } from './keptState';
+import { onProjectLeft } from './projectLeft';
 
 /** One address that answered, and whether it is ticked to be drawn. */
 export type Hit = SweepHit & { picked: boolean; macFromGateway?: string };
@@ -23,6 +24,44 @@ export const sweepSeen = kept(() => new Set<string>());
 
 let watching = false;
 
+/**
+ * Rows heard since the table last took any. A big subnet answers in bursts,
+ * and a table that copied itself and redrew for every row stuttered; rows
+ * are added once a frame instead, together.
+ */
+let pending: Hit[] = [];
+/** The frame that will add them, while one is asked for. */
+let frame: object | null = null;
+
+/** Adds the rows waiting for a frame now. */
+export function flushSweepRows(): void {
+  frame = null;
+  if (!pending.length) return;
+  const rows = pending;
+  pending = [];
+  sweepHits.set((prev) => [...prev, ...rows]);
+}
+
+function addOnNextFrame(row: Hit): void {
+  pending.push(row);
+  if (frame) return;
+  const mine = {};
+  frame = mine;
+  const run = () => {
+    // A frame asked for before the table was cleared adds nothing.
+    if (frame === mine) flushSweepRows();
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 16);
+}
+
+function dropPending(): void {
+  pending = [];
+  frame = null;
+}
+// Rows of a closed project are never added to the next one's table.
+onProjectLeft(dropPending);
+
 /** Start listening to the sweep, once. Safe to call from every mount. */
 export function watchSweepRuns(): void {
   if (watching) return;
@@ -32,6 +71,7 @@ export function watchSweepRuns(): void {
       // A sweep that starts is a new table: the backend says so once, at
       // its beginning. What the one before found is not carried into it,
       // and an address that one listed is listed again by this one.
+      dropPending();
       sweepSeen.set(new Set());
       sweepHits.set([]);
       sweepProgress.set({ done: 0, total: e.total });
@@ -41,26 +81,25 @@ export function watchSweepRuns(): void {
       const seen = sweepSeen.get();
       if (seen.has(e.ip)) return;
       seen.add(e.ip);
-      sweepHits.set((prev) => [
-        ...prev,
-        {
-          ip: e.ip,
-          rttMs: e.rttMs,
-          hostname: e.hostname ?? null,
-          nameSource: e.nameSource ?? null,
-          mac: e.mac ?? null,
-          vendor: e.vendor ?? null,
-          ports: e.ports ?? [],
-          serial: e.serial ?? null,
-          product: e.product ?? null,
-          webServer: e.webServer ?? null,
-          webTitle: e.webTitle ?? null,
-          picked: true,
-        },
-      ]);
+      addOnNextFrame({
+        ip: e.ip,
+        rttMs: e.rttMs,
+        hostname: e.hostname ?? null,
+        nameSource: e.nameSource ?? null,
+        mac: e.mac ?? null,
+        vendor: e.vendor ?? null,
+        ports: e.ports ?? [],
+        serial: e.serial ?? null,
+        product: e.product ?? null,
+        webServer: e.webServer ?? null,
+        webTitle: e.webTitle ?? null,
+        picked: true,
+      });
     } else if (e.kind === 'progress') {
       sweepProgress.set({ done: e.done, total: e.total });
     } else if (e.kind === 'finished') {
+      // The table is whole when the sweep says it is over.
+      flushSweepRows();
       sweepRunning.set(false);
       sweepSummary.set(e.cancelled ? `Stopped after ${e.scanned} addresses — ${e.alive} answered` : `${e.alive} of ${e.scanned} addresses answered`);
     }

@@ -32,6 +32,11 @@ await page.addInitScript(() => {
       if (cmd === "load_project") return Promise.resolve(saved.get(args.id) ?? null);
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
+      // This machine's own networks, as the system would report them.
+      if (cmd === "local_networks") return Promise.resolve({
+        interfaces: [{ name: "eth0", address: "192.0.2.10", prefix: 24, subnet: "192.0.2.0/24", hosts: 254, defaultRoute: true }],
+        gateway: "192.0.2.1",
+      });
       return Promise.resolve([]);
     },
   };
@@ -55,6 +60,19 @@ await settle(page);
   const seed = page.getByLabel("Address or name to start from");
   const go = page.locator('[data-region="start-map"] button[type="submit"]');
   check("Start discovery waits for a seed", await go.isDisabled());
+  // This machine's gateway is offered, and only offered.
+  const hint = page.locator('[data-hint="start-gateway"]');
+  check("this machine's gateway is offered as the seed", /This machine's gateway is 192\.0\.2\.1\./.test(await hint.innerText().catch(() => "")),
+    await hint.innerText().catch(() => "(none)"));
+  check("and shown in the empty box", (await seed.getAttribute("placeholder")) === "192.0.2.1");
+  check("but not typed in for the person", (await seed.inputValue()) === "" && await go.isDisabled());
+  await hint.locator("button", { hasText: "Start from it" }).click();
+  await settle(page);
+  check("pressing it fills the seed", (await seed.inputValue()) === "192.0.2.1" && await go.isEnabled(), await seed.inputValue());
+  check("and starts nothing: no project is made", await page.evaluate(() => window.__cvStore.getState().meta === null));
+  check("the offer goes once something is in the box", (await hint.count()) === 0);
+  await seed.fill("");
+  check("and comes back when it is emptied", (await hint.count()) === 1);
   await seed.fill("not an address");
   check("and for a real one", await go.isDisabled());
   await seed.fill("192.0.2.1");
