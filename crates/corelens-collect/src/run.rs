@@ -627,7 +627,7 @@ impl From<Reply> for CommandOutcome {
 /// Whether a command's reply took the device's session with it: it timed
 /// out, or the engine found the connection gone. The run opens the
 /// session again once rather than ask the rest of a dead one.
-fn session_went(reply: &Reply) -> bool {
+pub(crate) fn session_went(reply: &Reply) -> bool {
     reply.status == "timeout"
         || reply.extra.get("session_closed").and_then(Value::as_bool) == Some(true)
 }
