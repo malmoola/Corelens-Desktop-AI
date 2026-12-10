@@ -15,7 +15,7 @@ import { t } from '../i18n';
 import { RackPanel } from './RackPanel';
 import { SettingsView } from './SettingsView';
 import { useStore } from '../state/store';
-import { LifecyclePanel } from './LifecyclePanel';
+import { InventoryPanel } from './InventoryPanel';
 import { ScreenFrame } from './ScreenFrame';
 
 export type ToolsView = 'compare' | 'racks' | 'csv' | 'visio' | 'lifecycle' | 'settings';
@@ -34,8 +34,8 @@ export function ToolsScreen() {
   }
   if (view === 'lifecycle') {
     return (
-      <ScreenFrame title={t('nav.inventory')} className="cv-tools" region="tools" onClose={done}>
-        <LifecyclePanel />
+      <ScreenFrame title={t('nav.inventory')} className="cv-tools" region="tools" wide onClose={done}>
+        <InventoryPanel />
       </ScreenFrame>
     );
   }

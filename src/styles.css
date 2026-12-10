@@ -4056,6 +4056,17 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-compare { padding: 0.61538462rem 0.92307692rem; font-size: var(--text-md); color: var(--text); }
 .cv-compare-table tr.is-worse .cv-compare-change { color: var(--down); }
 .cv-compare-table tr.is-better .cv-compare-change { color: var(--healthy); }
+/* The Inventory screen: the software each model runs, the filter, the table,
+   and a release that differs from its model's most common one. */
+.cv-inventory-head { margin: 0.92307692rem 0 0.46153846rem; font-size: var(--text-md); font-weight: 600; color: var(--text); }
+.cv-inventory-models ul { list-style: none; margin: 0 0 0.61538462rem; padding: 0; display: flex; flex-direction: column; gap: 0.30769231rem; }
+.cv-inventory-models li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.61538462rem; }
+.cv-inventory-releases { color: var(--text-dim); font-size: var(--text-sm); }
+.cv-inventory-drift { color: var(--warning); font-size: var(--text-sm); }
+td .cv-inventory-drift { margin-left: 0.46153846rem; border: 1px solid var(--warning); border-radius: 999px; padding: 0 0.46153846rem; font-size: var(--text-xs); }
+.cv-inventory-filter { flex: 0 1 24rem; min-width: 12rem; }
+.cv-inventory-lifecycle { margin-top: 1.23076923rem; border-top: 1px solid var(--line); }
+.cv-inventory-lifecycle > .cv-compare { padding: 0; }
 /* The command palette. */
 .cv-palette-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.35); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
 .cv-command-palette { width: min(49.23076923rem, calc(100vw - 2.46153846rem)); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; max-height: 70vh; }
