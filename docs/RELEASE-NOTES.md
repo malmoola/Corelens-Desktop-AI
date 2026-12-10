@@ -2,6 +2,30 @@
 
 Newest first.
 
+## 2.24.8 — 2026-12-10
+
+A second look for the diagram: Blueprint Classic, drawn like a printed
+network drawing.
+
+**New**
+- **Blueprint Classic theme.** The button beside the background toggle on
+  the canvas toolbar switches it on and off; the choice is remembered on this
+  computer. The diagram is drawn on a white sheet with flat front-panel art
+  for firewalls, routers, core switches, spines, leafs, servers, blade
+  chassis and storage, blue clouds for carriers, and names in bold capitals.
+- **Links coloured by what they join.** Fabric links black, access links
+  blue, the outside of a firewall red and its inside green; a bolt marks a
+  carrier circuit, and a link that is down is dashed red. A legend in the
+  corner says which is which.
+- **A title block** along the foot of the drawing: created on, created by,
+  last modified, customer, drawing title and page. It can be hidden on
+  screen and is always in the theme's exports.
+- **Exports follow the theme.** SVG and PNG come out as the screen shows
+  them; PNG is written at three times the drawing's size.
+
+Nothing about a project changes: switching back to the standard theme gives
+the diagram exactly as it was.
+
 ## 2.24.7 — 2026-12-07
 
 Settings opens one section at a time, the project list marks only what you
