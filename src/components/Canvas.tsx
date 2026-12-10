@@ -39,7 +39,8 @@ import { activePage, withPage } from '../lib/pages';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
-import { t } from '../i18n';
+import { t, type MessageKey } from '../i18n';
+import { COLOUR_BY } from '../lib/tinting';
 import { diagnoseArgs } from '../lib/diagnose';
 import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
 import { arrangeWithElk } from './elkArrange';
@@ -1082,17 +1083,10 @@ export function Canvas() {
         label: t('canvasTools.layoutElk'),
         onSelect: () => void arrangeWithElk(),
       },
-      ...(['health', 'role', 'subnet', 'tag', 'vlan'] as const)
+      ...COLOUR_BY
         .filter((by) => by !== (pg.canvas.colourBy ?? 'health'))
         .map((by) => ({
-          label:
-            by === 'health'
-              ? 'Colour devices by health'
-              : by === 'role'
-                ? 'Colour devices by what they are'
-                : by === 'vlan'
-                ? 'Colour devices by VLAN'
-                : `Colour devices by ${by}`,
+          label: t(`colourBy.menu.${by}` as MessageKey),
           onSelect: () => useStore.getState().setCanvas({ colourBy: by }),
         })),
       {

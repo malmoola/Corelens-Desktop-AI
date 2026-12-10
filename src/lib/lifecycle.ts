@@ -139,6 +139,22 @@ export function lifecycleFor(model: string, rows: readonly LifecycleRow[]): Life
   return best;
 }
 
+/** One model against the table: past support, past sale, current, or not
+ *  in the table (also a row with neither date). */
+export function lifecycleState(model: string, rows: readonly LifecycleRow[], today: string): { state: LifecycleState; row: LifecycleRow | null } {
+  const row = lifecycleFor(model, rows);
+  let state: LifecycleState = 'unknown';
+  if (row) {
+    if (row.endOfSupport && row.endOfSupport <= today) state = 'unsupported';
+    else if (row.endOfSale && row.endOfSale <= today) state = 'unsold';
+    else if (row.endOfSale || row.endOfSupport) state = 'current';
+  }
+  return { state, row };
+}
+
+/** Worst first, for sorting. */
+export const LIFECYCLE_RANK: Record<LifecycleState, number> = { unsupported: 0, unsold: 1, current: 2, unknown: 3 };
+
 /** Every drawn device against the table, worst first: past support, past
  *  sale, current, then the models the table does not know. */
 export function lifecycleVerdicts(doc: Pick<ProjectDocument, 'pages'>, rows: readonly LifecycleRow[], today: string): LifecycleVerdict[] {
@@ -147,17 +163,10 @@ export function lifecycleVerdicts(doc: Pick<ProjectDocument, 'pages'>, rows: rea
     if (n.type !== 'device') continue;
     const d = n.data as DeviceNodeData;
     const model = d.model?.trim() ?? '';
-    const row = lifecycleFor(model, rows);
-    let state: LifecycleState = 'unknown';
-    if (row) {
-      if (row.endOfSupport && row.endOfSupport <= today) state = 'unsupported';
-      else if (row.endOfSale && row.endOfSale <= today) state = 'unsold';
-      else if (row.endOfSale || row.endOfSupport) state = 'current';
-    }
+    const { state, row } = lifecycleState(model, rows, today);
     out.push({ nodeId: n.id, label: d.label, model, state, endOfSale: row?.endOfSale ?? '', endOfSupport: row?.endOfSupport ?? '', matched: row?.model ?? null });
   }
-  const rank: Record<LifecycleState, number> = { unsupported: 0, unsold: 1, current: 2, unknown: 3 };
-  return out.sort((a, b) => rank[a.state] - rank[b.state] || a.label.localeCompare(b.label));
+  return out.sort((a, b) => LIFECYCLE_RANK[a.state] - LIFECYCLE_RANK[b.state] || a.label.localeCompare(b.label));
 }
 
 export function lifecycleCsv(verdicts: readonly LifecycleVerdict[]): string {

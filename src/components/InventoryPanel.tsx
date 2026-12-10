@@ -1,0 +1,182 @@
+/**
+ * The Inventory screen: every device in the project in one table, filtered
+ * with the same grammar as the register and the dock, sorted by any column,
+ * the software each model runs counted above it, and the rows shown
+ * exported as they are shown. The lifecycle table the screen used to be is
+ * a section below it, read the same way as before.
+ */
+import { useMemo, useState } from 'react';
+
+import { saveExport, slug } from '../lib/exports';
+import {
+  INVENTORY_COLUMNS,
+  filterInventory,
+  inventoryCsv,
+  inventoryRows,
+  inventoryWorkbook,
+  modelVersions,
+  parseInventoryQuery,
+  sortInventory,
+  type InventoryColumn,
+} from '../lib/inventoryTable';
+import type { LifecycleRow, LifecycleState } from '../lib/lifecycle';
+import { formatTime } from '../lib/timeFormat';
+import { useStore } from '../state/store';
+import { t, type MessageKey } from '../i18n';
+import { ChromeIcon } from './chromeIcons';
+import { LifecyclePanel } from './LifecyclePanel';
+
+// A stable empty list, so the selector's result compares equal render to render.
+const NO_ROWS: LifecycleRow[] = [];
+
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+export function InventoryPanel() {
+  const pages = useStore((s) => s.doc.pages);
+  const lifecycle = useStore((s) => s.doc.lifecycle) ?? NO_ROWS;
+  const meta = useStore((s) => s.meta);
+  const exportFolder = useStore((s) => s.settings.exportFolder);
+  const timeFormat = useStore((s) => s.settings.timeFormat);
+  const [query, setQuery] = useState('');
+  // One model chosen from the counts above the table, by its vendor-and-model key.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [sort, setSort] = useState<{ key: InventoryColumn; dir: 1 | -1 }>({ key: 'label', dir: 1 });
+  const [problem, setProblem] = useState<string | null>(null);
+  const today = new Date().toISOString().slice(0, 10);
+
+  const rows = useMemo(() => inventoryRows({ pages }, lifecycle, today), [pages, lifecycle, today]);
+  const models = useMemo(() => modelVersions(rows), [rows]);
+  const terms = useMemo(() => parseInventoryQuery(query), [query]);
+  // A chosen model that is no longer on the project chooses nothing.
+  const model = picked !== null && models.some((m) => m.key === picked) ? picked : null;
+  const shown = useMemo(
+    () => sortInventory(filterInventory(rows, terms, model), sort.key, sort.dir),
+    [rows, terms, model, sort],
+  );
+
+  const save = (name: string, content: string | Uint8Array, mime: string) => {
+    setProblem(null);
+    void saveExport(name, content, mime, exportFolder)
+      .then((path) => { if (path) useStore.getState().setStatusMessage(t('inventory.exported', { path })); })
+      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+  };
+  const base = `${slug(meta?.name ?? 'project')}-inventory`;
+
+  const heading = (key: InventoryColumn) => {
+    const label = t(`inventory.col.${key}` as MessageKey);
+    const on = sort.key === key;
+    return (
+      <th key={key} aria-sort={on ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}>
+        <button
+          type="button"
+          className="cv-th-sort"
+          data-column={key}
+          title={t('inventory.sortBy', { column: label })}
+          onClick={() => setSort((s) => ({ key, dir: s.key === key ? (s.dir === 1 ? -1 : 1) : 1 }))}
+        >
+          {label}{on ? <ChromeIcon name={sort.dir === 1 ? 'chevron-up' : 'chevron-down'} size={11} /> : null}
+        </button>
+      </th>
+    );
+  };
+
+  return (
+    <div className="cv-compare cv-inventory" data-region="inventory">
+      <p className="cv-help">{t('inventory.help')}</p>
+      {rows.length === 0 ? (
+        <p className="cv-help" data-region="inventory-empty">{t('inventory.none')}</p>
+      ) : (
+        <>
+          {models.length > 0 && (
+            <section className="cv-inventory-models" aria-label={t('inventory.models')} data-region="inventory-models">
+              <h3 className="cv-inventory-head">{t('inventory.models')}</h3>
+              <ul>
+                {models.map((m) => {
+                  // The devices whose release is known and is not the usual one.
+                  const differ = m.usual ? m.versions.filter((v) => v.release && v.release !== m.usual).reduce((n, v) => n + v.count, 0) : 0;
+                  return (
+                    <li key={m.key} data-model={m.model}>
+                      <button
+                        type="button"
+                        className={`cv-chip${model === m.key ? ' is-on' : ''}`}
+                        aria-pressed={model === m.key}
+                        title={t(model === m.key ? 'inventory.modelAll' : 'inventory.modelFilter', { model: m.model })}
+                        onClick={() => setPicked(model === m.key ? null : m.key)}
+                      >
+                        {[m.vendor, m.model].filter(Boolean).join(' ')} <b>{m.devices}</b>
+                      </button>
+                      <span className="cv-inventory-releases">
+                        {m.versions
+                          .map((v) => (v.release ? t('inventory.release', { release: v.release, count: v.count }) : t('inventory.noVersion', { count: v.count })))
+                          .join(', ')}
+                      </span>
+                      {differ > 0 && m.usual && (
+                        <span className="cv-inventory-drift">{t('inventory.differ', { count: differ, usual: m.usual })}</span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          <div className="cv-discover-actions cv-inventory-bar">
+            <input
+              className="cv-input cv-inventory-filter"
+              type="search"
+              value={query}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label={t('inventory.filter')}
+              placeholder={t('inventory.filter')}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {(query || model) && (
+              <button type="button" className="cv-btn cv-btn-small" onClick={() => { setQuery(''); setPicked(null); }}>{t('inventory.clearFilter')}</button>
+            )}
+            <span className="cv-help" data-region="inventory-count">{t('inventory.shown', { shown: shown.length, count: rows.length })}</span>
+            <button type="button" className="cv-btn cv-btn-small" title={t('inventory.exportTitle')} disabled={shown.length === 0}
+              onClick={() => save(`${base}.csv`, inventoryCsv(shown), 'text/csv')}>{t('inventory.exportCsv')}</button>
+            <button type="button" className="cv-btn cv-btn-small" title={t('inventory.exportTitle')} disabled={shown.length === 0}
+              onClick={() => save(`${base}.xlsx`, inventoryWorkbook(shown), XLSX)}>{t('inventory.exportXlsx')}</button>
+          </div>
+          <p className="cv-help">{t('inventory.filterHint')}</p>
+          {problem && <p className="cv-discover-problem">{problem}</p>}
+          {shown.length === 0 ? (
+            <p className="cv-help" data-region="inventory-nomatch">{t('inventory.noMatch')}</p>
+          ) : (
+            <div className="cv-table-scroll">
+              <table className="cv-table cv-compare-table cv-inventory-table">
+                <thead><tr>{INVENTORY_COLUMNS.map(heading)}</tr></thead>
+                <tbody>
+                  {shown.map((r) => (
+                    <tr key={r.nodeId} data-node={r.nodeId} data-drift={r.drift ? 'yes' : undefined} data-state={r.lifecycle}>
+                      <td>{r.label}</td>
+                      <td className="cv-mono">{r.address}</td>
+                      <td>{r.vendor}</td>
+                      <td className="cv-mono">{r.model}</td>
+                      <td className="cv-mono">{r.serial}</td>
+                      <td className="cv-mono" title={r.software || undefined}>
+                        {r.release}
+                        {r.drift && r.usual && (
+                          <span className="cv-inventory-drift" title={t('inventory.driftTitle', { usual: r.usual })}>{t('inventory.drift')}</span>
+                        )}
+                      </td>
+                      <td>{r.site}</td>
+                      <td className="cv-mono">{r.rack}</td>
+                      <td className="cv-mono">{r.lastRead ? formatTime(r.lastRead, timeFormat, false) : <span className="cv-help">{t('inventory.notRead')}</span>}</td>
+                      <td>{t(`lifecycle.state.${r.lifecycle}` as `lifecycle.state.${LifecycleState}`)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+      <section className="cv-inventory-lifecycle" aria-label={t('inventory.lifecycle')} data-region="inventory-lifecycle">
+        <h3 className="cv-inventory-head">{t('inventory.lifecycle')}</h3>
+        <LifecyclePanel />
+      </section>
+    </div>
+  );
+}
