@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  backupAwaiting, backupFailed, backupNotes, backupProblem, backupProgress, backupRunning, backupSaved, backupStatus,
+  backupAwaiting, backupFailed, backupNotes, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
   byName, hearBackup, launchGroup, retryTargets, startCollection, stopBackup, stopCollection,
 } from './backupRun';
 import { ipc, type BackupTarget } from './ipc';
@@ -184,5 +184,33 @@ describe('results of devices read side by side', () => {
     ];
     expect(byName(lines).map((l) => l.name)).toEqual(['SW-1', 'sw-2', 'SW-10']);
     expect(lines[0]!.name).toBe('SW-10');
+  });
+});
+
+describe('a second-factor prompt while other devices are read beside it', () => {
+  beforeEach(() => projectLeft());
+
+  const awaiting = (host: string) =>
+    hearBackup({ kind: 'ssh', host, message: `Approve the sign-in for ${host} on your phone` } as never);
+
+  it('stays up until that device ends, whatever the others do', () => {
+    const send = vi.fn<(targets: BackupTarget[]) => Promise<void>>(() => Promise.resolve());
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    hearBackup({ kind: 'started', devices: 3 });
+    awaiting('192.0.2.11');
+    hearBackup({ kind: 'saved', name: 'LAB-SW-2', address: '192.0.2.12', path: '/x', bytes: 1, unchanged: false });
+    hearBackup({ kind: 'failed', name: 'LAB-SW-3', address: '192.0.2.13', reason: 'the connection was refused' });
+    expect(backupPush.get()).toBe('Approve the sign-in for 192.0.2.11 on your phone');
+    hearBackup({ kind: 'saved', name: 'LAB-SW-1', address: '192.0.2.11', path: '/y', bytes: 1, unchanged: false });
+    expect(backupPush.get()).toBeNull();
+  });
+
+  it('goes when that device fails, not only when it is saved', () => {
+    const send = vi.fn<(targets: BackupTarget[]) => Promise<void>>(() => Promise.resolve());
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    hearBackup({ kind: 'started', devices: 1 });
+    awaiting('192.0.2.11');
+    hearBackup({ kind: 'failed', name: 'LAB-SW-1', address: '192.0.2.11', reason: 'the second factor was not approved in time' });
+    expect(backupPush.get()).toBeNull();
   });
 });

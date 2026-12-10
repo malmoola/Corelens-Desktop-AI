@@ -62,6 +62,16 @@ export const backupAwaiting = kept<{ index: number; name: string; why: string } 
 export const backupProgress = kept<GroupProgress[]>(() => []);
 export const backupStatus = kept<string | null>(() => null);
 export const backupPush = kept<string | null>(() => null);
+/** The device the second-factor prompt in `backupPush` is for. Devices are
+ *  read side by side, so another one ending says nothing of this one's. */
+let pushFrom: string | null = null;
+/** Takes the prompt down when the device it is for has ended; an end that
+ *  names no device takes down whatever is up. */
+function pushEnded(address: string | undefined): void {
+  if (pushFrom !== null && address !== undefined && address.trim() !== pushFrom) return;
+  pushFrom = null;
+  backupPush.set(null);
+}
 export const backupProblem = kept<string | null>(() => null);
 export const backupSaved = kept<SavedLine[]>(() => []);
 export const backupFailed = kept<FailedLine[]>(() => []);
@@ -201,8 +211,10 @@ export function hearBackup(e: BackupEvent): void {
       break;
     case 'ssh': {
       const detail = e as unknown as { host?: string; message?: string };
-      if (detail.message) backupPush.set(detail.message);
-      else if (detail.host) backupStatus.set(`Connecting to ${detail.host}…`);
+      if (detail.message) {
+        backupPush.set(detail.message);
+        pushFrom = detail.host?.trim() || null;
+      } else if (detail.host) backupStatus.set(`Connecting to ${detail.host}…`);
       break;
     }
     case 'note':
@@ -213,14 +225,15 @@ export function hearBackup(e: BackupEvent): void {
       backupNotes.set((prev) => (prev.some((n) => n.address === e.address && n.text === e.text) ? prev : [...prev, { address: e.address, text: e.text }]));
       break;
     case 'saved':
-      backupPush.set(null);
+      pushEnded(e.address);
       backupSaved.set((prev) => [...prev, e]);
       break;
     case 'failed':
+      pushEnded(e.address);
       backupFailed.set((prev) => [...prev, { name: e.name, address: e.address, reason: e.reason }]);
       break;
     case 'finished':
-      backupPush.set(null);
+      pushEnded(undefined);
       backupStatus.set(e.cancelled || collection?.stopped ? `Stopped — ${e.saved} saved, ${e.failed} failed` : `${e.saved} saved, ${e.failed} failed`);
       groupFinished(e.saved, e.failed, e.cancelled);
       break;
