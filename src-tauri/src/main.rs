@@ -667,6 +667,7 @@ fn main() {
             collection::shadow_report,
             session_shadow::session_engines,
             session_shadow::session_engine_set,
+            session_shadow::session_engine_set_many,
             session_shadow::session_engine_switch,
             session_shadow::session_engine_switch_set,
             session_shadow::session_shadow_report,

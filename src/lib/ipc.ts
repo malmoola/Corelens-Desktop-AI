@@ -1657,6 +1657,9 @@ export type CollectionInput = {
   /** Compare the two session engines on this run: every device is logged
    *  in to once more, through the other engine, after its first session. */
   sessionShadow?: boolean;
+  /** One session engine for every device on this run alone, whatever
+   *  Settings chose per OS; absent, as in Settings. Needs the switch. */
+  sessionEngineOverride?: 'rust' | 'sidecar';
 };
 
 export type CollectionRunSummary = {
@@ -3731,6 +3734,11 @@ export const ipc = {
   /** Choose an OS's engine; null for its catalog's own. */
   sessionEngineSet(os: string, engine: 'sidecar' | 'rust' | null) {
     return invoke<OsEngine[]>('session_engine_set', { os, engine });
+  },
+  /** Several OSes to one engine, or each back to its catalog's own (null),
+   *  in one change: all of them or, on a refusal, none. */
+  sessionEngineSetMany(oses: string[], engine: 'sidecar' | 'rust' | null) {
+    return invoke<OsEngine[]>('session_engine_set_many', { oses, engine });
   },
   /** The compare period: per OS, the runs that compared the two engines. */
   sessionShadowReport(projectId?: string) {
