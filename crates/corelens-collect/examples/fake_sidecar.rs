@@ -137,11 +137,18 @@ fn main() {
                     .with_extension(format!("once-{}", cmd.replace(' ', "-")));
                     if !marker.exists() {
                         let _ = std::fs::write(&marker, "");
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            json!({"id": id, "status": once, "session": session, "cmd": cmd, "rows": [], "raw": "", "duration_ms": 1, "error": "timed out; the session is closed"})
-                        );
+                        // `"once_extra"`: fields put beside the contract's in that reply.
+                        let mut reply = json!({"id": id, "status": once, "session": session, "cmd": cmd, "rows": [], "raw": "", "duration_ms": 1, "error": "timed out; the session is closed"});
+                        if let Some(extra) = script
+                            .get(cmd)
+                            .and_then(|e| e.get("once_extra"))
+                            .and_then(Value::as_object)
+                        {
+                            for (k, v) in extra {
+                                reply[k] = v.clone();
+                            }
+                        }
+                        let _ = writeln!(out, "{}", reply);
                         let _ = out.flush();
                         continue;
                     }

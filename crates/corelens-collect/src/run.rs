@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corelens_catalog::{plan, Catalog, Facts, Plan, Step, Verified, Weight};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::capabilities::{apply_probe, initial_facts};
@@ -114,6 +114,48 @@ fn telnet_port(target: &Target) -> u16 {
 /// attempt's; `run.log` says what was tried.
 #[allow(clippy::too_many_arguments)] // one open, every part of it
 pub(crate) async fn open_by_policy<S: CollectorSession>(
+    conn: &mut S,
+    session: &str,
+    target: &Target,
+    os: &str,
+    auth: &Auth,
+    spec: &Value,
+    options: &RunOptions,
+    known: Option<&str>,
+    run: &mut DeviceRun,
+) -> Result<Reply, SidecarError> {
+    let opened = open_each_way(conn, session, target, os, auth, spec, options, known, run).await?;
+    note_opening(&opened, run);
+    Ok(opened)
+}
+
+/// What the log says of how a session opened beyond its status: an
+/// opening step the device refused (paging that may stay on), and a reply
+/// that paged while it opened.
+fn note_opening(opened: &Reply, run: &mut DeviceRun) {
+    if opened.status != "ok" {
+        return;
+    }
+    for refused in opened
+        .extra
+        .get("steps_refused")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let step = refused.get("step").and_then(Value::as_str).unwrap_or("");
+        let said = refused.get("reply").and_then(Value::as_str).unwrap_or("");
+        run.log.push(format!(
+            "the device refused `{step}` as the session opened ({said}); the session goes on, and a reply that pages is read page by page"
+        ));
+    }
+    if opened.extra.get("paged").and_then(Value::as_bool) == Some(true) {
+        run.log.push(format!("opening: {PAGING_STILL_ON}"));
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // one open, every part of it
+async fn open_each_way<S: CollectorSession>(
     conn: &mut S,
     session: &str,
     target: &Target,
@@ -343,6 +385,40 @@ pub struct CommandOutcome {
     /// this moment.
     #[serde(default)]
     pub finished_ms: u64,
+    /// Where a command that timed out was stuck, where the engine said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stall: Option<Stall>,
+}
+
+/// What a command that timed out was waiting for and what had arrived:
+/// whether the device never echoed it, went silent after the echo, was
+/// still sending when time ran out, or stopped at a pager's marker.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Stall {
+    /// `write`, `echo`, `prompt` or `pager`.
+    pub phase: String,
+    /// How many bytes arrived during the wait that failed.
+    pub bytes: u64,
+    /// How long nothing at all had arrived when time ran out.
+    pub quiet_ms: u64,
+    /// The last characters that arrived, with secrets masked.
+    pub tail: String,
+}
+
+impl Stall {
+    /// The stall in one line for a log, without its tail.
+    pub fn summary(&self) -> String {
+        let waited = match self.phase.as_str() {
+            "write" => "the connection to take the command",
+            "echo" => "the command's echo",
+            "pager" => "the next page after a pager's marker",
+            _ => "the prompt",
+        };
+        format!(
+            "waited for {waited}; {} bytes arrived, then nothing for {} ms",
+            self.bytes, self.quiet_ms
+        )
+    }
 }
 
 /// Now, in milliseconds since the Unix epoch.
@@ -530,6 +606,10 @@ pub fn first_difference(primary: &[Value], shadow: &[Value]) -> Option<String> {
 
 impl From<Reply> for CommandOutcome {
     fn from(r: Reply) -> Self {
+        let stall = r
+            .extra
+            .get("stall")
+            .and_then(|s| serde_json::from_value(s.clone()).ok());
         CommandOutcome {
             status: r.status,
             rows: r.rows,
@@ -539,7 +619,51 @@ impl From<Reply> for CommandOutcome {
             shadow: None,
             engine: Some("sidecar".into()),
             finished_ms: now_ms(),
+            stall,
         }
+    }
+}
+
+/// Whether a command's reply took the device's session with it: it timed
+/// out, or the engine found the connection gone. The run opens the
+/// session again once rather than ask the rest of a dead one.
+fn session_went(reply: &Reply) -> bool {
+    reply.status == "timeout"
+        || reply.extra.get("session_closed").and_then(Value::as_bool) == Some(true)
+}
+
+/// What the run's log says of a reply beyond its status: where a command
+/// that timed out was stuck, and, once a device, that its replies page
+/// although the catalog turns paging off.
+fn note_reply(run: &mut DeviceRun, cmd: &str, reply: &Reply) {
+    if let Some(stall) = reply
+        .extra
+        .get("stall")
+        .and_then(|s| serde_json::from_value::<Stall>(s.clone()).ok())
+    {
+        run.log.push(format!("`{cmd}`: {}", stall.summary()));
+    }
+    if reply.extra.get("paged").and_then(Value::as_bool) == Some(true)
+        && !run.log.iter().any(|l| l.ends_with(PAGING_STILL_ON))
+    {
+        run.log.push(format!("`{cmd}`: {PAGING_STILL_ON}"));
+    }
+}
+
+/// What the log says, once a device, when its replies page although the
+/// catalog turns paging off.
+const PAGING_STILL_ON: &str =
+    "the reply paged, so paging is still on; replies are read page by page";
+
+/// What the log says of a command that took the session with it.
+fn went_why(outcome: &CommandOutcome) -> String {
+    if outcome.status == "timeout" {
+        "timed out".to_string()
+    } else {
+        format!(
+            "lost the connection ({})",
+            outcome.error.as_deref().unwrap_or("connection lost")
+        )
     }
 }
 
@@ -967,15 +1091,15 @@ pub async fn collect_device<S: CollectorSession>(
             // command should not cost the device every command after it:
             // the session is opened again, once, and the rest are asked; the
             // one that timed out is not asked again.
+            let last = run.results.last();
+            let lost = last.is_some_and(|r| r.outcome.status != "timeout");
             if matches!(e, SidecarError::SessionGone) && !reopened {
                 reopened = true;
-                let timed_out = run
-                    .results
-                    .last()
-                    .map(|r| r.step.cmd.clone())
+                let (cmd, why) = last
+                    .map(|r| (r.step.cmd.clone(), went_why(&r.outcome)))
                     .unwrap_or_default();
                 run.log.push(format!(
-                    "`{timed_out}` timed out and took the session with it; opening it again for the commands after it"
+                    "`{cmd}` {why} and took the session with it; opening it again for the commands after it"
                 ));
                 match open_by_policy(
                     conn,
@@ -1008,14 +1132,19 @@ pub async fn collect_device<S: CollectorSession>(
             }
             // The device's session went, not the sidecar.
             run.failure = Some(
-                if matches!(e, SidecarError::SessionGone) {
-                    "timeout"
-                } else {
-                    "sidecar"
+                match &e {
+                    SidecarError::SessionGone if lost => "connection",
+                    SidecarError::SessionGone => "timeout",
+                    _ => "sidecar",
                 }
                 .into(),
             );
-            run.log.push(e.to_string());
+            run.log
+                .push(if matches!(e, SidecarError::SessionGone) && lost {
+                    "the device's connection was lost".to_string()
+                } else {
+                    e.to_string()
+                });
             // A sidecar that timed out is still busy with the stuck
             // command, and one that closed is gone; asking either to close
             // the session only waits. The caller replaces it.
@@ -1243,9 +1372,11 @@ async fn run_steps<S: CollectorSession>(
             u64::from(step.timeout) * 1000,
         )
         .await?;
-        // A timed-out command took the SSH session with it; what was
-        // collected before it stands, and nothing after it is asked.
-        let gone = reply.status == "timeout";
+        // A timed-out command took the SSH session with it, as does a
+        // connection found dead; what was collected before it stands, and
+        // nothing after it is asked.
+        let gone = session_went(&reply);
+        note_reply(run, &step.cmd, &reply);
         let mut outcome: CommandOutcome = reply.into();
         if gone {
             ran.insert(step_key(step));
@@ -1272,7 +1403,8 @@ async fn run_steps<S: CollectorSession>(
                 u64::from(step.timeout) * 1000,
             )
             .await?;
-            let gone = reply.status == "timeout";
+            let gone = session_went(&reply);
+            note_reply(run, &alt, &reply);
             let mut second: CommandOutcome = reply.into();
             let alt_step = Step {
                 cmd: alt.clone(),
@@ -1320,4 +1452,94 @@ async fn run_steps<S: CollectorSession>(
         let _ = conn.switch(session, &kind, None).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reply(status: &str, extra: Value) -> Reply {
+        Reply {
+            id: Value::Null,
+            status: status.into(),
+            extra: serde_json::from_value(extra).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    /// An opening step the device refused is in the log with its words,
+    /// and paging seen while the session opened is said; a session that
+    /// did not open says neither.
+    #[test]
+    fn what_the_device_refused_as_it_opened_is_logged() {
+        let mut run = DeviceRun::default();
+        let opened = reply(
+            "ok",
+            json!({"steps_refused": [{"step": "terminal length 0", "reply": "Command authorization failed."}], "paged": true}),
+        );
+        note_opening(&opened, &mut run);
+        assert_eq!(
+            run.log,
+            [
+                "the device refused `terminal length 0` as the session opened (Command authorization failed.); the session goes on, and a reply that pages is read page by page".to_string(),
+                format!("opening: {PAGING_STILL_ON}"),
+            ]
+        );
+        let mut none = DeviceRun::default();
+        note_opening(
+            &reply(
+                "auth",
+                json!({"steps_refused": [{"step": "x", "reply": "y"}]}),
+            ),
+            &mut none,
+        );
+        assert!(none.log.is_empty(), "{:?}", none.log);
+    }
+
+    /// Paging that stayed on is said once a device however many replies
+    /// page; a stall is said in one line without the reply's end.
+    #[test]
+    fn paging_is_said_once_and_a_stall_without_its_tail() {
+        let mut run = DeviceRun::default();
+        let paged = reply("ok", json!({"paged": true}));
+        note_reply(&mut run, "show interfaces status", &paged);
+        note_reply(&mut run, "show vlan brief", &paged);
+        assert_eq!(
+            run.log,
+            [format!("`show interfaces status`: {PAGING_STILL_ON}")]
+        );
+        let stalled = reply(
+            "timeout",
+            json!({"stall": {"phase": "prompt", "bytes": 812, "quiet_ms": 60000, "tail": "Gi1/0/1 up"}}),
+        );
+        note_reply(&mut run, "show ip ospf interface brief", &stalled);
+        assert_eq!(
+            run.log.last().map(String::as_str),
+            Some("`show ip ospf interface brief`: waited for the prompt; 812 bytes arrived, then nothing for 60000 ms")
+        );
+        let outcome: CommandOutcome = stalled.into();
+        assert_eq!(
+            outcome.stall,
+            Some(Stall {
+                phase: "prompt".into(),
+                bytes: 812,
+                quiet_ms: 60000,
+                tail: "Gi1/0/1 up".into()
+            })
+        );
+    }
+
+    /// A timeout and a connection the engine found closed take the session
+    /// with them; any other error does not.
+    #[test]
+    fn a_timeout_and_a_closed_connection_take_the_session() {
+        assert!(session_went(&reply("timeout", json!({}))));
+        assert!(session_went(&reply(
+            "error",
+            json!({"session_closed": true})
+        )));
+        assert!(!session_went(&reply("error", json!({}))));
+        assert!(!session_went(&reply("ok", json!({}))));
+    }
 }

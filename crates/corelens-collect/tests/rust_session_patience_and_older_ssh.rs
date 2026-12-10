@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
 use corelens_collect::rust_session::{RustSession, RustStart};
-use corelens_collect::session::{CollectorSession, StartSession};
+use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
 use corelens_collect::sidecar::Auth;
 use russh::server::{self, Auth as SshAuth, Msg, Session};
 use russh::{Channel, ChannelId};
@@ -554,5 +554,187 @@ async fn no_common_algorithm_is_not_a_reason_to_fall_back_to_telnet() {
         run.log
     );
     assert_eq!(tap.offered(), 0, "a password was offered");
+    rust.quit().await;
+}
+
+/// A switch whose whole SSH session stops on one command: the command is
+/// echoed and then nothing more is read or answered, not even the
+/// client's keepalives, as when the connection dies under a command. It
+/// refuses `terminal length 0` as a command-authorization server would,
+/// and answers the rest with its prompt.
+#[derive(Clone, Default)]
+struct GoesDead {
+    pending: String,
+}
+
+impl server::Handler for GoesDead {
+    type Error = russh::Error;
+
+    async fn auth_password(
+        &mut self,
+        _user: &str,
+        _password: &str,
+    ) -> Result<SshAuth, Self::Error> {
+        Ok(SshAuth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _cw: u32,
+        _rh: u32,
+        _pw: u32,
+        _ph: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        session.data(channel, b"\r\nSW9#".to_vec())?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let typed = String::from_utf8_lossy(data).to_string();
+        session.data(channel, typed.replace('\n', "\r\n").into_bytes())?;
+        self.pending.push_str(&typed);
+        let Some(nl) = self.pending.find(['\n', '\r']) else {
+            return Ok(());
+        };
+        let line: String = self.pending.drain(..=nl).collect();
+        self.pending = self.pending.trim_start_matches(['\r', '\n']).to_string();
+        let body = match line.trim() {
+            // The session stops here, the connection still open.
+            "show clock" => std::future::pending::<&str>().await,
+            "terminal length 0" => "Command authorization failed.\r\n",
+            "show version" => "Cisco IOS Software, Version 15.2(4)E7\r\n",
+            _ => "",
+        };
+        session.data(channel, format!("{body}SW9#").into_bytes())?;
+        Ok(())
+    }
+}
+
+async fn goes_dead() -> u16 {
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(120)),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![key],
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let config = Arc::clone(&config);
+            tokio::spawn(async move {
+                let _ = server::run_stream(config, stream, GoesDead::default()).await;
+            });
+        }
+    });
+    port
+}
+
+/// A connection that dies under a command is found dead by the SSH
+/// keepalives within a few of their intervals, not at the command's
+/// deadline, and said as a lost connection that took the session with it:
+/// the same session can be opened again at once and answers. A device
+/// that answers the keepalives is not given up on however long it takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_that_dies_under_a_command_is_found_by_the_keepalives() {
+    async fn open(rust: &mut RustSession, port: u16) -> corelens_collect::sidecar::Reply {
+        rust.open(
+            "s",
+            "127.0.0.1",
+            port,
+            "cisco_ios",
+            &auth(),
+            &ios(),
+            5000,
+            5000,
+            None,
+            "ssh",
+            &[],
+        )
+        .await
+        .unwrap()
+    }
+    let port = goes_dead().await;
+    let mut rust = engine().await.with_keepalive(Duration::from_millis(250));
+    let opened = open(&mut rust, port).await;
+    assert_eq!(opened.status, "ok", "{:?}", opened.error);
+    // The refused opening step is said, with the device's words.
+    assert_eq!(
+        opened.extra["steps_refused"],
+        serde_json::json!([{"step": "terminal length 0", "reply": "Command authorization failed."}]),
+        "{:?}",
+        opened.extra
+    );
+    // Quiet for several intervals, keepalives answered: still there.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let alive = guarded_run(&mut rust, "s", "show version", "none", &[], 5000)
+        .await
+        .unwrap();
+    assert_eq!(alive.status, "ok", "{:?}", alive.error);
+
+    let started = Instant::now();
+    let dead = guarded_run(&mut rust, "s", "show clock", "none", &[], 60_000)
+        .await
+        .unwrap();
+    let waited = started.elapsed();
+    assert_eq!(dead.status, "error", "{:?}", dead.error);
+    assert!(
+        dead.error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("connection lost: "),
+        "{:?}",
+        dead.error
+    );
+    assert_eq!(
+        dead.extra.get("session_closed"),
+        Some(&Value::Bool(true)),
+        "{:?}",
+        dead.extra
+    );
+    assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+
+    // The session went with the connection: it opens again under its name.
+    let again = open(&mut rust, port).await;
+    assert_eq!(again.status, "ok", "{:?}", again.error);
+    let answered = guarded_run(&mut rust, "s", "show version", "none", &[], 5000)
+        .await
+        .unwrap();
+    assert_eq!(answered.status, "ok", "{:?}", answered.error);
+    assert!(answered.raw.contains("15.2(4)E7"), "{:?}", answered.raw);
     rust.quit().await;
 }

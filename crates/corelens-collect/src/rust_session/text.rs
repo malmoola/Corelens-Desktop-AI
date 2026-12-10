@@ -52,10 +52,96 @@ const PROMPT_SEARCH_DEPTH: usize = 1000;
 /// codes taken out when there is one.
 pub fn chunk(raw: &[u8]) -> Vec<u8> {
     let out: Vec<u8> = raw.iter().copied().filter(|b| *b != b'\r').collect();
+    without_codes(out)
+}
+
+fn without_codes(out: Vec<u8>) -> Vec<u8> {
     if out.contains(&0x1b) {
         return SCRAPLI_ANSI.replace_all(&out, &b""[..]).into_owned();
     }
     out
+}
+
+/// The longest start of a terminal code held back for the next chunk. A
+/// code is a few bytes; a window title (`ESC ] 0 ; ... BEL`) can be longer.
+const HELD_MOST: usize = 64;
+
+/// Where an unfinished terminal code starts at the end of `bytes` (carriage
+/// returns already out), or `bytes.len()` when none does: an `ESC` that
+/// scrapli's pattern could still read as a code once more bytes come.
+fn unfinished_code(bytes: &[u8]) -> usize {
+    let from = bytes.len().saturating_sub(HELD_MOST);
+    let Some(at) = bytes[from..]
+        .iter()
+        .rposition(|b| *b == 0x1b)
+        .map(|i| from + i)
+    else {
+        return bytes.len();
+    };
+    let mut rest = &bytes[at + 1..];
+    if let Some((first, after)) = rest.split_first() {
+        if matches!(first, b' ' | b'\t' | b'\n' | 0x0b | 0x0c) {
+            rest = after;
+        }
+    }
+    let open = match rest.split_first() {
+        None => true,
+        // A control sequence: no final byte yet.
+        Some((b'[', params)) => !params
+            .iter()
+            .any(|b| (0x40..=0x7e).contains(b) || *b == b'\n'),
+        // An operating system command: a number, and no bell yet.
+        Some((b']', body)) => match body.split_first() {
+            None => true,
+            Some((d, text)) => {
+                d.is_ascii_digit() && !text.iter().any(|b| matches!(b, 0x07 | b'\n'))
+            }
+        },
+        Some(_) => false,
+    };
+    if open {
+        at
+    } else {
+        bytes.len()
+    }
+}
+
+/// The chunks of one stream as scrapli reads each, but with a terminal
+/// code that one chunk ends in the middle of held back and read with the
+/// next: an SSH packet can end anywhere, and half a code left in the text
+/// is a prompt that is never recognised. What is held back is a few bytes
+/// at most, and only while they can still become a code.
+#[derive(Default)]
+pub struct Cleaner {
+    held: Vec<u8>,
+}
+
+impl Cleaner {
+    /// The next chunk, read as [`chunk`] reads one.
+    pub fn feed(&mut self, raw: &[u8]) -> Vec<u8> {
+        let mut all = std::mem::take(&mut self.held);
+        all.extend(raw.iter().copied().filter(|b| *b != b'\r'));
+        let cut = unfinished_code(&all);
+        self.held = all.split_off(cut);
+        without_codes(all)
+    }
+}
+
+/// Whether what arrived ends at a pager's marker: one in its last 80
+/// characters with nothing after it but blanks and backspaces. A marker
+/// with text after it is text, not a pager waiting for its key.
+pub fn at_marker(arrived: &[u8]) -> bool {
+    // Eighty characters are at most four times as many bytes: a long
+    // reply is not decoded whole for every chunk.
+    let text = String::from_utf8_lossy(&arrived[arrived.len().saturating_sub(320)..]);
+    let n = text.chars().count();
+    let tail: String = text.chars().skip(n.saturating_sub(80)).collect();
+    let Some(last) = MORE.find_iter(&tail).flatten().last() else {
+        return false;
+    };
+    tail[last.end()..]
+        .chars()
+        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\x08'))
 }
 
 /// ASCII white space as Python's `bytes.split()` and `bytes.rstrip()` see it.
@@ -260,6 +346,54 @@ mod tests {
         assert_eq!(chunk(b"a\r\nb"), b"a\nb");
         assert_eq!(chunk(b"\x1b[7m--More--\x1b[m"), b"--More--");
         assert_eq!(chunk(b"x\x1b[Ky"), b"xy");
+    }
+
+    /// A terminal code cut in two by the end of a packet is taken out
+    /// whole once its second half arrives, wherever the cut falls; one
+    /// chunk read alone leaves half of it in.
+    #[test]
+    fn a_terminal_code_split_across_two_chunks_is_taken_out_whole() {
+        for (a, b) in [
+            (&b"\x1b"[..], &b"[Krouter#"[..]),
+            (b"router#\x1b[", b"K"),
+            (b"router#\x1b", b"[K"),
+            (b"\x1b[1;3", b"2mrouter#"),
+            (b"\x1b]0;title", b"\x07router#"),
+            (b"\x1b ", b"[Krouter#"),
+        ] {
+            let mut c = Cleaner::default();
+            let mut out = c.feed(a);
+            out.extend(c.feed(b));
+            assert_eq!(String::from_utf8_lossy(&out), "router#", "{a:?} + {b:?}");
+            // What one chunk at a time leaves.
+            let mut alone = chunk(a);
+            alone.extend(chunk(b));
+            assert_ne!(String::from_utf8_lossy(&alone), "router#", "{a:?} + {b:?}");
+        }
+    }
+
+    /// Only what can still become a code is held back: an `ESC` with a
+    /// letter after it that starts no code, text after a finished code,
+    /// and a carriage return are given at once.
+    #[test]
+    fn nothing_that_cannot_become_a_code_is_held_back() {
+        let mut c = Cleaner::default();
+        assert_eq!(c.feed(b"a\x1bx"), b"a\x1bx");
+        assert_eq!(c.feed(b"b\x1b[Kc\r\n"), b"bc\n");
+        assert_eq!(c.feed(b"SW1#"), b"SW1#");
+        // A long title with no bell yet is let go past the bound.
+        let long = format!("\x1b]0;{}", "t".repeat(HELD_MOST + 10));
+        assert_eq!(c.feed(long.as_bytes()), long.as_bytes());
+    }
+
+    /// A pager's marker at the end of what arrived, but not a marker that
+    /// text follows.
+    #[test]
+    fn a_marker_counts_only_at_the_end() {
+        assert!(at_marker(b"one\ntwo\n --More-- "));
+        assert!(at_marker(b"one\n  ---- More ----"));
+        assert!(!at_marker(b"description --More-- here\nmore text"));
+        assert!(!at_marker(b"one\nSW1#"));
     }
 
     #[test]
