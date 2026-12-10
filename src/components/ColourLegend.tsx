@@ -12,16 +12,11 @@ import { legendFor, type ColourBy } from '../lib/tinting';
 import { activePage } from '../lib/pages';
 import { drawnLegend } from '../lib/drawnLinks';
 import { linkMarkColours } from '../theme';
-import { t } from '../i18n';
+import { t, type MessageKey } from '../i18n';
 import { groundFor } from '../themes/blueprint-classic';
 
-const WHAT: Record<ColourBy, string> = {
-  health: 'Health',
-  role: 'What it is',
-  subnet: 'Subnet',
-  tag: 'Tag',
-  vlan: 'VLAN',
-};
+/** What the legend is headed with, per way of colouring. */
+const WHAT = (by: ColourBy) => t(`colourBy.${by}` as MessageKey);
 
 export const ColourLegend = memo(function ColourLegend() {
   const nodes = useStore((s) => activePage(s.doc).nodes);
@@ -63,9 +58,9 @@ export const ColourLegend = memo(function ColourLegend() {
   if (colourBy === 'health') return links ? <div className="cv-legend">{links}</div> : null;
 
   return (
-    <div className="cv-legend" aria-label={`Colour by ${WHAT[colourBy]}`}>
+    <div className="cv-legend" aria-label={t('colourLegend.label', { what: WHAT(colourBy) })} data-colour-by={colourBy}>
       <div className="cv-legend-head">
-        <span>{WHAT[colourBy]}</span>
+        <span>{WHAT(colourBy)}</span>
         <button
           type="button"
           className="cv-legend-off"
@@ -76,9 +71,7 @@ export const ColourLegend = memo(function ColourLegend() {
         </button>
       </div>
       {items.length === 0 ? (
-        <p className="cv-help">
-          Nothing on the diagram has {colourBy === 'subnet' ? 'an address' : 'a tag'} yet.
-        </p>
+        <p className="cv-help">{t(`colourBy.none.${colourBy}` as MessageKey)}</p>
       ) : (
         <div className="cv-legend-items">
           {items.slice(0, 24).map((i) => (
@@ -89,7 +82,7 @@ export const ColourLegend = memo(function ColourLegend() {
             </span>
           ))}
           {items.length > 24 && (
-            <span className="cv-help">and {items.length - 24} more</span>
+            <span className="cv-help">{t('colourLegend.more', { count: items.length - 24 })}</span>
           )}
         </div>
       )}

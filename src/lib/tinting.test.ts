@@ -112,3 +112,51 @@ describe('colour by VLAN', () => {
     expect(keyForData(dev({}), 'vlan')).toBeNull();
   });
 });
+
+describe('colour by site, vendor, model and software version', () => {
+  const dev = (over: Record<string, unknown>) => ({
+    label: 'x', deviceType: 'access-switch', tags: [], addresses: [],
+    locked: false, maintenance: false, showDetails: true, ...over,
+  }) as never;
+  const full = { site: 'Site A', vendor: 'Contoso', model: 'CS-9000', osVersion: 'Contoso OS Software, Version 4.1(2), RELEASE' };
+
+  it('groups by the site a device is in', () => {
+    expect(keyForData(dev(full), 'site')).toBe('Site A');
+  });
+
+  it('groups by vendor', () => {
+    expect(keyForData(dev(full), 'vendor')).toBe('Contoso');
+  });
+
+  it('groups by model, with its vendor so two vendors are not confused', () => {
+    expect(keyForData(dev(full), 'model')).toBe('Contoso CS-9000');
+    expect(keyForData(dev({ model: 'CS-9000' }), 'model')).toBe('CS-9000');
+  });
+
+  it('groups by the release a device runs, within its vendor and model', () => {
+    expect(keyForData(dev(full), 'version')).toBe('Contoso CS-9000 4.1(2)');
+    // The same release on another model is another group.
+    expect(keyForData(dev({ ...full, model: 'CS-2000' }), 'version')).toBe('Contoso CS-2000 4.1(2)');
+  });
+
+  it('leaves a device with no answer uncoloured', () => {
+    for (const by of ['site', 'vendor', 'model', 'version'] as const) {
+      expect(keyForData(dev({ site: '  ' }), by)).toBeNull();
+    }
+    // A model but no version is not a version.
+    expect(keyForData(dev({ vendor: 'Contoso', model: 'CS-9000' }), 'version')).toBeNull();
+  });
+
+  it('lists each distinct key once in the legend, with its count', () => {
+    const nodes = [
+      device('a', full), device('b', full),
+      device('c', { ...full, osVersion: 'Contoso OS Software, Version 4.0(9), RELEASE' }),
+      device('d', { vendor: 'Contoso', model: 'CS-9000' }),
+    ];
+    expect(legendFor(nodes, 'version', 'dark').map((l) => [l.key, l.count])).toEqual([
+      ['Contoso CS-9000 4.0(9)', 1],
+      ['Contoso CS-9000 4.1(2)', 2],
+    ]);
+    expect(legendFor(nodes, 'vendor', 'dark').map((l) => [l.key, l.count])).toEqual([['Contoso', 4]]);
+  });
+});

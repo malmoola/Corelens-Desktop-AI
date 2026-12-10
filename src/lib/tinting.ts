@@ -16,8 +16,15 @@ import type { TopoNode } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
 import { GROUP_WHEEL_DARK, GROUP_WHEEL_LIGHT, type Ground } from '../theme';
 import { subnetOf } from './subnetGroups';
+import { releaseOf } from './release';
 
-export type ColourBy = 'health' | 'role' | 'subnet' | 'tag' | 'vlan';
+export type ColourBy = 'health' | 'role' | 'subnet' | 'tag' | 'vlan' | 'site' | 'vendor' | 'model' | 'version';
+
+/** Every way of colouring, in the order the canvas menu offers them. */
+export const COLOUR_BY: readonly ColourBy[] = ['health', 'role', 'subnet', 'tag', 'vlan', 'site', 'vendor', 'model', 'version'];
+
+/** A field's text, or null where it is empty. */
+const text = (v: string | undefined) => v?.trim() || null;
 
 
 /** What a device is being grouped by, or null when it has no answer.
@@ -49,6 +56,21 @@ export function keyForData(d: DeviceNodeData, by: ColourBy): string | null {
         (t) => !['discovered', 'seen-only', 'attached'].includes(t),
       );
       return own[0] ?? null;
+    }
+    case 'site':
+      return text(d.site);
+    case 'vendor':
+      return text(d.vendor);
+    case 'model': {
+      // With its vendor where known: two vendors may use one model name.
+      const model = text(d.model);
+      return model ? [text(d.vendor), model].filter(Boolean).join(' ') : null;
+    }
+    case 'version': {
+      // The release within its vendor and model, so one release number on
+      // two models is two groups, and a code-upgrade plan reads by model.
+      const release = releaseOf(d.osVersion ?? '');
+      return release ? [text(d.vendor), text(d.model), release].filter(Boolean).join(' ') : null;
     }
     default:
       return null;
