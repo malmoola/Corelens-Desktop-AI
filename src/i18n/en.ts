@@ -764,6 +764,7 @@ export const en = {
   'discover.failure.auth': 'the login was refused',
   'discover.failure.hostKey': 'its SSH host key is not the one remembered',
   'discover.failure.timeout': 'a command timed out and the session closed',
+  'discover.failure.connection': 'the connection to it was lost',
   'discover.failure.unrecognised': 'no catalog recognised what it runs',
   'discover.failure.sidecar': 'the collector stopped answering on it',
   'discover.failure.store': 'what it answered could not be stored',
