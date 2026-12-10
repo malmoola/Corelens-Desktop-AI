@@ -130,6 +130,12 @@
   --callout-bg: rgba(234, 179, 8, 0.10);
   --callout-line: rgba(234, 179, 8, 0.45);
   --welcome-glow: #141c2a;
+  /* The start screen's own ground: chrome, so it stays dark whatever the
+     canvas ground is. */
+  --welcome-ground: #14181e;
+  /* A starred device's star, on either ground. */
+  --star: #ffd43b;
+  --star-line: #b08900;
 
   /* The faint dots behind the chrome. A texture, not a pattern to
      read: at this alpha it reads as grain on a dark ground and disappears
@@ -191,6 +197,7 @@
    thick yellow focus ring that cannot be missed. */
 .is-contrast {
   --bg: #000;
+  --welcome-ground: #000;
   --bg-raised: #05080b;
   --panel: #0a0f15;
   --panel-2: #141b24;
@@ -1298,7 +1305,7 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 
 /* ---------------------------------------------------------------- welcome */
 
-.cv-welcome { flex: 1; overflow-y: auto; background: radial-gradient(84.61538462rem 38.46153846rem at 50% -10%, var(--welcome-glow) 0%, var(--desk) 62%); }
+.cv-welcome { flex: 1; overflow-y: auto; background: radial-gradient(84.61538462rem 38.46153846rem at 50% -10%, var(--welcome-glow) 0%, var(--welcome-ground) 62%); }
 .cv-welcome-inner { max-width: 92.30769231rem; margin: 0 auto; padding: 4.30769231rem 1.84615385rem 4.92307692rem; }
 /* Folders down the left, the projects as cards, the samples on the right. */
 .cv-proj { display: grid; grid-template-columns: 12.30769231rem minmax(0, 1fr) 18.46153846rem; gap: 1.84615385rem; margin-top: 2.61538462rem; align-items: start; }
@@ -2684,6 +2691,9 @@ img.cv-glyph-art { object-fit: contain; }
   width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--page);
 }
 .cv-glyph-lock { position: absolute; top: -6px; left: -8px; font-size: var(--canvas-text-2xs); }
+.cv-glyph-star { position: absolute; top: -8px; right: -9px; z-index: 2; pointer-events: none; }
+.cv-card-star { position: absolute; top: -7px; right: -7px; z-index: 2; pointer-events: none; }
+.cv-star { fill: var(--star); stroke: var(--star-line); stroke-width: 1; stroke-linejoin: round; }
 .cv-glyph-link {
   position: absolute; bottom: -6px; left: -8px; font-size: var(--canvas-text-2xs);
   pointer-events: auto; cursor: pointer;

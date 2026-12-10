@@ -21,6 +21,17 @@ import { t } from '../../i18n';
 import { ChromeIcon } from '../chromeIcons';
 import { BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
 import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
+import { STAR_PATH } from '../../themes/blueprint-classic';
+
+
+/** The star on a starred device. */
+function StarMark({ className }: { className: string }) {
+  return (
+    <svg className={className} viewBox="-8 -8 16 16" width="14" height="14" aria-hidden="true">
+      <path className="cv-star" d={STAR_PATH} />
+    </svg>
+  );
+}
 
 /** The monitored-objects table, brought to the cursor. While validation is
  *  running, the row for this device's primary probe — last result, round-trip
@@ -392,6 +403,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
             <span className="cv-sr">{STATUS_LABEL[status]}</span>
           </span>
         )}
+        {d.starred && <StarMark className="cv-glyph-star" />}
         {d.locked && <span className="cv-glyph-lock" title={t('deviceNode.locked')} aria-label={t('deviceNode.locked')}><ChromeIcon name="lock" size={12} /></span>}
         {openThreads(d.comments) > 0 && (
           <span className="cv-comment-badge" title={t('deviceNode.openComments')} aria-label={`${openThreads(d.comments)} open comments`}>
@@ -559,6 +571,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
         </span>
       )}
 
+      {d.starred && !isShape && <StarMark className="cv-card-star" />}
       <div className="cv-node-body">
         {!isShape && (
           <div className="cv-node-icon" style={{ color: d.style?.iconColor ?? color }}>

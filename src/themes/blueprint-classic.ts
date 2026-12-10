@@ -11,7 +11,7 @@
  * variables (a test holds the two together); components read the variables,
  * and the export, which writes a standalone file, reads the values.
  */
-import type { DeviceType, LinkData } from '../types/domain';
+import type { DeviceType, LinkCap, LinkData } from '../types/domain';
 
 export type CanvasTheme = 'standard' | 'blueprint-classic';
 export const CANVAS_THEMES: readonly CanvasTheme[] = ['standard', 'blueprint-classic'];
@@ -180,10 +180,39 @@ export function linkRole(a: LinkEnd, b: LinkEnd): LinkRole {
   return 'fabric';
 }
 
+/** The roles a person can give a link by hand, 'wan' among them. */
+export const DRAWING_ROLES = ['fabric', 'access', 'untrust', 'trust', 'boundary', 'wan'] as const;
+export type DrawingRole = (typeof DRAWING_ROLES)[number];
+
+/** The role a link was given by hand, if any. A carrier circuit is drawn as
+ *  fabric with a bolt. */
+export function chosenRole(data: Pick<LinkData, 'drawingRole'>): LinkRole | null {
+  const r = data.drawingRole;
+  if (!r || r === 'auto') return null;
+  return r === 'wan' ? 'fabric' : r;
+}
+
+/** A network drawing carries no arrowheads: a link's direction is not drawn
+ *  in the theme. Ends chosen by hand, and the way a traced path runs, still
+ *  are. */
+export function blueprintCaps<T extends { direction?: string; startCap?: LinkCap; endCap?: LinkCap }>(data: T): T & { direction: 'none' } {
+  return { ...data, direction: 'none' };
+}
+
 /** Whether a link is a carrier circuit, marked with a bolt at its middle:
  *  one given the WAN cable type, or one that reaches a cloud. */
 export function isWanLink(data: Pick<LinkData, 'cableType'>, a: LinkEnd, b: LinkEnd): boolean {
   return data.cableType === 'wan' || a.kind === 'cloud' || b.kind === 'cloud';
+}
+
+/** A five-pointed star of radius 7, centred on 0,0: the mark on a starred
+ *  device. */
+export const STAR_PATH =
+  'M0 -7 L1.65 -2.27 L6.66 -2.16 L2.67 0.87 L4.11 5.66 L0 2.8 L-4.11 5.66 L-2.67 0.87 L-6.66 -2.16 L-1.65 -2.27 Z';
+
+/** The star as a standalone mark, centred on x,y, in a file's own colours. */
+export function starMarkup(x: number, y: number): string {
+  return `<path class="cv-star" transform="translate(${x} ${y})" d="${STAR_PATH}" fill="${BLUEPRINT.star}" stroke="${BLUEPRINT.starStroke}" stroke-width="1" stroke-linejoin="round"/>`;
 }
 
 /** A lightning bolt on a 12-unit square, centred on 0,0, for the middle of a
@@ -236,17 +265,21 @@ export interface BlueprintStroke {
  * tunnel, a logical hop), kept over the role's.
  */
 export function blueprintStroke(
-  data: Pick<LinkData, 'cableType'>,
+  data: Pick<LinkData, 'cableType' | 'drawingRole'>,
   status: string,
   a: LinkEnd,
   b: LinkEnd,
   ink: BlueprintInk,
   opts: { own?: string | null; warning?: string; kindDash?: string } = {},
 ): BlueprintStroke {
-  const role = linkRole(a, b);
+  const chosen = chosenRole(data);
+  const role = chosen ?? linkRole(a, b);
   const style = EDGE_ROLE_STYLE[role];
-  const wan = isWanLink(data, a, b);
+  const wan = data.drawingRole === 'wan' || isWanLink(data, a, b);
   if (status === 'down') return { role, color: ink(DOWN_STYLE.token), width: style.width, dash: DOWN_STYLE.dash, wan };
-  const color = opts.own ?? (status === 'warning' && opts.warning ? opts.warning : ink(style.token));
+  // A role chosen for this link was chosen for this drawing, so it wins over
+  // a colour the link carries for the standard look.
+  const own = chosen ? null : opts.own;
+  const color = own ?? (status === 'warning' && opts.warning ? opts.warning : ink(style.token));
   return { role, color, width: style.width, dash: opts.kindDash ?? style.dash, wan };
 }

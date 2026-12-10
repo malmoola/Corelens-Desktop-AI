@@ -66,7 +66,9 @@ for (const [dc, ox] of [["DC1", 0], ["DC2", 1100]]) {
   edges.push(link(`${p}-t1`, `${p}-fw1`, `${p}-core1`), link(`${p}-t2`, `${p}-fw2`, `${p}-core2`));
   edges.push(link(`${p}-cc`, `${p}-core1`, `${p}-core2`, { sourceHandle: "r", targetHandle: "l" }));
   edges.push(link(`${p}-cs1`, `${p}-core1`, `${p}-sp1`), link(`${p}-cs2`, `${p}-core2`, `${p}-sp2`));
-  for (const sp of [1, 2]) for (let i = 1; i <= 4; i++) edges.push(link(`${p}-f${sp}${i}`, `${p}-sp${sp}`, `${p}-lf${i}`));
+  // The fabric runs one way: the standard theme draws an arrowhead on it,
+  // the drawing does not.
+  for (const sp of [1, 2]) for (let i = 1; i <= 4; i++) edges.push(link(`${p}-f${sp}${i}`, `${p}-sp${sp}`, `${p}-lf${i}`, { direction: "forward" }));
   edges.push(link(`${p}-a1`, `${p}-lf1`, `${p}-srv`), link(`${p}-a2`, `${p}-lf2`, `${p}-blade`),
     link(`${p}-a3`, `${p}-lf3`, `${p}-stor`), link(`${p}-a4`, `${p}-lf4`, `${p}-phone`, p === "dc2" ? down : {}));
 }
@@ -224,6 +226,47 @@ for (const [n, pc] of [[1, 58], [2, 100], [3, 200]]) {
   if (pc === 58) check("names are still drawn at 58 %", h.shown && h.h > 5, JSON.stringify(h));
 }
 
+// ------------------------------------------------- arrowheads, roles, star
+await view(2);
+const st = (fn) => page.evaluate(fn);
+const arrows = (id) => page.locator(`.react-flow__edge[data-id="${id}"] path[marker-end], .react-flow__edge[data-id="${id}"] path[marker-start]`).count();
+check("a one-way link carries no arrowhead in the drawing", (await arrows("dc1-f11")) === 0, String(await arrows("dc1-f11")));
+
+await st(() => window.__cvStore.getState().select(null, "dc1-f11"));
+await settle(page);
+const roleField = page.locator('[data-field="drawing-role"]');
+check("the link inspector offers the legend's roles", (await roleField.locator("option").count()) === 7, String(await roleField.locator("option").count()));
+for (const [role, hex] of [["untrust", "#D62828"], ["trust", "#2B9348"], ["access", "#5B5BD6"], ["boundary", "#2BAE4A"]]) {
+  await roleField.selectOption(role);
+  await settle(page);
+  const s = await stroke("dc1-f11");
+  check(`a link given ${role} by hand is drawn in its colour`, s?.stroke === rgb(hex), JSON.stringify(s));
+}
+check("boundary is dashed", (await stroke("dc1-f11"))?.dash !== "none");
+const bolts = await page.locator(".cv-bp-bolt").count();
+await roleField.selectOption("wan");
+await settle(page);
+check("WAN circuit gives the link a bolt", (await page.locator(".cv-bp-bolt").count()) === bolts + 1, `${bolts} -> ${await page.locator(".cv-bp-bolt").count()}`);
+await roleField.selectOption("auto");
+await settle(page);
+check("Automatic puts it back", (await stroke("dc1-f11"))?.stroke === rgb("#1A1A1A") && (await page.locator(".cv-bp-bolt").count()) === bolts);
+
+await st(() => window.__cvStore.getState().select("dc1-core1", null));
+await settle(page);
+await page.locator('[role="tablist"].cv-inspector-tabs button[role="tab"]', { hasText: "Identity" }).click();
+const starBox = page.locator('[data-field="starred"]');
+await starBox.check();
+await settle(page);
+const star = page.locator('.react-flow__node[data-id="dc1-core1"] .cv-glyph-star path');
+check("a starred device carries a star", (await star.count()) === 1);
+check("in the star's yellow", (await star.evaluate((p) => getComputedStyle(p).fill)) === rgb("#FFD43B"));
+await page.screenshot({ path: join(SHOTS, "blueprint-star-100.png") });
+await starBox.uncheck();
+await settle(page);
+check("and loses it when unstarred", (await star.count()) === 0);
+await st(() => window.__cvStore.getState().select(null, null));
+await settle(page);
+
 // ------------------------------------------------------------ and back
 await view(2);
 await page.locator('[data-region="theme-toggle"]').click();
@@ -234,6 +277,18 @@ for (const k of Object.keys(before)) {
   check(`and ${k} looks as it did`, JSON.stringify(after[k]) === JSON.stringify(before[k]), `${JSON.stringify(before[k])} -> ${JSON.stringify(after[k])}`);
 }
 await page.screenshot({ path: join(SHOTS, "standard-again-100.png") });
+check("the standard theme still draws a one-way link's arrowhead", (await arrows("dc1-f11")) === 1, String(await arrows("dc1-f11")));
+
+// ------------------------------------------- the start screen stays dark
+// The theme draws the canvas on white; the screen outside a project is
+// chrome, and stays dark with it on, as with the light ground.
+await page.locator('[data-region="theme-toggle"]').click();
+await settle(page);
+await st(() => window.__cvStore.getState().closeProject());
+await settle(page);
+const ground = await page.locator(".cv-welcome").evaluate((e) => getComputedStyle(e).backgroundImage);
+check("the start screen keeps its dark ground with the theme on", ground.includes("rgb(20, 24, 30)") && !ground.includes("rgb(229, 220, 203)"), ground);
+await page.screenshot({ path: join(SHOTS, "start-with-theme.png") });
 console.log(`     screenshots in ${SHOTS}`);
 
 await browser.close();

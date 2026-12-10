@@ -32,7 +32,7 @@ import {
 } from '../theme';
 import { blueprintGlyphMarkup, glyphMarkup } from './glyphSvg';
 import {
-  BLUEPRINT, BLUEPRINT_THEME, FILE_INK, WAN_BOLT_PATH, blueprintKind, blueprintStroke,
+  BLUEPRINT, BLUEPRINT_THEME, FILE_INK, WAN_BOLT_PATH, starMarkup, blueprintCaps, blueprintKind, blueprintStroke,
   type CanvasTheme, type LinkEnd,
 } from '../themes/blueprint-classic';
 import { jumpsFor, withJumps } from './lineJumps';
@@ -450,6 +450,9 @@ function nodeMarkup(
       parts.push(`<circle cx="${cx + size / 2 - 2}" cy="${iconY + size - 4}" r="4" fill="${mark}" stroke="${sheet.paper}" stroke-width="1.5"/>`);
     }
 
+    // A starred device: the star at the glyph's top right, as on screen.
+    if (d.starred) parts.push(starMarkup(cx + size / 2 + 3, iconY - 1));
+
     let ty = iconY + size + 14;
     // Text may be wider than the node box, exactly as on screen.
     const textW = Math.max(w, 170);
@@ -584,6 +587,8 @@ function nodeMarkup(
   let ty = y + h / 2 - blockH / 2 + 11;
 
   const parts: string[] = [box];
+  // A starred device: the star on the card's top right corner, as on screen.
+  if (d.starred && !isShape && !isText) parts.push(starMarkup(x + w - 2, y + 2));
   if (showIcon) {
     parts.push(
       d.imageDataUrl
@@ -763,7 +768,7 @@ function edgeMarkup(
   const stroke = bps ? { ...plain, width: bps.width, dash: bps.dash } : plain;
   const width = stroke.width;
   const dash = stroke.dash;
-  const caps = capsFor(data);
+  const caps = capsFor(bp ? blueprintCaps(data) : data);
   const capId = (which: 'start' | 'end') => `cv-cap-${cssId(e.id)}-${which}`;
   const startShape = capPath(caps.start);
   const endShape = capPath(caps.end);
