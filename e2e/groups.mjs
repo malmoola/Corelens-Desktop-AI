@@ -343,6 +343,63 @@ check("a group the backend refuses stops the collection and says why",
   problem.includes("Choose at least one device") && s.every((x) => x.startsWith("Not run")), `${problem} ${JSON.stringify(s)}`);
 check("and nothing is left locked", !(await backUp().isDisabled()));
 
+// ------------------------------------- the devices that failed, again
+
+// Devices are read side by side, so their results come in any order; the
+// ones that failed are backed up again in one press, with the login and the
+// choices on the form, and no other device is.
+await page.evaluate(() => { window.__cvRefuse = false; });
+while ((await groupRows.count()) > 0) {
+  await groupRows.first().locator("button", { hasText: "Remove group" }).click();
+  await settle(page);
+}
+const retryButton = page.locator('[data-action="backup-retry-failed"]');
+await backUp().click();
+await settle(page);
+calls = await starts();
+check("with no groups, every device runs in one go",
+  JSON.stringify(namesIn(calls.at(-1)).sort()) === '["LAB-FW-C","LAB-RTR-B","LAB-SW-A"]', JSON.stringify(namesIn(calls.at(-1))));
+await emit({ kind: "started", value: { devices: 3 } });
+await emit({ kind: "failed", value: { name: "LAB-SW-A", address: "192.0.2.10", reason: "authentication failed" } });
+await emit({ kind: "saved", value: { name: "LAB-RTR-B", address: "192.0.2.20", path: "/r", bytes: 10, kind: "running", unchanged: false } });
+await emit({ kind: "failed", value: { name: "LAB-FW-C", address: "192.0.2.30", reason: "the connection timed out" } });
+check("nothing is offered again while the run is under way", (await retryButton.count()) === 0);
+await finishedOnly(1, 2);
+check("when it ends, the two that failed are offered again",
+  (await retryButton.count()) === 1 && (await retryButton.innerText()).trim() === "Back up the 2 that failed",
+  await retryButton.innerText().catch(() => "absent"));
+{
+  const shown = await page.locator(".cv-backup-results p.cv-discover-problem").allInnerTexts();
+  check("the failures are listed by name, not in the order they came",
+    shown.length === 2 && shown[0].startsWith("LAB-FW-C") && shown[1].startsWith("LAB-SW-A"), JSON.stringify(shown));
+}
+const before = (await starts()).length;
+await retryButton.click();
+await settle(page);
+calls = await starts();
+check("one press backs up the two that failed and no other",
+  calls.length === before + 1 && JSON.stringify(namesIn(calls.at(-1)).sort()) === '["LAB-FW-C","LAB-SW-A"]',
+  JSON.stringify(calls.slice(before).map(namesIn)));
+check("with the login on the form", calls.at(-1)?.args?.credentials?.username === "e2e-user",
+  JSON.stringify(calls.at(-1)?.args?.credentials?.username));
+{
+  const ticked = async (name) =>
+    page.locator(".cv-discover-table tbody tr", { hasText: name }).first().locator('input[type="checkbox"]').isChecked();
+  check("and the list has them ticked, the one that was saved not",
+    (await ticked("LAB-SW-A")) && (await ticked("LAB-FW-C")) && !(await ticked("LAB-RTR-B")));
+}
+check("the run under way offers nothing again", (await retryButton.count()) === 0);
+await emit({ kind: "started", value: { devices: 2 } });
+await emit({ kind: "saved", value: { name: "LAB-SW-A", address: "192.0.2.10", path: "/a", bytes: 10, kind: "running", unchanged: false } });
+await emit({ kind: "saved", value: { name: "LAB-FW-C", address: "192.0.2.30", path: "/c", bytes: 10, kind: "running", unchanged: false } });
+await finishedOnly(2, 0);
+{
+  const shown = await page.locator(".cv-backup-results p", { hasText: "Saved" }).allInnerTexts();
+  check("a run with no failure offers nothing to back up again, and lists what it saved by name",
+    (await retryButton.count()) === 0 && shown.length === 2 && shown[0].includes("LAB-FW-C") && shown[1].includes("LAB-SW-A"),
+    JSON.stringify(shown));
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

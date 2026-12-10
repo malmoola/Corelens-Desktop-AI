@@ -30,7 +30,30 @@ export type GroupProgress = {
 };
 
 export type SavedLine = { name: string; path: string; bytes: number; unchanged: boolean; endsEarly?: boolean };
-export type FailedLine = { name: string; reason: string };
+export type FailedLine = { name: string; address: string; reason: string };
+
+/** Lines of a run's results in the order of the devices' names, whatever
+ *  order the devices, read side by side, finished in. */
+export function byName<T extends { name?: string }>(lines: T[]): T[] {
+  return [...lines].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '', undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+/**
+ * What "Back up the N that failed" backs up: each device that failed, once,
+ * as the list has it now (its commands and group as they are), or, where
+ * the list no longer has it, as its failure named it.
+ */
+export function retryTargets<T extends { address: string }>(failed: FailedLine[], listed: T[], unlisted: (f: FailedLine) => T): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const f of failed) {
+    const address = f.address?.trim();
+    if (!address || seen.has(address)) continue;
+    seen.add(address);
+    out.push(listed.find((t) => t.address.trim() === address) ?? unlisted(f));
+  }
+  return out;
+}
 
 export const backupRunning = kept(() => false);
 /** Set while a collection waits between groups: which comes next, and why
@@ -194,7 +217,7 @@ export function hearBackup(e: BackupEvent): void {
       backupSaved.set((prev) => [...prev, e]);
       break;
     case 'failed':
-      backupFailed.set((prev) => [...prev, { name: e.name, reason: e.reason }]);
+      backupFailed.set((prev) => [...prev, { name: e.name, address: e.address, reason: e.reason }]);
       break;
     case 'finished':
       backupPush.set(null);

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   backupAwaiting, backupFailed, backupNotes, backupProblem, backupProgress, backupRunning, backupSaved, backupStatus,
-  hearBackup, launchGroup, startCollection, stopBackup, stopCollection,
+  byName, hearBackup, launchGroup, retryTargets, startCollection, stopBackup, stopCollection,
 } from './backupRun';
 import { ipc, type BackupTarget } from './ipc';
 import { projectLeft } from './projectLeft';
@@ -61,7 +61,7 @@ describe('a backup run kept apart from its panel', () => {
     hearBackup({ kind: 'finished', saved: 0, failed: 1, cancelled: false });
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]![0]).toEqual(plan[1]!.targets);
-    expect(backupFailed.get()).toEqual([{ name: 'LAB-RTR', reason: 'the connection was refused' }]);
+    expect(backupFailed.get()).toEqual([{ name: 'LAB-RTR', address: '192.0.2.1', reason: 'the connection was refused' }]);
     expect(backupProgress.get().map((p) => p.state)).toEqual(['done', 'running']);
     group(1, 0);
     expect(backupRunning.get()).toBe(false);
@@ -126,5 +126,63 @@ describe('a backup run kept apart from its panel', () => {
     group(1, 0);
     expect(send).toHaveBeenCalledTimes(1);
     expect(backupRunning.get()).toBe(false);
+  });
+});
+
+describe('the devices that failed, backed up again in one press', () => {
+  beforeEach(() => projectLeft());
+
+  type Listed = { name: string; address: string; commands: string[] };
+  const listed: Listed[] = [
+    { name: 'LAB-SW-1', address: '192.0.2.11', commands: ['show clock'] },
+    { name: 'LAB-SW-2', address: '192.0.2.12', commands: [] },
+    { name: 'LAB-SW-3', address: '192.0.2.13', commands: [] },
+  ];
+  const unlisted = (f: { name: string; address: string }): Listed => ({ name: f.name, address: f.address, commands: [] });
+
+  it('are the failed ones, each once, as the list has them now', () => {
+    const send = vi.fn<(targets: BackupTarget[]) => Promise<void>>(() => Promise.resolve());
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    hearBackup({ kind: 'started', devices: 4 });
+    hearBackup({ kind: 'failed', name: 'LAB-SW-3', address: '192.0.2.13', reason: 'the connection was refused' });
+    hearBackup({ kind: 'saved', name: 'LAB-SW-2', address: '192.0.2.12', path: '/x', bytes: 1, unchanged: false });
+    hearBackup({ kind: 'failed', name: 'LAB-SW-1', address: '192.0.2.11', reason: 'authentication failed' });
+    // A device can fail in two groups of one collection, or be told twice.
+    hearBackup({ kind: 'failed', name: 'LAB-SW-1', address: '192.0.2.11', reason: 'authentication failed' });
+    // Gone from the diagram since the run: backed up again under the name it failed with.
+    hearBackup({ kind: 'failed', name: 'LAB-GONE', address: '192.0.2.99', reason: 'no route to host' });
+    hearBackup({ kind: 'finished', saved: 1, failed: 4, cancelled: false });
+    const again = retryTargets(backupFailed.get(), listed, unlisted);
+    expect(again).toEqual([
+      listed[2],
+      listed[0],
+      { name: 'LAB-GONE', address: '192.0.2.99', commands: [] },
+    ]);
+    expect(again.some((t) => t.address === '192.0.2.12')).toBe(false);
+  });
+
+  it('are none when nothing failed', () => {
+    expect(retryTargets([], listed, unlisted)).toEqual([]);
+  });
+
+  it('a run started again clears the failures it replaces', () => {
+    const send = vi.fn<(targets: BackupTarget[]) => Promise<void>>(() => Promise.resolve());
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    hearBackup({ kind: 'failed', name: 'LAB-RTR', address: '192.0.2.1', reason: 'timed out' });
+    hearBackup({ kind: 'finished', saved: 0, failed: 1, cancelled: false });
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    expect(retryTargets(backupFailed.get(), listed, unlisted)).toEqual([]);
+  });
+});
+
+describe('results of devices read side by side', () => {
+  it('are shown by name, not in the order they finished', () => {
+    const lines = [
+      { name: 'SW-10', reason: 'a' },
+      { name: 'sw-2', reason: 'b' },
+      { name: 'SW-1', reason: 'c' },
+    ];
+    expect(byName(lines).map((l) => l.name)).toEqual(['SW-1', 'sw-2', 'SW-10']);
+    expect(lines[0]!.name).toBe('SW-10');
   });
 });
