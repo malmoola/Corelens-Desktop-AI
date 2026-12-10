@@ -118,7 +118,21 @@ pub async fn snmp_agent(
     sys_name: &'static str,
     copying: Copying,
 ) -> Agent {
-    let sock = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+    snmp_agent_at(("127.0.0.1", 0), community, sys_name, copying)
+        .await
+        .unwrap()
+}
+
+/// [`snmp_agent`] on a loopback address and port of the test's choosing, as
+/// several devices are reached on one SNMP port. `Err` when the port is
+/// taken there already.
+pub async fn snmp_agent_at(
+    at: (&str, u16),
+    community: &'static str,
+    sys_name: &'static str,
+    copying: Copying,
+) -> std::io::Result<Agent> {
+    let sock = Arc::new(tokio::net::UdpSocket::bind(at).await?);
     let port = sock.local_addr().unwrap().port();
     let sets: Arc<Mutex<Vec<SetRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&sets);
@@ -213,7 +227,7 @@ pub async fn snmp_agent(
             let _ = sock.send_to(&tlv(0x30, &msg), from).await;
         }
     });
-    Agent { port, sets }
+    Ok(Agent { port, sets })
 }
 
 // ------------------------------------------------------------------ SFTP

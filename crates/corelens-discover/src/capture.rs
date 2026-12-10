@@ -858,7 +858,7 @@ async fn back_up_over_snmp(
         .iter()
         .filter(|k| matches!(k, BackupKind::Running | BackupKind::Startup))
     {
-        let file = file_name(&name, *kind, stamp);
+        let file = file_name(&name, &target.address, *kind, stamp);
         if let Some(guard) = &snmp.before_write {
             if let Err(why) = (guard.0)(target, &name, *kind) {
                 problems.push(why);
