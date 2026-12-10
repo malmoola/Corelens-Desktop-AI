@@ -1367,6 +1367,20 @@ export type SweepHit = {
   webServer: string | null;
   webTitle: string | null;
 };
+/** One of this machine's own subnets: the interface, its address on it,
+ *  the subnet as a sweep takes it, and whether the default route leaves by
+ *  it. Mirrors `localnet::LocalInterface`. */
+export type LocalInterface = {
+  name: string;
+  address: string;
+  prefix: number;
+  subnet: string;
+  hosts: number;
+  defaultRoute: boolean;
+};
+/** The default route's interface first. `gateway` is null where the system
+ *  does not say (macOS) or there is no default route. */
+export type LocalNetworks = { interfaces: LocalInterface[]; gateway: string | null };
 /** Mirrors the Rust SweepEvent enum, which is tagged with `kind`. */
 export type SweepEvent =
   | { kind: 'started'; total: number }
@@ -3584,6 +3598,17 @@ export const ipc = {
   /** Validate a subnet and say how big it is, without starting anything. */
   describeSubnet(subnet: string) {
     return invoke<SubnetInfo>('describe_subnet', { subnet });
+  },
+
+  /** This machine's own subnets and default gateway, read from the system.
+   *  Nothing is sent; empty where the system would not say. */
+  async localNetworks(): Promise<LocalNetworks> {
+    if (!isDesktop) return { interfaces: [], gateway: null };
+    const r = await invoke<Partial<LocalNetworks> | null>('local_networks');
+    return {
+      interfaces: Array.isArray(r?.interfaces) ? r.interfaces : [],
+      gateway: typeof r?.gateway === 'string' ? r.gateway : null,
+    };
   },
 
   /** Begin a ping sweep. Resolves with the number of addresses to be tried;

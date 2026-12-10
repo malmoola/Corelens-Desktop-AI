@@ -1379,6 +1379,7 @@ name = "corelens-probe"
 version = "2.5.0"
 dependencies = [
  "dns-lookup",
+ "libc",
  "proptest",
  "rustls",
  "rustls-pki-types",
@@ -1391,6 +1392,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "webpki-roots",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

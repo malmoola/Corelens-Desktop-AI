@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ipc, type SweepEvent } from './ipc';
 import { projectLeft } from './projectLeft';
-import { sweepHits, sweepProgress, sweepRunning, sweepSummary, watchSweepRuns } from './sweepRun';
+import { flushSweepRows, sweepHits, sweepProgress, sweepRunning, sweepSummary, watchSweepRuns } from './sweepRun';
 
 let speak: (e: unknown) => void = () => undefined;
 function backend() {
@@ -18,7 +18,22 @@ function backend() {
 }
 const alive = (ip: string) => ({ kind: 'alive', ip, rttMs: 1 });
 
-afterEach(() => projectLeft());
+/** Frames the page asked for, run only when the test says a frame passes. */
+let frames: (() => void)[] = [];
+function nextFrame() {
+  const due = frames;
+  frames = [];
+  for (const f of due) f();
+}
+vi.stubGlobal('requestAnimationFrame', (f: () => void) => {
+  frames.push(f);
+  return frames.length;
+});
+
+afterEach(() => {
+  projectLeft();
+  frames = [];
+});
 
 describe('a ping sweep with no panel on the screen', () => {
   it('is still heard: what answers, how far it has got, and its end', async () => {
@@ -31,6 +46,7 @@ describe('a ping sweep with no panel on the screen', () => {
     speak(alive('192.0.2.11'));
     // A row repeated is listed once.
     speak(alive('192.0.2.10'));
+    nextFrame();
     expect(sweepHits.get().map((h) => h.ip)).toEqual(['192.0.2.10', '192.0.2.11']);
     expect(sweepProgress.get()).toEqual({ done: 100, total: 254 });
     speak({ kind: 'finished', alive: 2, scanned: 254, cancelled: false });
@@ -42,9 +58,58 @@ describe('a ping sweep with no panel on the screen', () => {
     speak({ kind: 'started', total: 254 });
     speak(alive('192.0.2.10'));
     speak({ kind: 'finished', alive: 1, scanned: 254, cancelled: false });
+    expect(sweepHits.get().map((h) => h.ip), 'the finished sweep\'s row was not in its table').toEqual(['192.0.2.10']);
     speak({ kind: 'started', total: 254 });
     expect(sweepHits.get(), 'the last sweep\'s rows were carried into the next').toEqual([]);
     speak(alive('192.0.2.10'));
+    nextFrame();
     expect(sweepHits.get().map((h) => h.ip), 'an address the last sweep found was left out of this one').toEqual(['192.0.2.10']);
+  });
+});
+
+describe('rows arriving in a burst', () => {
+  it('are added once a frame, together, not one table copy per row', () => {
+    speak({ kind: 'started', total: 65534 });
+    let changes = 0;
+    const stop = sweepHits.subscribe(() => (changes += 1));
+    for (let i = 1; i <= 200; i += 1) speak(alive(`198.51.100.${i}`));
+    expect(sweepHits.get(), 'a row was added before its frame').toEqual([]);
+    expect(frames, 'one frame asked for the whole burst').toHaveLength(1);
+    nextFrame();
+    stop();
+    expect(changes).toBe(1);
+    expect(sweepHits.get()).toHaveLength(200);
+    expect(sweepHits.get()[0]).toMatchObject({ ip: '198.51.100.1', picked: true, ports: [] });
+    // The next row asks for a frame of its own.
+    speak(alive('198.51.100.201'));
+    expect(frames).toHaveLength(1);
+  });
+
+  it('are all in the table when the sweep finishes, without waiting for a frame', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.20'));
+    speak(alive('192.0.2.21'));
+    speak({ kind: 'finished', alive: 2, scanned: 254, cancelled: false });
+    expect(sweepHits.get().map((h) => h.ip)).toEqual(['192.0.2.20', '192.0.2.21']);
+    // The frame still to come does not add them a second time.
+    nextFrame();
+    expect(sweepHits.get()).toHaveLength(2);
+  });
+
+  it('of a closed project never reach the next one\'s table', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.30'));
+    projectLeft();
+    nextFrame();
+    flushSweepRows();
+    expect(sweepHits.get()).toEqual([]);
+  });
+
+  it('of an earlier sweep are not added to the one that has just started', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.40'));
+    speak({ kind: 'started', total: 254 });
+    nextFrame();
+    expect(sweepHits.get()).toEqual([]);
   });
 });

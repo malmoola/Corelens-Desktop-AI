@@ -477,6 +477,8 @@ export const en = {
   'start.mapBlurb': 'Give one switch or router to start from. A project is made for it and Discover opens with it filled in.',
   'start.seed': 'Address or name to start from',
   'start.startDiscovery': 'Start discovery',
+  'start.gatewayHint': 'This machine\'s gateway is {gateway}.',
+  'start.useGateway': 'Start from it',
   'start.mapNeedsApp': 'Discovery needs the installed app.',
   'start.blankTitle': 'Create a blank project',
   'start.blankBlurb': 'An empty page to draw on, with nothing checked until you say so.',
@@ -1200,6 +1202,14 @@ export const en = {
   // The sweep's own port list and its export.
   'sweep.portList': 'Which ports',
   'sweep.portsHint': 'TCP ports to try on each host that answers, separated by commas. Empty means the common list. Sixty-four at most.',
+  'sweep.toDiscover': { one: 'Log in to the one with SSH or Telnet', other: 'Log in to the {count} with SSH or Telnet' },
+  'sweep.toDiscoverNone': 'Log in with SSH or Telnet',
+  'sweep.toDiscoverHint': 'Hands the ticked hosts with SSH (22) or Telnet (23) open to Discover devices as seeds. Nothing is sent until Collect is pressed there. The sweep tries TCP ports only, so a device that answers SNMP and nothing else is not among them.',
+  'sweep.handedOver': { one: '{count} address handed to Discover devices. Choose the login and press Collect.', other: '{count} addresses handed to Discover devices. Choose the login and press Collect.' },
+  'sweep.machineSubnets': 'This machine\'s subnets',
+  'sweep.machineSubnetsHint': 'Fills the list with the subnets this machine is on: {list}. Read from this machine; nothing is sent until Sweep is pressed.',
+  'sweep.defaultRoute': '{subnet} on {name}, the default route',
+  'sweep.onInterface': '{subnet} on {name}',
   'sweep.exportCsv': 'Export CSV',
   'sweep.exported': 'Written to {path}',
   // Intent rules judged against a crawl.

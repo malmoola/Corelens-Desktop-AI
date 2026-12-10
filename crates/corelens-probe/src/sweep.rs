@@ -656,96 +656,233 @@ async fn scan_one(
     // 254 times, which on Windows is 254 processes.
     let neighbours = Arc::new(crate::neighbour::NeighbourCache::new());
     let mut tasks = tokio::task::JoinSet::new();
+    let mut alive = Vec::new();
+    let mut done = 0u32;
+    let mut hosts = cidr.hosts();
+    let mut next = hosts.next();
 
-    for ip in cidr.hosts() {
+    // Results are read while addresses are still being started, not after
+    // the last one: on a /16 that is the difference between rows appearing
+    // as hosts answer and all of them arriving together a quarter of an hour
+    // later. Finished results come first, so a full queue never starves the
+    // table.
+    while let Some(ip) = next {
         if cancel.is_cancelled() {
             break;
         }
-        let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
-            break;
-        };
-        let cancel = cancel.clone();
-        let timeout_ms = options.timeout_ms;
-        let options = options.clone();
-        let neighbours = Arc::clone(&neighbours);
-        let port_permits = Arc::clone(&port_permits);
-        tasks.spawn(async move {
-            let _permit = permit;
-            if cancel.is_cancelled() {
-                return (ip, None, Identity::default());
+        tokio::select! {
+            biased;
+            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                done += 1;
+                report(joined, &mut alive, events, already_done + done, total).await;
             }
-            // Generated from a parsed CIDR, but routed through the validator
-            // anyway so this is not the one path into `ping` that skips it.
-            let Ok(target) = parse_target(&ip.to_string()) else {
-                return (ip, None, Identity::default());
-            };
-            let hit = tokio::select! {
-                _ = cancel.cancelled() => None,
-                res = ping_once(&target, timeout_ms) => match res {
-                    Ok(p) if p.outcome.is_success() => Some(p.rtt_ms),
-                    _ => None,
-                },
-            };
-            // Only for addresses that answered — a /24 is 254 of every lookup
-            // if you do it for everything, almost all of them for hosts that
-            // are not there. Inside the task, so it runs under the same
-            // concurrency permit as the ping rather than as a second pass.
-            let identity = match hit {
-                Some(_) if options.identify => {
-                    tokio::select! {
-                        _ = cancel.cancelled() => Identity::default(),
-                        i = identify(ip, &options, neighbours, port_permits) => i,
+            _ = cancel.cancelled() => break,
+            permit = Arc::clone(&permits).acquire_owned() => {
+                let Ok(permit) = permit else {
+                    break;
+                };
+                let cancel = cancel.clone();
+                let timeout_ms = options.timeout_ms;
+                let options = options.clone();
+                let neighbours = Arc::clone(&neighbours);
+                let port_permits = Arc::clone(&port_permits);
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    if cancel.is_cancelled() {
+                        return (ip, None, Identity::default());
                     }
-                }
-                // Identification off still means the name it promised.
-                Some(_) => {
-                    let hostname = tokio::select! {
-                        _ = cancel.cancelled() => None,
-                        n = reverse_name(IpAddr::V4(ip), timeout_ms) => n,
+                    // Generated from a parsed CIDR, but routed through the validator
+                    // anyway so this is not the one path into `ping` that skips it.
+                    let Ok(target) = parse_target(&ip.to_string()) else {
+                        return (ip, None, Identity::default());
                     };
-                    let name_source = hostname.as_ref().map(|_| NameSource::Dns);
-                    Identity {
-                        hostname,
-                        name_source,
-                        ..Identity::default()
-                    }
-                }
-                None => Identity::default(),
-            };
-            (ip, hit, identity)
-        });
+                    let hit = tokio::select! {
+                        _ = cancel.cancelled() => None,
+                        res = ping_once(&target, timeout_ms) => match res {
+                            Ok(p) if p.outcome.is_success() => Some(p.rtt_ms),
+                            _ => None,
+                        },
+                    };
+                    // Only for addresses that answered — a /24 is 254 of every lookup
+                    // if you do it for everything, almost all of them for hosts that
+                    // are not there. Inside the task, so it runs under the same
+                    // concurrency permit as the ping rather than as a second pass.
+                    let identity = match hit {
+                        Some(_) if options.identify => {
+                            tokio::select! {
+                                _ = cancel.cancelled() => Identity::default(),
+                                i = identify(ip, &options, neighbours, port_permits) => i,
+                            }
+                        }
+                        // Identification off still means the name it promised.
+                        Some(_) => {
+                            let hostname = tokio::select! {
+                                _ = cancel.cancelled() => None,
+                                n = reverse_name(IpAddr::V4(ip), timeout_ms) => n,
+                            };
+                            let name_source = hostname.as_ref().map(|_| NameSource::Dns);
+                            Identity {
+                                hostname,
+                                name_source,
+                                ..Identity::default()
+                            }
+                        }
+                        None => Identity::default(),
+                    };
+                    (ip, hit, identity)
+                });
+                next = hosts.next();
+            }
+        }
     }
 
-    let mut alive = Vec::new();
-    let mut done = 0u32;
+    // What was started before the end or a Stop still reports, so the
+    // count of addresses tried matches what was tried.
     while let Some(joined) = tasks.join_next().await {
         done += 1;
-        if let Ok((ip, Some(rtt_ms), identity)) = joined {
-            let hit = SweepHit {
-                ip: ip.to_string(),
-                rtt_ms,
-                hostname: identity.hostname,
-                name_source: identity.name_source,
-                mac: identity.mac,
-                vendor: identity.vendor,
-                ports: identity.ports,
-                serial: identity.serial,
-                product: identity.product,
-                web_server: identity.web_server,
-                web_title: identity.web_title,
-            };
-            alive.push(hit.clone());
-            let _ = events.send(SweepEvent::Alive(hit)).await;
-        }
-        let _ = events
-            .send(SweepEvent::Progress {
-                done: already_done + done,
-                total,
-            })
-            .await;
+        report(joined, &mut alive, events, already_done + done, total).await;
     }
 
     (alive, done)
+}
+
+/// What one address's task came back with.
+type Probed = (Ipv4Addr, Option<Option<f64>>, Identity);
+
+/// Sends one finished address: a row where it answered, and the run's
+/// progress either way.
+async fn report(
+    joined: Result<Probed, tokio::task::JoinError>,
+    alive: &mut Vec<SweepHit>,
+    events: &mpsc::Sender<SweepEvent>,
+    done: u32,
+    total: u32,
+) {
+    if let Ok((ip, Some(rtt_ms), identity)) = joined {
+        let hit = SweepHit {
+            ip: ip.to_string(),
+            rtt_ms,
+            hostname: identity.hostname,
+            name_source: identity.name_source,
+            mac: identity.mac,
+            vendor: identity.vendor,
+            ports: identity.ports,
+            serial: identity.serial,
+            product: identity.product,
+            web_server: identity.web_server,
+            web_title: identity.web_title,
+        };
+        alive.push(hit.clone());
+        let _ = events.send(SweepEvent::Alive(hit)).await;
+    }
+    let _ = events.send(SweepEvent::Progress { done, total }).await;
+}
+
+/// How often a running sweep's progress is passed on to a window.
+pub const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+/// Progress at a pace a window can draw.
+///
+/// The sweep reports progress once per address, which on a /16 is 65,534
+/// events; a window redrawing its bar for each one stutters. Rows are never
+/// held back: an `Alive` goes on at once. A `Progress` goes on when the last
+/// one passed on is `every` old, or when it is the run's last address;
+/// otherwise the newest is held and goes on by itself when its time comes
+/// (`due_at`, `flush`), or just before `Finished`, so the count a window
+/// shows at the end is the real one.
+#[derive(Debug)]
+pub struct ProgressPacer {
+    every: Duration,
+    last: Option<tokio::time::Instant>,
+    held: Option<SweepEvent>,
+}
+
+impl ProgressPacer {
+    pub fn new(every: Duration) -> Self {
+        Self {
+            every,
+            last: None,
+            held: None,
+        }
+    }
+
+    /// The events to pass on now, in order.
+    pub fn admit(&mut self, event: SweepEvent, now: tokio::time::Instant) -> Vec<SweepEvent> {
+        match event {
+            SweepEvent::Progress { done, total } => {
+                let due = done >= total
+                    || self
+                        .last
+                        .is_none_or(|at| now.duration_since(at) >= self.every);
+                if due {
+                    self.held = None;
+                    self.last = Some(now);
+                    vec![event]
+                } else {
+                    self.held = Some(event);
+                    Vec::new()
+                }
+            }
+            SweepEvent::Finished { .. } => {
+                let mut out: Vec<SweepEvent> = self.held.take().into_iter().collect();
+                out.push(event);
+                out
+            }
+            SweepEvent::Started { .. } => {
+                self.held = None;
+                self.last = None;
+                vec![event]
+            }
+            SweepEvent::Alive(_) => vec![event],
+        }
+    }
+
+    /// When the progress being held is due to go on by itself, if any is.
+    pub fn due_at(&self) -> Option<tokio::time::Instant> {
+        self.held.as_ref()?;
+        self.last.map(|at| at + self.every)
+    }
+
+    /// The held progress, once its time has come.
+    pub fn flush(&mut self, now: tokio::time::Instant) -> Vec<SweepEvent> {
+        match self.held.take() {
+            Some(event) => {
+                self.last = Some(now);
+                vec![event]
+            }
+            None => Vec::new(),
+        }
+    }
+}
+
+/// Passes a sweep's events to `forward` until the sweep's sender is gone,
+/// progress paced by a `ProgressPacer`.
+pub async fn pace_events(
+    mut events: mpsc::Receiver<SweepEvent>,
+    every: Duration,
+    mut forward: impl FnMut(SweepEvent),
+) {
+    let mut pacer = ProgressPacer::new(every);
+    loop {
+        let out = match pacer.due_at() {
+            Some(at) => match tokio::time::timeout_at(at, events.recv()).await {
+                Ok(Some(event)) => pacer.admit(event, tokio::time::Instant::now()),
+                Ok(None) => break,
+                Err(_) => pacer.flush(tokio::time::Instant::now()),
+            },
+            None => match events.recv().await {
+                Some(event) => pacer.admit(event, tokio::time::Instant::now()),
+                None => break,
+            },
+        };
+        for event in out {
+            forward(event);
+        }
+    }
+    // A sender gone without a Finished still leaves its last count.
+    for event in pacer.flush(tokio::time::Instant::now()) {
+        forward(event);
+    }
 }
 
 /// Convenience for the "filtered by subnet" rule applied to a list of
@@ -1110,6 +1247,145 @@ mod tests {
             })
             .collect();
         assert_eq!(progress, vec![1, 2, 3], "got {progress:?}");
+    }
+
+    #[tokio::test]
+    async fn a_host_is_reported_while_later_addresses_are_still_to_be_pinged() {
+        // A large subnet used to show nothing until its last address had
+        // been started: every result waited until then. Here the first
+        // answer stops the sweep. Reported as it came, most of the subnet
+        // is never pinged; held back, all of it already was.
+        let (tx, mut rx) = mpsc::channel(4);
+        let cidr = parse_cidr("127.0.0.0/24").unwrap();
+        let cancel = CancellationToken::new();
+        let options = SweepOptions {
+            // Loopback answers at once; the short wait bounds each name lookup.
+            timeout_ms: 100,
+            concurrency: MIN_CONCURRENCY,
+            identify: false,
+            ..SweepOptions::default()
+        };
+        let run = tokio::spawn(sweep_many(vec![cidr], options, tx, cancel.clone()));
+
+        let mut finished = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                SweepEvent::Alive(_) => cancel.cancel(),
+                SweepEvent::Finished { scanned, .. } => finished = Some(scanned),
+                _ => {}
+            }
+        }
+        run.await.unwrap();
+        let scanned = finished.expect("a sweep always finishes");
+        assert!(
+            scanned < 254 / 2,
+            "the first answer arrived only after {scanned} of 254 addresses were tried"
+        );
+    }
+
+    fn progress(done: u32) -> SweepEvent {
+        SweepEvent::Progress { done, total: 1000 }
+    }
+
+    fn done_of(events: &[SweepEvent]) -> Vec<u32> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SweepEvent::Progress { done, .. } => Some(*done),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn progress_is_paced_and_rows_never_are() {
+        let every = Duration::from_millis(100);
+        let mut pacer = ProgressPacer::new(every);
+        let t0 = tokio::time::Instant::now();
+        let mut out = pacer.admit(SweepEvent::Started { total: 1000 }, t0);
+        // A burst of 500 addresses finishing within the same moment.
+        for done in 1..=500 {
+            out.extend(pacer.admit(progress(done), t0));
+        }
+        assert_eq!(done_of(&out), vec![1], "one count for the burst, then held");
+        assert_eq!(pacer.due_at(), Some(t0 + every));
+
+        // A row is passed on at once, whatever the pace.
+        let row = pacer.admit(
+            SweepEvent::Alive(SweepHit {
+                ip: "192.0.2.7".into(),
+                rtt_ms: Some(1.0),
+                hostname: None,
+                name_source: None,
+                mac: None,
+                vendor: None,
+                ports: Vec::new(),
+                serial: None,
+                product: None,
+                web_server: None,
+                web_title: None,
+            }),
+            t0,
+        );
+        assert!(matches!(row.as_slice(), [SweepEvent::Alive(_)]));
+
+        // Its time come, the newest held count goes on by itself.
+        assert_eq!(done_of(&pacer.flush(t0 + every)), vec![500]);
+        assert_eq!(pacer.due_at(), None, "nothing held after a flush");
+
+        // The next one after the interval passes straight through.
+        let later = t0 + every * 2;
+        assert_eq!(done_of(&pacer.admit(progress(600), later)), vec![600]);
+
+        // The last address is never held back.
+        assert_eq!(
+            done_of(&pacer.admit(progress(1000), later)),
+            vec![1000],
+            "the run's last count was held"
+        );
+    }
+
+    #[test]
+    fn the_last_count_comes_before_finished() {
+        let mut pacer = ProgressPacer::new(Duration::from_millis(100));
+        let t0 = tokio::time::Instant::now();
+        pacer.admit(progress(1), t0);
+        pacer.admit(progress(42), t0);
+        let out = pacer.admit(
+            SweepEvent::Finished {
+                alive: 0,
+                scanned: 42,
+                cancelled: true,
+            },
+            t0,
+        );
+        assert_eq!(done_of(&out), vec![42]);
+        assert!(
+            matches!(out.last(), Some(SweepEvent::Finished { scanned: 42, .. })),
+            "got {out:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_count_goes_on_by_itself_when_no_more_come() {
+        let (tx, rx) = mpsc::channel(16);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let pacing = tokio::spawn(pace_events(rx, Duration::from_millis(100), move |e| {
+            into.lock().unwrap().push(e)
+        }));
+        tx.send(progress(1)).await.unwrap();
+        tx.send(progress(2)).await.unwrap();
+        tx.send(progress(3)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(done_of(&seen.lock().unwrap()), vec![1], "the burst is held");
+
+        // Nothing else arrives; the held count still goes on once due.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(done_of(&seen.lock().unwrap()), vec![1, 3]);
+
+        drop(tx);
+        pacing.await.unwrap();
     }
 
     #[tokio::test]

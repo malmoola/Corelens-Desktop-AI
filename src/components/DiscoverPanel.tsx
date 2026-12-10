@@ -4,7 +4,7 @@ import { useStore } from '../state/store';
 import { parsePortList, sweepCsv } from '../lib/sweepCsv';
 import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
-import { ipc, isDesktop, type CredentialSummary, type SweepHit } from '../lib/ipc';
+import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type SweepHit } from '../lib/ipc';
 import { sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSummary, watchSweepRuns } from '../lib/sweepRun';
 import { useKept } from '../lib/keptState';
 import { makeDeviceNode } from './Canvas';
@@ -14,7 +14,7 @@ import { uid } from '../lib/id';
 import { newProbe } from '../lib/probes';
 import { activePage, allNodes } from '../lib/pages';
 import { findDrawnNode } from '../lib/topology';
-import { gatewayGuess, knownOnDiagram, sweepPatch } from '../lib/sweepKnown';
+import { gatewayGuess, KnownIndex, machineSubnets, seedsFromHits, sweepPatch } from '../lib/sweepKnown';
 
 import { EmptyState } from './EmptyState';
 /** `macFromGateway`: the MAC was read from the gateway's ARP table,
@@ -105,6 +105,16 @@ export function DiscoverPanel() {
 
   const picked = useMemo(() => hits.filter((h) => h.picked), [hits]);
 
+  // The subnets this machine is on, offered as a one-press fill for the
+  // list. Read from this machine; nothing is sent until Sweep is pressed.
+  const [localNets, setLocalNets] = useState<LocalNetworks | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void ipc.localNetworks().then((n) => { if (!gone) setLocalNets(n); }).catch(() => undefined);
+    return () => { gone = true; };
+  }, []);
+  const ownSubnets = machineSubnets(localNets);
+
   useEffect(() => {
     void ipc.vaultStatus().then((v) => setVaultOpen(v.unlocked)).catch(() => setVaultOpen(false));
     void ipc
@@ -146,10 +156,23 @@ export function DiscoverPanel() {
   // What the diagram — and so any crawl that drew it — already knows
   // about each host. Every page, because a crawl may have drawn a site on a
   // page other than the one being looked at.
-  const known = useMemo(() => {
-    const nodes = allNodes(doc);
-    return new Map(hits.map((h) => [h.ip, knownOnDiagram(nodes, h)] as const));
-  }, [hits, doc]);
+  // Each row is looked up once while the diagram stays the same: rows
+  // arrive throughout a sweep, and the whole table was searched again for
+  // every one of them.
+  const [knownIndex] = useState(() => new KnownIndex());
+  const known = useMemo(() => knownIndex.lookup(doc, () => allNodes(doc), hits), [knownIndex, hits, doc]);
+
+  // The ticked hosts a crawl could log in to, handed to Discover devices
+  // as its seeds. Nothing is dialled here; the person still picks the login
+  // and presses Collect there.
+  const loginSeeds = useMemo(() => seedsFromHits(hits), [hits]);
+  const handToDiscover = () => {
+    if (!loginSeeds.length) return;
+    const store = useStore.getState();
+    store.requestSeed(loginSeeds.join(', '));
+    store.requestPanelTab('crawl');
+    store.setStatusMessage(t('sweep.handedOver', { count: loginSeeds.length }));
+  };
 
   /** Drops the ticked addresses onto the canvas as generic devices, laid out
    *  in a grid clear of whatever is already there. */
@@ -293,6 +316,16 @@ export function DiscoverPanel() {
           <input className="cv-input cv-mono" value={portList} disabled={running || !identify || !scanPorts}
             onChange={(e) => setPortList(e.target.value)} />
         </label>
+        {ownSubnets.length > 0 && (
+          <button type="button" className="cv-btn cv-btn-small cv-sweep-own-subnets" disabled={running}
+            title={t('sweep.machineSubnetsHint', {
+              list: (localNets?.interfaces ?? []).filter((i) => ownSubnets.includes(i.subnet.trim()))
+                .map((i) => t(i.defaultRoute ? 'sweep.defaultRoute' : 'sweep.onInterface', { subnet: i.subnet, name: i.name })).join('; '),
+            })}
+            onClick={() => setSubnets(ownSubnets)}>
+            {t('sweep.machineSubnets')}
+          </button>
+        )}
         {running ? (
           <button type="button" className="cv-btn cv-btn-stop" onClick={stop}>
             Stop
@@ -337,6 +370,10 @@ export function DiscoverPanel() {
               disabled={!picked.length}
             >
               Add {picked.length} to diagram
+            </button>
+            <button type="button" className="cv-btn cv-btn-small cv-sweep-to-discover" title={t('sweep.toDiscoverHint')}
+              onClick={handToDiscover} disabled={!loginSeeds.length}>
+              {loginSeeds.length ? t('sweep.toDiscover', { count: loginSeeds.length }) : t('sweep.toDiscoverNone')}
             </button>
           </span>
         )}
