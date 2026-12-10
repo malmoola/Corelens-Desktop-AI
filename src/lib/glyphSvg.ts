@@ -10,6 +10,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { DeviceGlyph, ICONS, stackedIcon } from '../components/icons';
 import type { DeviceType } from '../types/domain';
+import { BlueprintGlyph } from '../themes/blueprint-classic/icons';
+import { FILE_INK, type BlueprintKind } from '../themes/blueprint-classic';
 
 /** `stacked` draws the glyph doubled, as the canvas does for a stack or an HA
  *  pair. */
@@ -26,4 +28,10 @@ export function glyphMarkup(type: DeviceType, color: string, stacked = false, so
   const Icon = stacked ? stackedIcon(type) : (ICONS[type] ?? ICONS.generic);
   const raw = renderToStaticMarkup(Icon({}));
   return raw.replaceAll('currentColor', color);
+}
+
+/** A device in Blueprint Classic, as standalone SVG markup: the theme's art
+ *  with its colours written in, so the file needs no stylesheet. */
+export function blueprintGlyphMarkup(type: DeviceType, kind: BlueprintKind | null, stacked = false): string {
+  return renderToStaticMarkup(createElement(BlueprintGlyph, { type, kind, stacked, ink: FILE_INK }));
 }

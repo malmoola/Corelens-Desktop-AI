@@ -90,7 +90,9 @@ export function pageFileNames(project: string, pages: string[], ext: string): st
 }
 
 /** Rasterise the SVG in a canvas. Returns a PNG data URL. */
-export async function svgToPng(svg: string): Promise<string> {
+/** `scale` is pixels per unit of the drawing: 2 by default, 3 for a sharper
+ *  file (Blueprint Classic's, which is meant for documents). */
+export async function svgToPng(svg: string, scale = 2): Promise<string> {
   const img = new Image();
   const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   await new Promise((resolve, reject) => {
@@ -98,7 +100,6 @@ export async function svgToPng(svg: string): Promise<string> {
     img.onerror = () => reject(new Error('The diagram could not be rasterised.'));
     img.src = url;
   });
-  const scale = 2;
   const canvas = document.createElement('canvas');
   canvas.width = img.width * scale;
   canvas.height = img.height * scale;

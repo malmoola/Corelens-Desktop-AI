@@ -57,6 +57,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const savedAck = useStore((s) => s.savedAck);
   const session = useStore((s) => s.session);
   const settings = useStore((s) => s.settings);
+  // Which page of how many, for a title block that says so.
+  const pageInfoOf = (id: string) => {
+    const pages = useStore.getState().doc.pages;
+    const index = pages.findIndex((p) => p.id === id);
+    return { name: pages[index]?.name ?? '', index: index + 1, count: pages.length };
+  };
   // The dock's strip shows every job; this line stands in only while
   // a screen covers the dock and the strip is off-screen with it.
   const dockCovered = useStore((s) => s.registerOpen || s.toolsOpen || s.helpOpen);
@@ -266,6 +272,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // What you are looking at is what comes out. Exporting dark from a
       // white screen put a black rectangle in the middle of a white page.
       ground: settings.ground,
+      theme: settings.canvasTheme,
+      pageInfo: pageInfoOf(page.id),
       // A page on screen has no paper, and its devices can be clicked.
       page: sheet.w > 0 && !options.interactive ? { width: sheet.w, height: sheet.h } : undefined,
       tagNodes: options.interactive,
@@ -336,6 +344,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           ink: pg.canvas.inkHidden ? [] : pg.canvas.ink,
           print: printFriendly,
           ground: settings.ground,
+          theme: settings.canvasTheme,
+          pageInfo: pageInfoOf(pg.id),
           page: { width: sheet.w, height: sheet.h },
           tile: { x: t.x, y: t.y, w: t.w, h: t.h },
           diagnosis: diagnosisShown,
@@ -401,7 +411,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     try {
       for (const page of exportPages()) {
         // svgToPng returns a data: URL; the payload after the comma is the PNG.
-        const dataUrl = await svgToPng(svgFor(page));
+        const dataUrl = await svgToPng(svgFor(page), settings.canvasTheme === 'blueprint-classic' ? 3 : 2);
         const bytes = Uint8Array.from(atob(dataUrl.slice(dataUrl.indexOf(',') + 1)), (c) =>
           c.charCodeAt(0),
         );

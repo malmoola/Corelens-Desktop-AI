@@ -10,6 +10,7 @@ import { ipc } from './lib/ipc';
 import { createErrorReporter, setErrorReporter, watchUnhandled } from './lib/unhandled';
 import { useStore } from './state/store';
 import './styles.css';
+import './themes/blueprint-classic.css';
 
 // An error in the page reaches the app's log on this machine: a part that
 // failed to render, an exception nothing caught, a promise nobody handled.

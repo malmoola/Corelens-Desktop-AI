@@ -32,6 +32,7 @@ import { useStore, type TopoEdge } from '../../state/store';
 import type { LinkData } from '../../types/domain';
 import { ViewportPortal } from '../flowLayers';
 import { pointAlong, setDots, setMutedDots, type MeasuredStream } from './dotStreams';
+import { groundFor } from '../../themes/blueprint-classic';
 
 /** Seconds a dot takes along one link of the path. */
 const DOT_SECONDS = 1.8;
@@ -139,7 +140,7 @@ export const DiagnosisOverlay = memo(function DiagnosisOverlay({ onChip, onOpenF
 
 function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & { report: DiagnoseReport }) {
   const page = useStore((s) => activePage(s.doc));
-  const ground = useStore((s) => s.settings.ground);
+  const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const reduceMotion = useStore((s) => s.settings.reduceMotion);
   const hover = useStore((s) => s.diagnosis?.hover ?? null);
   const openDrawer = useStore((s) => s.openDrawer);

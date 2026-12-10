@@ -82,6 +82,7 @@ import {
   nodeStatus as computeNodeStatus,
 } from '../health/evaluate';
 import { iconArtwork, parseIconClasses } from '../lib/paletteDrop';
+import { readCanvasTheme, readTitleBlock, THEME_KEY, type CanvasTheme } from '../themes/blueprint-classic';
 import type {
   DeviceNodeData,
   DeviceType,
@@ -363,6 +364,12 @@ export interface AppSettings {
   orientation: 'portrait' | 'landscape';
   /** 'light' draws the diagram on white, for a document or a projector. */
   ground: 'dark' | 'light';
+  /** How the canvas is drawn: the standard look, or Blueprint Classic (a
+   *  printed network drawing on white, whatever the ground says).
+   *  Presentation only, a machine preference. */
+  canvasTheme: CanvasTheme;
+  /** Blueprint Classic's title block on the canvas. Always in its exports. */
+  blueprintTitleBlock: boolean;
   /** What the mouse wheel does on the diagram. 'zoom' (the
    *  default) zooms to the cursor and Shift+wheel scrolls; 'scroll' scrolls
    *  the way a document does, Shift sideways, and Ctrl+wheel or a pinch
@@ -2120,6 +2127,8 @@ export const useStore = create<Store>((set, get) => ({
     paper: 'fit',
     orientation: 'landscape',
     ground: 'dark',
+    canvasTheme: readCanvasTheme(),
+    blueprintTitleBlock: readTitleBlock(),
     backupFolder: null,
     sharedProjectsFolder: null,
     projectFolder: null,
@@ -5770,6 +5779,14 @@ export const useStore = create<Store>((set, get) => ({
         /* private mode — the choice lasts this session */
       }
     }
+    if (patch.canvasTheme !== undefined) {
+      try {
+        localStorage.setItem(THEME_KEY, patch.canvasTheme);
+      } catch {
+        /* private mode — the choice lasts this session */
+      }
+    }
+    if (patch.blueprintTitleBlock !== undefined) rememberView('blueprintTitleBlock', patch.blueprintTitleBlock);
     if (patch.timeFormat !== undefined) {
       try {
         localStorage.setItem('corelens.view.timeFormat', patch.timeFormat);

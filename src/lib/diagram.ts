@@ -30,7 +30,11 @@ import {
   type Ground,
   linkMarkColours,
 } from '../theme';
-import { glyphMarkup } from './glyphSvg';
+import { blueprintGlyphMarkup, glyphMarkup } from './glyphSvg';
+import {
+  BLUEPRINT, BLUEPRINT_THEME, FILE_INK, WAN_BOLT_PATH, blueprintKind, blueprintStroke,
+  type CanvasTheme, type LinkEnd,
+} from '../themes/blueprint-classic';
 import { jumpsFor, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
@@ -125,10 +129,16 @@ export interface DiagramInput {
   openFolds?: ReadonlySet<string>;
   /** Print-friendly: greys on white, whatever the ground. */
   print?: boolean;
+  /** The canvas theme, so the file is drawn as the screen is. Blueprint
+   *  Classic is drawn on white with its own art, link colours and a title
+   *  block along the foot of the sheet. */
+  theme?: CanvasTheme;
   /** Freehand ink to draw over the diagram, when it is shown. */
   ink?: InkStroke[];
   /** Injected so the output is deterministic in tests. */
   now?: Date;
+  /** Which page this is, for Blueprint Classic's title block. */
+  pageInfo?: { name: string; index: number; count: number };
   /** Wrap each object in `<g data-node="id">`, for a page that lets
    *  them be clicked. Off for files, which have no use for it. */
   tagNodes?: boolean;
@@ -321,6 +331,8 @@ function nodeMarkup(
   /** What a glyph's name stands on, for its halo: the filled shape under
    *  it, or the sheet. */
   under?: string,
+  /** Drawn in Blueprint Classic. */
+  bp = false,
 ): string {
   const { w, h } = sizeOf(n);
   const { x, y } = n.position;
@@ -329,7 +341,7 @@ function nodeMarkup(
 
   if (n.type === 'note') {
     const d = n.data as NoteNodeData;
-    const fs = d.fontSize || 12;
+    const fs = bp ? 9 : d.fontSize || 12;
     // The same Markdown reading the note itself draws from, wrapped to the
     // note's width as the note wraps it. Each line used to be cut to the
     // width instead, so most of a note of sentences was three dots.
@@ -359,7 +371,9 @@ function nodeMarkup(
       while (kept.length > 1 && textWidth(`${kept}…`, fs, last.bold) > inner - last.dx) kept = kept.slice(0, -1);
       lines[room - 1] = { ...last, text: `${kept.trimEnd()}…` };
     }
-    const ink = notePalette(d.variant ?? 'plain', 'light');
+    const ink = bp
+      ? { text: BLUEPRINT.text, background: BLUEPRINT.canvas, border: BLUEPRINT.annotation }
+      : notePalette(d.variant ?? 'plain', 'light');
     const family = fontStack(d.font);
     const face = family ? ` font-family="${family}"` : '';
     const body = lines
@@ -372,6 +386,10 @@ function nodeMarkup(
         return `<text x="${round2(x + 11 + dx)}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${face}${bold ? ' font-weight="700"' : ''}${held}>${esc(text)}</text>`;
       })
       .join('');
+    if (bp) {
+      // An annotation: a dashed outline, the colours the theme gives it.
+      return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="${ink.background}" stroke="${ink.border}" stroke-width="1" stroke-dasharray="4 3"/>${body}</g>`;
+    }
     return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${esc(d.background ?? ink.background)}" stroke="${esc(d.borderColor ?? ink.border)}" stroke-width="1.5"/>${body}</g>`;
   }
 
@@ -404,12 +422,25 @@ function nodeMarkup(
     const parts: string[] = [
       d.imageDataUrl
         ? `<image x="${cx - size / 2}" y="${iconY}" width="${size}" height="${size}" href="${esc(d.imageDataUrl)}" preserveAspectRatio="xMidYMid meet"/>`
-        : iconMarkup(d.deviceType, d.style?.iconColor ?? color, cx - size / 2, iconY, size, drawsStacked(d), solidOf(d)),
+        : bp
+          ? blueprintGlyphMarkup(d.deviceType, blueprintKind(d.deviceType, d.role, d.label), drawsStacked(d)).replace(
+              '<svg ',
+              `<svg x="${cx - size / 2}" y="${iconY}" width="${size}" height="${size}" `,
+            )
+          : iconMarkup(d.deviceType, d.style?.iconColor ?? color, cx - size / 2, iconY, size, drawsStacked(d), solidOf(d)),
     ];
     // Status beside the glyph, as on screen: a ring and a badge at the
     // bottom right for warning and down, a dot for healthy, nothing for a
     // device nobody has checked.
-    if (mark && alarm) {
+    if (mark && alarm && bp) {
+      // The theme's alarm: a square outline and a small dot at the top right,
+      // red when down; a warning keeps its own colour.
+      const ring = status === 'down' ? BLUEPRINT.alarm : mark;
+      parts.push(
+        `<rect x="${cx - size / 2 - 3}" y="${iconY - 3}" width="${size + 6}" height="${size + 6}" fill="none" stroke="${ring}" stroke-width="2"/>` +
+          `<circle cx="${cx + size / 2 + 3}" cy="${iconY - 3}" r="3" fill="${ring}"/>`,
+      );
+    } else if (mark && alarm) {
       parts.push(
         `<rect x="${cx - size / 2 - 6}" y="${iconY - 6}" width="${size + 12}" height="${size + 12}" rx="${(size + 12) / 2}" fill="none" stroke="${mark}" stroke-width="3" opacity="0.9"/>` +
           `<g><circle cx="${cx + size / 2 - 2}" cy="${iconY + size - 4}" r="7.5" fill="${mark}" stroke="${sheet.paper}" stroke-width="2"/>` +
@@ -423,7 +454,7 @@ function nodeMarkup(
     // Text may be wider than the node box, exactly as on screen.
     const textW = Math.max(w, 170);
     // The name as it is styled on the canvas.
-    const fs = textSizeOf(d.labelStyle, 12);
+    const fs = bp ? 10.5 : textSizeOf(d.labelStyle, 12);
     const at = alignedX(d.labelStyle?.align, cx, textW);
     // On as many lines as the canvas writes it on. It was cut to one, and a
     // name with its AS number or its role after it lost the end of it.
@@ -434,6 +465,12 @@ function nodeMarkup(
     const knock = halo(under ?? sheet.paper);
     const nameHalo = safeColour(d.labelStyle?.background) ? '' : knock;
     written.forEach((nameText, i) => {
+      if (bp) {
+        // Bold capitals, tight lines, a halo in the sheet's white.
+        const lineY = round2(ty + i * fs * 1.05);
+        parts.push(`<text x="${at.x}" y="${lineY}" text-anchor="${at.anchor}" fill="${BLUEPRINT.text}" font-size="${fs}" font-weight="700"${halo(BLUEPRINT.canvas)}>${esc(nameText.toUpperCase())}</text>`);
+        return;
+      }
       const lineY = round2(ty + i * fs * NAME_LINE);
       parts.push(
         labelBackground(d.labelStyle, at, lineY, nameText, fs) +
@@ -467,6 +504,16 @@ function nodeMarkup(
 
   // A section is an area, not a device: it carries its name in the corner,
   // has no health of its own, and everything else stands inside it.
+  if (d.deviceType === 'zone' && bp) {
+    // An area in the theme: a dashed boundary, no fill, its title large and
+    // bold at the bottom left.
+    const title = [boundaryChip(d), d.label].filter(Boolean).join('  ');
+    return (
+      `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${BLUEPRINT.boundary}" stroke-width="2.5" stroke-dasharray="8 6"/>` +
+      (title ? `<text x="${x + 10}" y="${y + h - 9}" fill="${BLUEPRINT.text}" font-size="14" font-weight="700">${esc(fit(title, w - 20, 14))}</text>` : '') +
+      `</g>`
+    );
+  }
   if (d.deviceType === 'zone') {
     const tint = SHEET_SECTION_TINT[sheet.ground];
     // A logical boundary leads with its chip and has its own dash.
@@ -679,6 +726,8 @@ function edgeMarkup(
   /** How far this link's label is written from its place, to lie on nothing
    *  it keeps off. */
   shift: LabelShift = { dx: 0, dy: 0 },
+  /** Drawn in Blueprint Classic. */
+  bp = false,
 ): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
   if (!geometry) return { line: '', labels: '' };
@@ -695,9 +744,23 @@ function edgeMarkup(
   const color = status === 'unknown' ? canvasPalette(sheet.ground).linkNeutral : statusColors(sheet.ground)[status];
   // A link given a colour of its own keeps it, darkened only as far as the
   // ground needs — the same rule the canvas applies.
-  const lineColor = lineColourOf(data, sheet.ground) ?? color;
   // What the link is, in the stroke, as on the canvas.
-  const stroke = strokeFor(data, status);
+  const plain = strokeFor(data, status);
+  // Blueprint Classic: by what the link joins, as the canvas strokes it.
+  const endOf = (id: string): LinkEnd => {
+    const n = nodes.get(id);
+    const d = n?.type === 'device' ? (n.data as DeviceNodeData) : null;
+    return d ? { kind: blueprintKind(d.deviceType, d.role, d.label), deviceType: d.deviceType } : { kind: null, deviceType: '' };
+  };
+  const bps = bp && data.kind !== 'leader'
+    ? blueprintStroke(data, status, endOf(e.source), endOf(e.target), FILE_INK, {
+        own: (data.colorMode === 'fixed' && data.color) || data.drawnCheck === 'unmet' ? lineColourOf(data, sheet.ground) : null,
+        warning: statusColors(sheet.ground).warning,
+        kindDash: status === 'down' ? undefined : plain.dash,
+      })
+    : null;
+  const lineColor = bps?.color ?? lineColourOf(data, sheet.ground) ?? color;
+  const stroke = bps ? { ...plain, width: bps.width, dash: bps.dash } : plain;
   const width = stroke.width;
   const dash = stroke.dash;
   const caps = capsFor(data);
@@ -742,6 +805,10 @@ function edgeMarkup(
   // link's line: the canvas has its labels in a layer above the lines, and
   // here another link's line could be drawn through one.
   const labels: string[] = [];
+  if (bps?.wan) {
+    // A carrier circuit's bolt, at the middle of its line.
+    labels.push(`<path transform="translate(${round2(geometry.labelX)} ${round2(geometry.labelY)})" d="${WAN_BOLT_PATH}" fill="${BLUEPRINT.wanBolt}" stroke="${BLUEPRINT.text}" stroke-width="1"/>`);
+  }
   // Written as the canvas writes it: the text, with a halo in the colour of
   // what it stands on, and a box only where it was given a background. Each
   // label used to be an opaque box with a border; two near each other were
@@ -872,9 +939,52 @@ export function renderDiagramSvg(input: DiagramInput): string {
   return renderInColour(input);
 }
 
+/** Blueprint Classic's sheet: its tokens in the places the export paints. */
+const BLUEPRINT_SHEET: Sheet = {
+  ground: 'light',
+  paper: BLUEPRINT.canvas,
+  ink: BLUEPRINT.text,
+  inkDim: BLUEPRINT.textMuted,
+  surface: BLUEPRINT.canvas,
+  line: BLUEPRINT.frame,
+  header: BLUEPRINT.canvas,
+  onStatus: BLUEPRINT.canvas,
+};
+/** The height of Blueprint Classic's title block. */
+const BP_TITLE_H = 40;
+
+/** Blueprint Classic's title block: one row of cells in a one-pixel grid,
+ *  labels in black, values in the theme's blue. */
+function blueprintTitleBlock(meta: ProjectMeta, y: number, width: number, page?: { name: string; index: number; count: number }): string {
+  const date = (ms: number) => (ms ? new Date(ms).toLocaleDateString() : '');
+  const cells: { label: string; value: string; w: number; centred?: boolean }[] = [
+    { label: t('blueprint.createdOn'), value: date(meta.createdAt), w: 0.12 },
+    { label: t('blueprint.createdBy'), value: meta.engineer, w: 0.14 },
+    { label: t('blueprint.lastModified'), value: date(meta.updatedAt), w: 0.12 },
+    { label: t('blueprint.customer'), value: meta.customer, w: 0.22, centred: true },
+    { label: t('blueprint.drawingTitle'), value: [meta.name, page && page.count > 1 ? page.name : ''].filter(Boolean).join(' · '), w: 0.3, centred: true },
+    { label: t('blueprint.page'), value: t('blueprint.pageOf', { page: page?.index ?? 1, pages: page?.count ?? 1 }), w: 0.1 },
+  ];
+  let x = 0;
+  const parts: string[] = [`<rect x="0.5" y="${y + 0.5}" width="${width - 1}" height="${BP_TITLE_H - 1}" fill="${BLUEPRINT.canvas}" stroke="${BLUEPRINT.text}" stroke-width="1"/>`];
+  cells.forEach((c, i) => {
+    const w = Math.round(width * c.w);
+    if (i > 0) parts.push(`<line x1="${x + 0.5}" y1="${y}" x2="${x + 0.5}" y2="${y + BP_TITLE_H}" stroke="${BLUEPRINT.text}" stroke-width="1"/>`);
+    const tx = c.centred ? x + w / 2 : x + 7;
+    const anchor = c.centred ? ' text-anchor="middle"' : '';
+    parts.push(
+      `<text x="${round2(tx)}" y="${y + 13}"${anchor} fill="${BLUEPRINT.text}" font-size="9" font-weight="700">${esc(c.label)}</text>` +
+        `<text x="${round2(tx)}" y="${y + 29}"${anchor} fill="${BLUEPRINT.meta}" font-size="11">${esc(fit(c.value, w - 12, 11))}</text>`,
+    );
+    x += w;
+  });
+  return `<g font-family="${BLUEPRINT.font}">${parts.join('')}</g>`;
+}
+
 function renderInColour(input: DiagramInput): string {
   const { meta, nodes, edges, includeTitleBlock } = input;
-  const sheet = sheetFor(input.ground ?? 'dark');
+  const bp = input.theme === BLUEPRINT_THEME;
+  const sheet = bp ? BLUEPRINT_SHEET : sheetFor(input.ground ?? 'dark');
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
   // Bounds: the on-screen sheet when the caller passes it — what you see on
@@ -912,11 +1022,16 @@ function renderInColour(input: DiagramInput): string {
     contentW = Math.max(includeTitleBlock ? 900 : 560, Math.round(maxX - minX) + PAD * 2);
     contentH = Math.max(360, Math.round(maxY - minY) + PAD * 2);
   }
-  const headerH = includeTitleBlock ? HEADER_H : 0;
-  const totalH = contentH + headerH;
+  // Blueprint Classic's title block is along the foot of the sheet, as a
+  // drawing's is; the standard one heads it.
+  const headerH = includeTitleBlock && !bp ? HEADER_H : 0;
+  const footerH = includeTitleBlock && bp ? BP_TITLE_H : 0;
+  const totalH = contentH + headerH + footerH;
 
   const subtitle = [meta.customer, meta.site, meta.ticket, meta.engineer].filter(Boolean).join('  ·  ');
-  const header = includeTitleBlock
+  const header = footerH
+    ? blueprintTitleBlock(meta, headerH + contentH, contentW, input.pageInfo)
+    : includeTitleBlock
     ? `<g font-family="ui-sans-serif, Segoe UI, sans-serif">
     <rect x="0" y="0" width="${contentW}" height="${HEADER_H}" fill="${sheet.header}"/>
     <text x="18" y="30" fill="${sheet.ink}" font-size="18" font-weight="600">${esc(meta.name)}</text>
@@ -961,7 +1076,7 @@ function renderInColour(input: DiagramInput): string {
   const draw = (n: TopoNode) => {
     const fill = fills.get(n.id);
     const on = fill ? labelInkOn(fill) : null;
-    const markup = tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined));
+    const markup = tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined, bp));
     return drawn && n.type === 'device' && !litNodes.has(n.id) ? faded(markup) : markup;
   };
   const under = nodes
@@ -1041,7 +1156,7 @@ function renderInColour(input: DiagramInput): string {
   // A folded line is lit when any link it stands for is.
   const isLit = (e: TopoEdge) => (foldOf.get(e.id)?.members ?? [e.id]).some((m) => litEdges.has(m));
   const links = drawnEdges.map((e) =>
-    edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id)),
+    edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id), bp),
   );
   const body =
     under.map(({ n }) => draw(n)).join('') +
@@ -1083,7 +1198,7 @@ function renderInColour(input: DiagramInput): string {
 
   if (placed) {
     return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${placed.width}" height="${placed.height}" viewBox="0 0 ${placed.width} ${placed.height}" font-family="ui-sans-serif, Segoe UI, Roboto, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${placed.width}" height="${placed.height}" viewBox="0 0 ${placed.width} ${placed.height}" font-family="${bp ? BLUEPRINT.font : 'ui-sans-serif, Segoe UI, Roboto, sans-serif'}">
   <rect width="100%" height="100%" fill="${sheet.paper}"/>
   <g transform="translate(${round2(placed.x)}, ${round2(placed.y)}) scale(${round4(placed.scale)})">
 ${drawing}
@@ -1092,7 +1207,7 @@ ${drawing}
   }
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${contentW}" height="${totalH}" viewBox="0 0 ${contentW} ${totalH}" font-family="ui-sans-serif, Segoe UI, Roboto, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${contentW}" height="${totalH}" viewBox="0 0 ${contentW} ${totalH}" font-family="${bp ? BLUEPRINT.font : 'ui-sans-serif, Segoe UI, Roboto, sans-serif'}">
   <rect width="100%" height="100%" fill="${sheet.paper}"/>
 ${drawing}
 </svg>`;
