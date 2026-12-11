@@ -39,6 +39,10 @@ const OPT_NAWS: u8 = 31;
 ///
 /// Returns the text with all commands removed, the bytes to write back, and
 /// any trailing partial command to carry into the next read.
+///
+/// A bare carriage return travels as CR NUL (RFC 854); the NUL is taken
+/// out, and a carriage return that ends the input is carried into the next
+/// read with the rest, so its NUL is taken out wherever the read ends.
 pub fn negotiate(input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     negotiate_with(input, false)
 }
@@ -50,13 +54,22 @@ pub fn negotiate_with(input: &[u8], window: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>)
     let mut text = Vec::new();
     let mut reply = Vec::new();
     let mut i = 0;
+    // Whether the last byte of text was a carriage return.
+    let mut after_cr = false;
 
     while i < input.len() {
         if input[i] != IAC {
-            text.push(input[i]);
+            match input[i] {
+                // Its NUL may be in the next read.
+                b'\r' if i + 1 == input.len() => return (text, reply, vec![b'\r']),
+                0 if after_cr => {}
+                b => text.push(b),
+            }
+            after_cr = input[i] == b'\r';
             i += 1;
             continue;
         }
+        after_cr = false;
         // A command needs at least one more byte to say what it is.
         if i + 1 >= input.len() {
             return (text, reply, input[i..].to_vec());
@@ -905,6 +918,34 @@ mod tests {
     fn a_doubled_iac_is_data() {
         let (text, _, _) = negotiate(&[b'a', IAC, IAC, b'b']);
         assert_eq!(text, vec![b'a', IAC, b'b']);
+    }
+
+    /// A bare carriage return travels as CR NUL (RFC 854). The NUL is not
+    /// text: left in, a prompt redrawn after it starts with a NUL and a
+    /// pattern anchored at the line's start never finds it.
+    #[test]
+    fn the_nul_after_a_carriage_return_is_not_text() {
+        let (text, reply, partial) = negotiate(b"\r\0router#");
+        assert_eq!(text, b"\rrouter#");
+        assert!(reply.is_empty());
+        assert!(partial.is_empty());
+        // A NUL anywhere else is the device's to send.
+        let (text, _, _) = negotiate(b"a\0b\r\n\0c");
+        assert_eq!(text, b"a\0b\r\n\0c");
+    }
+
+    /// The carriage return at the end of one read and its NUL at the start
+    /// of the next: the return is carried over, and the NUL still goes.
+    #[test]
+    fn a_cr_nul_split_between_two_reads_loses_its_nul() {
+        let (text, _, partial) = negotiate(b"line one\r");
+        assert_eq!(text, b"line one");
+        assert_eq!(partial, b"\r");
+        let mut next = partial;
+        next.extend_from_slice(b"\0router#");
+        let (text, _, partial) = negotiate(&next);
+        assert_eq!(text, b"\rrouter#");
+        assert!(partial.is_empty());
     }
 
     #[test]
