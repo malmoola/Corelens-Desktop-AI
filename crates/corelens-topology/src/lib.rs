@@ -45,6 +45,7 @@ pub mod lastresort;
 pub mod links;
 pub mod model;
 pub mod stp;
+pub mod unreached;
 
 pub use model::*;
 

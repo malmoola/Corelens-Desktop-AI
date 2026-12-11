@@ -290,7 +290,8 @@ pub fn discovery_tables(conn: &Connection) -> rusqlite::Result<()> {
             plan_only INTEGER NOT NULL DEFAULT 0,
             diagnostic_dir TEXT,
             source TEXT NOT NULL DEFAULT 'live',
-            left_out TEXT
+            left_out TEXT,
+            scope TEXT
         );
         CREATE INDEX IF NOT EXISTS collection_runs_project ON collection_runs (project_id, started_ms);
 
@@ -625,6 +626,22 @@ pub fn run_columns(conn: &Connection) -> rusqlite::Result<()> {
     if !have.iter().any(|c| c == "left_out") {
         conn.execute("ALTER TABLE collection_runs ADD COLUMN left_out TEXT", [])?;
     }
+    // What a live run was pointed at, so it can be collected again.
+    if !have.iter().any(|c| c == "scope") {
+        conn.execute("ALTER TABLE collection_runs ADD COLUMN scope TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// Stamps a run with what it was pointed at: the targets, limits, subnets
+/// and saved logins by vault id. Never a secret: the collection's input
+/// carries none.
+pub fn set_scope(conn: &Connection, run_id: &str, scope: &impl Serialize) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(scope).unwrap_or_else(|_| "null".into());
+    conn.execute(
+        "UPDATE collection_runs SET scope = ?2 WHERE id = ?1",
+        params![run_id, json],
+    )?;
     Ok(())
 }
 
@@ -646,6 +663,12 @@ pub struct LeftOut {
     pub device_limit: Option<usize>,
     #[serde(default)]
     pub not_followed: Vec<NotFollowed>,
+    /// What the run's tables named and nothing follows: routing
+    /// neighbours, ARP entries with a network maker's MAC, routed networks
+    /// no subnet of the run covers. Worked out when the topology is built,
+    /// not kept with the run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<corelens_topology::unreached::Unreached>,
 }
 
 pub fn set_left_out(conn: &Connection, run_id: &str, left: &LeftOut) -> rusqlite::Result<()> {
@@ -750,6 +773,9 @@ pub struct RunSummary {
     pub diagnostic_dir: Option<String>,
     pub source: String,
     pub devices: i64,
+    /// What a live run was pointed at, as `RunScope` in collection.rs
+    /// writes it; none for an import or a run from before it was kept.
+    pub scope: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -849,7 +875,7 @@ pub fn finish_run(conn: &Connection, id: &str, status: &str) -> rusqlite::Result
 pub fn list_runs(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<RunSummary>> {
     let mut stmt = conn.prepare(
         "SELECT r.id, r.project_id, r.seed, r.started_ms, r.finished_ms, r.status, r.plan_only, r.diagnostic_dir, r.source,
-                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id)
+                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id), r.scope
          FROM collection_runs r WHERE r.project_id = ?1 ORDER BY r.started_ms DESC",
     )?;
     let rows = stmt.query_map(params![project_id], |r| {
@@ -864,6 +890,10 @@ pub fn list_runs(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<Ru
             diagnostic_dir: r.get(7)?,
             source: r.get(8)?,
             devices: r.get(9)?,
+            scope: r
+                .get::<_, Option<String>>(10)?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .filter(|v: &serde_json::Value| v.is_object()),
         })
     })?;
     rows.collect()

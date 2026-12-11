@@ -2072,6 +2072,7 @@ mod tests {
                     address: "192.0.2.2".into(),
                     reason: "the limit of 1 device was reached".into(),
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2242,6 +2243,7 @@ mod tests {
                     address: "192.0.2.2".into(),
                     reason: "the limit of 1 device was reached".into(),
                 }],
+                ..Default::default()
             },
         )
         .unwrap();

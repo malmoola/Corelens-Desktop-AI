@@ -20,7 +20,7 @@ use corelens_discover::snmp::{AuthKind, PrivKind, SnmpAuth};
 use corelens_discover::ssh::{Credentials, Secret, SshOptions};
 use corelens_discover::types::{AddressPreference, DeviceClass};
 use corelens_probe::sweep::parse_cidr;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::commands::AppState;
@@ -142,7 +142,7 @@ fn yes() -> bool {
 
 /// A saved credential bound to a device, a subnet or a vendor.
 /// Only the vault id travels; the secret is opened inside Rust.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BindingInput {
     /// "device", "subnet" or "vendor".
