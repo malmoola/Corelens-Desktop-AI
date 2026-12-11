@@ -81,6 +81,9 @@ function AskAiButton({ onOpen }: { onOpen: () => void }) {
         if (e.button !== 0) return;
         const r = e.currentTarget.getBoundingClientRect();
         press.current = { x: e.clientX, y: e.clientY, from: { x: r.left, y: r.top }, moved: false };
+        // Held from the press, so a quick drag whose first move already
+        // leaves the button still reaches it.
+        e.currentTarget.setPointerCapture?.(e.pointerId);
       }}
       onPointerMove={(e) => {
         const p = press.current;
@@ -91,7 +94,6 @@ function AskAiButton({ onOpen }: { onOpen: () => void }) {
         if (!p.moved) {
           p.moved = true;
           setDragging(true);
-          e.currentTarget.setPointerCapture?.(e.pointerId);
         }
         setKept(clampButton({ x: p.from.x + dx, y: p.from.y + dy }, size, view));
       }}

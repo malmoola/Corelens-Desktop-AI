@@ -432,7 +432,8 @@ check("a switch's faceplate carries uplinks and a status light, and no copper-po
 check("a firewall's carries its lights, and no copper-port squares", (await item("fw").locator(".cv-fascia.is-leds").count()) === 1 && (await item("fw").locator(".cv-fascia.is-ports").count()) === 0);
 {
   // The room the ports took is the name's: a long name shows in full where it fits.
-  const long = "access-01.lab.example.net";
+  // About 125 px of text: more than the label had beside the port squares, less than it has now.
+  const long = "access-01.example.net";
   await st((label) => window.__cvStore.getState().updateNodeData("sw3", { label }), long);
   await settle(page);
   const label = item("sw3").locator(".cv-rack-item-label");
