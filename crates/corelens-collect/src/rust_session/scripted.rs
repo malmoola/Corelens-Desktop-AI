@@ -344,6 +344,9 @@ fn live_on<L: Link>(spec: Value, console: L) -> Live<L> {
         last_heard: Instant::now(),
         paged_unasked: false,
         refused_steps: Vec::new(),
+        seen_prompt: None,
+        expect_change: false,
+        prompt_changes: Vec::new(),
     }
 }
 
@@ -1884,5 +1887,519 @@ fn every_catalog_s_closing_steps_are_inside_the_session_vocabulary() {
     assert!(
         refused.is_empty(),
         "closing steps the session-step vocabulary refuses: {refused:?}"
+    );
+}
+
+// ------------------------------------------- patience: the echo and the reply
+
+/// A device on the test's clock (a paused one): each write is answered
+/// with the chunks scripted for it, each after its delay from the one
+/// before, and nothing once the script runs out. When each write was made
+/// is kept.
+struct Timed {
+    answers: VecDeque<Vec<(Duration, Vec<u8>)>>,
+    due: VecDeque<Stamped>,
+    writes: Arc<Mutex<Vec<Stamped>>>,
+}
+
+/// Bytes and the moment they were sent or are due.
+type Stamped = (Instant, Vec<u8>);
+
+impl Timed {
+    /// Per write, its chunks as (milliseconds after the one before, bytes).
+    fn new(answers: Vec<Vec<(u64, Vec<u8>)>>) -> Timed {
+        Timed {
+            answers: answers
+                .into_iter()
+                .map(|a| {
+                    a.into_iter()
+                        .map(|(ms, b)| (Duration::from_millis(ms), b))
+                        .collect()
+                })
+                .collect(),
+            due: VecDeque::new(),
+            writes: Arc::default(),
+        }
+    }
+}
+
+impl Link for Timed {
+    async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let now = Instant::now();
+        self.writes.lock().unwrap().push((now, bytes.to_vec()));
+        let mut at = now;
+        for (delay, chunk) in self.answers.pop_front().unwrap_or_default() {
+            at += delay;
+            let i = self.due.iter().take_while(|(t, _)| *t <= at).count();
+            self.due.insert(i, (at, chunk));
+        }
+        Ok(())
+    }
+
+    async fn next_bytes(&mut self, wait: Duration) -> Received {
+        let until = Instant::now() + wait;
+        match self.due.front() {
+            Some((at, _)) if *at <= until => {
+                tokio::time::sleep_until(*at).await;
+                Received::Data(self.due.pop_front().unwrap().1)
+            }
+            _ => {
+                tokio::time::sleep_until(until).await;
+                Received::Quiet
+            }
+        }
+    }
+
+    async fn close(self) {}
+}
+
+/// A log message printed in the middle of the echo: the device redraws
+/// the rest of the line after it, so the command never appears as one
+/// unbroken run. Its characters all came, in order; the command is run.
+#[tokio::test]
+async fn an_echo_broken_by_a_log_message_still_lets_the_command_run() {
+    let cmd = "show ip ospf interface brief";
+    let link = Replay::new(&[
+        &[b"sh\r\n*Mar  1 00:00:01.123: %LINK-3-UPDOWN: Interface Gi1/0/2, changed state to up\r\now ip ospf interface brief"],
+        &[b"\r\nInterface    PID   Area\r\nGi1/0/1      1     0\r\nSW1#"],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(ios(), link);
+    let (out, _) = l
+        .send(&allowed(cmd), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "Interface    PID   Area\nGi1/0/1      1     0");
+    assert_eq!(written.lock().unwrap().len(), 2);
+}
+
+/// An echo matched only loosely is taken once two seconds have passed
+/// with nothing more coming, not at once: a device still drawing the echo
+/// is given the time to finish it.
+#[tokio::test(start_paused = true)]
+async fn a_loose_echo_is_taken_only_after_two_seconds() {
+    let cmd = "show ip ospf interface brief";
+    let link = Timed::new(vec![
+        vec![(
+            0,
+            b"sh\r\n%LINK-3-UPDOWN: Gi1/0/2 up\r\now ip ospf interface brief".to_vec(),
+        )],
+        vec![(0, b"\r\nGi1/0/1  1  0\r\nSW1#".to_vec())],
+    ]);
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(ios(), link);
+    let started = Instant::now();
+    let (out, _) = l
+        .send(&allowed(cmd), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "Gi1/0/1  1  0");
+    let line_end = writes.lock().unwrap()[1].0 - started;
+    assert!(
+        line_end >= Duration::from_secs(2) && line_end < Duration::from_secs(3),
+        "{line_end:?}"
+    );
+}
+
+/// A command that is never echoed is given up on within ten seconds,
+/// however long the command itself may take: what has not echoed has not
+/// been taken.
+#[tokio::test(start_paused = true)]
+async fn an_echo_that_never_comes_is_given_up_on_within_ten_seconds() {
+    let mut l = live_on(ios(), Timed::new(vec![]));
+    let started = Instant::now();
+    let s = stall_of(
+        l.send(
+            &allowed("show running-config"),
+            Duration::from_secs(120),
+            &[],
+        )
+        .await
+        .unwrap_err(),
+    );
+    assert_eq!(s.phase, "echo");
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(10) && took < Duration::from_secs(11),
+        "{took:?}"
+    );
+}
+
+/// The reply of a command `n` lines long, one line every five seconds
+/// after the echo, the prompt five seconds after the last.
+fn slow_reply(cmd: &str, n: usize, prompt: bool) -> Timed {
+    let mut chunks: Vec<(u64, Vec<u8>)> = (0..n)
+        .map(|i| (5000, format!("\r\nGi1/0/{i}  up").into_bytes()))
+        .collect();
+    if prompt {
+        chunks.push((5000, b"\r\nSW1#".to_vec()));
+    }
+    Timed::new(vec![vec![(0, cmd.as_bytes().to_vec())], chunks])
+}
+
+/// A device that keeps sending, a line every five seconds for fifty, then
+/// its prompt: the command's thirty seconds are how long nothing may
+/// arrive, not how long the reply may take.
+#[tokio::test(start_paused = true)]
+async fn a_reply_still_arriving_is_not_cut_at_the_command_s_wait() {
+    let cmd = "show interfaces status";
+    let mut l = live_on(ios(), slow_reply(cmd, 10, true));
+    let started = Instant::now();
+    let (out, _) = l
+        .send(&allowed(cmd), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out.lines().count(), 10, "{out}");
+    assert!(out.ends_with("Gi1/0/9  up"), "{out}");
+    assert!(started.elapsed() >= Duration::from_secs(55));
+}
+
+/// A device that echoes and then sends nothing times out once the
+/// command's wait has passed in silence.
+#[tokio::test(start_paused = true)]
+async fn a_device_silent_after_the_echo_times_out_at_the_idle_limit() {
+    let cmd = "show interfaces status";
+    let mut l = live_on(ios(), slow_reply(cmd, 0, false));
+    let started = Instant::now();
+    let s = stall_of(
+        l.send(&allowed(cmd), Duration::from_secs(30), &[])
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(s.phase, "prompt");
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(30) && took < Duration::from_secs(31),
+        "{took:?}"
+    );
+}
+
+/// A reply that never ends (a pager drawing itself again and again) stops
+/// at the overall limit, three times the command's wait, and says that
+/// was the limit it reached.
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_never_ends_stops_at_the_overall_limit() {
+    let cmd = "show interfaces status";
+    let mut l = live_on(ios(), slow_reply(cmd, 1000, false));
+    let started = Instant::now();
+    let s = stall_of(
+        l.send(&allowed(cmd), Duration::from_secs(30), &[])
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(s.phase, "overall");
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(90) && took < Duration::from_secs(91),
+        "{took:?}"
+    );
+    assert!(l.stall_record(&s)["tail"]
+        .as_str()
+        .unwrap()
+        .ends_with("  up"));
+}
+
+// ------------------------------------------------ the prompt seen at open
+
+/// A line shaped like a prompt in the middle of a reply (a banner quoting
+/// another device's prompt) neither ends the reply nor is taken out of it,
+/// once the session knows its own prompt: whether the reply arrives in
+/// one piece or a packet ends just after that line.
+#[tokio::test]
+async fn a_prompt_shaped_line_inside_a_reply_does_not_end_it() {
+    let split: &[&[u8]] = &[
+        b"\r\nbanner motd ^C\r\ncore-1#\r\n",
+        b"^C\r\nend\r\nedge-9#",
+    ];
+    let whole: &[&[u8]] = &[b"\r\nbanner motd ^C\r\ncore-1#\r\n^C\r\nend\r\nedge-9#"];
+    for (answer_more, reply) in [(false, split), (false, whole), (true, split)] {
+        let link = Replay::new(&[&[b"\r\nedge-9#"], &[b"show running-config"], reply]);
+        let mut spec = ios();
+        spec["paging"] = json!({"answer_more": answer_more});
+        let mut l = live_on(spec, link);
+        assert_eq!(l.get_prompt().await.unwrap(), "edge-9#");
+        let (out, _) = l
+            .send(
+                &allowed("show running-config"),
+                Duration::from_secs(30),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "banner motd ^C\ncore-1#\n^C\nend",
+            "paged {answer_more}, {} chunks",
+            reply.len()
+        );
+    }
+}
+
+/// A message the device printed just after its own prompt, read in the
+/// same chunk (a log line on a session that shows them): the prompt was
+/// drawn, so the reply ends once nothing more comes, read as the sidecar
+/// reads it, rather than waiting out the command's whole wait. The
+/// session's prompt stays what it was.
+#[tokio::test]
+async fn a_message_just_after_the_session_s_own_prompt_still_ends_the_reply() {
+    let link = Replay::new(&[
+        &[b"\r\nSW1#"],
+        &[b"show version"],
+        &[b"\r\nVersion 1.0\r\nSW1#\r\n%SYS-5-CONFIG_I: Configured from console by vty0\r\n"],
+        &[b"show clock"],
+        &[b"\r\n12:00\r\nSW1#"],
+    ]);
+    let mut l = live_on(ios(), link);
+    l.get_prompt().await.unwrap();
+    let (out, _) = l
+        .send(&allowed("show version"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Version 1.0\n\n%SYS-5-CONFIG_I: Configured from console by vty0"
+    );
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+    assert_eq!(l.changes_said(), None);
+    let (out, _) = l
+        .send(&allowed("show clock"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "12:00");
+}
+
+/// A blank prompt is never the session's: every reply would end on it.
+#[test]
+fn a_blank_prompt_is_never_taken_as_the_session_s() {
+    let mut l = live_on(ios(), Replay::new(&[]));
+    l.adopt(" \n".into(), true);
+    assert_eq!(l.seen_prompt, None);
+    l.adopt("SW1#".into(), false);
+    l.adopt(String::new(), true);
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+    assert_eq!(l.changes_said(), None);
+}
+
+/// A prompt that changes under a command (the device renamed, a
+/// privilege dropped) ends the reply once nothing more comes, is the
+/// session's prompt from then on, and is said: the commands after it run.
+#[tokio::test]
+async fn a_prompt_that_changes_under_a_command_is_learned_and_said() {
+    let link = Replay::new(&[
+        &[b"\r\nedge-9#"],
+        &[b"show version"],
+        &[b"\r\nVersion 1.0\r\nedge-10#"],
+        &[b"show clock"],
+        &[b"\r\n12:00:00.000 UTC Mon Jan 1 2024\r\nedge-10#"],
+    ]);
+    let mut l = live_on(ios(), link);
+    l.get_prompt().await.unwrap();
+    let (out, _) = l
+        .send(&allowed("show version"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "Version 1.0");
+    assert_eq!(
+        l.changes_said(),
+        Some(json!([{"from": "edge-9#", "to": "edge-10#"}]))
+    );
+    assert_eq!(l.seen_prompt.as_deref(), Some("edge-10#"));
+    let (out, _) = l
+        .send(&allowed("show clock"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "12:00:00.000 UTC Mon Jan 1 2024");
+    assert_eq!(l.changes_said(), None, "said once");
+}
+
+/// A reply that ends on a line only shaped like the prompt waits a moment
+/// for more before it is taken as whole; one that ends on the session's
+/// own prompt is taken at once.
+#[tokio::test(start_paused = true)]
+async fn only_a_prompt_that_is_not_the_session_s_own_waits_for_more() {
+    let link = Timed::new(vec![
+        vec![(0, b"\r\nedge-9#".to_vec())],
+        vec![(0, b"show version".to_vec())],
+        vec![(0, b"\r\nVersion 1.0\r\nedge-9#".to_vec())],
+        vec![(0, b"show clock".to_vec())],
+        vec![(0, b"\r\n12:00\r\nedge-10#".to_vec())],
+    ]);
+    let mut l = live_on(ios(), link);
+    l.get_prompt().await.unwrap();
+    let started = Instant::now();
+    l.send(&allowed("show version"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let (out, _) = l
+        .send(&allowed("show clock"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "12:00");
+    let took = started.elapsed();
+    assert!(
+        took >= PROMPT_SETTLE && took < PROMPT_SETTLE + Duration::from_millis(100),
+        "{took:?}"
+    );
+}
+
+/// A context step that changes the prompt, where the catalog asks for no
+/// prompt after it: the step ends on the new prompt, which is the
+/// session's from then on, so the commands after it end at once on it.
+/// An expected change is not said as one.
+#[tokio::test]
+async fn a_context_step_that_changes_the_prompt_leaves_the_session_on_the_new_one() {
+    let mut spec = asa();
+    spec["contexts"]["reprompt"] = json!(false);
+    let console = asa_console().reply("show version", "Cisco Adaptive Security Appliance");
+    let mut l = live(spec, console);
+    l.prepare().await.unwrap();
+    assert_eq!(l.get_prompt().await.unwrap(), "ASA#");
+    l.switch(Some("CUST-A")).await.unwrap();
+    assert_eq!(l.seen_prompt.as_deref(), Some("ASA/CUST-A#"));
+    let (out, _) = l
+        .send(&allowed("show version"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "Cisco Adaptive Security Appliance");
+    l.switch(None).await.unwrap();
+    assert_eq!(l.seen_prompt.as_deref(), Some("ASA#"));
+    assert_eq!(l.changes_said(), None);
+}
+
+// ------------------------------------------- carrying on after a timeout
+
+/// The writes and answers of a session whose prompt is `SW1#`: the prompt
+/// found, then `cmd` echoed and its line end answered with nothing, then
+/// two line ends answered with `first` and `second`, then `show version`.
+fn stalls_then(first: &[u8], second: &[u8]) -> Replay {
+    let cmd: &[u8] = b"show ip ospf interface brief";
+    Replay::new(&[
+        &[b"\r\nSW1#"],
+        &[cmd],
+        &[],
+        &[first],
+        &[second],
+        &[b"show version"],
+        &[b"\r\nVersion 1.0\r\nSW1#"],
+    ])
+}
+
+async fn stall_ospf<L: Link>(l: &mut Live<L>) -> Stalled {
+    l.get_prompt().await.unwrap();
+    stall_of(
+        l.send(
+            &allowed("show ip ospf interface brief"),
+            Duration::from_secs(30),
+            &[],
+        )
+        .await
+        .unwrap_err(),
+    )
+}
+
+/// A command that timed out in silence, on a session that answers a line
+/// end with its prompt, and a second with its prompt and nothing else:
+/// the session carries on, and the next command runs on it.
+#[tokio::test]
+async fn a_session_that_answers_after_a_timeout_carries_on() {
+    for first in [
+        &b"\r\nSW1#"[..],
+        // What was left of the stalled reply, then its prompt.
+        b"\r\nGi1/0/1   1   0   192.0.2.1/30\r\nSW1#",
+    ] {
+        let link = stalls_then(first, b"\r\nSW1#");
+        let written = Arc::clone(&link.written);
+        let mut l = live_on(ios(), link);
+        let s = stall_ospf(&mut l).await;
+        assert_eq!(s.phase, "prompt");
+        assert!(l.carries_on_after(&s).await);
+        let (out, _) = l
+            .send(&allowed("show version"), Duration::from_secs(30), &[])
+            .await
+            .unwrap();
+        assert_eq!(out, "Version 1.0");
+        // Only line ends were sent to bring it back.
+        let w = written.lock().unwrap();
+        assert_eq!(w[3], b"\n");
+        assert_eq!(w[4], b"\n");
+    }
+}
+
+/// Anything before the second prompt (output still arriving), or no
+/// second prompt at all, and the session is closed as before.
+#[tokio::test]
+async fn a_session_still_sending_after_a_timeout_does_not_carry_on() {
+    let link = stalls_then(b"\r\nSW1#", b"\r\nGi1/0/2   1   0\r\nSW1#");
+    let mut l = live_on(ios(), link);
+    let s = stall_ospf(&mut l).await;
+    assert!(!l.carries_on_after(&s).await);
+
+    let link = stalls_then(b"\r\nSW1#", b"");
+    let mut l = live_on(ios(), link);
+    let s = stall_ospf(&mut l).await;
+    assert!(!l.carries_on_after(&s).await);
+}
+
+/// Nothing is sent to carry on where the session's own prompt is not
+/// known, nor after a stall that was not a silence after the line end.
+#[tokio::test]
+async fn carrying_on_is_tried_only_after_a_silence_on_a_known_prompt() {
+    let cmd = "show ip ospf interface brief";
+    let link = Replay::new(&[&[cmd.as_bytes()], &[]]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(&allowed(cmd), Duration::from_secs(30), &[])
+            .await
+            .unwrap_err(),
+    );
+    assert!(!l.carries_on_after(&s).await);
+    assert_eq!(written.lock().unwrap().len(), 2, "nothing more was sent");
+
+    let link = Replay::new(&[&[b"\r\nSW1#"], &[b"\r\n% Session idle"]]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(ios(), link);
+    l.get_prompt().await.unwrap();
+    let s = stall_of(
+        l.send(&allowed(cmd), Duration::from_secs(30), &[])
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(s.phase, "echo");
+    assert!(!l.carries_on_after(&s).await);
+    assert_eq!(written.lock().unwrap().len(), 2, "nothing more was sent");
+}
+
+/// A device that never answers the line ends is given up on within ten
+/// seconds, and the session is closed as before.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_never_answers_after_a_timeout_is_given_up_within_ten_seconds() {
+    let mut l = live_on(ios(), Wedged);
+    l.seen_prompt = Some("SW1#".into());
+    let s = Stalled::new("no prompt".into());
+    let started = Instant::now();
+    assert!(!l.carries_on_after(&s).await);
+    assert!(
+        started.elapsed() <= CARRY_ON_WAIT,
+        "{:?}",
+        started.elapsed()
+    );
+
+    // One that answers the first line end and then stays silent.
+    let link = Timed::new(vec![vec![(0, b"\r\nSW1#".to_vec())]]);
+    let mut l = live_on(ios(), link);
+    l.seen_prompt = Some("SW1#".into());
+    let started = Instant::now();
+    assert!(!l.carries_on_after(&s).await);
+    assert!(
+        started.elapsed() <= CARRY_ON_WAIT,
+        "{:?}",
+        started.elapsed()
     );
 }

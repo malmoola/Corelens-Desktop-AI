@@ -12,8 +12,14 @@ describe('reasonFor', () => {
   });
 
   it('names every code the collector reports', () => {
-    for (const code of ['auth', 'host_key', 'timeout', 'connection', 'unrecognised', 'sidecar', 'store']) {
+    for (const code of ['auth', 'host_key', 'timeout', 'connection', 'unrecognised', 'sidecar', 'store', 'budget']) {
       expect(reasonFor(code)).not.toBe(t('discover.failure.other', { code }));
     }
+  });
+
+  it('says a device out of time ran out of what Give up after allows, and that what it answered is kept', () => {
+    expect(reasonFor('budget')).toContain('Give up after');
+    expect(reasonFor('budget')).toContain('kept');
+    expect(reasonFor('budget')).not.toBe(reasonFor('timeout'));
   });
 });

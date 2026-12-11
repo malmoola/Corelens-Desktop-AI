@@ -99,7 +99,7 @@ export const backupInput = (input: object) => {
 /** `CollectionInput` in `src-tauri/src/collection.rs`. */
 export const collectionInput = (o: object) => {
   const i = o as Obj;
-  const out = pickAll(i, ['projectId', 'targets', 'port', 'osHint', 'roleOverride', 'planOnly', 'lightOnly', 'credentialId', 'keepDiagnostic', 'askAgain', 'loginClasses', 'transport', 'hopThrough', 'connectTimeoutSecs', 'authTimeoutSecs', 'apiCredentialId', 'fmcHost', 'snmpCredentialId', 'follow', 'fallbackCredentialIds', 'scanSubnets', 'legacySshHosts', 'sessionShadow', 'sessionEngineOverride']);
+  const out = pickAll(i, ['projectId', 'targets', 'port', 'osHint', 'roleOverride', 'planOnly', 'lightOnly', 'credentialId', 'keepDiagnostic', 'askAgain', 'loginClasses', 'transport', 'hopThrough', 'connectTimeoutSecs', 'authTimeoutSecs', 'apiCredentialId', 'fmcHost', 'snmpCredentialId', 'follow', 'fallbackCredentialIds', 'scanSubnets', 'legacySshHosts', 'sessionShadow', 'sessionEngineOverride', 'secondFactor', 'atOnce', 'perHostTimeoutSecs', 'retries']);
   // How far to follow neighbours.
   if (i.follow && typeof i.follow === 'object') out.follow = pickAll(i.follow, ['maxHops', 'maxDevices', 'subnetLimit', 'followAnywhere']);
   // The saved-login rules: ids, never what a login holds.
@@ -134,6 +134,12 @@ export const saveCredential = (c: object) => pickAll(c, ['id', 'label', 'kind', 
 
 /** `Check` in `corelens-discover/src/checks.rs`. */
 export const backupCheck = (c: object) => pickAll(c, ['id', 'name', 'command', 'expect', 'pattern', 'ignoreCase', 'block', 'severity', 'roles']);
+
+/** `BaselineInput` in `src-tauri/src/baselines.rs`. */
+export const baselineInput = (b: object) => pickAll(b, ['id', 'name', 'groupKind', 'groupValue', 'ignore', 'text']);
+
+/** `DeviceKeys` in `corelens-discover/src/baseline.rs`: what the diagram says of one device. */
+export const deviceKeys = (k: object) => pickAll(k, ['site', 'role', 'vendor', 'tags']);
 
 /** Shape Data rows: `VisioDatum`. Absent stays absent. */
 const visioData = (o: Obj) => (Array.isArray(o.data) ? { data: (o.data as unknown[]).map((r) => pickAll(r, ['label', 'value'])) } : {});

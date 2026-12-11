@@ -38,6 +38,10 @@
   ],
   "sessionShadow": true,
   "sessionEngineOverride": "rust",
+  "secondFactor": true,
+  "atOnce": 8,
+  "perHostTimeoutSecs": 300,
+  "retries": 1,
   "bindings": [
     {
       "scope": "subnet",

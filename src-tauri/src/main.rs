@@ -30,6 +30,7 @@ mod sim_tests {
 }
 mod ai;
 mod asbuilt;
+mod baselines;
 mod cite;
 mod collection;
 mod collection_db;
@@ -52,6 +53,7 @@ mod query;
 mod sandbox_check;
 mod session_shadow;
 mod shared;
+mod sweep_store;
 mod terminal;
 mod timetravel;
 mod updater;
@@ -525,6 +527,8 @@ fn main() {
             commands::session_summary,
             commands::list_crawl_runs,
             commands::crawl_run_result,
+            sweep_store::list_sweep_runs,
+            sweep_store::sweep_run_hosts,
             commands::job_list,
             commands::job_cancel,
             commands::crawl_timeline,
@@ -712,6 +716,12 @@ fn main() {
             discovery::list_device_captures,
             discovery::device_capture_history,
             discovery::read_capture,
+            discovery::search_backups,
+            baselines::list_baselines,
+            baselines::save_baseline,
+            baselines::delete_baseline,
+            baselines::baseline_from_capture,
+            baselines::judge_baselines,
             discovery::diff_captures,
             discovery::list_backup_runs,
             discovery::compare_backup_runs,

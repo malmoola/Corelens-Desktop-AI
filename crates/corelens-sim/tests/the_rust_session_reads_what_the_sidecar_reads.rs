@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use corelens_catalog::{load_dir, Catalog};
 use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target};
-use corelens_collect::rust_session::RustStart;
+use corelens_collect::rust_session::{prompt_pattern, text, Patterns, RustStart};
 use corelens_collect::session::{CollectorSession, StartSession};
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 use corelens_sim::{Network, Platform, Simulator};
@@ -92,6 +92,44 @@ fn shape(run: &DeviceRun) -> (Option<String>, Option<String>, Option<String>, Ve
         run.identified_by.clone(),
         steps,
     )
+}
+
+/// The text the Rust engine read for `run`, as the sidecar reads it.
+/// scrapli takes every line the session's prompt pattern matches out of a
+/// reply; the Rust engine, knowing the prompt it saw, takes out only the
+/// prompt at the end, so lines of the reply's own shaped like a prompt
+/// (Onyx's `##` lines in its configuration) stay in. Those lines taken
+/// out too, the two engines' texts are the same.
+fn as_the_sidecar_reads(catalogs: &[Catalog], run: &DeviceRun, raw: &str) -> String {
+    let Some(os) = run.os.as_deref() else {
+        return raw.to_string();
+    };
+    let Some(catalog) = catalogs
+        .iter()
+        .find(|c| c.os == os || c.session.variants.iter().any(|v| v.os == os))
+    else {
+        return raw.to_string();
+    };
+    let (_, spec) = catalog.session_spec_as(os);
+    let prompt = Patterns::default()
+        .get("mi", &prompt_pattern(&spec))
+        .expect("the catalog's prompt compiles");
+    text::processed(raw.as_bytes(), Some(&prompt))
+}
+
+/// The Rust engine's text for a step is the sidecar's, or holds more only
+/// in lines shaped like the session's prompt, which the sidecar drops.
+/// Whether it held more.
+fn same_text(catalogs: &[Catalog], run: &DeviceRun, rust: &str, sidecar: &str, what: &str) -> bool {
+    if rust == sidecar {
+        return false;
+    }
+    assert_eq!(
+        as_the_sidecar_reads(catalogs, run, rust),
+        sidecar,
+        "{what}'s text differs between the engines beyond the prompt-shaped lines the sidecar drops"
+    );
+    true
 }
 
 /// Whether the catalog a run recognised has no commands and no probes
@@ -223,12 +261,15 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
                         net.spec.name, s.0
                     );
                 }
-                // The text each step read, the same too.
+                // The text each step read, the same too, but for the
+                // lines shaped like a prompt that the sidecar drops.
                 for (r, s) in run.results.iter().zip(&by_sidecar[name].results) {
-                    assert_eq!(
-                        r.outcome.raw, s.outcome.raw,
-                        "{}/{name}: `{}`'s text differs between the engines",
-                        net.spec.name, s.step.cmd
+                    same_text(
+                        &catalogs,
+                        run,
+                        &r.outcome.raw,
+                        &s.outcome.raw,
+                        &format!("{}/{name}: `{}`", net.spec.name, s.step.cmd),
                     );
                 }
             }
@@ -504,11 +545,22 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
                 asked(&sidecar_sim)
             );
             for (r, s) in run.results.iter().zip(&other.results) {
-                assert_eq!(
-                    r.outcome.raw, s.outcome.raw,
-                    "{platform} {name}: `{}`'s text differs between the engines",
-                    s.step.cmd
+                let held_more = same_text(
+                    &catalogs,
+                    run,
+                    &r.outcome.raw,
+                    &s.outcome.raw,
+                    &format!("{platform} {name}: `{}`", s.step.cmd),
                 );
+                // Onyx's configuration frames each section in `##` lines,
+                // which its prompt's pattern matches: the Rust engine keeps
+                // them, the sidecar does not.
+                if platform == "Onyx" && s.step.cmd == "show running-config" {
+                    assert!(
+                        held_more && r.outcome.raw.lines().any(|l| l == "##"),
+                        "{platform} {name}: the configuration lost its own lines"
+                    );
+                }
             }
         }
 

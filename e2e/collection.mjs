@@ -19,10 +19,12 @@ const project = {
   documentVersion: 1,
   document: { nodes: [], edges: [], probes: [], canvas: {} },
 };
+// What a live run was pointed at, kept with it: logins by vault id only.
+const scope = { targets: "192.0.2.10", port: 22, lightOnly: false, credentialId: "cred-ssh", loginClasses: [], hopThrough: false, follow: { maxHops: 2, maxDevices: 50, subnetLimit: "192.0.2.0/24" }, fallbackCredentialIds: [], scanSubnets: [], legacySshHosts: [], bindings: [{ scope: "subnet", value: "192.0.2.0/24", credentialId: "cred-ssh" }] };
 const runs = [
-  { id: "col-1", projectId: "collect", seed: "192.0.2.10", startedMs: NOW, finishedMs: NOW + 9000, status: "finished", planOnly: false, diagnosticDir: "/tmp/diag", source: "live", devices: 1 },
+  { id: "col-1", projectId: "collect", seed: "192.0.2.10", startedMs: NOW, finishedMs: NOW + 9000, status: "finished", planOnly: false, diagnosticDir: "/tmp/diag", source: "live", devices: 1, scope },
   // An earlier run to compare with.
-  { id: "col-0", projectId: "collect", seed: "192.0.2.10", startedMs: NOW - 86400000, finishedMs: NOW - 86391000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1 },
+  { id: "col-0", projectId: "collect", seed: "192.0.2.10", startedMs: NOW - 86400000, finishedMs: NOW - 86391000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope },
 ];
 // What collection_diff answers for col-0 → col-1.
 const runDiff = {
@@ -65,6 +67,12 @@ const shadowLines = [
 // from both ends, the firewall placed by MAC, one finding.
 const topology = {
   crawlRunId: "topo-col-1",
+  // What the run's tables named and nothing followed.
+  leftOut: { deviceLimit: null, notFollowed: [], unreached: [
+    { address: "192.0.2.7", kind: "routingNeighbor", detail: "OSPF", seenOn: "SW-A" },
+    { address: "192.0.2.30", kind: "networkVendor", detail: "Cisco Systems", seenOn: "SW-A" },
+    { address: "10.40.0.0/24", kind: "uncoveredPrefix", detail: "O", seenOn: "SW-A" },
+  ] },
   devices: [
     { hostname: "SW-A", address: "192.0.2.10", addresses: [{ ip: "192.0.2.10", interface: null, isManagement: true }], probeTarget: "192.0.2.10", class: "switch", platform: "WS-C2960X-24TS-L", serial: "FAKE0000001", version: "15.2(4)E7", neighbors: [{ deviceId: "SW-B", shortName: "SW-B", addresses: [{ ip: "192.0.2.11", interface: null, isManagement: true }], localInterface: "Gi1/0/1", remoteInterface: "Gi1/0/2", platform: null, capabilities: [], version: null, class: "switch", discoveredBy: "cdp", serial: null, chassisId: null, vendor: null }], hops: 0, reachedBy: "ssh", attached: [{ mac: "000000000301", port: "Gi1/0/5", address: "192.0.2.254", vendor: null, hostname: "FW-1", class: "firewall", portPopulation: 1, vlan: null }], portChannels: [], defaultNextHop: null, stack: null, routes: [], dnsName: null, evidence: {} },
     { hostname: "SW-B", address: "192.0.2.11", addresses: [{ ip: "192.0.2.11", interface: null, isManagement: true }], probeTarget: "192.0.2.11", class: "switch", platform: null, serial: null, version: null, neighbors: [{ deviceId: "SW-A", shortName: "SW-A", addresses: [{ ip: "192.0.2.10", interface: null, isManagement: true }], localInterface: "Gi1/0/2", remoteInterface: "Gi1/0/1", platform: null, capabilities: [], version: null, class: "switch", discoveredBy: "cdp", serial: null, chassisId: null, vendor: null }], hops: 0, reachedBy: "ssh", attached: [], portChannels: [], defaultNextHop: null, stack: null, routes: [], dnsName: null, evidence: {} },
@@ -158,7 +166,10 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
         // An SNMP login, for the fallback.
         { id: "cred-snmp", label: "snmp reader", kind: "snmp", username: "", detail: "", hasSecondSecret: false },
       ]);
-      if (cmd === "list_collection_runs") return Promise.resolve(r);
+      if (cmd === "list_collection_runs") return Promise.resolve(window.__runs ?? r);
+      // The plain comparison of two runs, as the timeline shows it.
+      if (cmd === "run_diff") return Promise.resolve({ before: { id: args.before, source: "live", atKind: "reply" }, after: { id: args.after, source: "live", atKind: "reply" }, citedTo: "command", changes: [], counts: [], facts: [], notVisited: [] });
+      if (cmd === "run_timeline") return Promise.resolve({ runs: [], pinned: 0, maxPinned: 10, keptRuns: 0 });
       if (cmd === "collection_run") return Promise.resolve(d);
       if (cmd === "collection_table") return Promise.resolve(args.table === "arp" ? a : []);
       if (cmd === "collection_raw") return Promise.resolve("Cisco IOS Software, C2960X Software\nnot-a-real-secret was <removed-by-corelens>");
@@ -261,6 +272,24 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"links"'], ["Export
 check("Build topology sends the run and the toggles", !!built && built.args.runId === "col-1" && built.args.options.collapseStacks === false && built.args.options.minConfidence === 0.7 && built.args.options.collapseBundles === true);
 check("the summary counts devices, links, both-ended and MAC-placed", (await region.locator('[data-region="collect-topology-summary"]').textContent()).includes("3 devices, 2 links (1 seen from both ends, 1 placed from MAC or forwarding tables)"));
 check("a finding is shown", (await region.locator('[data-region="collect-topology-findings"]').textContent()).includes("Port-channel1"));
+// What the run saw and nothing followed: each candidate with what said so,
+// addresses one tick from the seeds, a network to be swept first.
+{
+  const unreached = topoRegion.locator('[data-region="unreached"][data-place="collect"]');
+  await unreached.locator("summary").click();
+  const text = (await unreached.textContent()) ?? "";
+  check("the candidates are listed by why each is one", text.includes("Routing neighbours (1)") && text.includes("Peers with SW-A over OSPF") && text.includes("registered to Cisco Systems") && text.includes("10.40.0.0/24"), text.slice(0, 300));
+  check("an address can be ticked, a routed network cannot", (await unreached.locator('li[data-address="192.0.2.30"] input[type="checkbox"]').count()) === 1 && (await unreached.locator('li[data-address="10.40.0.0/24"] input').count()) === 0);
+  const addButton = unreached.locator('[data-action="add-seeds"]');
+  check("nothing ticked, nothing to add", await addButton.isDisabled());
+  await region.locator('textarea[data-field="collect-targets"]').fill("192.0.2.10");
+  await unreached.locator('li[data-address="192.0.2.7"] input').check();
+  await unreached.locator('li[data-address="192.0.2.30"] input').check();
+  await addButton.click();
+  const typed = await region.locator('textarea[data-field="collect-targets"]').inputValue();
+  check("Add as seeds puts the ticked addresses after the devices typed, and starts nothing", typed === "192.0.2.10\n192.0.2.7\n192.0.2.30" && !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "start_collection"))), typed);
+  check("and says so", ((await unreached.locator('[data-hint="seeds-added"]').textContent()) ?? "").includes("2 addresses added to the seeds"));
+}
 const linkRows = region.locator('[data-region="collect-topology-links"] tbody tr');
 check("each link shows its ends, how it was seen and its confidence", (await linkRows.count()) === 2 && (await linkRows.nth(0).textContent()).includes("SW-B") && (await linkRows.nth(0).textContent()).includes("1.0"));
 check("a MAC-placed link is marked inferred", ((await linkRows.nth(1).getAttribute("class")) ?? "").includes("is-inferred"));
@@ -300,6 +329,17 @@ await topoRegion.getByRole("button", { name: "Review and draw" }).click();
 await settle(page);
 const crawlPanelText = (await page.locator(".cv-panel").textContent()) ?? "";
 check("Review and draw opens Discover devices with the built devices", crawlPanelText.includes("Topology from collection run col-1: 2 devices") && crawlPanelText.includes("SW-A") && crawlPanelText.includes("SW-B"));
+{
+  // The review lists them too, and adds a ticked one to Discover's seeds.
+  const unreached = page.locator('.cv-panel [data-region="unreached"][data-place="review"]');
+  check("the review lists them outside the Collect tab", (await unreached.count()) === 1 && (await unreached.evaluate((el) => !el.closest('[data-region="collect"]'))));
+  await unreached.locator("summary").click();
+  const seedInput = page.locator('section[data-step="seeds"] input.cv-input').first();
+  await seedInput.fill("192.0.2.10");
+  await unreached.locator('li[data-address="192.0.2.7"] input').check();
+  await unreached.locator('[data-action="add-seeds"]').click();
+  check("the review adds a candidate to the seeds of the next discovery", (await seedInput.inputValue()) === "192.0.2.10, 192.0.2.7", await seedInput.inputValue());
+}
 await advanced();
 await page.waitForSelector('[data-region="collect"]');
 await region.locator('[data-region="collect-runs"] select').selectOption("col-1");
@@ -396,6 +436,76 @@ await page.locator('[data-hint="engines-off"]').waitFor();
 await openCollect();
 await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "session_engine_switch").length > 0);
 check("switched off in Settings, the Collect form offers no comparison", (await sessionTick.count()) === 0 && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
+
+// Collect again: the chosen run's scope sent once more in one press with
+// its saved login, and when that run ends, the plain comparison opens with
+// the run before it of the same scope.
+{
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false }));
+  const runsSelect = region.locator('[data-region="collect-runs"] select');
+  await runsSelect.selectOption("col-1");
+  const againButton = region.locator('[data-action="collect-again"]');
+  await againButton.waitFor();
+  const before = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await againButton.click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, before);
+  const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
+  check("Collect again sends the run's own scope: devices, limits, subnets and saved logins by id", sent?.input.targets === "192.0.2.10" && sent.input.follow?.maxHops === 2 && sent.input.follow?.subnetLimit === "192.0.2.0/24" && sent.input.bindings?.[0]?.credentialId === "cred-ssh" && sent.input.credentialId === "cred-ssh" && sent.input.planOnly === false && sent.input.projectId === "collect", JSON.stringify(sent?.input));
+  check("with a saved login nothing typed travels", sent?.credentials === undefined);
+  check("the form shows what was collected", (await region.locator('textarea[data-field="collect-targets"]').inputValue()) === "192.0.2.10");
+  // The run ends; it is now the newest of that scope, and an import with no scope sits between.
+  await page.evaluate(({ now, scope }) => {
+    window.__runs = [
+      { id: "col-2", projectId: "collect", seed: "192.0.2.10", startedMs: now + 3600000, finishedMs: now + 3609000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope },
+      { id: "imp-1", projectId: "collect", seed: "/captures", startedMs: now + 1800000, finishedMs: now + 1801000, status: "finished", planOnly: false, diagnosticDir: "/captures", source: "import", devices: 1, scope: null },
+      { id: "col-1", projectId: "collect", seed: "192.0.2.10", startedMs: now, finishedMs: now + 9000, status: "finished", planOnly: false, diagnosticDir: "/tmp/diag", source: "live", devices: 1, scope },
+      { id: "col-0", projectId: "collect", seed: "192.0.2.10", startedMs: now - 86400000, finishedMs: now - 86391000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope },
+    ];
+  }, { now: NOW, scope });
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: false }));
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "run_diff"));
+  const diffAsked = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").pop()?.args);
+  check("when it ends, the plain comparison opens with the run before it of the same scope", diffAsked?.before === "col-1" && diffAsked?.after === "col-2", JSON.stringify(diffAsked));
+  check("never the known-good comparison", !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "what_changed"))));
+  await page.locator('[data-region="run-timeline-diff"]').waitFor();
+  check("the comparison is shown and says which two runs", ((await page.locator('[data-region="run-timeline-diff"]').textContent()) ?? "").includes("col-1") && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("Run col-2 compared with col-1"));
+  check("the finished run is the one in focus", (await runsSelect.inputValue()) === "col-2");
+
+  // An import kept no scope: nothing to collect again.
+  await runsSelect.selectOption("imp-1");
+  check("a run that kept no scope cannot be collected again, and says why", (await againButton.isDisabled()) && ((await againButton.getAttribute("title")) ?? "").includes("did not keep what it was pointed at"));
+
+  // A run that used a typed login: the form is filled, the login is typed, Start sends the whole scope.
+  await page.evaluate(({ now, scope }) => {
+    const typed = { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] };
+    delete typed.credentialId;
+    window.__runs = [{ id: "col-t", projectId: "collect", seed: "192.0.2.20", startedMs: now + 7200000, finishedMs: now + 7209000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: typed }, ...window.__runs];
+  }, { now: NOW, scope });
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-t", devices: 1, failed: 0, cancelled: false }));
+  await page.waitForFunction(() => document.querySelector('[data-region="collect-runs"] select')?.value === "col-t");
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await againButton.click();
+  await settle(page);
+  check("with a typed login nothing is sent until it is typed again", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsBefore && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("type it again"));
+  check("the form holds the run's devices, and says the next start repeats its scope", (await region.locator('textarea[data-field="collect-targets"]').inputValue()) === "192.0.2.20" && (await region.locator('[data-hint="collect-again-pending"]').count()) === 1);
+  await region.locator(".cv-field", { has: page.locator('span:text-is("Username")') }).locator("input").fill("reader");
+  await region.locator(".cv-field", { has: page.locator('span:text-is("Password")') }).locator("input").fill("not-a-real-password");
+  await region.getByRole("button", { name: "Start collection" }).click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsBefore);
+  const typedRun = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
+  check("Start sends the earlier scope with the login typed now", typedRun?.input.targets === "192.0.2.20" && typedRun.input.scanSubnets?.[0] === "198.51.100.0/24" && typedRun.input.follow?.maxHops === 2 && typedRun.input.credentialId === undefined && typedRun.credentials?.username === "reader", JSON.stringify(typedRun));
+  check("and the form no longer carries it", (await region.locator('[data-hint="collect-again-pending"]').count()) === 0);
+
+  // That run is stopped: what it did not reach would read as gone, so nothing is compared.
+  const diffsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length);
+  await page.evaluate(({ now, scope }) => {
+    window.__runs = [{ id: "col-2", projectId: "collect", seed: "192.0.2.20", startedMs: now + 9000000, finishedMs: now + 9001000, status: "cancelled", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] } }, ...window.__runs.filter((r) => r.id !== "col-2")];
+  }, { now: NOW, scope });
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: true }));
+  await page.waitForFunction(() => (document.querySelector('[data-hint="collect-again"]')?.textContent ?? "").includes("was stopped"));
+  await settle(page);
+  check("a stopped run collected again is not compared, and says why", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length)) === diffsBefore);
+}
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

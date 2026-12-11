@@ -169,6 +169,93 @@ pub fn echo_seen(arrived: &[u8], input: &str) -> bool {
     have.windows(want.len()).any(|w| w == want.as_slice())
 }
 
+/// Whether every character of `input` has arrived, in order, whatever came
+/// between them (backspaces and white space left out): an echo that a log
+/// message landed in the middle of, the device drawing the rest of the line
+/// again after it. scrapli's `output_roughly_contains_input`.
+pub fn echo_roughly_seen(arrived: &[u8], input: &str) -> bool {
+    let want = squashed(input.as_bytes());
+    let mut have = squashed(arrived).into_iter();
+    want.iter().all(|w| have.any(|h| h == *w))
+}
+
+/// A prompt as it is compared: each of its lines without the blanks around
+/// it (Junos draws a context line above its prompt).
+pub fn prompt_line(text: &str) -> String {
+    text.trim()
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether `lines` ends with the lines of `prompt`, each compared without
+/// the blanks around it.
+fn ends_with_prompt(lines: &[&str], prompt: &str) -> bool {
+    let want: Vec<&str> = prompt.lines().collect();
+    lines.len() >= want.len()
+        && lines[lines.len() - want.len()..]
+            .iter()
+            .map(|l| l.trim())
+            .eq(want.iter().map(|l| l.trim()))
+}
+
+/// Whether what arrived ends with exactly `prompt` (as [`prompt_line`]
+/// gives it), on lines of its own, with nothing after it but blanks.
+pub fn ends_on(arrived: &[u8], prompt: &str) -> bool {
+    let window = search_window(arrived);
+    let lines: Vec<&str> = window.trim_end().lines().collect();
+    ends_with_prompt(&lines, prompt)
+}
+
+/// Whether `prompt` stands on lines of its own anywhere in the search
+/// window of what arrived.
+pub fn holds_prompt(arrived: &[u8], prompt: &str) -> bool {
+    let window = search_window(arrived);
+    let lines: Vec<&str> = window.lines().collect();
+    (1..=lines.len()).any(|end| ends_with_prompt(&lines[..end], prompt))
+}
+
+/// The prompt-shaped text that what arrived ends on: the last match of
+/// `pattern` in the search window where nothing but blanks follows it, as
+/// [`prompt_line`] gives it.
+pub fn ending_prompt(arrived: &[u8], pattern: &Regex) -> Option<String> {
+    let window = search_window(arrived);
+    let last = pattern.find_iter(&window).flatten().last()?;
+    let line = prompt_line(last.as_str());
+    (window[last.end()..].trim().is_empty() && !line.is_empty()).then_some(line)
+}
+
+/// Whether what arrived is `prompt` and nothing else but blank lines.
+pub fn only_prompt(arrived: &[u8], prompt: &str) -> bool {
+    let text = decoded(arrived);
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .eq(prompt.lines().map(str::trim))
+}
+
+/// A reply read to `prompt`, as [`processed`] reads one, with only the
+/// prompt at its end taken out: a line inside the reply shaped like a
+/// prompt is the reply's own.
+pub fn processed_before(arrived: &[u8], prompt: &str) -> String {
+    let text = processed(arrived, None);
+    let lines: Vec<&str> = text.split('\n').collect();
+    if !ends_with_prompt(&lines, prompt) {
+        return text;
+    }
+    let kept = lines[..lines.len() - prompt.lines().count()].join("\n");
+    trim_ascii_end(&kept).to_string()
+}
+
+/// Whether `kept`, a reply as the Rust session engine reads it, is
+/// `dropped`, the sidecar's text of the same reply, but for lines shaped
+/// like the session's `prompt`: scrapli takes every line the pattern
+/// matches out of a reply, the engine only the prompt at its end.
+pub fn same_but_for_prompt_lines(kept: &str, dropped: &str, prompt: &Regex) -> bool {
+    kept != dropped && processed(kept.as_bytes(), Some(prompt)) == dropped
+}
+
 /// The part of what arrived that is searched for a prompt: its last
 /// thousand bytes, less the first (perhaps partial) line among them.
 pub fn search_window(arrived: &[u8]) -> String {
@@ -254,6 +341,10 @@ pub enum Paged {
     PressKey,
     /// The prompt is drawn: the reply is whole.
     Whole,
+    /// A line shaped like the prompt ends what arrived, but not the
+    /// session's own prompt: the reply is whole only if nothing more comes.
+    /// The line, as [`prompt_line`] gives it.
+    Settle(String),
     /// Neither yet.
     More,
 }
@@ -262,6 +353,8 @@ pub enum Paged {
 /// be turned off.
 pub struct PagedReply<'a> {
     prompt: &'a Regex,
+    /// The last line of the session's own prompt, where it is known.
+    exact: Option<String>,
     buf: String,
 }
 
@@ -269,8 +362,19 @@ impl<'a> PagedReply<'a> {
     pub fn new(prompt: &'a Regex) -> Self {
         PagedReply {
             prompt,
+            exact: None,
             buf: String::new(),
         }
+    }
+
+    /// The same, ending at once only on `exact`, the session's own prompt:
+    /// another line shaped like a prompt ends the reply only if nothing
+    /// more comes ([`Paged::Settle`]).
+    pub fn ending_on(mut self, exact: Option<&str>) -> Self {
+        self.exact = exact
+            .and_then(|e| e.lines().last())
+            .map(|l| l.trim().to_string());
+        self
     }
 
     /// Take a chunk (already read as scrapli reads one).
@@ -295,10 +399,12 @@ impl<'a> PagedReply<'a> {
         }
         let trimmed = self.buf.trim_end_matches(['\r', '\n']);
         let last = trimmed.rsplit('\n').next().unwrap_or("").replace('\r', "");
-        if found(self.prompt, &last) {
-            Paged::Whole
-        } else {
-            Paged::More
+        if !found(self.prompt, &last) {
+            return Paged::More;
+        }
+        match &self.exact {
+            Some(exact) if last.trim() != exact => Paged::Settle(last.trim().to_string()),
+            _ => Paged::Whole,
         }
     }
 
@@ -406,6 +512,128 @@ mod tests {
         assert!(echo_seen(b"SW1#show  ip\x08 route", "show ip route"));
         assert!(!echo_seen(b"SW1#show ip", "show ip route"));
         assert!(echo_seen(b"", ""));
+    }
+
+    /// An echo a log message landed in: every character of the command
+    /// came, in order, but never as one unbroken run.
+    #[test]
+    fn an_echo_with_a_log_line_inside_it_matches_loosely_and_not_strictly() {
+        let arrived = b"sh\n*Mar  1 00:00:01: %LINK-3-UPDOWN: Interface Gi1/0/2, changed state to up\now ip ospf interface brief";
+        let cmd = "show ip ospf interface brief";
+        assert!(!echo_seen(arrived, cmd));
+        assert!(echo_roughly_seen(arrived, cmd));
+        // Characters missing, or out of order, are no echo.
+        assert!(!echo_roughly_seen(b"show ip ospf", cmd));
+        assert!(!echo_roughly_seen(b"brief interface ospf ip show", cmd));
+        assert!(echo_roughly_seen(b"", ""));
+    }
+
+    /// The session's own prompt ends a reply only on lines of its own at
+    /// the very end; a Junos context line above it is part of it.
+    #[test]
+    fn a_reply_ends_on_its_own_prompt_only_at_the_end() {
+        assert!(ends_on(b"\nVersion 1.0\nedge-9# ", "edge-9#"));
+        assert!(ends_on(b"edge-9#", "edge-9#"));
+        assert!(!ends_on(b"\nedge-9#\nmore", "edge-9#"));
+        assert!(!ends_on(b"\nlarge-edge-9#", "edge-9#"));
+        assert!(!ends_on(b"\ncore-1#\n", "edge-9#"));
+        assert!(ends_on(
+            b"\nJunos: 21.4\n{master:0}\nsim@ACC-J1> ",
+            "{master:0}\nsim@ACC-J1>"
+        ));
+        assert!(!ends_on(
+            b"\nJunos: 21.4\nsim@ACC-J1> ",
+            "{master:0}\nsim@ACC-J1>"
+        ));
+    }
+
+    /// The session's own prompt on lines of its own anywhere in the window,
+    /// with text after it or not; never as part of a longer line.
+    #[test]
+    fn the_own_prompt_is_found_with_a_message_after_it() {
+        assert!(holds_prompt(
+            b"\nVersion 1.0\nedge-9#\n%SYS-5: up\n",
+            "edge-9#"
+        ));
+        assert!(holds_prompt(b"\nedge-9# ", "edge-9#"));
+        assert!(!holds_prompt(b"\nlarge-edge-9#\n%SYS-5: up", "edge-9#"));
+        assert!(!holds_prompt(b"\nVersion 1.0\n", "edge-9#"));
+        assert!(holds_prompt(
+            b"\nx\n{master:0}\nsim@J1>\nmsg",
+            "{master:0}\nsim@J1>"
+        ));
+        assert!(!holds_prompt(b"\nx\nsim@J1>\nmsg", "{master:0}\nsim@J1>"));
+    }
+
+    /// The prompt-shaped line a reply ends on, and none where text follows it.
+    #[test]
+    fn the_prompt_shaped_line_at_the_end_is_found() {
+        let p = ios_prompt();
+        assert_eq!(
+            ending_prompt(b"\nVersion 1.0\nedge-10# ", &p).as_deref(),
+            Some("edge-10#")
+        );
+        assert_eq!(
+            ending_prompt(b"\nbanner\ncore-1#\n", &p).as_deref(),
+            Some("core-1#")
+        );
+        assert_eq!(ending_prompt(b"\ncore-1#\n^C\nend", &p), None);
+    }
+
+    /// Only the prompt at the end is taken out: a line inside the reply
+    /// shaped like one stays, where the pattern takes every match out.
+    #[test]
+    fn only_the_prompt_at_the_end_is_taken_out() {
+        let arrived = b"\nbanner motd ^C\ncore-1#\n^C\nend\nedge-9#";
+        assert_eq!(
+            processed_before(arrived, "edge-9#"),
+            "banner motd ^C\ncore-1#\n^C\nend"
+        );
+        assert_eq!(
+            processed(arrived, Some(&ios_prompt())),
+            "banner motd ^C\n\n^C\nend"
+        );
+        assert_eq!(processed_before(b"\n\nedge-9# ", "edge-9#"), "");
+        assert_eq!(
+            processed_before(b"\nx\n{master:0}\nsim@J1> ", "{master:0}\nsim@J1>"),
+            "x"
+        );
+    }
+
+    /// Two texts of one reply that differ only in the prompt-shaped lines
+    /// the sidecar takes out; texts that differ in any other line do not.
+    #[test]
+    fn texts_that_differ_only_in_prompt_shaped_lines_are_told_apart() {
+        let p = ios_prompt();
+        let kept = "banner motd ^C\ncore-1#\n^C\nend";
+        assert!(same_but_for_prompt_lines(
+            kept,
+            "banner motd ^C\n\n^C\nend",
+            &p
+        ));
+        assert!(!same_but_for_prompt_lines(kept, kept, &p));
+        assert!(!same_but_for_prompt_lines(
+            kept,
+            "banner motd ^C\n\n^C\nexit",
+            &p
+        ));
+        assert!(!same_but_for_prompt_lines("a\nb", "a", &p));
+    }
+
+    /// A paged reply that knows its prompt waits on any other line shaped
+    /// like one, and is whole at once on its own.
+    #[test]
+    fn a_paged_reply_settles_on_a_prompt_that_is_not_its_own() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p).ending_on(Some("edge-9#"));
+        assert_eq!(
+            r.feed(b"\nbanner\ncore-1#\n"),
+            Paged::Settle("core-1#".into())
+        );
+        assert_eq!(r.feed(b"end\nedge-9#"), Paged::Whole);
+        assert_eq!(r.finish(), "banner\ncore-1#\nend");
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\nbanner\ncore-1#\n"), Paged::Whole);
     }
 
     #[test]

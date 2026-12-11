@@ -52,8 +52,11 @@ export function watchCollectionRuns(): void {
     const line = describeCollectionEvent(e);
     const run = store.collectionRun;
     const live = line ? [...run.live.slice(-199), line] : run.live;
-    if (e.kind === 'finished' || e.kind === 'failed') {
-      store.setCollectionRun({ live, busy: false, finished: e.kind === 'finished' ? e.runId : run.finished });
+    if (e.kind === 'failed') {
+      // A run collected again that failed has nothing to compare.
+      store.setCollectionRun({ live, busy: false, finished: run.finished, again: null });
+    } else if (e.kind === 'finished') {
+      store.setCollectionRun({ live, busy: false, finished: e.runId });
     } else if (line) {
       store.setCollectionRun({ live });
     }

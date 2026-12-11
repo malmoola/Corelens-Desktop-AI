@@ -20,8 +20,9 @@ import type { AsBuiltGroup } from './ipc';
 import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { STATUS_LABEL } from '../types/domain';
 import { t } from '../i18n';
+import type { BaselineReportRow } from './baselines';
 
-export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'addressing' | 'configSummary' | 'citations' | 'appendix';
+export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'baselines' | 'addressing' | 'configSummary' | 'citations' | 'appendix';
 
 /** The sections read from a collection run's as-built rather than from the
  *  drawing. */
@@ -36,6 +37,7 @@ export const SECTION_LABEL: Record<ReportSection, string> = {
   probes: 'Check configuration',
   results: 'Results',
   diffs: 'Changes',
+  baselines: 'Golden configurations',
   addressing: 'Addressing',
   configSummary: 'Configuration summary',
   citations: 'Citations',
@@ -60,7 +62,7 @@ export const REPORT_TEMPLATES: ReportTemplate[] = [
     id: 'verification',
     name: 'Post-change verification',
     purpose: 'Whether the change left the network as it should be: what every check finds now, and what is different since the previous validation session and crawl.',
-    sections: ['summary', 'diagrams', 'results', 'diffs', 'cables', 'appendix'],
+    sections: ['summary', 'diagrams', 'results', 'diffs', 'baselines', 'cables', 'appendix'],
   },
   {
     id: 'monthly',
@@ -135,6 +137,10 @@ export interface ReportInput {
   /** `note` says what was compared; `notCompared` that nothing was, and the
    *  note why, where a table of no rows would read as nothing changed. */
   diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[];
+  /** Each device's newest configuration against its group's golden
+   *  configuration, the differing first, with the lines that differ. Every
+   *  line was scrubbed of secrets before it was compared. */
+  baselines?: BaselineReportRow[];
   /** The collection run the as-built sections are read from; absent where
    *  none was chosen, and those sections say so. */
   asBuilt?: AsBuiltView;
@@ -557,6 +563,26 @@ export function reportPages(r: ReportInput): string[] {
         d.rows.map((x) => [x.subject, x.change, x.before, x.after, x.tone === 'worse' ? 'worse' : x.tone === 'better' ? 'better' : '']),
         'Nothing changed.',
       );
+    }
+  }
+
+  if (on('baselines')) {
+    doc.newPage(SECTION_LABEL.baselines);
+    doc.heading(SECTION_LABEL.baselines);
+    const rows = r.baselines ?? [];
+    if (!rows.length) doc.text(t('baselines.reportNone'), { colour: DIM });
+    else {
+      doc.text(t('baselines.reportNote'), { colour: DIM });
+      doc.table(
+        [{ title: t('baselines.colDevice'), width: 0.22 }, { title: t('baselines.colBaseline'), width: 0.22 }, { title: t('baselines.colFrom'), width: 0.12 }, { title: t('baselines.colTaken'), width: 0.18 }, { title: t('baselines.colResult'), width: 0.26 }],
+        rows.map((x) => [x.device, x.baseline, x.source, x.taken, x.result]),
+        t('baselines.reportNone'),
+      );
+      for (const x of rows.filter((x) => x.lines.length > 0)) {
+        doc.subheading(`${x.device} · ${x.baseline}`);
+        doc.text(x.lines.join('\n'), { size: 8 });
+        if (x.more > 0) doc.text(t('baselines.reportMore', { count: x.more }), { colour: DIM });
+      }
     }
   }
 
