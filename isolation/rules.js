@@ -100,6 +100,8 @@
     clear_host_keys: [],
     compare_backup_runs: ["before", "after", "projectId"],
     crawl_run_result: ["id", "projectId"],
+    list_sweep_runs: ["projectId"],
+    sweep_run_hosts: ["id", "projectId"],
     create_vault: ["passphrase"],
     delete_credential: ["id"],
     delete_project: ["id"],

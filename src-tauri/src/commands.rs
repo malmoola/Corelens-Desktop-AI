@@ -1753,13 +1753,68 @@ pub async fn start_sweep(
         emit_in(&emitter, epoch, "corelens://sweep", &event);
     }));
 
+    // The sweep is kept with the project it was started in, written here
+    // when it ends so the page never sends a list of hosts to store.
+    let project = open_project(&state);
+    let swept: Vec<String> = cidrs
+        .iter()
+        .map(|c| format!("{}/{}", c.network(), c.prefix()))
+        .collect();
+    let started_at = crate::db::now_ms();
     tauri::async_runtime::spawn(async move {
-        sweep_many(cidrs, options, tx, token).await;
+        let stopped = token.clone();
+        let hits = sweep_many(cidrs, options, tx, token).await;
+        if let Some(project) = project {
+            keep_sweep(
+                &app,
+                &project,
+                started_at,
+                &swept,
+                total,
+                !stopped.is_cancelled(),
+                &hits,
+            );
+        }
         // The slot empties when the sweep does, however it ended.
         drop(ticket);
     });
 
     Ok(total)
+}
+
+/// Keeps a finished sweep with its project. A sweep that cannot be kept
+/// (the project was deleted while it ran) is let go; what it found was
+/// already shown as it came.
+fn keep_sweep(
+    app: &AppHandle,
+    project: &str,
+    taken_at: i64,
+    subnets: &[String],
+    tried: u32,
+    complete: bool,
+    hits: &[corelens_probe::sweep::SweepHit],
+) {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
+    let Ok(conn) = state.db.lock() else {
+        return;
+    };
+    let id = format!("sweep-{}", Uuid::new_v4());
+    let kept = crate::sweep_store::insert(
+        &conn,
+        &crate::sweep_store::NewSweep {
+            id: &id,
+            project_id: project,
+            taken_at,
+            subnets,
+            scanned: tried,
+            complete,
+            hits,
+        },
+    );
+    if let Err(e) = kept {
+        crate::applog::warn("sweep", &format!("a finished sweep was not kept: {e}"));
+    }
 }
 
 /// What changed across every kept crawl, oldest run first, and the

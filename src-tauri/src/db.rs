@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 36;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -625,6 +625,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     credential_use_per_workspace(conn)?;
     crate::mcp::forward::table(conn)?;
     crate::session_shadow::tables(conn)?;
+    crate::sweep_store::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -677,6 +678,7 @@ const MIGRATIONS: &[Migration] = &[
     (33, credential_use_per_workspace),
     (34, crate::mcp::forward::table),
     (35, crate::session_shadow::tables),
+    (36, crate::sweep_store::tables),
 ];
 
 /// The setting that says the welcome has been seen on this computer.
@@ -1278,6 +1280,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     crate::diagnose::store::clear(conn, Some(id))?;
     crate::diagnose::store::forget_patterns_of(conn, id)?;
     crate::library::clear(conn, id)?;
+    crate::sweep_store::clear(conn, id)?;
     if !id.is_empty() {
         // A collection run names its project without referring to it, so
         // nothing cascaded: every device, command log and table a collection
@@ -1347,6 +1350,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
         [],
     )?;
     removed += crate::mcp::forward::purge_orphans(&tx)?;
+    removed += crate::sweep_store::purge_orphans(&tx)?;
     removed += crate::workspaces::purge_orphans(&tx)?;
     tx.commit()?;
     Ok(removed)
@@ -5657,7 +5661,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 35);
+        assert_eq!(SCHEMA_VERSION, 36);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -5774,14 +5778,15 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 35 with 33's, 34's and 35's shapes, and
-    /// the migrations are listed in order, 33, 34, 35.
+    /// A fresh database is made at 36 with 33's to 36's shapes, and the
+    /// migrations are listed in order, 33, 34, 35, 36.
     #[test]
-    fn a_fresh_database_is_at_35_with_the_use_workspace_forwarding_and_shadows() {
+    fn a_fresh_database_is_at_36_with_the_use_workspace_forwarding_shadows_and_sweeps() {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 35);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 36);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sweep_runs', 'sweep_hosts')"), 2);
         assert_eq!(n(&c, "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('session_shadow_devices', 'session_shadow_mismatches')"), 2);
@@ -5790,7 +5795,7 @@ mod upgrading_from_the_version_before {
             versions.windows(2).all(|w| w[0] < w[1]),
             "in order: {versions:?}"
         );
-        assert_eq!(&versions[versions.len() - 3..], &[33, 34, 35]);
+        assert_eq!(&versions[versions.len() - 4..], &[33, 34, 35, 36]);
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
 
@@ -5806,7 +5811,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 0);
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 2);
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 35);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 2, "opened again: nothing changes");
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -5834,6 +5839,30 @@ mod upgrading_from_the_version_before {
             0,
             "the project's shadows went with it"
         );
+    }
+
+    /// A database at schema 35 gains the kept sweeps, once, and the
+    /// migrations end at 36.
+    #[test]
+    fn a_schema_35_database_gains_the_kept_sweeps() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sweep_runs', 'sweep_hosts')";
+        assert_eq!(n(&c, has), 2, "a fresh database has them");
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 36);
+        let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
+        assert_eq!(&versions[versions.len() - 2..], &[35, 36]);
+        c.execute_batch(
+            "DROP TABLE sweep_hosts; DROP TABLE sweep_runs; UPDATE schema_info SET version = 35;",
+        )
+        .unwrap();
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 2);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 2, "opened again: nothing changes");
     }
 
     /// A database at schema 22 gains the table of signed checkpoints and

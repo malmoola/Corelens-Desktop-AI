@@ -52,6 +52,7 @@ mod query;
 mod sandbox_check;
 mod session_shadow;
 mod shared;
+mod sweep_store;
 mod terminal;
 mod timetravel;
 mod updater;
@@ -525,6 +526,8 @@ fn main() {
             commands::session_summary,
             commands::list_crawl_runs,
             commands::crawl_run_result,
+            sweep_store::list_sweep_runs,
+            sweep_store::sweep_run_hosts,
             commands::job_list,
             commands::job_cancel,
             commands::crawl_timeline,
