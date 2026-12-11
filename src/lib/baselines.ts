@@ -13,6 +13,7 @@ import { isBackupOf } from './configSearch';
 import { ipc, type BaselineGroupKind, type BaselineVerdict, type DeviceKeys } from './ipc';
 import { kept } from './keptState';
 import { allNodes } from './pages';
+import { onProjectLeft } from './projectLeft';
 import { useStore, type TopoNode } from '../state/store';
 import { t } from '../i18n';
 
@@ -84,15 +85,24 @@ export function takenMs(v: Pick<BaselineVerdict, 'source' | 'taken'>): number {
 
 /** For each golden configuration, the verdict on the newest configuration
  *  of the device, whether from a backup or a collection. In the order the
- *  verdicts came. */
+ *  verdicts came. Two verdicts of one name are of one device unless both
+ *  carry an address and the addresses differ: two switches can call
+ *  themselves the same, and a backup filed without its address is still
+ *  the device a collection of that name read. */
 export function newestPerBaseline(verdicts: readonly BaselineVerdict[]): BaselineVerdict[] {
-  const best = new Map<string, BaselineVerdict>();
+  const groups = new Map<string, { address: string | null; best: BaselineVerdict }[]>();
   for (const v of verdicts) {
     const key = `${v.baselineId}\u0000${v.device}`;
-    const had = best.get(key);
-    if (!had || takenMs(v) > takenMs(had)) best.set(key, v);
+    const same = groups.get(key) ?? [];
+    groups.set(key, same);
+    const had = same.find((g) => !g.address || !v.address || g.address === v.address);
+    if (!had) same.push({ address: v.address, best: v });
+    else {
+      had.address ??= v.address;
+      if (takenMs(v) > takenMs(had.best)) had.best = v;
+    }
   }
-  const chosen = new Set(best.values());
+  const chosen = new Set([...groups.values()].flat().map((g) => g.best));
   return verdicts.filter((v) => chosen.has(v));
 }
 
@@ -163,27 +173,57 @@ export function reportRows(verdicts: readonly BaselineVerdict[]): BaselineReport
     });
 }
 
+/** The judging running now, and the one asked for while it runs. */
 let asking: Promise<BaselineVerdict[]> | null = null;
+let again: Promise<BaselineVerdict[]> | null = null;
+/** Counts the projects closed, so an answer for one is not kept for the next. */
+let generation = 0;
+onProjectLeft(() => {
+  generation += 1;
+  asking = null;
+  again = null;
+});
 
-/** Judges every device now, from what the diagram says of it, and keeps the
- *  verdicts for the open project. A call while one is running waits for it. */
-export function judgeBaselinesNow(): Promise<BaselineVerdict[]> {
-  if (asking) return asking;
+function judgeOnce(): Promise<BaselineVerdict[]> {
+  const mine = generation;
   const st = useStore.getState();
   const keys = groupKeys(allNodes(st.doc), st.meta?.site ?? '');
-  asking = ipc
+  const running: Promise<BaselineVerdict[]> = ipc
     .judgeBaselines(keys)
     .then((v) => {
+      if (mine !== generation) return [];
       baselineVerdicts.set(v);
       baselineProblem.set(null);
       return v;
     })
     .catch((e: unknown) => {
+      if (mine !== generation) return [];
       baselineProblem.set(e instanceof Error ? e.message : String(e));
       return baselineVerdicts.get() ?? [];
     })
     .finally(() => {
-      asking = null;
+      if (asking === running) asking = null;
     });
-  return asking;
+  asking = running;
+  return running;
+}
+
+/**
+ * Judges every device now, from what the diagram says of it, and keeps the
+ * verdicts for the open project. A call while one is running is answered
+ * by a judging that starts when that one ends: whatever made the call (a
+ * golden configuration saved, a backup group ended) happened after the
+ * running one read the backups and the baselines. Every call made while
+ * one runs shares that second judging.
+ */
+export function judgeBaselinesNow(): Promise<BaselineVerdict[]> {
+  if (!asking) return judgeOnce();
+  if (again) return again;
+  const mine = generation;
+  const next: Promise<BaselineVerdict[]> = asking.then(() => {
+    if (again === next) again = null;
+    return mine === generation ? judgeOnce() : [];
+  });
+  again = next;
+  return next;
 }

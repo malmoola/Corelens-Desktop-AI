@@ -118,7 +118,7 @@ export function BackupBaselines({ refresh, start, onStarted }: { refresh: number
 
   const shown = (verdicts ?? []).filter((v) => !onlyDiffering || !matches(v));
   const differing = (verdicts ?? []).filter((v) => !matches(v)).length;
-  const key = (v: BaselineVerdict) => `${v.baselineId}|${v.source}|${v.device}`;
+  const key = (v: BaselineVerdict) => `${v.baselineId}|${v.source}|${v.device}|${v.address ?? ''}`;
   const taken = (v: BaselineVerdict) => {
     const ms = takenMs(v);
     return ms ? formatTime(ms, timeFormat, false) : '';
