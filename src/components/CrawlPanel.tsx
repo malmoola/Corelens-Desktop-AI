@@ -1220,14 +1220,14 @@ export function CrawlPanel({
             {[1, 2, 4, 8, 16, 32].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <label className="cv-field cv-field-narrow" title="How long one device may take — login and every command — before the crawl moves on. The collector stops before the next command and keeps what the device answered.">
+        <label className="cv-field cv-field-narrow" title={t('discover.giveUpTitle')}>
           <span>Give up after</span>
           <select className="cv-input" value={perHost} disabled={running}
             onChange={(e) => setPerHost(Number(e.target.value))}>
             {[[60, '1 min'], [120, '2 min'], [300, '5 min'], [600, '10 min']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </label>
-        <label className="cv-field cv-field-narrow" title="Tries again when nothing answered. A refused login is never retried, and the collector sends no login until the port has answered.">
+        <label className="cv-field cv-field-narrow" title={t('discover.retriesTitle')}>
           <span>Retries</span>
           <select className="cv-input" value={retries} disabled={running}
             onChange={(e) => setRetries(Number(e.target.value))}>

@@ -825,6 +825,8 @@ export const en = {
   'discover.seedTitle': 'Addresses or hostnames, separated by commas. The classic crawler also takes ranges up to a /20, narrowed to what answers on the login port; the collector works on as many devices at once as At once says and refuses a range: sweep it first, or tick its subnet’s Scan box.',
   'discover.pushCollector': 'Ticked, the collector logs in to one device at a time and waits up to 90 seconds for each approval; the commands after a login still run side by side. One device can ask for more than one approval: once to find out what it is (unless its OS is already known), once for its session, again if a command took the session and it is opened again, once for each further login tried after a refusal, and once more when the session engines are compared.',
   'discover.optionsClassicOnly': 'Also read from each device is the classic crawler’s: the Corelens collector reads what each device’s catalog names. Switch the engine under Advanced to use it.',
+  'discover.giveUpTitle': 'How long one device may take, its logins and every command, before the crawl moves on. The collector stops before the next command and keeps what the device answered.',
+  'discover.retriesTitle': 'Tries again when nothing answered. A refused login is never retried, and the collector sends no login until the port has answered.',
   'discover.atOnceCap': 'The collector takes at most {most} at once while any OS goes through the Python sidecar; with every OS on the Rust session engine, up to 32.',
   'discover.failure.auth': 'the login was refused',
   'discover.failure.hostKey': 'its SSH host key is not the one remembered',
