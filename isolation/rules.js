@@ -168,6 +168,7 @@
     probe_history: ["probeId", "projectId", "sinceMs", "limit"],
     probe_snapshot: [],
     read_capture: ["device", "filename", "projectId"],
+    search_backups: ["pattern", "regex", "ignoreCase", "kind", "projectId"],
     read_gateway_arp: ["gateway", "credentialId"],
     read_import: ["path"],
     read_nmap_xml: ["text"],

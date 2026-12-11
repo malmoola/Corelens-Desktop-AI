@@ -712,6 +712,7 @@ fn main() {
             discovery::list_device_captures,
             discovery::device_capture_history,
             discovery::read_capture,
+            discovery::search_backups,
             discovery::diff_captures,
             discovery::list_backup_runs,
             discovery::compare_backup_runs,

@@ -29,6 +29,7 @@ pub mod checks;
 pub mod classify;
 pub mod cli;
 pub mod compare;
+pub mod configsearch;
 pub mod comware;
 pub mod console;
 pub mod counters;

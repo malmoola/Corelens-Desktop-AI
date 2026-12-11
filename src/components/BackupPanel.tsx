@@ -62,6 +62,7 @@ function partStatus(p: ComparedPart): string {
   }
 }
 import { BackupChecks } from './BackupChecks';
+import { BackupSearch } from './BackupSearch';
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
 import { allNodes } from '../lib/pages';
 
@@ -850,6 +851,8 @@ export function BackupPanel({
           )}
         </section>
       </div>
+
+      {devices.length > 0 && <BackupSearch />}
 
       <section className="cv-before-after">
         <h4 className="cv-backup-head">Before and after</h4>

@@ -2536,6 +2536,19 @@ export type CaptureHistoryRow = {
   previous: string | null;
   changed: boolean | null;
 };
+/** One line of a configuration search, with the stanzas it sits in. */
+export type ConfigSearchHit = { device: string; folder: string; file: string; line: number; text: string; section: string[] };
+/** One device searched: its newest capture of the kind and how many lines matched. */
+export type ConfigSearchDevice = { device: string; folder: string; file: string; address: string | null; count: number };
+/** Every device's newest configuration searched at once. */
+export type ConfigSearchResult = {
+  hits: ConfigSearchHit[];
+  devices: ConfigSearchDevice[];
+  /** Devices with backups but none of the kind searched. */
+  noCapture: string[];
+  leftOut: { device: string; reason: string }[];
+  truncated: boolean;
+};
 /** Mirrors the Rust DiffLine, which is tagged with `kind`. */
 export type DiffLine =
   | { kind: 'same'; value: string }
@@ -4216,6 +4229,11 @@ export const ipc = {
   },
   readCapture(device: string, filename: string) {
     return invoke<string>('read_capture', { device, filename, projectId: forProject() });
+  },
+  /** Every device's newest running or startup configuration searched for
+   *  a line. Reads the backup folder only. */
+  searchBackups(pattern: string, regex: boolean, ignoreCase: boolean, kind: 'running' | 'startup') {
+    return invoke<ConfigSearchResult>('search_backups', { pattern, regex, ignoreCase, kind, projectId: forProject() });
   },
   diffCaptures(device: string, before: string, after: string) {
     return invoke<DiffLine[]>('diff_captures', { device, before, after, projectId: forProject() });
