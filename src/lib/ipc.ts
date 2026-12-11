@@ -1437,6 +1437,11 @@ export type Neighbor = {
   /** `subnet` — no protocol said so; the two share a /30 or /31. */
   discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual';
   chassisId: string | null;
+  /** The MAC its LLDP frames came from, where the switch printed it. */
+  peerMac?: string | null;
+  /** `arp` when the neighbour advertised no address and an ARP table gave
+   *  the first one for its MAC (the rest are that MAC's other addresses). */
+  addressSource?: 'arp' | null;
   /** Who registered the chassis id's MAC prefix. The maker only — a vendor
    *  does not say what a device is. */
   vendor: string | null;
