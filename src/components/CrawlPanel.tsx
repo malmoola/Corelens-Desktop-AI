@@ -70,6 +70,9 @@ const CLASS_LABEL: Record<DeviceClassName, string> = {
 const INFRASTRUCTURE: DeviceClassName[] = ['router', 'switch', 'firewall', 'wireless-controller'];
 /** How many addresses of one reason the not-visited list shows; the rest are counted. */
 const LEFT_OUT_SHOWN = 200;
+/** The most devices the collector takes at once while any OS goes through
+ *  the Python sidecar, a process per device; `at_once_for` in collection.rs. */
+const COLLECTOR_SIDECAR_AT_ONCE = 8;
 
 /** Everything that can be ticked as somewhere to log in to. Phones, printers
  *  and cameras are on the list because someone may genuinely want to, not
@@ -549,6 +552,13 @@ export function CrawlPanel({
             // The saved-login rules and each device's own login, as the
             // classic crawler is sent them: offered first where they apply.
             bindings: bindingsFor(useStore.getState().doc),
+            // The pace, as the classic crawler is sent it: one login at a
+            // time behind a push factor, devices at once, each device's
+            // time, and the retries of a port that did not answer.
+            secondFactor,
+            atOnce: concurrency,
+            perHostTimeoutSecs: perHost,
+            retries,
           },
           credentialId ? undefined : { username, password, enablePassword: enablePassword || undefined },
           // The second login, where one was typed.
@@ -1073,12 +1083,12 @@ export function CrawlPanel({
 
       <div className="cv-discover-form">
         <label className="cv-check cv-check-inline" title={collectorChosen ? t('discover.pushCollector') : undefined}>
-          {/* The collector works on four devices at once whatever is ticked, so
-              the tick is off and held there, and the note says what to use instead. */}
-          <input type="checkbox" checked={!collectorChosen && secondFactor} disabled={running || collectorChosen}
+          {/* Both engines log in one device at a time when ticked; the note
+              says how many approvals one device can ask the collector for. */}
+          <input type="checkbox" checked={secondFactor} disabled={running}
             onChange={(e) => setSecondFactor(e.target.checked)} />
           These devices use Duo or another push factor — log in one at a time
-          {collectorChosen && <span className="cv-help" data-region="push-note"> {t('discover.pushCollector')}</span>}
+          {collectorChosen && secondFactor && <span className="cv-help" data-region="push-note"> {t('discover.pushCollector')}</span>}
         </label>
       </div>
       <CredentialRules disabled={running} />
@@ -1205,29 +1215,30 @@ export function CrawlPanel({
       <div className="cv-discover-form">
         <label className="cv-field cv-field-narrow" title="How many devices to work on at the same time. A push factor still logs in one at a time.">
           <span>At once</span>
-          {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
-          <select className="cv-input" value={concurrency} disabled={running || collectorChosen}
+          <select className="cv-input" value={concurrency} disabled={running} data-field="discover-at-once"
             onChange={(e) => setConcurrency(Number(e.target.value))}>
             {[1, 2, 4, 8, 16, 32].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <label className="cv-field cv-field-narrow" title="How long one device may take — login and every command — before the crawl moves on">
+        <label className="cv-field cv-field-narrow" title={t('discover.giveUpTitle')}>
           <span>Give up after</span>
-          {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
-          <select className="cv-input" value={perHost} disabled={running || collectorChosen}
+          <select className="cv-input" value={perHost} disabled={running}
             onChange={(e) => setPerHost(Number(e.target.value))}>
             {[[60, '1 min'], [120, '2 min'], [300, '5 min'], [600, '10 min']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </label>
-        <label className="cv-field cv-field-narrow" title="Tries again when nothing answered. A refused login is never retried.">
+        <label className="cv-field cv-field-narrow" title={t('discover.retriesTitle')}>
           <span>Retries</span>
-          {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
-          <select className="cv-input" value={retries} disabled={running || collectorChosen}
+          <select className="cv-input" value={retries} disabled={running}
             onChange={(e) => setRetries(Number(e.target.value))}>
             {[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
       </div>
+      {/* The collector's sidecar is a process per device: the run is held to its limit, and says so. */}
+      {collectorChosen && concurrency > COLLECTOR_SIDECAR_AT_ONCE && !(sessionEngineOverride === 'rust' || (rustSessions && sessionEngineOverride !== 'sidecar')) && (
+        <p className="cv-help" data-region="at-once-cap">{t('discover.atOnceCap', { most: COLLECTOR_SIDECAR_AT_ONCE })}</p>
+      )}
       <fieldset className="cv-crawl-details" disabled={running || collectorChosen}>
         <legend>Also read from each device</legend>
         {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
@@ -1383,6 +1394,8 @@ export function CrawlPanel({
               <li>{t('discover.uses.scan')}</li>
               <li>{t('discover.uses.hop')}</li>
               <li>{t('discover.uses.diagnostic')}</li>
+              <li>{t('discover.uses.push')}</li>
+              <li>{t('discover.uses.pace')}</li>
             </ul>
           </div>
           <div data-engine-list="collector" aria-current={collectorChosen ? 'true' : undefined}>
@@ -1399,8 +1412,6 @@ export function CrawlPanel({
             <ul>
               <li>{t('discover.uses.seedRanges')}</li>
               <li>{t('discover.uses.snmpTyped')}</li>
-              <li>{t('discover.uses.push')}</li>
-              <li>{t('discover.uses.pace')}</li>
               <li>{t('discover.uses.alsoRead')}</li>
               <li>{t('discover.uses.dryRun')}</li>
             </ul>

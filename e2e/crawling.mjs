@@ -466,6 +466,10 @@ await page.evaluate(() => {
 });
 await settle(page);
 check("its progress is shown", /Collecting 192\.0\.2\.10/.test(await panel.textContent()));
+// A device whose login port did not answer is dialled again, and the status says so.
+await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "device", runId: "col-9", deviceId: "dev-192-0-2-10", host: "192.0.2.10", phase: "retrying" }));
+await settle(page);
+check("a port dialled again says nothing answered and it is trying again", /Nothing answered on 192\.0\.2\.10; trying again/.test(await panel.textContent()));
 // The last command a device answered, so a stall says where.
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "step", runId: "col-9", deviceId: "dev-192-0-2-10", stepId: "show_version", cmd: "show version", status: "ok", rows: 1, durationMs: 40, context: null }));
 await settle(page);
@@ -474,8 +478,8 @@ check("and the last command the device answered", /Collecting 192\.0\.2\.10 — 
 await panel.locator("button", { hasText: /^Stop$/ }).click();
 await settle(page);
 check("Stop asks the collection to stop, not the classic crawl", (await lastCall("cancel_collection")) !== undefined || (await page.evaluate(() => window.__calls.some((c) => c.cmd === "cancel_collection"))));
-// The controls only the classic crawler reads are off under the collector, and say so.
-check("the classic-only controls are disabled under the collector", await panel.locator("label", { hasText: "At once" }).locator("select").isDisabled() && await panel.locator(".cv-login-classes button").first().isDisabled() && (await panel.locator('[data-region="discover-engine-note"]').count()) === 1);
+// While the collector runs, the form's controls are held, and the engine note stays.
+check("the form's controls are disabled while the collector runs", await panel.locator("label", { hasText: "At once" }).locator("select").isDisabled() && await panel.locator(".cv-login-classes button").first().isDisabled() && (await panel.locator('[data-region="discover-engine-note"]').count()) === 1);
 // The run outlives the panel — another tab, and back. (Monitored
 // objects: this stub does not answer what the sweep's subnet list asks.)
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Monitored objects" }).click();

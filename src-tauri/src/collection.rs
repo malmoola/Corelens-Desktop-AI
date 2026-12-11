@@ -127,6 +127,23 @@ pub struct CollectionInput {
     /// lets the Rust session engine be used; never kept.
     #[serde(default)]
     pub session_engine_override: Option<RunSessionEngine>,
+    /// The devices sit behind Duo or another push factor: one login is
+    /// under way at a time across the run, while commands still run side by
+    /// side, and each login waits at least 90 seconds for the approval.
+    #[serde(default)]
+    pub second_factor: bool,
+    /// How many devices are collected at once; absent, four. Capped per
+    /// engine (`at_once_for`).
+    #[serde(default)]
+    pub at_once: Option<usize>,
+    /// How long one device may take, logins and commands, in seconds
+    /// (30 to 1800); absent, no limit beyond each command's own.
+    #[serde(default)]
+    pub per_host_timeout_secs: Option<u64>,
+    /// How many more times a device whose login port did not answer is
+    /// dialled before its first login (at most 3); absent, none.
+    #[serde(default)]
+    pub retries: Option<u32>,
 }
 
 /// The session engine a run asked for, for every device on it.
@@ -249,6 +266,7 @@ struct Emit<'a> {
     send: SendEvent<'a>,
     run_id: String,
     device_id: String,
+    host: String,
 }
 
 impl Emit<'_> {
@@ -289,6 +307,13 @@ impl RunSink for Emit<'_> {
                 rows: s.outcome.rows.len(),
                 duration_ms: s.outcome.duration_ms,
                 context: s.step.context.as_ref().map(|c| c.1.clone()),
+            }),
+            // The login port did not answer and is dialled again.
+            RunEvent::Retrying { .. } => self.send(CollectionEvent::Device {
+                run_id: self.run_id.clone(),
+                device_id: self.device_id.clone(),
+                host: self.host.clone(),
+                phase: "retrying".into(),
             }),
             RunEvent::Log(_) => {}
         }
@@ -1163,10 +1188,32 @@ fn split_targets(text: &str) -> Vec<String> {
 
 // -------------------------------------------------------------- commands
 
-/// How many devices a collection runs at once, each on a sidecar of its own.
-/// A crawl's devices are mostly waiting on the network, so a few at once
-/// shortens a run several times without loading the machine.
+/// How many devices a collection runs at once, each on a sidecar of its own,
+/// unless the run asks for another number. A crawl's devices are mostly
+/// waiting on the network, so a few at once shortens a run several times
+/// without loading the machine.
 const COLLECT_AT_ONCE: usize = 4;
+
+/// The most devices at once while any OS goes through the Python sidecar:
+/// each device in flight is a Python process of its own.
+const AT_ONCE_SIDECAR: usize = 8;
+
+/// The most devices at once when every OS goes through the Rust session
+/// engine, which starts no process: the classic crawler's own limit.
+const AT_ONCE_RUST: usize = 32;
+
+/// The devices a run collects at once: the number it asked for, or four,
+/// held between one and its engines' limit. A run that compares the
+/// engines (`compared`) starts a sidecar in every slot for the second
+/// session, so it is held to the sidecar's limit whatever the OSes are on.
+fn at_once_for(asked: Option<usize>, every_os_rust: bool, compared: bool) -> usize {
+    let most = if every_os_rust && !compared {
+        AT_ONCE_RUST
+    } else {
+        AT_ONCE_SIDECAR
+    };
+    asked.unwrap_or(COLLECT_AT_ONCE).clamp(1, most)
+}
 
 /// One device to collect, chosen by the coordinator with everything the
 /// run knew about it then.
@@ -1177,6 +1224,9 @@ struct CollectJob {
     target: Target,
     logins: Vec<Offered>,
     known: Said,
+    /// The device, and the devices its session goes through, held while
+    /// it is collected.
+    hold: corelens_collect::follow::Hold,
 }
 
 /// A device collected, or left when the run was stopped.
@@ -1200,6 +1250,10 @@ struct Collecting<'a> {
     devices: usize,
     failed: usize,
     flying: usize,
+    /// The devices a session is on now: none gets a second.
+    in_flight: corelens_collect::follow::InFlight,
+    /// How many devices are collected at once, for the progress line.
+    at_once: usize,
     cancelled: bool,
     /// The sidecar could not be started again: why, and the run ends failed.
     lost: Option<String>,
@@ -1232,12 +1286,28 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             self.cancelled = true;
             return Next::Stop;
         }
-        let Some((host, hop)) = self.frontier.next_device() else {
+        // The first device in the queue with no session on it or on a device
+        // it would go through; when every one waiting has, a device in
+        // flight finishing frees one.
+        let (in_flight, said, found_by, reached, hop_through) = (
+            &self.in_flight,
+            &self.said,
+            &self.found_by,
+            &self.reached,
+            self.hop_through,
+        );
+        let Some((host, hop)) = self.frontier.next_device_where(|h| {
+            in_flight.is_free(&corelens_collect::follow::InFlight::hold_for(
+                h,
+                said.get(h).and_then(|s| s.name.as_deref()),
+                &via_hosts(hop_through, found_by, reached, h),
+            ))
+        }) else {
             return Next::Wait;
         };
         let total = (self.devices + self.flying + 1 + self.frontier.waiting()) as u64;
         self.progress.set(
-            format!("Collecting {host}"),
+            format!("Collecting {host}, {} at once", self.at_once),
             self.devices as u64,
             Some(total),
         );
@@ -1302,6 +1372,17 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             transport: self.transport,
             via,
         };
+        let hold = self
+            .in_flight
+            .take(corelens_collect::follow::InFlight::hold_for(
+                &host,
+                known.name.as_deref(),
+                &target
+                    .via
+                    .iter()
+                    .map(|v| v.host.clone())
+                    .collect::<Vec<_>>(),
+            ));
         self.flying += 1;
         Next::Job(CollectJob {
             host,
@@ -1310,11 +1391,13 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             target,
             logins,
             known,
+            hold,
         })
     }
 
     fn done(&mut self, done: Collected) -> bool {
         self.flying -= 1;
+        self.in_flight.release(&done.job.hold);
         let Collected { job, run, lost } = done;
         let Some(mut run) = run else {
             self.cancelled = true;
@@ -1392,6 +1475,37 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
     }
 }
 
+/// The devices a session to `host` would go through, as `Collecting::next`
+/// builds its chain: through the device that found it, the way that device
+/// was reached, where hopping is on and that device has an ssh client.
+fn via_hosts(
+    hop_through: bool,
+    found_by: &std::collections::HashMap<String, String>,
+    reached: &std::collections::HashMap<
+        String,
+        (Vec<corelens_collect::run::ViaHop>, Option<String>),
+    >,
+    host: &str,
+) -> Vec<String> {
+    if !hop_through {
+        return Vec::new();
+    }
+    let Some(parent) = found_by.get(host) else {
+        return Vec::new();
+    };
+    let Some((chain, Some(os))) = reached.get(parent) else {
+        return Vec::new();
+    };
+    if corelens_collect::run::hop_dialect_for_os(os).is_none() {
+        return Vec::new();
+    }
+    chain
+        .iter()
+        .map(|v| v.host.clone())
+        .chain(std::iter::once(parent.clone()))
+        .collect()
+}
+
 /// Everything a collection needs once it has been checked and its run
 /// opened: what `start_collection` hands to `run_collection`.
 struct RunPlan {
@@ -1412,6 +1526,9 @@ struct RunPlan {
     snmp_auth: Option<corelens_discover::snmp::SnmpAuth>,
     catalogs: Vec<Catalog>,
     options: RunOptions,
+    /// How many devices at once the run asked for; `at_once_for` holds it
+    /// to the engines' limit.
+    at_once: Option<usize>,
     location: SidecarLocation,
     /// Which engine each OS's sessions go through.
     engines: corelens_collect::engine::Choice,
@@ -1464,6 +1581,16 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         // every device; and whether any OS went through the Rust engine.
         "sessionEngines": plan.engine_override.map_or("settings", |k| k.name()),
         "anyRust": plan.engines.any_rust(),
+        // How the run was paced: devices at once, one login at a time for a
+        // push factor, each device's time and the retries of a silent port.
+        "atOnce": at_once_for(
+            plan.at_once,
+            plan.engines.every(),
+            plan.session_shadow.is_some(),
+        ),
+        "secondFactor": plan.options.login_gate.is_some(),
+        "deviceBudgetSecs": plan.options.device_budget.map(|b| b.as_secs()),
+        "retries": plan.options.retries,
     });
     if let Err(e) = crate::device_ledger::started(
         state,
@@ -1511,6 +1638,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         snmp_auth,
         catalogs,
         options,
+        at_once,
         location,
         engines,
         engine_override: _,
@@ -1547,13 +1675,13 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             };
         }
     };
+    let at_once = at_once_for(at_once, location.is_rust(), session_shadow.is_some());
     let mut slots = vec![corelens_collect::collector::EngineSlot::started(
         location.clone(),
         first,
     )];
     slots.extend(
-        (1..COLLECT_AT_ONCE)
-            .map(|_| corelens_collect::collector::EngineSlot::new(location.clone())),
+        (1..at_once).map(|_| corelens_collect::collector::EngineSlot::new(location.clone())),
     );
     let mut run = Collecting {
         frontier: corelens_collect::follow::Frontier::new(&targets, limits),
@@ -1563,6 +1691,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         devices: 0,
         failed: 0,
         flying: 0,
+        in_flight: Default::default(),
+        at_once,
         cancelled: false,
         lost: None,
         token: &token,
@@ -1634,7 +1764,10 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 send,
                 run_id: run_id2.clone(),
                 device_id: job.device_id.clone(),
+                host: host.clone(),
             };
+            // The device's time runs from here, its logins tried in turn included.
+            let started = tokio::time::Instant::now();
             let first_login = &job.logins[0];
             if let Some(id) = &first_login.rule {
                 crate::vault_commands::note_use(
@@ -1677,6 +1810,23 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             // an account is locked out, so an identical credential is skipped.
             if run.failure.as_deref() == Some("auth") {
                 for (nth, login) in job.logins.iter().skip(1).enumerate() {
+                    // What is left of the device's time; its port has
+                    // answered, so it is not dialled again.
+                    let left = options
+                        .device_budget
+                        .map(|b| b.saturating_sub(started.elapsed()));
+                    if left == Some(std::time::Duration::ZERO) {
+                        run.log.push(format!(
+                            "out of time after {} s; the logins after this one were not tried",
+                            options.device_budget.map_or(0, |b| b.as_secs())
+                        ));
+                        break;
+                    }
+                    let later = RunOptions {
+                        device_budget: left,
+                        retries: 0,
+                        ..options.clone()
+                    };
                     let phase = if nth == 0 {
                         "second login".to_string()
                     } else {
@@ -1698,7 +1848,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         );
                     }
                     let Some(mut again) = slot
-                        .collect(catalogs, &job.target, &login.auth, options, &sink, token)
+                        .collect(catalogs, &job.target, &login.auth, &later, &sink, token)
                         .await
                     else {
                         return (
@@ -1956,6 +2106,14 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         devices,
         failed,
     }
+}
+
+/// How long a login may take, in seconds: what the run asked for, or 20;
+/// with a push factor at least 90, since the approval waits on a person, as
+/// the classic crawler waits for it.
+fn auth_wait_secs(asked: Option<u64>, second_factor: bool) -> u64 {
+    let asked = asked.unwrap_or(20);
+    if second_factor { asked.max(90) } else { asked }.clamp(1, 300)
 }
 
 /// The OSes a run reads through their own API rather than over SSH. The
@@ -2221,7 +2379,7 @@ pub async fn start_collection(
     };
     let options = RunOptions {
         connect_ms: input.connect_timeout_secs.unwrap_or(8).clamp(1, 120) * 1000,
-        auth_ms: input.auth_timeout_secs.unwrap_or(20).clamp(1, 300) * 1000,
+        auth_ms: auth_wait_secs(input.auth_timeout_secs, input.second_factor) * 1000,
         probe_ms: corelens_collect::run::PROBE_MS,
         light_only: input.light_only,
         plan_only: input.plan_only,
@@ -2230,6 +2388,15 @@ pub async fn start_collection(
         known_unsupported,
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
+        // A push factor: one login waits on a person at a time.
+        login_gate: input
+            .second_factor
+            .then(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        device_budget: input
+            .per_host_timeout_secs
+            .map(|s| std::time::Duration::from_secs(s.clamp(30, 1_800))),
+        retries: input.retries.unwrap_or(0).min(3),
+        dial: corelens_collect::run::dial_tcp(),
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.
@@ -2300,6 +2467,7 @@ pub async fn start_collection(
         snmp_auth,
         catalogs,
         options,
+        at_once: input.at_once,
         location,
         engines,
         engine_override,
@@ -2951,6 +3119,7 @@ mod tests {
             options: RunOptions::default(),
             // An interpreter that is not there: reaching it would fail the
             // run with another reason.
+            at_once: None,
             location: SidecarLocation {
                 python: PathBuf::from("/nonexistent/python"),
                 cwd: PathBuf::from("/nonexistent"),
@@ -3071,6 +3240,7 @@ mod tests {
                 ))),
                 ..Default::default()
             },
+            at_once: None,
             location,
             engines: corelens_collect::engine::Choice::sidecar(),
             engine_override: Some(corelens_collect::engine::Kind::Sidecar),
@@ -3206,55 +3376,46 @@ mod tests {
         assert_eq!(corelens_collect::scrub::scrub(&kept), kept);
     }
 
-    /// A collection run as `start_collection` runs it, against the
-    /// simulated campus through the real sidecar, its seven switches named
-    /// (the simulator answers on loopback addresses, which a run never
-    /// follows). Every switch is collected once and stored, the run
-    /// finishes, and switches were collected side by side, never more than
-    /// the run allows. Skipped where the development sidecar is not set up.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_campus_is_collected_whole_several_switches_at_once() {
-        use std::sync::{Arc, Mutex};
+    /// The development sidecar, where one is set up: the one the variable
+    /// names, or the checkout's own.
+    fn dev_sidecar() -> Option<SidecarLocation> {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let venv = repo.join("sidecar/.venv/bin/python");
-        if !venv.exists() {
-            eprintln!("skipped: no development sidecar (sidecar/.venv)");
-            return;
-        }
-        let location = SidecarLocation {
-            python: venv,
+        let python = std::env::var("CORELENS_SIDECAR_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| repo.join("sidecar/.venv/bin/python"));
+        python.exists().then(|| SidecarLocation {
+            python,
             cwd: repo.join("sidecar"),
             templates_dir: repo.join("resources/templates/ntc"),
-        };
-        // Every switch takes the test vault's login, which the diagnosis
-        // at the end logs in with.
-        let net = crate::diagnose::score::network("campus");
-        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
-        // An unlocked vault holding the login the diagnosis below uses.
-        let state = crate::mcp::roundtrip::app_state_as("unused", true);
-        cdb::open_run(
-            &state.db.lock().unwrap(),
-            "run-c",
-            "p1",
-            "127.31.1.1",
-            false,
-            None,
-            "live",
-        )
-        .unwrap();
-        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
-        let plan = RunPlan {
-            targets: [
-                "127.31.1.1",
-                "127.31.1.2",
-                "127.31.1.11",
-                "127.31.1.12",
-                "127.31.1.21",
-                "127.31.1.22",
-                "127.31.1.23",
-            ]
-            .map(String::from)
-            .to_vec(),
+        })
+    }
+
+    /// The simulated campus's seven switches, in the order they are named.
+    const CAMPUS_SWITCHES: [&str; 7] = [
+        "127.31.1.1",
+        "127.31.1.2",
+        "127.31.1.11",
+        "127.31.1.12",
+        "127.31.1.21",
+        "127.31.1.22",
+        "127.31.1.23",
+    ];
+
+    /// The campus's switches as `start_collection` plans their run, with
+    /// neighbours followed inside the simulated management subnet and as
+    /// many devices at once as `at_once` asks.
+    fn campus_plan(
+        state: &AppState,
+        location: SidecarLocation,
+        port: u16,
+        run_id: &str,
+        at_once: Option<usize>,
+        ticket: &crate::jobs::Ticket,
+    ) -> RunPlan {
+        use std::sync::{Arc, Mutex};
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        RunPlan {
+            targets: CAMPUS_SWITCHES.map(String::from).to_vec(),
             // The simulated management subnet as the boundary, as a run's subnet limit is.
             limits: corelens_collect::follow::Limits {
                 max_hops: 4,
@@ -3264,7 +3425,7 @@ mod tests {
                 login_classes: Vec::new(),
             },
             scan_subnets: Vec::new(),
-            port: sim.port(),
+            port,
             os_hint: None,
             role_override: None,
             transport: Default::default(),
@@ -3288,6 +3449,7 @@ mod tests {
                 ))),
                 ..Default::default()
             },
+            at_once,
             location,
             engines: Default::default(),
             engine_override: None,
@@ -3295,12 +3457,163 @@ mod tests {
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
             secrets: vec!["not-a-real-password".into(), "not-a-real-enable".into()],
-            run_id: "run-c".into(),
+            run_id: run_id.into(),
             project_id: "p1".into(),
             token: ticket.token(),
             progress: ticket.progress(),
-            login: crate::device_ledger::login(&state, Some("p1"), Some("cred-1")),
+            login: crate::device_ledger::login(state, Some("p1"), Some("cred-1")),
+        }
+    }
+
+    /// The most devices in flight at once, from a run's events, and the
+    /// order they started in.
+    fn in_flight_of(events: &[CollectionEvent]) -> (usize, Vec<String>) {
+        let (mut flying, mut most) = (0usize, 0usize);
+        let mut order = Vec::new();
+        for ev in events {
+            match ev {
+                CollectionEvent::Device { phase, host, .. } if phase == "connecting" => {
+                    flying += 1;
+                    most = most.max(flying);
+                    order.push(host.clone());
+                }
+                CollectionEvent::DeviceDone { .. } => flying -= 1,
+                _ => {}
+            }
+        }
+        (most, order)
+    }
+
+    /// A run that asks for fewer devices at once is held to it: two at
+    /// once at most when it asks for two; with one, one after another in
+    /// the order they were named. Each collects the whole campus, and its
+    /// ledger record says how many at once it ran.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_campus_is_collected_as_many_at_once_as_the_run_asks() {
+        use std::sync::Mutex;
+        let Some(location) = dev_sidecar() else {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
         };
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        for (at_once, run_id) in [(2usize, "run-two"), (1, "run-one")] {
+            let state = crate::mcp::roundtrip::app_state_as("unused", true);
+            cdb::open_run(
+                &state.db.lock().unwrap(),
+                run_id,
+                "p1",
+                "127.31.1.1",
+                false,
+                None,
+                "live",
+            )
+            .unwrap();
+            let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+            let plan = campus_plan(
+                &state,
+                location.clone(),
+                sim.port(),
+                run_id,
+                Some(at_once),
+                &ticket,
+            );
+            let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+            let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+            run_collection(plan, &state, &send).await;
+            let events = events.into_inner().unwrap();
+            let finished = events.iter().find_map(|ev| match ev {
+                CollectionEvent::Finished {
+                    devices,
+                    failed,
+                    cancelled,
+                    ..
+                } => Some((*devices, *failed, *cancelled)),
+                _ => None,
+            });
+            assert_eq!(finished, Some((7, 0, false)), "{at_once} at once");
+            let (most, order) = in_flight_of(&events);
+            assert_eq!(most, at_once, "asked for {at_once} at once");
+            if at_once == 1 {
+                assert_eq!(order, CAMPUS_SWITCHES, "one after another, as named");
+            }
+            let conn = state.db.lock().unwrap();
+            let records =
+                crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+                    .unwrap();
+            let started = &records
+                .iter()
+                .find(|r| r.1 == "collection.started")
+                .unwrap()
+                .3;
+            assert_eq!(started["atOnce"], json!(at_once));
+            assert_eq!(started["secondFactor"], json!(false));
+        }
+    }
+
+    /// The number at once is the run's, or four, never below one, and never
+    /// above eight while any OS goes through the Python sidecar or above
+    /// thirty-two with every OS on the Rust session engine. A run that
+    /// compares the engines starts a sidecar in every slot whatever the
+    /// OSes are on, so it is held to the sidecar's limit.
+    #[test]
+    fn at_once_is_held_to_the_engines_limit() {
+        assert_eq!(at_once_for(None, false, false), 4);
+        assert_eq!(at_once_for(None, true, false), 4);
+        assert_eq!(at_once_for(Some(0), false, false), 1);
+        assert_eq!(at_once_for(Some(2), false, false), 2);
+        assert_eq!(at_once_for(Some(16), false, false), 8);
+        assert_eq!(at_once_for(Some(16), true, false), 16);
+        assert_eq!(at_once_for(Some(64), true, false), 32);
+        assert_eq!(at_once_for(Some(16), true, true), 8);
+        assert_eq!(at_once_for(Some(64), true, true), 8);
+        assert_eq!(at_once_for(Some(2), true, true), 2);
+    }
+
+    /// A login waits 20 seconds unless the run says otherwise; behind a
+    /// push factor at least 90, since a person approves it; never more
+    /// than five minutes.
+    #[test]
+    fn a_push_factor_waits_for_the_person() {
+        assert_eq!(auth_wait_secs(None, false), 20);
+        assert_eq!(auth_wait_secs(None, true), 90);
+        assert_eq!(auth_wait_secs(Some(30), true), 90);
+        assert_eq!(auth_wait_secs(Some(120), true), 120);
+        assert_eq!(auth_wait_secs(Some(900), true), 300);
+        assert_eq!(auth_wait_secs(Some(0), false), 1);
+    }
+
+    /// A collection run as `start_collection` runs it, against the
+    /// simulated campus through the real sidecar, its seven switches named
+    /// (the simulator answers on loopback addresses, which a run never
+    /// follows). Every switch is collected once and stored, the run
+    /// finishes, and switches were collected side by side, never more than
+    /// the run allows. Skipped where the development sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_campus_is_collected_whole_several_switches_at_once() {
+        use std::sync::Mutex;
+        let Some(location) = dev_sidecar() else {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
+        };
+        // Every switch takes the test vault's login, which the diagnosis
+        // at the end logs in with.
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        // An unlocked vault holding the login the diagnosis below uses.
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-c",
+            "p1",
+            "127.31.1.1",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let plan = campus_plan(&state, location, sim.port(), "run-c", None, &ticket);
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
         run_collection(plan, &state, &send).await;
