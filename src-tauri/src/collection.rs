@@ -2240,6 +2240,11 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             // Stop ends the SNMP and REST phases at once as well.
             let stopped = {
                 let rest = async {
+                    // A preview of the plan stops at the plan: nothing is
+                    // read over SNMP in place of SSH, and no API is asked.
+                    if options.plan_only {
+                        return;
+                    }
                     // A rule's SNMP login for this device before the run's.
                     let bound_snmp = rules_for(rules, &job.known, host)
                         .into_iter()
@@ -3843,6 +3848,57 @@ mod tests {
             assert_eq!(started["atOnce"], json!(at_once));
             assert_eq!(started["secondFactor"], json!(false));
         }
+    }
+
+    /// A preview of the plan logs in, recognises and plans, and stops: a
+    /// device whose SSH session did not open is not read over SNMP instead,
+    /// and no API is asked, though the run was given both logins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plan_preview_reads_nothing_over_snmp_or_an_api() {
+        use std::sync::Mutex;
+        let Some(location) = dev_sidecar() else {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
+        };
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-preview",
+            "p1",
+            "127.31.1.99",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let mut plan = campus_plan(
+            &state,
+            location,
+            sim.port(),
+            "run-preview",
+            Some(1),
+            &ticket,
+        );
+        // Nothing listens on this address, so its SSH session does not open.
+        plan.targets = vec!["127.31.1.99".into()];
+        plan.options.plan_only = true;
+        plan.snmp_auth = Some(corelens_discover::snmp::SnmpAuth::V2c {
+            community: "not-a-real-community".into(),
+        });
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let devices = cdb::list_devices(&state.db.lock().unwrap(), "run-preview").unwrap();
+        assert_eq!(devices.len(), 1, "{devices:?}");
+        assert!(devices[0].failure.is_some(), "{devices:?}");
+        assert!(
+            !devices[0].log.iter().any(|l| l.contains("SNMP")),
+            "{:?}",
+            devices[0].log
+        );
     }
 
     /// A range among the targets is swept for the login port before any
