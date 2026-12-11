@@ -12,6 +12,7 @@ pub mod engine;
 pub mod http;
 pub mod icmp;
 pub mod icmp_socket;
+pub mod icmp_windows;
 pub mod localnet;
 pub mod names;
 pub mod neighbour;

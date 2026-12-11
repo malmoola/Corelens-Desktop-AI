@@ -1,5 +1,6 @@
 //! ICMP via a controlled invocation of the platform `ping` binary, or, on a
-//! Mac, an echo written and read by this program (`icmp_socket`).
+//! Mac, an echo written and read by this program (`icmp_socket`), or, on
+//! Windows, the system's own ICMP call (`icmp_windows`).
 //!
 //! Security note: the target is parsed by `validate::parse_target` first, and
 //! the binary is invoked with an argument vector. There is no shell, no
@@ -291,6 +292,15 @@ pub async fn ping_once(target: &Target, timeout_ms: u64) -> Result<PingParse, Pi
     #[cfg(unix)]
     if crate::icmp_socket::PingMethod::here() == crate::icmp_socket::PingMethod::Socket {
         if let Ok(parsed) = crate::icmp_socket::ping(target, timeout_ms).await {
+            return Ok(parsed);
+        }
+    }
+    // On Windows, an IPv4 address through the system's own ICMP call (see
+    // `icmp_windows`); `ping.exe` for a name, an IPv6 address, or where the
+    // call cannot be made.
+    #[cfg(windows)]
+    if crate::icmp_socket::PingMethod::here() == crate::icmp_socket::PingMethod::IcmpApi {
+        if let Ok(parsed) = crate::icmp_windows::ping(target, timeout_ms).await {
             return Ok(parsed);
         }
     }
