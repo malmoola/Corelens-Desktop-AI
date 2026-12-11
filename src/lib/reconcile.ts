@@ -174,11 +174,18 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
   }
 
   // Where a device says it is, offered as its rack and left unticked.
+  // Racks are told apart without regard to case, as the racks page does, so
+  // a rack that already says the same in other capitals is not offered again;
+  // and one device reached twice is offered once.
+  const sameRackName = (a: string | undefined, b: string) => (a ?? '').trim().toLowerCase() === b.trim().toLowerCase();
+  const located = new Set<string>();
   for (const { id, location } of topo.locations) {
+    if (located.has(id)) continue;
     const node = byId.get(id) ?? newById.get(id);
     if (!node || node.type !== 'device') continue;
     const was = (node.data as DeviceNodeData).rack?.trim();
-    if (was === location) continue;
+    if (sameRackName(was, location)) continue;
+    located.add(id);
     changes.push({
       id: `location:${id}`,
       kind: 'changed',
