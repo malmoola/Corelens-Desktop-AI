@@ -2426,7 +2426,7 @@ export type Evidence = {
 };
 
 /** One running job as `jobs.rs` reports it. */
-export type JobKind = 'crawl' | 'backup' | 'sweep' | 'meraki' | 'icon-scan' | 'collect';
+export type JobKind = 'crawl' | 'backup' | 'sweep' | 'meraki' | 'icon-scan' | 'collect' | 'sweep-identify';
 export type JobState = 'running' | 'stopping' | 'complete' | 'cancelled';
 export type JobSnapshot = {
   id: number;
@@ -2508,8 +2508,9 @@ export type SweepSnmpIdentity = {
   class: DeviceClassName;
 };
 /** What asking a sweep's hosts over SNMP came to. `refused` answered but
- *  would not identify with the credential; `silent` gave no answer. */
-export type SweepSnmpResult = { identified: SweepSnmpIdentity[]; refused: number; silent: number };
+ *  would not identify with the credential; `silent` gave no answer;
+ *  `stopped`: Stop was pressed before every host had been asked. */
+export type SweepSnmpResult = { identified: SweepSnmpIdentity[]; refused: number; silent: number; stopped?: boolean };
 
 /** A device's own traceroute. */
 export type MeasuredTrace = {

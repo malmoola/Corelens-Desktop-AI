@@ -252,6 +252,21 @@ pub async fn identify(
     auth: &SnmpAuth,
     timeout: Duration,
 ) -> Result<SnmpIdentity, SnmpError> {
+    identify_within(host, port, auth, timeout, None).await
+}
+
+/// [`identify`], with the ENTITY-MIB walks that follow the system group
+/// given `walks_within` between them where it is set. Each walk may take up
+/// to 512 requests of `timeout` each; an agent that answers every one of
+/// them just in time holds one host for most of an hour. Past the budget
+/// the serials and models are left out and the system group is kept.
+async fn identify_within(
+    host: &str,
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    walks_within: Option<Duration>,
+) -> Result<SnmpIdentity, SnmpError> {
     // Boxed, so the session-setup future is not carried inline. The deeper
     // cause of the stack overflows measured was the session's own
     // inline buffers, fixed with snmp2's `heap_buffers` feature; this keeps the
@@ -331,9 +346,18 @@ pub async fn identify(
     // vendor's own. Best effort: a device that does not implement the MIB
     // simply reports none, which is not the same as having no serial and is
     // not a reason to fail an identification that otherwise worked.
-    let chassis = walk_chassis_rows(&mut session, timeout).await;
-    identity.serials = walk_column(&mut session, ENT_PHYSICAL_SERIAL, &chassis, timeout).await;
-    identity.models = walk_column(&mut session, ENT_PHYSICAL_MODEL, &chassis, timeout).await;
+    let deadline = walks_within.map(|d| tokio::time::Instant::now() + d);
+    let chassis = within(deadline, walk_chassis_rows(&mut session, timeout)).await;
+    identity.serials = within(
+        deadline,
+        walk_column(&mut session, ENT_PHYSICAL_SERIAL, &chassis, timeout),
+    )
+    .await;
+    identity.models = within(
+        deadline,
+        walk_column(&mut session, ENT_PHYSICAL_MODEL, &chassis, timeout),
+    )
+    .await;
 
     // An answer with nothing in it is not success. A device with the wrong
     // credentials, or a view that excludes the system group, replies without
@@ -358,6 +382,18 @@ pub async fn identify(
         identity.bridges,
     );
     Ok(identity)
+}
+
+/// A best-effort walk, cut off at `deadline` where there is one: what it
+/// would have found is then nothing, as on any other failure of a walk.
+async fn within<T: Default>(
+    deadline: Option<tokio::time::Instant>,
+    walk: impl std::future::Future<Output = T>,
+) -> T {
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, walk).await.unwrap_or_default(),
+        None => walk.await,
+    }
 }
 
 /// A session ready for requests: v2c as it is, v3 with engine discovery done
@@ -1013,28 +1049,54 @@ pub struct SweepIdentification {
     pub refused: usize,
     /// Hosts that gave no SNMP answer at all.
     pub silent: usize,
+    /// Stopped before every host was asked: the counts are of the hosts
+    /// that had answered or timed out by then.
+    pub stopped: bool,
 }
 
-/// How many hosts are asked at once, and the least time between starting
-/// one and the next. A sweep's hosts can be thousands, and SNMP sent to
-/// all of them in a burst is what an intrusion detector is there to see;
-/// this keeps it to a steady trickle that still reads a /24 in seconds.
-pub const SWEEP_AT_ONCE: usize = 8;
-pub const SWEEP_PACE: Duration = Duration::from_millis(20);
+/// How a sweep's hosts are asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepAsking {
+    /// The wait for each request.
+    pub timeout: Duration,
+    /// How many hosts are asked at once.
+    pub at_once: usize,
+    /// The least time between starting one host and the next.
+    pub pace: Duration,
+    /// What one host's ENTITY-MIB walks may take between them, after its
+    /// system group has answered.
+    pub walks_within: Duration,
+}
+
+impl SweepAsking {
+    /// A sweep's hosts can be thousands, and SNMP sent to all of them in a
+    /// burst is what an intrusion detector is there to see: eight at a time,
+    /// a steady trickle that still reads a /24 in seconds. No host holds a
+    /// place for more than its system group and ten seconds of walks.
+    pub const STANDARD: SweepAsking = SweepAsking {
+        timeout: Duration::from_secs(2),
+        at_once: 8,
+        pace: Duration::from_millis(20),
+        walks_within: Duration::from_secs(10),
+    };
+}
 
 /// Asks each host for its system group with one credential, a few at a
 /// time and paced, and reports who answered.
 ///
 /// The optional step after a ping sweep. The sweep itself sends no
 /// credential; this runs only with a saved SNMP credential somebody picked,
-/// and only to the hosts given.
+/// and only to the hosts given. `stop` ends it at once: no further host is
+/// asked, the ones being asked are let go, and what was learned so far is
+/// returned with `stopped` set. `settled` hears the count of hosts done
+/// after each one.
 pub async fn identify_hosts(
     hosts: &[std::net::Ipv4Addr],
     port: u16,
     auth: &SnmpAuth,
-    timeout: Duration,
-    at_once: usize,
-    pace: Duration,
+    asking: SweepAsking,
+    stop: &tokio_util::sync::CancellationToken,
+    mut settled: impl FnMut(usize),
 ) -> SweepIdentification {
     /// Files one host's answer: identified, refused, or no answer at all. A
     /// task that ended without an answer counts as no answer.
@@ -1052,24 +1114,57 @@ pub async fn identify_hosts(
         }
     }
     let mut out = SweepIdentification::default();
+    let mut done = 0usize;
+    // Dropped on the way out, which aborts whatever is still being asked.
     let mut running = tokio::task::JoinSet::new();
-    let at_once = at_once.max(1);
-    for (i, host) in hosts.iter().enumerate() {
+    let at_once = asking.at_once.max(1);
+    'hosts: for (i, host) in hosts.iter().enumerate() {
         while running.len() >= at_once {
-            if let Some(done) = running.join_next().await {
-                settle(done, &mut out);
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break 'hosts,
+                Some(answer) = running.join_next() => {
+                    settle(answer, &mut out);
+                    done += 1;
+                    settled(done);
+                }
             }
         }
-        if i > 0 && !pace.is_zero() {
-            tokio::time::sleep(pace).await;
+        if i > 0 && !asking.pace.is_zero() {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break 'hosts,
+                () = tokio::time::sleep(asking.pace) => {}
+            }
+        }
+        if stop.is_cancelled() {
+            break;
         }
         let host = host.to_string();
         let auth = auth.clone();
-        running.spawn(async move { Box::pin(identify(&host, port, &auth, timeout)).await });
+        running.spawn(async move {
+            Box::pin(identify_within(
+                &host,
+                port,
+                &auth,
+                asking.timeout,
+                Some(asking.walks_within),
+            ))
+            .await
+        });
     }
-    while let Some(done) = running.join_next().await {
-        settle(done, &mut out);
+    while !running.is_empty() && !stop.is_cancelled() {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => break,
+            Some(answer) = running.join_next() => {
+                settle(answer, &mut out);
+                done += 1;
+                settled(done);
+            }
+        }
     }
+    out.stopped = stop.is_cancelled() && done < hosts.len();
     out.identified.sort_by_key(|id| {
         id.ip
             .parse::<std::net::Ipv4Addr>()

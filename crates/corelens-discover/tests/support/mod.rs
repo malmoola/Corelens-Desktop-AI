@@ -230,6 +230,67 @@ pub async fn snmp_agent_at(
     Ok(Agent { port, sets })
 }
 
+/// A v2c agent whose ENTITY-MIB never ends: it names itself in the system
+/// group, and answers every GETNEXT with the next row of whatever column it
+/// was asked about, each after `delay`. What a slow or broken agent looks
+/// like to a walk that trusts the end of the column to come. Returns the
+/// port.
+pub async fn endless_entity_agent(
+    community: &'static str,
+    sys_name: &'static str,
+    delay: Duration,
+) -> u16 {
+    let sock = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let port = sock.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65_535];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                return;
+            };
+            let Ok(pdu) = Pdu::from_bytes(&buf[..n]) else {
+                continue;
+            };
+            if pdu.community != community.as_bytes() {
+                continue;
+            }
+            let next = pdu.message_type == MessageType::GetNextRequest;
+            let mut binds = Vec::new();
+            for (oid, _) in pdu.varbinds.clone() {
+                let mut arcs = parse_oid(&oid.to_string());
+                let answer = if next {
+                    // The column's first row, or the row after the one asked.
+                    if arcs.len() <= 12 {
+                        arcs.push(1);
+                    } else if let Some(last) = arcs.last_mut() {
+                        *last += 1;
+                    }
+                    tlv(0x02, &int_body(3))
+                } else if oid.to_string() == "1.3.6.1.2.1.1.5.0" {
+                    tlv(0x04, sys_name.as_bytes())
+                } else {
+                    tlv(0x81, &[])
+                };
+                let mut vb = tlv(0x06, &oid_body(&arcs));
+                vb.extend(answer);
+                binds.extend(tlv(0x30, &vb));
+            }
+            if next {
+                tokio::time::sleep(delay).await;
+            }
+            let mut body = tlv(0x02, &int_body(i64::from(pdu.req_id)));
+            body.extend(tlv(0x02, &[0]));
+            body.extend(tlv(0x02, &[0]));
+            body.extend(tlv(0x30, &binds));
+            let mut msg = tlv(0x02, &[1]); // v2c
+            msg.extend(tlv(0x04, community.as_bytes()));
+            msg.extend(tlv(0xa2, &body));
+            let _ = sock.send_to(&tlv(0x30, &msg), from).await;
+        }
+    });
+    port
+}
+
 // ------------------------------------------------------------------ SFTP
 
 pub struct SftpFake {

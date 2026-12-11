@@ -33,6 +33,9 @@ export function jobName(kind: JobKind): string {
     // The catalog-driven collection.
     case 'collect':
       return t('jobs.kind.collect');
+    // The SNMP step after a sweep.
+    case 'sweep-identify':
+      return t('jobs.kind.sweepIdentify');
   }
 }
 

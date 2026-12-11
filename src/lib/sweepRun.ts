@@ -24,6 +24,33 @@ export const sweepRunning = kept(() => false);
 export const sweepSummary = kept<string | null>(() => null);
 /** Addresses already in the table, so one is listed once. */
 export const sweepSeen = kept(() => new Set<string>());
+/**
+ * Which table the rows are. A new one with each sweep, each scan file read
+ * and each project. A question asked of one table's hosts (the gateway's
+ * ARP table, SNMP) can answer after the next table has replaced it, and
+ * that table can list the same addresses for other hosts, in another
+ * project even; the answer is written only into the table it was asked of.
+ */
+export const sweepTable = kept<object>(() => ({}));
+
+/** What the last SNMP identification of these rows came to, kept with
+ *  them so it is still there after another tab was shown. */
+export const sweepSnmpNote = kept<string | null>(() => null);
+
+/** The rows are a new table from here on, and what was said of the last
+ *  table's rows goes with it. */
+export function newSweepTable(): void {
+  sweepTable.set({});
+  sweepSnmpNote.set(null);
+}
+
+/** Changes the rows, only while they are still the table `table` was
+ *  taken from. Says whether they were. */
+export function updateSweepTable(table: object, change: (prev: Hit[]) => Hit[]): boolean {
+  if (sweepTable.get() !== table) return false;
+  sweepHits.set(change);
+  return true;
+}
 
 let watching = false;
 
@@ -75,6 +102,7 @@ export function watchSweepRuns(): void {
       // its beginning. What the one before found is not carried into it,
       // and an address that one listed is listed again by this one.
       dropPending();
+      newSweepTable();
       sweepSeen.set(new Set());
       sweepHits.set([]);
       sweepProgress.set({ done: 0, total: e.total });
