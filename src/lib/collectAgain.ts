@@ -41,21 +41,21 @@ export function scopeKey(scope: CollectionScope | null | undefined): string | nu
   });
 }
 
-/** A run whose tables can stand on the left of a comparison. */
-const comparable = (r: CollectionRunSummary): boolean => r.source === 'live' && r.status === 'finished' && !r.planOnly && r.devices > 0;
+/** A live run that finished and collected something: one whose tables can be compared. A stopped run, or one that reached no device, would read as devices gone. */
+export const comparableRun = (r: CollectionRunSummary): boolean => r.source === 'live' && r.status === 'finished' && !r.planOnly && r.devices > 0;
 
 /**
  * The newest run that started before `runId`, finished, collected
  * something and was pointed at the same scope; none when there is no such
- * run or `runId` kept no scope.
+ * run, `runId` kept no scope, or `runId` itself has nothing to compare.
  */
 export function previousRunOfSameScope(runs: CollectionRunSummary[], runId: string): CollectionRunSummary | null {
   const target = runs.find((r) => r.id === runId);
   const key = scopeKey(target?.scope);
-  if (!target || !key) return null;
+  if (!target || !key || !comparableRun(target)) return null;
   return (
     runs
-      .filter((r) => r.id !== runId && r.startedMs < target.startedMs && comparable(r) && scopeKey(r.scope) === key)
+      .filter((r) => r.id !== runId && r.startedMs < target.startedMs && comparableRun(r) && scopeKey(r.scope) === key)
       .sort((a, b) => b.startedMs - a.startedMs)[0] ?? null
   );
 }

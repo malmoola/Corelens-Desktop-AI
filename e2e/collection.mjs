@@ -495,6 +495,16 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   const typedRun = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
   check("Start sends the earlier scope with the login typed now", typedRun?.input.targets === "192.0.2.20" && typedRun.input.scanSubnets?.[0] === "198.51.100.0/24" && typedRun.input.follow?.maxHops === 2 && typedRun.input.credentialId === undefined && typedRun.credentials?.username === "reader", JSON.stringify(typedRun));
   check("and the form no longer carries it", (await region.locator('[data-hint="collect-again-pending"]').count()) === 0);
+
+  // That run is stopped: what it did not reach would read as gone, so nothing is compared.
+  const diffsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length);
+  await page.evaluate(({ now, scope }) => {
+    window.__runs = [{ id: "col-2", projectId: "collect", seed: "192.0.2.20", startedMs: now + 9000000, finishedMs: now + 9001000, status: "cancelled", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] } }, ...window.__runs.filter((r) => r.id !== "col-2")];
+  }, { now: NOW, scope });
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: true }));
+  await page.waitForFunction(() => (document.querySelector('[data-hint="collect-again"]')?.textContent ?? "").includes("was stopped"));
+  await settle(page);
+  check("a stopped run collected again is not compared, and says why", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length)) === diffsBefore);
 }
 
 await browser.close();

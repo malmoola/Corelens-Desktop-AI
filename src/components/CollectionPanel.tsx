@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, type CollectionDevice, type CollectionInput, type CollectionLogEntry, type CollectionRunDetail, type CollectionRunSummary, type CollectionScope, type CredentialInput, type ShadowLine, type TopologyBuilt } from '../lib/ipc';
-import { againInput, previousRunOfSameScope } from '../lib/collectAgain';
+import { againInput, comparableRun, previousRunOfSameScope } from '../lib/collectAgain';
 import { withSeeds } from '../lib/leftOut';
 import { UnreachedList } from './UnreachedList';
 import { useStore } from '../state/store';
@@ -111,6 +111,8 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
     void ipc.listCollectionRuns(meta.id).then((listed) => {
       setRuns(listed);
       if (!compareAfter) return;
+      const after = listed.find((r) => r.id === compareAfter);
+      if (after && !comparableRun(after)) { setAgainNote(t('collect.again.notCompared', { run: compareAfter })); return; }
       const before = previousRunOfSameScope(listed, compareAfter);
       if (!before) { setAgainNote(t('collect.again.noEarlier', { run: compareAfter })); return; }
       setAgainNote(t('collect.again.compared', { before: before.id, after: compareAfter }));

@@ -82,6 +82,14 @@ describe('the run collected before with the same scope', () => {
     expect(previousRunOfSameScope([...runs, run('col-2', 7, scope())], 'col-9')?.id).toBe('col-2');
   });
 
+  it('is none for a run that was stopped, failed or reached no device: it has nothing to compare', () => {
+    const earlier = run('col-1', 5, scope());
+    for (const over of [{ status: 'cancelled' }, { status: 'failed' }, { devices: 0 }, { planOnly: true }]) {
+      expect(previousRunOfSameScope([run('col-3', 0, scope(), over), earlier], 'col-3')).toBeNull();
+    }
+    expect(previousRunOfSameScope([run('col-3', 0, scope()), earlier], 'col-3')?.id).toBe('col-1');
+  });
+
   it('is none for a run that kept no scope', () => {
     expect(previousRunOfSameScope([run('col-1', 0, null), run('col-0', 1, null)], 'col-1')).toBeNull();
     expect(previousRunOfSameScope([], 'col-1')).toBeNull();

@@ -1749,6 +1749,7 @@ export const en = {
   'collect.again.pending': 'The next Start collection repeats what run {run} was pointed at, its limits, subnets and logins included.',
   'collect.again.forget': 'Use the form only',
   'collect.again.compared': 'Run {after} compared with {before}, the run before it with the same devices and limits.',
+  'collect.again.notCompared': 'Run {run} was stopped or reached no device, so it is not compared: its missing devices would read as gone.',
   'collect.again.noEarlier': 'Run {run} has no earlier finished run with the same devices and limits to compare with.',
   'collect.preview': 'Preview plan',
   'collect.stop': 'Stop',
