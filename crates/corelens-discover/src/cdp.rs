@@ -269,6 +269,8 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         class,
         discovered_by: Protocol::Cdp,
         chassis_id: None,
+        peer_mac: None,
+        address_source: None,
         vendor: None,
     })
 }

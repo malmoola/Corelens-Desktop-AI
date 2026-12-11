@@ -28,6 +28,14 @@ use crate::vault_commands::db_err;
 /// library folder is the workspace's (`workspace_settings::LIBRARY_FOLDER`).
 pub const PROJECT_SETTING: &str = "documentsFolder";
 
+/// The project setting holding the documents attached in the chat: one
+/// JSON list of the files' paths, each picked in the system's file dialog
+/// by Rust. Not a setting the page may write.
+pub const ATTACHED_SETTING: &str = "attachedDocuments";
+
+/// The most documents one project may have attached.
+const MAX_ATTACHED: usize = 50;
+
 /// The tools of this module, in the shared table.
 pub const TOOLS: &[&str] = &[
     "list_documents",
@@ -46,8 +54,11 @@ pub struct Doc {
     /// Its path under its folder, with `/`: what the tools call it.
     pub name: String,
     pub path: PathBuf,
-    /// In the project's own folder rather than the library.
+    /// In the project's own folder rather than the library, or attached
+    /// to the project in the chat.
     pub project: bool,
+    /// Attached in the chat (it may also be in the project's folder).
+    pub attached: bool,
     pub kind: &'static str,
     pub blocks: Vec<extract::Block>,
     pub runbook: Option<runbook::Runbook>,
@@ -156,6 +167,81 @@ pub fn files_in(root: &Path) -> Vec<(String, PathBuf)> {
 pub struct Folders {
     pub project: Option<String>,
     pub library: Option<String>,
+    /// The files attached to the project in the chat. Their paths stay in
+    /// Rust: the page is told their names.
+    #[serde(skip)]
+    pub attached: Vec<String>,
+}
+
+impl Folders {
+    /// Whether there is anything to read: a folder, or an attached file.
+    pub fn any(&self) -> bool {
+        self.project.is_some() || self.library.is_some() || !self.attached.is_empty()
+    }
+}
+
+/// The paths of the files attached to a project in the chat, in the order
+/// they were attached.
+pub fn attached(conn: &Connection, project_id: &str) -> Vec<String> {
+    db::project_settings(conn, project_id)
+        .ok()
+        .and_then(|s| s.get(ATTACHED_SETTING).cloned())
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .collect()
+}
+
+fn set_attached(conn: &Connection, project_id: &str, paths: &[String]) -> Result<(), String> {
+    let value = if paths.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(paths).map_err(|e| e.to_string())?)
+    };
+    db::set_project_setting(conn, project_id, ATTACHED_SETTING, value.as_deref()).map_err(db_err)
+}
+
+/// One file and another are the same file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+/// Attaches a file to a project's documents. The file stays where it is
+/// and is read where it is, as a folder's documents are.
+pub fn attach(conn: &Connection, project_id: &str, path: &Path) -> Result<(), String> {
+    if !path.is_file() || extract::kind_of(path).is_none() {
+        return Err("Corelens reads Word, Excel, PowerPoint, PDF, Markdown and text files: choose one of those.".into());
+    }
+    let mut paths = attached(conn, project_id);
+    if paths.iter().any(|p| same_file(Path::new(p), path)) {
+        return Ok(());
+    }
+    if paths.len() >= MAX_ATTACHED {
+        return Err(format!(
+            "This project has {MAX_ATTACHED} documents attached already: remove one first, or put them in the project's documents folder."
+        ));
+    }
+    paths.push(path.to_string_lossy().into_owned());
+    set_attached(conn, project_id, &paths)
+}
+
+/// Takes the document called `name` (as the list names it) out of the
+/// project's attached documents. The file itself is not touched.
+pub fn detach(conn: &Connection, project_id: &str, docs: &[Doc], name: &str) -> Result<(), String> {
+    let doc = docs
+        .iter()
+        .find(|d| d.attached && d.name == name)
+        .ok_or_else(|| format!("{name} is not attached to this project."))?;
+    let paths: Vec<String> = attached(conn, project_id)
+        .into_iter()
+        .filter(|p| !same_file(Path::new(p), &doc.path))
+        .collect();
+    set_attached(conn, project_id, &paths)
 }
 
 /// The folders of one project: its own, and its workspace's. A document
@@ -174,64 +260,134 @@ pub fn folders(conn: &Connection, project_id: Option<&str>) -> Folders {
         .and_then(|p| db::project_settings(conn, p).ok())
         .and_then(|s| s.get(PROJECT_SETTING).cloned())
         .filter(|v| !v.trim().is_empty());
-    Folders { project, library }
+    let attached = project_id.map(|p| attached(conn, p)).unwrap_or_default();
+    Folders {
+        project,
+        library,
+        attached,
+    }
 }
 
-/// Every document in both folders, read (from the cache where unchanged).
-/// A file in both is the project's.
-pub fn documents(f: &Folders) -> Vec<Doc> {
-    let mut seen = std::collections::HashSet::new();
+/// Where each document comes from, in the order they are listed: the
+/// project's folder, the files attached to it, the library.
+fn sources(f: &Folders) -> Vec<(String, PathBuf, Source)> {
     let mut out = Vec::new();
-    for (root, is_project) in [(f.project.as_ref(), true), (f.library.as_ref(), false)] {
-        let Some(root) = root else { continue };
-        for (name, path) in files_in(Path::new(root)) {
-            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if !seen.insert(key) {
-                continue;
+    if let Some(root) = &f.project {
+        out.extend(
+            files_in(Path::new(root))
+                .into_iter()
+                .map(|(n, p)| (n, p, Source::Project)),
+        );
+    }
+    for p in &f.attached {
+        let path = PathBuf::from(p);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| p.clone());
+        out.push((name, path, Source::Attached));
+    }
+    if let Some(root) = &f.library {
+        out.extend(
+            files_in(Path::new(root))
+                .into_iter()
+                .map(|(n, p)| (n, p, Source::Library)),
+        );
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Project,
+    Attached,
+    Library,
+}
+
+/// Every document in both folders and every file attached, read (from the
+/// cache where unchanged). A file in more than one is listed once, as the
+/// first of them: the project's folder, then the attached files, then the
+/// library.
+pub fn documents(f: &Folders) -> Vec<Doc> {
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+    let mut out: Vec<Doc> = Vec::new();
+    for (name, path, source) in sources(f) {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(&i) = seen.get(&key) {
+            if source == Source::Attached {
+                out[i].attached = true;
             }
-            let p = parsed(&path);
-            let kind = extract::kind_of(&path).unwrap_or("txt");
-            let name = if !is_project && out.iter().any(|d: &Doc| d.name == name) {
-                format!("library/{name}")
-            } else {
-                name
-            };
-            let copy_of = (kind == "pdf")
-                .then(|| {
-                    ["docx", "pptx"]
-                        .iter()
-                        .map(|k| path.with_extension(k))
-                        .find(|p| p.is_file())
+            continue;
+        }
+        let taken = |n: &str| out.iter().any(|d: &Doc| d.name == n);
+        let name = match source {
+            Source::Library if taken(&name) => format!("library/{name}"),
+            Source::Attached if taken(&name) => (1..)
+                .map(|i| {
+                    if i == 1 {
+                        format!("attached/{name}")
+                    } else {
+                        format!("attached-{i}/{name}")
+                    }
                 })
-                .flatten()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
+                .find(|n| !taken(n))
+                .unwrap_or(name),
+            _ => name,
+        };
+        let kind = extract::kind_of(&path).unwrap_or("txt");
+        let attached = source == Source::Attached;
+        if attached && !path.is_file() {
             out.push(Doc {
                 name,
                 path,
-                project: is_project,
+                project: true,
+                attached,
                 kind,
-                blocks: p.blocks.clone(),
-                runbook: p.runbook.clone(),
-                error: p.error.clone(),
-                copy_of,
+                blocks: Vec::new(),
+                runbook: None,
+                error: Some("the file is no longer where it was attached from: remove it, or attach it again from where it is now".into()),
+                copy_of: None,
             });
+            continue;
         }
+        seen.insert(key, out.len());
+        let p = parsed(&path);
+        // A PDF beside the Word file it was made from, in a folder. An
+        // attached PDF is read as itself: the file beside it is not one of
+        // the documents.
+        let copy_of = (kind == "pdf" && !attached)
+            .then(|| {
+                ["docx", "pptx"]
+                    .iter()
+                    .map(|k| path.with_extension(k))
+                    .find(|p| p.is_file())
+            })
+            .flatten()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
+        out.push(Doc {
+            name,
+            path,
+            project: source != Source::Library,
+            attached,
+            kind,
+            blocks: p.blocks.clone(),
+            runbook: p.runbook.clone(),
+            error: p.error.clone(),
+            copy_of,
+        });
     }
     out
 }
 
 fn index_of(f: &Folders) -> Arc<search::Index> {
     static LAST: OnceLock<LastIndex> = OnceLock::new();
-    let mut sig: Vec<(PathBuf, Stamp)> = Vec::new();
-    for root in [f.project.as_ref(), f.library.as_ref()]
+    let sig: Vec<(PathBuf, Stamp)> = sources(f)
         .into_iter()
-        .flatten()
-    {
-        for (_, p) in files_in(Path::new(root)) {
+        .map(|(_, p, _)| {
             let s = stamp(&p).unwrap_or((SystemTime::UNIX_EPOCH, 0));
-            sig.push((p, s));
-        }
-    }
+            (p, s)
+        })
+        .collect();
     let last = LAST.get_or_init(Default::default);
     if let Some((s, ix)) = last.lock().ok().and_then(|l| l.clone()) {
         if s == sig {
@@ -401,7 +557,7 @@ struct RecordArgs {
 struct NoArgs {}
 
 fn no_folder() -> String {
-    "No documents folder is set. The engineer sets the project's documents folder, or the library folder for every project, in Corelens under Settings → AI → Documents.".into()
+    "No documents folder is set and no document is attached. The engineer sets the project's documents folder, or the library folder for every project, in Corelens under Settings → AI → Documents, or attaches a document in the chat.".into()
 }
 
 /// The document a call names: its name as list_documents gives it, its
@@ -467,7 +623,7 @@ fn find_doc<'a>(docs: &'a [Doc], asked: &str, runbooks_only: bool) -> Result<&'a
 }
 
 fn list_text(f: &Folders, docs: &[Doc], conn: Option<&Connection>, project_id: &str) -> String {
-    if f.project.is_none() && f.library.is_none() {
+    if !f.any() {
         return no_folder();
     }
     let mut out = String::new();
@@ -487,6 +643,9 @@ fn list_text(f: &Folders, docs: &[Doc], conn: Option<&Connection>, project_id: &
             "not set"
         }
     ));
+    if !f.attached.is_empty() {
+        out.push_str(&format!("Attached in the chat: {}.\n", f.attached.len()));
+    }
     if docs.is_empty() {
         out.push_str("No documents in them that Corelens reads (Word, Excel, PowerPoint, PDF, Markdown, text).\n");
         return out;
@@ -496,7 +655,13 @@ fn list_text(f: &Folders, docs: &[Doc], conn: Option<&Connection>, project_id: &
         docs.len()
     ));
     for d in docs {
-        let whose = if d.project { "project" } else { "library" };
+        let whose = if d.attached {
+            "attached"
+        } else if d.project {
+            "project"
+        } else {
+            "library"
+        };
         if let Some(original) = &d.copy_of {
             out.push_str(&format!("- {} ({whose}, pdf): the same as {original} beside it, which is the one searched and read\n", d.name));
             continue;
@@ -551,7 +716,7 @@ fn list_text(f: &Folders, docs: &[Doc], conn: Option<&Connection>, project_id: &
 }
 
 fn search_text(f: &Folders, a: &SearchArgs) -> Result<String, String> {
-    if f.project.is_none() && f.library.is_none() {
+    if !f.any() {
         return Err(no_folder());
     }
     let q = a.query.trim();
@@ -940,6 +1105,8 @@ pub struct DocView {
     pub name: String,
     pub kind: String,
     pub project: bool,
+    /// Attached to the project in the chat, and removable there.
+    pub attached: bool,
     pub error: Option<String>,
     pub runbook: Option<String>,
     pub parts: Vec<PartView>,
@@ -1008,6 +1175,7 @@ fn status_of(state: &AppState) -> Result<LibraryStatus, String> {
                 name: d.name.clone(),
                 kind: d.kind.to_string(),
                 project: d.project,
+                attached: d.attached,
                 error: d.error.clone(),
                 runbook: d
                     .runbook
@@ -1105,6 +1273,80 @@ pub fn library_folder_set(
     status_of(state.inner())
 }
 
+/// Asks for a document with the system's file dialog and attaches it to
+/// the open project, where the chat's documents tools read it from the
+/// next question on. The path is chosen here, never by the page. `None`
+/// when the dialog was closed without a file. Nothing is sent anywhere:
+/// the file is read on this computer, as a folder's documents are.
+#[tauri::command(async)]
+pub fn library_attach(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<LibraryStatus>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let pid = open_project(state.inner())
+        .ok_or("Open a project first: a document is attached to a project.")?;
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .set_title("Attach a document")
+        .add_filter(
+            "Word, Excel, PowerPoint, PDF, Markdown, text",
+            extract::KINDS,
+        )
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        attach(&conn, &pid, &path)?;
+        // The store's sandbox lets a picked file be read until the app
+        // quits; a bookmark has it read again after a restart.
+        if let Some(ws) = crate::workspaces::workspace_of(&conn, &pid).ok().flatten() {
+            if let Err(e) = crate::folder_access::keep(
+                &conn,
+                &ws,
+                &path.to_string_lossy(),
+                crate::edition::STORE,
+            ) {
+                crate::applog::info(
+                    "library",
+                    &format!("an attached document could not be kept for the next start: {e}"),
+                );
+            }
+        }
+    }
+    crate::applog::info("library", "a document was attached to the open project");
+    status_of(state.inner()).map(Some)
+}
+
+/// Takes an attached document, by the name the list gives it, out of the
+/// open project's documents. The file itself is left where it is.
+#[tauri::command(async)]
+pub fn library_detach(
+    state: tauri::State<'_, AppState>,
+    name: String,
+) -> Result<LibraryStatus, String> {
+    let pid = open_project(state.inner()).ok_or("Open a project first.")?;
+    let f = {
+        let conn = state.db.lock().map_err(db_err)?;
+        folders(&conn, Some(&pid))
+    };
+    // Read outside the lock, as the status is: a folder can be large.
+    let docs = documents(&f);
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        detach(&conn, &pid, &docs, &name)?;
+    }
+    crate::applog::info(
+        "library",
+        "an attached document was removed from the open project",
+    );
+    status_of(state.inner())
+}
+
 /// The engineer marks a step in the window, or starts a Part over.
 #[tauri::command(async)]
 pub fn runbook_step_set(
@@ -1180,6 +1422,7 @@ mod tests {
         let f = Folders {
             project: Some(dir.path().display().to_string()),
             library: None,
+            attached: Vec::new(),
         };
         let docs = documents(&f);
         assert_eq!(
@@ -1249,6 +1492,7 @@ mod tests {
         let f = Folders {
             project: Some(dir.path().display().to_string()),
             library: None,
+            attached: Vec::new(),
         };
         let docs = documents(&f);
         let conn = Connection::open_in_memory().unwrap();
@@ -1336,6 +1580,191 @@ mod tests {
             reset_part(&conn, "p1", "Edge_Runbook.docx", "Part A").unwrap(),
             1
         );
+    }
+
+    fn phased_docx() -> Vec<u8> {
+        extract::tests::docx_of(&[
+            ("", "Calibri", "Example branch cutover"),
+            ("Heading1", "", "Phase 1 – Prechecks"),
+            ("", "Calibri", "1. EDGE-1 – check the uplinks:"),
+            ("", "Consolas", "show interfaces status"),
+            ("Heading1", "", "Phase 3 – Routing"),
+            ("", "Calibri", "1. EDGE-1 – move the default route:"),
+            ("", "Consolas", "configure terminal"),
+            ("", "Consolas", "ip route 0.0.0.0 0.0.0.0 192.0.2.1"),
+            ("", "Consolas", "end"),
+            ("", "Calibri", "2. EDGE-1 – check the route:"),
+            ("", "Consolas", "show ip route 0.0.0.0"),
+            ("", "Calibri", "Rollback 3: put the old default route back."),
+        ])
+    }
+
+    fn project_db(ids: &[&str]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        for p in ids {
+            conn.execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, ?1, 0, 0)",
+                [p],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    /// A document attached in the chat is the project's straight away, with
+    /// no folder set: listed, searched, read, and walked as a runbook a
+    /// phase at a time, its checks and its rollback with it.
+    #[test]
+    fn a_document_attached_in_the_chat_is_read_searched_and_run_as_a_runbook() {
+        let dir = temp();
+        let file = dir.path().join("Cutover.docx");
+        std::fs::write(&file, phased_docx()).unwrap();
+        let conn = project_db(&["p1", "p2"]);
+        attach(&conn, "p1", &file).unwrap();
+
+        let f = folders(&conn, Some("p1"));
+        assert!(f.project.is_none() && f.library.is_none());
+        let docs = documents(&f);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].name, "Cutover.docx");
+        assert!(docs[0].attached && docs[0].project && docs[0].runbook.is_some());
+
+        let list = list_text(&f, &docs, Some(&conn), "p1");
+        assert!(list.contains("Attached in the chat: 1."), "{list}");
+        assert!(
+            list.contains("Cutover.docx (attached, docx): RUNBOOK"),
+            "{list}"
+        );
+        let found = search_text(
+            &f,
+            &SearchArgs {
+                query: "default route".into(),
+                limit: None,
+            },
+        )
+        .unwrap();
+        assert!(found.contains("Cutover.docx"), "{found}");
+
+        let devices = project::devices(
+            &serde_json::json!({ "pages": [{ "name": "Main", "nodes": [{ "id": "n1", "type": "device", "data": { "label": "EDGE-1", "addresses": [{ "address": "192.0.2.2", "isPrimary": true }] } }], "edges": [] }] }),
+        );
+        let text = runbook_text(
+            &docs,
+            &RunbookArgs {
+                runbook: Some("cutover".into()),
+                part: Some("start phase 3".into()),
+            },
+            &conn,
+            "p1",
+            &devices,
+        )
+        .unwrap();
+        assert!(text.contains("— Phase 3:"), "{text}");
+        assert!(!text.contains("show interfaces status"), "{text}");
+        assert!(
+            text.contains("propose_config_change with these lines as written"),
+            "{text}"
+        );
+        assert!(
+            text.contains("read-only: run_show_command each line"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Rollback 3: put the old default route back."),
+            "{text}"
+        );
+
+        assert!(
+            documents(&folders(&conn, Some("p2"))).is_empty(),
+            "attached to one project only"
+        );
+    }
+
+    #[test]
+    fn attaching_refuses_what_is_not_a_document_and_twice_is_once() {
+        let dir = temp();
+        let notes = dir.path().join("notes.md");
+        std::fs::write(&notes, "# Notes\n\nThe core runs OSPF area 0.\n").unwrap();
+        let tool = dir.path().join("setup.exe");
+        std::fs::write(&tool, b"MZ").unwrap();
+        let conn = project_db(&["p1"]);
+        assert!(attach(&conn, "p1", &tool)
+            .unwrap_err()
+            .contains("Word, Excel, PowerPoint, PDF, Markdown"));
+        assert!(
+            attach(&conn, "p1", dir.path()).is_err(),
+            "a folder is not a document"
+        );
+        attach(&conn, "p1", &notes).unwrap();
+        attach(&conn, "p1", &notes).unwrap();
+        assert_eq!(attached(&conn, "p1").len(), 1);
+    }
+
+    /// Removing an attached document takes it out of the project's library
+    /// and leaves the file where it is; a file gone from where it was
+    /// attached from is listed as one that could not be read, so it can be
+    /// removed too.
+    #[test]
+    fn an_attached_document_is_removed_by_name_and_a_missing_one_is_said() {
+        let dir = temp();
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        std::fs::write(&a, "# A\n\nalpha\n").unwrap();
+        std::fs::write(&b, "# B\n\nbeta\n").unwrap();
+        let conn = project_db(&["p1"]);
+        attach(&conn, "p1", &a).unwrap();
+        attach(&conn, "p1", &b).unwrap();
+        detach(&conn, "p1", &documents(&folders(&conn, Some("p1"))), "a.md").unwrap();
+        assert!(a.is_file(), "the file itself is never touched");
+        let names: Vec<String> = documents(&folders(&conn, Some("p1")))
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, ["b.md"]);
+        assert!(detach(&conn, "p1", &documents(&folders(&conn, Some("p1"))), "a.md").is_err());
+
+        std::fs::remove_file(&b).unwrap();
+        let docs = documents(&folders(&conn, Some("p1")));
+        assert_eq!(docs.len(), 1);
+        assert!(docs[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("no longer")));
+        detach(&conn, "p1", &documents(&folders(&conn, Some("p1"))), "b.md").unwrap();
+        assert!(attached(&conn, "p1").is_empty());
+    }
+
+    /// An attached file named like one in the project's folder is told apart
+    /// from it; the folder's own file attached is listed once, and can be
+    /// taken out of the chat's list.
+    #[test]
+    fn an_attached_document_beside_the_folders_is_named_apart_and_listed_once() {
+        let (folder, elsewhere) = (temp(), temp());
+        std::fs::write(folder.path().join("plan.md"), "# Plan\n\nfolder copy\n").unwrap();
+        std::fs::write(elsewhere.path().join("plan.md"), "# Plan\n\nother copy\n").unwrap();
+        let conn = project_db(&["p1"]);
+        crate::db::set_project_setting(
+            &conn,
+            "p1",
+            PROJECT_SETTING,
+            Some(&folder.path().to_string_lossy()),
+        )
+        .unwrap();
+        attach(&conn, "p1", &elsewhere.path().join("plan.md")).unwrap();
+        attach(&conn, "p1", &folder.path().join("plan.md")).unwrap();
+        let docs = documents(&folders(&conn, Some("p1")));
+        let shown: Vec<(&str, bool)> = docs.iter().map(|d| (d.name.as_str(), d.attached)).collect();
+        assert_eq!(shown, [("plan.md", true), ("attached/plan.md", true)]);
+        detach(
+            &conn,
+            "p1",
+            &documents(&folders(&conn, Some("p1"))),
+            "plan.md",
+        )
+        .unwrap();
+        let docs = documents(&folders(&conn, Some("p1")));
+        let shown: Vec<(&str, bool)> = docs.iter().map(|d| (d.name.as_str(), d.attached)).collect();
+        assert_eq!(shown, [("plan.md", false), ("attached/plan.md", true)]);
     }
 
     #[test]

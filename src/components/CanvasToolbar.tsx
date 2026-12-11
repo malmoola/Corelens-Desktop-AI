@@ -43,6 +43,7 @@ export function CanvasToolbar() {
   const tool = useStore((s) => s.inkTool);
   const setTool = useStore((s) => s.setInkTool);
   const inkHidden = pg.canvas.inkHidden ?? false;
+  const legendHidden = pg.canvas.legendHidden === true;
   const inkCount = (pg.canvas.ink ?? []).length;
   const selected = pg.nodes.filter((n) => n.selected).length;
   const elkBusy = useStore((s) => s.elkBusy);
@@ -224,6 +225,10 @@ export function CanvasToolbar() {
           <IconButton icon="page" label={t('blueprint.titleBlock')} pressed={titleBlock} region="title-block-toggle"
             onClick={() => useStore.getState().setSettings({ blueprintTitleBlock: !titleBlock })} />
         )}
+        {/* The legend, kept with the page: hidden here, it is left out of
+            what this page exports too. */}
+        <IconButton icon="legend" label={t('canvasTools.legend')} pressed={!legendHidden} region="legend-toggle"
+          onClick={() => useStore.getState().setCanvas({ legendHidden: !legendHidden || undefined })} />
       </div>
       <span className="cv-strip-sep" />
 

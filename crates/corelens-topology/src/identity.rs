@@ -36,10 +36,16 @@ pub struct Identities {
     /// MACs that two boxes with different serials both carry (a virtual
     /// MAC of a cluster or of a virtual router): the mark of neither.
     shared_macs: BTreeSet<String>,
+    /// The nodes a collection logged into, which a name used by several
+    /// boxes still names when only one of them was collected.
+    collected: BTreeSet<String>,
 }
 
 impl Identities {
     pub fn index(&mut self, node: &Node) {
+        if node.kind == NodeKind::Collected {
+            self.collected.insert(node.id.clone());
+        }
         let chassis = self.macs_of.entry(node.id.clone()).or_default();
         if node.kind != NodeKind::Collected {
             chassis.extend(node.macs.iter().cloned());
@@ -88,15 +94,32 @@ impl Identities {
 
     /// The node a name alone points at. Where boxes in two sites share the
     /// name, the name's own domain picks one, and without one it names
-    /// neither.
+    /// neither. A name several boxes carry (access points left with their
+    /// default name) names none of them, unless only one of them was
+    /// collected: a name is the weakest key, and taking the first of
+    /// several folded boxes that their own MACs and addresses keep apart.
     fn by_name(&self, name: &str) -> Option<&String> {
         let ids = self.by_name.get(&name_key(name))?;
         let sites: BTreeSet<&String> = ids.iter().filter_map(|i| self.site_of.get(i)).collect();
-        if sites.len() < 2 {
-            return ids.first();
+        let candidates: Vec<&String> = if sites.len() < 2 {
+            ids.iter().collect()
+        } else {
+            let site = site_in_name(name)?;
+            ids.iter()
+                .filter(|i| self.site_of.get(*i) == Some(&site))
+                .collect()
+        };
+        match candidates[..] {
+            [one] => Some(one),
+            [] => None,
+            _ => {
+                let mut collected = candidates.iter().filter(|i| self.collected.contains(**i));
+                match (collected.next(), collected.next()) {
+                    (Some(one), None) => Some(one),
+                    _ => None,
+                }
+            }
         }
-        let site = site_in_name(name)?;
-        ids.iter().find(|i| self.site_of.get(*i) == Some(&site))
     }
 
     /// A collected box's own chassis MACs (its base MAC).
@@ -583,6 +606,180 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
         n.macs = macs;
         let clone = n.clone();
         ids.index(&clone);
+    }
+}
+
+/// A neighbour that advertised no management address (a Juniper EX over
+/// LLDP, a FortiSwitch) takes the address an ARP table has for its chassis
+/// MAC: the ARP table of the device that heard it, and where that has none,
+/// every other collected device's. Of several addresses for one MAC (a
+/// switch answering on several VLANs), the one on the hearing device's
+/// management subnet, then one on a subnet any collection was reached on,
+/// then the lowest; the others are kept beside it, not as management. A
+/// node whose chosen address another node already has is left alone. Each
+/// address taken is recorded in `graph.arp_addresses` with the table that
+/// gave it.
+pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+    use std::net::IpAddr;
+    // (network, prefix) of every collected node's management address.
+    let subnet_of = |n: &Node| -> Vec<(IpAddr, u8)> {
+        n.addresses
+            .iter()
+            .filter(|(ip, _, len, _)| len.is_some() && Some(ip) == n.mgmt_ip.as_ref())
+            .filter_map(|(ip, _, len, _)| Some((ip.parse().ok()?, (*len)?)))
+            .collect()
+    };
+    let reached_subnets: Vec<(IpAddr, u8)> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Collected)
+        .flat_map(subnet_of)
+        .collect();
+    // MAC → (device, command, address), every ARP table in device order.
+    let mut seen: BTreeMap<String, Vec<(&DeviceIn, &str, IpAddr)>> = BTreeMap::new();
+    for d in devices {
+        for r in d.rows("arp") {
+            let (Some(m), Some(ip)) = (
+                r.get("mac").and_then(mac),
+                r.get("ip").and_then(|i| i.trim().parse::<IpAddr>().ok()),
+            ) else {
+                continue;
+            };
+            let list = seen.entry(m).or_default();
+            if !list
+                .iter()
+                .any(|(o, _, a)| o.device_id == d.device_id && *a == ip)
+            {
+                list.push((d, r.command.as_str(), ip));
+            }
+        }
+    }
+    for d in devices {
+        let Some(from) = ids.of_device.get(&d.device_id).cloned() else {
+            continue;
+        };
+        let local_subnets = graph.node(&from).map(subnet_of).unwrap_or_default();
+        for r in d.rows("neighbor") {
+            if r.get("proto") == Some("lacp")
+                || r.get("rem_mgmt_ip").is_some_and(|s| {
+                    s.split([',', ' '])
+                        .any(|a| crate::filters::usable_address(a).is_some())
+                })
+            {
+                continue;
+            }
+            let Some(m) = r.get("rem_chassis_id").and_then(mac) else {
+                continue;
+            };
+            let Some(id) = ids.by_mac(&m).cloned() else {
+                continue;
+            };
+            let Some(node) = graph.node(&id) else {
+                continue;
+            };
+            if node.kind != NodeKind::Neighbor
+                || node.mgmt_ip.is_some()
+                || !node.addresses.is_empty()
+            {
+                continue;
+            }
+            let Some(all) = seen.get(&m) else {
+                continue;
+            };
+            // The hearing device's own table first; the others only where it has none.
+            let own: Vec<_> = all
+                .iter()
+                .filter(|(o, ..)| o.device_id == d.device_id)
+                .collect();
+            let candidates: Vec<_> = if own.is_empty() {
+                all.iter().collect()
+            } else {
+                own
+            };
+            let rank = |ip: &IpAddr| {
+                (
+                    local_subnets.iter().any(|s| within(*ip, *s)),
+                    reached_subnets.iter().any(|s| within(*ip, *s)),
+                    std::cmp::Reverse(*ip),
+                )
+            };
+            let Some(&&(by, command, chosen)) = candidates.iter().max_by_key(|(_, _, ip)| rank(ip))
+            else {
+                continue;
+            };
+            if ids
+                .by_ip(&chosen.to_string())
+                .is_some_and(|other| *other != id)
+            {
+                continue;
+            }
+            let mut rest: Vec<IpAddr> = candidates
+                .iter()
+                .map(|(_, _, ip)| *ip)
+                .filter(|ip| *ip != chosen)
+                .collect();
+            rest.sort();
+            rest.dedup();
+            let by_name = ids
+                .of_device
+                .get(&by.device_id)
+                .and_then(|n| graph.node(n))
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| by.device_id.clone());
+            let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) else {
+                continue;
+            };
+            n.mgmt_ip = Some(chosen.to_string());
+            n.addresses.push((chosen.to_string(), None, None, true));
+            for ip in &rest {
+                n.addresses.push((ip.to_string(), None, None, false));
+            }
+            let note = format!(
+                "{} advertised no address; the ARP table of {by_name} has its MAC {m} at {chosen}{}",
+                n.name,
+                if rest.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " (and {})",
+                        rest.iter()
+                            .map(IpAddr::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            );
+            let clone = n.clone();
+            ids.index(&clone);
+            graph.arp_addresses.insert(
+                id,
+                Evidence {
+                    device: by.device_id.clone(),
+                    command: command.to_string(),
+                    note,
+                },
+            );
+        }
+    }
+}
+
+/// Whether `ip` is inside the network `net`/`len`.
+fn within(ip: std::net::IpAddr, (net, len): (std::net::IpAddr, u8)) -> bool {
+    use std::net::IpAddr;
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => {
+            let mask = u32::MAX
+                .checked_shl(32 - u32::from(len.min(32)))
+                .unwrap_or(0);
+            u32::from(a) & mask == u32::from(n) & mask
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) => {
+            let mask = u128::MAX
+                .checked_shl(128 - u32::from(len.min(128)))
+                .unwrap_or(0);
+            u128::from(a) & mask == u128::from(n) & mask
+        }
+        _ => false,
     }
 }
 

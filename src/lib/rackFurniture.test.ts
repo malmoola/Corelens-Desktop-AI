@@ -56,6 +56,31 @@ describe('where a rack stands', () => {
     expect(groups.map((g) => g.heading)).toEqual(['', 'DC1', 'HQ · Floor 2 · Room A']);
     expect(groups[2]!.racks.map((r) => r.name)).toEqual(['X', 'Z', 'Y']);
   });
+
+  it('keeps a rack whose place is being edited where it stood, so the editor under it is not drawn anew', () => {
+    // A rack with no place, its building typed in: without the hold it
+    // would leave the unplaced group for a new one, and everything drawn
+    // for it, the open place editor with it, would be made again.
+    const before = [
+      { id: 'a', name: 'A' },
+      { id: 'b', name: 'B', building: 'HQ', floor: '1', room: 'R1', row: 'A', position: '1' },
+    ];
+    const typed = [{ ...before[0]!, building: 'HQ', floor: '1', room: 'R1', row: 'Z' }, before[1]!];
+    const held = groupRacks(typed, { id: 'a', place: before[0]! });
+    expect(held.map((g) => g.heading)).toEqual(['', 'HQ · Floor 1 · Room R1']);
+    expect(held[0]!.racks).toEqual([typed[0]]);
+    expect(held[0]!.racks[0]).toBe(typed[0]);
+    // Within a group too: the row typed does not reorder it while held.
+    const inGroup = [
+      { id: 'x', name: 'X', building: 'HQ', row: 'A' },
+      { id: 'y', name: 'Y', building: 'HQ', row: 'B' },
+    ];
+    const moved = [{ ...inGroup[0]!, row: 'C' }, inGroup[1]!];
+    expect(groupRacks(moved, { id: 'x', place: inGroup[0]! })[0]!.racks.map((r) => r.name)).toEqual(['X', 'Y']);
+    // Let go, it goes where its place says.
+    expect(groupRacks(typed).map((g) => g.racks.map((r) => r.name))).toEqual([['B', 'A']]);
+    expect(groupRacks(moved)[0]!.racks.map((r) => r.name)).toEqual(['Y', 'X']);
+  });
 });
 
 describe('airflow and budgets', () => {

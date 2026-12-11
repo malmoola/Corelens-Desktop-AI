@@ -2,6 +2,47 @@
 
 Newest first.
 
+## 2.26.0 — 2026-12-11
+
+Fixes and requests from daily use: racks, links, the legend and exports,
+access points and silent neighbours in discovery, and Ask AI.
+
+**New**
+- **Ask AI attaches a document.** The paperclip in the chat adds a Word,
+  Excel, PowerPoint, PDF or Markdown file to the project's documents, so it
+  can be searched and run as a runbook ("start Part 3") straight away. It
+  is listed in the chat with a way to remove it. Nothing is sent until you
+  ask a question.
+- **A larger chat.** Drag the chat's left or top edge or its corner, or use
+  Fill the window; the size is kept. The Ask AI button can be dragged
+  anywhere on the screen and stays where it is dropped.
+- **Several links' label text.** With several links selected, the label
+  font and text size change for all of them in one undo step.
+- **Show or hide the legend** from the canvas strip; the choice is kept
+  with the page and followed by exports.
+
+**Changed**
+- **One legend, from the links drawn.** The fixed list of link roles is
+  gone; the legend lists only what the page's links are, with counts.
+- **Exports keep everything on the paper.** The title block and the legend
+  are placed inside the page border at the chosen paper size, and the
+  diagram is fitted to the space left.
+- **A device's star is larger** and stays visible when zoomed out.
+- **Racks:** Cables are off until ticked. Device bars no longer draw the
+  copper-port squares, so names have the room; the uplink squares stay.
+
+**Fixed**
+- Access points that share a name are no longer folded into one device
+  with several links; each is drawn once, on the port it is connected to
+  (both discovery engines).
+- A neighbour that advertises no management address over LLDP takes its
+  address from the ARP tables already read, matched by its MAC, and can be
+  crawled by it (both discovery engines).
+- The rack's Where box stays open while its fields are filled, and closes
+  on a click outside it or Escape.
+- On the Mac, right-click paste in an SSH session reads the clipboard
+  through the app instead of failing.
+
 ## 2.25.0 — 2026-12-11
 
 Discovery and collection, faster and steadier: the collector takes ranges

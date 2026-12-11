@@ -321,6 +321,8 @@ pub(crate) fn neighbour_from(
             .and_then(crate::oui::vendor)
             .map(str::to_string),
         chassis_id: as_mac,
+        peer_mac: None,
+        address_source: None,
     }
 }
 

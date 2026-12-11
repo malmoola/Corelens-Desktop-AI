@@ -133,9 +133,10 @@
   /* The start screen's own ground: chrome, so it stays dark whatever the
      canvas ground is. */
   --welcome-ground: #14181e;
-  /* A starred device's star, on either ground. */
+  /* A starred device's star, on either ground: the yellow stands off the
+     dark desk, the dark outline off the white page. */
   --star: #ffd43b;
-  --star-line: #b08900;
+  --star-line: #5c4300;
 
   /* The faint dots behind the chrome. A texture, not a pattern to
      read: at this alpha it reads as grain on a dark ground and disappears
@@ -1493,17 +1494,39 @@ button.cv-start-card:hover { border-color: var(--accent); }
   background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); border-radius: 999px;
   font: inherit; font-size: var(--text-md); font-weight: 600; cursor: pointer;
   box-shadow: 0 8px 24px var(--shadow);
+  /* A press that moves drags the button; the browser must not scroll instead. */
+  touch-action: none; user-select: none;
 }
 .cv-ask-ai:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+.cv-ask-ai.is-dragging { cursor: grabbing; }
 .cv-ai-chat {
   position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 150;
   width: 32rem; height: 40rem; min-width: 22rem; min-height: 18rem; max-width: calc(100vw - 2 * var(--space-4)); max-height: calc(100vh - 2 * var(--space-4));
-  resize: both; overflow: hidden;
+  overflow: hidden;
   display: flex; flex-direction: column;
   background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 10px;
   box-shadow: 0 24px 60px var(--shadow-deep);
 }
-.cv-ai-chat.is-docked { top: 0; right: 0; bottom: 0; height: auto; max-height: none; border-radius: 0; border-width: 0 0 0 1px; resize: horizontal; }
+.cv-ai-chat.is-docked { top: 0; right: 0; bottom: 0; height: auto; max-height: none; border-radius: 0; border-width: 0 0 0 1px; }
+.cv-ai-chat.is-maximised { top: var(--space-4); left: var(--space-4); right: var(--space-4); bottom: var(--space-4); width: auto; height: auto; max-width: none; max-height: none; border-radius: 10px; border-width: 1px; }
+/* The window is held to the bottom right, so it is resized from its left
+   and top edges and from the grip in the top-left corner. */
+.cv-ai-chat-edge { position: absolute; z-index: 2; }
+.cv-ai-chat-edge.is-left { left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+.cv-ai-chat-edge.is-top { left: 0; right: 0; top: 0; height: 6px; cursor: ns-resize; }
+.cv-ai-chat-grip {
+  position: absolute; left: 0; top: 0; z-index: 3; width: 14px; height: 14px; padding: 0;
+  background: linear-gradient(135deg, var(--line-strong) 0 3px, transparent 3px); border: 0; border-top-left-radius: 10px;
+  cursor: nwse-resize;
+}
+.cv-ai-chat.is-docked .cv-ai-chat-grip { cursor: ew-resize; border-radius: 0; }
+.cv-ai-chat-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cv-ai-chat-attached { display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-chat-attached .cv-help { margin: 0; font-size: var(--text-xs); }
+.cv-ai-chat-attached ul { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.cv-ai-chat-doc { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; padding: 0 0 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); color: var(--text); font-size: var(--text-sm); }
+.cv-ai-chat-doc code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-ai-chat-doc.is-error { border-color: var(--danger-line); }
 .cv-ai-chat-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .cv-ai-chat-head .cv-help { margin: 0; font-size: var(--text-xs); }
 .cv-ai-chat-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }
@@ -2741,9 +2764,18 @@ img.cv-glyph-art { object-fit: contain; }
   width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--page);
 }
 .cv-glyph-lock { position: absolute; top: -6px; left: -8px; font-size: var(--canvas-text-2xs); }
-.cv-glyph-star { position: absolute; top: -8px; right: -9px; z-index: 2; pointer-events: none; }
-.cv-card-star { position: absolute; top: -7px; right: -7px; z-index: 2; pointer-events: none; }
-.cv-star { fill: var(--star); stroke: var(--star-line); stroke-width: 1; stroke-linejoin: round; }
+/* The star grows against the zoom (--cv-star-k, set on the canvas in steps)
+   from its corner nearest the device, so it stays in sight zoomed out and
+   grows away from the device rather than over it. Full size until the
+   canvas says otherwise. */
+.cv-canvas { --cv-star-k: 1; }
+.cv-glyph-star, .cv-card-star {
+  position: absolute; z-index: 2; pointer-events: none;
+  transform: scale(var(--cv-star-k)); transform-origin: 0 100%;
+}
+.cv-glyph-star { top: -12px; right: -13px; }
+.cv-card-star { top: -11px; right: -11px; }
+.cv-star { fill: var(--star); stroke: var(--star-line); stroke-width: 1.2; stroke-linejoin: round; }
 .cv-glyph-link {
   position: absolute; bottom: -6px; left: -8px; font-size: var(--canvas-text-2xs);
   pointer-events: auto; cursor: pointer;

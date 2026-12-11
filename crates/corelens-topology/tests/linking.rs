@@ -2200,3 +2200,338 @@ fn description_and_hand_entered_links_are_marked_in_the_crawl_view() {
     assert_eq!(by("SW2"), Protocol::Description);
     assert_eq!(by("SW3"), Protocol::Manual);
 }
+
+// ------------------------------------------------------- access points
+
+/// An LLDP row for an access point: its name, chassis MAC, address (or
+/// none) and its own port.
+fn ap_lldp(local: &str, name: &str, chassis: &str, ip: &str) -> Row {
+    let mut cols = vec![
+        ("local_if", local),
+        ("rem_sysname", name),
+        ("rem_chassis_id", chassis),
+        ("rem_port_id", "eth1"),
+        ("rem_platform", "Wireless access point"),
+        ("rem_caps", "W"),
+        ("proto", "lldp"),
+    ];
+    if !ip.is_empty() {
+        cols.push(("rem_mgmt_ip", ip));
+    }
+    row("show_lldp_neighbors_detail", &cols)
+}
+
+fn links_of<'a>(g: &'a Graph, id: &str) -> Vec<&'a Link> {
+    g.links
+        .iter()
+        .filter(|l| l.a.node == id || l.b.node == id)
+        .collect()
+}
+
+/// Two access switches with access points on their edge ports, several of
+/// the access points left with one default name. Each access point's MAC is
+/// also learned on the uplink between the switches. Every access point is a
+/// node of its own with one cable, to the port it is plugged into: a shared
+/// name joins nothing, and a MAC learned on an uplink places nothing.
+#[test]
+fn access_points_sharing_a_name_are_each_their_own_box_with_one_cable() {
+    let aps = [
+        ("sw-a", "Gi1/0/5", "ap-01", "0200.5e00.0a01", "192.0.2.101"),
+        ("sw-a", "Gi1/0/6", "ap-01", "0200.5e00.0a02", "192.0.2.102"),
+        ("sw-a", "Gi1/0/7", "ap-02", "0200.5e00.0a03", ""),
+        ("sw-b", "Gi1/0/5", "ap-01", "0200.5e00.0a04", "192.0.2.104"),
+        ("sw-b", "Gi1/0/6", "ap-01", "0200.5e00.0a05", ""),
+    ];
+    let switch = |id: &str, serial: &str, peer: &str| {
+        let mut neighbours: Vec<Row> = aps
+            .iter()
+            .filter(|(sw, ..)| *sw == id)
+            .map(|(_, port, name, mac, ip)| ap_lldp(port, name, mac, ip))
+            .collect();
+        neighbours.push(lldp("Gi1/0/48", peer, "Gi1/0/48"));
+        let mut macs: Vec<Row> = Vec::new();
+        for (sw, port, _, mac, _) in aps {
+            // On its own switch at its edge port; on the other across the uplink.
+            macs.push(mt(mac, if sw == id { port } else { "Gi1/0/48" }));
+        }
+        device(
+            id,
+            "cisco_ios",
+            vec![
+                named(id, serial),
+                ifaces(&[
+                    "GigabitEthernet1/0/5",
+                    "GigabitEthernet1/0/6",
+                    "GigabitEthernet1/0/7",
+                    "GigabitEthernet1/0/48",
+                ]),
+                ("neighbor", neighbours),
+                ("mac_table", macs),
+            ],
+        )
+    };
+    let g = build(&[
+        switch("sw-a", "FAKESWA00001", "SW-B"),
+        switch("sw-b", "FAKESWB00001", "SW-A"),
+    ]);
+    for (sw, port, name, mac, _) in aps {
+        let m = mac.replace('.', "");
+        let n = g
+            .nodes
+            .iter()
+            .find(|n| n.macs.contains(&m))
+            .unwrap_or_else(|| panic!("no node carries {mac}: {:#?}", g.nodes));
+        assert_eq!(n.name, name);
+        assert_eq!(n.macs.len(), 1, "{name} folded with another: {:?}", n.macs);
+        let cables = links_of(&g, &n.id);
+        assert_eq!(
+            cables.len(),
+            1,
+            "{name} ({mac}) has {} links: {cables:#?}",
+            cables.len()
+        );
+        let l = cables[0];
+        let (sw_end, ap_end) = if l.a.node == n.id {
+            (&l.b, &l.a)
+        } else {
+            (&l.a, &l.b)
+        };
+        assert_eq!(sw_end.node, node(&g, &sw.to_uppercase()).id);
+        assert_eq!(
+            sw_end.port.as_deref(),
+            Some(format!("GigabitEthernet{}", &port[2..]).as_str())
+        );
+        assert_eq!(ap_end.port.as_deref(), Some("eth1"));
+    }
+    // The page reads the crawl view: every access point is a record of its
+    // own there, each with its own chassis.
+    let v = crawl_view::view(&g);
+    let chassis: std::collections::BTreeSet<String> = v
+        .devices
+        .iter()
+        .flat_map(|d| d.neighbors.iter())
+        .filter(|n| n.short_name.starts_with("ap-"))
+        .filter_map(|n| n.chassis_id.clone())
+        .collect();
+    assert_eq!(chassis.len(), aps.len(), "{chassis:?}");
+}
+
+/// Two access points share a default name and are told apart by their
+/// MACs; a third switch hears that name over CDP with nothing else (no
+/// address, no chassis). The name alone names neither of the two: the
+/// third sighting is drawn as its own box, and each of the two keeps its
+/// one cable.
+#[test]
+fn a_name_several_boxes_carry_alone_names_none_of_them() {
+    let sw_a = device(
+        "sw-a",
+        "cisco_ios",
+        vec![
+            named("sw-a", "FAKESWA00003"),
+            ifaces(&["GigabitEthernet1/0/5", "GigabitEthernet1/0/6"]),
+            (
+                "neighbor",
+                vec![
+                    ap_lldp("Gi1/0/5", "ap-01", "0200.5e00.0c01", "192.0.2.121"),
+                    ap_lldp("Gi1/0/6", "ap-01", "0200.5e00.0c02", "192.0.2.122"),
+                ],
+            ),
+        ],
+    );
+    let sw_b = device(
+        "sw-b",
+        "cisco_ios",
+        vec![
+            named("sw-b", "FAKESWB00003"),
+            ifaces(&["GigabitEthernet1/0/9"]),
+            (
+                "neighbor",
+                vec![cdp("Gi1/0/9", "ap-01", "GigabitEthernet0")],
+            ),
+        ],
+    );
+    let g = build(&[sw_a, sw_b]);
+    let aps: Vec<&Node> = g.nodes.iter().filter(|n| n.name == "ap-01").collect();
+    assert_eq!(
+        aps.len(),
+        3,
+        "{:?}",
+        aps.iter().map(|n| (&n.id, &n.macs)).collect::<Vec<_>>()
+    );
+    for n in aps {
+        assert_eq!(links_of(&g, &n.id).len(), 1, "{:#?}", links_of(&g, &n.id));
+    }
+}
+
+/// A controller's access points left with one default name, each on its
+/// own switch port: one node and one cable each, never one node for the name.
+#[test]
+fn a_controller_s_access_points_sharing_a_name_are_not_one_node() {
+    let ap = |ip: &str, mac: &str, sw: &str, port: &str| {
+        row(
+            "show_ap_summary",
+            &[
+                ("ap_name", "ap-01"),
+                ("ap_ip", ip),
+                ("ap_mac", mac),
+                ("model", "AP-FAKE-1"),
+                ("nbr_switch", sw),
+                ("nbr_port", port),
+                ("local_port", "eth1"),
+            ],
+        )
+    };
+    let wlc = device(
+        "wlc",
+        "cisco_wlc_aireos",
+        vec![
+            named("wlc", "FAKEWLC00001"),
+            (
+                "ap",
+                vec![
+                    ap("192.0.2.111", "0200.5e00.0b01", "SW-A", "Gi1/0/5"),
+                    ap("192.0.2.112", "0200.5e00.0b02", "SW-A", "Gi1/0/6"),
+                    ap("192.0.2.113", "0200.5e00.0b03", "SW-B", "Gi1/0/5"),
+                ],
+            ),
+        ],
+    );
+    let sw = |id: &str, serial: &str| {
+        device(
+            id,
+            "cisco_ios",
+            vec![
+                named(id, serial),
+                ifaces(&["GigabitEthernet1/0/5", "GigabitEthernet1/0/6"]),
+            ],
+        )
+    };
+    let g = build(&[wlc, sw("sw-a", "FAKESWA00002"), sw("sw-b", "FAKESWB00002")]);
+    let aps: Vec<&Node> = g.nodes.iter().filter(|n| n.name == "ap-01").collect();
+    assert_eq!(
+        aps.len(),
+        3,
+        "{:?}",
+        aps.iter().map(|n| (&n.id, &n.macs)).collect::<Vec<_>>()
+    );
+    for n in aps {
+        assert_eq!(n.macs.len(), 1, "{:?}", n.macs);
+        assert_eq!(links_of(&g, &n.id).len(), 1, "{:#?}", links_of(&g, &n.id));
+    }
+}
+
+// --------------------------------------------------- an address from ARP
+
+/// The LLDP row of a switch that advertises no management address, as a
+/// Catalyst reads a Juniper EX: only its chassis MAC.
+fn silent_neighbour(chassis: &str) -> Row {
+    row(
+        "show_lldp_neighbors_detail",
+        &[
+            ("local_if", "Te1/0/9"),
+            ("rem_sysname", "ex-sw-01"),
+            ("rem_chassis_id", chassis),
+            ("rem_port_id", "610"),
+            ("rem_port_descr", "xe-0/1/0"),
+            (
+                "rem_platform",
+                "Juniper Networks, Inc. ex2300-48t Ethernet Switch",
+            ),
+            ("rem_caps", "B,R"),
+            ("proto", "lldp"),
+        ],
+    )
+}
+
+fn arp(ip: &str, mac: &str, vlan: &str) -> Row {
+    row(
+        "show_ip_arp",
+        &[("ip", ip), ("mac", mac), ("interface", vlan)],
+    )
+}
+
+/// A neighbour that advertises no management address takes the address
+/// the switch's own ARP table has for its chassis MAC. Of two, the one on
+/// the switch's own management subnet; the other is kept as a secondary.
+/// The crawl view says the address came from ARP.
+#[test]
+fn a_neighbour_with_no_management_address_takes_one_from_arp() {
+    let sw = with_host(
+        device(
+            "acc1",
+            "cisco_ios",
+            vec![
+                named("acc1", "FAKEACC00001"),
+                ifaces(&["TenGigabitEthernet1/0/9"]),
+                addresses(&[("Vlan110", "192.0.2.10", "24")]),
+                ("neighbor", vec![silent_neighbour("0200.5e00.532a")]),
+                (
+                    "arp",
+                    vec![
+                        arp("198.51.100.31", "0200.5e00.532a", "Vlan11"),
+                        arp("192.0.2.32", "0200.5e00.532a", "Vlan110"),
+                    ],
+                ),
+            ],
+        ),
+        "192.0.2.10",
+    );
+    let g = build(&[sw]);
+    let ex = node(&g, "ex-sw-01");
+    assert_eq!(ex.mgmt_ip.as_deref(), Some("192.0.2.32"), "{ex:#?}");
+    let ips: Vec<(&str, bool)> = ex
+        .addresses
+        .iter()
+        .map(|(ip, _, _, m)| (ip.as_str(), *m))
+        .collect();
+    assert_eq!(ips, vec![("192.0.2.32", true), ("198.51.100.31", false)]);
+    let v = crawl_view::view(&g);
+    let seen = v
+        .not_visited
+        .iter()
+        .chain(v.devices.iter().flat_map(|d| d.neighbors.iter()))
+        .find(|n| n.short_name == "ex-sw-01")
+        .expect("ex-sw-01 in the view");
+    assert_eq!(seen.addresses[0].ip, "192.0.2.32");
+    assert_eq!(seen.address_source.as_deref(), Some("arp"));
+}
+
+/// The switch that hears the neighbour has no ARP entry for it (a layer-2
+/// access switch); another collected device's ARP table has. With no
+/// management subnet to choose by, the lowest address is taken.
+#[test]
+fn a_neighbour_s_address_comes_from_another_device_s_arp() {
+    let acc = with_host(
+        device(
+            "acc1",
+            "cisco_ios",
+            vec![
+                named("acc1", "FAKEACC00002"),
+                ifaces(&["TenGigabitEthernet1/0/9"]),
+                ("neighbor", vec![silent_neighbour("0200.5e00.532a")]),
+            ],
+        ),
+        "203.0.113.10",
+    );
+    let core = with_host(
+        device(
+            "core1",
+            "cisco_ios",
+            vec![
+                named("core1", "FAKECORE0001"),
+                (
+                    "arp",
+                    vec![
+                        arp("198.51.100.31", "0200.5e00.532a", "Vlan11"),
+                        arp("192.0.2.32", "0200.5e00.532a", "Vlan110"),
+                    ],
+                ),
+            ],
+        ),
+        "203.0.113.1",
+    );
+    let g = build(&[acc, core]);
+    let ex = node(&g, "ex-sw-01");
+    assert_eq!(ex.mgmt_ip.as_deref(), Some("192.0.2.32"), "{ex:#?}");
+    assert!(ex.addresses.iter().any(|(ip, ..)| ip == "198.51.100.31"));
+}

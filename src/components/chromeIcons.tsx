@@ -16,7 +16,7 @@ export type ChromeIconName =
   | 'note' | 'sticky' | 'pop-out' | 'maximise' | 'hide' | 'play' | 'stop'
   | 'plus' | 'minus' | 'lock' | 'pin' | 'terminal' | 'backup' | 'find'
   | 'import' | 'export' | 'eye' | 'eye-off' | 'menu' | 'settings' | 'copy' | 'unlock' | 'link' | 'comment' | 'print'
-  | 'layers' | 'chat' | 'pulse' | 'window' | 'blueprint';
+  | 'layers' | 'chat' | 'pulse' | 'window' | 'blueprint' | 'legend' | 'attach';
 
 /** Each glyph as the children of a 16×16 SVG. A filled part says so. */
 const GLYPHS: Record<ChromeIconName, JSX.Element> = {
@@ -27,6 +27,8 @@ const GLYPHS: Record<ChromeIconName, JSX.Element> = {
   snap: <path d="M4.5 2v6a3.5 3.5 0 0 0 7 0V2M2.5 5.5h4M9.5 5.5h4" />,
   /* A drawing sheet with its title block along the foot. */
   blueprint: <><rect x="2.5" y="2.5" width="11" height="11" /><path d="M2.5 10.5h11M7 10.5v3M5 5.5h3M5 7.5h6" /></>,
+  /* A key: three lines, each with its name beside it. */
+  legend: <><rect x="2" y="2.5" width="12" height="11" rx="1" /><path d="M4 5.5h3M4 8h3M4 10.5h3" strokeWidth="2" /><path d="M9 5.5h3M9 8h3M9 10.5h2" opacity="0.6" /></>,
   ground: <><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M8 2.5h5.5v11H8z" fill="currentColor" stroke="none" opacity="0.4" /></>,
   page: <path d="M4 2.5h5.5l3 3v8H4zM9.5 2.5v3h3" />,
   pen: <path d="m3 13 1-4 7.5-7.5a1.4 1.4 0 0 1 2 2L6 11zM10 3l3 3" />,
@@ -76,6 +78,8 @@ const GLYPHS: Record<ChromeIconName, JSX.Element> = {
   chat: <><path d="M2.5 3.5h11v7.5h-5.5l-3 2.5V11h-2.5z" /><path d="M5.5 7.25h.01M8 7.25h.01M10.5 7.25h.01" /></>,
   copy: <><rect x="5.5" y="5.5" width="8" height="8" rx="1" /><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></>,
   pulse: <path d="M1.5 8.5h3l1.5-4 3 7.5 1.5-3.5h4" />,
+  /* A paper clip, for a document attached. */
+  attach: <path d="M10.5 5.5 6 10a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4L4 8a4.2 4.2 0 0 0 6 6l3.5-3.5" />,
 };
 
 export const CHROME_ICON_NAMES = Object.keys(GLYPHS) as ChromeIconName[];

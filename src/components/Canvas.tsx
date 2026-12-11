@@ -62,7 +62,8 @@ import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
 import { BLUEPRINT_THEME, groundFor } from '../themes/blueprint-classic';
-import { BlueprintLegend, BlueprintTitleBlock } from '../themes/blueprint-classic/BlueprintPanels';
+import { BlueprintTitleBlock } from '../themes/blueprint-classic/BlueprintPanels';
+import { starScale } from '../lib/starMark';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
 
 /** Links caught by a box or a lasso, with a folded line standing for the
@@ -234,6 +235,9 @@ const ZoomBands = memo(function ZoomBands({
   // folds into a chip on its own — unless the setting is off, or the fan
   // was opened from its chip, which is the one way back in.
   const zoomedOut = useFlowStore((s) => s.transform[2] < AUTO_FOLD_ZOOM);
+  // How much a starred device's star is enlarged to stay in sight, in a
+  // few steps; on paper it is drawn at its own size.
+  const star = useFlowStore((s) => (printing ? 1 : starScale(s.transform[2])));
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
@@ -245,25 +249,26 @@ const ZoomBands = memo(function ZoomBands({
   // so a gesture that crosses a line pays for it once, at its end. Anything
   // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
   const flowStore = useStoreApi();
-  const applied = useRef<{ far: boolean; close: boolean } | null>(null);
+  const applied = useRef<{ far: boolean; close: boolean; star: number } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const write = (v: { far: boolean; close: boolean }) => {
+    const write = (v: { far: boolean; close: boolean; star: number }) => {
       el.classList.toggle('is-far', v.far);
       el.classList.toggle('is-close', v.close);
       labels?.classList.toggle('is-close', v.close);
+      el.style.setProperty('--cv-star-k', String(v.star));
       applied.current = v;
     };
     const flow = flowStore.getState().domNode;
     const moving = () => flow?.hasAttribute('data-moving') === true;
     const was = applied.current;
     if (!was || printing || !flow || !moving()) {
-      write({ far, close });
+      write({ far, close, star });
       return;
     }
     write(was);
-    if (was.far === far && was.close === close) return;
+    if (was.far === far && was.close === close && was.star === star) return;
     // A wheel turned slowly, or a frame slow enough to part two of its
     // steps, ends one gesture and starts the next: the classes wait for the
     // view to stay still a moment after the end too.
@@ -274,7 +279,7 @@ const ZoomBands = memo(function ZoomBands({
       timer = window.setTimeout(() => {
         if (moving()) return;
         watch.disconnect();
-        write({ far, close });
+        write({ far, close, star });
       }, ZOOM_SETTLE_MS);
     });
     watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
@@ -282,7 +287,7 @@ const ZoomBands = memo(function ZoomBands({
       window.clearTimeout(timer);
       watch.disconnect();
     };
-  }, [root, labels, far, close, panning, printing, flowStore]);
+  }, [root, labels, far, close, star, panning, printing, flowStore]);
 
   // The holders of one shape are worked out once, however often the zoom
   // goes in and out over it. Which devices sit higher than which also
@@ -2059,12 +2064,11 @@ export function Canvas() {
           />
         )}
         {minimap && <HealthMiniMap health={minimapHealth} ground={ground} />}
-        {blueprint && !presenting && <BlueprintLegend />}
         {titleBlock && <BlueprintTitleBlock />}
         <EdgeHitLayer onHost={setHitHost} />
       </>
     ),
-    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, blueprint, titleBlock],
+    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, titleBlock],
   );
 
   return (

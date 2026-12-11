@@ -181,6 +181,13 @@ pub struct Frontier {
     /// Neighbours named but not followed, with the reason — for the review's
     /// "not visited" list.
     pub not_followed: Vec<(String, String)>,
+    /// Every address each MAC answered for in the ARP tables read so far.
+    arp_book: std::collections::BTreeMap<String, Vec<IpAddr>>,
+    /// Neighbours heard with no address that no ARP table has yet, with
+    /// the hop they were heard at and the hearing device's own subnets.
+    waiting: Vec<Heard>,
+    /// Every collected device's own subnets.
+    subnets_seen: Vec<(IpAddr, u8)>,
 }
 
 impl Frontier {
@@ -193,6 +200,9 @@ impl Frontier {
             cut_short: false,
             taken: 0,
             not_followed: Vec::new(),
+            arp_book: std::collections::BTreeMap::new(),
+            waiting: Vec::new(),
+            subnets_seen: Vec::new(),
         };
         for s in seeds {
             if f.seen.insert(s.trim().to_string()) {
@@ -327,8 +337,11 @@ impl Frontier {
     }
 
     /// Everything one collected device told the frontier (a
-    /// neighbour with no address is listed, not dropped).
-    pub fn learn_found(&mut self, hop: u32, found: &Found) {
+    /// neighbour with no address is listed, not dropped). A neighbour heard
+    /// with no address that this device's ARP table, or a later one's,
+    /// has is followed as if the device that heard it had named that
+    /// address; what was said of each such address is returned.
+    pub fn learn_found(&mut self, hop: u32, found: &Found) -> Vec<(String, Said)> {
         // A neighbour of a kind not ticked is listed, never reached.
         // One that said nothing of what it is (no platform, no capabilities)
         // is still tried: the fingerprint will say, and the classic crawler
@@ -352,10 +365,61 @@ impl Frontier {
         self.learn(hop, &found.own, &next);
         for name in &found.unreachable {
             if self.seen.insert(format!("name:{name}")) {
-                self.not_followed
-                    .push((name.clone(), "no address to reach it on".into()));
+                self.not_followed.push((name.clone(), NO_ADDRESS.into()));
             }
         }
+        self.resolve_waiting(hop, found)
+    }
+
+    /// The neighbours still waiting for an address, looked up again in
+    /// what `found`'s ARP table adds.
+    fn resolve_waiting(&mut self, hop: u32, found: &Found) -> Vec<(String, Said)> {
+        for s in &found.subnets {
+            if !self.subnets_seen.contains(s) {
+                self.subnets_seen.push(*s);
+            }
+        }
+        for (mac, ips) in &found.arp {
+            let known = self.arp_book.entry(mac.clone()).or_default();
+            for ip in ips.iter().filter_map(|i| i.parse::<IpAddr>().ok()) {
+                if !known.contains(&ip) {
+                    known.push(ip);
+                }
+            }
+        }
+        self.waiting.extend(found.waiting.iter().map(|w| Heard {
+            neighbour: w.clone(),
+            hop,
+            subnets: found.subnets.clone(),
+        }));
+        let mut said = Vec::new();
+        for heard in std::mem::take(&mut self.waiting) {
+            let Some(ip) = self
+                .arp_book
+                .get(&heard.neighbour.mac)
+                .and_then(|ips| choose_address(ips, &heard.subnets, &self.subnets_seen))
+            else {
+                self.waiting.push(heard);
+                continue;
+            };
+            let (w, at) = (heard.neighbour, heard.hop);
+            let ip = ip.to_string();
+            self.not_followed
+                .retain(|(n, why)| !(n == &w.name && why == NO_ADDRESS));
+            said.push((ip.clone(), w.said.clone()));
+            match Some(w.class)
+                .filter(|c| *c != corelens_discover::types::DeviceClass::Unknown)
+                .and_then(|c| not_logged_into(&self.limits.login_classes, c))
+            {
+                Some(why) => {
+                    if self.seen.insert(ip.clone()) {
+                        self.not_followed.push((ip, why));
+                    }
+                }
+                None => self.learn(at, &[], &[ip]),
+            }
+        }
+        said
     }
 }
 
@@ -469,6 +533,48 @@ pub struct Found {
     /// that is known of a device before it is dialled, and what a
     /// saved-login rule by name or by vendor is judged on.
     pub said: std::collections::BTreeMap<String, Said>,
+    /// Every address each MAC answered for in its ARP table, as listed.
+    pub arp: std::collections::BTreeMap<String, Vec<String>>,
+    /// Neighbours with no address its own ARP table had either: another
+    /// device's may.
+    pub waiting: Vec<Waiting>,
+    /// Its own subnets, from its interfaces' addresses and lengths.
+    pub subnets: Vec<(IpAddr, u8)>,
+}
+
+/// A neighbour heard with no address, by the MAC an ARP table may have.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waiting {
+    pub name: String,
+    /// Its chassis MAC, twelve lower-case hex digits.
+    pub mac: String,
+    pub class: corelens_discover::types::DeviceClass,
+    pub said: Said,
+}
+
+/// A neighbour waiting for an address: the hop it was heard at and the
+/// hearing device's own subnets.
+#[derive(Debug)]
+struct Heard {
+    neighbour: Waiting,
+    hop: u32,
+    subnets: Vec<(IpAddr, u8)>,
+}
+
+/// Why a neighbour is listed and not followed when nothing gives an address.
+const NO_ADDRESS: &str = "no address to reach it on";
+
+/// Of the addresses one MAC answered for, the one to follow: on the
+/// hearing device's own subnet, then on any collected device's, then the
+/// lowest, so the order a table lists them in decides nothing.
+fn choose_address(ips: &[IpAddr], own: &[(IpAddr, u8)], seen: &[(IpAddr, u8)]) -> Option<IpAddr> {
+    ips.iter().copied().max_by_key(|ip| {
+        (
+            own.iter().any(|s| inside(*ip, *s)),
+            seen.iter().any(|s| inside(*ip, *s)),
+            std::cmp::Reverse(*ip),
+        )
+    })
 }
 
 /// What a neighbour said of a device it names.
@@ -531,17 +637,49 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
     let mut unreachable = BTreeSet::new();
     let mut classes = std::collections::BTreeMap::new();
     let mut said = std::collections::BTreeMap::new();
-    let arp: std::collections::BTreeMap<String, String> = rows
+    // Every address each MAC answered for, in the order listed.
+    let mut arp: std::collections::BTreeMap<String, Vec<IpAddr>> = Default::default();
+    for (m, ip) in rows
         .iter()
         .filter(|n| n.table == "arp")
         .filter_map(|n| {
             Some((
                 mac_key(n.columns.get("mac")?),
-                addresses_in(n.columns.get("ip")?).next()?.to_string(),
+                addresses_in(n.columns.get("ip")?)
+                    .next()?
+                    .parse::<IpAddr>()
+                    .ok()?,
             ))
         })
         .filter(|(m, _)| m.len() == 12)
-        .collect();
+    {
+        let ips = arp.entry(m).or_default();
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    // Its own subnets, which say which of a MAC's addresses is on its network.
+    let mut subnets: Vec<(IpAddr, u8)> = Vec::new();
+    for n in rows.iter().filter(|n| n.table == "ip_address") {
+        let len = n
+            .columns
+            .get("prefixlen")
+            .and_then(|l| l.trim().parse::<u8>().ok());
+        for v in n.columns.get("ip").into_iter() {
+            for a in v.split([',', ' ']).map(str::trim).filter(|a| !a.is_empty()) {
+                let (ip, l) = match a.split_once('/') {
+                    Some((ip, l)) => (ip, l.parse::<u8>().ok()),
+                    None => (a, len),
+                };
+                if let (Ok(ip), Some(l)) = (ip.parse::<IpAddr>(), l) {
+                    if !subnets.contains(&(ip, l)) {
+                        subnets.push((ip, l));
+                    }
+                }
+            }
+        }
+    }
+    let mut waiting = Vec::new();
     for n in rows {
         match n.table.as_str() {
             "ip_address" => own.extend(
@@ -559,15 +697,22 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
                     .flat_map(|v| addresses_in(v))
                     .map(str::to_string)
                     .collect();
+                let chassis = n
+                    .columns
+                    .get("rem_chassis_id")
+                    .map(|c| mac_key(c))
+                    .filter(|m| m.len() == 12);
                 if named.is_empty() {
                     named.extend(
-                        n.columns
-                            .get("rem_chassis_id")
-                            .and_then(|c| arp.get(&mac_key(c)))
-                            .cloned(),
+                        chassis
+                            .as_ref()
+                            .and_then(|m| arp.get(m))
+                            .and_then(|ips| choose_address(ips, &subnets, &[]))
+                            .map(|ip| ip.to_string()),
                     );
                 }
-                if named.is_empty() {
+                let unnamed = named.is_empty();
+                if unnamed {
                     unreachable.extend(
                         n.columns
                             .get("rem_sysname")
@@ -605,6 +750,19 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
                         platform: text("rem_platform"),
                     });
                 }
+                if unnamed {
+                    if let (Some(mac), Some(name)) = (chassis, text("rem_sysname")) {
+                        waiting.push(Waiting {
+                            name,
+                            mac,
+                            class,
+                            said: Said {
+                                name: text("rem_sysname"),
+                                platform: text("rem_platform"),
+                            },
+                        });
+                    }
+                }
                 next.extend(named);
             }
             "route" => next.extend(
@@ -626,6 +784,12 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
         unreachable: unreachable.into_iter().collect(),
         classes,
         said,
+        arp: arp
+            .into_iter()
+            .map(|(m, ips)| (m, ips.iter().map(IpAddr::to_string).collect()))
+            .collect(),
+        waiting,
+        subnets,
     }
 }
 
@@ -1186,6 +1350,86 @@ mod tests {
         assert_eq!(
             f.not_followed,
             vec![("PC1".into(), "no address to reach it on".into())]
+        );
+    }
+
+    /// A switch that advertises no management address (a Juniper EX heard
+    /// by a Catalyst), whose chassis MAC answers on two VLANs in the ARP
+    /// table: the address on the switch's own subnet is followed, however
+    /// the table orders them.
+    #[test]
+    fn of_two_arp_addresses_the_one_on_the_device_s_own_subnet_is_followed() {
+        for order in [
+            ["198.51.100.31", "192.0.2.32"],
+            ["192.0.2.32", "198.51.100.31"],
+        ] {
+            let mut rows = vec![
+                row(
+                    "ip_address",
+                    &[
+                        ("interface", "Vlan110"),
+                        ("ip", "192.0.2.10"),
+                        ("prefixlen", "24"),
+                    ],
+                ),
+                row(
+                    "neighbor",
+                    &[
+                        ("local_if", "Te1/0/9"),
+                        ("rem_sysname", "ex-sw-01"),
+                        ("rem_chassis_id", "0200.5e00.532a"),
+                        ("rem_caps", "B,R"),
+                    ],
+                ),
+            ];
+            for ip in order {
+                rows.push(row("arp", &[("ip", ip), ("mac", "0200.5e00.532a")]));
+            }
+            let (_, next) = addresses_from_rows(&rows);
+            assert_eq!(next, vec!["192.0.2.32"], "{order:?}");
+        }
+    }
+
+    /// The switch that hears a neighbour with no address has no ARP entry
+    /// for it; a device collected later has. The neighbour is followed
+    /// then, at the hop it was heard at, and is no longer listed as having
+    /// no address.
+    #[test]
+    fn a_neighbour_s_address_from_a_later_device_s_arp_is_followed() {
+        let heard = found_in_rows(&[
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Te1/0/9"),
+                    ("rem_sysname", "ex-sw-01"),
+                    ("rem_chassis_id", "0200.5e00.532a"),
+                    ("rem_caps", "B,R"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Gi1/0/1"),
+                    ("rem_sysname", "core1"),
+                    ("rem_mgmt_ip", "192.0.2.1"),
+                ],
+            ),
+        ]);
+        let core = found_in_rows(&[
+            row("arp", &[("ip", "198.51.100.31"), ("mac", "0200.5e00.532a")]),
+            row("arp", &[("ip", "192.0.2.32"), ("mac", "0200.5e00.532a")]),
+        ]);
+        let mut f = Frontier::new(&["192.0.2.7".into()], limits(3, 10, Some("192.0.2.0/24")));
+        assert_eq!(f.next_device(), Some(("192.0.2.7".into(), 0)));
+        f.learn_found(0, &heard);
+        assert_eq!(f.next_device(), Some(("192.0.2.1".into(), 1)));
+        f.learn_found(1, &core);
+        assert_eq!(f.next_device(), Some(("192.0.2.32".into(), 1)));
+        assert_eq!(f.next_device(), None);
+        assert!(
+            !f.not_followed.iter().any(|(n, _)| n == "ex-sw-01"),
+            "{:?}",
+            f.not_followed
         );
     }
 }

@@ -50,6 +50,7 @@ export function diagnosisMapSvg(
     nodeStatus: () => 'unknown',
     linkStatus: () => 'unknown',
     includeTitleBlock: true,
+    legend: page.canvas.legendHidden !== true,
     nodeStyle: page.canvas.nodeStyle ?? 'glyph',
     lineJumps: page.canvas.lineJumps ?? true,
     glyphVariant: page.canvas.glyphVariant ?? 'outline',

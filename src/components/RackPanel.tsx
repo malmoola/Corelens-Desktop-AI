@@ -113,8 +113,9 @@ export function RackPanel() {
   const linkStatus = useStore((s) => s.linkStatus);
   const store = useStore.getState;
   const [view, setView] = useState<View>('front');
-  // The diagram's links, as the racks draw them.
-  const [showCables, setShowCables] = useState(true);
+  // The diagram's links, as the racks draw them: off until ticked, since
+  // a rack of many links is a tangle until someone asks to see them.
+  const [showCables, setShowCables] = useState(false);
   const links = useMemo<LinkLike[]>(
     () => allEdges({ pages }).filter((e) => (e.data as LinkData | undefined)?.kind !== 'leader').map((e) => {
       const d = (e.data ?? {}) as LinkData;
@@ -227,7 +228,11 @@ export function RackPanel() {
   const shownRacks = placeFilter.trim()
     ? racks.filter((r) => `${placeOf(r)} ${r.name}`.toLowerCase().includes(placeFilter.trim().toLowerCase()))
     : racks;
-  const groups = groupRacks(shownRacks);
+  // The rack whose Where box is open, with the place it had when opened:
+  // it stays in that group while its place is typed, so the box is not
+  // drawn anew, and closed, under the pointer.
+  const [where, setWhere] = useState<{ id: string; place: Rack } | null>(null);
+  const groups = groupRacks(shownRacks, where);
   const target = racks.find((r) => r.id === targetRack) ?? chosenRack ?? racks[0];
 
   const say = (problem: string | null, done: string) => setMessage(problem ?? done);
@@ -765,6 +770,8 @@ export function RackPanel() {
                       selected={selected}
                       hover={hover?.rackId === rack.id ? hover : null}
                       isTarget={target?.id === rack.id}
+                      where={where?.id === rack.id}
+                      onWhere={(open) => setWhere((w) => (open ? { id: rack.id, place: rack } : w?.id === rack.id ? null : w))}
                       onSelect={(id, additive) => { choose(id, additive); setTargetRack(rack.id); }}
                       chosenIds={chosenIds}
                       say={say}
@@ -845,9 +852,12 @@ export function RackPanel() {
 /* ----------------------------------------------------------------- a rack */
 
 function RackView({
-  rack, view, items, stacks, links, linkStatus, zoom, ground, selected, chosenIds, hover, isTarget, onSelect, say, onDragOver, onDragLeave, onDrop, onItemDragStart, onItemDragEnd, onResize,
+  rack, view, items, stacks, links, linkStatus, zoom, ground, selected, chosenIds, hover, isTarget, where, onWhere, onSelect, say, onDragOver, onDragLeave, onDrop, onItemDragStart, onItemDragEnd, onResize,
 }: {
   rack: Rack;
+  /** Whether this rack's Where box is open; `onWhere` opens or closes it. */
+  where: boolean;
+  onWhere: (open: boolean) => void;
   view: View;
   items: Rackable[];
   stacks: Stack[];
@@ -876,8 +886,35 @@ function RackView({
   const members = items.filter((d) => sameRack(d.rack, rack.name));
   const usage = usageOf(rack, members);
   const air = airflowOf(members.filter((d) => d.rackU !== undefined && takesSpace(d)));
-  const [where, setWhere] = useState(false);
   const place = placeOf(rack);
+  // The Where box stays open while its fields are clicked and typed into,
+  // and closes on a click anywhere else, or on Escape. A click, not a
+  // press: the press outside has already left the field, which saves it.
+  const whereBox = useRef<HTMLDivElement>(null);
+  const whereButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!where) return;
+    const onClick = (e: MouseEvent) => {
+      const at = e.target as Node | null;
+      if (at && (whereBox.current?.contains(at) || whereButton.current?.contains(at))) return;
+      onWhere(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // The box takes the key, not the screen behind it; a field being
+      // typed into keeps what was typed, as leaving it would.
+      e.preventDefault();
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && whereBox.current?.contains(active)) active.blur();
+      onWhere(false);
+    };
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [where, onWhere]);
   // The side view shows every placed box, from the rail it is mounted on.
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const sideItems = useMemo(() => members.map((d) => ({ device: d, span: spanOf(d) })).filter((x): x is { device: Rackable; span: { bottom: number; top: number } } => x.span !== null && x.span.top <= rack.units), [members, rack.units]);
@@ -978,7 +1015,7 @@ function RackView({
             say(problem, `${rack.name} is ${e.target.value}U.`);
           }}
         />
-        <button type="button" className={`cv-btn cv-btn-small cv-rack-where${where ? ' is-active' : ''}`} aria-pressed={where} title={t('rackPanel.whereHint')} onClick={() => setWhere((w) => !w)}>
+        <button ref={whereButton} type="button" className={`cv-btn cv-btn-small cv-rack-where${where ? ' is-active' : ''}`} aria-pressed={where} title={t('rackPanel.whereHint')} onClick={() => onWhere(!where)}>
           {t('rackPanel.where')}
         </button>
         <button type="button" className="cv-btn cv-btn-small cv-rack-duplicate" aria-label={`Duplicate rack ${rack.name}`} title={t('rackPanel.duplicateHint')} onClick={(e) => {
@@ -1010,7 +1047,7 @@ function RackView({
         </div>
       )}
       {where && (
-        <div className="cv-rack-wherefields" data-region="rack-where">
+        <div ref={whereBox} className="cv-rack-wherefields" data-region="rack-where">
           {([['building', 'Building'], ['floor', 'Floor'], ['room', 'Room'], ['row', 'Row'], ['position', 'Position']] as const).map(([k, label]) => (
             <label key={k} className="cv-field cv-field-narrow">
               <span>{label}</span>
@@ -1386,9 +1423,9 @@ function airOn(airflow: Airflow | undefined, face: RackFace): { kind: 'in' | 'ou
 
 /**
  * The fascia — what the front of this kind of box is covered with,
- * and what its back carries. Ports in blocks of eight with the uplinks
- * apart on a switch, a few ports and LEDs on a router or firewall, drive
- * bays on a server, a grid of drives on storage, outlets on a PDU, jacks in
+ * and what its back carries. The uplinks at the right end of a switch and
+ * the lights of a router or firewall; their copper ports are not drawn, so
+ * the name has the bar's room. Drive bays on a server, a grid of drives on storage, outlets on a PDU, jacks in
  * sixes on a patch panel, cassettes on a fibre enclosure, a battery on a
  * UPS, fingers on a cable manager, ribs on a blank; power supplies on the
  * rear of anything that has them.
@@ -1420,14 +1457,12 @@ function Fascia({ item, face, tall }: { item: Rackable; face: RackFace; tall: bo
     case 'core-switch': case 'distribution-switch': case 'access-switch': case 'l2-switch': case 'l3-switch':
       return (
         <span className="cv-fascia is-switch" aria-hidden="true">
-          {cells(Math.min(item.portCount ?? 24, 48), 'is-ports', 8)}
           {cells(4, 'is-uplinks')}
         </span>
       );
     case 'router': case 'firewall': case 'waf': case 'load-balancer': case 'vpn': case 'wireless-controller':
       return (
         <span className="cv-fascia is-router" aria-hidden="true">
-          {cells(Math.min(item.portCount ?? 8, 16), 'is-ports', 4)}
           {cells(3, 'is-leds')}
         </span>
       );
@@ -1456,7 +1491,7 @@ function Fascia({ item, face, tall }: { item: Rackable; face: RackFace; tall: bo
     case 'monitor-drawer':
       return <span className="cv-fascia is-screen" aria-hidden="true"><i /></span>;
     default:
-      return item.portCount ? cells(Math.min(item.portCount, 24), 'is-ports', 8) : null;
+      return null;
   }
 }
 

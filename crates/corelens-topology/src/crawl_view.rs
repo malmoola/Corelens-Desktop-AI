@@ -176,16 +176,22 @@ fn protocol_of(kind: LinkKind) -> Protocol {
     }
 }
 
+/// `from_arp`: the node advertised no address and an ARP table gave its
+/// addresses; the first is the one chosen, the rest are kept beside it.
 fn neighbor_record(
     other: &Node,
     local: Option<String>,
     remote: Option<String>,
     kind: LinkKind,
+    from_arp: bool,
 ) -> Neighbor {
     Neighbor {
         device_id: other.name.clone(),
         short_name: other.name.clone(),
-        addresses: addresses_of(other).into_iter().take(1).collect(),
+        addresses: addresses_of(other)
+            .into_iter()
+            .take(if from_arp { usize::MAX } else { 1 })
+            .collect(),
         local_interface: local,
         remote_interface: remote,
         platform: other.platform.clone().or_else(|| other.model.clone()),
@@ -195,6 +201,8 @@ fn neighbor_record(
         discovered_by: protocol_of(kind),
         serial: other.serials.iter().next().cloned(),
         chassis_id: other.macs.iter().next().cloned(),
+        peer_mac: None,
+        address_source: from_arp.then(|| "arp".to_string()),
         vendor: None,
     }
 }
@@ -286,6 +294,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             .or_default() += 1;
     }
     let hops = hops_from_seeds(graph, &opts.seeds);
+    let by_arp = |id: &str| graph.arp_addresses.contains_key(id);
     // A device nobody logged into but whose cable to another
     // uncollected device the graph holds — a controller's AP and the switch
     // it reports hanging off — is drawn as a device of its own,
@@ -367,6 +376,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                             Some(short(mp)).filter(|s| !s.is_empty()),
                             Some(short(op)).filter(|s| !s.is_empty()),
                             l.kind,
+                            by_arp(&other_node.id),
                         ));
                     }
                     if let (Some(n), true) = (name, opts.collapse_bundles) {
@@ -382,6 +392,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     me.port.as_deref().map(short),
                     other.port.as_deref().map(short),
                     l.kind,
+                    by_arp(&other_node.id),
                 )),
             }
         }
@@ -414,6 +425,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 mine.as_deref().map(short),
                 theirs.as_deref().map(short),
                 LinkKind::Lldp,
+                by_arp(&other_node.id),
             );
             n.discovered_by = Protocol::Subnet;
             neighbors.push(n);
@@ -512,7 +524,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 .find(|l| l.a.node == n.id || l.b.node == n.id)
                 .map(|l| l.kind)
                 .unwrap_or(LinkKind::Lldp);
-            neighbor_record(n, None, None, kind)
+            neighbor_record(n, None, None, kind, by_arp(&n.id))
         })
         .collect();
     CrawlView {

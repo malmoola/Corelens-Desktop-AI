@@ -263,6 +263,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       nodeStatus: (id) => nodeStatus(id),
       linkStatus: (id) => linkStatus(id),
       includeTitleBlock: true,
+      // A legend hidden on the page stays out of its file.
+      legend: page.canvas.legendHidden !== true,
       nodeStyle: page.canvas.nodeStyle ?? 'glyph',
       lineJumps: page.canvas.lineJumps ?? true,
       glyphVariant: page.canvas.glyphVariant ?? 'outline',
@@ -337,6 +339,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           nodeStatus: (id) => nodeStatus(id),
           linkStatus: (id) => linkStatus(id),
           includeTitleBlock: true,
+          legend: pg.canvas.legendHidden !== true,
           nodeStyle: pg.canvas.nodeStyle ?? 'glyph',
           lineJumps: pg.canvas.lineJumps ?? true,
           glyphVariant: pg.canvas.glyphVariant ?? 'outline',

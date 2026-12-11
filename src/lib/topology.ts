@@ -406,8 +406,12 @@ interface Entry {
   via?: string | null;
   /** Where each field came from. */
   evidence?: Record<string, Evidence>;
-  /** The addresses on its own interfaces, where it was logged in to. */
+  /** The addresses on its own interfaces, where it was logged in to; for a
+   *  neighbour whose address came from ARP, the MAC's other addresses. */
   interfaces?: { ip: string; interface: string | null }[];
+  /** Its chassis MAC, for a device known apart from others of its name
+   *  only by it. */
+  mac?: string | null;
   reached: boolean;
   depth: number;
 }
@@ -460,7 +464,12 @@ export function buildTopology(
     if (!seen) entries.set(e.key, e);
     else if (e.reached && !seen.reached) entries.set(e.key, { ...e, depth: Math.min(e.depth, seen.depth) });
     else {
-      if (!seen.address && e.address) seen.address = e.address;
+      if (!seen.address && e.address) {
+        seen.address = e.address;
+        if (e.interfaces?.length) seen.interfaces = e.interfaces;
+        if (e.evidence?.addresses) seen.evidence = { ...seen.evidence, addresses: e.evidence.addresses };
+      }
+      if (!seen.mac && e.mac) seen.mac = e.mac;
       if (seen.klass === 'unknown' && e.klass !== 'unknown') seen.klass = e.klass;
       if (!seen.platform && e.platform) seen.platform = e.platform;
       if (!seen.vendor && e.vendor) seen.vendor = e.vendor;
@@ -533,7 +542,71 @@ export function buildTopology(
     const bySerial = serial ? several.find((c) => c.serial && !serialsDisagree(c.serial, serial)) : undefined;
     return bySerial?.key ?? null;
   };
-  const reportedKey = (n: Neighbor): string | null => keyOfReport(n.shortName || n.deviceId, n.addresses.map((a) => a.ip), n.serial);
+  // One name, several boxes nobody logged into: access points left with
+  // their default name, each on its own switch port. Their reports share a
+  // name and nothing else, and folded on the name they were one access
+  // point with a cable to every port any of them is on. Reports of a name
+  // no reached device has are told apart by their chassis MAC and serial;
+  // a report with neither joins the box whose address it gives, or the one
+  // heard on the same port (CDP and LLDP from one cable), and otherwise is
+  // a box of its own. A name only one box is reported under folds as before.
+  const splitKey = new Map<Neighbor, string | null>();
+  {
+    const reachedKeys = new Set(src.devices.map(keyOf));
+    type Sighting = { n: Neighbor; mac: string | null; addresses: string[]; port: string | null };
+    type Box = { macs: Set<string>; serial: string | null; addresses: Set<string>; ports: Set<string>; members: Sighting[] };
+    const byName = new Map<string, Sighting[]>();
+    const sight = (n: Neighbor, reporter: string | null) => {
+      const addresses = n.addresses.map((a) => a.ip?.trim()).filter((a): a is string => Boolean(a));
+      const plain = identity(n.shortName || n.deviceId, addresses[0] ?? '');
+      if (!plain.startsWith('n:') || sharing.has(plain) || reachedKeys.has(plain)) return;
+      const port = reporter && n.localInterface ? `${reporter}/${shortInterface(n.localInterface)}` : null;
+      byName.set(plain, [...(byName.get(plain) ?? []), { n, mac: macKey(n.chassisId), addresses, port }]);
+    };
+    for (const d of src.devices) for (const n of d.neighbors) sight(n, keyOf(d));
+    for (const n of src.notVisited) sight(n, null);
+    for (const [plain, sightings] of byName) {
+      const boxes: Box[] = [];
+      const join = (b: Box, s: Sighting) => {
+        if (s.mac) b.macs.add(s.mac);
+        b.serial = mergeSerials(b.serial, s.n.serial) ?? null;
+        for (const a of s.addresses) b.addresses.add(a);
+        if (s.port) b.ports.add(s.port);
+        b.members.push(s);
+      };
+      const fresh = (s: Sighting) => {
+        const b: Box = { macs: new Set(), serial: null, addresses: new Set(), ports: new Set(), members: [] };
+        join(b, s);
+        boxes.push(b);
+      };
+      // First what names a box: its chassis MAC, its serial.
+      for (const s of sightings.filter((x) => x.mac || x.n.serial)) {
+        const fits = boxes.find((b) => {
+          const macClash = s.mac !== null && b.macs.size > 0 && !b.macs.has(s.mac);
+          if (macClash || serialsDisagree(b.serial, s.n.serial)) return false;
+          return (s.mac !== null && b.macs.has(s.mac)) || (Boolean(s.n.serial) && Boolean(b.serial));
+        });
+        if (fits) join(fits, s);
+        else fresh(s);
+      }
+      if (boxes.length < 2) continue;
+      // Then the rest, by address or by the port they were heard on.
+      for (const s of sightings.filter((x) => !x.mac && !x.n.serial)) {
+        const fits =
+          boxes.find((b) => s.addresses.some((a) => b.addresses.has(a))) ??
+          (s.port ? boxes.find((b) => b.ports.has(s.port!)) : undefined);
+        if (fits) join(fits, s);
+        else if (s.port) fresh(s);
+        else splitKey.set(s.n, null);
+      }
+      boxes.forEach((b, i) => {
+        const tag = [...b.macs][0] ?? b.serial ?? [...b.addresses][0] ?? [...b.ports][0] ?? String(i);
+        for (const s of b.members) splitKey.set(s.n, `${plain}#${tag}`);
+      });
+    }
+  }
+  const reportedKey = (n: Neighbor): string | null =>
+    splitKey.has(n) ? splitKey.get(n)! : keyOfReport(n.shortName || n.deviceId, n.addresses.map((a) => a.ip), n.serial);
 
   const roles = inferRoles(src.devices);
   for (const d of src.devices) {
@@ -573,15 +646,23 @@ export function buildTopology(
     const said: Evidence = { source: 'neighbour-report', ...(seenBy ? { seenBy } : {}), detail: n.platform ?? '' };
     const key = reportedKey(n);
     if (key === null) return null;
+    // An address the neighbour did not advertise, read from an ARP table
+    // for its MAC, says so; the MAC's other addresses are kept beside it.
+    const fromArp = n.addressSource === 'arp';
+    const addresses: Evidence = fromArp
+      ? { source: 'arp', ...(seenBy ? { seenBy } : {}), detail: n.chassisId ?? n.peerMac ?? '' }
+      : said;
     return {
       key,
       name: n.shortName || n.deviceId,
       vendor: n.vendor,
       address: n.addresses[0]?.ip ?? '',
+      ...(fromArp ? { interfaces: n.addresses.slice(1).map((a) => ({ ip: a.ip, interface: a.interface })) } : {}),
+      ...(splitKey.get(n) && n.chassisId ? { mac: n.chassisId } : {}),
       klass: n.class,
       platform: n.platform,
       serial: n.serial,
-      evidence: { hostname: said, class: said, platform: said, addresses: said, ...(n.serial ? { serial: said } : {}) },
+      evidence: { hostname: said, class: said, platform: said, addresses, ...(n.serial ? { serial: said } : {}) },
       reached: false,
       depth,
     };
@@ -804,7 +885,10 @@ export function buildTopology(
     return undefined;
   };
   /** The keys of devices that share their name with another of this run. */
-  const sharedKeys = new Set([...sharing.values()].flatMap((several) => several.map((c) => c.key)));
+  const sharedKeys = new Set([
+    ...[...sharing.values()].flatMap((several) => several.map((c) => c.key)),
+    ...[...splitKey.values()].filter((k): k is string => k !== null),
+  ]);
 
   // Layered by how far each device is from the seed, which is the shape a
   // network actually has. The old grid said nothing about the topology.
@@ -854,7 +938,7 @@ export function buildTopology(
       // several devices of this run share, a name finds nothing at all:
       // each is found by its address, or by its serial.
       const seen = sharedKeys.has(e.key)
-        ? (drawnAtAddress(e) ?? drawnBySerial(e))
+        ? (drawnAtAddress(e) ?? drawnBySerial(e) ?? (macKey(e.mac) ? findDrawn([`m:${macKey(e.mac)}`]) : undefined))
         : (byName(alreadyDrawn.get(e.key), e) ??
           byName(findDrawn([e.key]), e) ??
           drawnAtAddress(e) ??
@@ -941,6 +1025,7 @@ export function buildTopology(
         showDetails: true,
         ...(e.platform ? { model: e.platform } : e.vendor ? { model: e.vendor } : {}),
         ...(e.serial ? { serial: e.serial } : {}),
+        ...(e.mac ? { mac: e.mac } : {}),
         ...(e.osVersion ? { osVersion: e.osVersion } : {}),
         ...(e.via ? { discoveredVia: e.via } : {}),
         ...stackFields(e.stack),

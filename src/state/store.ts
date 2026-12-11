@@ -1,5 +1,5 @@
 import { moveSession, nudgeSession } from '../lib/sshOrder';
-import { planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
+import { planLinkText, planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
 import { BASE_MINOR } from '../lib/gridScale';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
 import { useEffect, useState } from 'react';
@@ -189,6 +189,9 @@ export interface ProjectPage {
     viewpoints?: { id: string; name: string; x: number; y: number; zoom: number }[];
     /** The minimap coloured by health rather than drawn plain. */
     minimapHealth?: boolean;
+    /** The legend kept off the canvas, and out of what is exported from
+     *  this page. Shown unless it was hidden. */
+    legendHidden?: boolean;
   };
 }
 
@@ -784,6 +787,9 @@ interface Store {
    *  the same shapes changed again without a pause is the same step, so a
    *  colour dragged across its picker is one. Returns how many changed. */
   styleNodesText: (ids: string[], patch: TextPatch) => number;
+  /** The centre label's font or size on several links at once, one step to
+   *  undo; each link keeps the rest of its label style. How many changed. */
+  styleEdgesText: (ids: string[], patch: TextPatch) => number;
   /** How a shape looks, taken by Copy style; kept until the next copy and
    *  never saved. */
   copiedStyle: StyleSample | null;
@@ -4934,6 +4940,19 @@ export const useStore = create<Store>((set, get) => ({
     // a different field or a different selection is a step of its own.
     const burst = `text:${[...wanted].sort().join(',')}:${Object.keys(patch).sort().join(',')}`;
     replaceNodesAsOneStep(changed, 'Text style', burst);
+    return changed.length;
+  },
+
+  styleEdgesText(ids, patch) {
+    const wanted = new Set(ids);
+    const changed = planLinkText(activePage(get().doc).edges.filter((e) => wanted.has(e.id)), patch);
+    if (changed.length === 0) return 0;
+    get().commit('Link text style');
+    const byId = new Map(changed.map((e) => [e.id, e]));
+    set((s) => ({
+      doc: withPage(s.doc, { edges: activePage(s.doc).edges.map((e) => byId.get(e.id) ?? e) }),
+      dirty: true,
+    }));
     return changed.length;
   },
 

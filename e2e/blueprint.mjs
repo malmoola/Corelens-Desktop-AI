@@ -122,6 +122,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 
 const canvas = page.locator(".cv-canvas");
+const st = (fn) => page.evaluate(fn);
 const view = async (n) => { await page.mouse.move(800, 600); await page.keyboard.press(`Alt+${n}`); await settle(page); };
 const rgb = (hex) => `rgb(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)})`;
 
@@ -194,10 +195,35 @@ const dn = await stroke("dc2-a4");
 check("a link that is down is dashed in red", dn?.stroke === rgb("#D32F2F") && dn.dash !== "none", JSON.stringify(dn));
 check("a bolt on each carrier circuit", (await page.locator(".cv-bp-bolt").count()) === 5, String(await page.locator(".cv-bp-bolt").count()));
 
-const legend = page.locator('[data-region="bp-legend"]');
-check("the legend lists every role, the WAN bolt and down", (await legend.locator(".cv-bp-legend-row").count()) === 7);
-const legendUntrust = await legend.locator('[data-role="untrust"] line').evaluate((l) => getComputedStyle(l).stroke);
+// One legend, the diagram's own: what its links are, with how many, and
+// nothing the drawing does not have.
+check("no fixed legend of every role is drawn", (await page.locator('[data-region="bp-legend"], .cv-bp-legend').count()) === 0);
+const legend = page.locator('[data-region="link-legend"]');
+const entries = () => legend.locator(".cv-legend-item").evaluateAll((els) => els.map((e) => e.getAttribute("data-entry")));
+check("the legend lists the roles, the WAN bolt and down this drawing has", JSON.stringify(await entries()) === JSON.stringify(["fabric", "access", "untrust", "trust", "boundary", "wan", "down"]), JSON.stringify(await entries()));
+const wanCount = (await legend.locator('[data-entry="wan"] .cv-legend-count').textContent()).trim();
+check("with how many: a WAN entry for each bolt", wanCount === "5", wanCount);
+const legendUntrust = await legend.locator('[data-entry="untrust"] line').evaluate((l) => getComputedStyle(l).stroke);
 check("in the colours the links are drawn in", legendUntrust === seen.untrust, `${legendUntrust} vs ${seen.untrust}`);
+const legendBox = await page.locator('[data-region="legend"]').boundingBox();
+const canvasBox = await canvas.boundingBox();
+check("the legend sits inside the canvas", legendBox && canvasBox && legendBox.x >= canvasBox.x && legendBox.x + legendBox.width <= canvasBox.x + canvasBox.width && legendBox.y + legendBox.height <= canvasBox.y + canvasBox.height, JSON.stringify({ legendBox, canvasBox }));
+await st(() => window.__cvStore.getState().updateEdgeData("dc2-a4", { healthRule: { type: "manual", manualStatus: "healthy" } }));
+await settle(page);
+check("a link no longer down takes Down out of the legend", !(await entries()).includes("down"), JSON.stringify(await entries()));
+await st(() => window.__cvStore.getState().updateEdgeData("dc2-a4", { healthRule: { type: "manual", manualStatus: "down" } }));
+await settle(page);
+check("and puts it back when it is down again", (await entries()).includes("down"), JSON.stringify(await entries()));
+await page.locator('[data-region="legend-toggle"]').click();
+await settle(page);
+check("the legend can be hidden", (await page.locator('[data-region="legend"]').count()) === 0);
+check("and the page remembers it", await st(() => {
+  const s = window.__cvStore.getState();
+  return s.doc.pages.find((p) => p.id === s.doc.activePageId).canvas.legendHidden === true;
+}));
+await page.locator('[data-region="legend-toggle"]').click();
+await settle(page);
+check("and shown again", (await legend.count()) === 1);
 const title = page.locator('[data-region="bp-title-block"]');
 check("the title block names the customer and the drawing", (await title.textContent()).includes("Example Customer") && (await title.textContent()).includes("Two data centres"));
 check("in the meta colour", (await title.locator("dd").first().evaluate((d) => getComputedStyle(d).color)) === rgb("#1F3FBF"));
@@ -228,7 +254,6 @@ for (const [n, pc] of [[1, 58], [2, 100], [3, 200]]) {
 
 // ------------------------------------------------- arrowheads, roles, star
 await view(2);
-const st = (fn) => page.evaluate(fn);
 const arrows = (id) => page.locator(`.react-flow__edge[data-id="${id}"] path[marker-end], .react-flow__edge[data-id="${id}"] path[marker-start]`).count();
 check("a one-way link carries no arrowhead in the drawing", (await arrows("dc1-f11")) === 0, String(await arrows("dc1-f11")));
 
@@ -261,6 +286,16 @@ const star = page.locator('.react-flow__node[data-id="dc1-core1"] .cv-glyph-star
 check("a starred device carries a star", (await star.count()) === 1);
 check("in the star's yellow", (await star.evaluate((p) => getComputedStyle(p).fill)) === rgb("#FFD43B"));
 await page.screenshot({ path: join(SHOTS, "blueprint-star-100.png") });
+const starSize = async () => (await page.locator('.react-flow__node[data-id="dc1-core1"] .cv-glyph-star').boundingBox())?.width ?? 0;
+check("the star is large enough to see at 100 %", (await starSize()) >= 20, String(await starSize()));
+check("with a dark outline", (await star.evaluate((p) => getComputedStyle(p).stroke)) === rgb("#5C4300"));
+await page.locator('[data-region="zoom-level"]').click();
+await settle(page);
+await page.locator(".cv-zoom-menu .cv-dropdown-menu button", { hasText: /^25 %/ }).click();
+await settle(page);
+check("and keeps 14 px or more on screen zoomed out to 25 %", (await starSize()) >= 14, String(await starSize()));
+await page.screenshot({ path: join(SHOTS, "blueprint-star-25.png") });
+await view(2);
 await starBox.uncheck();
 await settle(page);
 check("and loses it when unstarred", (await star.count()) === 0);

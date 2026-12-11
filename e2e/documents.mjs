@@ -3,7 +3,8 @@
 // this project, the library under the start screen's Settings → AI (chosen
 // and cleared, the documents listed with which
 // are runbooks, a PDF beside its Word file, one that could not be read),
-// and the chat's Runbooks list (no folder, a runbook's Parts with their
+// a document attached in the chat (picked by Rust, shown, run as a
+// runbook, removed), and the chat's Runbooks list (no folder, a runbook's Parts with their
 // progress, Start and Continue asking the chat, Start over, nothing sent
 // while a turn runs). Invented names and documentation-range addresses only.
 import { chromium, settle, openSettingsSection } from "./harness.mjs";
@@ -52,7 +53,7 @@ await page.addInitScript(({ p, s0, docs }) => {
   window.__docs = docs;
   window.__listeners = {};
   let next = 1;
-  const status = () => ({ folders: window.__folders, projectOpen: true, documents: window.__docs.filter((d) => (d.project ? window.__folders.project : window.__folders.library)) });
+  const status = () => ({ folders: window.__folders, projectOpen: true, documents: window.__docs.filter((d) => d.attached || (d.project ? window.__folders.project : window.__folders.library)) });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
@@ -73,6 +74,13 @@ await page.addInitScript(({ p, s0, docs }) => {
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "plugin:dialog|open") return Promise.resolve(window.__pick ?? null);
       if (cmd === "library_status") return Promise.resolve(status());
+      // Rust opens the file dialog itself: the page sends no path.
+      if (cmd === "library_attach") {
+        if (!window.__attachPick) return Promise.resolve(null);
+        window.__docs = [...window.__docs, window.__attachPick];
+        return Promise.resolve(status());
+      }
+      if (cmd === "library_detach") { window.__docs = window.__docs.filter((d) => !(d.attached && d.name === args.name)); return Promise.resolve(status()); }
       if (cmd === "library_folder_set") { window.__folders = { ...window.__folders, [args.scope]: args.path }; return Promise.resolve(status()); }
       if (cmd === "runbook_step_set") {
         window.__docs = window.__docs.map((d) => d.name !== args.document ? d : { ...d, parts: d.parts.map((q) => q.label !== args.part ? q : { ...q, done: 0, failed: 0, next: "B1" }) });
@@ -102,6 +110,44 @@ check("the chat has a Runbooks button", (await chat.locator('[data-region="ai-ch
 await chat.locator('[data-region="ai-chat-runbooks"]').click();
 await settle(page);
 check("with no folder it says where to choose one", /Settings → AI in this project/.test(await chat.locator('[data-hint="runbooks-no-folder"]').innerText().catch(() => "")));
+
+// ------------------------------------------------- a document attached in the chat
+{
+  const attachButton = chat.locator('[data-region="ai-chat-attach"]');
+  check("the chat has an attach button", (await attachButton.count()) === 1 && /Attach a document/.test((await attachButton.getAttribute("title")) ?? ""));
+  await attachButton.click();
+  await settle(page);
+  const first = await sent("library_attach");
+  check("attaching asks Rust to open the file dialog, and the page names no path", first.length === 1 && JSON.stringify(first[0].args ?? {}) === "{}", JSON.stringify(first));
+  check("a dialog closed without a file attaches nothing", (await chat.locator('[data-region="ai-chat-attached"]').count()) === 0);
+  await page.evaluate(() => {
+    window.__attachPick = { name: "Cutover.docx", kind: "docx", project: true, attached: true, error: null, runbook: "Example branch cutover", copyOf: null, parts: [
+      { label: "Phase 1", title: "Phase 1 – Prechecks", steps: 1, done: 0, failed: 0, next: "1" },
+      { label: "Phase 3", title: "Phase 3 – Routing", steps: 2, done: 0, failed: 0, next: "1" },
+    ] };
+  });
+  await attachButton.click();
+  await settle(page);
+  const shown = chat.locator('[data-region="ai-chat-attached"] [data-doc="Cutover.docx"]');
+  check("the attached document is shown in the chat, as a runbook", (await shown.count()) === 1 && /Runbook, 2 Parts/.test(await shown.innerText()));
+  check("the chat says nothing is sent until a question is asked", /Nothing is sent until you ask a question/.test(await chat.locator('[data-hint="ai-chat-attached-hint"]').innerText()));
+  check("and nothing was sent to the assistant by attaching it", (await sent("ai_chat_send")).length === 0);
+  const books0 = chat.locator('[data-region="ai-runbooks"]');
+  check("its Parts are in the chat's Runbooks straight away, with no folder set",
+    (await books0.locator('[data-runbook="Cutover.docx"] [data-part="Phase 3"]').count()) === 1 && (await books0.locator('[data-hint="runbooks-no-folder"]').count()) === 0);
+  await books0.locator('[data-runbook="Cutover.docx"] [data-part="Phase 3"] [data-action="runbook-start"]').click();
+  await settle(page);
+  const phase = (await sent("ai_chat_send")).at(-1);
+  check("Start on an attached runbook asks the chat for that phase", phase?.args.text === "Start Phase 3 of the runbook Cutover.docx.", JSON.stringify(phase));
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 1, outputTokens: 1 } });
+  await settle(page);
+  await shown.locator('[data-region="ai-chat-detach"]').click();
+  await settle(page);
+  const gone = await sent("library_detach");
+  check("removing it asks Rust to take it out of the project, by its name", gone.length === 1 && gone[0].args.name === "Cutover.docx", JSON.stringify(gone));
+  check("and it is no longer shown", (await chat.locator('[data-region="ai-chat-attached"]').count()) === 0 && (await books0.locator('[data-runbook="Cutover.docx"]').count()) === 0);
+  await page.evaluate(() => { window.__calls = window.__calls.filter((c) => c.cmd !== "ai_chat_send"); });
+}
 await chat.locator('[data-region="ai-chat-collapse"]').click();
 await settle(page);
 

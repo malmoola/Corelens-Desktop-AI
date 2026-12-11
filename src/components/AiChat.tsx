@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 import { t } from '../i18n';
 import { applyEvent, costNote, diagnosisIdOf, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
+import { clampButton, clampSize, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
 import { copyable, oneLine, type TerminalAttachment } from '../lib/copilot';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type CiteResolved, type LibraryStatusDto } from '../lib/ipc';
@@ -11,6 +12,120 @@ import { ChromeIcon, IconButton } from './chromeIcons';
 
 const DOCK_KEY = 'corelens.ai.chatDocked';
 const RUNBOOKS_KEY = 'corelens.ai.runbooksOpen';
+const SIZE_KEY = 'corelens.ai.chatSize';
+const MAX_KEY = 'corelens.ai.chatMaximised';
+const BUTTON_KEY = 'corelens.ai.buttonAt';
+
+/** The size the window opens at before it has been resized. */
+const FIRST_SIZE: Size = { w: 512, h: 640 };
+
+function readKept(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function keep(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // A per-viewer convenience; without storage it is simply not kept.
+  }
+}
+
+/** The window's inner size, kept up to date as it changes. */
+function useViewport(): Size {
+  const [view, setView] = useState<Size>(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  useEffect(() => {
+    const onResize = () => setView({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return view;
+}
+
+/**
+ * The floating Ask AI button. A press that moves is a drag: the button goes
+ * where it is dropped, is remembered there, and is brought back inside the
+ * window when the window shrinks. A press that does not move, Enter or
+ * Space, opens the chat.
+ */
+function AskAiButton({ onOpen }: { onOpen: () => void }) {
+  const view = useViewport();
+  const ref = useRef<HTMLButtonElement>(null);
+  const [kept, setKept] = useState<Point | null>(() => readPoint(readKept(BUTTON_KEY)));
+  const [size, setSize] = useState<Size>({ w: 0, h: 0 });
+  const [dragging, setDragging] = useState(false);
+  const press = useRef<{ x: number; y: number; from: Point; moved: boolean } | null>(null);
+  const swallowClick = useRef(false);
+
+  useLayoutEffect(() => {
+    const r = ref.current?.getBoundingClientRect();
+    if (r && (r.width !== size.w || r.height !== size.h)) setSize({ w: r.width, h: r.height });
+  }, [size.w, size.h]);
+
+  const at = kept ? clampButton(kept, size, view) : null;
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={`cv-ask-ai${dragging ? ' is-dragging' : ''}`}
+      data-action="ask-ai"
+      title={t('aiChat.open')}
+      style={at ? { left: at.x, top: at.y, right: 'auto', bottom: 'auto' } : undefined}
+      onPointerDown={(e) => {
+        swallowClick.current = false;
+        if (e.button !== 0) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        press.current = { x: e.clientX, y: e.clientY, from: { x: r.left, y: r.top }, moved: false };
+        // Held from the press, so a quick drag whose first move already
+        // leaves the button still reaches it.
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const p = press.current;
+        if (!p) return;
+        const dx = e.clientX - p.x;
+        const dy = e.clientY - p.y;
+        if (!p.moved && !isDrag(dx, dy)) return;
+        if (!p.moved) {
+          p.moved = true;
+          setDragging(true);
+        }
+        setKept(clampButton({ x: p.from.x + dx, y: p.from.y + dy }, size, view));
+      }}
+      onPointerUp={(e) => {
+        const p = press.current;
+        press.current = null;
+        if (!p?.moved) return;
+        setDragging(false);
+        swallowClick.current = true;
+        const dropped = clampButton({ x: p.from.x + e.clientX - p.x, y: p.from.y + e.clientY - p.y }, size, view);
+        setKept(dropped);
+        keep(BUTTON_KEY, JSON.stringify(dropped));
+      }}
+      onPointerCancel={() => {
+        press.current = null;
+        setDragging(false);
+      }}
+      onClick={(e) => {
+        // The click that ends a drag is not a request to open; a click from
+        // the keyboard (no pointer, so no detail) always is.
+        if (swallowClick.current && e.detail !== 0) {
+          swallowClick.current = false;
+          return;
+        }
+        onOpen();
+      }}
+    >
+      <ChromeIcon name="chat" />
+      <span>{t('aiChat.button')}</span>
+    </button>
+  );
+}
 
 function remembered(key = DOCK_KEY): boolean {
   try {
@@ -53,6 +168,10 @@ export function AiChat() {
   const [docked, setDocked] = useState(() => remembered());
   const [showRunbooks, setShowRunbooks] = useState(() => remembered(RUNBOOKS_KEY));
   const [library, setLibrary] = useState<LibraryStatusDto | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const view = useViewport();
+  const [size, setSize] = useState<Size>(() => readSize(readKept(SIZE_KEY)) ?? FIRST_SIZE);
+  const [maximised, setMaximised] = useState(() => remembered(MAX_KEY));
   // "New conversation" asks once before the conversation is cleared.
   const [confirmNew, setConfirmNew] = useState(false);
   const body = useRef<HTMLDivElement>(null);
@@ -70,8 +189,9 @@ export function AiChat() {
     }
   }, []);
 
-  // The runbooks and how far each Part got: read when the list is shown,
-  // and again when a turn ends, since the chat records steps as it goes.
+  // The documents attached here, the runbooks and how far each Part got:
+  // read when the chat opens, and again when a turn ends, since the chat
+  // records steps as it goes.
   const loadLibrary = useCallback(async () => {
     try {
       setLibrary(await ipc.libraryStatus());
@@ -81,8 +201,8 @@ export function AiChat() {
   }, []);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
-    if (open && showRunbooks) void loadLibrary();
-  }, [open, showRunbooks, projectId, running, loadLibrary]);
+    if (open) void loadLibrary();
+  }, [open, projectId, running, loadLibrary]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
@@ -149,6 +269,66 @@ export function AiChat() {
   const dock = (on: boolean) => {
     setDocked(on);
     remember(DOCK_KEY, on);
+  };
+
+  const toggleMaximised = () => {
+    setMaximised(!maximised);
+    remember(MAX_KEY, !maximised);
+  };
+
+  // The window's size: what was kept, fitted to the window as it is now.
+  const shown = clampSize(size, view);
+  const startResize = (edge: Edge) => (e: ReactPointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const [x0, y0] = [e.clientX, e.clientY];
+    let last = shown;
+    const move = (ev: PointerEvent) => {
+      last = resizeFrom(shown, edge, ev.clientX - x0, ev.clientY - y0, view);
+      setSize(last);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      keep(SIZE_KEY, JSON.stringify(last));
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
+  const nudge = (key: string) => {
+    const next = nudgeSize(shown, key, view);
+    if (!next) return false;
+    // Docked, the window is as tall as the screen: only its width changes.
+    const kept = docked ? { w: next.w, h: size.h } : next;
+    setSize(kept);
+    keep(SIZE_KEY, JSON.stringify(kept));
+    return true;
+  };
+
+  // A document picked in the system's file dialog, by Rust, and read on
+  // this computer. Nothing is sent: the assistant reads it only when a
+  // question is asked.
+  const attach = async () => {
+    setProblem(null);
+    setAttaching(true);
+    try {
+      const now = await ipc.libraryAttach();
+      if (now) setLibrary(now);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAttaching(false);
+    }
+  };
+  const detach = async (name: string) => {
+    setProblem(null);
+    try {
+      setLibrary(await ipc.libraryDetach(name));
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const toggleRunbooks = () => {
@@ -226,19 +406,36 @@ export function AiChat() {
   };
 
   if (!projectId) return null;
-  if (!open) {
-    return (
-      <button type="button" className="cv-ask-ai" data-action="ask-ai" title={t('aiChat.open')} onClick={() => setOpen(true)}>
-        <ChromeIcon name="chat" />
-        <span>{t('aiChat.button')}</span>
-      </button>
-    );
-  }
+  if (!open) return <AskAiButton onOpen={() => setOpen(true)} />;
   const off = settings !== null && !settings.chatEnabled;
   const model = settings ? `${settings.provider} · ${settings.models[settings.provider]}` : '';
   const costWords = { unknown: t('aiChat.priceUnknown'), cached: (n: string) => t('aiChat.fromCache', { n }) };
+  const attachedDocs = library?.documents.filter((d) => d.attached) ?? [];
+  const frame = maximised ? undefined : docked ? { width: shown.w } : { width: shown.w, height: shown.h };
   return (
-    <section className={`cv-ai-chat${docked ? ' is-docked' : ''}`} data-region="ai-chat" aria-label={t('aiChat.title')}>
+    <section
+      className={`cv-ai-chat${docked ? ' is-docked' : ''}${maximised ? ' is-maximised' : ''}`}
+      style={frame}
+      data-region="ai-chat"
+      aria-label={t('aiChat.title')}
+    >
+      {!maximised && (
+        <>
+          <div className="cv-ai-chat-edge is-left" aria-hidden="true" data-region="ai-chat-edge-left" onPointerDown={startResize('left')} />
+          {!docked && <div className="cv-ai-chat-edge is-top" aria-hidden="true" data-region="ai-chat-edge-top" onPointerDown={startResize('top')} />}
+          <button
+            type="button"
+            className="cv-ai-chat-grip"
+            data-region="ai-chat-grip"
+            title={t('aiChat.resize')}
+            aria-label={t('aiChat.resize')}
+            onPointerDown={startResize(docked ? 'left' : 'corner')}
+            onKeyDown={(e) => {
+              if (nudge(e.key)) e.preventDefault();
+            }}
+          />
+        </>
+      )}
       <header className="cv-ai-chat-head">
         <strong>{t('aiChat.title')}</strong>
         <span className="cv-help cv-ai-chat-model" data-hint="ai-chat-model">{model}</span>
@@ -248,7 +445,9 @@ export function AiChat() {
         </span>
         <span className="cv-ai-chat-tools">
           <IconButton icon="plus" label={t('aiChat.newConversation')} disabled={running || items.length === 0} onClick={() => setConfirmNew(true)} region="ai-chat-new" />
+          <IconButton icon="attach" label={t('aiChat.attach')} disabled={attaching || !isDesktop} onClick={() => void attach()} region="ai-chat-attach" />
           <IconButton icon="page" label={t('runbooks.toggle')} pressed={showRunbooks} onClick={toggleRunbooks} region="ai-chat-runbooks" />
+          <IconButton icon="maximise" label={t('aiChat.maximise')} pressed={maximised} onClick={toggleMaximised} region="ai-chat-maximise" />
           <IconButton icon={docked ? 'pop-out' : 'pin'} label={docked ? t('aiChat.float') : t('aiChat.dock')} onClick={() => dock(!docked)} region="ai-chat-dock" />
           <IconButton icon="hide" label={t('aiChat.collapse')} shortcut="Ctrl+Shift+A" onClick={() => setOpen(false)} region="ai-chat-collapse" />
         </span>
@@ -285,6 +484,22 @@ export function AiChat() {
       {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="ai-chat-problem">{problem}</p>}
       <footer className="cv-ai-chat-foot">
         <p className="cv-help cv-ai-chat-caution" data-hint="ai-chat-caution">{t('aiChat.caution')}</p>
+        {attachedDocs.length > 0 && (
+          <div className="cv-ai-chat-attached" data-region="ai-chat-attached">
+            <p className="cv-help" data-hint="ai-chat-attached-hint">{t('aiChat.attachedHint')}</p>
+            <ul>
+              {attachedDocs.map((d) => (
+                <li key={d.name} className={`cv-ai-chat-doc${d.error ? ' is-error' : ''}`} data-doc={d.name}>
+                  <ChromeIcon name="attach" />
+                  <code>{d.name}</code>
+                  {d.runbook && <span className="cv-docs-badge" data-hint="ai-chat-attached-runbook">{t('docs.runbook', { count: d.parts.length })}</span>}
+                  {d.error && <span className="cv-help cv-update-problem">{t('docs.unreadable', { why: d.error })}</span>}
+                  <IconButton icon="x" label={t('aiChat.removeAttached', { name: d.name })} onClick={() => void detach(d.name)} region="ai-chat-detach" />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {context && (
           <span className="cv-ai-chat-context" data-field="ai-chat-context">
             {t('aiChat.about', { what: context })}
@@ -326,7 +541,7 @@ export function AiChat() {
 function Runbooks({ library, busy, onStart, onReset }: { library: LibraryStatusDto | null; busy: boolean; onStart: (q: string) => void; onReset: (doc: string, part: string) => void }) {
   if (!library) return <div className="cv-ai-runbooks" data-region="ai-runbooks" />;
   const books = library.documents.filter((d) => d.runbook);
-  const noFolder = !library.folders.project && !library.folders.library;
+  const noFolder = !library.folders.project && !library.folders.library && !library.documents.some((d) => d.attached);
   return (
     <div className="cv-ai-runbooks" data-region="ai-runbooks">
       {noFolder && <p className="cv-help" data-hint="runbooks-no-folder">{t('runbooks.noFolder')}</p>}

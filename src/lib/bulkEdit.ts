@@ -10,8 +10,8 @@
  * until someone sets it — a blank box that silently blanks forty notes is the
  * worst thing a bulk editor can do.
  */
-import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType, type NoteNodeData, type TextFont } from '../types/domain';
-import type { TopoNode } from '../state/store';
+import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType, type LinkData, type NoteNodeData, type TextFont } from '../types/domain';
+import type { TopoEdge, TopoNode } from '../state/store';
 import { isTextFont, MAX_TEXT_SIZE, MIN_TEXT_SIZE, NOTE_DEFAULT_SIZE, safeColour, type TextAlign, type TextStyle } from './textStyle';
 
 export type Shared<T> = { kind: 'same'; value: T } | { kind: 'mixed' } | { kind: 'none' };
@@ -310,7 +310,17 @@ export function withTextPatch(n: TopoNode, patch: TextPatch): TopoNode | null {
   }
   if (n.type !== 'device') return null;
   const d = n.data as DeviceNodeData;
-  const t: TextStyle = { ...(d.labelStyle ?? {}) };
+  const labelStyle = patchedStyle(d.labelStyle, patch);
+  if (labelStyle === false) return null;
+  const data: DeviceNodeData = { ...d, labelStyle };
+  if (!labelStyle) delete data.labelStyle;
+  return { ...n, data } as TopoNode;
+}
+
+/** A label style with a text change applied, tidied as the single
+ *  inspector leaves it; `false` when nothing changes. */
+function patchedStyle(was: TextStyle | undefined, patch: TextPatch): TextStyle | undefined | false {
+  const t: TextStyle = { ...(was ?? {}) };
   if (patch.font !== undefined) t.font = patch.font && isTextFont(patch.font) ? patch.font : undefined;
   if (patch.size !== undefined) t.size = patch.size === null ? undefined : clampSize(patch.size, MIN_TEXT_SIZE, MAX_TEXT_SIZE);
   if (patch.color !== undefined) t.color = patch.color === null ? undefined : (safeColour(patch.color) ?? t.color);
@@ -318,16 +328,28 @@ export function withTextPatch(n: TopoNode, patch: TextPatch): TopoNode | null {
   if (patch.bold !== undefined) t.bold = patch.bold;
   if (patch.italic !== undefined) t.italic = patch.italic;
   if (patch.align !== undefined) t.align = patch.align;
-  const labelStyle = tidyStyle(t);
-  if (sameJson(labelStyle, tidyStyle(d.labelStyle ?? {}))) return null;
-  const data: DeviceNodeData = { ...d, labelStyle };
-  if (!labelStyle) delete data.labelStyle;
-  return { ...n, data } as TopoNode;
+  const next = tidyStyle(t);
+  return sameJson(next, tidyStyle(was ?? {})) ? false : next;
 }
 
 /** A text change across a selection: only the shapes it changes. */
 export function planText(nodes: TopoNode[], patch: TextPatch): TopoNode[] {
   return nodes.map((n) => withTextPatch(n, patch)).filter((n): n is TopoNode => n !== null);
+}
+
+/** A text change to the centre labels of several links: each keeps the
+ *  rest of its own label style. Only the links it changes. */
+export function planLinkText(edges: TopoEdge[], patch: TextPatch): TopoEdge[] {
+  const out: TopoEdge[] = [];
+  for (const e of edges) {
+    const d = (e.data ?? {}) as LinkData;
+    const labelStyle = patchedStyle(d.labelStyle, patch);
+    if (labelStyle === false) continue;
+    const data: LinkData = { ...d, labelStyle };
+    if (!labelStyle) delete data.labelStyle;
+    out.push({ ...e, data });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

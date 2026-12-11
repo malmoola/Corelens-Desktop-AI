@@ -1727,3 +1727,110 @@ describe('devices that share an address are not thereby one device', () => {
     expect(t.nodes.map((n) => (n.data as DeviceNodeData).label).sort()).toEqual(['CORE', 'MGMT']);
   });
 });
+
+describe('access points left with one default name', () => {
+  /** An access point as a switch's LLDP reports it: its port is eth1. */
+  const ap = (name: string, port: string, mac: string | null, ip: string, over: Partial<Neighbor> = {}) =>
+    neighbor(name, port, 'eth1', {
+      class: 'access-point',
+      discoveredBy: 'lldp',
+      chassisId: mac,
+      addresses: ip ? [{ ip, interface: null, isManagement: true }] : [],
+      ...over,
+    });
+  const edgesOf = (t: ReturnType<typeof buildTopology>, id: string) => t.edges.filter((e) => e.source === id || e.target === id);
+  const labelOf = (t: ReturnType<typeof buildTopology>, id: string) => (t.nodes.find((n) => n.id === id)?.data as DeviceNodeData | undefined)?.label;
+
+  /** Two access switches, seven access points on their edge ports, five
+   *  of them still called `ap-01`, and the crawl's not-visited list
+   *  repeating each one. */
+  const campus = () => {
+    const onA = [
+      ap('ap-01', 'Gi1/0/5', '0200.5e00.0a01', '192.0.2.101'),
+      ap('ap-01', 'Gi1/0/6', '0200.5e00.0a02', '192.0.2.102'),
+      ap('ap-01', 'Gi1/0/7', '0200.5e00.0a03', ''),
+      ap('ap-02', 'Gi1/0/8', '0200.5e00.0a04', '192.0.2.104'),
+    ];
+    const onB = [
+      ap('ap-01', 'Gi1/0/5', '0200.5e00.0a05', '192.0.2.105'),
+      ap('ap-01', 'Gi1/0/6', '0200.5e00.0a06', '192.0.2.106'),
+      ap('ap-03', 'Gi1/0/7', '0200.5e00.0a07', ''),
+    ];
+    const swA = device('sw-a', '192.0.2.11', [...onA, neighbor('sw-b', 'Gi1/0/48', 'Gi1/0/48', { addresses: [{ ip: '192.0.2.12', interface: null, isManagement: true }] })]);
+    const swB = device('sw-b', '192.0.2.12', [...onB, neighbor('sw-a', 'Gi1/0/48', 'Gi1/0/48', { addresses: [{ ip: '192.0.2.11', interface: null, isManagement: true }] })], { hops: 1 });
+    const notVisited = [...onA, ...onB].map((n) => ({ ...n, localInterface: null, remoteInterface: null }));
+    return { devices: [swA, swB], notVisited };
+  };
+
+  it('draws each access point once, with one cable to the port it is on', () => {
+    const t = buildTopology(campus(), 'p');
+    const aps = t.nodes.filter((n) => (n.data as DeviceNodeData).label.startsWith('ap-'));
+    expect(aps.map((n) => (n.data as DeviceNodeData).label).sort()).toEqual(['ap-01', 'ap-01', 'ap-01', 'ap-01', 'ap-01', 'ap-02', 'ap-03']);
+    const swA = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'sw-a')!.id;
+    const swB = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'sw-b')!.id;
+    const cables = aps.map((n) => {
+      const e = edgesOf(t, n.id);
+      expect(e, labelOf(t, n.id)).toHaveLength(1);
+      const d = e[0]!.data as LinkData;
+      const [sw, swPort, apPort] = e[0]!.source === n.id ? [e[0]!.target, d.targetPortLabel, d.sourcePortLabel] : [e[0]!.source, d.sourcePortLabel, d.targetPortLabel];
+      expect(apPort).toBe('eth1');
+      return `${sw === swA ? 'sw-a' : sw === swB ? 'sw-b' : sw}/${swPort}`;
+    });
+    expect(cables.sort()).toEqual(['sw-a/Gi1/0/5', 'sw-a/Gi1/0/6', 'sw-a/Gi1/0/7', 'sw-a/Gi1/0/8', 'sw-b/Gi1/0/5', 'sw-b/Gi1/0/6', 'sw-b/Gi1/0/7']);
+    // Each keeps the MAC that told it apart, so a second crawl finds it again.
+    const again = buildTopology(campus(), 'p', { existingNodes: t.nodes as never, existingEdges: t.edges as never });
+    expect(again.nodes).toHaveLength(0);
+  });
+
+  it('a report with no MAC joins the access point heard on the same port, and no other', () => {
+    const src = campus();
+    // CDP on sw-a's Gi1/0/6 names it too, with nothing but the name.
+    src.devices[0]!.neighbors.push(ap('ap-01', 'Gi1/0/6', null, '', { discoveredBy: 'cdp' }));
+    // And sw-b hears an `ap-01` on Gi1/0/9 that gives nothing else either.
+    src.devices[1]!.neighbors.push(ap('ap-01', 'Gi1/0/9', null, '', { discoveredBy: 'cdp' }));
+    const t = buildTopology(src, 'p');
+    const aps = t.nodes.filter((n) => (n.data as DeviceNodeData).label === 'ap-01');
+    expect(aps).toHaveLength(6);
+    for (const n of aps) expect(edgesOf(t, n.id), labelOf(t, n.id)).toHaveLength(1);
+  });
+
+  it('one access point reported under its name from two switches is still one', () => {
+    // The same MAC on both: one box, cabled where each switch says.
+    const t = buildTopology(
+      {
+        devices: [
+          device('sw-a', '192.0.2.11', [ap('ap-01', 'Gi1/0/5', '0200.5e00.0a01', '192.0.2.101')]),
+          device('sw-b', '192.0.2.12', [ap('ap-01', 'Gi1/0/5', '0200.5e00.0a01', '192.0.2.101'), ap('ap-01', 'Gi1/0/6', '0200.5e00.0a02', '192.0.2.102')], { hops: 1 }),
+        ],
+        notVisited: [],
+      },
+      'p',
+    );
+    const aps = t.nodes.filter((n) => (n.data as DeviceNodeData).label === 'ap-01');
+    expect(aps).toHaveLength(2);
+    expect(aps.map((n) => edgesOf(t, n.id).length).sort()).toEqual([1, 2]);
+  });
+});
+
+describe('a neighbour whose address came from ARP', () => {
+  it('is drawn at the chosen address, keeps the others, and says where they came from', () => {
+    const ex = neighbor('ex-sw-01', 'Te1/0/9', 'xe-0/1/0', {
+      discoveredBy: 'lldp',
+      chassisId: '0200.5e00.532a',
+      addresses: [
+        { ip: '192.0.2.32', interface: null, isManagement: true },
+        { ip: '198.51.100.31', interface: null, isManagement: false },
+      ],
+      addressSource: 'arp',
+    });
+    const t = buildTopology({ devices: [device('acc1', '192.0.2.10', [ex])], notVisited: [{ ...ex, localInterface: null, remoteInterface: null }] }, 'p');
+    const data = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'ex-sw-01')!.data as DeviceNodeData;
+    expect(data.addresses?.map((a) => [a.address, a.isPrimary])).toEqual([
+      ['192.0.2.32', true],
+      ['198.51.100.31', false],
+    ]);
+    expect(data.evidence?.addresses).toMatchObject({ source: 'arp', seenBy: 'acc1', detail: '0200.5e00.532a' });
+    // What it advertised itself is still a neighbour's report.
+    expect(data.evidence?.hostname?.source).toBe('neighbour-report');
+  });
+});

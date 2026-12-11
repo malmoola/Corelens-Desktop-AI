@@ -138,6 +138,32 @@ await settle(page);
 check("the place is edited on the rack", (await racks()).find((r) => r.id === "r2").row === "C");
 await rackNamed("RACK-02").locator("button", { hasText: /^Where$/ }).click();
 await settle(page);
+// The Where box stays open while its fields are clicked into, even when what
+// is typed moves the rack to another place; a click outside closes it.
+{
+  const box = () => rackNamed("RACK-02").locator('[data-region="rack-where"]');
+  const focused = () => st(() => document.activeElement?.getAttribute("aria-label") ?? "");
+  await rackNamed("RACK-02").locator("button", { hasText: /^Where$/ }).click();
+  await rackNamed("RACK-02").getByLabel("Building of rack RACK-02").fill("Annex");
+  await rackNamed("RACK-02").getByLabel("Floor of rack RACK-02").click();
+  await settle(page);
+  check("a click into the next field of the Where box keeps it open, in that field", (await box().count()) === 1 && (await focused()) === "Floor of rack RACK-02" && (await racks()).find((r) => r.id === "r2").building === "Annex", `${await box().count()} ${await focused()}`);
+  await page.keyboard.press("Control+A");
+  await page.keyboard.type("3");
+  await rackNamed("RACK-02").getByLabel("Room of rack RACK-02").click();
+  await settle(page);
+  check("and the next, typing as it goes", (await box().count()) === 1 && (await focused()) === "Room of rack RACK-02" && (await racks()).find((r) => r.id === "r2").floor === "3", `${await box().count()} ${await focused()}`);
+  await page.locator('[data-region="rack-scale"]').click();
+  await settle(page);
+  check("a click outside closes it, and the rack goes where its place says", (await box().count()) === 0 && (await page.locator(".cv-racks-place-head", { hasText: "Annex · Floor 3" }).count()) === 1);
+  await rackNamed("RACK-02").locator("button", { hasText: /^Where$/ }).click();
+  await rackNamed("RACK-02").getByLabel("Building of rack RACK-02").fill("HQ");
+  await rackNamed("RACK-02").getByLabel("Floor of rack RACK-02").fill("2");
+  await page.keyboard.press("Escape");
+  await settle(page);
+  const r2 = (await racks()).find((r) => r.id === "r2");
+  check("Escape closes it, keeping what was typed, and stays on the racks screen", (await box().count()) === 0 && r2.building === "HQ" && r2.floor === "2" && (await page.locator(".cv-racks").count()) === 1 && (await page.locator(".cv-racks-place-head").count()) === 1, JSON.stringify(r2));
+}
 await page.getByLabel("Filter by building, floor, room or rack").fill("RACK-02");
 await settle(page);
 check("a filter narrows to one rack", (await page.locator(".cv-rack").count()) === 1);
@@ -147,8 +173,8 @@ await settle(page);
 // ------------------------------------------------------------- faceplates
 
 const sw1 = item("sw1");
-check("a switch is drawn with its class glyph, a colour strip and a port row",
-  (await sw1.locator(".cv-rack-item-glyph").count()) === 1 && (await sw1.locator(".cv-rack-item-strip").count()) === 1 && (await sw1.locator(".cv-fascia.is-ports").getAttribute("data-count")) === "48");
+check("a switch is drawn with its class glyph, a colour strip and its uplinks, and no copper-port squares",
+  (await sw1.locator(".cv-rack-item-glyph").count()) === 1 && (await sw1.locator(".cv-rack-item-strip").count()) === 1 && (await sw1.locator(".cv-fascia.is-uplinks").count()) === 1 && (await sw1.locator(".cv-fascia.is-ports").count()) === 0);
 check("the U numbers run down both posts, every fifth marked",
   (await page.locator('.cv-rack-slots[data-rack="RACK-01"]').locator("..").locator(".cv-rack-numbers.is-right li").count()) === 42 && (await page.locator(".cv-rack-numbers.is-left li.is-fifth").first().innerText()) === "40");
 await page.locator(".cv-seg button", { hasText: "Rear" }).click();
@@ -401,8 +427,21 @@ check("× takes the colour away again", (await st(() => window.__cvStore.getStat
 
 // ------------------------------------------------------------- faceplates
 
-check("a switch's faceplate carries port blocks, uplinks and a status light",
-  (await item("sw1").locator(".cv-fascia.is-ports").getAttribute("data-count")) === "48" && (await item("sw1").locator(".cv-fascia.is-uplinks").count()) === 1 && (await item("sw1").locator(".cv-rack-led").count()) === 1);
+check("a switch's faceplate carries uplinks and a status light, and no copper-port squares",
+  (await item("sw1").locator(".cv-fascia.is-ports").count()) === 0 && (await item("sw1").locator(".cv-fascia.is-uplinks i").count()) === 4 && (await item("sw1").locator(".cv-rack-led").count()) === 1);
+check("a firewall's carries its lights, and no copper-port squares", (await item("fw").locator(".cv-fascia.is-leds").count()) === 1 && (await item("fw").locator(".cv-fascia.is-ports").count()) === 0);
+{
+  // The room the ports took is the name's: a long name shows in full where it fits.
+  // About 125 px of text: more than the label had beside the port squares, less than it has now.
+  const long = "access-01.example.net";
+  await st((label) => window.__cvStore.getState().updateNodeData("sw3", { label }), long);
+  await settle(page);
+  const label = item("sw3").locator(".cv-rack-item-label");
+  const fits = await label.evaluate((e) => e.scrollWidth <= e.clientWidth);
+  check("a long name has the bar's room and shows in full", (await label.textContent()) === long && fits, await label.evaluate((e) => `${e.scrollWidth} > ${e.clientWidth}`));
+  await st(() => window.__cvStore.getState().updateNodeData("sw3", { label: "ACC-SW-3" }));
+  await settle(page);
+}
 // The light is the device's status as the checks find it, while they run:
 // a result arriving changes it with no edit to the document.
 {
@@ -470,6 +509,10 @@ await settle(page);
 
 await page.locator(".cv-seg button", { hasText: "Front" }).click();
 await settle(page);
+const cablesTick = page.locator("label", { hasText: /^Cables$/ }).locator("input");
+check("the Cables tick starts off, and no cable is drawn until it is ticked", !(await cablesTick.isChecked()) && (await page.locator('[data-region="rack-patch"]').count()) === 0);
+await cablesTick.check();
+await settle(page);
 const patch1 = rackNamed("RACK-01").locator('[data-region="rack-patch"] .cv-rack-patch-cable');
 // Two cables inside the rack, two stubs to RACK-02; the four links to the
 // access points in no rack draw nothing here.
@@ -491,23 +534,21 @@ const cable = (id) => rackNamed("RACK-01").locator(`[data-region="rack-patch"] .
   const xs = d.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0);
   check("a cable between two boxes runs out of the rack to a bundle beside it and back", Math.min(...xs) < -4 || Math.max(...xs) > slotsW + 4, `${d} (slots ${slotsW})`);
   const c2 = await cable("c2").locator("path").getAttribute("d");
-  const x1 = Math.min(...d.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0));
-  const x2 = Math.min(...c2.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0));
+  // The lane is the bundle's x: the farthest the cable runs from the slots.
+  const lane = (path) => { const xs = path.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0); const lo = Math.min(...xs); const hi = Math.max(...xs); return lo < -4 ? lo : hi; };
+  const x1 = lane(d);
+  const x2 = lane(c2);
   check("two cables take two lanes of the bundle", Math.abs(x1 - x2) >= 2, `${x1} vs ${x2}`);
 }
-// The selected link's cable is lit and the others fade; a chosen box lights its cables; a port cell selects its link.
+// The selected link's cable is lit and the others fade; a chosen box lights its cables.
 check("the selected link's cable glows and the rest fade back", (await cable("c1").getAttribute("class")).includes("is-lit") && (await cable("c2").getAttribute("class")).includes("is-dim"));
 await item("sw1").dispatchEvent("click");
 await settle(page);
 check("choosing a box lights every cable on it", (await rackNamed("RACK-01").locator('[data-region="rack-patch"] .is-lit').count()) === 2 && (await cable("c1").getAttribute("class")).includes("is-lit") && (await cable("c2").getAttribute("class")).includes("is-lit"), String(await rackNamed("RACK-01").locator('[data-region="rack-patch"] .is-lit').count()));
-// The cell is two pixels wide: dispatched, as the cable click is.
-await item("sw2").locator(".cv-fascia.is-ports i").nth(47).dispatchEvent("click");
-await settle(page);
-check("clicking a port cell selects the link plugged into it", (await st(() => window.__cvStore.getState().selectedEdgeId)) === "c1" && (await cable("c1").getAttribute("class")).includes("is-lit"));
-await page.locator("label", { hasText: /^Cables$/ }).locator("input").uncheck();
+await cablesTick.uncheck();
 await settle(page);
 check("the Cables switch hides them", (await page.locator('[data-region="rack-patch"]').count()) === 0);
-await page.locator("label", { hasText: /^Cables$/ }).locator("input").check();
+await cablesTick.check();
 await settle(page);
 
 // Power: a vertical PDU on the rear post, a horizontal one at the bottom.
@@ -594,6 +635,9 @@ check("numbered from the top: the top rail reads 1 and the bottom 42",
   (await rackNamed("RACK-01").locator(".cv-rack-numbers.is-left li").first().innerText()) === "1" && (await rackNamed("RACK-01").locator(".cv-rack-numbers.is-left li").last().innerText()) === "42" && (await racks()).find((r) => r.id === "r1").numbering === "top");
 // Dispatched: a pointer click on the middle of a 48-port faceplate can land on a port cell, which now selects the link in it.
 check("and the chosen bar counts the same way", (await (async () => { await item("sw1").dispatchEvent("click"); await settle(page); return page.locator(".cv-racks-chosen").innerText(); })()).includes("counted from the top"), await page.locator(".cv-racks-chosen").innerText());
+// Choosing the box was a click outside the Where box, which closed it.
+check("the click on the box closed the Where box", (await rackNamed("RACK-01").locator('[data-region="rack-where"]').count()) === 0);
+await rackNamed("RACK-01").locator("button", { hasText: /^Where$/ }).click();
 await rackNamed("RACK-01").getByLabel("Numbering of rack RACK-01").selectOption("bottom");
 await rackNamed("RACK-01").getByLabel("Form of rack RACK-01").selectOption("enclosed");
 await rackNamed("RACK-01").getByLabel("Revision of rack RACK-01").fill("B");

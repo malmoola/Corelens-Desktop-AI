@@ -84,6 +84,8 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
                 discovered_by: Protocol::Lldp,
                 vendor: None,
                 chassis_id: None,
+                peer_mac: None,
+                address_source: None,
             });
             continue;
         }

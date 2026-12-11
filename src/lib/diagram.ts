@@ -32,7 +32,7 @@ import {
 } from '../theme';
 import { blueprintGlyphMarkup, glyphMarkup } from './glyphSvg';
 import {
-  BLUEPRINT, BLUEPRINT_THEME, FILE_INK, WAN_BOLT_PATH, starMarkup, blueprintCaps, blueprintKind, blueprintStroke,
+  BLUEPRINT, BLUEPRINT_THEME, DOWN_STYLE, EDGE_ROLE_STYLE, FILE_INK, WAN_BOLT_PATH, starMarkup, blueprintCaps, blueprintKind, blueprintStroke,
   type CanvasTheme, type LinkEnd,
 } from '../themes/blueprint-classic';
 import { jumpsFor, withJumps } from './lineJumps';
@@ -47,8 +47,9 @@ import { CLOUD_PATH, type LinkLayout, layoutLinks, outlineOf } from './linkLayou
 import { alignedX, fontStack, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
-import { drawnLegend, lineColourOf } from './drawnLinks';
-import { fitOnSheet } from './paper';
+import { lineColourOf } from './drawnLinks';
+import { diagramLegend, legendLabel, type LegendEntry } from './diagramLegend';
+import { layoutSheet } from './paper';
 import { nameBlockHeight, placePortChip } from './portLabels';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type {
@@ -99,6 +100,9 @@ export interface DiagramInput {
   /** Status per edge id. */
   linkStatus: (id: string) => HealthStatus;
   includeTitleBlock: boolean;
+  /** The legend of what the links are drawn as, as the canvas shows it.
+   *  On unless the page hides it. */
+  legend?: boolean;
   /** Mirrors the canvas setting, so the file matches the screen. */
   nodeStyle?: 'glyph' | 'card';
   /** Which ground the diagram is drawn on. The export follows it, so a
@@ -909,32 +913,103 @@ function markerDefs(sheet: Sheet): string {
     .join('');
 }
 
-function legend(width: number, sheet: Sheet): string {
+/** The key of health states the standard title block carries: five
+ *  entries 104 wide, on the right of a wide header and on rows of their own
+ *  under the text of a narrow one. */
+const KEY_ITEM_W = 104;
+const KEY_W = KEY_ITEM_W * 5;
+/** A header this wide has room for the key beside its text. */
+const WIDE_HEADER = 900;
+const KEY_ROW_H = 22;
+
+function keyPerRow(width: number): number {
+  return Math.max(1, Math.min(5, Math.floor((width - 24) / KEY_ITEM_W)));
+}
+
+/** The standard title block's height at this width. */
+function headerHeight(width: number): number {
+  return width >= WIDE_HEADER ? HEADER_H : 80 + Math.ceil(5 / keyPerRow(width)) * KEY_ROW_H;
+}
+
+function healthKey(width: number, sheet: Sheet): string {
   const items: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown', 'maintenance'];
   const colors = statusColors(sheet.ground);
+  const wide = width >= WIDE_HEADER;
+  const perRow = wide ? 5 : keyPerRow(width);
   return items
     .map((s, i) => {
-      const x = width - 520 + i * 104;
+      const x = wide ? width - KEY_W + i * KEY_ITEM_W : 24 + (i % perRow) * KEY_ITEM_W;
+      const cy = wide ? 46 : 92 + Math.floor(i / perRow) * KEY_ROW_H;
       // The glyph as well as the colour: a key of five dots is five
       // identical dots once printed in greys, or read by someone who cannot
       // tell the colours apart.
-      return `<g><circle cx="${x}" cy="46" r="6" fill="${colors[s]}"/><text x="${x}" y="49" text-anchor="middle" fill="${sheet.onStatus}" font-size="8" font-weight="700">${esc(STATUS_GLYPH[s])}</text><text x="${x + 12}" y="50" fill="${sheet.inkDim}" font-size="11">${STATUS_LABEL[s]}</text></g>`;
+      return `<g><circle cx="${x}" cy="${cy}" r="6" fill="${colors[s]}"/><text x="${x}" y="${cy + 3}" text-anchor="middle" fill="${sheet.onStatus}" font-size="8" font-weight="700">${esc(STATUS_GLYPH[s])}</text><text x="${x + 12}" y="${cy + 4}" fill="${sheet.inkDim}" font-size="11">${STATUS_LABEL[s]}</text></g>`;
     })
     .join('');
 }
 
-/** What the link colours mean, under the health key — only the ones this
- *  drawing uses, and nothing at all on a drawing whose links were never
- *  checked against its devices. */
-const LINK_MARK_LABEL = { ethernet: 'Ethernet', sfp: 'SFP', qsfp: 'QSFP', management: 'Management', unmet: 'Not found' } as const;
-function linkLegend(width: number, sheet: Sheet, edges: DiagramInput['edges']): string {
-  const colours = linkMarkColours(sheet.ground);
-  return drawnLegend(edges as never)
-    .map(({ key }, i) => {
-      const x = width - 520 + i * 104;
-      return `<g><line x1="${x - 6}" y1="68" x2="${x + 8}" y2="68" stroke="${colours[key]}" stroke-width="3" stroke-linecap="round"/><text x="${x + 12}" y="72" fill="${sheet.inkDim}" font-size="11">${LINK_MARK_LABEL[key]}</text></g>`;
-    })
-    .join('');
+/** The standard title block, `width` wide, its top-left at 0,0. */
+function standardHeader(meta: ProjectMeta, width: number, sheet: Sheet, now: Date): string {
+  const wide = width >= WIDE_HEADER;
+  const subtitle = [meta.customer, meta.site, meta.ticket, meta.engineer].filter(Boolean).join('  ·  ');
+  return `<g font-family="ui-sans-serif, Segoe UI, sans-serif">
+    <rect x="0" y="0" width="${width}" height="${headerHeight(width)}" fill="${sheet.header}"/>
+    <text x="18" y="30" fill="${sheet.ink}" font-size="18" font-weight="600">${esc(fit(meta.name, Math.max(12, width - 36), 18))}</text>
+    <text x="18" y="52" fill="${sheet.inkDim}" font-size="12">${esc(fit(subtitle, Math.max(12, wide ? width - KEY_W - 30 : width - 36), 12))}</text>
+    <text x="18" y="72" fill="${sheet.inkDim}" font-size="11">${esc(fit(`Exported ${now.toLocaleString()} · Status reflects checks run from the exporting machine`, Math.max(12, width - 36), 11))}</text>
+    ${healthKey(width, sheet)}
+  </g>`;
+}
+
+/** The legend's cells: each entry a swatch, its name and how many. */
+const LEGEND_ITEM_W = 220;
+const LEGEND_ROW = 18;
+const LEGEND_PAD = 8;
+const LEGEND_HEAD = 16;
+/** Where the legend stands off the drawing's edge in a file sized to it. */
+const LEGEND_INSET = 12;
+
+/** The legend's size, `cols` across, when it may be at most `maxWidth`
+ *  wide (0: one column). */
+function legendSize(count: number, maxWidth: number): { cols: number; w: number; h: number } {
+  const cols = maxWidth > 0 ? Math.max(1, Math.min(count, Math.floor((maxWidth - LEGEND_PAD * 2) / LEGEND_ITEM_W))) : 1;
+  const rows = Math.ceil(count / cols);
+  return { cols, w: cols * LEGEND_ITEM_W + LEGEND_PAD * 2, h: LEGEND_PAD + LEGEND_HEAD + rows * LEGEND_ROW + LEGEND_PAD - 4 };
+}
+
+/** The line an entry stands for, as the drawing strokes it, 28 wide from x. */
+function legendSwatch(e: LegendEntry, x: number, y: number, sheet: Sheet): string {
+  const line = (colour: string, width: number, dash?: string, cap = 'square') =>
+    `<line x1="${x + 1}" y1="${y}" x2="${x + 27}" y2="${y}" stroke="${colour}" stroke-width="${width}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linecap="${cap}"/>`;
+  if (e.kind === 'mark') return line(linkMarkColours(sheet.ground)[e.key], 3, undefined, 'round');
+  if (e.kind === 'down') return line(FILE_INK(DOWN_STYLE.token), 1.5, DOWN_STYLE.dash);
+  if (e.kind === 'wan') {
+    return line(FILE_INK('linkFabric'), 1) +
+      `<path transform="translate(${x + 14} ${y})" d="${WAN_BOLT_PATH}" fill="${BLUEPRINT.wanBolt}" stroke="${BLUEPRINT.text}" stroke-width="1"/>`;
+  }
+  const style = EDGE_ROLE_STYLE[e.key];
+  return line(FILE_INK(style.token), style.width, style.dash);
+}
+
+/** The diagram's legend, its top-left at 0,0: what the links on the page
+ *  are drawn as, and only what is there (`diagramLegend`), as the canvas
+ *  shows it. */
+function legendMarkup(entries: readonly LegendEntry[], cols: number, sheet: Sheet, font: string): string {
+  const { w, h } = legendSize(entries.length, cols * LEGEND_ITEM_W + LEGEND_PAD * 2);
+  const parts = [
+    `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" fill="${sheet.paper}" stroke="${sheet.line}" stroke-width="1"/>`,
+    `<text x="${LEGEND_PAD}" y="${LEGEND_PAD + 9}" fill="${sheet.inkDim}" font-size="9" font-weight="700" letter-spacing="0.6">${esc(t('drawn.legend').toUpperCase())}</text>`,
+  ];
+  entries.forEach((e, i) => {
+    const x = LEGEND_PAD + (i % cols) * LEGEND_ITEM_W;
+    const y = LEGEND_PAD + LEGEND_HEAD + Math.floor(i / cols) * LEGEND_ROW + LEGEND_ROW / 2;
+    parts.push(
+      legendSwatch(e, x, y, sheet) +
+        `<text x="${x + 36}" y="${y + 4}" fill="${sheet.ink}" font-size="11">${esc(fit(legendLabel(e), LEGEND_ITEM_W - 36 - 30, 11))}</text>` +
+        `<text x="${x + LEGEND_ITEM_W - 10}" y="${y + 4}" text-anchor="end" fill="${sheet.inkDim}" font-size="10">${e.count}</text>`,
+    );
+  });
+  return `<g font-family="${font}">${parts.join('')}</g>`;
 }
 
 /** The whole diagram as a standalone SVG document. */
@@ -1029,25 +1104,12 @@ function renderInColour(input: DiagramInput): string {
   }
   // Blueprint Classic's title block is along the foot of the sheet, as a
   // drawing's is; the standard one heads it.
-  const headerH = includeTitleBlock && !bp ? HEADER_H : 0;
-  const footerH = includeTitleBlock && bp ? BP_TITLE_H : 0;
-  const totalH = contentH + headerH + footerH;
-
-  const subtitle = [meta.customer, meta.site, meta.ticket, meta.engineer].filter(Boolean).join('  ·  ');
-  const header = footerH
-    ? blueprintTitleBlock(meta, headerH + contentH, contentW, input.pageInfo)
-    : includeTitleBlock
-    ? `<g font-family="ui-sans-serif, Segoe UI, sans-serif">
-    <rect x="0" y="0" width="${contentW}" height="${HEADER_H}" fill="${sheet.header}"/>
-    <text x="18" y="30" fill="${sheet.ink}" font-size="18" font-weight="600">${esc(meta.name)}</text>
-    <text x="18" y="52" fill="${sheet.inkDim}" font-size="12">${esc(fit(subtitle, Math.max(12, contentW - 520 - 30), 12))}</text>
-    <text x="18" y="72" fill="${sheet.inkDim}" font-size="11">Exported ${esc(
-      (input.now ?? new Date()).toLocaleString(),
-    )} · Status reflects checks run from the exporting machine</text>
-    ${legend(contentW, sheet)}
-    ${linkLegend(contentW, sheet, edges)}
-  </g>`
-    : '';
+  const hasHeader = includeTitleBlock && !bp;
+  const hasFooter = includeTitleBlock && bp;
+  const now = input.now ?? new Date();
+  const font = bp ? BLUEPRINT.font : 'ui-sans-serif, Segoe UI, Roboto, sans-serif';
+  // The legend the canvas shows, unless the page hides it.
+  const legendEntries = input.legend === false ? [] : diagramLegend(nodes, edges, { theme: input.theme, linkStatus: input.linkStatus });
 
   // Edges first, so a line never covers the device it lands on.
   // Sections first, then links, then devices. A section drawn over its
@@ -1181,39 +1243,70 @@ function renderInColour(input: DiagramInput): string {
     inkMarkup(input.ink ?? []);
 
   const clipId = input.tile ? `cv-tile-${Math.round(minX)}-${Math.round(minY)}` : null;
-  const clipDef = clipId
-    ? `<clipPath id="${clipId}"><rect x="0" y="${headerH}" width="${contentW}" height="${contentH}"/></clipPath>`
-    : '';
-  const clipAttr = clipId ? ` clip-path="url(#${clipId})"` : '';
-  const drawing =
-    `  <defs>${markerDefs(sheet)}${clipDef}</defs>\n` +
-    `  ${header}\n` +
-    `  <g${clipAttr} transform="translate(${PAD - minX}, ${headerH + PAD - minY})">${body}</g>`;
-
-  // Placed on a sheet when one was asked for. The drawing keeps its own
-  // coordinates and is scaled and centred as a whole, so nothing inside has
-  // to know it is on paper.
-  const placed = input.page
-    ? fitOnSheet(
-        { width: contentW, height: totalH },
-        { w: input.page.width, h: input.page.height },
-        input.page.margin ?? 36,
-      )
-    : null;
-
-  if (placed) {
-    return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${placed.width}" height="${placed.height}" viewBox="0 0 ${placed.width} ${placed.height}" font-family="${bp ? BLUEPRINT.font : 'ui-sans-serif, Segoe UI, Roboto, sans-serif'}">
+  /** The drawing, its sheet's top-left at 0,`top`; a tile clipped to it. */
+  const diagramAt = (top: number) => {
+    const clipDef = clipId ? `<clipPath id="${clipId}"><rect x="0" y="${top}" width="${contentW}" height="${contentH}"/></clipPath>` : '';
+    const clipAttr = clipId ? ` clip-path="url(#${clipId})"` : '';
+    return {
+      defs: `  <defs>${markerDefs(sheet)}${clipDef}</defs>\n`,
+      body: `<g${clipAttr} transform="translate(${PAD - minX}, ${top + PAD - minY})">${body}</g>`,
+    };
+  };
+  const svgOpen = (w: number, h: number) =>
+    `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-family="${font}">
   <rect width="100%" height="100%" fill="${sheet.paper}"/>
-  <g transform="translate(${round2(placed.x)}, ${round2(placed.y)}) scale(${round4(placed.scale)})">
-${drawing}
-  </g>
-</svg>`;
+`;
+
+  // On a sheet when one was asked for: the title block and the legend at
+  // their own size inside the margins, and the drawing fitted, as a whole,
+  // to the room they leave, so nothing inside it has to know it is on paper.
+  if (input.page) {
+    const margin = input.page.margin ?? 36;
+    const lay = layoutSheet(
+      { width: contentW, height: contentH },
+      { w: input.page.width, h: input.page.height },
+      margin,
+      {
+        header: hasHeader ? headerHeight(input.page.width - margin * 2) : undefined,
+        footer: hasFooter ? BP_TITLE_H : undefined,
+        legend: legendEntries.length ? (maxWidth) => legendSize(legendEntries.length, maxWidth) : undefined,
+      },
+    );
+    if (lay) {
+      const k = lay.blockScale;
+      const at = (box: { x: number; y: number }, markup: string) =>
+        `  <g transform="translate(${round2(box.x)}, ${round2(box.y)})${k < 1 ? ` scale(${round4(k)})` : ''}">${markup}</g>\n`;
+      const d = diagramAt(0);
+      return (
+        svgOpen(lay.width, lay.height) +
+        d.defs +
+        `  <g transform="translate(${round2(lay.x)}, ${round2(lay.y)}) scale(${round4(lay.scale)})">${d.body}</g>\n` +
+        (lay.header ? at(lay.header, standardHeader(meta, lay.header.w / k, sheet, now)) : '') +
+        (lay.footer ? at(lay.footer, blueprintTitleBlock(meta, 0, lay.footer.w / k, input.pageInfo)) : '') +
+        (lay.legend ? at(lay.legend, legendMarkup(legendEntries, legendSize(legendEntries.length, lay.legend.w / k + 0.5).cols, sheet, font)) : '') +
+        '</svg>'
+      );
+    }
   }
 
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${contentW}" height="${totalH}" viewBox="0 0 ${contentW} ${totalH}" font-family="${bp ? BLUEPRINT.font : 'ui-sans-serif, Segoe UI, Roboto, sans-serif'}">
-  <rect width="100%" height="100%" fill="${sheet.paper}"/>
-${drawing}
-</svg>`;
+  // Sized to the drawing: the title block across it, the legend under it
+  // at its right, on the drawing's own scale.
+  const headerH = hasHeader ? headerHeight(contentW) : 0;
+  const legendBox = legendEntries.length ? legendSize(legendEntries.length, contentW - LEGEND_INSET * 2) : null;
+  const legendH = legendBox ? legendBox.h + LEGEND_INSET : 0;
+  const footerH = hasFooter ? BP_TITLE_H : 0;
+  const totalH = headerH + contentH + legendH + footerH;
+  const d = diagramAt(headerH);
+  return (
+    svgOpen(contentW, totalH) +
+    d.defs +
+    (hasHeader ? `  ${standardHeader(meta, contentW, sheet, now)}\n` : '') +
+    `  ${d.body}\n` +
+    (legendBox
+      ? `  <g transform="translate(${Math.max(0, contentW - LEGEND_INSET - legendBox.w)},${headerH + contentH})">${legendMarkup(legendEntries, legendBox.cols, sheet, font)}</g>\n`
+      : '') +
+    (hasFooter ? `  ${blueprintTitleBlock(meta, headerH + contentH + legendH, contentW, input.pageInfo)}\n` : '') +
+    '</svg>'
+  );
 }

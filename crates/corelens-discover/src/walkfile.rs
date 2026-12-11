@@ -601,6 +601,8 @@ fn cdp_neighbors(rows: &[Row], if_names: &HashMap<String, String>) -> Vec<Neighb
             discovered_by: Protocol::Cdp,
             serial: None,
             chassis_id: None,
+            peer_mac: None,
+            address_source: None,
             vendor: None,
         });
     }

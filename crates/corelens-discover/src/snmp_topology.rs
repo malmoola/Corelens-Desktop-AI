@@ -537,6 +537,8 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
             discovered_by: Protocol::Lldp,
             vendor,
             chassis_id: chassis,
+            peer_mac: None,
+            address_source: None,
         });
     }
     out
