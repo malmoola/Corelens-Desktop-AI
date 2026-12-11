@@ -72,3 +72,43 @@ describe('a rack item moved to another rack', () => {
     expect(useStore.getState().doc.racks![1]!.items!.map((f) => f.id)).toEqual(['res']);
   });
 });
+
+describe('filling heights from the imported templates', () => {
+  const crawled = (id: string, label: string, model?: string) =>
+    ({ id, type: 'device', position: { x: 0, y: 0 }, data: { label, deviceType: 'switch', tags: ['discovered'], addresses: [], rack: 'Rack A', ...(model ? { model } : {}) } }) as never;
+  const data = (id: string) => useStore.getState().doc.pages[0]!.nodes.find((n) => n.id === id)!.data as Record<string, unknown>;
+  const template = (id: string, model: string, partNumber: string, units: number) =>
+    ({ id, name: 'Example Networks ' + model, source: 'netbox', manufacturer: 'Example Networks', model, partNumber, units, depth: 'full', airflow: 'front-to-back' }) as never;
+
+  it('gives every matched device its height in one step, says what matched nothing, and one undo takes it all back', () => {
+    useStore.setState((st) => ({
+      doc: {
+        ...st.doc,
+        deviceTemplates: [template('nb-48', 'EX Series 48P', 'EX-48P-R', 1), template('nb-96', 'EX Series 96P', 'EX-96P-R', 2)],
+        pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [crawled('a', 'ACC-1', 'EX-48P-R'), crawled('b', 'ACC-2', 'ex 96p r'), crawled('c', 'CORE', 'ZZ-9000'), crawled('d', 'Unnamed')] } : p)),
+      },
+      past: [],
+    }));
+    const said = useStore.getState().fillHeightsFromTemplates();
+    expect(said).toEqual({ filled: 2, unmatched: [{ label: 'CORE', model: 'ZZ-9000' }], noModel: 1 });
+    expect(useStore.getState().past).toHaveLength(1);
+    expect(data('a')).toMatchObject({ rackUnits: 1, rackDepth: 'full', airflow: 'front-to-back', vendor: 'Example Networks', model: 'EX-48P-R' });
+    expect(data('b')).toMatchObject({ rackUnits: 2, model: 'ex 96p r' });
+    expect(data('c').rackUnits).toBeUndefined();
+    // With heights, the racks build themselves around them.
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 1, placed: 2 });
+
+    useStore.getState().undo();
+    useStore.getState().undo();
+    for (const id of ['a', 'b']) {
+      expect(data(id).rackUnits).toBeUndefined();
+      expect(data(id).rackDepth).toBeUndefined();
+      expect(data(id).airflow).toBeUndefined();
+      expect(data(id).vendor).toBeUndefined();
+    }
+    // Nothing to fill is no step at all.
+    useStore.setState((st) => ({ doc: { ...st.doc, deviceTemplates: [] }, past: [] }));
+    expect(useStore.getState().fillHeightsFromTemplates()).toMatchObject({ filled: 0 });
+    expect(useStore.getState().past).toHaveLength(0);
+  });
+});

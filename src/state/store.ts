@@ -68,7 +68,7 @@ import { MAX_RACK_UNITS, furnitureRackables, placementProblem, rackableOf, racks
 import { furnitureProblem, newFurniture, type FurnitureKind } from '../lib/rackFurniture';
 import { closeGapsPlan, pastePlan, shiftPlan, type RackLayout } from '../lib/rackLayout';
 import { stackPreset, stackProblem, type Stack } from '../lib/stacking';
-import { deviceFieldsFrom, type DeviceTemplate } from '../lib/deviceTemplates';
+import { deviceFieldsFrom, planTemplateFill, type DeviceTemplate } from '../lib/deviceTemplates';
 import { deviceColor as computeDeviceColor } from '../theme';
 import { activePage, allEdges, allNodes, duplicatePage as duplicatePageIn, newPage, renamePage as renamePageIn, reorderPages as reorderPagesIn, setActivePage as setActivePageIn, withNewPage, withoutPage, withPage, nodeById, edgeById } from '../lib/pages';
 import { pageForContent } from '../lib/pageRect';
@@ -1130,6 +1130,11 @@ interface Store {
   addTemplate: (t: DeviceTemplate) => string | null;
   removeTemplate: (id: string) => void;
   applyTemplate: (nodeId: string, t: DeviceTemplate) => string | null;
+  /** Every device with no height whose model an imported template names
+   *  exactly takes that template's rack fields, as one undo step. Says how
+   *  many were filled, which models matched nothing, and how many devices
+   *  without a height name no model. */
+  fillHeightsFromTemplates: () => { filled: number; unmatched: { label: string; model: string }[]; noModel: number };
   /** Stacks. */
   addStack: (stack: Omit<Stack, 'id'>) => string | null;
   updateStack: (id: string, patch: Partial<Omit<Stack, 'id'>>) => string | null;
@@ -4176,6 +4181,17 @@ export const useStore = create<Store>((set, get) => ({
     get().commit('Apply a template');
     set((s) => ({ doc: patchDevices(s.doc, new Map([[nodeId, { ...fields, ...(t.deviceType && t.deviceType !== 'generic' ? { deviceType: t.deviceType as DeviceNodeData['deviceType'] } : {}) }]])), dirty: true }));
     return null;
+  },
+
+  fillHeightsFromTemplates() {
+    const doc = get().doc;
+    const devices = allNodes(doc).filter((n) => n.type === 'device').map((n) => ({ id: n.id, data: n.data as DeviceNodeData }));
+    const plan = planTemplateFill(devices, doc.deviceTemplates ?? []);
+    const said = { filled: plan.patches.size, unmatched: plan.unmatched.map(({ label, model }) => ({ label, model })), noModel: plan.noModel };
+    if (plan.patches.size === 0) return said;
+    get().commit('Fill heights from templates');
+    set((s) => ({ doc: patchDevices(s.doc, plan.patches), dirty: true }));
+    return said;
   },
 
   addStack(stack) {
