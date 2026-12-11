@@ -21,7 +21,7 @@ import { saveExport, slug } from '../lib/exports';
 import { entriesOf, type IpamBlock } from '../lib/ipam';
 import type { IngestPlan } from '../lib/ipamIngest';
 import { asEntry, planIngestOf } from '../lib/ipamIngest';
-import { reconcile, type Reconciled, type RunKind } from '../lib/ipamSightings';
+import { reconcile, type ObservedRun, type Reconciled, type RunKind } from '../lib/ipamSightings';
 import { ipc } from '../lib/ipc';
 import { keepSightings, listKeptRuns, observedRuns, sightingsOf, type KeptRun } from '../lib/keptRuns';
 import { compareSweeps, previousSweep, sweepChangesCsv, type SweepChange, type SweepChangeRow } from '../lib/sweepCompare';
@@ -152,24 +152,29 @@ function CheckRuns({ blocks, when, say }: {
   say: Say;
 }) {
   const [quietAfter, setQuietAfter] = useState(3);
-  const [found, setFound] = useState<Reconciled | null>(null);
-  const doc = useStore((s) => s.doc);
+  const ipam = useStore((s) => s.doc.ipam);
+  // The kept runs are read once, when the check is opened; the register
+  // edited or the count changed is checked again against what was read.
+  const [observed, setObserved] = useState<{ key: string; runs: ObservedRun[] } | null>(null);
 
   useEffect(() => {
     const meta = useStore.getState().meta;
     if (!meta) return;
     let live = true;
     void observedRuns(meta.id)
-      .then((runs) => {
-        if (!live) return;
-        const r = reconcile(entriesOf(doc.ipam), runs, { quietAfter, subnets: blocks.map((b) => b.cidr) });
-        setFound(r);
-        // What the filter's seen: reads, for this project while it is open.
-        keepSightings(r);
-      })
+      .then((read) => { if (live) setObserved(read); })
       .catch((e: unknown) => say(message(e)));
     return () => { live = false; };
-  }, [doc.ipam, blocks, quietAfter, say]);
+  }, [say]);
+
+  const subnets = useMemo(() => blocks.map((b) => b.cidr), [blocks]);
+  const found = useMemo((): Reconciled | null =>
+    (observed ? reconcile(entriesOf(ipam), observed.runs, { quietAfter, subnets }) : null),
+  [observed, ipam, quietAfter, subnets]);
+  // What the filter's seen: reads, for this project while it is open.
+  useEffect(() => {
+    if (found && observed) keepSightings(found, observed.key);
+  }, [found, observed]);
 
   if (!found) return null;
   const nothing = !found.macMismatches.length && !found.twoMacs.length && !found.quiet.length;

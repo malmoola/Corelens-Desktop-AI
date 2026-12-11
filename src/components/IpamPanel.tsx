@@ -163,8 +163,8 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
   );
   const hidden = useStore((s) => s.settings.registerHiddenColumns);
   const fields = useMemo(() => doc.ipam?.customFields ?? [], [doc.ipam?.customFields]);
-  // When each address was last heard, worked out from the kept runs the
-  // first time a filter asks `seen:`, and never written into the project.
+  // When each address was last heard, worked out from the kept runs when a
+  // filter asks `seen:`, and never written into the project.
   const [sightings] = useKept(keptSightings);
   const seen = useMemo((): SeenContext | undefined =>
     (sightings ? { lastSeen: sightings.lastSeen, now: sightings.readAt } : undefined), [sightings]);
@@ -222,12 +222,14 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
   }, [bulkKind, bulkValue, bulkHold]);
   const bulkPlan = useMemo(() => planBulk(matching, bulkAction), [matching, bulkAction]);
   const [problem, setProblem] = useState<string | null>(null);
+  // Each time a query starts asking: a run kept since the last time is
+  // counted, and the runs are read again only when they changed.
   useEffect(() => {
-    if (!asksSeen || sightings) return;
+    if (!asksSeen) return;
     const project = useStore.getState().meta;
     if (!project) return;
     void loadSightings(project.id).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
-  }, [asksSeen, sightings]);
+  }, [asksSeen]);
 
   const known = model.blocks.reduce((n, b) => n + b.used + b.excluded, 0) + model.loose.length;
   const free = model.blocks.reduce((n, b) => n + b.free, 0);

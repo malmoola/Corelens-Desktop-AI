@@ -94,6 +94,8 @@ await page.addInitScript(({ p, s }) => {
   let next = 1;
   window.__cvCalls = [];
   window.__cvSaved = [];
+  // The stub itself, so a run can be kept partway through.
+  window.__cvStub = s;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
@@ -227,6 +229,30 @@ await page.evaluate(() => window.__cvStore.getState().undo());
 await settle(page);
 await filter.fill("");
 await settle(page);
+// Asked again with the same runs kept, nothing is read again; a sweep kept
+// since then is counted the next time seen: is asked, from that moment.
+const hostReads = await runCalls("sweep_run_hosts");
+await filter.fill("seen:<30d");
+await settle(page);
+check("asking seen: again with the same runs kept reads no run again",
+  (await runCalls("sweep_run_hosts")) === hostReads, `${await runCalls("sweep_run_hosts")} after ${hostReads}`);
+await filter.fill("");
+await settle(page);
+await page.evaluate((now) => {
+  window.__cvStub.sweeps.unshift({ id: "sweep-3", takenAt: now - 3_600_000, subnets: ["192.0.2.0/24"], scanned: 254, alive: 1, complete: true });
+  window.__cvStub.hosts["sweep-3"] = [{ ip: "192.0.2.45", mac: null, vendor: null, hostname: null, ports: [], rttMs: 1 }];
+}, Date.now());
+await filter.fill("seen:<30d");
+await settle(page);
+const fresh = await listed();
+check("a sweep kept after the runs were first read is heard the next time seen: is asked",
+  fresh.length === 1 && fresh[0] === "192.0.2.45", fresh.join(", "));
+await filter.fill("");
+await settle(page);
+await page.evaluate(() => {
+  window.__cvStub.sweeps.shift();
+  delete window.__cvStub.hosts["sweep-3"];
+});
 
 // ------------------------------------------------- the register against the kept runs
 await page.locator('[data-region="subnet-tools"] button', { hasText: "Hierarchy" }).first().click();
@@ -248,8 +274,11 @@ check("held addresses the last three runs did not hear are reported, with when e
   quiet.length === 3 && quiet.some((r) => r.includes("192.0.2.45") && r.includes("never"))
     && quiet.some((r) => r.includes("192.0.2.40") && !r.includes("never")), quiet.join(" / "));
 const quietBefore = JSON.stringify(await entries());
+const crawlReads = await runCalls("crawl_run_result");
 await page.locator(".cv-check-quiet-after").fill("5");
 await settle(page);
+check("changing how many runs count reads no run again",
+  (await runCalls("crawl_run_result")) === crawlReads, `${await runCalls("crawl_run_result")} after ${crawlReads}`);
 check("asking for more runs than are kept judges nothing quiet",
   (await page.locator(".cv-check-quiet").count()) === 0);
 check("and the check changed nothing in the register", JSON.stringify(await entries()) === quietBefore);
