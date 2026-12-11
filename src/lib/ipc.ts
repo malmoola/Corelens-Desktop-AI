@@ -1589,6 +1589,9 @@ export type CrawledDevice = {
   counters?: { port: string; inputErrors: number; crc: number; outputErrors: number; collisions: number; resets: number; outputDrops: number; duplexSpeed: string | null }[];
   /** Its PTR name, where DNS has one. */
   dnsName?: string | null;
+  /** Where the device says it is (SNMP sysLocation), free text as typed on
+   *  it. Offered in the review as the device's rack, never set unasked. */
+  location?: string | null;
   /** Where each field came from, by field name. */
   evidence?: Record<string, Evidence>;
 };

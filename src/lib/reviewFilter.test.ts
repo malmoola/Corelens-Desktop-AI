@@ -34,4 +34,14 @@ describe('what of a crawl reaches the review', () => {
     expect(ids).not.toContain('l2');
     expect(ids).toContain('c-sw');
   });
+
+  it('leaves out a location offered for a device that will not be placed', () => {
+    const location = (id: string): Change =>
+      ({ id: `location:${id}`, kind: 'changed', subject: 'device', accept: false, patch: { id, data: { rack: 'Lab rack 1' } } }) as unknown as Change;
+    const drawn = node('old', 'OLD-SW', '192.0.2.99');
+    const ids = reviewable([...changes, location('sw'), location('rtr'), location('old')], { nodes: [drawn] }, topo, keep).map((c) => c.id);
+    expect(ids).toContain('location:sw');
+    expect(ids).toContain('location:old');
+    expect(ids).not.toContain('location:rtr');
+  });
 });

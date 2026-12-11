@@ -495,6 +495,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 ..details_of(node, opts.vrf.as_deref())
             },
             dns_name: None,
+            location: None,
             evidence: Default::default(),
         });
     }

@@ -505,3 +505,32 @@ async fn vlan_contexts_that_do_not_answer_are_given_up_on() {
         "the plain table is still read: {macs:?}"
     );
 }
+
+/// What the device says about where it is, sysLocation, reaches the crawled
+/// device as it was typed on the device: free text, not parsed into a rack
+/// or a U, so the review can offer it and the person decide.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_read_over_snmp_keeps_its_own_location() {
+    let port = agent("not-a-real-community").await;
+    let auth = SnmpAuth::V2c {
+        community: "not-a-real-community".into(),
+    };
+    let identity =
+        corelens_discover::snmp::identify("127.0.0.1", port, &auth, Duration::from_secs(2))
+            .await
+            .expect("the agent answers");
+    let device = corelens_discover::crawl::device_from_snmp(
+        "127.0.0.1",
+        0,
+        identity,
+        corelens_discover::snmp_topology::SnmpTopology::default(),
+        &std::collections::HashMap::new(),
+        None,
+    )
+    .expect("the agent names the device");
+    assert_eq!(device.hostname, "SNMP-SW");
+    assert_eq!(device.location.as_deref(), Some("lab rack 1"));
+    // It travels to the interface under its own name.
+    let json = serde_json::to_value(&device).unwrap();
+    assert_eq!(json["location"], "lab rack 1");
+}

@@ -72,6 +72,8 @@ export function reviewable(
   keep: ReadonlySet<string>,
 ): Change[] {
   const wanted = (n: TopoNode) => wantedNode(n, keep);
+  const lands = (id: string) =>
+    page.nodes.some((n) => n.id === id) || topo.nodes.some((n) => n.id === id && wanted(n));
   return changes
     .filter((c) => !(c.kind === 'added' && c.subject === 'device' && c.addNodes?.some((n) => !wanted(n))))
     // A link to a device left unticked in the table has nowhere to land.
@@ -79,8 +81,9 @@ export function reviewable(
     // **both** ends, which this used to check only for the source.
     .filter((c) => {
       if (c.kind !== 'added' || c.subject !== 'link') return true;
-      const lands = (id: string) =>
-        page.nodes.some((n) => n.id === id) || topo.nodes.some((n) => n.id === id && wanted(n));
       return !c.addEdges?.some((e) => !lands(e.source) || !lands(e.target));
-    });
+    })
+    // Nor has a change to a device that will not be on the page: the
+    // location a left-out device reported.
+    .filter((c) => c.kind !== 'changed' || !c.patch || lands(c.patch.id));
 }
