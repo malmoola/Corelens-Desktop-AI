@@ -197,6 +197,40 @@ pub struct EndpointPage {
     pub endpoints: Vec<EndpointRow>,
 }
 
+/// Part of a MAC typed with separators, as its hex digits: `00:00:5e`,
+/// `00-00-5e-00`, `0000.5e00`. A device may write a MAC another way than it
+/// is typed, so the digits are what is compared. An address is not a MAC:
+/// `192.0.2.1` and `2001:db8::1` give nothing.
+fn mac_fragment(text: &str) -> Option<String> {
+    let colon_or_dash = text.contains([':', '-']);
+    let dot = text.contains('.');
+    if !(colon_or_dash || dot)
+        || (colon_or_dash && dot)
+        || !text
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '-' | '.'))
+        || text.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    // A byte a group, or Cisco's groups of four; the last may be cut short.
+    let width = if dot { 4 } else { 2 };
+    let groups: Vec<&str> = text.split([':', '-', '.']).collect();
+    let (last, whole) = groups.split_last()?;
+    let whole_ok = whole.iter().all(|g| {
+        if dot {
+            g.len() == 4
+        } else {
+            (1..=2).contains(&g.len())
+        }
+    });
+    if !whole_ok || last.is_empty() || last.len() > width {
+        return None;
+    }
+    let hex: String = groups.concat().to_ascii_lowercase();
+    (hex.len() >= 2).then_some(hex)
+}
+
 /// Whether a MAC's history holds the text: a MAC in any spelling, or an
 /// address, a device, a port or a VLAN.
 fn holds(t: &Track, text: &str) -> bool {
@@ -211,6 +245,7 @@ fn holds(t: &Track, text: &str) -> bool {
     let has = |s: &str| s.to_ascii_lowercase().contains(&low);
     has(&t.mac)
         || t.key.contains(&low)
+        || mac_fragment(text).is_some_and(|hex| t.key.contains(&hex))
         || t.ips.iter().any(|ip| has(ip))
         || t.sightings
             .iter()
@@ -576,6 +611,25 @@ mod tests {
         let by_port = endpoint_page(&c, "p1", 10, "all", "gi1/0/2", 0, 0).unwrap();
         assert_eq!(by_port.total, 1);
         assert!(endpoint_page(&c, "p1", 10, "everything", "", 0, 0).is_err());
+    }
+
+    #[test]
+    fn part_of_a_mac_typed_with_separators_finds_it_however_the_device_wrote_it() {
+        let c = estate();
+        // The switch wrote 0000.5e00.5301 and 0000.5e00.5302.
+        for typed in ["00:00:5e", "00-00-5E-00-53", "0000.5e00", "00:53:02"] {
+            let page = endpoint_page(&c, "p1", 10, "all", typed, 0, 0).unwrap();
+            let want = if typed == "00:53:02" { 1 } else { 2 };
+            assert_eq!(page.total, want, "{typed}");
+        }
+        // An address is not part of a MAC.
+        assert_eq!(mac_fragment("192.0.2.1"), None);
+        assert_eq!(mac_fragment("2001:db8::1"), None);
+        assert_eq!(mac_fragment("10"), None);
+        assert_eq!(mac_fragment("Gi1/0/2"), None);
+        assert_eq!(mac_fragment("00:005e"), None);
+        let none = endpoint_page(&c, "p1", 10, "all", "00:00:5f", 0, 0).unwrap();
+        assert_eq!(none.total, 0);
     }
 
     #[test]

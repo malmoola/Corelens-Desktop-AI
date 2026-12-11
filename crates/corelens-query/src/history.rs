@@ -167,7 +167,8 @@ pub struct PortUse {
 #[serde(rename_all = "camelCase")]
 pub struct History {
     pub runs: Vec<RunRef>,
-    /// New, moved, gone, not collected again, steady; by MAC within each.
+    /// New, moved, gone, not collected again, first read, steady; by MAC
+    /// within each.
     pub endpoints: Vec<Track>,
     /// By device, then port as the device lists them.
     pub ports: Vec<PortUse>,
