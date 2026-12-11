@@ -1,0 +1,20 @@
+{
+  "about": "The logins the collector offers a seed, in order: its saved-login rules, the most specific first, each saved login once, then the run's own login and the run's others. Read by the collector's test in Rust and by the dry run's test, so the dry run says the order the run uses.",
+  "rules": [
+    { "scope": "vendor", "value": "FortiSwitch", "credentialId": "forti" },
+    { "scope": "subnet", "value": "192.0.2.0/24", "credentialId": "site" },
+    { "scope": "device", "value": "192.0.2.10", "credentialId": "core" },
+    { "scope": "subnet", "value": "192.0.2.128/25", "credentialId": "edge" },
+    { "scope": "subnet", "value": "192.0.2.0/25", "credentialId": "site" },
+    { "scope": "device", "value": "core-sw1.example.test", "credentialId": "named" }
+  ],
+  "run": "run",
+  "more": ["spare", "second"],
+  "cases": [
+    { "seed": "192.0.2.10", "logins": ["core", "site", "run", "spare", "second"] },
+    { "seed": "192.0.2.200", "logins": ["edge", "site", "run", "spare", "second"] },
+    { "seed": "198.51.100.9", "logins": ["run", "spare", "second"] },
+    { "seed": "core-sw1.example.test", "logins": ["named", "run", "spare", "second"] },
+    { "seed": "CORE-SW1.example.test", "logins": ["named", "run", "spare", "second"] }
+  ]
+}

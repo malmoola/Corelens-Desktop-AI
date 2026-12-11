@@ -1970,3 +1970,151 @@ async fn a_sidecar_that_dies_at_start_says_what_the_interpreter_said() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(said.contains("libpython-fixture.so.1.0"), "{said}");
 }
+
+/// A device its last run identified is opened straight as that OS: one
+/// session, its version asked and checked inside it. A device remembered
+/// as another OS than its version reply names is closed and fingerprinted
+/// afresh, and collected as what it is. An OS whose forms open sessions of
+/// their own (the ASA catalog's FTD) is fingerprinted as before.
+#[tokio::test]
+async fn a_device_remembered_from_its_last_run_is_opened_once() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let remembered_as = |os: &str| RunOptions {
+        light_only: true,
+        remembered_os: [("192.0.2.10".to_string(), os.to_string())].into(),
+        ..Default::default()
+    };
+    let opens = |loc: &SidecarLocation| requests(loc).iter().filter(|r| *r == "open").count();
+
+    // Remembered as what it is: one session.
+    let loc = fake_location(&catalyst_script(), "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &remembered_as("cisco_ios"),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("cisco_ios"));
+    assert_eq!(run.identified_by.as_deref(), Some("show version"));
+    assert_eq!(opens(&loc), 1, "{:?}", requests(&loc));
+    assert!(run.version_text.contains("C2960X"), "{}", run.version_text);
+    assert!(!run.results.is_empty(), "the plan ran");
+
+    // Remembered as another OS: the version reply says otherwise, so the
+    // session is closed, the device fingerprinted, and opened as what it is.
+    let loc = fake_location(&catalyst_script(), "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &remembered_as("arista_eos"),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("cisco_ios"));
+    assert_eq!(opens(&loc), 3, "{:?}", requests(&loc));
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("did not answer as arista_eos does")),
+        "{:?}",
+        run.log
+    );
+    assert!(!run.results.is_empty(), "the plan ran");
+
+    // Remembered as an OS whose forms open sessions of their own: the
+    // memory is not used, so the device is fingerprinted as on a first run.
+    let loc = fake_location(&catalyst_script(), "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &remembered_as("cisco_asa"),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("cisco_ios"));
+    assert_eq!(opens(&loc), 2, "{:?}", requests(&loc));
+
+    // And with nothing remembered, two: the fingerprint's and the collection's.
+    let loc = fake_location(&catalyst_script(), "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(opens(&loc), 2, "{:?}", requests(&loc));
+}
+
+/// A device opened as its remembered OS whose session timed out is the
+/// device's failure, as on any run: a timeout may be a port that never
+/// answered or a login still waiting on its approval, so the login is not
+/// sent a second time to fingerprint it.
+#[tokio::test]
+async fn a_remembered_device_whose_session_timed_out_is_not_logged_in_to_again() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    // 192.0.2.23 answers nothing on SSH in the fake.
+    let target = Target {
+        host: "192.0.2.23".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let loc = fake_location(&catalyst_script(), "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            remembered_os: [("192.0.2.23".to_string(), "cisco_ios".to_string())].into(),
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("timeout"), "{:?}", run.log);
+    let opens = requests(&loc).iter().filter(|r| *r == "open").count();
+    assert_eq!(opens, 1, "{:?}", requests(&loc));
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("the next run recognises it afresh")),
+        "{:?}",
+        run.log
+    );
+}

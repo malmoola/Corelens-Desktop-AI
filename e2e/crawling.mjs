@@ -508,6 +508,16 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   check("by why, the largest group first", groups.length === 2 && /^More than 4 hop\(s\) from a seed\s*\(2\)$/.test(groups[0]) && /^The limit of 2 devices was reached\s*\(1\)$/.test(groups[1]), groups.join(" | "));
   check("with every address", ["192.0.2.31", "192.0.2.40", "192.0.2.41"].every((a) => new RegExp(a.replaceAll(".", "\\.")).test("" + left.locator("code").count())) || (await left.locator("code").allInnerTexts()).sort().join(",") === "192.0.2.31,192.0.2.40,192.0.2.41");
 }
+// A preview of the plan that finishes builds no topology: it says where its plan is.
+{
+  const topologiesBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "collection_topology").length);
+  await page.evaluate(() => window.__cvStore.getState().setDiscoverRun({ runId: "col-10", status: "Starting", failures: [], planOnly: true }));
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-10", devices: 1, failed: 0, cancelled: false }));
+  await settle(page);
+  check("a finished preview of the plan builds no topology", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "collection_topology").length)) === topologiesBefore);
+  check("and says the plan was previewed and where it is kept", /Plan previewed on 1 device, 0 failed/.test(await panel.textContent()) && /collection run col-10/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
+  check("and the run is over", (await page.evaluate(() => window.__cvStore.getState().discoverRun)) === null);
+}
 
 // ------------------------------------------------ a package with credentials carries this project's, by id
 {

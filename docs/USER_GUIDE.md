@@ -1230,13 +1230,14 @@ stops a fault from scanning a network in a loop.
 
 ## Run a crawl the way your estate needs
 
-**Seeds.** **Seed devices** takes several at once: addresses or hostnames,
-separated by commas. With the collector a seed is a device; a range is refused,
-with a pointer to Ping sweep or the classic crawler; list the range's subnet
-and tick its **Scan** box to have the collector log in to what answers there.
-The collector works on four devices at once. The classic crawler also takes ranges up to a /20,
-first narrowed to the addresses that accept a connection on the login port.
-**From CSV…** adds the address column of a spreadsheet.
+**Seeds.** **Seed devices** takes several at once: addresses, hostnames or
+ranges up to a /20, separated by commas. Both engines first check a range on
+the login port and log in only to the addresses that answer. The collector
+checks every address of a range you named, whatever the subnet limit says,
+and collects what answers in the range's place; a larger range refuses the run,
+so split it or tick its subnet's **Scan** box instead. The collector works on
+as many devices at once as **At once** says. **From CSV…** adds the address
+column of a spreadsheet.
 
 **How it runs** — the classic crawler's controls; with the collector only the
 hop limit, the subnets and the logins named above apply, and the header counts
@@ -1520,7 +1521,11 @@ outright. The project file never holds the password, which is why it can be
 handed to somebody else.
 
 **Before and after.** **Dry run** shows what a run would do — seeds, logins,
-limits, commands — without sending anything. **Profile** saves the whole form
+limits, commands — without sending anything. Under the collector it lists each
+seed's logins in the order the collector offers them and says that the commands
+are each device's catalog's, known only once the device is recognised; its
+**Preview the plan** logs in to each seed, recognises it and asks what it can do,
+sends nothing else, and keeps the plan as a run under Advanced. **Profile** saves the whole form
 under a name (never a password) to use again.
 
 **What it found.** **Findings** lists loops nothing blocks, duplicate MACs,

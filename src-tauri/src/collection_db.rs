@@ -1045,6 +1045,41 @@ pub fn unsupported_by_host(
     Ok(out)
 }
 
+/// Per host, the catalog `os` its latest device row in this project was
+/// identified as, where that row ended without a failure. A host whose
+/// latest row failed is left out, so a device that changed, and failed for
+/// it, is fingerprinted afresh on the next run.
+pub fn last_os_by_host(
+    conn: &Connection,
+    project_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT d.host, d.os, d.failure
+         FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id
+         WHERE r.project_id = ?1
+         ORDER BY d.collected_at, r.started_ms, d.rowid",
+    )?;
+    let rows = stmt.query_map([project_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        match row? {
+            (host, Some(os), None) if !os.trim().is_empty() => {
+                out.insert(host, os);
+            }
+            (host, _, _) => {
+                out.remove(&host);
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn list_log(
     conn: &Connection,
     run_id: &str,
@@ -1776,6 +1811,54 @@ mod tests {
         );
         // Another project's hosts are not consulted.
         assert!(unsupported_by_host(&c, "p2").unwrap().is_empty());
+    }
+
+    /// Each host's OS from its latest device row in the project; a host
+    /// whose latest row failed is forgotten, and another project's hosts
+    /// are not consulted.
+    #[test]
+    fn a_hosts_last_identified_os_is_its_latest_rows() {
+        let c = conn();
+        let device = |run: &str, host: &str, os: Option<&str>, failure: Option<&str>| {
+            write_device(
+                &c,
+                run,
+                &format!("dev-{host}"),
+                host,
+                os,
+                None,
+                &[],
+                "",
+                "",
+                None,
+                &[],
+                failure,
+                &[],
+                None,
+            )
+            .unwrap();
+        };
+        open_run(&c, "run-1", "p1", "h", false, None, "live").unwrap();
+        device("run-1", "192.0.2.1", Some("cisco_ios"), None);
+        device("run-1", "192.0.2.2", Some("arista_eos"), None);
+        device("run-1", "192.0.2.3", None, Some("timeout"));
+        c.execute(
+            "UPDATE collection_devices SET collected_at = collected_at - 10000 WHERE run_id = 'run-1'",
+            [],
+        )
+        .unwrap();
+        open_run(&c, "run-2", "p1", "h", false, None, "live").unwrap();
+        // Replaced by another vendor's, and found so.
+        device("run-2", "192.0.2.1", Some("juniper_junos"), None);
+        // Failed this time: forgotten.
+        device("run-2", "192.0.2.2", Some("arista_eos"), Some("auth"));
+        open_run(&c, "run-3", "p2", "h", false, None, "live").unwrap();
+        device("run-3", "192.0.2.9", Some("cisco_nxos"), None);
+        let last = last_os_by_host(&c, "p1").unwrap();
+        assert_eq!(
+            last.into_iter().collect::<Vec<_>>(),
+            vec![("192.0.2.1".to_string(), "juniper_junos".to_string())]
+        );
     }
 
     #[test]

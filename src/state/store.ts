@@ -946,8 +946,9 @@ interface Store {
   pendingCrawlResult: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[]; leftOut?: LeftOut } | null;
   setPendingCrawlResult: (r: Store['pendingCrawlResult']) => void;
   /** A Discover run on the collector, which outlives the panel. */
-  discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[] } | null;
-  setDiscoverRun: (r: { runId: string; status: string; failures: { address: string; reason: string }[] } | null) => void;
+  /** `planOnly`: a preview of the run's plan, which draws nothing. */
+  discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean } | null;
+  setDiscoverRun: (r: Store['discoverRun']) => void;
   /** A trace on the Tracert tab, and a run on the Collect tab,
    *  which outlive their panels the same way: what is running and what it
    *  found stay here, so a tab change loses nothing. */

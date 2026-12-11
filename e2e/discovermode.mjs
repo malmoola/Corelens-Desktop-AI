@@ -166,6 +166,8 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   const classicOnly = await engineNote.locator('[data-engine-list="classic"]').textContent();
   check("the push-factor tick, At once, Give up after and Retries are listed for both engines, not the classic crawler alone", /push-factor tick/.test(both) && /At once, Give up after and Retries/.test(both) && !/push-factor tick|At once/.test(classicOnly), `${both} | ${classicOnly}`);
   check("and none of it says the collector works one device at a time or four at once", (await engineNote.count()) === 1 && !/one device at a time|four devices at once/.test(await engineNote.textContent()));
+  check("ranges among the seeds and the dry run are listed for both engines, not the classic crawler alone", /Ranges among the seeds/.test(both) && /Dry run/.test(both) && !/Ranges among the seeds|Dry run/.test(classicOnly), `${both} | ${classicOnly}`);
+  check("and the plan preview, which logs in, for the collector", /Preview the plan/.test(await engineNote.locator('[data-engine-list="collector"]').textContent()));
   const atOnce = step("options").locator("label", { hasText: "At once" });
   check("with the collector, At once, Give up after and Retries carry no classic tag and can be set", (await atOnce.locator("[data-engine-tag]").count()) === 0 && (await step("options").locator("label", { hasText: /^(At once|Give up after|Retries)/ }).locator("[data-engine-tag]").count()) === 0 && !(await atOnce.locator("select").isDisabled()));
   check("Also read from each device still carries the classic crawler's tag", (await step("options").locator('fieldset.cv-crawl-details > [data-engine-tag="classic"]').count()) === 1);
@@ -204,6 +206,54 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   check("the engine note is still there, the classic crawler's list marked", JSON.stringify(await lists()) === JSON.stringify([["both", null], ["collector", null], ["classic", "true"]]), JSON.stringify(await lists()));
   check("and no classic tag shows where it applies", (await step("options").locator('[data-engine-tag]').count()) === 0);
   await engine.selectOption("collector");
+  await settle(page);
+}
+
+// ------------------------------------------------------------- the dry run under the collector
+
+{
+  const dry = adv.locator('button[data-region="dry-run"]');
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("");
+  await settle(page);
+  check("with no seed the dry run waits for one", await dry.isDisabled());
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10, 198.51.100.0/29, 10.0.0.0/8");
+  await settle(page);
+  check("under the collector, the dry run can be pressed", !(await dry.isDisabled()));
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await dry.click();
+  await settle(page);
+  const panel = page.locator('section.cv-dry-run[data-engine="collector"]');
+  check("it describes the collector's run", (await panel.count()) === 1, String(await page.locator("section.cv-dry-run").count()));
+  const items = await panel.locator("li[data-kind]").evaluateAll((els) => els.map((e) => [e.dataset.kind, e.textContent]));
+  check("the address with its logins, the typed one first", items[0]?.[0] === "address" && /would be dialled with no login given/.test(items[0][1]), JSON.stringify(items[0]));
+  check("the range swept whole on the login port", items[1]?.[0] === "range" && /all 6 addresses would be checked on the login port first/.test(items[1][1]), JSON.stringify(items[1]));
+  check("a range larger than a /20 refused, as the collector refuses the run", items[2]?.[0] === "invalid" && /larger than a \/20/.test(items[2][1]) && /refuses the run/.test(items[2][1]), JSON.stringify(items[2]));
+  check("no command list: each device's catalog names its commands", (await panel.locator(".cv-dry-run-commands").count()) === 0 && /catalog/.test(await panel.locator('[data-region="dry-run-commands-note"]').textContent()));
+  check("and its pace", /4 at once/.test(await panel.textContent()));
+  check("nothing was sent for the dry run", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsBefore);
+  const preview = panel.locator('button[data-region="preview-plan"]');
+  check("the preview that logs in is offered apart, and waits for a login", (await preview.count()) === 1 && (await preview.isDisabled()) && /Logs in to each seed/.test(await panel.textContent()));
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  // A ticked subnet's Scan box: a real run sweeps it and logs in to what answers; a preview does not.
+  await page.locator('input[aria-label="Stay inside these subnets 1"]').fill("192.0.2.0/24");
+  await settle(page);
+  await page.locator('input[aria-label="Scan 192.0.2.0/24"]').check();
+  await settle(page);
+  await preview.click();
+  await settle(page);
+  const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+  const input = sent[sent.length - 1]?.args.input ?? null;
+  check("Preview the plan starts a collection that only plans", sent.length === startsBefore + 1 && input?.planOnly === true && input?.targets === "192.0.2.10, 198.51.100.0/29, 10.0.0.0/8", JSON.stringify(input));
+  check("and logs in to the seeds alone: a ticked subnet is not swept for it", !(input?.scanSubnets?.length), JSON.stringify(input?.scanSubnets));
+  check("which the run in the store knows is a preview", (await st(() => window.__cvStore.getState().discoverRun?.planOnly)) === true);
+  await st(() => window.__cvStore.getState().setDiscoverRun(null));
+  await page.locator('input[aria-label="Scan 192.0.2.0/24"]').uncheck();
+  await page.locator('input[aria-label="Stay inside these subnets 1"]').fill("");
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("");
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("");
   await settle(page);
 }
 
