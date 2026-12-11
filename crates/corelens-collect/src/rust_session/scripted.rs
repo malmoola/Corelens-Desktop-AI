@@ -1717,6 +1717,7 @@ async fn what_the_rust_engine_does_not_carry_is_refused_before_anything_is_conta
         port: 22,
         known_host_key: None,
         hop_command: cmd.into(),
+        jump_login: None,
     };
     let through = [hop("ssh -l u 192.0.2.1")];
     let telnet = s

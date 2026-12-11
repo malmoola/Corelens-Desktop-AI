@@ -9,13 +9,19 @@
  * limits, and the commands a device would be asked. What only the network can
  * answer — which names resolve, which addresses in a range listen, who the
  * neighbours are — it says it does not know.
+ *
+ * Under the collector it says what the collector would do: a range swept
+ * whole for the login port, each seed's logins in the order the collector
+ * offers them, its pace, and no command list, since the commands are each
+ * device's catalog's and known only once the device is recognised.
  */
 import type { BindingInput } from './credentialBindings';
 import type { CrawlInput } from './ipc';
+import { t } from '../i18n';
 
 export type DrySeed =
-  | { kind: 'address'; seed: string; allowed: boolean; credentials: string[] }
-  | { kind: 'range'; seed: string; addresses: number; allowed: number; credentials: string[] }
+  | { kind: 'address'; seed: string; allowed: boolean; credentials: string[]; note?: string }
+  | { kind: 'range'; seed: string; addresses: number; allowed: number; credentials: string[]; swept?: true; note?: string }
   | { kind: 'hostname'; seed: string }
   | { kind: 'invalid'; seed: string; reason: string };
 
@@ -23,8 +29,15 @@ export interface DryRunPlan {
   seeds: DrySeed[];
   limits: string[];
   commands: string[];
+  /** Said in place of the commands when they are not known before the run. */
+  commandsNote?: string;
+  /** Worked out for the collector rather than the classic crawler. */
+  collector?: true;
   snmp: string;
 }
+
+/** The most devices at once while any OS goes through the Python sidecar. */
+const COLLECTOR_AT_ONCE_SIDECAR = 8;
 
 const MAX_RANGE_HOSTS = 4094;
 
@@ -37,6 +50,10 @@ export function ipToInt(ip: string): number | null {
     n = n * 256 + Number(p);
   }
   return n;
+}
+
+function intToIp(n: number): string {
+  return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
 }
 
 export function parseCidr(text: string): { network: number; prefix: number } | null {
@@ -85,11 +102,54 @@ export function credentialOrder(
   return [...ranked.map((r) => r.text), runLogin];
 }
 
+/** The logins the collector offers a seed, in its order: the saved-login
+ *  rules that cover it, a device's before a narrower subnet's before a
+ *  wider one's, each saved login once; then the run's own login and the
+ *  run's others. A vendor rule needs a neighbour's word, which a seed has
+ *  not had, so it is not offered to one. */
+export function collectorLoginOrder(
+  address: string,
+  bindings: readonly BindingInput[],
+  label: (id: string) => string,
+  runLogin: string,
+  more: readonly string[],
+): string[] {
+  const ip = ipToInt(address);
+  const ranked: { rank: number; index: number; id: string; text: string }[] = [];
+  bindings.forEach((b, index) => {
+    if (b.scope === 'device' && b.value.trim().toLowerCase() === address.trim().toLowerCase()) {
+      ranked.push({ rank: 1000, index, id: b.credentialId, text: label(b.credentialId) });
+    } else if (b.scope === 'subnet' && ip !== null) {
+      const c = parseCidr(b.value.trim());
+      if (c && inCidr(ip, c)) ranked.push({ rank: 100 + c.prefix, index, id: b.credentialId, text: `${label(b.credentialId)} (${b.value.trim()})` });
+    }
+  });
+  ranked.sort((a, b) => b.rank - a.rank || a.index - b.index);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of ranked) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push(r.text);
+  }
+  for (const login of [runLogin, ...more]) if (!out.includes(login)) out.push(login);
+  return out;
+}
+
 export function dryRun(
   input: Pick<CrawlInput, 'seed' | 'subnets' | 'followAnywhere' | 'maxHops' | 'maxDevices' | 'port' | 'details' | 'reverseDns' | 'concurrency' | 'perHostTimeoutSecs' | 'retries' | 'secondFactor'> & {
     bindings?: BindingInput[];
     snmpCount?: number;
     transport?: CrawlInput['transport'];
+    /** Which engine would run it; the classic crawler unless said. */
+    engine?: 'collector' | 'classic';
+    /** The collector's logins after the run's own: the project's other
+     *  saved ones, then the second login typed, by how each is called. */
+    moreLogins?: string[];
+    /** The collector hops through the device that found the next. */
+    hopThrough?: boolean;
+    /** The collector has one saved SNMP login for a device that refuses SSH. */
+    snmpSaved?: boolean;
   },
   label: (id: string) => string,
   runLogin: string,
@@ -97,6 +157,8 @@ export function dryRun(
   const subnets = input.subnets.map(parseCidr).filter((c): c is NonNullable<typeof c> => c !== null);
   const allowed = (ip: number) => subnets.length === 0 || subnets.some((c) => inCidr(ip, c));
   const bindings = input.bindings ?? [];
+  const collector = input.engine === 'collector';
+  const more = input.moreLogins ?? [];
   const seeds: DrySeed[] = [];
   for (const raw of input.seed.split(/[\s,;]+/)) {
     const seed = raw.trim();
@@ -104,9 +166,33 @@ export function dryRun(
     if (seed.includes('/')) {
       const c = parseCidr(seed);
       if (!c) {
-        seeds.push({ kind: 'invalid', seed, reason: 'not a range like 192.0.2.0/24' });
+        seeds.push({ kind: 'invalid', seed, reason: collector ? t('dryRun.collectorRangeInvalid') : 'not a range like 192.0.2.0/24' });
       } else if (hostsOf(c) > MAX_RANGE_HOSTS) {
-        seeds.push({ kind: 'invalid', seed, reason: 'larger than a /20; sweep it first' });
+        // The classic crawler skips it; the collector refuses the run.
+        seeds.push({ kind: 'invalid', seed, reason: collector ? t('dryRun.collectorRangeTooLarge') : 'larger than a /20; sweep it first' });
+      } else if (collector) {
+        // A range is named, so the collector sweeps all of it whatever the
+        // subnet limit says. What answers is offered the logins of the
+        // subnet rules that cover the whole range; a device rule or a
+        // narrower subnet rule inside it applies to some addresses only,
+        // which is said rather than listed as if it held for all.
+        const covering = bindings.filter((b) => {
+          const r = b.scope === 'subnet' ? parseCidr(b.value.trim()) : null;
+          return r !== null && r.prefix <= c.prefix && inCidr(c.network, r);
+        });
+        const partly = bindings.some((b) => {
+          if (b.scope === 'device') {
+            const ip = ipToInt(b.value.trim());
+            return ip !== null && inCidr(ip, c);
+          }
+          const r = b.scope === 'subnet' ? parseCidr(b.value.trim()) : null;
+          return r !== null && r.prefix > c.prefix && inCidr(r.network, c);
+        });
+        const credentials = collectorLoginOrder(intToIp(c.network), covering, label, runLogin, more);
+        seeds.push({
+          kind: 'range', seed, addresses: hostsOf(c), allowed: hostsOf(c), swept: true, credentials,
+          ...(partly ? { note: t('dryRun.collectorRangeOwnLogins', { logins: credentials.join(', then ') }) } : {}),
+        });
       } else {
         const first = c.prefix >= 31 ? c.network : c.network + 1;
         let inside = 0;
@@ -118,12 +204,47 @@ export function dryRun(
       // A typed seed is always dialled; `allowed` now says only
       // whether it sits inside the limit, so the panel can point out a seed
       // that is outside one without claiming it will be skipped.
-      seeds.push({ kind: 'address', seed, allowed: allowed(ipToInt(seed)!), credentials: credentialOrder(seed, bindings, label, runLogin) });
+      const inside = allowed(ipToInt(seed)!);
+      seeds.push({
+        kind: 'address', seed, allowed: inside,
+        credentials: collector ? collectorLoginOrder(seed, bindings, label, runLogin, more) : credentialOrder(seed, bindings, label, runLogin),
+        // The collector judges each neighbour against the limit, not the
+        // device that named it, so a seed outside the limit still leads to
+        // its neighbours inside it.
+        ...(collector && !inside ? { note: t('dryRun.collectorOutsideSeed') } : {}),
+      });
     } else if (HOSTNAME.test(seed) && /[a-z]/i.test(seed)) {
       seeds.push({ kind: 'hostname', seed });
     } else {
       seeds.push({ kind: 'invalid', seed, reason: 'not an address, a range or a hostname' });
     }
+  }
+
+  if (collector) {
+    const atOnce = input.concurrency ?? 4;
+    const secs = Math.min(1800, Math.max(30, input.perHostTimeoutSecs ?? 300));
+    const retries = Math.min(3, input.retries ?? 0);
+    const subnetList = input.subnets.join(', ');
+    // Telnet goes to the port named, unless it is SSH's own.
+    const telnet = input.port === 22 ? 23 : input.port;
+    const limits = [
+      t('dryRun.collectorReach', { hops: t('plural.hop', { count: input.maxHops }), devices: t('plural.device', { count: input.maxDevices }) }),
+      input.subnets.length
+        ? t(input.followAnywhere ? 'dryRun.collectorInsideAnywhere' : 'dryRun.collectorInside', { subnets: subnetList })
+        : t('dryRun.collectorNoLimit'),
+      atOnce > COLLECTOR_AT_ONCE_SIDECAR ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
+      ...(input.secondFactor ? [t('dryRun.collectorPush')] : []),
+      t('dryRun.collectorGiveUp', { minutes: Math.round(secs / 60), count: retries }),
+      input.transport === 'telnet'
+        ? t('dryRun.collectorTelnet', { port: telnet })
+        : input.transport === 'sshThenTelnet' && telnet !== input.port
+          ? t('dryRun.collectorSshThenTelnet', { port: input.port, telnet })
+          : t('dryRun.collectorSsh', { port: input.port }),
+      ...(input.hopThrough && input.maxHops > 0 ? [t('dryRun.collectorHop')] : []),
+      t('dryRun.collectorRemembered'),
+    ];
+    const snmp = t(input.snmpSaved ? 'dryRun.collectorSnmp' : 'dryRun.collectorNoSnmp');
+    return { seeds, limits, commands: [], commandsNote: t('dryRun.collectorCommands'), snmp, collector: true };
   }
 
   const limits = [

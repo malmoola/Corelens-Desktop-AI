@@ -2132,6 +2132,89 @@ pub async fn read_gateway_arp(
         .collect())
 }
 
+/// The most hosts one SNMP identification after a sweep asks: as many as
+/// one sweep takes.
+const MAX_SWEEP_IDENTIFY: usize = corelens_probe::sweep::MAX_SWEEP_HOSTS as usize;
+
+/// Asks a sweep's hosts what they are over SNMP, with a saved credential.
+///
+/// The optional step after a ping sweep, the way the gateway's ARP table
+/// is: off until a saved SNMP credential is picked and the button pressed,
+/// and only to the hosts the page names. The sweep itself stays
+/// credential-free. Every host is written to the ledger and to the
+/// credential's use log before it is asked; they are asked a few at a time,
+/// paced, each with a short timeout.
+///
+/// A job of its own: one at a time, listed with the others, stopped by the
+/// jobs' Stop or by opening another project, and its count of hosts done
+/// reported as it goes. A stopped one returns what it had learned.
+#[tauri::command]
+pub async fn identify_sweep_hosts(
+    state: State<'_, AppState>,
+    hosts: Vec<String>,
+    credential_id: String,
+) -> CmdResult<corelens_discover::snmp::SweepIdentification> {
+    // Every host is sent a saved community or v3 user: counted like every
+    // other command that takes a saved login to a device.
+    state.limiter.allow(crate::ratelimit::Job::SweepSnmp)?;
+    let mut addresses: Vec<std::net::Ipv4Addr> = Vec::with_capacity(hosts.len());
+    let mut seen = std::collections::HashSet::new();
+    for host in &hosts {
+        let address: std::net::Ipv4Addr = host
+            .trim()
+            .parse()
+            .map_err(|_| format!("`{}` is not an IPv4 address.", host.trim()))?;
+        if seen.insert(address) {
+            addresses.push(address);
+        }
+    }
+    if addresses.len() > MAX_SWEEP_IDENTIFY {
+        return Err(format!(
+            "{} hosts is more than one identification asks ({MAX_SWEEP_IDENTIFY}). Tick fewer.",
+            addresses.len()
+        ));
+    }
+    let auth = crate::vault_commands::snmp_credentials(&state, &credential_id)?;
+    // Claimed before anything is written or sent, so a second press while
+    // one runs is refused rather than asking every host twice.
+    let ticket = state.jobs.start(crate::jobs::Kind::SweepIdentify)?;
+    let token = ticket.token();
+    let progress = ticket.progress();
+    let total = addresses.len() as u64;
+    progress.set("Recording the hosts to ask", 0, Some(total));
+    for address in &addresses {
+        if token.is_cancelled() {
+            break;
+        }
+        crate::device_ledger::device_action(
+            &state,
+            "SNMP identification after a sweep",
+            &address.to_string(),
+            Some(&credential_id),
+        )?;
+        crate::vault_commands::note_use(
+            &state,
+            None,
+            &credential_id,
+            "SNMP identification after a sweep",
+            &address.to_string(),
+        );
+    }
+    progress.set("Asking over SNMP", 0, Some(total));
+    let found = corelens_discover::snmp::identify_hosts(
+        &addresses,
+        161,
+        &auth,
+        corelens_discover::snmp::SweepAsking::STANDARD,
+        &token,
+        |done| progress.set("Asking over SNMP", done as u64, Some(total)),
+    )
+    .await;
+    // The slot empties here, however the run ended.
+    drop(ticket);
+    Ok(found)
+}
+
 /// Builds a path inside the backup folder from a device and a filename, and
 /// refuses anything that would land outside it.
 ///

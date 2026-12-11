@@ -3,8 +3,10 @@ import { readText } from './sourceText.fixture';
 import { describe, expect, it } from 'vitest';
 
 import {
-  gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, MAX_SWEEP_HOSTS, seedsFromHits, sweepPatch, type SweptHost,
+  gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, MAX_SWEEP_HOSTS, seedsFromHits, snmpTargets, sweepPatch,
+  snmpSummary, sweptFacts, withSnmp, type SweptHost,
 } from './sweepKnown';
+import type { SweepSnmpIdentity } from './ipc';
 
 describe('a first guess at the gateway', () => {
   it('is the first usable address of the subnet', () => {
@@ -213,5 +215,73 @@ describe('what a sweep may write onto a drawn device', () => {
 
   it('leaves open ports alone when the sweep found none', () => {
     expect(sweepPatch({ openPorts: '22/SSH' }, host())).not.toHaveProperty('openPorts');
+  });
+});
+
+describe('what a host said over SNMP', () => {
+  // System-group answers in the shapes devices give, with invented names.
+  const said = (ip: string, over: Partial<SweepSnmpIdentity> = {}): SweepSnmpIdentity => ({
+    ip, name: 'LAB-ACCESS-SW', description: 'Cisco IOS Software, C2960CX Software', objectId: '1.3.6.1.4.1.9.1.2191',
+    vendor: 'Cisco', model: 'WS-C2960CX-8PC-L', serial: 'FOC0000TEST', class: 'switch', ...over,
+  });
+
+  it('is asked of the ticked rows only, each once, in the table\'s order', () => {
+    const rows = [
+      { ...host({ ip: '192.0.2.9' }), picked: true },
+      { ...host({ ip: '192.0.2.1' }), picked: false },
+      { ...host({ ip: '192.0.2.3' }), picked: true },
+      { ...host({ ip: '192.0.2.9' }), picked: true },
+    ];
+    expect(snmpTargets(rows)).toEqual(['192.0.2.9', '192.0.2.3']);
+    expect(snmpTargets(rows.map((r) => ({ ...r, picked: false })))).toEqual([]);
+  });
+
+  it('is attached to the rows it names and leaves the others as they were', () => {
+    const rows = [host({ ip: '192.0.2.7' }), host({ ip: '192.0.2.8', hostname: 'printer.example.test' })];
+    const out = withSnmp(rows, [said('192.0.2.7')]);
+    expect(out[0]!.snmp).toEqual({ name: 'LAB-ACCESS-SW', vendor: 'Cisco', model: 'WS-C2960CX-8PC-L', serial: 'FOC0000TEST', class: 'switch' });
+    expect(out[1]).toBe(rows[1]);
+  });
+
+  it('fills what the sweep did not learn, and never what it did', () => {
+    const quiet = withSnmp([host({ ip: '192.0.2.7' })], [said('192.0.2.7')])[0]!;
+    expect(sweptFacts(quiet)).toEqual({ name: 'LAB-ACCESS-SW', vendor: 'Cisco', serial: 'FOC0000TEST', model: 'WS-C2960CX-8PC-L', klass: 'switch' });
+    const known = withSnmp([host({
+      ip: '192.0.2.7', hostname: 'lab-access-sw.example.test', vendor: 'Cisco Systems', serial: 'FOC2222TEST',
+    })], [said('192.0.2.7')])[0]!;
+    expect(sweptFacts(known)).toEqual({
+      name: 'lab-access-sw.example.test', vendor: 'Cisco Systems', serial: 'FOC2222TEST', model: 'WS-C2960CX-8PC-L', klass: 'switch',
+    });
+    // A host SNMP could not classify claims no class.
+    const linux = withSnmp([host()], [said('192.0.2.7', { class: 'unknown', vendor: null, model: null, serial: null })])[0]!;
+    expect(sweptFacts(linux)).toEqual({ name: 'LAB-ACCESS-SW' });
+  });
+
+  it('fills a drawn device\'s gaps and replaces nothing a crawl wrote', () => {
+    const h = withSnmp([host()], [said('192.0.2.7')])[0]!;
+    expect(sweepPatch({}, h)).toMatchObject({ hostname: 'LAB-ACCESS-SW', vendor: 'Cisco', serial: 'FOC0000TEST', model: 'WS-C2960CX-8PC-L' });
+    const crawled = sweepPatch({ hostname: 'CORE', vendor: 'Cisco Systems', serial: 'FOC1111TEST', model: 'C9300-48P', discoveredVia: 'SSH login' }, h);
+    expect(crawled).toEqual({});
+  });
+
+  it('makes a host Discover devices can reach, though it has no login port open', () => {
+    const rows = withSnmp([
+      { ...host({ ip: '192.0.2.20' }), picked: true },
+      { ...host({ ip: '192.0.2.21' }), picked: true },
+      { ...host({ ip: '192.0.2.22' }), picked: false },
+    ], [said('192.0.2.20'), said('192.0.2.22')]);
+    expect(seedsFromHits(rows)).toEqual(['192.0.2.20']);
+  });
+
+  // A stopped identification used to be reported as though every ticked
+  // host had been asked.
+  it('says what came of it, and that it was stopped where it was', () => {
+    const one = [said('192.0.2.7')];
+    expect(snmpSummary(7, { identified: one, refused: 1, silent: 5 }))
+      .toBe('Asked 7 hosts over SNMP: 1 said what they are, 1 refused the credential, 5 gave no answer.');
+    expect(snmpSummary(7, { identified: one, refused: 1, silent: 5, stopped: false }))
+      .toBe('Asked 7 hosts over SNMP: 1 said what they are, 1 refused the credential, 5 gave no answer.');
+    expect(snmpSummary(40, { identified: one, refused: 0, silent: 2, stopped: true }))
+      .toBe('Stopped. Of 40 hosts ticked, 1 said what they are, 0 refused the credential and 2 gave no answer before Stop.');
   });
 });

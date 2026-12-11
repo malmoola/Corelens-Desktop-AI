@@ -24,7 +24,7 @@ import { onProjectLeft } from '../lib/projectLeft';
 import { saveExport, slug } from '../lib/exports';
 import { allEdges, allNodes } from '../lib/pages';
 import { cableColour, isUnracked, linksOutOf, patchCablesFor, pduLoad, powerCordsFor, spreadStubs, type LinkLike, type PatchCable, type PowerCord } from '../lib/rackCables';
-import { GENERIC_TEMPLATES, templateFromNetboxYaml, type DeviceTemplate } from '../lib/deviceTemplates';
+import { GENERIC_TEMPLATES, planTemplateFill, templateFromNetboxYaml, type DeviceTemplate } from '../lib/deviceTemplates';
 import { ipc, isDesktop } from '../lib/ipc';
 import {
   AIRFLOWS,
@@ -146,6 +146,11 @@ export function RackPanel() {
   const templates = useMemo<DeviceTemplate[]>(() => [...GENERIC_TEMPLATES, ...(docTemplates ?? [])], [docTemplates]);
   const [templateId, setTemplateId] = useState(GENERIC_TEMPLATES[0]!.id);
   const template = templates.find((x) => x.id === templateId) ?? templates[0]!;
+  // How many devices with no height an imported template names exactly.
+  const templateFill = useMemo(
+    () => planTemplateFill(allNodes({ pages }).filter((n) => n.type === 'device').map((n) => ({ id: n.id, data: n.data as DeviceNodeData })), docTemplates ?? []),
+    [pages, docTemplates],
+  );
   const fileRef = useRef<HTMLInputElement>(null);
   const devices = useMemo(() => {
     const memberOf = new Map<string, { id: string; name: string; member: number; role?: string }>();
@@ -492,6 +497,25 @@ export function RackPanel() {
           }}
         >
           {t('rackPanel.buildRacksFromDevices')}
+        </button>
+        {/* Clickable while any device lacks a height, so what matched nothing
+            can be listed; idle once every device has one. */}
+        <button
+          type="button"
+          className="cv-btn cv-btn-small"
+          data-action="fill-heights"
+          disabled={templateFill.patches.size === 0 && templateFill.unmatched.length === 0 && templateFill.noModel === 0}
+          title={t('rackPanel.fillHeightsHint')}
+          onClick={() => {
+            const got = store().fillHeightsFromTemplates();
+            const parts = [got.filled > 0 ? t('rackPanel.filledHeights', { devices: t('plural.device', { count: got.filled }) }) : t('rackPanel.fillNothing')];
+            if (got.unmatched.length > 0) parts.push(t('rackPanel.noTemplateFor', { list: got.unmatched.map((u) => `${u.label} (${u.model})`).join(', ') }));
+            if (got.noModel > 0) parts.push(t('rackPanel.noModel', { count: got.noModel }));
+            if (got.blocked.length > 0) parts.push(t('rackPanel.fillWouldNotFit', { list: got.blocked.map((b) => `${b.label} (${b.problem})`).join(', ') }));
+            setMessage(parts.join(' '));
+          }}
+        >
+          {t('rackPanel.fillHeights', { count: templateFill.patches.size })}
         </button>
         <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} onClick={() => void exportSvg()}>
           Export {view === 'floor' ? 'floor' : face} as SVG

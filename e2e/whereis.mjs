@@ -14,6 +14,12 @@
 // with the command and time behind it and the likeliest port marked, and a
 // device whose table held nothing says why. A crawl can still be chosen.
 //
+// Beside it, over the project's kept collection runs: a MAC's history run
+// by run under its answer, every MAC with what is new, moved or gone and a
+// page at a time, the access ports unused in run after run, and the
+// project's list of known devices, saved as the project's setting and
+// used to say what is not on it.
+//
 //     npm run dev            # in another terminal
 //     node e2e/whereis.mjs
 import { chromium, settle } from "./harness.mjs";
@@ -180,22 +186,80 @@ const located = {
 };
 const nothing = { ...located, facts: [], coverage: [], notes: [`No MAC table of run ${RUN} holds 0000.0000.0bad.`], shown: 0, total: 0 };
 
+// Three kept runs, newest first, and what the history makes of them.
+const DAY = 86_400_000;
+const KEPT = [{ id: RUN, startedMs: STARTED }, { id: "col-2", startedMs: STARTED - DAY }, { id: "col-1", startedMs: STARTED - 2 * DAY }];
+const sight = (r, device, port, seen = "edge", ip = "") => ({ run: KEPT[r].id, startedMs: KEPT[r].startedMs, device, port, vlan: "10", ip, seen, wireless: false });
+const track = (mac, status, sightings, over = {}) => ({
+  mac, key: mac.replace(/[^0-9a-f]/gi, "").toLowerCase(), randomized: false, status,
+  runsSeen: new Set(sightings.map((x) => x.run)).size,
+  firstSeenMs: Math.min(...sightings.map((x) => x.startedMs)), lastSeenMs: Math.max(...sightings.map((x) => x.startedMs)),
+  moves: 0, ips: [...new Set(sightings.map((x) => x.ip).filter(Boolean))], sightings, ...over,
+});
+const tracks = [
+  track("0000.5e00.5302", "new", [sight(0, "ACC-2", "Gi1/0/5")]),
+  track("0210.0101.0001", "moved", [sight(0, "ACC-1", "Gi1/0/1", "edge", "192.0.2.50"), sight(0, "DIST-1", "Po11", "onward"), sight(2, "ACC-2", "Gi1/0/9")], { moves: 1 }),
+  track("0000.5e00.5303", "gone", [sight(1, "ACC-2", "Gi1/0/2"), sight(2, "ACC-2", "Gi1/0/2")]),
+  // On a switch the newest run read for the first time: not called new.
+  track("0000.5e00.5304", "firstRead", [sight(0, "ACC-9", "Gi1/0/4")]),
+  track("0000.5e00.5301", "steady", [sight(0, "ACC-1", "Gi1/0/7"), sight(1, "ACC-1", "Gi1/0/7"), sight(2, "ACC-1", "Gi1/0/7")]),
+  // Enough MACs that the list comes in pages.
+  ...Array.from({ length: 60 }, (_, i) => track(`0000.5e00.54${String(i).padStart(2, "0")}`, "steady", [sight(0, "ACC-3", `Gi1/0/${i + 1}`), sight(1, "ACC-3", `Gi1/0/${i + 1}`)])),
+];
+const portUse = [
+  { device: "ACC-1", port: "GigabitEthernet1/0/20", status: "down", description: "spare", unusedRuns: 3, unusedSinceMs: KEPT[2].startedMs, lastUsedMs: null },
+  { device: "ACC-2", port: "GigabitEthernet1/0/11", status: "admin-down", description: "", unusedRuns: 3, unusedSinceMs: KEPT[2].startedMs, lastUsedMs: null },
+  { device: "ACC-2", port: "GigabitEthernet1/0/2", status: "down", description: "", unusedRuns: 2, unusedSinceMs: KEPT[1].startedMs, lastUsedMs: KEPT[2].startedMs },
+];
+
 const page2 = await browser.newPage({ viewport: { width: 1500, height: 950 } });
-await page2.addInitScript(({ p, c, run, located, nothing }) => {
+await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   let next = 1;
   window.__calls = [];
+  window.__settings = {};
+  // The history as the backend pages it: the known list from the project's
+  // setting, matched by MAC or maker prefix; filtered, narrowed and sliced.
+  const history = (a) => {
+    let known = [];
+    try { known = JSON.parse(window.__settings.knownEndpoints ?? "[]").map((k) => k.value); } catch { known = []; }
+    const text = (a.text ?? "").toLowerCase();
+    // Part of a MAC typed with separators is matched by its digits.
+    const fragment = /^[0-9a-f]{1,2}([:-][0-9a-f]{1,2})+$/.test(text) ? text.replace(/[:-]/g, "") : null;
+    const rows = tracks
+      .map((t) => ({ ...t, known: known.find((k) => (k.length === 12 ? t.key === k : t.key.startsWith(k))) ?? null }))
+      .filter((t) => !text || (/^[0-9a-f]{12}$/.test(text) ? t.key === text
+        : JSON.stringify(t).toLowerCase().includes(text) || (fragment !== null && t.key.includes(fragment))));
+    const unknown = (t) => known.length > 0 && t.known === null;
+    const counts = { all: rows.length, unknown: rows.filter(unknown).length, new: 0, moved: 0, gone: 0, notRecollected: 0, firstRead: 0, steady: 0 };
+    for (const t of rows) counts[t.status] += 1;
+    const f = a.filter ?? "all";
+    const chosen = rows.filter((t) => f === "all" || (f === "unknown" ? unknown(t) : t.status === f));
+    const offset = a.offset ?? 0;
+    return { runs: kept.slice(0, a.runs ?? 10), counts, knownList: known.length, total: chosen.length, offset, endpoints: chosen.slice(offset, offset + (a.limit ?? 100)) };
+  };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
     invoke(cmd, args) {
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       window.__calls.push({ cmd, args });
+      if (cmd === "set_setting") {
+        if (args.value === null) delete window.__settings[args.key];
+        else window.__settings[args.key] = args.value;
+        return Promise.resolve(null);
+      }
+      if (cmd === "endpoint_history") return Promise.resolve(history(args));
+      if (cmd === "unused_ports") {
+        const atLeast = args.atLeast ?? 3;
+        const ports = kept.length >= atLeast ? portUse.filter((x) => x.unusedRuns >= atLeast) : [];
+        return Promise.resolve({ runs: kept, atLeast, portsRead: 40, total: ports.length, offset: 0, ports });
+      }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__settings });
       if (cmd === "list_crawl_runs") return Promise.resolve([{ id: "run-1", takenAt: 1756000000000, seed: "192.0.2.11", devices: 2 }]);
       if (cmd === "crawl_run_result") return Promise.resolve(c);
       if (cmd === "list_collection_runs") return Promise.resolve([
@@ -210,7 +274,7 @@ await page2.addInitScript(({ p, c, run, located, nothing }) => {
       return Promise.resolve([]);
     },
   };
-}, { p: project, c: crawl, run: { id: RUN, startedMs: STARTED }, located, nothing });
+}, { p: project, c: crawl, run: { id: RUN, startedMs: STARTED }, located, nothing, tracks, kept: KEPT, portUse });
 
 page2.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page2.goto(URL, { waitUntil: "networkidle" });
@@ -267,6 +331,126 @@ check("and lists nothing", (await factRows.count()) === 0);
 await box2.fill("boom");
 await settle(page2);
 check("a refusal is shown as it came", /There is no query called boom/.test(await panel.locator(".cv-problem").innerText().catch(() => "")));
+
+// ---- Across the kept runs. ----
+
+const calls = (cmd) => page2.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
+const lastCall = async (cmd) => (await calls(cmd)).at(-1);
+
+// A MAC asked of the newest run brings its history run by run.
+await box2.fill("02:10:01:01:00:01");
+await settle(page2);
+const macHistory = panel.locator('[data-region="whereis-mac-history"]');
+check("a MAC asked shows where each kept run saw it", (await macHistory.count()) === 1);
+const askedHistory = await lastCall("endpoint_history");
+check("the history is asked for that one MAC, however it was typed",
+  askedHistory?.projectId === "whereis" && askedHistory?.text === "021001010001", JSON.stringify(askedHistory));
+const historyText = await macHistory.innerText().catch(() => "");
+check("it says how many runs it read and what changed", /History across the newest 3 kept runs/.test(historyText) && /moved/.test(historyText) && /Seen in 2 of 3 runs/.test(historyText), historyText);
+const historyRows = macHistory.locator("tbody tr");
+check("each run is a row, with a run that did not see it said so", (await historyRows.count()) === 4 && /Not seen in this run/.test(await historyRows.nth(2).innerText()), await historyRows.allInnerTexts().then((x) => x.join(" | ")));
+check("and each sighting says whether it was an access port or a port leading on",
+  /ACC-1\s+Gi1\/0\/1\s+10\s+192\.0\.2\.50\s+access port/.test(await historyRows.nth(0).innerText()) && /port leading on/.test(await historyRows.nth(1).innerText()),
+  await historyRows.allInnerTexts().then((x) => x.join(" | ")));
+await box2.fill("192.0.2.50");
+await settle(page2);
+check("an address asked brings no MAC history", (await macHistory.count()) === 0);
+
+const views = panel.locator('[data-region="whereis-views"]');
+check("the panel offers the views across runs", (await views.locator("button").allInnerTexts()).join("|") === "Find|Across runs|Unused ports|Known devices",
+  (await views.locator("button").allInnerTexts()).join("|"));
+
+await views.locator('[data-view="history"]').click();
+await settle(page2);
+const endpoints = panel.locator('[data-region="whereis-endpoints"]');
+const endpointRows = endpoints.locator("table tbody tr");
+check("every MAC the kept runs saw is listed, a page at a time", (await endpointRows.count()) === 50, String(await endpointRows.count()));
+check("the page says which runs it read and that nothing is sent", /Read from 3 kept collection runs, .* to .*\. Nothing is sent\./.test(await endpoints.innerText()), await endpoints.innerText());
+check("without a known list it says nothing is flagged unknown", /No known-device list is kept/.test(await endpoints.innerText()));
+const filter = endpoints.locator('[data-field="endpoint-filter"]');
+const options = (await filter.locator("option").allTextContents()).join(" | ");
+check("the filter counts what each holds", /New since the run before \(1\)/.test(options) && /Moved \(1\)/.test(options) && /All \(65\)/.test(options), options);
+check("a MAC on a switch first read in the newest run is its own filter, not counted as new",
+  /On a device first read in the newest run \(1\)/.test(options), options);
+check("and cannot show what is unknown without a list", await filter.locator('option[value="unknown"]').evaluate((o) => o.disabled));
+const first = await endpointRows.first().innerText();
+check("the new ones come first, marked", /0000\.5e00\.5302/.test(first) && /new/.test(first), first);
+const moved = await endpoints.locator('tr[data-mac="021001010001"]').innerText();
+check("a moved MAC shows the access ports it has been on, newest first", /ACC-1 Gi1\/0\/1 ← ACC-2 Gi1\/0\/9/.test(moved) && /2 of 3/.test(moved), moved);
+
+const pager = endpoints.locator('[data-region="whereis-pager"]');
+const firstLook = await endpoints.locator('tr[data-mac="00005e005304"]').innerText().catch(() => "");
+check("and is marked as a first look, not as new", /first look here/.test(firstLook) && !/\bnew\b/.test(firstLook), firstLook);
+check("the pager says where in the list this is", /1 to 50 of 65/.test(await pager.innerText()), await pager.innerText());
+await pager.getByRole("button", { name: "Next" }).click();
+await settle(page2);
+check("the next page is asked from where the last ended", (await lastCall("endpoint_history"))?.offset === 50 && (await endpointRows.count()) === 15,
+  JSON.stringify(await lastCall("endpoint_history")));
+
+await filter.selectOption("moved");
+await settle(page2);
+const movedAsk = await lastCall("endpoint_history");
+check("choosing a filter asks for it from the start", movedAsk?.filter === "moved" && movedAsk?.offset === 0 && movedAsk?.runs === 10, JSON.stringify(movedAsk));
+check("and lists what it holds", (await endpointRows.count()) === 1 && /0210\.0101\.0001/.test(await endpointRows.first().innerText()));
+await endpoints.locator('[data-field="endpoint-runs"]').selectOption("20");
+await settle(page2);
+check("the number of runs read can be chosen", (await lastCall("endpoint_history"))?.runs === 20);
+await filter.selectOption("all");
+await endpoints.locator('[data-field="endpoint-text"]').fill("ACC-2");
+await settle(page2);
+check("typing narrows the list by device, port or address", (await lastCall("endpoint_history"))?.text === "ACC-2" && (await endpointRows.count()) === 3,
+  `${JSON.stringify(await lastCall("endpoint_history"))} ${await endpointRows.count()}`);
+await endpoints.locator('[data-field="endpoint-text"]').fill("00:53:0");
+await settle(page2);
+check("part of a MAC typed with colons finds the MACs the switch wrote with dots", (await endpointRows.count()) === 4,
+  `${JSON.stringify(await lastCall("endpoint_history"))} ${await endpointRows.count()}`);
+
+await views.locator('[data-view="ports"]').click();
+await settle(page2);
+const unused = panel.locator('[data-region="whereis-unused-ports"]');
+const unusedRows = unused.locator("table tbody tr");
+check("access ports unused in the newest three runs are listed", (await unusedRows.count()) === 2 && (await lastCall("unused_ports"))?.atLeast === 3,
+  JSON.stringify(await lastCall("unused_ports")));
+check("with how many runs and how many ports were read", /2 of 40 access ports were unused in each of the newest 3 runs/.test(await unused.innerText()), await unused.innerText());
+check("each says its state and that it was not used in the runs read", /GigabitEthernet1\/0\/20\s+down\s+spare\s+3 runs/.test(await unusedRows.first().innerText()) && /Not in the runs read/.test(await unusedRows.first().innerText()),
+  await unusedRows.first().innerText());
+await unused.locator('[data-field="unused-at-least"]').selectOption("2");
+await settle(page2);
+check("a shorter count lists more, with when each was last used", (await unusedRows.count()) === 3 && !/Not in the runs read/.test(await unusedRows.nth(2).innerText()), await unusedRows.allInnerTexts().then((x) => x.join(" | ")));
+await unused.locator('[data-field="unused-at-least"]').selectOption("5");
+await settle(page2);
+check("a count longer than the runs kept says so rather than listing nothing silently",
+  /Only 3 runs are kept, so no port can show unused in 5 runs in a row/.test(await unused.innerText()) && (await unusedRows.count()) === 0, await unused.innerText());
+
+await views.locator('[data-view="known"]').click();
+await settle(page2);
+const known = panel.locator('[data-region="whereis-known"]');
+await known.locator('[data-field="known-list"]').fill("00:00:5E:00:53:01 Printer 2F\n0210.0101.0001\nprinter-3f\n");
+await known.getByRole("button", { name: "Save the list" }).click();
+await settle(page2);
+const stored = await page2.evaluate(() => JSON.parse(window.__settings.knownEndpoints ?? "null"));
+check("the known list is kept as the project's setting, each entry as its hex digits",
+  JSON.stringify(stored) === JSON.stringify([{ value: "00005e005301", note: "Printer 2F" }, { value: "021001010001", note: "" }]), JSON.stringify(stored));
+check("it says what was kept", /2 entries kept/.test(await known.innerText()), await known.innerText());
+check("and shows the line that is neither a MAC nor a prefix", /printer-3f/.test(await known.locator('[data-region="whereis-known-bad"]').innerText().catch(() => "")));
+await views.locator('[data-view="find"]').click();
+await settle(page2);
+await views.locator('[data-view="known"]').click();
+await settle(page2);
+const reopened = await known.locator('[data-field="known-list"]').inputValue().catch(() => "");
+check("opened again, the box shows the list as it was kept", reopened === "00:00:5e:00:53:01 Printer 2F\n02:10:01:01:00:01", JSON.stringify(reopened));
+
+await views.locator('[data-view="history"]').click();
+await settle(page2);
+await endpoints.locator('[data-field="endpoint-text"]').fill("");
+await filter.selectOption("unknown");
+await settle(page2);
+check("with a list kept, what is not on it can be shown", (await lastCall("endpoint_history"))?.filter === "unknown" && (await endpointRows.count()) === 50 && /not on the known list/.test(await endpointRows.first().innerText()),
+  `${JSON.stringify(await lastCall("endpoint_history"))} ${await endpointRows.count()}`);
+check("and what is on it is not in that list", (await endpoints.locator('tr[data-mac="00005e005301"]').count()) === 0);
+
+await views.locator('[data-view="find"]').click();
+await settle(page2);
 
 // The crawl can still be chosen.
 await select.selectOption("run-1");

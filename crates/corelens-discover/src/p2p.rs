@@ -213,6 +213,7 @@ mod tests {
             default_next_hop: None,
             stack: None,
             dns_name: None,
+            location: None,
             evidence: Default::default(),
             details: DeviceDetails {
                 routes: crate::routes::parse_routes(routes),

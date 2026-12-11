@@ -360,15 +360,15 @@ pub struct Answer {
     pub more: Option<String>,
 }
 
-struct Dev<'a> {
-    name: String,
-    d: &'a DeviceIn,
+pub(crate) struct Dev<'a> {
+    pub(crate) name: String,
+    pub(crate) d: &'a DeviceIn,
 }
 
-struct Ctx<'a> {
+pub(crate) struct Ctx<'a> {
     run: &'a Run<'a>,
     at_kind: AtKind,
-    devs: Vec<Dev<'a>>,
+    pub(crate) devs: Vec<Dev<'a>>,
     adapted: Adapted,
 }
 
@@ -390,7 +390,7 @@ fn likest(asked: &str, all: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 impl<'a> Ctx<'a> {
-    fn new(run: &'a Run<'a>) -> Ctx<'a> {
+    pub(crate) fn new(run: &'a Run<'a>) -> Ctx<'a> {
         let devs = run
             .devices
             .iter()
@@ -508,7 +508,11 @@ impl<'a> Ctx<'a> {
 
     /// The adapted rows of `table` on `dev`, each with the cites of the
     /// run's rows it was read from.
-    fn adapted_rows(&self, dev: &Dev, table: &str) -> Vec<(&BTreeMap<String, String>, Vec<Cite>)> {
+    pub(crate) fn adapted_rows(
+        &self,
+        dev: &Dev,
+        table: &str,
+    ) -> Vec<(&BTreeMap<String, String>, Vec<Cite>)> {
         let rows = self
             .adapted
             .now
@@ -582,14 +586,14 @@ fn fact(device: &str, says: String, fields: &[(&str, &str)], cites: Vec<Cite>) -
 /// (an LLDP or CDP neighbour on it, or on a member of the bundle it is),
 /// or onwards (a trunk). `None` for a port that leads nowhere the run knows
 /// of: the likeliest place for a thing to be plugged in.
-struct Ports {
+pub(crate) struct Ports {
     neighbours: BTreeMap<String, String>,
     trunks: BTreeSet<String>,
     bundle_of: BTreeMap<String, String>,
 }
 
 impl Ports {
-    fn of(ctx: &Ctx, dev: &Dev) -> Ports {
+    pub(crate) fn of(ctx: &Ctx, dev: &Dev) -> Ports {
         let mut neighbours = BTreeMap::new();
         for r in dev.d.rows("neighbor") {
             if let (Some(l), Some(rem)) = (r.get("local_if"), r.get("rem_sysname")) {
@@ -623,7 +627,7 @@ impl Ports {
         }
     }
 
-    fn leads(&self, port: &str) -> Option<String> {
+    pub(crate) fn leads(&self, port: &str) -> Option<String> {
         let p = canon_port(port);
         if let Some(rem) = self.neighbours.get(&p) {
             return Some(format!("{rem} is an LLDP or CDP neighbour on it"));
@@ -652,7 +656,7 @@ impl Ports {
 }
 
 /// Not a port a thing is plugged into: the switch itself.
-fn not_a_port(port: &str) -> bool {
+pub(crate) fn not_a_port(port: &str) -> bool {
     matches!(
         port.trim().to_ascii_lowercase().as_str(),
         "" | "cpu" | "router" | "switch" | "drop" | "sup-eth1" | "self"

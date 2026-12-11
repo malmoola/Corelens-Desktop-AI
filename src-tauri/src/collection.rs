@@ -51,8 +51,9 @@ fn db_err(e: impl std::fmt::Display) -> String {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CollectionInput {
     pub project_id: String,
-    /// Addresses or hostnames, one per line or comma-separated. No ranges:
-    /// a collection is pointed at devices, a crawl finds them.
+    /// Addresses, hostnames or ranges up to a /20, one per line or
+    /// comma-separated. A range is swept for the login port when the run
+    /// starts, and the addresses that answer are collected in its place.
     pub targets: String,
     pub port: u16,
     /// A catalog `os` to skip the fingerprint, when known.
@@ -144,6 +145,118 @@ pub struct CollectionInput {
     /// dialled before its first login (at most 3); absent, none.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// A jump server the devices (or those it names) are reached through,
+    /// by an SSH tunnel it opens: for an estate that allows device logins
+    /// only from it. Its login is a saved one of its own.
+    #[serde(default)]
+    pub jump_server: Option<JumpServerInput>,
+}
+
+/// A run's jump server, as the form gives it: where it is, the saved SSH
+/// login that is its own (by vault id), and which devices are reached
+/// through it.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JumpServerInput {
+    /// Its address or host name.
+    pub host: String,
+    /// Its SSH port; absent, 22.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// The saved SSH login it is logged in to with.
+    pub credential_id: String,
+    /// The devices reached through it: subnets, addresses and host names,
+    /// separated by commas or spaces. Empty, every device of the run.
+    #[serde(default)]
+    pub reach: String,
+}
+
+/// A run's jump server, opened: its login read from the vault and its
+/// reach parsed.
+struct JumpServer {
+    host: String,
+    port: u16,
+    login: Auth,
+    reach: corelens_collect::follow::JumpReach,
+}
+
+impl JumpServer {
+    /// Whether Corelens has no key for the jump server yet.
+    fn key_unknown(
+        &self,
+        host_keys: &std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>,
+    ) -> bool {
+        host_keys
+            .lock()
+            .map(|k| k.known(&self.host, self.port).is_none())
+            .unwrap_or(true)
+    }
+
+    /// What a session through it holds while its key is not known.
+    fn hold_key(&self) -> String {
+        jump_hold_key(&self.host, self.port)
+    }
+
+    /// The jump server as the first device a session goes through, with
+    /// the key the store remembers for it now.
+    fn hop(
+        &self,
+        host_keys: &std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>,
+    ) -> corelens_collect::run::ViaHop {
+        corelens_collect::run::ViaHop::jump_server(
+            self.host.clone(),
+            self.port,
+            host_keys
+                .lock()
+                .ok()
+                .and_then(|k| k.known(&self.host, self.port)),
+            self.login.clone(),
+        )
+    }
+}
+
+/// A run's jump server, checked and opened before anything starts: the
+/// switch that lets the Rust session engine be used (only it opens the
+/// tunnel), its address, its reach, and its own saved login, whose use is
+/// noted and whose secrets join those redacted from what is kept.
+fn open_jump_server(
+    state: &AppState,
+    project_id: &str,
+    input: &JumpServerInput,
+    switch: corelens_collect::engine::Switch,
+    secrets: &mut Vec<String>,
+) -> CmdResult<JumpServer> {
+    crate::session_shadow::switch_allows(switch, "Reaching devices through a jump server")?;
+    let host = input.host.trim();
+    if host.is_empty()
+        || host.len() > 255
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err("The jump server's address is not an address or a host name.".into());
+    }
+    let reach = corelens_collect::follow::JumpReach::parse(&input.reach)
+        .map_err(|e| format!("Reached through the jump server: {e}"))?;
+    let id = input.credential_id.trim();
+    if id.is_empty() {
+        return Err("The jump server needs a saved login of its own.".into());
+    }
+    let c = crate::vault_commands::ssh_credentials(state, id)?;
+    crate::vault_commands::note_use(
+        state,
+        Some(project_id),
+        id,
+        "Collection (jump server)",
+        host,
+    );
+    secrets.extend(c.secrets());
+    Ok(JumpServer {
+        host: host.to_string(),
+        port: input.port.filter(|p| *p != 0).unwrap_or(22),
+        login: auth_of(&c),
+        reach,
+    })
 }
 
 /// The session engine a run asked for, for every device on it.
@@ -217,6 +330,8 @@ pub struct RunScope {
     pub scan_subnets: Vec<String>,
     pub legacy_ssh_hosts: Vec<String>,
     pub bindings: Vec<crate::discovery::BindingInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump_server: Option<JumpServerInput>,
 }
 
 impl RunScope {
@@ -241,6 +356,7 @@ impl RunScope {
             scan_subnets: input.scan_subnets.clone(),
             legacy_ssh_hosts: input.legacy_ssh_hosts.clone(),
             bindings: input.bindings.clone(),
+            jump_server: input.jump_server.clone(),
         }
     }
 }
@@ -729,6 +845,17 @@ pub(crate) fn logins_for(
         offer(None, login.clone());
     }
     out
+}
+
+/// Whether a device's SNMP fallback and its own API may be tried straight
+/// from this machine: not for a device reached only through a jump server,
+/// whose FMC (named by the person, and not the device) is still asked.
+fn direct_reads(target: &Target, run: &DeviceRun, catalogs: &[Catalog]) -> (bool, bool) {
+    let behind_jump = target.via.first().is_some_and(|v| v.is_jump_server());
+    (
+        !behind_jump,
+        !behind_jump || !corelens_collect::api::calls_the_device(run, catalogs),
+    )
 }
 
 fn snmp_eligible(run: &DeviceRun) -> bool {
@@ -1294,6 +1421,117 @@ fn split_targets(text: &str) -> Vec<String> {
     out
 }
 
+/// The ranges among a run's targets, each once, held to what the classic
+/// crawler takes as a range seed: up to a /20. One larger, or one that is
+/// no range, refuses the run with the reason, before anything is dialled.
+fn target_ranges(targets: &[String]) -> Result<Vec<corelens_probe::sweep::Cidr>, String> {
+    use corelens_discover::seeds::{parse_seeds, Seed};
+    let named: Vec<&str> = targets
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.contains('/'))
+        .collect();
+    let (seeds, skipped) = parse_seeds(&named.join(" "));
+    if let Some(s) = skipped.first() {
+        return Err(format!("{}: {}.", s.seed, s.reason));
+    }
+    let mut out: Vec<corelens_probe::sweep::Cidr> = Vec::new();
+    for seed in seeds {
+        if let Seed::Range(c) = seed {
+            if !out
+                .iter()
+                .any(|o| o.network() == c.network() && o.prefix() == c.prefix())
+            {
+                out.push(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The key a range's sweep is reported under.
+fn range_key(text: &str) -> Option<String> {
+    corelens_probe::sweep::parse_cidr(text.trim())
+        .ok()
+        .map(|c| format!("{}/{}", c.network(), c.prefix()))
+}
+
+/// The seeds a run dials: its targets in the order named, each range
+/// replaced by the addresses in it that answered on the login port.
+fn seeds_from_ranges(
+    targets: &[String],
+    scans: &[corelens_discover::subnetscan::SubnetScan],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in targets {
+        let found: Vec<String> = if t.contains('/') {
+            range_key(t)
+                .and_then(|key| scans.iter().find(|s| s.subnet == key))
+                .map(|s| s.answered.clone())
+                .unwrap_or_default()
+        } else {
+            vec![t.clone()]
+        };
+        for a in found {
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
+/// One sweep per login port, as one per range: what answered on any of
+/// the ports, in address order, each address once.
+fn merge_scans(
+    each: Vec<Vec<corelens_discover::subnetscan::SubnetScan>>,
+) -> Vec<corelens_discover::subnetscan::SubnetScan> {
+    let mut out: Vec<corelens_discover::subnetscan::SubnetScan> = Vec::new();
+    for scan in each.into_iter().flatten() {
+        match out.iter_mut().find(|s| s.subnet == scan.subnet) {
+            Some(s) => {
+                s.tried = s.tried.max(scan.tried);
+                for a in scan.answered {
+                    if !s.answered.contains(&a) {
+                        s.answered.push(a);
+                    }
+                }
+            }
+            None => out.push(scan),
+        }
+    }
+    for s in &mut out {
+        s.answered
+            .sort_by_key(|a| a.parse::<std::net::Ipv4Addr>().map(u32::from).ok());
+    }
+    out
+}
+
+/// Hop 0 of a run's topology: the seeds as typed, a range standing for
+/// the devices collected inside it.
+fn seed_hosts(seed: &str, collected: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in split_targets(seed) {
+        if !t.contains('/') {
+            out.push(t);
+            continue;
+        }
+        let Ok(c) = corelens_probe::sweep::parse_cidr(&t) else {
+            continue;
+        };
+        for host in collected {
+            if host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| c.contains(ip))
+                && !out.contains(host)
+            {
+                out.push(host.clone());
+            }
+        }
+    }
+    out
+}
+
 // -------------------------------------------------------------- commands
 
 /// How many devices a collection runs at once, each on a sidecar of its own,
@@ -1374,6 +1612,8 @@ struct Collecting<'a> {
     auth: &'a Auth,
     more_logins: &'a [Auth],
     host_keys: &'a std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+    /// The jump server the devices it reaches are collected through.
+    jump: Option<&'a JumpServer>,
     hop_through: bool,
     following: bool,
     port: u16,
@@ -1404,11 +1644,24 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             &self.reached,
             self.hop_through,
         );
+        // While the jump server's key is not known, a device that may go
+        // through it waits for the one session already doing so.
+        let jump_unknown = self.jump.filter(|j| j.key_unknown(self.host_keys));
         let Some((host, hop)) = self.frontier.next_device_where(|h| {
+            let mut via = via_hosts(hop_through, found_by, reached, h);
+            if let Some(j) = jump_unknown.filter(|j| {
+                j.reach.covers(h)
+                    || found_by
+                        .get(h)
+                        .and_then(|parent| reached.get(parent))
+                        .is_some_and(|(chain, _)| chain.first().is_some_and(|v| v.is_jump_server()))
+            }) {
+                via.push(j.hold_key());
+            }
             in_flight.is_free(&corelens_collect::follow::InFlight::hold_for(
                 h,
                 said.get(h).and_then(|s| s.name.as_deref()),
-                &via_hosts(hop_through, found_by, reached, h),
+                &via,
             ))
         }) else {
             return Next::Wait;
@@ -1466,6 +1719,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
                             .ok()
                             .and_then(|k| k.known(parent, self.port)),
                         hop_command,
+                        jump_login: None,
                     });
                     Some(via)
                 })
@@ -1473,6 +1727,21 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         } else {
             Vec::new()
         };
+        // A device the jump server reaches, and not through a device
+        // found from here, goes through the jump server's tunnel. A chain
+        // that starts at the jump server takes the key remembered for it now.
+        let mut via = match self
+            .jump
+            .filter(|j| via.is_empty() && j.reach.covers(&host))
+        {
+            Some(j) => vec![j.hop(self.host_keys)],
+            None => via,
+        };
+        if let (Some(first), Some(j)) = (via.first_mut(), self.jump) {
+            if first.is_jump_server() {
+                *first = j.hop(self.host_keys);
+            }
+        }
         // The hint and the role override are for what the operator named, not what was followed.
         let target = Target {
             host: host.clone(),
@@ -1488,11 +1757,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             .take(corelens_collect::follow::InFlight::hold_for(
                 &host,
                 known.name.as_deref(),
-                &target
-                    .via
-                    .iter()
-                    .map(|v| v.host.clone())
-                    .collect::<Vec<_>>(),
+                &held_via(&target.via),
             ));
         self.flying += 1;
         Next::Job(CollectJob {
@@ -1534,6 +1799,26 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             run.log.push(format!(
                 "host key seen for the first time and now remembered: {key}"
             ));
+        }
+        if let (true, Some(key), Some(jump)) = (
+            run.jump_host_key_first_seen,
+            run.jump_host_key.clone(),
+            job.target.via.first().filter(|v| v.is_jump_server()),
+        ) {
+            match remember_jump_key(self.host_keys, jump, &key) {
+                Ok(true) => {
+                    crate::discovery::persist_host_keys_to(self.state, self.host_keys);
+                    run.log.push(format!(
+                        "the jump server {}'s host key seen for the first time and now remembered: {key}",
+                        jump.host
+                    ));
+                }
+                Ok(false) => {}
+                Err(remembered) => run.log.push(format!(
+                    "warning: the jump server {} showed this session the host key {key}, but another session was shown {remembered}, which is the one kept",
+                    jump.host
+                )),
+            }
         }
         let commands =
             match persist_device(self.state, self.run_id, &run, self.diagnostic, self.secrets) {
@@ -1610,11 +1895,74 @@ fn via_hosts(
     if corelens_collect::run::hop_dialect_for_os(os).is_none() {
         return Vec::new();
     }
-    chain
-        .iter()
+    let mut hosts = typed_on(chain);
+    hosts.push(parent.clone());
+    hosts
+}
+
+/// The devices typed on in `via`, each of which takes one session at a time.
+fn typed_on(via: &[corelens_collect::run::ViaHop]) -> Vec<String> {
+    via.iter()
+        .filter(|v| !v.is_jump_server())
         .map(|v| v.host.clone())
-        .chain(std::iter::once(parent.clone()))
         .collect()
+}
+
+/// The devices a session through `via` holds while it runs: each device
+/// typed on, which takes one session at a time. A jump server carries a
+/// tunnel for every device behind it at once, so it is held only while
+/// Corelens has no key for it: the one session that takes its key on first
+/// sight runs alone, and every later one checks the jump server against it.
+fn held_via(via: &[corelens_collect::run::ViaHop]) -> Vec<String> {
+    let mut held = typed_on(via);
+    held.extend(
+        via.iter()
+            .filter(|v| v.is_jump_server() && v.known_host_key.is_none())
+            .map(|v| jump_hold_key(&v.host, v.port)),
+    );
+    held
+}
+
+/// A later login's run, `again`, keeps the jump server's key an earlier
+/// login's session took on first sight as still the run's to remember:
+/// the later session was given that key to check against, so it did not
+/// see it for the first time itself.
+fn carry_jump_key(earlier: &DeviceRun, again: &mut DeviceRun) {
+    if earlier.jump_host_key_first_seen && !again.jump_host_key_first_seen {
+        again.jump_host_key_first_seen = true;
+        if again.jump_host_key.is_none() {
+            again.jump_host_key = earlier.jump_host_key.clone();
+        }
+    }
+}
+
+/// What a session holds of a jump server whose key is not known yet: apart
+/// from the address it holds as a device, should it be one of the run's.
+fn jump_hold_key(host: &str, port: u16) -> String {
+    format!("jump server {host}:{port}")
+}
+
+/// The jump server's key a session was shown when Corelens had none for
+/// it, remembered: `Ok(true)` when it is new, `Ok(false)` when the store
+/// already holds that key, and the key the store holds when it holds
+/// another, which is kept and never overwritten.
+fn remember_jump_key(
+    host_keys: &std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>,
+    jump: &corelens_collect::run::ViaHop,
+    key: &str,
+) -> Result<bool, String> {
+    use corelens_discover::hostkeys::HostKeyVerdict;
+    let Ok(mut k) = host_keys.lock() else {
+        return Ok(false);
+    };
+    match k.check(&jump.host, jump.port, key) {
+        HostKeyVerdict::New => {
+            k.remember(&jump.host, jump.port, key);
+            Ok(true)
+        }
+        HostKeyVerdict::Known => Ok(false),
+        HostKeyVerdict::Changed { remembered } => Err(remembered),
+    }
 }
 
 /// Everything a collection needs once it has been checked and its run
@@ -1635,6 +1983,8 @@ struct RunPlan {
     api_login: Option<corelens_collect::api::ApiLogin>,
     fmc_host: Option<String>,
     snmp_auth: Option<corelens_discover::snmp::SnmpAuth>,
+    /// The jump server devices are reached through, if the run has one.
+    jump: Option<JumpServer>,
     catalogs: Vec<Catalog>,
     options: RunOptions,
     /// How many devices at once the run asked for; `at_once_for` holds it
@@ -1685,6 +2035,8 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "snmpFallback": plan.snmp_auth.is_some(),
         "following": plan.following,
         "scanSubnets": plan.scan_subnets.len(),
+        // Ranges among the targets, swept for the login port first.
+        "targetRanges": target_ranges(&plan.targets).map_or(0, |r| r.len()),
         "planOnly": plan.options.plan_only,
         // Every device logged in to a second time, by the other engine.
         "sessionShadow": plan.session_shadow.is_some(),
@@ -1702,6 +2054,8 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "secondFactor": plan.options.login_gate.is_some(),
         "deviceBudgetSecs": plan.options.device_budget.map(|b| b.as_secs()),
         "retries": plan.options.retries,
+        // The jump server devices were reached through, by address only.
+        "jumpServer": plan.jump.as_ref().map(|j| format!("{}:{}", j.host, j.port)),
     });
     if let Err(e) = crate::device_ledger::started(
         state,
@@ -1747,6 +2101,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         api_login,
         fmc_host,
         snmp_auth,
+        jump,
         catalogs,
         options,
         at_once,
@@ -1767,6 +2122,25 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // Settings (with the switch on), CORELENS_SESSION_ENGINE=rust or the
     // run's own engine for every device moved it.
     let location = corelens_collect::engine::EngineLocation::with_choice(location, engines);
+    // The ranges among the targets, checked again as `start_collection`
+    // checked them; a run that cannot use them dials nothing.
+    let ranges = match target_ranges(&targets) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Ok(conn) = state.db.lock() {
+                let _ = cdb::finish_run(&conn, &run_id2, "failed");
+            }
+            send(CollectionEvent::Failed {
+                run_id: run_id2.clone(),
+                error: e,
+            });
+            return RunEnded {
+                status: "failed",
+                devices: 0,
+                failed: 0,
+            };
+        }
+    };
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
     let first = match location.start().await {
@@ -1785,6 +2159,51 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 failed: 0,
             };
         }
+    };
+    // A range among the targets is swept for the login port before the
+    // first device is dialled; what answers stands where the range was
+    // named, as seeds of hop 0. A range is named, so the subnet limit does
+    // not hold its answers back, as it does not hold back an address named.
+    let targets = if ranges.is_empty() {
+        targets
+    } else {
+        // The ports its devices are logged in on: telnet's alone, for a
+        // run over telnet, and SSH's and telnet's when telnet follows SSH.
+        let ports = transport.login_ports(port);
+        progress.set(
+            format!(
+                "Sweeping the targets' ranges for port {}",
+                ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
+            0,
+            None,
+        );
+        let mut each = Vec::new();
+        for p in &ports {
+            each.push(
+                corelens_discover::subnetscan::sweep_login_port(
+                    &ranges,
+                    *p,
+                    corelens_discover::subnetscan::SCAN_TIMEOUT,
+                    &token,
+                )
+                .await,
+            );
+        }
+        let scans = merge_scans(each);
+        for scan in &scans {
+            send(CollectionEvent::Scanned {
+                run_id: run_id2.clone(),
+                subnet: scan.subnet.clone(),
+                tried: scan.tried,
+                answered: scan.answered.len(),
+            });
+        }
+        seeds_from_ranges(&targets, &scans)
     };
     let at_once = at_once_for(at_once, location.is_rust(), session_shadow.is_some());
     let mut slots = vec![corelens_collect::collector::EngineSlot::started(
@@ -1815,6 +2234,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         auth: &auth,
         more_logins: &more_logins,
         host_keys: &host_keys,
+        jump: jump.as_ref(),
         hop_through,
         following,
         port,
@@ -1958,8 +2378,11 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                             host,
                         );
                     }
+                    // The jump server checked against the key the refused
+                    // login's session was shown, not taken again on sight.
+                    let target = job.target.with_jump_key(run.jump_host_key.as_deref());
                     let Some(mut again) = slot
-                        .collect(catalogs, &job.target, &login.auth, &later, &sink, token)
+                        .collect(catalogs, &target, &login.auth, &later, &sink, token)
                         .await
                     else {
                         return (
@@ -1976,6 +2399,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         format!("the previous login was refused; this is login {}", nth + 2),
                     );
                     let accepted = again.failure.as_deref() != Some("auth");
+                    carry_jump_key(&run, &mut again);
                     run = again;
                     used = nth + 1;
                     if accepted {
@@ -1996,7 +2420,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             // The Rust session engine says so in the device's log, and
             // whether its session for this OS has met a real device.
             if let Some(os) = run.os.clone() {
-                if slot.engine_for(&os) == corelens_collect::engine::Kind::Rust {
+                if slot.engine_for(&os, &job.target.via) == corelens_collect::engine::Kind::Rust {
                     let met = catalogs
                         .iter()
                         .find(|c| c.os == os)
@@ -2062,11 +2486,34 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             // Stop ends the SNMP and REST phases at once as well.
             let stopped = {
                 let rest = async {
+                    // A preview of the plan stops at the plan: nothing is
+                    // read over SNMP in place of SSH, and no API is asked.
+                    if options.plan_only {
+                        return;
+                    }
                     // A rule's SNMP login for this device before the run's.
                     let bound_snmp = rules_for(rules, &job.known, host)
                         .into_iter()
                         .find_map(|r| r.binding.snmp.as_ref().map(|a| (&r.credential_id, a)));
                     let snmp_here = bound_snmp.map(|(_, a)| a).or(snmp_auth.as_ref());
+                    // A device reached only through a jump server is read
+                    // through its tunnel or not at all: neither SNMP nor its
+                    // own API is tried straight from this machine.
+                    let (snmp_from_here, api_from_here) = direct_reads(&job.target, &run, catalogs);
+                    if snmp_here.is_some() && snmp_eligible(&run) && !snmp_from_here {
+                        run.log.push(
+                            "reached only through the jump server: the SNMP fallback was not tried from this machine"
+                                .into(),
+                        );
+                    }
+                    if api_login.is_some() && !api_from_here {
+                        run.log.push(
+                            "reached only through the jump server: its API was not called from this machine"
+                                .into(),
+                        );
+                    }
+                    let snmp_here = snmp_here.filter(|_| snmp_from_here);
+                    let api_login = api_login.as_ref().filter(|_| api_from_here);
                     if let (Some(snmp), true) = (snmp_here, snmp_eligible(&run)) {
                         if let Some((id, _)) = bound_snmp {
                             crate::vault_commands::note_use(
@@ -2260,11 +2707,10 @@ pub async fn start_collection(
     if targets.len() > 500 {
         return Err("A collection takes at most 500 devices at a time.".into());
     }
-    // The collector visits a few devices at a time, so a range would be
-    // hundreds of timeouts in a row.
-    if let Some(range) = targets.iter().find(|t| t.contains('/')) {
-        return Err(format!("{range} is a range; the collector takes device addresses. Sweep the range first (Ping sweep), or choose the classic crawler."));
-    }
+    // A range is not dialled address by address: when the run starts it is
+    // swept for the login port, and what answers takes its place among the
+    // seeds. Checked here, so one too large is refused before anything starts.
+    let ranges = target_ranges(&targets)?;
     let project_id = input.project_id.trim().to_string();
     if project_id.is_empty() {
         return Err("A collection belongs to a project; open one first.".into());
@@ -2323,6 +2769,14 @@ pub async fn start_collection(
         input.credential_id.as_deref(),
     ) {
         if !crate::vault_commands::credential_exists(&state, id) {
+            continue;
+        }
+        // The jump server's own login is never offered to a device in turn.
+        if input
+            .jump_server
+            .as_ref()
+            .is_some_and(|j| j.credential_id.trim() == id.as_str())
+        {
             continue;
         }
         let c = crate::vault_commands::ssh_credentials(&state, id)?;
@@ -2441,6 +2895,19 @@ pub async fn start_collection(
     if input.session_shadow && !input.plan_only {
         crate::session_shadow::switch_allows(switch, "Comparing the session engines")?;
     }
+    // The jump server: only the Rust session engine opens its tunnel, so
+    // it needs the switch; its login is its own saved one, redacted from
+    // what is kept as every other login is.
+    let jump = match &input.jump_server {
+        None => None,
+        Some(j) => Some(open_jump_server(
+            &state,
+            &project_id,
+            j,
+            switch,
+            &mut secrets,
+        )?),
+    };
     let session_shadow =
         (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
@@ -2481,11 +2948,17 @@ pub async fn start_collection(
     }
     // What each host refused last time is not asked again, unless
     // the operator ticked "ask everything again".
-    let known_unsupported = if input.ask_again {
+    // And each host's OS, as its last run identified it, is opened as
+    // that without a fingerprint session first; "ask everything again"
+    // identifies every device afresh too.
+    let (known_unsupported, remembered_os) = if input.ask_again {
         Default::default()
     } else {
         let conn = state.db.lock().map_err(db_err)?;
-        cdb::unsupported_by_host(&conn, &project_id).map_err(db_err)?
+        (
+            cdb::unsupported_by_host(&conn, &project_id).map_err(db_err)?,
+            cdb::last_os_by_host(&conn, &project_id).map_err(db_err)?,
+        )
     };
     let options = RunOptions {
         connect_ms: input.connect_timeout_secs.unwrap_or(8).clamp(1, 120) * 1000,
@@ -2496,6 +2969,7 @@ pub async fn start_collection(
         engine: Some(rust_engine(&app)?),
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
+        remembered_os,
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
         // A push factor: one login waits on a person at a time.
@@ -2532,11 +3006,11 @@ pub async fn start_collection(
                 .collect::<Result<Vec<_>, _>>()?,
             follow_anywhere: f.follow_anywhere,
         },
-        // A scan adds devices of its own, so it lifts the "targets
-        // alone" count to the panel's device limit.
+        // A scan, or a range among the targets, adds devices of its own,
+        // so it lifts the "targets alone" count to the panel's device limit.
         None => corelens_collect::follow::Limits {
             max_hops: 0,
-            max_devices: if scan_subnets.is_empty() {
+            max_devices: if scan_subnets.is_empty() && ranges.is_empty() {
                 targets.len()
             } else {
                 500
@@ -2575,6 +3049,7 @@ pub async fn start_collection(
         api_login,
         fmc_host,
         snmp_auth,
+        jump,
         catalogs,
         options,
         at_once: input.at_once,
@@ -3225,6 +3700,7 @@ mod tests {
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
+            jump: None,
             catalogs: Vec::new(),
             options: RunOptions::default(),
             // An interpreter that is not there: reaching it would fail the
@@ -3343,6 +3819,7 @@ mod tests {
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
+            jump: None,
             catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
             options: RunOptions {
                 engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
@@ -3552,6 +4029,7 @@ mod tests {
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
+            jump: None,
             catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
             options: RunOptions {
                 engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
@@ -3661,6 +4139,270 @@ mod tests {
         }
     }
 
+    /// A preview of the plan logs in, recognises and plans, and stops: a
+    /// device whose SSH session did not open is not read over SNMP instead,
+    /// and no API is asked, though the run was given both logins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plan_preview_reads_nothing_over_snmp_or_an_api() {
+        use std::sync::Mutex;
+        let Some(location) = dev_sidecar() else {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
+        };
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-preview",
+            "p1",
+            "127.31.1.99",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let mut plan = campus_plan(
+            &state,
+            location,
+            sim.port(),
+            "run-preview",
+            Some(1),
+            &ticket,
+        );
+        // Nothing listens on this address, so its SSH session does not open.
+        plan.targets = vec!["127.31.1.99".into()];
+        plan.options.plan_only = true;
+        plan.snmp_auth = Some(corelens_discover::snmp::SnmpAuth::V2c {
+            community: "not-a-real-community".into(),
+        });
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let devices = cdb::list_devices(&state.db.lock().unwrap(), "run-preview").unwrap();
+        assert_eq!(devices.len(), 1, "{devices:?}");
+        assert!(devices[0].failure.is_some(), "{devices:?}");
+        assert!(
+            !devices[0].log.iter().any(|l| l.contains("SNMP")),
+            "{:?}",
+            devices[0].log
+        );
+    }
+
+    /// A range among the targets is swept for the login port before any
+    /// device is dialled, and the addresses that answer are seeds in its
+    /// place, in the order the targets were named: collected first here,
+    /// before the address named after it. The silent addresses of the
+    /// range are never dialled. A subnet limit that leaves the range out
+    /// does not hold its answers back, since the range was named, as an
+    /// address named outside the limit is still dialled.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_range_among_the_targets_is_swept_and_what_answers_is_collected_in_its_place() {
+        use std::sync::Mutex;
+        let Some(location) = dev_sidecar() else {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
+        };
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-range",
+            "p1",
+            "127.31.1.0/28, 127.31.1.21",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let mut plan = campus_plan(&state, location, sim.port(), "run-range", Some(1), &ticket);
+        // 127.31.1.1 to .14: the two cores and two distribution switches
+        // answer; the other ten addresses have nothing listening.
+        plan.targets = vec!["127.31.1.0/28".into(), "127.31.1.21".into()];
+        plan.limits.subnets = vec![corelens_collect::follow::parse_subnet("192.0.2.0/24").unwrap()];
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let events = events.into_inner().unwrap();
+        let finished = events.iter().find_map(|ev| match ev {
+            CollectionEvent::Finished {
+                devices,
+                failed,
+                cancelled,
+                ..
+            } => Some((*devices, *failed, *cancelled)),
+            _ => None,
+        });
+        assert_eq!(
+            finished,
+            Some((5, 0, false)),
+            "{}",
+            serde_json::to_string(&events).unwrap_or_default()
+        );
+        let swept: Vec<(String, u32, usize)> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                CollectionEvent::Scanned {
+                    subnet,
+                    tried,
+                    answered,
+                    ..
+                } => Some((subnet.clone(), *tried, *answered)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(swept, vec![("127.31.1.0/28".to_string(), 14, 4)]);
+        let (_, order) = in_flight_of(&events);
+        assert_eq!(
+            order,
+            [
+                "127.31.1.1",
+                "127.31.1.2",
+                "127.31.1.11",
+                "127.31.1.12",
+                "127.31.1.21"
+            ],
+            "the range's answers in its place, then the address named after it"
+        );
+        // Nothing was logged in to on an address that did not answer, and
+        // the two access switches outside the range and unnamed were left alone.
+        let logins = sim.ssh_logins();
+        for name in ["ACC-2", "ACC-3"] {
+            assert!(!logins.iter().any(|n| n == name), "{name}: {logins:?}");
+        }
+        for name in ["CORE-1", "CORE-2", "DIST-1", "DIST-2", "ACC-1"] {
+            assert!(logins.iter().any(|n| n == name), "{name}: {logins:?}");
+        }
+        // The topology's hop 0 is the range's answers and the address.
+        let built = store_topology(&state.db.lock().unwrap(), "run-range", None).unwrap();
+        let mut first: Vec<&str> = built
+            .devices
+            .iter()
+            .filter(|d| d.hops == 0)
+            .map(|d| d.hostname.as_str())
+            .collect();
+        first.sort_unstable();
+        assert_eq!(first, ["ACC-1", "CORE-1", "CORE-2", "DIST-1", "DIST-2"]);
+    }
+
+    /// A range among the targets is taken as the classic crawler takes a
+    /// range seed: up to a /20, refused beyond it or when it is no range,
+    /// each range once.
+    #[test]
+    fn a_target_range_is_held_to_a_slash_20() {
+        let ranges =
+            |t: &[&str]| target_ranges(&t.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let got = ranges(&[
+            "192.0.2.1",
+            "198.51.100.0/20",
+            "192.0.2.0/24",
+            "192.0.2.0/24",
+        ])
+        .unwrap();
+        assert_eq!(
+            got.iter()
+                .map(|c| format!("{}/{}", c.network(), c.prefix()))
+                .collect::<Vec<_>>(),
+            ["198.51.96.0/20", "192.0.2.0/24"]
+        );
+        let e = ranges(&["198.51.100.0/19"]).unwrap_err();
+        assert!(
+            e.contains("198.51.100.0/19") && e.contains("larger than a /20"),
+            "{e}"
+        );
+        let e = ranges(&["192.0.2.0/33"]).unwrap_err();
+        assert!(e.starts_with("192.0.2.0/33"), "{e}");
+        assert!(ranges(&["192.0.2.1", "core-sw1.example.test"])
+            .unwrap()
+            .is_empty());
+    }
+
+    /// The seeds a run dials: each range replaced, where it was named, by
+    /// the addresses in it that answered; a range nothing answered in
+    /// leaves nothing behind.
+    /// A range is swept on the ports its devices are logged in on: over
+    /// telnet, telnet's; with telnet after SSH, both, and a device that
+    /// answered on either is one seed, in address order.
+    #[test]
+    fn a_range_is_swept_on_the_ports_the_run_logs_in_on() {
+        use corelens_collect::run::Transport;
+        assert_eq!(Transport::Ssh.login_ports(22), [22]);
+        assert_eq!(Transport::Telnet.login_ports(22), [23]);
+        assert_eq!(Transport::SshThenTelnet.login_ports(22), [22, 23]);
+        assert_eq!(Transport::Telnet.login_ports(2222), [2222]);
+        assert_eq!(Transport::SshThenTelnet.login_ports(2222), [2222]);
+        let scan = |subnet: &str, tried: u32, answered: &[&str]| {
+            corelens_discover::subnetscan::SubnetScan {
+                subnet: subnet.into(),
+                tried,
+                answered: answered.iter().map(|a| a.to_string()).collect(),
+            }
+        };
+        let merged = merge_scans(vec![
+            vec![
+                scan("198.51.100.0/29", 6, &["198.51.100.2", "198.51.100.5"]),
+                scan("192.0.2.0/30", 2, &[]),
+            ],
+            vec![
+                scan("198.51.100.0/29", 6, &["198.51.100.3", "198.51.100.5"]),
+                scan("192.0.2.0/30", 2, &["192.0.2.1"]),
+            ],
+        ]);
+        let got: Vec<(String, u32, Vec<String>)> = merged
+            .into_iter()
+            .map(|s| (s.subnet, s.tried, s.answered))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "198.51.100.0/29".to_string(),
+                    6,
+                    vec![
+                        "198.51.100.2".to_string(),
+                        "198.51.100.3".to_string(),
+                        "198.51.100.5".to_string()
+                    ]
+                ),
+                ("192.0.2.0/30".to_string(), 2, vec!["192.0.2.1".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_is_replaced_by_its_answers_where_it_was_named() {
+        let targets: Vec<String> = ["192.0.2.9", "198.51.100.0/29", "192.0.2.0/30", "192.0.2.1"]
+            .map(String::from)
+            .to_vec();
+        let scans = vec![
+            corelens_discover::subnetscan::SubnetScan {
+                subnet: "198.51.100.0/29".into(),
+                tried: 6,
+                answered: vec!["198.51.100.2".into(), "198.51.100.5".into()],
+            },
+            corelens_discover::subnetscan::SubnetScan {
+                subnet: "192.0.2.0/30".into(),
+                tried: 2,
+                answered: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            seeds_from_ranges(&targets, &scans),
+            ["192.0.2.9", "198.51.100.2", "198.51.100.5", "192.0.2.1"]
+        );
+        // The topology's hop 0: a range stands for what was collected in it.
+        assert_eq!(
+            seed_hosts(
+                "192.0.2.9, 198.51.100.0/29",
+                &["198.51.100.5".to_string(), "203.0.113.1".to_string()]
+            ),
+            ["192.0.2.9", "198.51.100.5"]
+        );
+    }
+
     /// The devices a session is held against are the chain it would take:
     /// none without hopping, none through a parent of unknown platform or
     /// one with no ssh client, otherwise the parent's own chain and the
@@ -3675,6 +4417,7 @@ mod tests {
             port: 22,
             known_host_key: None,
             hop_command: "ssh x".into(),
+            jump_login: None,
         };
         let found_by: HashMap<String, String> = [
             ("leaf".to_string(), "spine".to_string()),
@@ -3722,6 +4465,244 @@ mod tests {
                 .is_some();
             assert_eq!(named, spelled, "{parent}: held and taken agree");
         }
+    }
+
+    /// A jump server whose key is known carries a tunnel for every device
+    /// behind it at once, so no session is held against it; one whose key
+    /// is not known yet is held by the one session taking it, apart from
+    /// its address as a device. The devices typed on after it are held as
+    /// before. A device found through one reached behind the jump server
+    /// takes that device, the jump server's hold being the run's to add.
+    #[test]
+    fn a_jump_server_is_held_only_until_its_key_is_known() {
+        use corelens_collect::run::ViaHop;
+        use std::collections::HashMap;
+        let jump = |known: Option<&str>| {
+            ViaHop::jump_server(
+                "192.0.2.5",
+                22,
+                known.map(str::to_string),
+                Auth {
+                    username: "jumper".into(),
+                    password: "jump-fixture".into(),
+                    enable: None,
+                    private_key: None,
+                },
+            )
+        };
+        let typed = ViaHop {
+            host: "edge".into(),
+            port: 22,
+            known_host_key: None,
+            hop_command: "ssh x".into(),
+            jump_login: None,
+        };
+        let known = jump(Some("SHA256:fixture"));
+        assert!(held_via(std::slice::from_ref(&known)).is_empty());
+        assert_eq!(held_via(&[known.clone(), typed.clone()]), vec!["edge"]);
+        let unknown = jump(None);
+        assert_eq!(
+            held_via(std::slice::from_ref(&unknown)),
+            vec!["jump server 192.0.2.5:22"]
+        );
+        assert_eq!(
+            held_via(&[unknown.clone(), typed]),
+            vec!["edge", "jump server 192.0.2.5:22"]
+        );
+        let found_by: HashMap<String, String> = [("leaf".to_string(), "spine".to_string())].into();
+        let reached: HashMap<String, (Vec<ViaHop>, Option<String>)> = [(
+            "spine".to_string(),
+            (vec![unknown], Some("cisco_nxos".to_string())),
+        )]
+        .into();
+        assert_eq!(via_hosts(true, &found_by, &reached, "leaf"), vec!["spine"]);
+    }
+
+    /// A device reached only through a jump server is never read straight
+    /// from this machine: no SNMP fallback, and no call to its own API. An
+    /// FTD behind one still has its FMC asked, which is not the device.
+    #[test]
+    fn a_device_behind_a_jump_server_is_never_read_straight_from_here() {
+        use corelens_collect::run::ViaHop;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let catalogs = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap();
+        let behind = Target {
+            host: "198.51.100.9".into(),
+            port: 22,
+            via: vec![ViaHop::jump_server(
+                "192.0.2.5",
+                22,
+                None,
+                Auth {
+                    username: "jumper".into(),
+                    password: "jump-fixture".into(),
+                    enable: None,
+                    private_key: None,
+                },
+            )],
+            ..Default::default()
+        };
+        let direct = Target {
+            host: "198.51.100.9".into(),
+            port: 22,
+            ..Default::default()
+        };
+        let run = |os: &str, version: &str| DeviceRun {
+            host: "198.51.100.9".into(),
+            os: Some(os.into()),
+            version_text: version.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            direct_reads(&direct, &run("fortios", ""), &catalogs),
+            (true, true)
+        );
+        assert_eq!(
+            direct_reads(&behind, &run("fortios", ""), &catalogs),
+            (false, false)
+        );
+        assert_eq!(
+            direct_reads(&behind, &run("panos", ""), &catalogs),
+            (false, false)
+        );
+        assert_eq!(
+            direct_reads(
+                &behind,
+                &run(
+                    "cisco_asa",
+                    "Cisco Firepower Threat Defense for VMware v7.4"
+                ),
+                &catalogs
+            ),
+            (false, true)
+        );
+        assert_eq!(
+            direct_reads(&behind, &run("cisco_ios", ""), &catalogs),
+            (false, true)
+        );
+    }
+
+    /// A login refused after the jump server's key was first seen leaves
+    /// that key for the run to remember, whatever the next login's run says.
+    #[test]
+    fn a_later_login_keeps_the_jump_server_s_first_seen_key() {
+        let earlier = DeviceRun {
+            jump_host_key: Some("SHA256:first".into()),
+            jump_host_key_first_seen: true,
+            ..Default::default()
+        };
+        let mut again = DeviceRun {
+            jump_host_key: Some("SHA256:first".into()),
+            jump_host_key_first_seen: false,
+            ..Default::default()
+        };
+        carry_jump_key(&earlier, &mut again);
+        assert!(again.jump_host_key_first_seen);
+        assert_eq!(again.jump_host_key.as_deref(), Some("SHA256:first"));
+        let mut refused_at_the_jump = DeviceRun::default();
+        carry_jump_key(&earlier, &mut refused_at_the_jump);
+        assert!(refused_at_the_jump.jump_host_key_first_seen);
+        assert_eq!(
+            refused_at_the_jump.jump_host_key.as_deref(),
+            Some("SHA256:first")
+        );
+        let mut known_before = DeviceRun::default();
+        carry_jump_key(&DeviceRun::default(), &mut known_before);
+        assert!(!known_before.jump_host_key_first_seen);
+    }
+
+    /// The jump server's key is remembered when it is new; one another
+    /// session was shown meanwhile is never overwritten, and is named.
+    #[test]
+    fn a_jump_server_s_key_is_never_overwritten_by_another_session_s() {
+        use corelens_collect::run::ViaHop;
+        let jump = ViaHop::jump_server(
+            "192.0.2.5",
+            22,
+            None,
+            Auth {
+                username: "jumper".into(),
+                password: "jump-fixture".into(),
+                enable: None,
+                private_key: None,
+            },
+        );
+        let store = std::sync::Mutex::new(corelens_discover::hostkeys::HostKeyStore::default());
+        assert_eq!(remember_jump_key(&store, &jump, "SHA256:first"), Ok(true));
+        assert_eq!(remember_jump_key(&store, &jump, "SHA256:first"), Ok(false));
+        assert_eq!(
+            remember_jump_key(&store, &jump, "SHA256:other"),
+            Err("SHA256:first".to_string())
+        );
+        assert_eq!(
+            store.lock().unwrap().known("192.0.2.5", 22).as_deref(),
+            Some("SHA256:first")
+        );
+    }
+
+    /// A run's jump server is refused unless the Rust session engine may
+    /// be used, and with a bad address or reach or no login; otherwise its
+    /// own saved login is opened, its port defaults to 22 and its secret
+    /// joins those redacted.
+    #[test]
+    fn a_jump_server_is_checked_before_a_run_starts() {
+        use corelens_collect::engine::Switch;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let given = |host: &str, reach: &str, id: &str| JumpServerInput {
+            host: host.into(),
+            port: None,
+            credential_id: id.into(),
+            reach: reach.into(),
+        };
+        let mut secrets = Vec::new();
+        let off = open_jump_server(
+            &state,
+            "p1",
+            &given("192.0.2.5", "", "cred-1"),
+            Switch::Off,
+            &mut secrets,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            off.contains("jump server") && off.contains("Session engines"),
+            "{off}"
+        );
+        assert!(secrets.is_empty(), "nothing opened while refused");
+        for (input, why) in [
+            (given("", "", "cred-1"), "not an address"),
+            (given("192.0.2.5;x", "", "cred-1"), "not an address"),
+            (
+                given("192.0.2.5", "198.51.100.0/40", "cred-1"),
+                "Reached through",
+            ),
+            (given("192.0.2.5", "", " "), "saved login"),
+        ] {
+            let e = open_jump_server(&state, "p1", &input, Switch::Choose, &mut secrets)
+                .err()
+                .unwrap();
+            assert!(e.contains(why), "{e}");
+        }
+        let jump = open_jump_server(
+            &state,
+            "p1",
+            &given(" 192.0.2.5 ", "198.51.100.0/24", "cred-1"),
+            Switch::Choose,
+            &mut secrets,
+        )
+        .unwrap();
+        assert_eq!((jump.host.as_str(), jump.port), ("192.0.2.5", 22));
+        assert_eq!(jump.login.username, "reader");
+        assert!(!secrets.is_empty() && secrets.contains(&jump.login.password));
+        assert!(jump.reach.covers("198.51.100.20") && !jump.reach.covers("192.0.2.20"));
+        let hop = jump.hop(&std::sync::Mutex::new(
+            corelens_discover::hostkeys::HostKeyStore::from_pairs([(
+                "192.0.2.5:22".to_string(),
+                "SHA256:fixture".to_string(),
+            )]),
+        ));
+        assert!(hop.is_jump_server());
+        assert_eq!(hop.known_host_key.as_deref(), Some("SHA256:fixture"));
     }
 
     /// The number at once is the run's, or four, never below one, and never
@@ -4671,6 +5652,48 @@ mod tests {
                 (None, "branch".into())
             ]
         );
+    }
+
+    /// A seed's logins, in the order the cases the dry run is tested on
+    /// say: what a dry run lists is the order the run offers them in.
+    #[test]
+    fn a_seeds_logins_are_the_order_the_dry_run_lists() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../fixtures/login-order-cases.json")).unwrap();
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let rules: Vec<super::Rule> = cases["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let id = text(&r["credentialId"]);
+                rule(&text(&r["scope"]), &text(&r["value"]), &id, &id)
+            })
+            .collect();
+        let first = auth(&text(&cases["run"]));
+        let more: Vec<_> = cases["more"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| auth(&text(u)))
+            .collect();
+        let all = cases["cases"].as_array().unwrap();
+        assert!(all.len() >= 4);
+        for case in all {
+            let seed = text(&case["seed"]);
+            let offered: Vec<String> =
+                super::logins_for(&rules, &super::Said::default(), &seed, &first, &more)
+                    .into_iter()
+                    .map(|l| l.rule.unwrap_or(l.auth.username))
+                    .collect();
+            let wanted: Vec<String> = case["logins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(text)
+                .collect();
+            assert_eq!(offered, wanted, "{seed}");
+        }
     }
 
     /// What a neighbour says a device is called and is, kept by the
@@ -6359,10 +7382,16 @@ pub(crate) fn store_topology(
         .map_err(db_err)?
         .into_iter()
         .find(|r| r.id == run_id);
-    // Hop 0 is the run's seeds — what the operator typed — unless the page said otherwise.
+    // Hop 0 is the run's seeds — what the operator typed, a range standing
+    // for what was collected inside it — unless the page said otherwise.
     if options.seeds.is_empty() {
         if let Some(run) = &run {
-            options.seeds = split_targets(&run.seed);
+            let collected: Vec<String> = cdb::list_devices(conn, run_id)
+                .map_err(db_err)?
+                .into_iter()
+                .map(|d| d.host)
+                .collect();
+            options.seeds = seed_hosts(&run.seed, &collected);
         }
     }
     let input = cdb::topology_input(conn, run_id).map_err(db_err)?;

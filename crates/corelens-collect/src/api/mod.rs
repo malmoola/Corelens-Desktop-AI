@@ -542,6 +542,25 @@ async fn fqdn_addresses(
     Ok(out)
 }
 
+/// Whether the API [`collect_for`] would call for this device is the
+/// device's own (a FortiGate's, an AOS-CX's, a PAN-OS firewall's) rather
+/// than the FMC that manages an FTD: a call to the device itself goes
+/// straight from this machine, which a device reached only through a jump
+/// server is not.
+pub fn calls_the_device(
+    run: &crate::run::DeviceRun,
+    catalogs: &[corelens_catalog::Catalog],
+) -> bool {
+    let Some(os) = run.os.as_deref() else {
+        return false;
+    };
+    let Some(catalog) = catalogs.iter().find(|c| c.os == os) else {
+        return false;
+    };
+    catalog.session_for(&run.version_text).0 != "cisco_ftd"
+        && matches!(os, "fortios" | "aoscx" | "panos")
+}
+
 /// After a device's SSH collection, its REST side — the
 /// device's own API (FortiOS, AOS-CX, PAN-OS), or for an FTD the FMC that
 /// manages it — appended to the run as steps, so its rows are stored like

@@ -1589,6 +1589,9 @@ export type CrawledDevice = {
   counters?: { port: string; inputErrors: number; crc: number; outputErrors: number; collisions: number; resets: number; outputDrops: number; duplexSpeed: string | null }[];
   /** Its PTR name, where DNS has one. */
   dnsName?: string | null;
+  /** Where the device says it is (SNMP sysLocation), free text as typed on
+   *  it. Offered in the review as the device's rack, never set unasked. */
+  location?: string | null;
   /** Where each field came from, by field name. */
   evidence?: Record<string, Evidence>;
 };
@@ -1705,6 +1708,21 @@ export type CollectionInput = {
   /** How many more times a silent login port is dialled before the first
    *  login (at most 3); absent, none. */
   retries?: number;
+  /** A jump server the devices (or those `reach` names) are reached
+   *  through, by an SSH tunnel it opens. Its login is a saved one of its
+   *  own, by vault id. Needs the Rust session engine's switch. */
+  jumpServer?: JumpServerInput;
+};
+
+/** `JumpServerInput` in src-tauri/src/collection.rs. */
+export type JumpServerInput = {
+  host: string;
+  /** Absent, 22. */
+  port?: number;
+  credentialId: string;
+  /** Subnets, addresses and host names, separated by commas or spaces;
+   *  empty, every device of the run. */
+  reach: string;
 };
 
 /** What a live run was pointed at, as `RunScope` in src-tauri/src/collection.rs:
@@ -2080,6 +2098,39 @@ export type Coverage =
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
 
+/** How a run saw a MAC: on an access port, on a port leading to another device, or in a controller's client list. */
+export type EndpointSeen = 'edge' | 'onward' | 'recorded';
+/** What the newest run says of a MAC against the runs before it. */
+export type EndpointStatus = 'new' | 'moved' | 'gone' | 'notRecollected' | 'firstRead' | 'steady';
+export type EndpointFilter = 'all' | 'unknown' | EndpointStatus;
+export type EndpointSighting = {
+  run: string; startedMs: number; device: string; port: string; vlan: string; ip: string;
+  seen: EndpointSeen; wireless: boolean;
+};
+/** One MAC across the project's kept collection runs (`endpoint_history`). */
+export type EndpointTrack = {
+  mac: string; key: string; randomized: boolean; status: EndpointStatus;
+  runsSeen: number; firstSeenMs: number; lastSeenMs: number; moves: number;
+  ips: string[]; sightings: EndpointSighting[];
+  /** The known-list entry it matched, as hex digits. */
+  known: string | null;
+};
+export type HistoryRunRef = { id: string; startedMs: number };
+export type EndpointPage = {
+  runs: HistoryRunRef[];
+  counts: Record<EndpointFilter, number>;
+  knownList: number;
+  total: number;
+  offset: number;
+  endpoints: EndpointTrack[];
+};
+/** An access port of the newest run and how long it has gone unused (`unused_ports`). */
+export type PortUse = {
+  device: string; port: string; status: string; description: string;
+  unusedRuns: number; unusedSinceMs: number | null; lastUsedMs: number | null;
+};
+export type PortPage = { runs: HistoryRunRef[]; atLeast: number; portsRead: number; total: number; offset: number; ports: PortUse[] };
+
 /** A question asked of a collection run (`query_run`): its facts, each cited, and why a table in its scope is empty. */
 export type QueryName = 'locate' | 'ports_in_vlan' | 'trunk_vlan_not_on_far_side' | 'who_routes' | 'devices' | 'neighbors_of' | 'interfaces';
 export type QueryFact = { device: string; says: string; fields: Record<string, string>; cites: Cite[]; likeliest?: boolean };
@@ -2375,7 +2426,7 @@ export type Evidence = {
 };
 
 /** One running job as `jobs.rs` reports it. */
-export type JobKind = 'crawl' | 'backup' | 'sweep' | 'meraki' | 'icon-scan' | 'collect';
+export type JobKind = 'crawl' | 'backup' | 'sweep' | 'meraki' | 'icon-scan' | 'collect' | 'sweep-identify';
 export type JobState = 'running' | 'stopping' | 'complete' | 'cancelled';
 export type JobSnapshot = {
   id: number;
@@ -2442,6 +2493,24 @@ export type VaultStatus = {
 
 /** One entry of a gateway's ARP table. */
 export type GatewayArpEntry = { ip: string; mac: string; vendor: string | null };
+
+/** What one host's SNMP system group says it is: its own name, who made it
+ *  (from the enterprise number in its `sysObjectID`), the model and serial
+ *  ENTITY-MIB gives, and its class. Mirrors `snmp::SweepIdentity`. */
+export type SweepSnmpIdentity = {
+  ip: string;
+  name: string | null;
+  description: string | null;
+  objectId: string | null;
+  vendor: string | null;
+  model: string | null;
+  serial: string | null;
+  class: DeviceClassName;
+};
+/** What asking a sweep's hosts over SNMP came to. `refused` answered but
+ *  would not identify with the credential; `silent` gave no answer;
+ *  `stopped`: Stop was pressed before every host had been asked. */
+export type SweepSnmpResult = { identified: SweepSnmpIdentity[]; refused: number; silent: number; stopped?: boolean };
 
 /** A device's own traceroute. */
 export type MeasuredTrace = {
@@ -2784,6 +2853,8 @@ export type StoredSettings = Partial<{
   linkDescriptionPattern: string;
   /** The links entered by hand, as a JSON list of `ManualLink`; the project's. */
   manualLinks: string;
+  /** The devices that belong on the network, by MAC or maker prefix, as a JSON list of `{ value, note }`; the project's. */
+  knownEndpoints: string;
   sshFontFamily: string;
   sshFontSize: string;
   sshColourise: string;
@@ -3890,6 +3961,14 @@ export const ipc = {
   queryRun(projectId: string, query: QueryName, args: Record<string, string | number>, runId?: string) {
     return invoke<QueryAnswer>('query_run', { projectId, runId, query, args });
   },
+  /** Where each MAC was seen across the open project's newest kept collection runs, a page at a time. */
+  endpointHistory(projectId: string, q: { runs?: number; filter?: EndpointFilter; text?: string; offset?: number; limit?: number }) {
+    return invoke<EndpointPage>('endpoint_history', { projectId, ...q });
+  },
+  /** The open project's access ports unused in at least `atLeast` of its newest runs in a row. */
+  unusedPorts(projectId: string, q: { runs?: number; atLeast?: number; offset?: number; limit?: number }) {
+    return invoke<PortPage>('unused_ports', { projectId, ...q });
+  },
   /** The as-built of one of the open project's collection runs. */
   asbuiltData(runId: string) {
     return invoke<AsBuilt>('asbuilt_data', { runId });
@@ -4358,6 +4437,11 @@ export const ipc = {
    *  optional step after a sweep; the sweep itself stays credential-free. */
   readGatewayArp(gateway: string, credentialId: string) {
     return invoke<GatewayArpEntry[]>('read_gateway_arp', { gateway, credentialId });
+  },
+  /** Asks the given hosts over SNMP what they are, with a saved
+   *  credential. The other optional step after a sweep. */
+  identifySweepHosts(hosts: string[], credentialId: string) {
+    return invoke<SweepSnmpResult>('identify_sweep_hosts', { hosts, credentialId });
   },
 
   /** Remembered SSH host keys, and the ways to forget them. */

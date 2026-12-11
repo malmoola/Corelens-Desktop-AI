@@ -37,8 +37,27 @@ pub struct Target {
     /// reach directly: the session opens to the first and runs each one's
     /// own `ssh` to the next. Empty: straight from here. A hop that does
     /// not land falls back to a direct session, as the classic crawler's
-    /// does, so no device is lost to it.
+    /// does, so no device is lost to it. The first may be a jump server
+    /// ([`ViaHop::jump_server`]): the next device is then reached through
+    /// its SSH tunnel, and a device behind one is never tried directly.
     pub via: Vec<ViaHop>,
+}
+
+impl Target {
+    /// This target with the key `learned` for its jump server, when it goes
+    /// through one Corelens had no key for: a later session to the same
+    /// device (the real one after the fingerprint pass, another login)
+    /// then checks the jump server against the key the first presented
+    /// instead of taking whatever it is shown again.
+    pub fn with_jump_key(&self, learned: Option<&str>) -> Target {
+        let mut target = self.clone();
+        if let (Some(first), Some(key)) = (target.via.first_mut(), learned) {
+            if first.is_jump_server() && first.known_host_key.is_none() {
+                first.known_host_key = Some(key.to_string());
+            }
+        }
+        target
+    }
 }
 
 /// One device a session goes through.
@@ -50,9 +69,61 @@ pub struct ViaHop {
     /// credential is sent to it.
     pub known_host_key: Option<String>,
     /// The command run on this device to reach the next one, spelled for
-    /// its platform (`hop_command`).
+    /// its platform (`hop_command`). Empty for a jump server.
     pub hop_command: String,
+    /// A jump server's own login, set only on one: the next device is
+    /// reached through an SSH `direct-tcpip` tunnel the jump server opens,
+    /// and nothing is typed on it. Only the first device a session goes
+    /// through may be one. Never sent to the sidecar, which opens no tunnel.
+    #[serde(skip)]
+    pub jump_login: Option<JumpLogin>,
 }
+
+impl ViaHop {
+    /// A jump server at `host`:`port`, logged in to with `login`, its own
+    /// and never a device's.
+    pub fn jump_server(
+        host: impl Into<String>,
+        port: u16,
+        known_host_key: Option<String>,
+        login: Auth,
+    ) -> ViaHop {
+        ViaHop {
+            host: host.into(),
+            port,
+            known_host_key,
+            hop_command: String::new(),
+            jump_login: Some(JumpLogin(login)),
+        }
+    }
+
+    /// Whether this is a jump server reached by a tunnel rather than a
+    /// device typed on.
+    pub fn is_jump_server(&self) -> bool {
+        self.jump_login.is_some()
+    }
+}
+
+/// A jump server's login. Its `Debug` names the user and never the secrets.
+#[derive(Clone)]
+pub struct JumpLogin(pub Auth);
+
+impl std::fmt::Debug for JumpLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JumpLogin({}, ***)", self.0.username)
+    }
+}
+
+impl PartialEq for JumpLogin {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.username == other.0.username
+            && self.0.password == other.0.password
+            && self.0.enable == other.0.enable
+            && self.0.private_key == other.0.private_key
+    }
+}
+
+impl Eq for JumpLogin {}
 
 /// How a device of this catalog `os` spells `ssh` to the next device, as
 /// the classic crawler's `dialect::hop_dialect_for` decides it per family;
@@ -100,14 +171,30 @@ impl Transport {
             _ => Transport::Ssh,
         }
     }
+
+    /// The ports a device is logged in on with `port` named: SSH's, telnet's,
+    /// or both, each once. A sweep for devices to log in to checks these.
+    pub fn login_ports(self, port: u16) -> Vec<u16> {
+        let telnet = telnet_port_of(port);
+        match self {
+            Transport::Ssh => vec![port],
+            Transport::Telnet => vec![telnet],
+            Transport::SshThenTelnet if telnet == port => vec![port],
+            Transport::SshThenTelnet => vec![port, telnet],
+        }
+    }
 }
 
 /// The port telnet goes to: the operator's, unless it is SSH's default.
 fn telnet_port(target: &Target) -> u16 {
-    if target.port == 22 {
+    telnet_port_of(target.port)
+}
+
+fn telnet_port_of(port: u16) -> u16 {
+    if port == 22 {
         23
     } else {
-        target.port
+        port
     }
 }
 
@@ -168,6 +255,68 @@ async fn open_each_way<S: CollectorSession>(
     known: Option<&str>,
     run: &mut DeviceRun,
 ) -> Result<Reply, SidecarError> {
+    // A device behind a jump server is reached through it or not at all:
+    // it is there because this machine does not reach it, and the person
+    // said how it is reached.
+    let behind_jump = target.via.first().is_some_and(ViaHop::is_jump_server);
+    if behind_jump && target.transport == Transport::Telnet {
+        run.log.push(format!(
+            "{} is reached through the jump server {}, which carries SSH only; telnet was not tried",
+            target.host, target.via[0].host
+        ));
+        return Ok(Reply {
+            id: Value::Null,
+            status: "unsupported".into(),
+            session: Some(session.into()),
+            error: Some("a jump server's tunnel carries SSH only".into()),
+            ..Default::default()
+        });
+    }
+    if behind_jump {
+        let path = target.via[1..]
+            .iter()
+            .map(|v| format!(" → {}", v.host))
+            .collect::<String>();
+        run.log.push(format!(
+            "reaching {} through the jump server {}{path}",
+            target.host, target.via[0].host
+        ));
+        // The session's SSH is the device's: the jump server is offered
+        // the same algorithms.
+        let first = target
+            .via
+            .get(1)
+            .map_or(target.host.as_str(), |v| v.host.as_str());
+        let through = gated(
+            &options.login_gate,
+            conn.open(
+                session,
+                &target.host,
+                target.port,
+                os,
+                auth,
+                spec,
+                options.connect_ms,
+                options.auth_ms,
+                known,
+                ssh_word(first, options, run),
+                &target.via,
+            ),
+        )
+        .await?;
+        note_algorithms(&through, first, run);
+        if through.status != "ok" {
+            run.log.push(format!(
+                "the jump server did not reach {} ({}); it was not tried directly",
+                target.host,
+                through
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| through.status.clone()),
+            ));
+        }
+        return Ok(through);
+    }
     if !target.via.is_empty() && target.transport != Transport::Telnet {
         let path = target
             .via
@@ -364,6 +513,14 @@ pub struct RunOptions {
     /// ("Invalid input", "Unknown action", …). They are not asked again; the
     /// log says so, and a run with `--ask-again` (an empty map) asks everything.
     pub known_unsupported: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// Per host, the catalog `os` its last run identified it as. A device
+    /// with no hint of its own is then opened straight as that OS, without
+    /// the generic fingerprint session, and its version reply, asked in the
+    /// real session, must still say so: one that says otherwise is closed
+    /// and fingerprinted afresh. An OS whose forms open sessions of their
+    /// own (an FTD under the ASA catalog) is fingerprinted as before, since
+    /// only the fingerprint pass says which form to open.
+    pub remembered_os: BTreeMap<String, String>,
     /// The OSes this run reads through their own API (`fortios` when a
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
@@ -442,6 +599,7 @@ impl Default for RunOptions {
             engine: None,
             shadow: false,
             known_unsupported: Default::default(),
+            remembered_os: BTreeMap::new(),
             api: BTreeSet::new(),
             legacy_ssh: BTreeSet::new(),
             login_gate: None,
@@ -820,6 +978,11 @@ pub struct DeviceRun {
     /// The devices the session went through, first to last, when it was
     /// reached by hopping; empty when it was reached directly.
     pub reached_via: Vec<String>,
+    /// The host key the jump server the session went through presented,
+    /// and whether Corelens had none for it before: the caller remembers
+    /// it then, under the jump server's own address.
+    pub jump_host_key: Option<String>,
+    pub jump_host_key_first_seen: bool,
 }
 
 /// Progress, for a screen that watches the run.
@@ -958,6 +1121,13 @@ pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
+///
+/// A device its last run identified (`RunOptions::remembered_os`) is
+/// opened straight as that OS, one session instead of two. Should its
+/// version reply name another OS, the session is closed and the device
+/// fingerprinted afresh with the same login, which it has just accepted.
+/// A session that did not open is the device's failure, as on any run: a
+/// login that timed out is not sent again.
 pub async fn collect_device<S: CollectorSession>(
     conn: &mut S,
     catalogs: &[Catalog],
@@ -965,6 +1135,82 @@ pub async fn collect_device<S: CollectorSession>(
     auth: &Auth,
     options: &RunOptions,
     sink: &dyn RunSink,
+) -> DeviceRun {
+    let Some(remembered) = remembered_catalog(catalogs, target, options) else {
+        return collect_device_as(conn, catalogs, target, auth, options, sink, None).await;
+    };
+    let started = tokio::time::Instant::now();
+    let tried = collect_device_as(
+        conn,
+        catalogs,
+        target,
+        auth,
+        options,
+        sink,
+        Some(remembered),
+    )
+    .await;
+    if tried.failure.as_deref() != Some(NOT_AS_REMEMBERED) {
+        return tried;
+    }
+    // Afresh: the key the device just presented is the one to hold it to,
+    // its port has answered, and what is left of its time is what it has.
+    let again = Target {
+        known_host_key: target
+            .known_host_key
+            .clone()
+            .or_else(|| tried.host_key.clone()),
+        ..target.clone()
+    };
+    let later = RunOptions {
+        retries: 0,
+        device_budget: options
+            .device_budget
+            .map(|b| b.saturating_sub(started.elapsed())),
+        remembered_os: BTreeMap::new(),
+        ..options.clone()
+    };
+    let mut run = collect_device_as(conn, catalogs, &again, auth, &later, sink, None).await;
+    let mut log = tried.log;
+    log.append(&mut run.log);
+    run.log = log;
+    if tried.host_key_first_seen {
+        run.host_key_first_seen = true;
+        run.host_key = run.host_key.or(tried.host_key);
+    }
+    run
+}
+
+/// What a device opened as its remembered OS ends with when that OS
+/// proved wrong; never the end of a run, which then fingerprints it.
+const NOT_AS_REMEMBERED: &str = "not_as_remembered";
+
+/// The catalog a device's last run identified it as, where it may be
+/// opened straight as that: no hint of the run's own, a fingerprint probe
+/// to check the device against, and no forms with sessions of their own.
+fn remembered_catalog<'c>(
+    catalogs: &'c [Catalog],
+    target: &Target,
+    options: &RunOptions,
+) -> Option<&'c Catalog> {
+    if target.os_hint.is_some() {
+        return None;
+    }
+    let os = options.remembered_os.get(&target.host)?;
+    catalogs
+        .iter()
+        .find(|c| &c.os == os)
+        .filter(|c| c.fingerprint.is_some() && c.session.variants.is_empty())
+}
+
+async fn collect_device_as<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    sink: &dyn RunSink,
+    remembered: Option<&Catalog>,
 ) -> DeviceRun {
     let mut run = DeviceRun {
         host: target.host.clone(),
@@ -985,9 +1231,9 @@ pub async fn collect_device<S: CollectorSession>(
     }
 
     // 1. Which catalog.
-    let identified = match &target.os_hint {
+    let identified = match (&target.os_hint, remembered) {
         // A hint may name a form of a catalog's OS (an FTD under the ASA catalog).
-        Some(os) => catalogs
+        (Some(os), _) => catalogs
             .iter()
             .find(|c| c.answers_to(os))
             .map(|c| Identified {
@@ -995,7 +1241,18 @@ pub async fn collect_device<S: CollectorSession>(
                 probe: String::new(),
                 answer: String::new(),
             }),
-        None => {
+        (None, Some(c)) => {
+            run.log.push(format!(
+                "identified as {} on its last run: opened as that, and its version checked in the same session",
+                c.os
+            ));
+            Some(Identified {
+                os: c.os.clone(),
+                probe: String::new(),
+                answer: String::new(),
+            })
+        }
+        (None, None) => {
             match fingerprint(conn, catalogs, target, auth, options, deadline, &mut run).await {
                 Ok(found) => found,
                 Err(failure) => {
@@ -1023,6 +1280,8 @@ pub async fn collect_device<S: CollectorSession>(
     // A catalog whose OS comes in forms with sessions of their own (an FTD
     // under the ASA catalog) needs the device's answer to its fingerprint
     // probe to open the right one; a run from a hint has not read it yet.
+    // A jump server's key the fingerprint pass learned is checked from now on.
+    let target = &target.with_jump_key(run.jump_host_key.as_deref());
     if run.version_text.is_empty() && !catalog.session.variants.is_empty() {
         match fingerprint(
             conn,
@@ -1044,7 +1303,9 @@ pub async fn collect_device<S: CollectorSession>(
     }
 
     // 2. Open the real session.
-    // The key the fingerprint pass learned counts as known for the real session.
+    // The keys the fingerprint passes learned count as known for the real
+    // session: the device's, and its jump server's.
+    let target = &target.with_jump_key(run.jump_host_key.as_deref());
     let known = target
         .known_host_key
         .clone()
@@ -1087,6 +1348,16 @@ pub async fn collect_device<S: CollectorSession>(
     if opened.status != "ok" {
         run.failure = Some(opened.status.clone());
         run.log.push(opened.error.clone().unwrap_or_default());
+        // A timeout here may be a port that never answered or a login
+        // still waiting on its approval, so the login is not sent again
+        // to fingerprint it. The run's failed row makes the next run
+        // fingerprint it afresh.
+        if remembered.is_some() {
+            run.log.push(format!(
+                "it was opened as {}, which its last run found; the next run recognises it afresh",
+                catalog.os
+            ));
+        }
         return run;
     }
     note_host_key(&mut run, target, &opened);
@@ -1123,9 +1394,38 @@ pub async fn collect_device<S: CollectorSession>(
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
-            if let Ok(r) =
-                guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await
-            {
+            let reply = guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await;
+            // Opened as the OS its last run found: the reply must still say
+            // so, or the device is something else now.
+            if remembered.is_some() {
+                let confirmed = match &reply {
+                    Ok(r) => {
+                        r.status == "ok"
+                            && !is_refusal(&r.raw)
+                            && identify(catalogs, &fp.probe, &r.raw)
+                                .is_some_and(|i| i.os == catalog.os)
+                    }
+                    Err(e) => {
+                        run.failure = Some("sidecar".into());
+                        run.log.push(e.to_string());
+                        if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
+                            let _ = conn.close(&session).await;
+                        }
+                        return run;
+                    }
+                };
+                if !confirmed {
+                    run.log.push(format!(
+                        "`{}` did not answer as {} does; closed and fingerprinted afresh",
+                        fp.probe, catalog.os
+                    ));
+                    let _ = conn.close(&session).await;
+                    run.failure = Some(NOT_AS_REMEMBERED.into());
+                    return run;
+                }
+                run.identified_by = Some(fp.probe.clone());
+            }
+            if let Ok(r) = reply {
                 if r.status == "ok" {
                     run.version_text = r.raw.clone();
                     let role = crate::capabilities::role_hint(catalog, &run.version_text);
@@ -1439,17 +1739,31 @@ async fn wait_for_the_port(
 
 /// Record the key the device presented; first sight only when Corelens had none.
 fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::Reply) {
+    if let Some(k) = opened.extra.get("jump_host_key").and_then(Value::as_str) {
+        if run.jump_host_key.is_none() {
+            run.jump_host_key_first_seen = target
+                .via
+                .first()
+                .is_some_and(|j| j.known_host_key.is_none());
+        }
+        run.jump_host_key = Some(k.to_string());
+    }
     if let Some(via) = opened.extra.get("via").and_then(Value::as_array) {
         run.reached_via = via
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
-        // The far device's key was checked by the last device's own client;
-        // there is none of it here to remember.
-        return;
+        // Through a jump server's tunnel alone, the device's own key was
+        // checked here and is remembered as a direct session's is; after a
+        // device typed on, it was checked by that device's own client and
+        // there is none of it here.
+        if !target.via.iter().all(ViaHop::is_jump_server) {
+            return;
+        }
+    } else {
+        run.reached_via.clear();
     }
-    run.reached_via.clear();
     if let Some(k) = opened.extra.get("host_key").and_then(Value::as_str) {
         if run.host_key.is_none() {
             run.host_key_first_seen = target.known_host_key.is_none();

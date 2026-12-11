@@ -45,6 +45,10 @@ await page.addInitScript(({ p }) => {
       // unless the harness turns it on.
       if (cmd === "session_engine_switch") { const on = localStorage.getItem("harness.switch") === "on"; return Promise.resolve({ on, setting: on, variable: null }); }
       if (cmd === "start_collection") return Promise.resolve(`col-${next++}`);
+      // One saved SSH login, and the vault open, only once the harness asks
+      // for them: the jump server's own login is chosen from it.
+      if (cmd === "vault_status" && localStorage.getItem("harness.jumpLogin") === "on") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 });
+      if (cmd === "list_credentials" && localStorage.getItem("harness.jumpLogin") === "on") return Promise.resolve([{ id: "cred-ssh-jump", label: "Jump login", kind: "ssh", username: "jumper", detail: "", hasSecondSecret: false }]);
       if (cmd === "list_collection_runs" || cmd === "list_crawl_runs" || cmd === "list_credentials") return Promise.resolve([]);
       // The sweep's subnet list asks what a subnet holds; an array back is not an answer.
       if (cmd === "describe_subnet") return Promise.resolve({ network: "192.0.2.0", broadcast: "192.0.2.255", prefix: 24, hosts: 254 });
@@ -166,6 +170,8 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   const classicOnly = await engineNote.locator('[data-engine-list="classic"]').textContent();
   check("the push-factor tick, At once, Give up after and Retries are listed for both engines, not the classic crawler alone", /push-factor tick/.test(both) && /At once, Give up after and Retries/.test(both) && !/push-factor tick|At once/.test(classicOnly), `${both} | ${classicOnly}`);
   check("and none of it says the collector works one device at a time or four at once", (await engineNote.count()) === 1 && !/one device at a time|four devices at once/.test(await engineNote.textContent()));
+  check("ranges among the seeds and the dry run are listed for both engines, not the classic crawler alone", /Ranges among the seeds/.test(both) && /Dry run/.test(both) && !/Ranges among the seeds|Dry run/.test(classicOnly), `${both} | ${classicOnly}`);
+  check("and the plan preview, which logs in, for the collector", /Preview the plan/.test(await engineNote.locator('[data-engine-list="collector"]').textContent()));
   const atOnce = step("options").locator("label", { hasText: "At once" });
   check("with the collector, At once, Give up after and Retries carry no classic tag and can be set", (await atOnce.locator("[data-engine-tag]").count()) === 0 && (await step("options").locator("label", { hasText: /^(At once|Give up after|Retries)/ }).locator("[data-engine-tag]").count()) === 0 && !(await atOnce.locator("select").isDisabled()));
   check("Also read from each device still carries the classic crawler's tag", (await step("options").locator('fieldset.cv-crawl-details > [data-engine-tag="classic"]').count()) === 1);
@@ -204,6 +210,54 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   check("the engine note is still there, the classic crawler's list marked", JSON.stringify(await lists()) === JSON.stringify([["both", null], ["collector", null], ["classic", "true"]]), JSON.stringify(await lists()));
   check("and no classic tag shows where it applies", (await step("options").locator('[data-engine-tag]').count()) === 0);
   await engine.selectOption("collector");
+  await settle(page);
+}
+
+// ------------------------------------------------------------- the dry run under the collector
+
+{
+  const dry = adv.locator('button[data-region="dry-run"]');
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("");
+  await settle(page);
+  check("with no seed the dry run waits for one", await dry.isDisabled());
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10, 198.51.100.0/29, 10.0.0.0/8");
+  await settle(page);
+  check("under the collector, the dry run can be pressed", !(await dry.isDisabled()));
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await dry.click();
+  await settle(page);
+  const panel = page.locator('section.cv-dry-run[data-engine="collector"]');
+  check("it describes the collector's run", (await panel.count()) === 1, String(await page.locator("section.cv-dry-run").count()));
+  const items = await panel.locator("li[data-kind]").evaluateAll((els) => els.map((e) => [e.dataset.kind, e.textContent]));
+  check("the address with its logins, the typed one first", items[0]?.[0] === "address" && /would be dialled with no login given/.test(items[0][1]), JSON.stringify(items[0]));
+  check("the range swept whole on the login port", items[1]?.[0] === "range" && /all 6 addresses would be checked on the login port first/.test(items[1][1]), JSON.stringify(items[1]));
+  check("a range larger than a /20 refused, as the collector refuses the run", items[2]?.[0] === "invalid" && /larger than a \/20/.test(items[2][1]) && /refuses the run/.test(items[2][1]), JSON.stringify(items[2]));
+  check("no command list: each device's catalog names its commands", (await panel.locator(".cv-dry-run-commands").count()) === 0 && /catalog/.test(await panel.locator('[data-region="dry-run-commands-note"]').textContent()));
+  check("and its pace", /4 at once/.test(await panel.textContent()));
+  check("nothing was sent for the dry run", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsBefore);
+  const preview = panel.locator('button[data-region="preview-plan"]');
+  check("the preview that logs in is offered apart, and waits for a login", (await preview.count()) === 1 && (await preview.isDisabled()) && /Logs in to each seed/.test(await panel.textContent()));
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  // A ticked subnet's Scan box: a real run sweeps it and logs in to what answers; a preview does not.
+  await page.locator('input[aria-label="Stay inside these subnets 1"]').fill("192.0.2.0/24");
+  await settle(page);
+  await page.locator('input[aria-label="Scan 192.0.2.0/24"]').check();
+  await settle(page);
+  await preview.click();
+  await settle(page);
+  const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+  const input = sent[sent.length - 1]?.args.input ?? null;
+  check("Preview the plan starts a collection that only plans", sent.length === startsBefore + 1 && input?.planOnly === true && input?.targets === "192.0.2.10, 198.51.100.0/29, 10.0.0.0/8", JSON.stringify(input));
+  check("and logs in to the seeds alone: a ticked subnet is not swept for it", !(input?.scanSubnets?.length), JSON.stringify(input?.scanSubnets));
+  check("which the run in the store knows is a preview", (await st(() => window.__cvStore.getState().discoverRun?.planOnly)) === true);
+  await st(() => window.__cvStore.getState().setDiscoverRun(null));
+  await page.locator('input[aria-label="Scan 192.0.2.0/24"]').uncheck();
+  await page.locator('input[aria-label="Stay inside these subnets 1"]').fill("");
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("");
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("");
   await settle(page);
 }
 
@@ -313,21 +367,41 @@ await openDiscover();
     await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
     await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
     await settle(page);
+    // The jump server: offered with the switch on, off until ticked, its
+    // login a saved one of its own.
+    const jumpRegion = page.locator('[data-region="jump-server"]');
+    check("with the switch on, a jump server is offered, off by default", (await jumpRegion.count()) === 1 && !(await jumpRegion.locator('input[type="checkbox"]').isChecked()));
+    await st(() => localStorage.setItem("harness.jumpLogin", "on"));
+    await jumpRegion.locator('input[type="checkbox"]').check();
+    await settle(page);
+    const discoverButton = form.locator(".cv-discover-run button", { hasText: /^Discover$/ });
+    check("ticked with no address and no login, Discover waits and says what is missing", (await discoverButton.isDisabled()) && (await jumpRegion.locator('[data-hint="jump-incomplete"]').count()) === 1);
+    await jumpRegion.locator("label", { hasText: /^Jump server/ }).locator("input").fill("192.0.2.5");
+    await jumpRegion.locator("label", { hasText: "Devices reached through it" }).locator("input").fill("198.51.100.0/24");
+    await settle(page);
+    check("with an address but still no login of its own, Discover still waits", await discoverButton.isDisabled());
+    check("it says nothing is typed on it and each device's own key is checked", /Nothing is typed on the jump server/.test(await jumpRegion.textContent()) && /own host key is checked/.test(await jumpRegion.textContent()));
+    check("its login is chosen from the saved logins, apart from the devices'", (await jumpRegion.locator("select").count()) === 1);
+    await jumpRegion.locator("select").selectOption("cred-ssh-jump");
+    await settle(page);
+    check("with its login chosen, Discover can start and the hint is gone", !(await discoverButton.isDisabled()) && (await jumpRegion.locator('[data-hint="jump-incomplete"]').count()) === 0);
     const before = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
     await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
     await settle(page);
     const starts = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
     input = starts[starts.length - 1]?.args.input ?? null;
     check("Discover sends the run engine with its collection", starts.length === before + 1 && input?.planOnly === false && input?.sessionEngineOverride === "rust", JSON.stringify(input));
+    check("and the jump server: its address, port and reach, its login by id only", input?.jumpServer?.host === "192.0.2.5" && input?.jumpServer?.port === 22 && input?.jumpServer?.reach === "198.51.100.0/24" && input?.jumpServer?.credentialId === "cred-ssh-jump" && !("password" in (input?.jumpServer ?? {})), JSON.stringify(input?.jumpServer));
     check("and the addresses allowed the older SSH algorithms", JSON.stringify(input?.legacySshHosts) === JSON.stringify(["192.0.2.12", "192.0.2.13"]), JSON.stringify(input?.legacySshHosts));
     check("the run engine is not saved with the scan settings", await page.evaluate(() => !window.__calls.some((c) => c.cmd === "set_setting" && /^(rust|sidecar)$/.test(String(c.args.value)))));
   }
 }
 await openDiscover();
 check("opened again, the session engine for the run is back to as in Settings", (await page.locator('[data-field="run-session-engine"]').inputValue().catch(() => "")) === "settings");
-await st(() => localStorage.removeItem("harness.switch"));
+await st(() => { localStorage.removeItem("harness.switch"); localStorage.removeItem("harness.jumpLogin"); });
 await openDiscover();
 check("with the switch off again, no run engine and no older SSH field", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
+check("and no jump server", (await page.locator('[data-region="jump-server"]').count()) === 0);
 
 await browser.close();
 if (failures) {

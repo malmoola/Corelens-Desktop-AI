@@ -20,16 +20,23 @@
  *   overlapping something reserved, or a device that came back with a new
  *   network card and the old ARP entry has not aged out. It is a classic
  *   cause of "it works intermittently", and it is invisible on a diagram.
+ * - **Not on the known list** — something alone on an access port whose MAC,
+ *   and whose maker's prefix, is on none of the project's list of known
+ *   devices. Only where the project keeps such a list.
  *
  * Observation only. Nothing here is inferred from names or port numbers; each
  * finding says which devices and ports it is about.
  */
+import { t } from '../i18n';
 import type { CrawledDevice, CrawlResult } from './ipc';
+import { knownMatch, type KnownEntry } from './knownEndpoints';
 import { macKey, shortInterface } from './topology';
 
 export type FindingKind =
   | 'one-way' | 'not-seen' | 'unidentified' | 'loop' | 'blocked' | 'orphan'
   | 'duplicate-mac' | 'duplicate-ip'
+  /** On an access port and on none of the project's known-device list. */
+  | 'unknown-endpoint'
   /** A rule the operator wrote, broken. See intentChecks.ts. */
   | 'intent'
   /** A host key trusted on first contact, written down so day-one
@@ -58,6 +65,9 @@ export const FINDING_LABEL: Record<FindingKind, string> = {
   orphan: 'Orphan',
   'duplicate-mac': 'Duplicate MAC',
   'duplicate-ip': 'Duplicate address',
+  get 'unknown-endpoint'() {
+    return t('findings.unknownEndpoint');
+  },
   intent: 'Intent',
   'host-key-new': 'First contact',
 };
@@ -107,7 +117,11 @@ interface Link {
   bShown: string;
 }
 
-export function crawlFindings(result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'>, drawn: readonly DrawnLink[] = []): Finding[] {
+export function crawlFindings(
+  result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'>,
+  drawn: readonly DrawnLink[] = [],
+  known: readonly KnownEntry[] = [],
+): Finding[] {
   const findings: Finding[] = [];
   const reached = new Map<string, CrawledDevice>();
   for (const d of result.devices) if (d.reachedBy !== 'reported') reached.set(key(d.hostname), d);
@@ -274,7 +288,35 @@ export function crawlFindings(result: Pick<CrawlResult, 'devices' | 'firstSeenKe
     });
   }
 
-  const order: FindingKind[] = ['loop', 'duplicate-ip', 'duplicate-mac', 'one-way', 'not-seen', 'blocked', 'unidentified', 'orphan', 'host-key-new'];
+  // Alone on an access port and on none of the known list. A port with
+  // more than one thing behind it leads to another switch, where the thing
+  // is placed by that switch's own table.
+  if (known.length > 0) {
+    const flagged = new Set<string>();
+    for (const d of result.devices) {
+      for (const a of d.attached ?? []) {
+        const mac = macKey(a.mac);
+        if (!mac || a.portPopulation !== 1 || knownMatch(mac, known)) continue;
+        const at = `${mac}|${key(d.hostname)}|${port(a.port)}`;
+        if (flagged.has(at)) continue;
+        flagged.add(at);
+        const what = [a.hostname, a.address].filter((x): x is string => !!x && x.trim() !== '');
+        findings.push({
+          kind: 'unknown-endpoint',
+          severity: 'warning',
+          message: t('findings.unknownEndpointMessage', {
+            mac: mac.match(/../g)!.join(':'),
+            what: what.length ? ` (${what.join(', ')})` : '',
+            device: d.hostname,
+            port: shortInterface(a.port),
+          }),
+          devices: [d.hostname],
+        });
+      }
+    }
+  }
+
+  const order: FindingKind[] = ['loop', 'duplicate-ip', 'duplicate-mac', 'unknown-endpoint', 'one-way', 'not-seen', 'blocked', 'unidentified', 'orphan', 'host-key-new'];
   // First contact is information, listed after everything that is wrong.
   findings.push(...firstSeenKeyFindings(result.firstSeenKeys));
   return findings.sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));

@@ -120,4 +120,27 @@ describe('crawl findings', () => {
     expect(kinds(f)).toEqual(['duplicate-mac']);
     expect(f[0]!.message).toBe('00:00:5e:00:53:01 is the only device on SW1 Gi0/3 and SW2 Gi0/7.');
   });
+
+  it('flags a device on an access port that is not on the known list, by MAC or maker prefix', () => {
+    const at = (mac: string, port: string, portPopulation: number, over: object = {}) =>
+      ({ mac, port, address: null, vendor: null, hostname: null, class: null, portPopulation, ...over });
+    const result = { devices: [
+      dev('SW1', [], { attached: [
+        at('0000.5e00.5301', 'Gi0/3', 1),
+        at('0050.c200.0001', 'Gi0/4', 1),
+        at('0000.5e00.5302', 'Gi0/5', 1, { address: '192.0.2.70', hostname: 'lab-pc-7' }),
+        // Behind an uplink: which socket it is in is not known here.
+        at('0000.5e00.5399', 'Gi0/24', 30),
+      ] }),
+    ] };
+    const known = [{ value: '00005e005301', note: 'printer' }, { value: '0050c2', note: 'cameras' }];
+    const f = crawlFindings(result, [], known);
+    expect(kinds(f)).toEqual(['unknown-endpoint']);
+    expect(f[0]!.severity).toBe('warning');
+    expect(f[0]!.devices).toEqual(['SW1']);
+    expect(f[0]!.message).toBe('00:00:5e:00:53:02 (lab-pc-7, 192.0.2.70) on SW1 Gi0/5 is not on the list of known devices.');
+    // No list kept: nothing is unknown.
+    expect(kinds(crawlFindings(result, [], []))).toEqual([]);
+    expect(kinds(crawlFindings(result))).toEqual([]);
+  });
 });

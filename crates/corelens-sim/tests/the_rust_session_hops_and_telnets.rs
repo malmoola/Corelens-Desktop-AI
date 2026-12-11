@@ -80,12 +80,14 @@ fn chain(net: &Network, port: u16, target: &str, first_key: Option<String>) -> V
             port,
             known_host_key: first_key,
             hop_command: hop_command("cisco_ios", &user, &dist).unwrap(),
+            jump_login: None,
         },
         ViaHop {
             host: dist,
             port,
             known_host_key: None,
             hop_command: hop_command("cisco_ios", &user, target).unwrap(),
+            jump_login: None,
         },
     ]
 }

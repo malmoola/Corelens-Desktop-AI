@@ -27,7 +27,7 @@ import type { TimeFormat } from '../lib/timeFormat';
 import { linkStyleDefaults, type LinkStyleDefaults } from '../lib/linkDefaults';
 import { groupBySubnet as bucketBySubnet } from '../lib/subnetGroups';
 import {
-  DEFAULT_VRF, buildIpam, entriesOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
+  DEFAULT_VRF, entriesOf, ipamModelOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
   toAddress as addressOf, toValue,
   type IpamContainer, type IpamEntry, type IpamRange, type IpamState, type IpamVrf,
 } from '../lib/ipam';
@@ -68,7 +68,7 @@ import { MAX_RACK_UNITS, furnitureRackables, placementProblem, rackableOf, racks
 import { furnitureProblem, newFurniture, type FurnitureKind } from '../lib/rackFurniture';
 import { closeGapsPlan, pastePlan, shiftPlan, type RackLayout } from '../lib/rackLayout';
 import { stackPreset, stackProblem, type Stack } from '../lib/stacking';
-import { deviceFieldsFrom, type DeviceTemplate } from '../lib/deviceTemplates';
+import { deviceFieldsFrom, planTemplateFill, type DeviceTemplate } from '../lib/deviceTemplates';
 import { deviceColor as computeDeviceColor } from '../theme';
 import { activePage, allEdges, allNodes, duplicatePage as duplicatePageIn, newPage, renamePage as renamePageIn, reorderPages as reorderPagesIn, setActivePage as setActivePageIn, withNewPage, withoutPage, withPage, nodeById, edgeById } from '../lib/pages';
 import { pageForContent } from '../lib/pageRect';
@@ -946,8 +946,9 @@ interface Store {
   pendingCrawlResult: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[]; leftOut?: LeftOut } | null;
   setPendingCrawlResult: (r: Store['pendingCrawlResult']) => void;
   /** A Discover run on the collector, which outlives the panel. */
-  discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[] } | null;
-  setDiscoverRun: (r: { runId: string; status: string; failures: { address: string; reason: string }[] } | null) => void;
+  /** `planOnly`: a preview of the run's plan, which draws nothing. */
+  discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean } | null;
+  setDiscoverRun: (r: Store['discoverRun']) => void;
   /** A trace on the Tracert tab, and a run on the Collect tab,
    *  which outlive their panels the same way: what is running and what it
    *  found stay here, so a tab change loses nothing. */
@@ -1130,6 +1131,12 @@ interface Store {
   addTemplate: (t: DeviceTemplate) => string | null;
   removeTemplate: (id: string) => void;
   applyTemplate: (nodeId: string, t: DeviceTemplate) => string | null;
+  /** Every device with no height whose model an imported template names
+   *  exactly takes that template's rack fields, as one undo step. Says how
+   *  many were filled, which models matched nothing, how many devices
+   *  without a height name no model, and which placed devices the height
+   *  would not fit where they are. */
+  fillHeightsFromTemplates: () => { filled: number; unmatched: { label: string; model: string }[]; noModel: number; blocked: { label: string; problem: string }[] };
   /** Stacks. */
   addStack: (stack: Omit<Stack, 'id'>) => string | null;
   updateStack: (id: string, patch: Partial<Omit<Stack, 'id'>>) => string | null;
@@ -3526,7 +3533,7 @@ export const useStore = create<Store>((set, get) => ({
     // could not be removed either.
     const table = range.vrfId ?? DEFAULT_VRF.id;
     const first = toValue(range.from)!;
-    const holder = buildIpam(allNodes(get().doc), get().doc.ipam)
+    const holder = ipamModelOf(get().doc)
       .blocks.filter((b) => b.vrfId === table && first >= b.network && first < b.network + 2 ** (32 - b.prefix))
       .sort((a, b) => b.prefix - a.prefix)[0];
     if (!holder) return `${range.from.trim()} is in no subnet of the register. Add the subnet first.`;
@@ -4176,6 +4183,37 @@ export const useStore = create<Store>((set, get) => ({
     get().commit('Apply a template');
     set((s) => ({ doc: patchDevices(s.doc, new Map([[nodeId, { ...fields, ...(t.deviceType && t.deviceType !== 'generic' ? { deviceType: t.deviceType as DeviceNodeData['deviceType'] } : {}) }]])), dirty: true }));
     return null;
+  },
+
+  fillHeightsFromTemplates() {
+    const doc = get().doc;
+    const devices = allNodes(doc).filter((n) => n.type === 'device').map((n) => ({ id: n.id, data: n.data as DeviceNodeData }));
+    const plan = planTemplateFill(devices, doc.deviceTemplates ?? []);
+    // A device that already has a U (a sheet can give one without a height)
+    // must still fit there at the template's height, as when one template is
+    // applied by hand; one that would not is left as it is and named.
+    let placed = rackables(doc);
+    const patches = new Map<string, Partial<DeviceNodeData>>();
+    const blocked: { label: string; problem: string }[] = [];
+    for (const [id, patch] of plan.patches) {
+      const device = placed.find((d) => d.id === id);
+      const rack = device && device.rackU !== undefined ? (doc.racks ?? []).find((r) => sameRack(device.rack, r.name)) : undefined;
+      if (device && rack && device.rackU !== undefined) {
+        const grown: Rackable = { ...device, rackUnits: patch.rackUnits ?? device.rackUnits, rackDepth: patch.rackDepth ?? device.rackDepth };
+        const problem = placementProblem(rack, [...placed, ...furnitureRackables(rack)], grown, device.rackU, device.rackFace);
+        if (problem) {
+          blocked.push({ label: device.label, problem });
+          continue;
+        }
+        placed = placed.map((d) => (d.id === id ? grown : d));
+      }
+      patches.set(id, patch);
+    }
+    const said = { filled: patches.size, unmatched: plan.unmatched.map(({ label, model }) => ({ label, model })), noModel: plan.noModel, blocked };
+    if (patches.size === 0) return said;
+    get().commit('Fill heights from templates');
+    set((s) => ({ doc: patchDevices(s.doc, patches), dirty: true }));
+    return said;
   },
 
   addStack(stack) {

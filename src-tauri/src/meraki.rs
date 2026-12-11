@@ -448,6 +448,7 @@ fn as_crawl_result(found: corelens_meraki::discover::Found) -> Discovered {
                 stack: None,
                 details: DeviceDetails::default(),
                 dns_name: None,
+                location: None,
                 // The Dashboard's word for every one of these.
                 evidence: corelens_discover::types::EvidenceMap::from([
                     (

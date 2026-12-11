@@ -9,6 +9,9 @@
  * be a laptop on a desk or a cable someone moved by mistake. So:
  *
  * - **Added** devices and links, and **changed** devices, are proposed ticked.
+ * - A device's own **location** (SNMP sysLocation) is proposed *unticked* as
+ *   its rack: free text somebody typed on the device, which may name a room,
+ *   a building or nothing useful, so it is never set unless someone ticks it.
  * - **Removed** — a device a previous crawl drew, inside this run's subnets,
  *   that nothing reported this time; a discovered link between two devices
  *   this run logged into that neither reported — and **moved** — a host now
@@ -18,6 +21,7 @@
  * Pure: it reads a page and a built topology and returns changes; `applyChanges`
  * turns the accepted ones into the page's new nodes and links.
  */
+import { t } from '../i18n';
 import { edgeSignature, identitiesOfNode, identity, type BuiltTopology } from './topology';
 import type { CrawledDevice } from './ipc';
 import type { TopoEdge, TopoNode } from '../state/store';
@@ -169,6 +173,33 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
     });
   }
 
+  // Where a device says it is, offered as its rack and left unticked.
+  // Racks are told apart without regard to case, as the racks page does, so
+  // a rack that already says the same in other capitals is not offered again;
+  // and one device reached twice is offered once.
+  const sameRackName = (a: string | undefined, b: string) => (a ?? '').trim().toLowerCase() === b.trim().toLowerCase();
+  const located = new Set<string>();
+  for (const { id, location } of topo.locations) {
+    if (located.has(id)) continue;
+    const node = byId.get(id) ?? newById.get(id);
+    if (!node || node.type !== 'device') continue;
+    const was = (node.data as DeviceNodeData).rack?.trim();
+    if (sameRackName(was, location)) continue;
+    located.add(id);
+    changes.push({
+      id: `location:${id}`,
+      kind: 'changed',
+      subject: 'device',
+      title: t('reconcile.locationTitle', { name: labelOf(node) }),
+      details: [
+        t('reconcile.locationDetail', { location }),
+        ...(was ? [t('reconcile.locationReplaces', { was, now: location })] : []),
+      ],
+      accept: false,
+      patch: { id, data: { rack: location } },
+    });
+  }
+
   // Removed: drawn by a crawl, inside this run's reach, and not found now.
   if (inScope) {
     const found = new Set<string>();
@@ -242,12 +273,15 @@ export function applyChanges(
 ): { nodes: TopoNode[]; edges: TopoEdge[]; added: TopoNode[] } {
   const removeNodes = new Set(accepted.flatMap((c) => c.removeNodeIds ?? []));
   const removeEdges = new Set(accepted.flatMap((c) => c.removeEdgeIds ?? []));
-  const patches = new Map(accepted.filter((c) => c.patch).map((c) => [c.patch!.id, c.patch!.data]));
-  const added = accepted.flatMap((c) => c.addNodes ?? []);
+  // Several accepted changes may patch one device (what it reported, and
+  // where it says it is): each adds to the others rather than replacing them.
+  const patches = new Map<string, Partial<DeviceNodeData>>();
+  for (const c of accepted) if (c.patch) patches.set(c.patch.id, { ...patches.get(c.patch.id), ...c.patch.data });
+  const patched = (n: TopoNode) => (patches.has(n.id) ? ({ ...n, data: { ...n.data, ...patches.get(n.id) } } as TopoNode) : n);
+  // A device added by this crawl can be patched in the same step too.
+  const added = accepted.flatMap((c) => c.addNodes ?? []).map(patched);
   const nodes = [
-    ...page.nodes
-      .filter((n) => !removeNodes.has(n.id))
-      .map((n) => (patches.has(n.id) ? ({ ...n, data: { ...n.data, ...patches.get(n.id) } } as TopoNode) : n)),
+    ...page.nodes.filter((n) => !removeNodes.has(n.id)).map(patched),
     ...added,
   ];
   const ids = new Set(nodes.map((n) => n.id));

@@ -14,11 +14,16 @@
 //! seen, the ports in a VLAN, who routes an address, ...), each fact cited
 //! by device, command and time ([`cite`]) and each empty table said why.
 //!
+//! [`history`] reads a project's kept runs together: where each MAC was
+//! seen run after run, what is new, moved or gone, and which access ports
+//! learned nothing in run after run.
+//!
 //! No Tauri, no SQLite, no network: the caller reads the run's rows (the
 //! topology builder's input) and its links, and hands them in.
 
 pub mod adapt;
 pub mod cite;
+pub mod history;
 pub mod queries;
 
 pub use adapt::{

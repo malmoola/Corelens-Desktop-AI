@@ -14,9 +14,15 @@
  * and the sweep already share (`findDrawnNode`: MAC, then address, then name).
  */
 import type { DeviceNodeData } from '../types/domain';
+import type { DeviceClassName, SweepSnmpIdentity, SweepSnmpResult } from './ipc';
+import { t } from '../i18n';
 import { findDrawnNode } from './topology';
 
 type DrawnNodes = Parameters<typeof findDrawnNode>[0];
+
+const SWEEP = 'Ping sweep';
+
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
 export interface SweptHost {
   ip: string;
@@ -26,6 +32,65 @@ export interface SweptHost {
   ports: { port: number; service: string }[];
   /** From the host's certificate, where it carried one. */
   serial?: string | null;
+  /** What the host said over SNMP, where it was asked and answered. */
+  snmp?: Pick<SweepSnmpIdentity, 'name' | 'vendor' | 'model' | 'serial' | 'class'> | null;
+}
+
+/**
+ * What a swept host is, from everything the sweep and the optional SNMP
+ * step learned, the sweep's own first: a name the network gave (PTR,
+ * LLMNR, NetBIOS, mDNS, certificate) before the one the host gives over
+ * SNMP, the MAC's manufacturer before the one its `sysObjectID` names, the
+ * certificate's serial before ENTITY-MIB's. The model and the class come
+ * from SNMP alone; a class SNMP could not tell is left out.
+ */
+export function sweptFacts(host: SweptHost): {
+  name?: string; vendor?: string; serial?: string; model?: string; klass?: DeviceClassName;
+} {
+  const s = host.snmp ?? null;
+  const name = text(host.hostname) ?? text(s?.name);
+  const vendor = text(host.vendor) ?? text(s?.vendor);
+  const serial = text(host.serial) ?? text(s?.serial);
+  const model = text(s?.model);
+  const klass = s?.class && s.class !== 'unknown' ? s.class : undefined;
+  return {
+    ...(name ? { name } : {}),
+    ...(vendor ? { vendor } : {}),
+    ...(serial ? { serial } : {}),
+    ...(model ? { model } : {}),
+    ...(klass ? { klass } : {}),
+  };
+}
+
+/** The ticked rows' addresses, each once, in the table's order: the hosts
+ *  the optional SNMP step asks. */
+export function snmpTargets(hits: readonly (SweptHost & { picked: boolean })[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const h of hits) {
+    if (!h.picked || seen.has(h.ip)) continue;
+    seen.add(h.ip);
+    out.push(h.ip);
+  }
+  return out;
+}
+
+/** What asking `asked` ticked hosts over SNMP came to, in one line: the
+ *  counts, and that it was stopped where it was. */
+export function snmpSummary(asked: number, r: SweepSnmpResult): string {
+  const counts = { hosts: t('plural.host', { count: asked }), identified: r.identified.length, refused: r.refused, silent: r.silent };
+  return t(r.stopped ? 'sweep.snmpStopped' : 'sweep.snmpSummary', counts);
+}
+
+/** The rows with what SNMP said about each attached. A row the answer does
+ *  not name keeps what it had. */
+export function withSnmp<T extends SweptHost>(hits: readonly T[], identified: readonly SweepSnmpIdentity[]): T[] {
+  const byIp = new Map(identified.map((i) => [i.ip, i]));
+  return hits.map((h) => {
+    const i = byIp.get(h.ip);
+    if (!i) return h;
+    return { ...h, snmp: { name: i.name, vendor: i.vendor, model: i.model, serial: i.serial, class: i.class } };
+  });
 }
 
 /** A drawn device's knowledge, as the sweep table shows it. */
@@ -39,10 +104,6 @@ export interface KnownDevice {
   switchPort?: string;
   discoveredVia?: string;
 }
-
-const SWEEP = 'Ping sweep';
-
-const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
 /**
  * A first guess at a subnet's gateway: its first usable address, which is where
@@ -130,12 +191,14 @@ export function knownOnDiagram(nodes: DrawnNodes, host: SweptHost): KnownDevice 
  */
 export function sweepPatch(existing: Partial<DeviceNodeData>, host: SweptHost): Partial<DeviceNodeData> {
   const patch: Partial<DeviceNodeData> = {};
+  const facts = sweptFacts(host);
   if (host.mac && !text(existing.mac)) patch.mac = host.mac;
-  if (host.vendor && !text(existing.vendor)) patch.vendor = host.vendor;
-  if (host.hostname && !text(existing.hostname)) patch.hostname = host.hostname;
-  // A serial from a certificate fills a gap; one a crawl read off the device
-  // (or someone typed) is not replaced.
-  if (host.serial && !text(existing.serial)) patch.serial = host.serial;
+  if (facts.vendor && !text(existing.vendor)) patch.vendor = facts.vendor;
+  if (facts.name && !text(existing.hostname)) patch.hostname = facts.name;
+  // A serial from a certificate or ENTITY-MIB fills a gap; one a crawl read
+  // off the device (or someone typed) is not replaced.
+  if (facts.serial && !text(existing.serial)) patch.serial = facts.serial;
+  if (facts.model && !text(existing.model)) patch.model = facts.model;
   if (host.ports.length) patch.openPorts = host.ports.map((p) => `${p.port}/${p.service}`).join(', ');
   if (!text(existing.discoveredVia)) patch.discoveredVia = SWEEP;
   return patch;
@@ -178,18 +241,20 @@ export class KnownIndex {
 export const LOGIN_PORTS: readonly number[] = [22, 23];
 
 /**
- * The ticked rows Discover devices could log in to, as seeds: those with
- * SSH or Telnet open, each address once, in the table's order.
+ * The ticked rows Discover devices could reach, as seeds: those with SSH or
+ * Telnet open, and those that identified themselves over SNMP, each address
+ * once, in the table's order.
  *
  * The sweep tries TCP ports only, so a device that answers SNMP and nothing
- * else is never among them.
+ * else is among them only once the SNMP step has heard from it; Discover
+ * devices then reaches it with its own SNMP logins.
  */
 export function seedsFromHits(hits: readonly (SweptHost & { picked: boolean })[]): string[] {
   const seeds: string[] = [];
   const seen = new Set<string>();
   for (const h of hits) {
     if (!h.picked || seen.has(h.ip)) continue;
-    if (!h.ports.some((p) => LOGIN_PORTS.includes(p.port))) continue;
+    if (!h.ports.some((p) => LOGIN_PORTS.includes(p.port)) && !h.snmp) continue;
     seen.add(h.ip);
     seeds.push(h.ip);
   }

@@ -37,6 +37,7 @@ import { reconcile, type Change } from '../lib/reconcile';
 import { keptIdentities, reviewable } from '../lib/reviewFilter';
 import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
+import { onKnownEndpointsSaved, readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
 import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
@@ -325,6 +326,21 @@ export function CrawlPanel({
   const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
   const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
   const legacyOffered = collectorChosen && (rustSessions || enginesOn);
+  // A jump server the devices are reached through, by an SSH tunnel it
+  // opens. Only the Rust session engine opens one, so it is offered where
+  // the older-algorithms field is. Its login is a saved one of its own,
+  // never the devices' and never offered to a device in turn.
+  const [jumpOn, setJumpOn] = useState(false);
+  const [jumpHost, setJumpHost] = useState('');
+  const [jumpPort, setJumpPort] = useState(22);
+  const [jumpCredentialId, setJumpCredentialId] = useState<string | undefined>(undefined);
+  const [jumpReach, setJumpReach] = useState('');
+  const jumpServer = legacyOffered && jumpOn
+    ? { host: jumpHost.trim(), port: jumpPort, credentialId: jumpCredentialId ?? '', reach: jumpReach.trim() }
+    : undefined;
+  // A jump server ticked without its address or its own login cannot be
+  // used, so the run does not start until both are given.
+  const jumpIncomplete = !!jumpServer && (!jumpServer.host || !jumpServer.credentialId);
   // Silent devices — the ones that announce nothing — are drawn only when
   // asked for. A flat /24 can hold two hundred, and drawing them all buries
   // the topology the diagram exists to show.
@@ -502,7 +518,9 @@ export function CrawlPanel({
   const snmpForRun = () =>
     snmpOpen ? snmpRowsForRun(snmpRows) : { typed: [], savedIds: [] };
 
-  const start = async () => {
+  /** A run, or under the collector with `planOnly` the preview of its plan:
+   *  each seed logged in to and recognised, and nothing more sent. */
+  const start = async (planOnly = false) => {
     setProblem(null);
     setRows([]);
     setFailures([]);
@@ -528,7 +546,7 @@ export function CrawlPanel({
             projectId,
             targets: seed.trim(),
             port,
-            planOnly: false,
+            planOnly,
             lightOnly: false,
             credentialId: credentialId ?? undefined,
             keepDiagnostic: supportCapture,
@@ -541,18 +559,21 @@ export function CrawlPanel({
             apiCredentialId: apiCredentialId || undefined,
             snmpCredentialId: snmpSaved || undefined,
             follow: { maxHops, maxDevices: 500, subnetLimit: subnets.join(', ') || undefined, followAnywhere },
-            // The ticked subnets, swept and logged into after the neighbours.
-            scanSubnets: scannedOf(subnets, sweep),
+            // The ticked subnets, swept and logged into after the neighbours;
+            // not for a preview, which logs in to the seeds alone.
+            scanSubnets: planOnly ? undefined : scannedOf(subnets, sweep),
             // The project's other saved SSH logins, tried in turn when
             // a device refuses the first — the same set the classic crawler
             // uses. The one chosen above is not repeated.
+            // The jump server's own login is never one of them.
             fallbackCredentialIds: [
               useStore.getState().doc.credentialDefaults?.ssh,
               ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
-            ].filter((id): id is string => !!id && id !== credentialId),
+            ].filter((id): id is string => !!id && id !== credentialId && id !== jumpServer?.credentialId),
             // The saved-login rules and each device's own login, as the
             // classic crawler is sent them: offered first where they apply.
             bindings: bindingsFor(useStore.getState().doc),
+            jumpServer,
             // The pace, as the classic crawler is sent it: one login at a
             // time behind a push factor, devices at once, each device's
             // time, and the retries of a port that did not answer.
@@ -1050,6 +1071,70 @@ export function CrawlPanel({
         </label>
       )}
 
+      {legacyOffered && (
+        <div data-region="jump-server">
+          <label className="cv-check">
+            <input type="checkbox" checked={jumpOn} disabled={running} onChange={(e) => setJumpOn(e.target.checked)} />
+            {t('discover.jumpServerUse')}
+          </label>
+          {jumpOn && (
+            <>
+              <div className="cv-discover-form">
+                <label className="cv-field">
+                  <span>{t('discover.jumpServerHost')}</span>
+                  <input
+                    className="cv-input"
+                    value={jumpHost}
+                    disabled={running}
+                    placeholder={t('discover.jumpServerHostPlaceholder')}
+                    onChange={(e) => setJumpHost(e.target.value)}
+                  />
+                </label>
+                <label className="cv-field cv-field-narrow">
+                  <span>{t('discover.jumpServerPort')}</span>
+                  <input
+                    className="cv-input"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={jumpPort}
+                    disabled={running}
+                    onChange={(e) => setJumpPort(Math.min(65535, Math.max(1, Number(e.target.value) || 22)))}
+                  />
+                </label>
+                <label className="cv-field">
+                  <span>{t('discover.jumpServerLogin')}</span>
+                  <SavedCredentialSelect
+                    kind="ssh"
+                    label={t('discover.jumpServerLogin')}
+                    value={jumpCredentialId}
+                    disabled={running}
+                    onChange={setJumpCredentialId}
+                  />
+                </label>
+              </div>
+              <label className="cv-field">
+                <span>{t('discover.jumpServerReach')}</span>
+                <input
+                  className="cv-input"
+                  value={jumpReach}
+                  disabled={running}
+                  placeholder={t('discover.jumpServerReachPlaceholder')}
+                  onChange={(e) => setJumpReach(e.target.value)}
+                />
+              </label>
+              <p className="cv-help">{t('discover.jumpServerHelp')}</p>
+              {jumpIncomplete && (
+                <p className="cv-help" data-hint="jump-incomplete">{t('discover.jumpServerIncomplete')}</p>
+              )}
+              {jumpCredentialId && jumpCredentialId === credentialId && (
+                <p className="cv-help" data-hint="jump-same-login">{t('discover.jumpServerSameLogin')}</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {/* Two logins, because one estate rarely has one. Sites migrate between
           TACACS realms and appliances keep a local account of their own. */}
       <details
@@ -1325,18 +1410,33 @@ export function CrawlPanel({
           </select>
         </label>
         {!running && (
-          <button type="button" className="cv-btn" disabled={!seed.trim() || collectorChosen}
+          <button type="button" className="cv-btn" data-region="dry-run" disabled={!seed.trim()}
             title="Show what this run would do, without sending anything to the network"
             onClick={() => {
               void ipc.listCredentials().catch(() => []).then((saved) => {
                 const label = (id: string) => saved.find((c) => c.id === id)?.label ?? 'a credential no longer saved';
                 const runLogin = credentialId ? `${label(credentialId)} (chosen above)` : username ? `${username} (typed above)` : 'no login given';
                 const snmp = snmpForRun();
+                // The collector's logins after the run's own, as it is sent
+                // them: the project's default and other logins, then every
+                // other SSH login the project keeps, then the second login typed.
+                const defaults = useStore.getState().doc.credentialDefaults;
+                const ssh = saved.filter((c) => c.kind === 'ssh');
+                const others = [...new Set([defaults?.ssh, ...(defaults?.sshMore ?? []), ...ssh.map((c) => c.id)])]
+                  .filter((id): id is string => !!id && id !== credentialId && ssh.some((c) => c.id === id));
+                const moreLogins = [
+                  ...others.map(label),
+                  ...(backupUsername.trim() ? [`${backupUsername.trim()} (second login typed above)`] : []),
+                ];
                 setPlan(dryRun({
                   seed, subnets, followAnywhere, maxHops, maxDevices: 500, port, details, reverseDns, concurrency,
                   perHostTimeoutSecs: perHost, retries, secondFactor, transport,
                   bindings: bindingsFor(useStore.getState().doc),
                   snmpCount: snmp.typed.length + snmp.savedIds.length,
+                  engine,
+                  moreLogins,
+                  hopThrough,
+                  snmpSaved: snmpOpen && Boolean(snmp.savedIds[0] ?? defaults?.snmp?.[0]),
                 }, label, runLogin));
               });
             }}>
@@ -1397,6 +1497,8 @@ export function CrawlPanel({
               <li>{t('discover.uses.diagnostic')}</li>
               <li>{t('discover.uses.push')}</li>
               <li>{t('discover.uses.pace')}</li>
+              <li>{t('discover.uses.seedRanges')}</li>
+              <li>{t('discover.uses.dryRun')}</li>
             </ul>
           </div>
           <div data-engine-list="collector" aria-current={collectorChosen ? 'true' : undefined}>
@@ -1406,15 +1508,14 @@ export function CrawlPanel({
               <li>{t('discover.uses.snmpSaved')}</li>
               <li>{t('discover.uses.legacySsh')}</li>
               <li>{t('discover.uses.sessionEngine')}</li>
+              <li>{t('discover.uses.planPreview')}</li>
             </ul>
           </div>
           <div data-engine-list="classic" aria-current={collectorChosen ? undefined : 'true'}>
             <h5>{t('discover.uses.classic')}</h5>
             <ul>
-              <li>{t('discover.uses.seedRanges')}</li>
               <li>{t('discover.uses.snmpTyped')}</li>
               <li>{t('discover.uses.alsoRead')}</li>
-              <li>{t('discover.uses.dryRun')}</li>
             </ul>
           </div>
         </div>
@@ -1435,7 +1536,7 @@ export function CrawlPanel({
           </button>
         ) : (
           <button type="button" className="cv-btn cv-btn-start" data-region="crawl-start" onClick={() => void start()}
-            disabled={!seed.trim() || (!credentialId && (!username || !password))}>
+            disabled={!seed.trim() || (!credentialId && (!username || !password)) || jumpIncomplete}>
             Discover
           </button>
         )}
@@ -1447,7 +1548,9 @@ export function CrawlPanel({
         </p>
       )}
 
-      {plan && <DryRunPanel plan={plan} onClose={() => setPlan(null)} />}
+      {plan && <DryRunPanel plan={plan} onClose={() => setPlan(null)}
+        onPreview={plan.collector && !running ? () => { setPlan(null); void start(true); } : undefined}
+        previewDisabled={!credentialId && (!username || !password)} />}
       {table.size > 0 && <LiveCrawlTable table={table} />}
       {result && <CrawlFindingsList result={result} />}
 
@@ -1871,13 +1974,19 @@ function LiveCrawlTable({ table }: { table: CrawlTable }) {
   );
 }
 
-/** A crawl's plan, from its settings alone. */
-function DryRunPanel({ plan, onClose }: { plan: DryRunPlan; onClose: () => void }) {
+/** A crawl's plan, from its settings alone. Under the collector it offers
+ *  the preview that logs in, apart from the dry run that sends nothing. */
+function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
+  plan: DryRunPlan;
+  onClose: () => void;
+  onPreview?: () => void;
+  previewDisabled?: boolean;
+}) {
   return (
-    <section className="cv-dry-run" aria-label="Dry run">
+    <section className="cv-dry-run" aria-label="Dry run" data-engine={plan.collector ? 'collector' : 'classic'}>
       <header>
         <strong>Dry run</strong>
-        <span className="cv-help">Nothing was sent: no ping, no DNS, no login.</span>
+        <span className="cv-help">Nothing was sent: no ping, no DNS, no login.{plan.collector ? ` ${t('dryRun.collectorEngine')}` : ''}</span>
         <button type="button" className="cv-layer-remove" aria-label="Close the dry run" onClick={onClose}>×</button>
       </header>
       <h4>Seeds</h4>
@@ -1885,8 +1994,10 @@ function DryRunPanel({ plan, onClose }: { plan: DryRunPlan; onClose: () => void 
         {plan.seeds.map((s) => (
           <li key={s.seed} data-kind={s.kind}>
             <span className="cv-mono">{s.seed}</span>{' — '}
-            {s.kind === 'address' && (s.allowed ? <>would be dialled with {s.credentials.join(', then ')}</> : <>outside the subnet limit — dialled anyway, because you named it; its neighbours are not followed</>)}
-            {s.kind === 'range' && <>{s.allowed} of {s.addresses} addresses inside the limit would be checked on the login port first, then dialled with {s.credentials.join(', then ')}</>}
+            {s.kind === 'address' && (s.allowed ? <>would be dialled with {s.credentials.join(', then ')}</> : s.note ? <>{t('dryRun.collectorOutsideSeedWith', { note: s.note, logins: s.credentials.join(', then ') })}</> : <>outside the subnet limit — dialled anyway, because you named it; its neighbours are not followed</>)}
+            {s.kind === 'range' && (s.swept
+              ? <>{t('dryRun.collectorRangeSwept', { addresses: s.addresses, logins: s.credentials.join(', then ') })}{s.note ? `. ${s.note}` : ''}</>
+              : <>{s.allowed} of {s.addresses} addresses inside the limit would be checked on the login port first, then dialled with {s.credentials.join(', then ')}</>)}
             {s.kind === 'hostname' && <>would be looked up in DNS when the run starts; which address it is is not known yet</>}
             {s.kind === 'invalid' && <span className="cv-dry-run-bad">{s.reason}</span>}
           </li>
@@ -1895,8 +2006,19 @@ function DryRunPanel({ plan, onClose }: { plan: DryRunPlan; onClose: () => void 
       <h4>Limits</h4>
       <ul>{plan.limits.map((l) => <li key={l}>{l}</li>)}</ul>
       <h4>Asked of each device</h4>
-      <p className="cv-mono cv-dry-run-commands">{plan.commands.join(' · ')}</p>
+      {plan.commandsNote
+        ? <p className="cv-help" data-region="dry-run-commands-note">{plan.commandsNote}</p>
+        : <p className="cv-mono cv-dry-run-commands">{plan.commands.join(' · ')}</p>}
       <p className="cv-help">{plan.snmp}. Neighbours found along the way are dialled within the same limits; who they are is only known once the run starts.</p>
+      {onPreview && (
+        <p className="cv-dry-run-preview">
+          <button type="button" className="cv-btn cv-btn-small" data-region="preview-plan" disabled={previewDisabled}
+            title={t('dryRun.previewPlanHint')} onClick={onPreview}>
+            {t('dryRun.previewPlan')}
+          </button>
+          <span className="cv-help">{t('dryRun.previewPlanHint')}</span>
+        </p>
+      )}
     </section>
   );
 }
@@ -1968,6 +2090,22 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
   // The pages and the rules, not the whole document.
   const pages = useStore((s) => s.doc.pages);
   const intentRules = useStore((s) => s.doc.intentRules) ?? NO_RULES;
+  const projectId = useStore((s) => s.meta?.id);
+  // The project's list of known devices; none kept, nothing is unknown.
+  const [known, setKnown] = useState<KnownEntry[]>([]);
+  // Read again when it is saved, so a finding never judges by a list since changed.
+  useEffect(() => {
+    let live = true;
+    const read = () => {
+      void ipc
+        .getSettings()
+        .then((s) => { if (live) setKnown(readKnownEndpoints(s.knownEndpoints)); })
+        .catch(() => { if (live) setKnown([]); });
+    };
+    read();
+    const stop = onKnownEndpointsSaved(read);
+    return () => { live = false; stop(); };
+  }, [projectId]);
   const findings = useMemo(() => {
     // Links already drawn between devices, by the names a crawl knows them by.
     const nameOf = new Map(
@@ -1982,8 +2120,8 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
       .map((e) => ({ a: nameOf.get(e.source) ?? '', b: nameOf.get(e.target) ?? '' }))
       .filter((l) => l.a && l.b);
     // The user's own rules, judged against the same crawl.
-    return [...crawlFindings(result, drawn), ...intentFindings(result.devices, intentRules)];
-  }, [pages, intentRules, result]);
+    return [...crawlFindings(result, drawn, known), ...intentFindings(result.devices, intentRules)];
+  }, [pages, intentRules, result, known]);
   const unjudged = useMemo(() => intentUnjudged(result.devices, intentRules), [intentRules, result]);
   return (
     <>

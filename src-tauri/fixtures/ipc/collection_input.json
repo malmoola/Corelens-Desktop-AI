@@ -42,6 +42,12 @@
   "atOnce": 8,
   "perHostTimeoutSecs": 300,
   "retries": 1,
+  "jumpServer": {
+    "host": "192.0.2.5",
+    "port": 2222,
+    "credentialId": "cred-ssh-jump",
+    "reach": "198.51.100.0/24"
+  },
   "bindings": [
     {
       "scope": "subnet",

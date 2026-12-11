@@ -19,6 +19,8 @@ export type DiscoverRun = {
   runId: string;
   status: string;
   failures: { address: string; reason: string }[];
+  /** A preview of the plan: each seed recognised, nothing more sent, and nothing to draw. */
+  planOnly?: boolean;
 };
 
 /** A device's failure code, as the collector reports it, in words. */
@@ -78,6 +80,17 @@ export function watchDiscoverRuns(): void {
     }
     if (e.kind === 'finished') {
       const failures = useStore.getState().discoverRun?.failures ?? run.failures;
+      // A preview has no tables to build a topology from: it says where its plan is.
+      if (run.planOnly) {
+        useStore.getState().setPendingCrawlResult({
+          devices: [],
+          notVisited: [],
+          label: t('discover.planPreviewed', { devices: t('plural.device', { count: e.devices }), failed: e.failed, run: e.runId }),
+          failures,
+        });
+        useStore.getState().setDiscoverRun(null);
+        return;
+      }
       void ipc
         .collectionTopology(e.runId, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 })
         .then((topo) => {
@@ -104,7 +117,7 @@ export function watchDiscoverRuns(): void {
 export async function startDiscoverRun(input: CollectionInput, credentials: CredentialInput | undefined, backup?: CredentialInput): Promise<void> {
   const store = useStore.getState();
   hosts.clear();
-  store.setDiscoverRun({ runId: 'pending', status: t('discover.starting'), failures: [] });
+  store.setDiscoverRun({ runId: 'pending', status: t('discover.starting'), failures: [], planOnly: input.planOnly || undefined });
   try {
     const runId = await ipc.startCollection(input, credentials, backup);
     const now = useStore.getState().discoverRun;

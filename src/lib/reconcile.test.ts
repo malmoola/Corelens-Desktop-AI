@@ -87,3 +87,55 @@ describe('reconciling a crawl with the diagram', () => {
     expect((after.nodes.find((n) => (n.data as DeviceNodeData).label === 'DESK-12')!.data as DeviceNodeData).switchPort).toBe('ACC Gi0/7');
   });
 });
+
+describe('the location a device reports', () => {
+  const rackOf = (page: { nodes: TopoNode[] }, label: string) => (page.nodes.find((n) => (n.data as DeviceNodeData).label === label)!.data as DeviceNodeData).rack;
+
+  it('is offered, unticked, as the rack of a new device, and set only when ticked', () => {
+    const devices = [dev('CORE', '192.0.2.1', [], { reachedBy: 'snmp', location: ' Lab row 2 rack B ' }), dev('EDGE', '192.0.2.3', [], { hops: 1 })];
+    const topo = buildTopology({ devices, notVisited: [] }, 'p');
+    const changes = reconcile({ page: { nodes: [], edges: [] }, topo, devices, inScope: inside });
+    const offered = changes.filter((c) => c.id.startsWith('location:'));
+    expect(offered.map((c) => [c.kind, c.title, c.accept])).toEqual([['changed', 'CORE: its location as its rack', false]]);
+    expect(offered[0]!.details).toEqual(['The device says it is at “Lab row 2 rack B” (SNMP sysLocation, as typed on it). Ticked, that becomes its rack, which Build racks from devices builds racks from.']);
+    // The device is drawn either way; its rack is set only where the row is ticked.
+    const asOffered = applyChanges({ nodes: [], edges: [] }, changes.filter((c) => c.accept));
+    expect(asOffered.nodes).toHaveLength(2);
+    expect(rackOf(asOffered, 'CORE')).toBeUndefined();
+    const ticked = applyChanges({ nodes: [], edges: [] }, changes);
+    expect(rackOf(ticked, 'CORE')).toBe('Lab row 2 rack B');
+    expect(rackOf(ticked, 'EDGE')).toBeUndefined();
+  });
+
+  it('is offered for a device already drawn, beside its other changes, and not again once its rack says the same', () => {
+    const page = first([dev('CORE', '192.0.2.1', [], { platform: 'C9300-24T' })]);
+    const again = [dev('CORE', '192.0.2.1', [], { platform: 'C9300-48P', location: 'Lab row 2 rack B' })];
+    const changes = run(page, again);
+    expect(changes.map((c) => [c.id.split(':')[0], c.accept])).toEqual([['change', true], ['location', false]]);
+    // Both ticked, both land: one patch does not replace the other.
+    const both = applyChanges(page, changes);
+    const data = both.nodes[0]!.data as DeviceNodeData;
+    expect([data.model, data.rack]).toEqual(['C9300-48P', 'Lab row 2 rack B']);
+    // Its rack already says so: nothing to offer.
+    expect(run(both, again).filter((c) => c.id.startsWith('location:'))).toEqual([]);
+    // A rack someone typed is shown as what it would replace.
+    const typed = { ...both, nodes: both.nodes.map((n) => ({ ...n, data: { ...n.data, rack: 'R12' } }) as TopoNode) };
+    const replacing = run(typed, again).find((c) => c.id.startsWith('location:'))!;
+    expect([replacing.accept, replacing.details[1]]).toEqual([false, 'Rack: R12 → Lab row 2 rack B']);
+    // Racks are named without regard to case: the same name in other
+    // capitals is the same rack, and nothing is offered.
+    const lower = { ...both, nodes: both.nodes.map((n) => ({ ...n, data: { ...n.data, rack: 'lab ROW 2 rack b' } }) as TopoNode) };
+    expect(run(lower, again).filter((c) => c.id.startsWith('location:'))).toEqual([]);
+    // A device that says nothing about where it is is offered nothing.
+    expect(run(page, [dev('CORE', '192.0.2.1', [], { platform: 'C9300-48P' })]).filter((c) => c.id.startsWith('location:'))).toEqual([]);
+  });
+
+  it('is offered once for a device two crawled entries resolve to', () => {
+    const page = first([dev('CORE', '192.0.2.1', [])]);
+    const devices = [dev('CORE', '192.0.2.1', [], { location: 'Lab rack 1' })];
+    const topo = buildTopology({ devices, notVisited: [] }, 'p', { existingNodes: page.nodes, existingEdges: page.edges });
+    const twice = { ...topo, locations: [...topo.locations, ...topo.locations] };
+    const offered = reconcile({ page, topo: twice, devices, inScope: inside }).filter((c) => c.id.startsWith('location:'));
+    expect(offered.map((c) => c.id)).toEqual([`location:${page.nodes[0]!.id}`]);
+  });
+});

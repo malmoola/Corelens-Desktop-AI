@@ -19,7 +19,7 @@ import {
   ASSIGNMENT_TYPES,
   DEFAULT_VRF,
   ENTRY_KINDS,
-  buildIpam,
+  ipamModelOf,
   utilisation,
   type AssignmentType,
   type EntryKind,
@@ -30,7 +30,6 @@ import { auditSentence } from '../lib/ipamAudit';
 import type { CsvImportResult } from '../lib/ipamImport';
 import { parseIpamCsv } from '../lib/ipamImport';
 import { allocationProblems, freeBlocks, planMerge, planSplit } from '../lib/ipamPlan';
-import { allNodes } from '../lib/pages';
 import { formatTime } from '../lib/timeFormat';
 import { useStore } from '../state/store';
 import { RegisterRuns, type RunsMode } from './RegisterRuns';
@@ -48,7 +47,7 @@ export function IpamWorkbench({ view: fixed, selected }: { view?: WorkbenchView;
   // Not a subscription. The children call actions through it, which
   // never change; what this component draws comes from `doc` above.
   const store = useStore.getState();
-  const model = useMemo(() => buildIpam(allNodes(doc), doc.ipam), [doc]);
+  const model = useMemo(() => ipamModelOf(doc), [doc]);
 
   const [own, setOwn] = useState<WorkbenchView>('hierarchy');
   const view = fixed ?? own;
@@ -182,7 +181,7 @@ type Say = (message: string | null, ok?: string) => void;
 function Hierarchy({
   model, vrfId, store, say, inVrf,
 }: {
-  model: ReturnType<typeof buildIpam>;
+  model: ReturnType<typeof ipamModelOf>;
   vrfId: string;
   store: Store;
   say: Say;
@@ -768,7 +767,7 @@ function ContainerRows({
 function Allocate({
   model, vrfId, store, say, selected,
 }: {
-  model: ReturnType<typeof buildIpam>;
+  model: ReturnType<typeof ipamModelOf>;
   vrfId: string;
   store: Store;
   say: Say;
@@ -927,7 +926,7 @@ function Allocate({
 function SplitMerge({
   model, vrfId, store, say, selected,
 }: {
-  model: ReturnType<typeof buildIpam>;
+  model: ReturnType<typeof ipamModelOf>;
   vrfId: string;
   store: Store;
   say: Say;
