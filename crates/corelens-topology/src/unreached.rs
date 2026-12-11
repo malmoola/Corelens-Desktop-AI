@@ -498,7 +498,7 @@ mod tests {
                     "show_ip_route",
                     &[
                         ("proto", "O"),
-                        ("prefix", "10.50.1.0"),
+                        ("prefix", "10.55.1.0"),
                         ("mask", "24"),
                         ("next_hop", "192.0.2.7"),
                     ],
@@ -507,7 +507,7 @@ mod tests {
                     "show_ip_route",
                     &[
                         ("proto", "O"),
-                        ("prefix", "10.50.0.0"),
+                        ("prefix", "10.55.0.0"),
                         ("mask", "16"),
                         ("next_hop", "192.0.2.7"),
                     ],
@@ -615,7 +615,7 @@ mod tests {
             .filter(|u| u.kind == UnreachedKind::UncoveredPrefix)
             .map(|u| u.address.as_str())
             .collect();
-        assert_eq!(prefixes, vec!["10.40.0.0/24", "10.50.0.0/16"], "{list:?}");
+        assert_eq!(prefixes, vec!["10.40.0.0/24", "10.55.0.0/16"], "{list:?}");
         let branch = find(&list, "10.40.0.0/24").unwrap();
         assert_eq!(branch.detail, "O");
         assert_eq!(branch.seen_on, "RTR-A");
