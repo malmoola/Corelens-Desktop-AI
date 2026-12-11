@@ -22,7 +22,8 @@ import {
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
 import { CollectionPanel } from './CollectionPanel';
 import { bindingsFor, ruleProblem, type CredentialRule } from '../lib/credentialBindings';
-import { leftOutGroups, leftOutLine } from '../lib/leftOut';
+import { leftOutGroups, leftOutLine, withSeeds } from '../lib/leftOut';
+import { UnreachedList } from './UnreachedList';
 import {
   classicRunning, crawlDebugLogPath, crawlFailures, crawlForm, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
   resultRows, watchCrawlRuns,
@@ -1701,6 +1702,9 @@ export function CrawlPanel({
           ))}
         </details>
       )}
+
+      {/* What the run's tables named and nothing followed; ticked ones join the seeds. */}
+      {!running && <UnreachedList place="review" left={leftOut} onAdd={(addresses) => setSeed((was) => withSeeds(was, addresses).split(/\n/).join(', '))} />}
 
       {!running && failures.length > 0 && (
         <details className="cv-discover-failures">

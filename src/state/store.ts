@@ -335,6 +335,10 @@ export interface CollectionRun {
   live: string[];
   /** The run that just finished, for the panel to open; cleared once it has. */
   finished: string | null;
+  /** A run started by "Collect again": its id once the backend gave it, true
+   *  until then. When it finishes, the comparison with the run before of the
+   *  same scope opens. Absent otherwise. */
+  again?: string | true | null;
 }
 
 export interface AppSettings {

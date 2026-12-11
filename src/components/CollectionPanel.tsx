@@ -7,11 +7,20 @@
  * command log with status, duration and rows, a kept reply where the
  * diagnostic was ticked, and the tables the run filled. Nothing here sends
  * a command; Rust plans and sends, and every command is read-only.
+ *
+ * "Collect again" repeats what a chosen run was pointed at (kept with the
+ * run, logins by id) and, when that run ends, opens the plain comparison
+ * with the run before it of the same scope. The built topology lists what
+ * the run saw and nothing followed, each address one tick from the seeds.
+ * A run starts only when a button is pressed.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, type CollectionDevice, type CollectionLogEntry, type CollectionRunDetail, type CollectionRunSummary, type ShadowLine, type TopologyBuilt } from '../lib/ipc';
+import { ipc, type CollectionDevice, type CollectionInput, type CollectionLogEntry, type CollectionRunDetail, type CollectionRunSummary, type CollectionScope, type CredentialInput, type ShadowLine, type TopologyBuilt } from '../lib/ipc';
+import { againInput, previousRunOfSameScope } from '../lib/collectAgain';
+import { withSeeds } from '../lib/leftOut';
+import { UnreachedList } from './UnreachedList';
 import { useStore } from '../state/store';
 import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
@@ -90,10 +99,23 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
   const [vlanFilter, setVlanFilter] = useState('');
   const [vrfFilter, setVrfFilter] = useState('');
   const [shadowLines, setShadowLines] = useState<ShadowLine[]>([]);
+  // Collect again: what an earlier run was pointed at, kept for the next
+  // Start when its login has to be typed; and the comparison it opens.
+  const [againScope, setAgainScope] = useState<{ run: string; scope: CollectionScope } | null>(null);
+  const [againNote, setAgainNote] = useState<string | null>(null);
+  const [compareRequest, setCompareRequest] = useState<{ before: string; after: string; seq: number } | null>(null);
 
-  const refreshRuns = useCallback(() => {
+  /** Lists the runs again; with `compareAfter`, then compares that run with the one before it of the same scope. */
+  const refreshRuns = useCallback((compareAfter?: string) => {
     if (!meta) return;
-    void ipc.listCollectionRuns(meta.id).then(setRuns).catch(() => setRuns([]));
+    void ipc.listCollectionRuns(meta.id).then((listed) => {
+      setRuns(listed);
+      if (!compareAfter) return;
+      const before = previousRunOfSameScope(listed, compareAfter);
+      if (!before) { setAgainNote(t('collect.again.noEarlier', { run: compareAfter })); return; }
+      setAgainNote(t('collect.again.compared', { before: before.id, after: compareAfter }));
+      setCompareRequest((c) => ({ before: before.id, after: compareAfter, seq: (c?.seq ?? 0) + 1 }));
+    }).catch(() => setRuns([]));
     void ipc.shadowReport(meta.id).then(setShadowLines).catch(() => setShadowLines([]));
   }, [meta]);
 
@@ -138,21 +160,61 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
   useEffect(() => {
     if (!collectionRun.finished) return;
     const id = collectionRun.finished;
-    useStore.getState().setCollectionRun({ finished: null });
-    refreshRuns();
+    // A run collected again is compared with the run before it of the same scope.
+    const again = useStore.getState().collectionRun.again;
+    const compareIt = again === id || again === true;
+    useStore.getState().setCollectionRun(compareIt ? { finished: null, again: null } : { finished: null });
+    refreshRuns(compareIt ? id : undefined);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setSelected(id);
   }, [collectionRun.finished, refreshRuns]);
 
+  /** Sends one run. `again`: it repeats an earlier run's scope, and is compared when it ends. */
+  const launch = (input: CollectionInput, login: CredentialInput | undefined, again: boolean) => {
+    setProblem(null);
+    useStore.getState().setCollectionRun({ live: [], busy: true, finished: null, again: again ? true : null });
+    void ipc.startCollection(input, login)
+      .then((id) => {
+        if (again && useStore.getState().collectionRun.again === true) useStore.getState().setCollectionRun({ again: id });
+      })
+      .catch((e: unknown) => { useStore.getState().setCollectionRun({ busy: false, again: null }); setProblem(e instanceof Error ? e.message : String(e)); });
+  };
+
   const start = (planOnly: boolean) => {
     if (!meta) { setProblem(t('collect.needProject')); return; }
     if (!credentialId && !username.trim()) { setProblem(t('collect.needLogin')); return; }
-    setProblem(null);
-    useStore.getState().setCollectionRun({ live: [], busy: true, finished: null });
-    void ipc.startCollection(
-      { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined },
-      credentialId ? undefined : { username, password, enablePassword: enable || undefined },
-    ).catch((e: unknown) => { setBusy(false); setProblem(e instanceof Error ? e.message : String(e)); });
+    const form: CollectionInput = { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined };
+    // Collecting again: what the form cannot show (how far to follow, the
+    // subnets, the saved-login rules) comes from the earlier run's scope.
+    const input = againScope ? { ...againScope.scope, ...form } : form;
+    if (againScope && !planOnly) { setAgainScope(null); setAgainNote(null); }
+    launch(input, credentialId ? undefined : { username, password, enablePassword: enable || undefined }, !!againScope && !planOnly);
+  };
+
+  const selectedRun = useMemo(() => runs.find((r) => r.id === selected) ?? null, [runs, selected]);
+  /** The chosen run's scope collected again: one press with a saved login; with a typed one, the form filled for it to be typed. */
+  const collectAgain = () => {
+    const run = selectedRun;
+    if (!meta || !run?.scope) return;
+    const s = run.scope;
+    setTargets(s.targets);
+    setPort(s.port || 22);
+    setOsHint(s.osHint ?? '');
+    setRole(s.roleOverride ?? '');
+    setLightOnly(!!s.lightOnly);
+    setCredentialId(s.credentialId);
+    setApiCredentialId(s.apiCredentialId);
+    setFmcHost(s.fmcHost ?? '');
+    setSnmpCredentialId(s.snmpCredentialId);
+    if (!s.credentialId) {
+      setAgainScope({ run: run.id, scope: s });
+      setProblem(null);
+      setAgainNote(t('collect.again.typeLogin', { run: run.id }));
+      return;
+    }
+    setAgainScope(null);
+    setAgainNote(null);
+    launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
   };
 
   const doImport = () => {
@@ -271,6 +333,12 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
         <button type="button" className="cv-btn" disabled={busy || !targets.trim()} onClick={() => start(true)}>{t('collect.preview')}</button>
         <button type="button" className="cv-btn cv-btn-start" disabled={busy || !targets.trim()} onClick={() => start(false)}>{busy ? t('collect.running') : t('collect.start')}</button>
         {busy && <button type="button" className="cv-btn" onClick={() => void ipc.cancelCollection()}>{t('collect.stop')}</button>}
+        {againScope && (
+          <p className="cv-help" data-hint="collect-again-pending">
+            {t('collect.again.pending', { run: againScope.run })}{' '}
+            <button type="button" className="cv-btn cv-btn-small" data-action="again-forget" onClick={() => { setAgainScope(null); setAgainNote(null); }}>{t('collect.again.forget')}</button>
+          </p>
+        )}
       </div>
       <div className="cv-discover-form">
         <label className="cv-field">
@@ -295,8 +363,21 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
             {runs.map((r) => <option key={r.id} value={r.id}>{new Date(r.startedMs).toLocaleString()} · {r.source} · {r.status}{r.planOnly ? ' · plan' : ''} · {r.devices}</option>)}
           </select>
         )}
+        {selectedRun && (
+          <button
+            type="button"
+            className="cv-btn"
+            data-action="collect-again"
+            disabled={busy || !selectedRun.scope || selectedRun.status === 'running'}
+            title={selectedRun.scope ? t('collect.again.title') : t('collect.again.noScope')}
+            onClick={collectAgain}
+          >
+            {t('collect.again')}
+          </button>
+        )}
+        {againNote && <p className="cv-help" data-hint="collect-again">{againNote}</p>}
       </section>
-      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runsKey} onOpenIntent={openIntent} />}
+      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runsKey} onOpenIntent={openIntent} compare={compareRequest} />}
       <section data-region="collect-shadow">
         <h3>{t('collect.shadowReport')}</h3>
         <p className="cv-help">{t('collect.shadowHelp')}</p>
@@ -443,6 +524,7 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
                     endpoints: topo.graph.endpoints.length,
                   })}
                 </p>
+                <UnreachedList key={topo.crawlRunId} place="collect" left={topo.leftOut} onAdd={(addresses) => setTargets((was) => withSeeds(was, addresses))} />
                 {topo.graph.findings.length > 0 && (
                   <div data-region="collect-topology-findings">
                     <h4>{t('collect.findings')}</h4>

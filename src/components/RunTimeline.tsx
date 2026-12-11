@@ -48,6 +48,9 @@ export interface RunTimelineProps {
   reloadKey?: string | number;
   /** Opens the intent checks on a run with one assertion's change in focus. */
   onOpenIntent?: (runId: string, assertionId: string) => void;
+  /** Two runs to compare at once, ticked and shown as the plain comparison:
+   *  what "Collect again" opens when its run finishes. A new `seq` asks again. */
+  compare?: { before: string; after: string; seq: number } | null;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -147,7 +150,7 @@ function IntentChanges({ run, row, set, onOpen }: { run: string; row: RowIntents
   }
 }
 
-export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIntent }: RunTimelineProps) {
+export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIntent, compare: compareRequest }: RunTimelineProps) {
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [diff, setDiff] = useState<SourcedDiff | null>(null);
@@ -168,12 +171,21 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIn
   const stored = useStore((s) => s.doc.assertions);
   const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
   const intentRows = useIntentRows(projectId, runs, set);
-  const show = (before: string, after: string) => {
+  const show = useCallback((before: string, after: string) => {
     setProblem(null);
     setRefusal(null);
     void readAi().then(setAiReady);
     void ipc.runDiff(before, after).then(setDiff).catch((e: unknown) => { setDiff(null); setProblem(message(e)); });
-  };
+  }, [readAi]);
+  // A comparison asked for from outside: both runs ticked, the plain pairwise one shown.
+  const requested = compareRequest?.seq;
+  useEffect(() => {
+    if (!compareRequest) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request and acts on it
+    setPicked([compareRequest.before, compareRequest.after]);
+    show(compareRequest.before, compareRequest.after);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- acts once per request, by its sequence number
+  }, [requested, show]);
   // Read again on the press: a setting changed since the button was drawn
   // takes it away and hands nothing over.
   const ask = (d: SourcedDiff) => {

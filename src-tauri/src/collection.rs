@@ -147,7 +147,7 @@ impl RunSessionEngine {
 }
 
 /// How far a collection follows neighbours from its seeds.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FollowInput {
     pub max_hops: u32,
@@ -159,6 +159,114 @@ pub struct FollowInput {
     /// is, and `subnet_limit` then only adds public ranges.
     #[serde(default)]
     pub follow_anywhere: bool,
+}
+
+/// What a live run was pointed at, kept with it so that it can be
+/// collected again in one press: everything its input said except what
+/// belongs to that one press (a preview, the diagnostic, asking every
+/// command again, the session engines compared or chosen for the run).
+/// The names are the input's own, so the stamp, given a project, reads
+/// back as the input of the next run. Logins travel by vault id only; the
+/// input holds no secret.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunScope {
+    pub targets: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_override: Option<String>,
+    pub light_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
+    pub login_classes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    pub hop_through: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_credential_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fmc_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snmp_credential_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<FollowInput>,
+    pub fallback_credential_ids: Vec<String>,
+    pub scan_subnets: Vec<String>,
+    pub legacy_ssh_hosts: Vec<String>,
+    pub bindings: Vec<crate::discovery::BindingInput>,
+}
+
+impl RunScope {
+    pub fn of(input: &CollectionInput) -> Self {
+        RunScope {
+            targets: input.targets.clone(),
+            port: input.port,
+            os_hint: input.os_hint.clone(),
+            role_override: input.role_override.clone(),
+            light_only: input.light_only,
+            credential_id: input.credential_id.clone(),
+            login_classes: input.login_classes.clone(),
+            transport: input.transport.clone(),
+            hop_through: input.hop_through,
+            connect_timeout_secs: input.connect_timeout_secs,
+            auth_timeout_secs: input.auth_timeout_secs,
+            api_credential_id: input.api_credential_id.clone(),
+            fmc_host: input.fmc_host.clone(),
+            snmp_credential_id: input.snmp_credential_id.clone(),
+            follow: input.follow.clone(),
+            fallback_credential_ids: input.fallback_credential_ids.clone(),
+            scan_subnets: input.scan_subnets.clone(),
+            legacy_ssh_hosts: input.legacy_ssh_hosts.clone(),
+            bindings: input.bindings.clone(),
+        }
+    }
+}
+
+/// The subnets a run was held to or told to scan, from its kept scope:
+/// what covers a routed network it saw.
+fn scope_subnets(scope: Option<&Value>) -> Vec<String> {
+    let Some(scope) = scope else {
+        return Vec::new();
+    };
+    scope["follow"]["subnetLimit"]
+        .as_str()
+        .map(str::to_string)
+        .into_iter()
+        .chain(
+            scope["scanSubnets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str().map(str::to_string)),
+        )
+        .collect()
+}
+
+/// Opens a live run and stamps it with its scope, in one place, so every
+/// live run carries what it was pointed at.
+pub(crate) fn open_live_run(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+    project_id: &str,
+    input: &CollectionInput,
+    diagnostic: Option<&str>,
+) -> rusqlite::Result<()> {
+    cdb::open_run(
+        conn,
+        run_id,
+        project_id,
+        &input.targets,
+        input.plan_only,
+        diagnostic,
+        "live",
+    )?;
+    cdb::set_scope(conn, run_id, &RunScope::of(input))
 }
 
 /// One event on `corelens://collection`. 5: `rename_all` names the
@@ -1932,6 +2040,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 reason: reason.clone(),
             })
             .collect(),
+        ..Default::default()
     };
     if let Ok(conn) = state.db.lock() {
         let _ = cdb::set_left_out(&conn, &run_id2, &left);
@@ -2197,17 +2306,15 @@ pub async fn start_collection(
     }
     {
         let conn = state.db.lock().map_err(db_err)?;
-        cdb::open_run(
+        open_live_run(
             &conn,
             &run_id,
             &project_id,
-            &input.targets,
-            input.plan_only,
+            &input,
             diagnostic
                 .as_ref()
                 .map(|d| d.to_string_lossy().to_string())
                 .as_deref(),
-            "live",
         )
         .map_err(db_err)?;
     }
@@ -4343,6 +4450,7 @@ mod tests {
                     reason: "more than 1 hop(s) from a seed".into(),
                 },
             ],
+            ..Default::default()
         };
         cdb::set_left_out(&conn, "col-1", &left).unwrap();
         assert_eq!(cdb::left_out(&conn, "col-1").unwrap(), left);
@@ -4359,6 +4467,143 @@ mod tests {
             stored["leftOut"]["notFollowed"][1]["reason"],
             "more than 1 hop(s) from a seed"
         );
+    }
+
+    fn input_of(v: serde_json::Value) -> super::CollectionInput {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// A live run is stamped with what it was pointed at: the targets,
+    /// the limits, the subnets and the saved logins by id. What belongs to
+    /// that one press (a preview, the diagnostic, asking again, the engine
+    /// comparison) is not part of it. The stamp reads back as the input of
+    /// the next run, which is what collecting again sends.
+    #[test]
+    fn a_run_keeps_the_scope_it_was_pointed_at() {
+        let (_kept, conn) = collected("scope");
+        let run = |id: &str| {
+            cdb::list_runs(&conn, "p1")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+        };
+        assert!(run("col-1").scope.is_none(), "a run from before has none");
+        let input = input_of(json!({
+            "projectId": "p1",
+            "targets": "192.0.2.10\n192.0.2.11",
+            "port": 22,
+            "osHint": "cisco_ios",
+            "planOnly": false,
+            "lightOnly": true,
+            "credentialId": "cred-ssh",
+            "keepDiagnostic": true,
+            "askAgain": true,
+            "loginClasses": ["switch", "router"],
+            "transport": "sshThenTelnet",
+            "follow": {"maxHops": 2, "maxDevices": 50, "subnetLimit": "192.0.2.0/24"},
+            "fallbackCredentialIds": ["cred-ssh-2"],
+            "scanSubnets": ["198.51.100.0/24"],
+            "bindings": [{"scope": "subnet", "value": "192.0.2.0/24", "credentialId": "cred-branch"}],
+            "sessionShadow": true,
+            "sessionEngineOverride": "rust"
+        }));
+        super::open_live_run(&conn, "col-9", "p1", &input, None).unwrap();
+        let stamped = run("col-9");
+        assert_eq!(stamped.seed, "192.0.2.10\n192.0.2.11");
+        let scope = stamped.scope.expect("the run carries its scope");
+        assert_eq!(scope["targets"], "192.0.2.10\n192.0.2.11");
+        assert_eq!(scope["follow"]["maxHops"], 2);
+        assert_eq!(scope["follow"]["subnetLimit"], "192.0.2.0/24");
+        assert_eq!(scope["scanSubnets"][0], "198.51.100.0/24");
+        assert_eq!(scope["bindings"][0]["credentialId"], "cred-branch");
+        assert_eq!(scope["credentialId"], "cred-ssh");
+        assert_eq!(scope["lightOnly"], true);
+        for one_press in [
+            "projectId",
+            "planOnly",
+            "keepDiagnostic",
+            "askAgain",
+            "sessionShadow",
+            "sessionEngineOverride",
+        ] {
+            assert!(
+                scope.get(one_press).is_none(),
+                "{one_press} is not part of the scope: {scope}"
+            );
+        }
+        let mut again = scope.clone();
+        again["projectId"] = json!("p1");
+        again["planOnly"] = json!(false);
+        again["keepDiagnostic"] = json!(false);
+        let next = input_of(again);
+        assert_eq!(super::RunScope::of(&next), super::RunScope::of(&input));
+    }
+
+    /// The topology of a run lists what its tables named and nothing
+    /// followed: a routing neighbour, and a switch seen only in ARP.
+    #[test]
+    fn what_a_run_saw_and_did_not_reach_comes_back_with_its_topology() {
+        let (_kept, conn) = collected("unreached");
+        let row = |table: &str, cols: &[(&str, &str)]| corelens_collect::tables::Normalised {
+            table: table.into(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: Default::default(),
+        };
+        cdb::write_row(
+            &conn,
+            "col-1",
+            "dev-a",
+            "show_ip_ospf_neighbor",
+            &row(
+                "routing_neighbor",
+                &[("proto", "ospf"), ("neighbor_ip", "192.0.2.7")],
+            ),
+        )
+        .unwrap();
+        cdb::write_row(
+            &conn,
+            "col-1",
+            "dev-a",
+            "show_ip_arp",
+            &row("arp", &[("ip", "192.0.2.30"), ("mac", "0000.0c00.0030")]),
+        )
+        .unwrap();
+        let input = input_of(json!({
+            "projectId": "p1", "targets": "192.0.2.1", "port": 22, "planOnly": false,
+            "lightOnly": false, "keepDiagnostic": false
+        }));
+        cdb::set_scope(&conn, "col-1", &super::RunScope::of(&input)).unwrap();
+        let built = super::store_topology(&conn, "col-1", None).unwrap();
+        let found: Vec<(String, corelens_topology::unreached::UnreachedKind)> = built
+            .left_out
+            .unreached
+            .iter()
+            .map(|u| (u.address.clone(), u.kind))
+            .collect();
+        use corelens_topology::unreached::UnreachedKind as K;
+        assert_eq!(
+            found,
+            vec![
+                ("192.0.2.7".to_string(), K::RoutingNeighbor),
+                ("192.0.2.30".to_string(), K::NetworkVendor)
+            ]
+        );
+        assert!(
+            built
+                .left_out
+                .unreached
+                .iter()
+                .all(|u| u.address != "192.0.2.3" && u.address != "192.0.2.2"),
+            "a neighbour already on the map and a collected device are not candidates"
+        );
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-1", "p1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored["leftOut"]["unreached"][0]["kind"], "routingNeighbor");
     }
 
     /// A link the project's engineer entered by hand, kept as a project
@@ -5747,7 +5992,26 @@ pub(crate) fn store_topology(
     }
     let graph = corelens_topology::build_with(&input, &topology_options(conn, &project));
     cdb::write_topology(conn, run_id, &graph).map_err(db_err)?;
-    let left_out = cdb::left_out(conn, run_id).map_err(db_err)?;
+    let mut left_out = cdb::left_out(conn, run_id).map_err(db_err)?;
+    // What its tables named and nothing followed. The run accounts for its
+    // seeds, every device it tried and every address it listed with a reason.
+    let known: std::collections::BTreeSet<String> =
+        split_targets(&run.as_ref().map(|r| r.seed.clone()).unwrap_or_default())
+            .into_iter()
+            .chain(
+                cdb::list_devices(conn, run_id)
+                    .map_err(db_err)?
+                    .into_iter()
+                    .map(|d| d.host),
+            )
+            .chain(left_out.not_followed.iter().map(|n| n.address.clone()))
+            .collect();
+    left_out.unreached = corelens_topology::unreached::unreached(
+        &input,
+        &graph,
+        &scope_subnets(run.as_ref().and_then(|r| r.scope.as_ref())),
+        &known,
+    );
     let view = corelens_topology::crawl_view::view_with(&graph, &options);
 
     let crawl_run_id = format!("topo-{run_id}");

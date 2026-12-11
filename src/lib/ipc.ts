@@ -1676,8 +1676,14 @@ export type CollectionInput = {
   sessionEngineOverride?: 'rust' | 'sidecar';
 };
 
+/** What a live run was pointed at, as `RunScope` in src-tauri/src/collection.rs:
+ *  the input without what belongs to one press. Logins by vault id only. */
+export type CollectionScope = Omit<CollectionInput, 'projectId' | 'planOnly' | 'keepDiagnostic' | 'askAgain' | 'sessionShadow' | 'sessionEngineOverride'>;
+
 export type CollectionRunSummary = {
   id: string; projectId: string; seed: string; startedMs: number; finishedMs: number | null; status: string; planOnly: boolean; diagnosticDir: string | null; source: string; devices: number;
+  /** What a live run was pointed at; null for an import or a run from before it was kept. */
+  scope?: CollectionScope | null;
 };
 
 export type CollectionPlanStep = {
@@ -1723,7 +1729,12 @@ export type TopologyViewOptions = { collapseBundles: boolean; collapseStacks: bo
 /** What a collection run did not visit: the device limit when that is
  *  what ended it with addresses still waiting, and each neighbour not
  *  followed with the reason. */
-export type LeftOut = { deviceLimit: number | null; notFollowed: { address: string; reason: string }[] };
+/** Why an address the run saw is a candidate: a routing protocol's neighbour,
+ *  an ARP or endpoint entry whose MAC a network maker registered, or a routed
+ *  network no subnet of the run covers. As `Unreached` in corelens-topology. */
+export type UnreachedKind = 'routingNeighbor' | 'networkVendor' | 'uncoveredPrefix';
+export type Unreached = { address: string; kind: UnreachedKind; detail: string; seenOn: string };
+export type LeftOut = { deviceLimit: number | null; notFollowed: { address: string; reason: string }[]; unreached?: Unreached[] };
 export type TopologyBuilt = { crawlRunId: string; devices: CrawledDevice[]; notVisited: Neighbor[]; graph: TopologyGraph; leftOut?: LeftOut };
 
 // The path builder over a collection run (crates/corelens-path).
