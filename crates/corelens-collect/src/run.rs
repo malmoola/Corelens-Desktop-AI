@@ -481,7 +481,8 @@ pub struct CommandOutcome {
 /// still sending when time ran out, or stopped at a pager's marker.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Stall {
-    /// `write`, `echo`, `prompt` or `pager`.
+    /// `write`, `echo`, `prompt`, `pager` or `overall` (the reply was still
+    /// arriving when the command's overall limit ran out).
     pub phase: String,
     /// How many bytes arrived during the wait that failed.
     pub bytes: u64,
@@ -494,6 +495,12 @@ pub struct Stall {
 impl Stall {
     /// The stall in one line for a log, without its tail.
     pub fn summary(&self) -> String {
+        if self.phase == "overall" {
+            return format!(
+                "the reply was still arriving when the command's overall limit ran out; {} bytes arrived, the last of them {} ms before the limit",
+                self.bytes, self.quiet_ms
+            );
+        }
         let waited = match self.phase.as_str() {
             "write" => "the connection to take the command",
             "echo" => "the command's echo",
@@ -711,11 +718,12 @@ impl From<Reply> for CommandOutcome {
 }
 
 /// Whether a command's reply took the device's session with it: it timed
-/// out, or the engine found the connection gone. The run opens the
-/// session again once rather than ask the rest of a dead one.
+/// out (unless the engine found the session still answering and kept it),
+/// or the engine found the connection gone. The run opens the session
+/// again once rather than ask the rest of a dead one.
 pub(crate) fn session_went(reply: &Reply) -> bool {
-    reply.status == "timeout"
-        || reply.extra.get("session_closed").and_then(Value::as_bool) == Some(true)
+    let flag = |key: &str| reply.extra.get(key).and_then(Value::as_bool) == Some(true);
+    (reply.status == "timeout" && !flag("session_kept")) || flag("session_closed")
 }
 
 /// What the run's log says of a reply beyond its status: where a command
@@ -728,6 +736,27 @@ fn note_reply(run: &mut DeviceRun, cmd: &str, reply: &Reply) {
         .and_then(|s| serde_json::from_value::<Stall>(s.clone()).ok())
     {
         run.log.push(format!("`{cmd}`: {}", stall.summary()));
+    }
+    if reply.status == "timeout"
+        && reply.extra.get("session_kept").and_then(Value::as_bool) == Some(true)
+    {
+        run.log.push(format!(
+            "`{cmd}`: timed out, but its prompt came back after a line end, so the session was kept"
+        ));
+    }
+    for change in reply
+        .extra
+        .get("prompt_changed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let side = |k: &str| change.get(k).and_then(Value::as_str).unwrap_or_default();
+        run.log.push(format!(
+            "`{cmd}`: the prompt changed from `{}` to `{}`; replies are read to the new one",
+            side("from"),
+            side("to")
+        ));
     }
     if reply.extra.get("paged").and_then(Value::as_bool) == Some(true)
         && !run.log.iter().any(|l| l.ends_with(PAGING_STILL_ON))
@@ -1600,9 +1629,10 @@ async fn run_steps<S: CollectorSession>(
             u64::from(step.timeout) * 1000,
         )
         .await?;
-        // A timed-out command took the SSH session with it, as does a
-        // connection found dead; what was collected before it stands, and
-        // nothing after it is asked.
+        // A timed-out command took the SSH session with it (unless the
+        // engine found it still answering), as does a connection found
+        // dead; what was collected before it stands, and nothing after it
+        // is asked.
         let gone = session_went(&reply);
         note_reply(run, &step.cmd, &reply);
         let mut outcome: CommandOutcome = reply.into();
@@ -1619,9 +1649,13 @@ async fn run_steps<S: CollectorSession>(
         settle(&mut outcome, step, catalog, &also, options);
         // A reply that read to nothing — refused, or not the form its
         // reader knows — is asked again in the command's other form, read by
-        // the same parser. The step then names the form that answered.
+        // the same parser. The step then names the form that answered. One
+        // that timed out (on a session that was kept) never came, and is
+        // not asked again in any form.
         let mut step = step.clone();
-        if let Some(alt) = fallback_of(catalog, &step).filter(|_| outcome.rows.is_empty()) {
+        if let Some(alt) = fallback_of(catalog, &step)
+            .filter(|_| outcome.rows.is_empty() && outcome.status != "timeout")
+        {
             let reply = guarded_run(
                 conn,
                 session,
@@ -1769,5 +1803,59 @@ mod tests {
         )));
         assert!(!session_went(&reply("error", json!({}))));
         assert!(!session_went(&reply("ok", json!({}))));
+    }
+
+    /// A timeout after which the engine found the session still answering
+    /// (a line end brought its prompt back, twice, with nothing between)
+    /// leaves the session open: the command timed out, the session stays.
+    #[test]
+    fn a_timeout_with_the_session_kept_does_not_take_it() {
+        let kept = reply("timeout", json!({"session_kept": true}));
+        assert!(!session_went(&kept));
+        let mut run = DeviceRun::default();
+        note_reply(&mut run, "show ip ospf interface brief", &kept);
+        assert_eq!(
+            run.log,
+            ["`show ip ospf interface brief`: timed out, but its prompt came back after a line end, so the session was kept"]
+        );
+        assert!(session_went(&reply(
+            "timeout",
+            json!({"session_kept": false})
+        )));
+    }
+
+    /// A prompt that changed under a command is said in the log, with the
+    /// prompt replies are read to from then on.
+    #[test]
+    fn a_prompt_that_changed_is_said() {
+        let mut run = DeviceRun::default();
+        note_reply(
+            &mut run,
+            "show version",
+            &reply(
+                "ok",
+                json!({"prompt_changed": [{"from": "edge-9#", "to": "edge-10#"}]}),
+            ),
+        );
+        assert_eq!(
+            run.log,
+            ["`show version`: the prompt changed from `edge-9#` to `edge-10#`; replies are read to the new one"]
+        );
+    }
+
+    /// A reply still arriving when the command's overall limit ran out is
+    /// said as that, not as a silence.
+    #[test]
+    fn a_stall_at_the_overall_limit_is_said_as_one() {
+        let stall = Stall {
+            phase: "overall".into(),
+            bytes: 40_000,
+            quiet_ms: 4_000,
+            tail: String::new(),
+        };
+        assert_eq!(
+            stall.summary(),
+            "the reply was still arriving when the command's overall limit ran out; 40000 bytes arrived, the last of them 4000 ms before the limit"
+        );
     }
 }

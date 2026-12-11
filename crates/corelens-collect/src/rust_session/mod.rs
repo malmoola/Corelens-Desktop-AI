@@ -43,12 +43,37 @@
 //!   instead. Unlike the sidecar, a reply that stops at a marker with no
 //!   prompt after it is answered and read page by page wherever paging was
 //!   meant to be off (it was refused), and the reply says so (`paged`).
+//! - **The session's own prompt**, as the device drew it at a line end
+//!   (at open, after privilege, after a context), ends a reply at once. A
+//!   line only shaped like a prompt (a banner quoting another device's)
+//!   ends one only if nothing more comes for a moment, and is then taken
+//!   as the prompt from that reply on (`prompt_changed` on the reply). The
+//!   session's own prompt with a message after it (a log line printed just
+//!   after it) ends a reply the same way, read as the sidecar reads it.
+//!   Only the prompt at the end is taken out of a reply, where scrapli
+//!   takes out every line the prompt's pattern matches (a shadow run and
+//!   the conformance suite count that as no difference). A step that
+//!   changes the prompt (`escalate`, a context's steps) ends on the
+//!   pattern, as the sidecar's do, and its prompt is the session's after
+//!   it.
+//! - **The echo** is waited for ten seconds at most, whatever the
+//!   command's wait. Every character of the command arriving in order, a
+//!   log message among them, is taken as the echo once two seconds pass
+//!   without the exact one, as scrapli's `comms_roughly_match_inputs`.
+//! - **A command's wait** (the catalog's `timeout`) is how long nothing may
+//!   arrive: a reply still arriving is read up to three times as long
+//!   overall, ten minutes at most. To the sidecar the same field is the
+//!   whole time a command may take (scrapli's `timeout_ops`).
 //! - **A command that times out** says what it was waiting for and what
-//!   had arrived (`stall`: the write, the echo, the prompt or the pager;
-//!   the bytes, the silence before the deadline, and the end of the reply
-//!   with its secrets masked). A connection found closed mid-command takes
-//!   the session with it, as a timeout does (`session_closed`), and SSH
-//!   keepalives find a dead connection within a minute.
+//!   had arrived (`stall`: the write, the echo, the prompt, the pager or
+//!   the overall limit; the bytes, the silence before the deadline, and the
+//!   end of the reply with its secrets masked). Where it timed out in
+//!   silence and the session's own prompt is known, two line ends are
+//!   sent: a prompt after each, with nothing before the second, keeps the
+//!   session open for the commands after it (`session_kept`); otherwise
+//!   it is closed. A connection found closed mid-command takes the session
+//!   with it, as a timeout does (`session_closed`), and SSH keepalives find
+//!   a dead connection within a minute.
 //! - **Contexts**: `contexts.detect` and `list` once logged in, `enter`,
 //!   `enter_global` and `leave` on a switch.
 //! - **Closing**: back to the system context, paging restored, then
@@ -97,7 +122,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use corelens_catalog::textfsm::Engine;
 use corelens_discover::hop::HopDialect;
@@ -108,6 +133,7 @@ use corelens_discover::ssh::{
 use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use crate::run::ViaHop;
 use crate::session::{check, Allowed, CollectorSession, StartSession};
@@ -148,6 +174,86 @@ const WRITE_WAIT: Duration = Duration::from_secs(15);
 /// leaving (context, paging, log-out) and once for the connection. A device
 /// that answers neither is dropped, and the run goes on.
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest the echo of what was typed is waited for, however long the
+/// command may take: a device that has not echoed a command in this time
+/// has not taken it.
+const ECHO_WAIT: Duration = Duration::from_secs(10);
+
+/// How long an echo that matches only loosely (every character of the
+/// command in order, a log message among them) waits for the exact echo
+/// before it is taken as the echo.
+const LOOSE_ECHO_AFTER: Duration = Duration::from_secs(2);
+
+/// How long a reply that ends on a line shaped like a prompt, but not the
+/// session's own, waits for more before that line is taken as the
+/// session's prompt from then on.
+const PROMPT_SETTLE: Duration = Duration::from_millis(1500);
+
+/// A command's wait is how long nothing may arrive; a reply still
+/// arriving is waited for up to this many times as long overall, and
+/// never longer than [`OVERALL_MOST`].
+const OVERALL_TIMES: u32 = 3;
+const OVERALL_MOST: Duration = Duration::from_secs(600);
+
+/// How long a session whose command timed out in silence is given to show
+/// it still answers: a line end brings its prompt back, and a second one
+/// brings it back with nothing before it.
+const CARRY_ON_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a reply is waited for: `idle` with nothing arriving, and never
+/// past `ceiling` however much keeps arriving.
+#[derive(Debug, Clone, Copy)]
+struct Patience {
+    idle: Duration,
+    until: Instant,
+    ceiling: Instant,
+}
+
+impl Patience {
+    /// For a command whose wait is `idle`, sent at `started`.
+    fn new(idle: Duration, started: Instant) -> Patience {
+        let overall = (idle * OVERALL_TIMES).min(OVERALL_MOST).max(idle);
+        Patience {
+            idle,
+            until: Instant::now() + idle,
+            ceiling: started + overall,
+        }
+    }
+
+    /// Something arrived: the wait starts again, up to the ceiling.
+    fn heard(&mut self) {
+        self.until = Instant::now() + self.idle;
+    }
+
+    fn deadline(&self) -> Instant {
+        self.until.min(self.ceiling)
+    }
+
+    /// Whether the wait now ends at the ceiling rather than in silence.
+    fn at_ceiling(&self) -> bool {
+        self.ceiling <= self.until
+    }
+}
+
+/// How a reply read so far ends.
+enum Ending {
+    /// On the session's own prompt.
+    Own(String),
+    /// On the prompt's pattern, where the session's own prompt is not
+    /// known (or may have changed, after a step that changes it): the
+    /// reply ends as the sidecar ends one.
+    Pattern,
+    /// On a line shaped like a prompt that is not the session's own.
+    Shape(String),
+    /// Past the session's own prompt: drawn on a line of its own, with a
+    /// message after it that the device printed in the same breath (a log
+    /// line). The reply is whole if nothing more comes, read as the sidecar
+    /// reads one.
+    Passed,
+    /// Not yet.
+    Not,
+}
 
 /// Close `link`, or give it up after [`CLOSE_WAIT`].
 async fn close_link<L: Link>(link: L) {
@@ -200,8 +306,10 @@ struct Stalled {
     /// What was waited for, in words.
     what: String,
     /// `write` (the connection took nothing), `echo` (the command was not
-    /// echoed), `prompt` (no prompt after the line end) or `pager` (the
-    /// reply stopped at a pager's marker and went no further).
+    /// echoed), `prompt` (nothing more and no prompt after the line end for
+    /// the command's wait), `pager` (the reply stopped at a pager's marker
+    /// and went no further) or `overall` (the reply was still arriving when
+    /// the command's overall limit ran out).
     phase: &'static str,
     /// What arrived during the wait that failed: since the command was
     /// written for `echo`, since the line end for `prompt` and `pager`.
@@ -278,15 +386,18 @@ impl Trouble {
 
     /// A timeout with what the wait that failed saw: `seen` is the end of
     /// it and `bytes` its whole size. A reply left at a pager's marker is
-    /// a stall at the pager, not at the prompt. A stalled write stays one.
+    /// a stall at the pager, not at the prompt. A stalled write stays one,
+    /// and so does a reply cut at the overall limit.
     fn during(self, phase: &'static str, seen: &[u8], bytes: usize) -> Trouble {
         match self {
             Trouble::Timeout(mut s) if s.phase != "write" => {
-                s.phase = if phase == "prompt" && text::at_marker(seen) {
-                    "pager"
-                } else {
-                    phase
-                };
+                if s.phase != "overall" {
+                    s.phase = if phase == "prompt" && text::at_marker(seen) {
+                        "pager"
+                    } else {
+                        phase
+                    };
+                }
                 s.seen = seen[seen.len().saturating_sub(STALL_KEEP)..].to_vec();
                 s.bytes = bytes;
                 Trouble::Timeout(s)
@@ -345,7 +456,7 @@ fn levels_of(spec: &Value) -> Vec<Level> {
 
 /// The session's prompt: the catalog's own pattern, or every privilege
 /// level's together, or the loose one.
-fn prompt_pattern(spec: &Value) -> String {
+pub fn prompt_pattern(spec: &Value) -> String {
     if let Some(p) = spec.get("prompt_pattern").and_then(text_of) {
         return p;
     }
@@ -596,6 +707,17 @@ struct Live<L: Link = Carrier> {
     paged_unasked: bool,
     /// The opening steps the device answered with a refusal, and its words.
     refused_steps: Vec<(String, String)>,
+    /// The prompt the device drew, as [`text::prompt_line`] gives it: found
+    /// at a line end (at open, after privilege, after a context), or the
+    /// one a reply ended on. A reply ends at once on it; a line that only
+    /// has the prompt's shape ends one only if nothing more comes.
+    seen_prompt: Option<String>,
+    /// Set while a step that changes the prompt (a privilege, a context) is
+    /// read: its reply ends on the prompt's pattern, and the prompt it ends
+    /// on is the session's from then on.
+    expect_change: bool,
+    /// The prompt changing under a command, from and to, for its reply.
+    prompt_changes: Vec<(String, String)>,
 }
 
 impl<L: Link> Live<L> {
@@ -643,19 +765,119 @@ impl<L: Link> Live<L> {
         }
     }
 
-    async fn read_until_input(&mut self, input: &str, deadline: Instant) -> Result<(), Trouble> {
+    /// The next chunk of a reply waited for with `patience`, which starts
+    /// again once it arrives. A reply cut at the ceiling is a stall of its
+    /// own (`overall`): it was still arriving.
+    async fn chunk_within(
+        &mut self,
+        patience: &mut Patience,
+        what: &str,
+    ) -> Result<Vec<u8>, Trouble> {
+        match self.chunk(patience.deadline(), what).await {
+            Ok(chunk) => {
+                patience.heard();
+                Ok(chunk)
+            }
+            Err(Trouble::Timeout(mut s)) if patience.at_ceiling() => {
+                s.phase = "overall";
+                s.what = format!("{what} was still answering when its overall limit ran out");
+                Err(Trouble::Timeout(s))
+            }
+            Err(t) => Err(t),
+        }
+    }
+
+    /// The next chunk if one arrives within [`PROMPT_SETTLE`] (and within
+    /// `patience`); `None` once that time has passed with nothing.
+    async fn settle(
+        &mut self,
+        patience: &mut Patience,
+        what: &str,
+    ) -> Result<Option<Vec<u8>>, Trouble> {
+        let until = (Instant::now() + PROMPT_SETTLE).min(patience.deadline());
+        match self.chunk(until, what).await {
+            Ok(chunk) => {
+                patience.heard();
+                Ok(Some(chunk))
+            }
+            Err(Trouble::Timeout(_)) => Ok(None),
+            Err(t) => Err(t),
+        }
+    }
+
+    /// The echo of `input`, waited for at most [`ECHO_WAIT`] (or `wait`,
+    /// where that is shorter). The exact echo is taken at once; one whose
+    /// characters all came in order with something between them (a log
+    /// message the device printed in the middle of it) is taken once
+    /// [`LOOSE_ECHO_AFTER`] has passed without the exact one. Only what
+    /// came before the line end is sent is read.
+    async fn read_until_input(&mut self, input: &str, wait: Duration) -> Result<(), Trouble> {
+        let started = Instant::now();
+        let limit = started + wait.min(ECHO_WAIT);
+        let loose_at = started + LOOSE_ECHO_AFTER;
         let mut seen = Vec::new();
-        while !text::echo_seen(&seen, input) {
-            let chunk = self
-                .chunk(deadline, &format!("{input:?}"))
-                .await
-                .map_err(|t| t.during("echo", &seen, seen.len()))?;
-            seen.extend(chunk);
+        loop {
+            if text::echo_seen(&seen, input) {
+                return Ok(());
+            }
+            let loose = text::echo_roughly_seen(&seen, input);
+            if loose && Instant::now() >= loose_at {
+                return Ok(());
+            }
+            let until = if loose { loose_at.min(limit) } else { limit };
+            match self.chunk(until, &format!("{input:?}")).await {
+                Ok(chunk) => seen.extend(chunk),
+                Err(Trouble::Timeout(_)) if loose => return Ok(()),
+                Err(t) => return Err(t.during("echo", &seen, seen.len())),
+            }
             if seen.len() > MAX_REPLY_BYTES {
                 return Err(Trouble::Failed(format!("the echo of {input:?} never came")));
             }
         }
-        Ok(())
+    }
+
+    /// The session's own prompt, where a reply may end on it at once.
+    fn exact_prompt(&self) -> Option<&str> {
+        if self.echo_twice || self.expect_change {
+            None
+        } else {
+            self.seen_prompt.as_deref()
+        }
+    }
+
+    /// `prompt` taken as the session's from now on; a change of it noted
+    /// for the reply where it was not expected (`said`).
+    /// An empty prompt is never taken: every reply would end on it.
+    fn adopt(&mut self, prompt: String, said: bool) {
+        if prompt.trim().is_empty() {
+            return;
+        }
+        if said {
+            if let Some(old) = self.seen_prompt.as_ref().filter(|old| **old != prompt) {
+                self.prompt_changes.push((old.clone(), prompt.clone()));
+            }
+        }
+        self.seen_prompt = Some(prompt);
+    }
+
+    /// How what arrived so far ends: on the session's own prompt, on a
+    /// line only shaped like one, or not yet.
+    fn ending(&self, buf: &[u8], prompt: &Regex) -> Ending {
+        let Some(own) = self.exact_prompt() else {
+            return if text::found(prompt, &text::search_window(buf)) {
+                Ending::Pattern
+            } else {
+                Ending::Not
+            };
+        };
+        if text::ends_on(buf, own) {
+            return Ending::Own(own.to_string());
+        }
+        match text::ending_prompt(buf, prompt) {
+            Some(line) => Ending::Shape(line),
+            None if text::holds_prompt(buf, own) => Ending::Passed,
+            None => Ending::Not,
+        }
     }
 
     /// What arrives until one of `patterns` is in the search window.
@@ -695,16 +917,26 @@ impl<L: Link> Live<L> {
     /// paging that was not turned off (a refused `terminal length 0`): the
     /// marker is answered and the rest read page by page, as where the
     /// catalog says replies page, rather than waited on until the deadline.
+    ///
+    /// Where the session knows its own prompt, the reply ends at once on
+    /// it; a line only shaped like a prompt (a banner quoting another
+    /// device's) ends it only once [`PROMPT_SETTLE`] has passed with
+    /// nothing more, and is then the session's prompt from that reply on.
+    /// Only the prompt at the end is taken out of the reply then.
+    ///
+    /// `wait` is how long nothing may arrive; a reply still arriving is
+    /// read up to [`OVERALL_TIMES`] as long overall.
     async fn send_input(
         &mut self,
         out: Out<'_>,
         echo: &str,
         wait: Duration,
     ) -> Result<String, Trouble> {
-        let deadline = Instant::now() + wait;
+        let started = Instant::now();
         self.write(out).await?;
-        self.read_until_input(echo, deadline).await?;
+        self.read_until_input(echo, wait).await?;
         self.write(Out::Return).await?;
+        let mut patience = Patience::new(wait, started);
         let prompt = if self.echo_twice {
             self.patterns
                 .get("mi", &format!("{0}.*{0}", self.prompt_text))
@@ -714,25 +946,51 @@ impl<L: Link> Live<L> {
         };
         let what = format!("{echo:?}");
         let mut buf = Vec::new();
-        loop {
-            let chunk = self
-                .chunk(deadline, &what)
-                .await
-                .map_err(|t| t.during("prompt", &buf, buf.len()))?;
+        // A `Shape` or a `Passed` ending, waiting to see whether more comes.
+        let mut settling: Option<Ending> = None;
+        let reply = loop {
+            let next = match settling {
+                Some(_) => self.settle(&mut patience, &what).await,
+                None => self.chunk_within(&mut patience, &what).await.map(Some),
+            }
+            .map_err(|t| t.during("prompt", &buf, buf.len()))?;
+            let Some(chunk) = next else {
+                match settling.take() {
+                    // Nothing more came after a line shaped like a prompt:
+                    // it is the prompt now.
+                    Some(Ending::Shape(line)) => {
+                        let reply = text::processed_before(&buf, &line);
+                        self.adopt(line, true);
+                        break reply;
+                    }
+                    // Nothing more came after the message that followed
+                    // the session's own prompt.
+                    _ => break text::processed(&buf, Some(&prompt)),
+                }
+            };
             buf.extend(chunk);
-            if text::found(&prompt, &text::search_window(&buf)) {
-                break;
+            settling = None;
+            match self.ending(&buf, &prompt) {
+                Ending::Own(own) => break text::processed_before(&buf, &own),
+                Ending::Pattern => {
+                    if let Some(line) =
+                        text::ending_prompt(&buf, &prompt).filter(|_| !self.echo_twice)
+                    {
+                        self.adopt(line, false);
+                    }
+                    break text::processed(&buf, Some(&prompt));
+                }
+                waiting @ (Ending::Shape(_) | Ending::Passed) => settling = Some(waiting),
+                Ending::Not => {}
             }
             if text::at_marker(&buf) {
                 self.paged_unasked = true;
-                let mut paged = PagedReply::new(&prompt);
+                let own = self.exact_prompt().map(str::to_string);
+                let mut paged = PagedReply::new(&prompt).ending_on(own.as_deref());
                 let first = paged.feed(&buf);
-                let reply = self.read_paged(paged, first, &buf, deadline, &what).await?;
-                return Ok(if self.echo_twice {
-                    text::without_second_echo(&reply, echo)
-                } else {
-                    reply
-                });
+                break self
+                    .read_paged(paged, first, &buf, &mut patience, &what)
+                    .await?;
             }
             if buf.len() > MAX_REPLY_BYTES {
                 return Err(Trouble::Failed(format!(
@@ -740,8 +998,7 @@ impl<L: Link> Live<L> {
                     MAX_REPLY_BYTES / (1024 * 1024)
                 )));
             }
-        }
-        let reply = text::processed(&buf, Some(&prompt));
+        };
         Ok(if self.echo_twice {
             text::without_second_echo(&reply, echo)
         } else {
@@ -751,34 +1008,47 @@ impl<L: Link> Live<L> {
 
     /// The rest of a reply read page by page: each marker answered with
     /// the pager's key as it arrives, to the prompt. `next` is what the
-    /// chunks already fed ask for, `arrived` what they were.
+    /// chunks already fed ask for, `arrived` what they were. A reply that
+    /// ends on a line only shaped like the session's prompt is whole once
+    /// nothing more has come for [`PROMPT_SETTLE`], as in `send_input`.
     async fn read_paged(
         &mut self,
         mut reply: PagedReply<'_>,
         mut next: Paged,
         arrived: &[u8],
-        deadline: Instant,
+        patience: &mut Patience,
         what: &str,
     ) -> Result<String, Trouble> {
         let mut bytes = arrived.len();
         let mut seen = Vec::new();
         keep_end(&mut seen, arrived);
         loop {
-            match next {
-                Paged::PressKey => self.write(Out::PagerKey).await?,
+            let chunk = match next {
+                Paged::PressKey => {
+                    self.write(Out::PagerKey).await?;
+                    self.chunk_within(patience, what).await
+                }
                 Paged::Whole => return Ok(reply.finish()),
+                Paged::Settle(line) => match self
+                    .settle(patience, what)
+                    .await
+                    .map_err(|t| t.during("prompt", &seen, bytes))?
+                {
+                    Some(chunk) => Ok(chunk),
+                    None => {
+                        self.adopt(line, true);
+                        return Ok(reply.finish());
+                    }
+                },
                 Paged::More if reply.arrived() > MAX_REPLY_BYTES => {
                     return Err(Trouble::Failed(format!(
                         "{what} sent more than {} MB",
                         MAX_REPLY_BYTES / (1024 * 1024)
                     )))
                 }
-                Paged::More => {}
+                Paged::More => self.chunk_within(patience, what).await,
             }
-            let chunk = self
-                .chunk(deadline, what)
-                .await
-                .map_err(|t| t.during("prompt", &seen, bytes))?;
+            .map_err(|t| t.during("prompt", &seen, bytes))?;
             bytes += chunk.len();
             keep_end(&mut seen, &chunk);
             next = if chunk.is_empty() {
@@ -824,6 +1094,7 @@ impl<L: Link> Live<L> {
             buf.extend(self.chunk(deadline, "a line end").await?);
             let t = String::from_utf8_lossy(&buf).into_owned();
             if let Ok(Some(m)) = self.prompt.find(t.as_str()) {
+                self.adopt(text::prompt_line(m.as_str()), false);
                 return Ok(m.as_str().trim().to_string());
             }
             if buf.len() > MAX_REPLY_BYTES {
@@ -845,6 +1116,16 @@ impl<L: Link> Live<L> {
             return Ok(String::new());
         }
         self.send_input(Out::Step(&s), step, wait).await
+    }
+
+    /// A step into or out of a context, which changes the prompt: its reply
+    /// ends on the prompt's pattern, and the prompt it ends on is the
+    /// session's from then on.
+    async fn changing_step(&mut self, step: &str) -> Result<String, Trouble> {
+        self.expect_change = true;
+        let sent = self.step(step, STEP_WAIT).await;
+        self.expect_change = false;
+        sent
     }
 
     fn failed_when(&self) -> Vec<String> {
@@ -884,6 +1165,64 @@ impl<L: Link> Live<L> {
         })
     }
 
+    /// Whether a session whose command timed out waiting in silence for
+    /// its prompt still answers, so it can carry on rather than be closed
+    /// and logged into again: a line end brings its own prompt back (after
+    /// whatever was left of the reply), and a second line end brings it
+    /// back with nothing else, which shows nothing more is arriving. Only
+    /// line ends are sent, within [`CARRY_ON_WAIT`] all told. Never tried
+    /// where the session's own prompt is not known: what came next could
+    /// not be told from the end of the reply that stalled.
+    async fn carries_on_after(&mut self, stall: &Stalled) -> bool {
+        if stall.phase != "prompt" {
+            return false;
+        }
+        let Some(own) = self.exact_prompt().map(str::to_string) else {
+            return false;
+        };
+        tokio::time::timeout(CARRY_ON_WAIT, self.answers_twice(&own))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn answers_twice(&mut self, own: &str) -> bool {
+        let deadline = Instant::now() + CARRY_ON_WAIT;
+        if self.write(Out::Return).await.is_err() || self.read_to(own, deadline).await.is_none() {
+            return false;
+        }
+        if self.write(Out::Return).await.is_err() {
+            return false;
+        }
+        self.read_to(own, deadline)
+            .await
+            .is_some_and(|again| text::only_prompt(&again, own))
+    }
+
+    /// What arrives until it ends on `own`, before `deadline`.
+    async fn read_to(&mut self, own: &str, deadline: Instant) -> Option<Vec<u8>> {
+        let mut buf = Vec::new();
+        loop {
+            buf.extend(self.chunk(deadline, "a line end").await.ok()?);
+            if text::ends_on(&buf, own) {
+                return Some(buf);
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return None;
+            }
+        }
+    }
+
+    /// The prompt changes noted since the last reply, for the next one.
+    fn changes_said(&mut self) -> Option<Value> {
+        let changes = std::mem::take(&mut self.prompt_changes);
+        (!changes.is_empty()).then(|| {
+            json!(changes
+                .into_iter()
+                .map(|(from, to)| json!({"from": from, "to": to}))
+                .collect::<Vec<_>>())
+        })
+    }
+
     /// The line of `reply` that refuses what was typed, if one does: one
     /// of the catalog's `failed_when_contains`, or the words an account
     /// allowed only some commands is answered with.
@@ -919,14 +1258,16 @@ impl<L: Link> Live<L> {
         failed_when: &[String],
     ) -> Result<(String, bool), Trouble> {
         let out = if self.answers_more {
-            let deadline = Instant::now() + wait;
+            let started = Instant::now();
             self.write(Out::Command(cmd)).await?;
-            self.read_until_input(cmd.as_str(), deadline).await?;
+            self.read_until_input(cmd.as_str(), wait).await?;
             self.write(Out::Return).await?;
+            let mut patience = Patience::new(wait, started);
             let prompt = Arc::clone(&self.prompt);
-            let reply = PagedReply::new(&prompt);
+            let own = self.exact_prompt().map(str::to_string);
+            let reply = PagedReply::new(&prompt).ending_on(own.as_deref());
             let what = format!("{:?}", cmd.as_str());
-            self.read_paged(reply, Paged::More, &[], deadline, &what)
+            self.read_paged(reply, Paged::More, &[], &mut patience, &what)
                 .await?
         } else {
             self.send_input(Out::Command(cmd), cmd.as_str(), wait)
@@ -1023,8 +1364,12 @@ impl<L: Link> Live<L> {
         };
         let step = SessionStep::new(&escalate).map_err(Trouble::Refused)?;
         if !level.escalate_auth {
-            self.send_input(Out::Step(&step), &escalate, STEP_WAIT)
-                .await?;
+            self.expect_change = true;
+            let sent = self
+                .send_input(Out::Step(&step), &escalate, STEP_WAIT)
+                .await;
+            self.expect_change = false;
+            sent?;
             return Ok(false);
         }
         let deadline = Instant::now() + STEP_WAIT;
@@ -1041,7 +1386,7 @@ impl<L: Link> Live<L> {
                 .map_err(Trouble::Failed)?,
         ];
         self.write(Out::Step(&step)).await?;
-        self.read_until_input(&escalate, deadline).await?;
+        self.read_until_input(&escalate, STEP_WAIT).await?;
         self.write(Out::Return).await?;
         let user_name = self
             .patterns
@@ -1208,7 +1553,7 @@ impl<L: Link> Live<L> {
                 .pointer("/contexts/enter_global")
                 .unwrap_or(&Value::Null),
         ) {
-            self.step(&s, STEP_WAIT).await?;
+            self.changing_step(&s).await?;
         }
         self.current_context = Some("global".into());
         Ok(())
@@ -1219,7 +1564,7 @@ impl<L: Link> Live<L> {
             return Ok(());
         }
         for s in strings(self.spec.pointer("/contexts/leave").unwrap_or(&Value::Null)) {
-            self.step(&s, STEP_WAIT).await?;
+            self.changing_step(&s).await?;
         }
         self.current_context = None;
         if self
@@ -1261,7 +1606,7 @@ impl<L: Link> Live<L> {
             .unwrap_or("context")
             .to_string();
         for s in strings(&ctx["enter"]) {
-            self.step(&fill(&s, &name, &kind), STEP_WAIT).await?;
+            self.changing_step(&fill(&s, &name, &kind)).await?;
         }
         self.current_context = Some(name.clone());
         if ctx
@@ -1790,6 +2135,9 @@ impl RustSession {
             last_heard: Instant::now(),
             paged_unasked: false,
             refused_steps: Vec::new(),
+            seen_prompt: None,
+            expect_change: false,
+            prompt_changes: Vec::new(),
         };
         let prepared = live.prepare().await;
         let shown = match prepared {
@@ -1799,6 +2147,9 @@ impl RustSession {
                 return answer(t.status(), t.message());
             }
         };
+        // The prompt the open reply gives is the one the session ends on;
+        // how it got there while logging in is no change to report.
+        live.prompt_changes.clear();
         extra.insert("prompt".into(), json!(shown));
         extra.insert("contexts".into(), json!(live.contexts));
         extra.insert("context_kind".into(), json!(live.context_kind));
@@ -1869,11 +2220,31 @@ impl RustSession {
         if std::mem::take(&mut live.paged_unasked) {
             extra.insert("paged".to_string(), json!(true));
         }
+        let mut kept = false;
         if let Err(Trouble::Timeout(s)) = &sent {
             extra.insert("stall".to_string(), live.stall_record(s));
+            kept = live.carries_on_after(s).await;
+        }
+        if let Some(changes) = live.changes_said() {
+            extra.insert("prompt_changed".to_string(), changes);
         }
         let base = Reply { extra, ..base };
         match sent {
+            Err(Trouble::Timeout(_)) if kept => {
+                // Its prompt came back, twice, with nothing between: the
+                // command timed out, and the session carries on.
+                let mut base = base;
+                base.extra.insert("session_kept".into(), json!(true));
+                Reply {
+                    status: "timeout".into(),
+                    duration_ms,
+                    error: Some(
+                        "timed out; its prompt came back after a line end, so the session is kept"
+                            .into(),
+                    ),
+                    ..base
+                }
+            }
             Err(Trouble::Timeout(_)) => {
                 // The session is closed with the command, as the sidecar's is.
                 if let Some(mut live) = self.sessions.remove(session) {

@@ -496,6 +496,35 @@ pub enum Received {
     Closed,
 }
 
+/// Where a shell's channel messages come from: the session's channel, or
+/// a test's script of them.
+trait Messages {
+    fn next_message(&mut self) -> impl std::future::Future<Output = Option<ChannelMsg>> + Send;
+}
+
+impl Messages for russh::Channel<client::Msg> {
+    fn next_message(&mut self) -> impl std::future::Future<Output = Option<ChannelMsg>> + Send {
+        self.wait()
+    }
+}
+
+/// The next data `messages` carries, waiting at most `wait` for it.
+/// Messages that carry none (a window adjusted, a reply to a request) are
+/// stepped over, within the same wait: they do not start it again.
+async fn next_data<M: Messages>(wait: Duration, messages: &mut M) -> Received {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match tokio::time::timeout_at(deadline, messages.next_message()).await {
+            Err(_) => return Received::Quiet,
+            Ok(None) | Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) => return Received::Closed,
+            Ok(Some(ChannelMsg::Data { ref data } | ChannelMsg::ExtendedData { ref data, .. })) => {
+                return Received::Data(data.to_vec())
+            }
+            Ok(Some(_)) => continue,
+        }
+    }
+}
+
 /// What a connection is opened for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Login {
@@ -1041,18 +1070,7 @@ impl Device {
         if !self.early.is_empty() {
             return Received::Data(std::mem::take(&mut self.early));
         }
-        loop {
-            match timeout(wait, self.channel.wait()).await {
-                Err(_) => return Received::Quiet,
-                Ok(None) | Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) => {
-                    return Received::Closed
-                }
-                Ok(Some(
-                    ChannelMsg::Data { ref data } | ChannelMsg::ExtendedData { ref data, .. },
-                )) => return Received::Data(data.to_vec()),
-                Ok(Some(_)) => continue,
-            }
-        }
+        next_data(wait, &mut self.channel).await
     }
 
     /// Runs one command and returns its output, with the echo and the trailing
@@ -2505,6 +2523,45 @@ mod tests {
     }
 
     use super::*;
+
+    /// A channel that carries a message every `every` and never any data:
+    /// window adjustments, as a device sends them after our own writes.
+    struct NoData {
+        every: Duration,
+    }
+
+    impl Messages for NoData {
+        async fn next_message(&mut self) -> Option<ChannelMsg> {
+            tokio::time::sleep(self.every).await;
+            Some(ChannelMsg::WindowAdjusted {
+                new_size: 2_097_152,
+            })
+        }
+    }
+
+    /// Messages that carry no data do not start the wait again: with one
+    /// every 100 ms and no data, a wait of 500 ms is quiet after 500 ms.
+    #[tokio::test(start_paused = true)]
+    async fn messages_without_data_do_not_stretch_the_wait() {
+        let started = tokio::time::Instant::now();
+        let got = timeout(
+            Duration::from_secs(60),
+            next_data(
+                Duration::from_millis(500),
+                &mut NoData {
+                    every: Duration::from_millis(100),
+                },
+            ),
+        )
+        .await
+        .expect("the wait never ended");
+        assert_eq!(got, Received::Quiet);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(500) && took < Duration::from_millis(600),
+            "{took:?}"
+        );
+    }
 
     /// A password is asked for by a line still being written that ends in a
     /// colon; a line that only mentions one, or is finished, asks nothing.
