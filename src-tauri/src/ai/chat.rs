@@ -53,7 +53,7 @@ asked, nothing feeds it on that platform); an empty table is not a pass.\n\
 interface, an address or a number without a handle, and cited sentences whose names and numbers the cited row does \
 not hold are marked for the engineer.\n\n\
 The engineer's own documents:\n\
-- The project's documents folder and the library folder hold the engineer's designs (HLD, LLD), IP plans, MOPs, \
+- The project's documents folder, the library folder and the documents attached in the chat hold the engineer's designs (HLD, LLD), IP plans, MOPs, \
 runbooks and vendor guides, read on this computer. list_documents says what is there; search_library finds sections \
 (search more than once, with other words: a device, an address, a VLAN, a section's name); read_document reads a \
 whole section.\n\

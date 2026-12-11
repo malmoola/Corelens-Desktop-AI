@@ -21,5 +21,11 @@ describe('readLibraryStatus', () => {
     expect(s?.documents).toHaveLength(1);
     expect(s?.documents[0]?.parts).toEqual([]);
     expect(s?.documents[0]?.runbook).toBeNull();
+    expect(s?.documents[0]?.attached).toBe(false);
+  });
+
+  it('says which documents were attached in the chat, and only those', () => {
+    const s = readLibraryStatus({ folders: { project: null, library: null }, documents: [{ name: 'Cutover.docx', kind: 'docx', project: true, attached: true }, { name: 'b.md', kind: 'md', project: true, attached: 'yes' }] });
+    expect(s?.documents.map((d) => d.attached)).toEqual([true, false]);
   });
 });

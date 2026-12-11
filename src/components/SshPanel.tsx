@@ -10,6 +10,7 @@ import { Colouriser } from '../lib/colourise';
 import { CONSOLE_SPEEDS, portOption } from '../lib/consolePort';
 import { linesBetween } from '../lib/copilot';
 import { ipc, isDesktop, type ConsolePort } from '../lib/ipc';
+import { clipboardForPaste } from '../lib/terminalPaste';
 import { formatTime } from '../lib/timeFormat';
 import { useStore, type SshTab } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
@@ -763,28 +764,23 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
       onContextMenu={(e) => {
         if (!useStore.getState().settings.terminal.pasteOnRight) return;
         e.preventDefault();
-        // A clipboard the engine will not let the page read is said: the
-        // right-click did nothing, and gave no reason, where WKWebView asks
-        // or refuses and WebView2 allows.
-        const refused = () => useStore.getState().setStatusMessage(t('ssh.pasteRefused'));
-        const clipboard = dockOwnerWindow().navigator.clipboard;
-        if (!clipboard?.readText) {
-          refused();
-          return;
-        }
-        void clipboard
-          .readText()
-          .then((text) => {
-            // Through the terminal, as a paste from the keyboard goes: each
-            // line's end becomes one Enter, and a host that asked to be
-            // told of a paste is told. The clipboard's own line ends were
-            // sent as they stood, a carriage return and a line feed, which
-            // a device may take for Enter twice. Nothing into a session
-            // that has ended, where Enter means "reconnect".
-            const now = useStore.getState().sshSessions.find((x) => x.id === tab.id);
-            if (text && now?.status === 'open') terminals.get(tab.id)?.term.paste(text);
-          })
-          .catch(refused);
+        // Rust reads the clipboard: WKWebView refuses the page's own read
+        // outside a paste it started itself. A clipboard that could not be
+        // read at all is said; an empty one pastes nothing.
+        void clipboardForPaste().then((text) => {
+          if (text === null) {
+            useStore.getState().setStatusMessage(t('ssh.pasteRefused'));
+            return;
+          }
+          // Through the terminal, as a paste from the keyboard goes: each
+          // line's end becomes one Enter, and a host that asked to be
+          // told of a paste is told. The clipboard's own line ends were
+          // sent as they stood, a carriage return and a line feed, which
+          // a device may take for Enter twice. Nothing into a session
+          // that has ended, where Enter means "reconnect".
+          const now = useStore.getState().sshSessions.find((x) => x.id === tab.id);
+          if (text && now?.status === 'open') terminals.get(tab.id)?.term.paste(text);
+        });
       }}
     />
   );
