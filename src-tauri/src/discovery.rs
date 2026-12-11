@@ -2132,6 +2132,71 @@ pub async fn read_gateway_arp(
         .collect())
 }
 
+/// The most hosts one SNMP identification after a sweep asks: as many as
+/// one sweep takes.
+const MAX_SWEEP_IDENTIFY: usize = corelens_probe::sweep::MAX_SWEEP_HOSTS as usize;
+
+/// Asks a sweep's hosts what they are over SNMP, with a saved credential.
+///
+/// The optional step after a ping sweep, the way the gateway's ARP table
+/// is: off until a saved SNMP credential is picked and the button pressed,
+/// and only to the hosts the page names. The sweep itself stays
+/// credential-free. Every host is written to the ledger and to the
+/// credential's use log before it is asked; they are asked a few at a time,
+/// paced, each with a short timeout.
+#[tauri::command]
+pub async fn identify_sweep_hosts(
+    state: State<'_, AppState>,
+    hosts: Vec<String>,
+    credential_id: String,
+) -> CmdResult<corelens_discover::snmp::SweepIdentification> {
+    // Every host is sent a saved community or v3 user: counted like every
+    // other command that takes a saved login to a device.
+    state.limiter.allow(crate::ratelimit::Job::SweepSnmp)?;
+    let mut addresses: Vec<std::net::Ipv4Addr> = Vec::with_capacity(hosts.len());
+    let mut seen = std::collections::HashSet::new();
+    for host in &hosts {
+        let address: std::net::Ipv4Addr = host
+            .trim()
+            .parse()
+            .map_err(|_| format!("`{}` is not an IPv4 address.", host.trim()))?;
+        if seen.insert(address) {
+            addresses.push(address);
+        }
+    }
+    if addresses.len() > MAX_SWEEP_IDENTIFY {
+        return Err(format!(
+            "{} hosts is more than one identification asks ({MAX_SWEEP_IDENTIFY}). Tick fewer.",
+            addresses.len()
+        ));
+    }
+    let auth = crate::vault_commands::snmp_credentials(&state, &credential_id)?;
+    for address in &addresses {
+        crate::device_ledger::device_action(
+            &state,
+            "SNMP identification after a sweep",
+            &address.to_string(),
+            Some(&credential_id),
+        )?;
+        crate::vault_commands::note_use(
+            &state,
+            None,
+            &credential_id,
+            "SNMP identification after a sweep",
+            &address.to_string(),
+        );
+    }
+    Ok(corelens_discover::snmp::identify_hosts(
+        &addresses,
+        161,
+        &auth,
+        std::time::Duration::from_secs(2),
+        corelens_discover::snmp::SWEEP_AT_ONCE,
+        corelens_discover::snmp::SWEEP_PACE,
+    )
+    .await)
+}
+
 /// Builds a path inside the backup folder from a device and a filename, and
 /// refuses anything that would land outside it.
 ///

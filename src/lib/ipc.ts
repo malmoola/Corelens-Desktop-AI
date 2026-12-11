@@ -2443,6 +2443,23 @@ export type VaultStatus = {
 /** One entry of a gateway's ARP table. */
 export type GatewayArpEntry = { ip: string; mac: string; vendor: string | null };
 
+/** What one host's SNMP system group says it is: its own name, who made it
+ *  (from the enterprise number in its `sysObjectID`), the model and serial
+ *  ENTITY-MIB gives, and its class. Mirrors `snmp::SweepIdentity`. */
+export type SweepSnmpIdentity = {
+  ip: string;
+  name: string | null;
+  description: string | null;
+  objectId: string | null;
+  vendor: string | null;
+  model: string | null;
+  serial: string | null;
+  class: DeviceClassName;
+};
+/** What asking a sweep's hosts over SNMP came to. `refused` answered but
+ *  would not identify with the credential; `silent` gave no answer. */
+export type SweepSnmpResult = { identified: SweepSnmpIdentity[]; refused: number; silent: number };
+
 /** A device's own traceroute. */
 export type MeasuredTrace = {
   hops: { ttl: number; address: string | null; rttsMs: number[] }[];
@@ -4358,6 +4375,11 @@ export const ipc = {
    *  optional step after a sweep; the sweep itself stays credential-free. */
   readGatewayArp(gateway: string, credentialId: string) {
     return invoke<GatewayArpEntry[]>('read_gateway_arp', { gateway, credentialId });
+  },
+  /** Asks the given hosts over SNMP what they are, with a saved
+   *  credential. The other optional step after a sweep. */
+  identifySweepHosts(hosts: string[], credentialId: string) {
+    return invoke<SweepSnmpResult>('identify_sweep_hosts', { hosts, credentialId });
   },
 
   /** Remembered SSH host keys, and the ways to forget them. */

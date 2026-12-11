@@ -727,6 +727,7 @@ fn main() {
             discovery::compare_backup_runs,
             discovery::run_backup_checks,
             discovery::read_gateway_arp,
+            discovery::identify_sweep_hosts,
             discovery::list_host_keys,
             discovery::clear_host_keys,
             discovery::forget_host_key,

@@ -27,7 +27,7 @@ import type { TimeFormat } from '../lib/timeFormat';
 import { linkStyleDefaults, type LinkStyleDefaults } from '../lib/linkDefaults';
 import { groupBySubnet as bucketBySubnet } from '../lib/subnetGroups';
 import {
-  DEFAULT_VRF, buildIpam, entriesOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
+  DEFAULT_VRF, entriesOf, ipamModelOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
   toAddress as addressOf, toValue,
   type IpamContainer, type IpamEntry, type IpamRange, type IpamState, type IpamVrf,
 } from '../lib/ipam';
@@ -3526,7 +3526,7 @@ export const useStore = create<Store>((set, get) => ({
     // could not be removed either.
     const table = range.vrfId ?? DEFAULT_VRF.id;
     const first = toValue(range.from)!;
-    const holder = buildIpam(allNodes(get().doc), get().doc.ipam)
+    const holder = ipamModelOf(get().doc)
       .blocks.filter((b) => b.vrfId === table && first >= b.network && first < b.network + 2 ** (32 - b.prefix))
       .sort((a, b) => b.prefix - a.prefix)[0];
     if (!holder) return `${range.from.trim()} is in no subnet of the register. Add the subnet first.`;

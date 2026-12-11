@@ -13,8 +13,10 @@ import type { DeviceNodeData } from '../types/domain';
 import { uid } from '../lib/id';
 import { newProbe } from '../lib/probes';
 import { activePage, allNodes } from '../lib/pages';
-import { findDrawnNode } from '../lib/topology';
-import { gatewayGuess, KnownIndex, machineSubnets, seedsFromHits, sweepPatch } from '../lib/sweepKnown';
+import { findDrawnNode, glyphFor } from '../lib/topology';
+import {
+  gatewayGuess, KnownIndex, LOGIN_PORTS, machineSubnets, seedsFromHits, snmpTargets, sweepPatch, sweptFacts, withSnmp,
+} from '../lib/sweepKnown';
 
 import { EmptyState } from './EmptyState';
 /** `macFromGateway`: the MAC was read from the gateway's ARP table,
@@ -69,6 +71,10 @@ export function DiscoverPanel() {
   const [gatewayTyped, setGatewayTyped] = useState<string | null>(null);
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayNote, setGatewayNote] = useState<string | null>(null);
+  // The other optional step with the same credential: the ticked hosts
+  // asked over SNMP what they are.
+  const [snmpBusy, setSnmpBusy] = useState(false);
+  const [snmpNote, setSnmpNote] = useState<string | null>(null);
   // One listener that outlives the panel: a sweep goes on while another
   // tab is shown, and what answered meanwhile is here on return.
   useEffect(() => {
@@ -153,6 +159,30 @@ export function DiscoverPanel() {
       .finally(() => setGatewayBusy(false));
   };
 
+  /** Asks the ticked hosts over SNMP what they are, with the chosen saved
+   *  credential, and attaches what each said to its row. */
+  const snmpHosts = useMemo(() => snmpTargets(hits), [hits]);
+  const identifySnmp = () => {
+    if (!gatewayCred || !snmpHosts.length) return;
+    setSnmpBusy(true);
+    setSnmpNote(null);
+    setProblem(null);
+    const asked = snmpHosts.length;
+    void ipc
+      .identifySweepHosts(snmpHosts, gatewayCred)
+      .then((r) => {
+        setHits((prev) => withSnmp(prev, r.identified));
+        setSnmpNote(t('sweep.snmpSummary', {
+          hosts: t('plural.host', { count: asked }),
+          identified: r.identified.length,
+          refused: r.refused,
+          silent: r.silent,
+        }));
+      })
+      .catch((err: unknown) => setProblem(err instanceof Error ? err.message : String(err)))
+      .finally(() => setSnmpBusy(false));
+  };
+
   // What the diagram — and so any crawl that drew it — already knows
   // about each host. Every page, because a crawl may have drawn a site on a
   // page other than the one being looked at.
@@ -166,6 +196,12 @@ export function DiscoverPanel() {
   // as its seeds. Nothing is dialled here; the person still picks the login
   // and presses Collect there.
   const loginSeeds = useMemo(() => seedsFromHits(hits), [hits]);
+  // Whether a seed is there only because it answered SNMP, which changes
+  // what the hand-over says it is handing over.
+  const snmpSeeds = useMemo(
+    () => hits.some((h) => h.picked && h.snmp && !h.ports.some((p) => LOGIN_PORTS.includes(p.port))),
+    [hits],
+  );
   const handToDiscover = () => {
     if (!loginSeeds.length) return;
     const store = useStore.getState();
@@ -204,7 +240,11 @@ export function DiscoverPanel() {
         updated += 1;
         return;
       }
-      const node = makeDeviceNode('generic', origin.x + (placed % 6) * 220, origin.y + Math.floor(placed / 6) * 130);
+      // What the sweep learned, and what the host said over SNMP where it
+      // was asked; the class SNMP gave decides how it is drawn.
+      const facts = sweptFacts(h);
+      const node = makeDeviceNode(facts.klass ? glyphFor(facts.klass, undefined) : 'generic',
+        origin.x + (placed % 6) * 220, origin.y + Math.floor(placed / 6) * 130);
       placed += 1;
       void i;
       const data = node.data as DeviceNodeData;
@@ -212,20 +252,21 @@ export function DiscoverPanel() {
       // not. Twenty devices all labelled `10.10.10.24` is exactly the naming
       // work the sweep was supposed to have saved. The address is kept either
       // way, because that is what the probe checks.
-      data.label = h.hostname ?? h.ip;
-      if (h.hostname) data.hostname = h.hostname;
+      data.label = facts.name ?? h.ip;
+      if (facts.name) data.hostname = facts.name;
       // The manufacturer is already a field on a device, and the sweep now
       // knows it — so a discovered box arrives saying who made it
       // instead of waiting to be told.
-      if (h.vendor) data.vendor = h.vendor;
+      if (facts.vendor) data.vendor = facts.vendor;
+      if (facts.model) data.model = facts.model;
       // The MAC is what lets a later crawl recognise this host as the
       // thing a switch reports on a port, instead of drawing it a second time
       // and leaving this box floating. Without it the two halves of discovery
       // have nothing in common to match on.
       if (h.mac) data.mac = h.mac;
-      // The serial its certificate carries — the one field an RMA is
-      // raised against, now known without a login.
-      if (h.serial) data.serial = h.serial;
+      // The serial its certificate or ENTITY-MIB carries — the one field an
+      // RMA is raised against.
+      if (facts.serial) data.serial = facts.serial;
       // Everything the sweep proved, on the device rather than only
       // in the results table — the ports it answers on, and who said so.
       if (h.ports.length) data.openPorts = h.ports.map((p) => `${p.port}/${p.service}`).join(', ');
@@ -373,7 +414,9 @@ export function DiscoverPanel() {
             </button>
             <button type="button" className="cv-btn cv-btn-small cv-sweep-to-discover" title={t('sweep.toDiscoverHint')}
               onClick={handToDiscover} disabled={!loginSeeds.length}>
-              {loginSeeds.length ? t('sweep.toDiscover', { count: loginSeeds.length }) : t('sweep.toDiscoverNone')}
+              {loginSeeds.length
+                ? t(snmpSeeds ? 'sweep.toDiscoverAny' : 'sweep.toDiscover', { count: loginSeeds.length })
+                : t('sweep.toDiscoverNone')}
             </button>
           </span>
         )}
@@ -403,7 +446,7 @@ export function DiscoverPanel() {
 
       {hits.length > 0 && !running && (
         <div className="cv-gateway-arp">
-          <h4 className="cv-backup-head">MAC addresses behind a router</h4>
+          <h4 className="cv-backup-head">{t('sweep.snmpHeading')}</h4>
           {!vaultOpen || snmpCreds.length === 0 ? (
             <p className="cv-help">
               This machine only knows MAC addresses on its own segment. To fill them in for routed
@@ -431,9 +474,17 @@ export function DiscoverPanel() {
                 disabled={gatewayBusy || !gatewayCred || !gateway}>
                 {gatewayBusy ? 'Reading…' : "Read gateway's ARP table"}
               </button>
+              <button type="button" className="cv-btn cv-btn-small cv-sweep-snmp-identify" onClick={identifySnmp}
+                title={t('sweep.snmpIdentifyHint')}
+                disabled={snmpBusy || !gatewayCred || !snmpHosts.length}>
+                {snmpBusy
+                  ? t('sweep.snmpBusy')
+                  : snmpHosts.length ? t('sweep.snmpIdentify', { count: snmpHosts.length }) : t('sweep.snmpIdentifyNone')}
+              </button>
             </div>
           )}
           {gatewayNote && <p className="cv-help">{gatewayNote}</p>}
+          {snmpNote && <p className="cv-help cv-sweep-snmp-note">{snmpNote}</p>}
         </div>
       )}
 
@@ -457,6 +508,10 @@ export function DiscoverPanel() {
               {hits.map((h) => {
                 const k = known.get(h.ip);
                 const via = k?.discoveredVia ? `, found by ${k.discoveredVia}` : '';
+                // The network's name first; else the one the host gave
+                // over SNMP, said to be from there.
+                const ownName = h.hostname ?? h.snmp?.name ?? null;
+                const ownSource = h.hostname ? nameSourceLabel(h.nameSource) : t('sweep.snmpName');
                 return (
                 <tr key={h.ip}>
                   <td>
@@ -476,14 +531,14 @@ export function DiscoverPanel() {
                       have one a crawl learned — shown, and said to be from
                       the diagram, never passed off as the sweep's own. */}
                   <td className="cv-mono" title={
-                    h.hostname
-                      ? `${nameSourceLabel(h.nameSource)}${k ? ` — on the diagram as ${k.label}${via}` : ''}`
+                    ownName
+                      ? `${ownSource}${k ? ` — on the diagram as ${k.label}${via}` : ''}`
                       : k
                         ? `Named from the diagram — ${k.label}${via}`
                         : 'Nothing on the network could name this address'
                   }>
-                    {h.hostname ?? (k ? k.label : <span className="cv-muted">—</span>)}
-                    {h.hostname && k && k.label !== h.hostname && (
+                    {ownName ?? (k ? k.label : <span className="cv-muted">—</span>)}
+                    {ownName && k && k.label !== ownName && (
                       <span className="cv-known-as"> · on diagram as {k.label}</span>
                     )}
                   </td>
@@ -499,8 +554,14 @@ export function DiscoverPanel() {
                   }>
                     {h.mac ?? <span className="cv-muted">—</span>}
                   </td>
-                  <td title={h.mac && !h.vendor ? 'That prefix is not in the IEEE registry' : undefined}>
-                    {h.vendor ?? <span className="cv-muted">—</span>}
+                  <td title={
+                    h.vendor
+                      ? undefined
+                      : h.snmp?.vendor
+                        ? t('sweep.snmpVendor')
+                        : h.mac ? 'That prefix is not in the IEEE registry' : undefined
+                  }>
+                    {h.vendor ?? h.snmp?.vendor ?? <span className="cv-muted">—</span>}
                   </td>
                   {/* What a crawl learned, read off the diagram. */}
                   {/* The crawl's model first; else the product the host's own
@@ -508,11 +569,13 @@ export function DiscoverPanel() {
                   <td title={
                     k?.model
                       ? (k.serial ? `Serial ${k.serial}${k.osVersion ? ` · ${k.osVersion}` : ''}` : undefined)
-                      : h.product || h.serial
-                        ? `From the certificate on its web interface${h.serial ? ` — serial ${h.serial}` : ''}`
-                        : undefined
+                      : h.snmp?.model
+                        ? (h.snmp.serial ? t('sweep.snmpModelSerial', { serial: h.snmp.serial }) : t('sweep.snmpModel'))
+                        : h.product || h.serial
+                          ? `From the certificate on its web interface${h.serial ? ` — serial ${h.serial}` : ''}`
+                          : undefined
                   }>
-                    {k?.model ?? h.product ?? <span className="cv-muted">—</span>}
+                    {k?.model ?? h.snmp?.model ?? h.product ?? <span className="cv-muted">—</span>}
                   </td>
                   <td className="cv-mono">{k?.switchPort ?? <span className="cv-muted">—</span>}</td>
                   <td className="cv-mono cv-discover-ports">
