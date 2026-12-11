@@ -127,6 +127,20 @@ impl Credentials {
     }
 }
 
+/// A jump server: a host this machine may reach over SSH, through which a
+/// device it may not reach is reached by an SSH `direct-tcpip` channel
+/// (what OpenSSH's `ProxyJump` opens). Nothing is typed on it: it is asked
+/// for a tunnel to the device's address and port, and the device's own
+/// SSH session runs inside that tunnel, its host key checked by this
+/// client as a direct session's is. Its login is its own, never the
+/// device's.
+#[derive(Clone, Debug)]
+pub struct Bastion {
+    pub host: String,
+    pub port: u16,
+    pub credentials: Credentials,
+}
+
 #[derive(Clone, Debug)]
 pub struct SshOptions {
     pub port: u16,
@@ -568,6 +582,10 @@ pub struct Device {
     /// What the device sent before it answered the shell request, for the
     /// first [`Device::next_bytes`].
     early: Vec<u8>,
+    /// The jump server's connection the session's tunnel runs in, when it
+    /// was reached through one: held for as long as the session is, and
+    /// closed after it.
+    jump: Option<client::Handle<Verifier>>,
 }
 
 /// How an engine that drives the conversation itself opens a session
@@ -634,6 +652,7 @@ impl Device {
             progress,
             Login::Capture,
             None,
+            None,
         )
         .await
     }
@@ -649,7 +668,17 @@ impl Device {
         options: SshOptions,
         store: Arc<std::sync::Mutex<HostKeyStore>>,
     ) -> Result<Self, SshError> {
-        Self::connect_as(host, credentials, options, store, None, Login::Bare, None).await
+        Self::connect_as(
+            host,
+            credentials,
+            options,
+            store,
+            None,
+            Login::Bare,
+            None,
+            None,
+        )
+        .await
     }
 
     /// [`Device::connect_bare`] for a session engine, with the algorithms
@@ -674,6 +703,41 @@ impl Device {
             None,
             Login::Bare,
             Some(handshake),
+            None,
+        )
+        .await
+    }
+
+    /// [`Device::connect_engine`] to a device this machine does not reach
+    /// itself, through the jump server `bastion`: the jump server's host
+    /// key checked against `store` before its own login is sent, then a
+    /// `direct-tcpip` channel to `host` on `options.port`, and inside it
+    /// the device's session as `connect_engine` opens one, the device's
+    /// host key checked against `store` under its own address before any
+    /// of `credentials` is sent. Nothing is typed on the jump server.
+    ///
+    /// The jump server's key changed is [`SshError::HostKeyChanged`]
+    /// naming it; anything else that keeps the tunnel from opening (no
+    /// answer, its login refused, the tunnel refused) is [`SshError::Hop`]
+    /// naming the device and the jump server, so a caller never takes the
+    /// jump server's refusal for the device's.
+    pub async fn connect_engine_through(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+        handshake: &Handshake,
+        bastion: &Bastion,
+    ) -> Result<Self, SshError> {
+        Self::connect_as(
+            host,
+            credentials,
+            options,
+            store,
+            None,
+            Login::Bare,
+            Some(handshake),
+            Some(bastion),
         )
         .await
     }
@@ -696,6 +760,7 @@ impl Device {
         progress: Option<mpsc::Sender<SshProgress>>,
         login: Login,
         handshake: Option<&Handshake>,
+        through: Option<&Bastion>,
     ) -> Result<Self, SshError> {
         let for_person = login == Login::Person;
         let say = |p: SshProgress| {
@@ -715,6 +780,7 @@ impl Device {
         });
 
         let rejection = Arc::new(std::sync::Mutex::new(None));
+        let jump_store = Arc::clone(&store);
         let verifier = Verifier {
             host: host.to_string(),
             port: options.port,
@@ -755,15 +821,42 @@ impl Device {
             host: host.to_string(),
         });
 
-        let connected = match handshake {
-            None => {
+        let mut jump = None;
+        let connected = match (through, handshake) {
+            (Some(bastion), _) => {
+                // The device's banner and key exchange come down the
+                // tunnel, within the patience as a direct session's do.
+                let wait = handshake.map_or(options.connect_timeout, |h| h.patience);
+                let (handle, stream) = open_tunnel(
+                    host,
+                    &options,
+                    bastion,
+                    jump_store,
+                    Arc::clone(&config),
+                    wait,
+                    &say,
+                )
+                .await?;
+                jump = Some(handle);
+                match timeout(wait, client::connect_stream(config, stream, verifier)).await {
+                    Err(_) => {
+                        return Err(SshError::Unanswered {
+                            host: host.to_string(),
+                            what: "the SSH banner and key exchange",
+                            wait,
+                        })
+                    }
+                    Ok(r) => Ok(r),
+                }
+            }
+            (None, None) => {
                 timeout(
                     options.connect_timeout,
                     client::connect(config, (host, options.port), verifier),
                 )
                 .await
             }
-            Some(h) => {
+            (None, Some(h)) => {
                 // The TCP connection within the connect timeout; the banner
                 // and the key exchange within the handshake's patience.
                 let stream = match timeout(
@@ -965,6 +1058,7 @@ impl Device {
             sent_at_login: Vec::new(),
             negotiated,
             early,
+            jump,
         };
 
         if login == Login::Bare {
@@ -1746,20 +1840,12 @@ impl Device {
             host: self.host,
             handle: self.handle,
             channel: self.channel,
+            jump: self.jump,
         }
     }
 
     pub async fn close(self) {
-        // A device that stopped answering would hold these until the
-        // operating system gives the connection up; it is dropped instead.
-        let _ = timeout(CLOSE_WAIT, async {
-            let _ = self.channel.eof().await;
-            let _ = self
-                .handle
-                .disconnect(Disconnect::ByApplication, "", "English")
-                .await;
-        })
-        .await;
+        close_session(self.channel, self.handle, self.jump).await;
     }
 }
 
@@ -1778,6 +1864,8 @@ pub struct Shell {
     host: String,
     handle: client::Handle<Verifier>,
     channel: russh::Channel<client::Msg>,
+    /// The jump server's connection, when the session runs through one.
+    jump: Option<client::Handle<Verifier>>,
 }
 
 impl Shell {
@@ -1899,6 +1987,7 @@ impl Shell {
             host: host.to_string(),
             handle,
             channel,
+            jump: None,
         })
     }
 
@@ -1988,17 +2077,161 @@ impl Shell {
     }
 
     pub async fn close(self) {
-        // A device that stopped answering would hold these until the
-        // operating system gives the connection up; it is dropped instead.
-        let _ = timeout(CLOSE_WAIT, async {
-            let _ = self.channel.eof().await;
-            let _ = self
-                .handle
+        close_session(self.channel, self.handle, self.jump).await;
+    }
+}
+
+/// Ends a session: end of input on its channel, the connection closed, and
+/// the jump server's connection after it when the session ran through one.
+/// A device that stopped answering would hold these until the operating
+/// system gives the connection up; it is dropped instead.
+async fn close_session(
+    channel: russh::Channel<client::Msg>,
+    handle: client::Handle<Verifier>,
+    jump: Option<client::Handle<Verifier>>,
+) {
+    let _ = timeout(CLOSE_WAIT, async {
+        let _ = channel.eof().await;
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "", "English")
+            .await;
+        if let Some(jump) = jump {
+            let _ = jump
                 .disconnect(Disconnect::ByApplication, "", "English")
                 .await;
-        })
-        .await;
+        }
+    })
+    .await;
+}
+
+/// The jump server's half of [`Device::connect_engine_through`]: its
+/// connection within the connect timeout, its banner and key exchange
+/// within `patience` with its host key checked against `store` before its
+/// own login is sent, the login within the auth timeout, and a
+/// `direct-tcpip` channel to `host` on `options.port` within `patience`.
+/// The connection is handed back with the channel as a stream, for the
+/// device's own session to run in; it must be held as long as that is.
+async fn open_tunnel(
+    host: &str,
+    options: &SshOptions,
+    bastion: &Bastion,
+    store: Arc<std::sync::Mutex<HostKeyStore>>,
+    config: Arc<client::Config>,
+    patience: Duration,
+    say: &impl Fn(SshProgress),
+) -> Result<(client::Handle<Verifier>, russh::ChannelStream<client::Msg>), SshError> {
+    let via = bastion.host.as_str();
+    let hop = |reason: String| SshError::Hop {
+        host: host.to_string(),
+        via: via.to_string(),
+        reason,
+    };
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}: through the jump server {via}:{}, connecting as {}",
+        bastion.port,
+        bastion.credentials.username,
+    );
+    let rejection = Arc::new(std::sync::Mutex::new(None));
+    let verifier = Verifier {
+        host: via.to_string(),
+        port: bastion.port,
+        store,
+        rejection: Arc::clone(&rejection),
+        negotiated: Default::default(),
+    };
+    let stream = match timeout(
+        options.connect_timeout,
+        tokio::net::TcpStream::connect((via, bastion.port)),
+    )
+    .await
+    {
+        Err(_) => {
+            return Err(hop(format!(
+                "the jump server did not answer on port {} within {}s",
+                bastion.port,
+                options.connect_timeout.as_secs()
+            )))
+        }
+        Ok(Err(e)) => {
+            return Err(hop(format!(
+                "the jump server could not be reached on port {}: {e}",
+                bastion.port
+            )))
+        }
+        Ok(Ok(s)) => s,
+    };
+    let _ = stream.set_nodelay(true);
+    let mut handle = match timeout(patience, client::connect_stream(config, stream, verifier)).await
+    {
+        Err(_) => {
+            return Err(hop(format!(
+                "the jump server did not finish the SSH key exchange within {}s",
+                patience.as_secs()
+            )))
+        }
+        Ok(Err(e)) => {
+            // Its key differed from the one remembered: said as that, and
+            // nothing was sent to it.
+            if let Some(why) = rejection.lock().unwrap().take() {
+                return Err(SshError::HostKeyChanged(why));
+            }
+            return Err(hop(format!("the jump server's SSH did not open: {e}")));
+        }
+        Ok(Ok(h)) => h,
+    };
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}: the jump server {via}'s host key accepted"
+    );
+    say(SshProgress::Authenticating {
+        host: via.to_string(),
+    });
+    match timeout(
+        options.auth_timeout,
+        authenticate(&mut handle, via, &bastion.credentials, say),
+    )
+    .await
+    {
+        Err(_) => {
+            return Err(hop(format!(
+                "the jump server's login was not completed within {}s",
+                options.auth_timeout.as_secs()
+            )))
+        }
+        Ok(Err(SshError::AuthFailed { .. })) => {
+            return Err(hop("the jump server refused its own login".into()))
+        }
+        Ok(Err(e)) => return Err(hop(format!("the jump server's login did not complete: {e}"))),
+        Ok(Ok(())) => {}
     }
+    let tunnel = match timeout(
+        patience,
+        handle.channel_open_direct_tcpip(host, u32::from(options.port), "127.0.0.1", 0),
+    )
+    .await
+    {
+        Err(_) => {
+            return Err(hop(format!(
+                "the jump server did not answer the request for a tunnel to port {} within {}s",
+                options.port,
+                patience.as_secs()
+            )))
+        }
+        Ok(Err(e)) => {
+            return Err(hop(format!(
+                "the jump server would not open a tunnel to port {}: {e}",
+                options.port
+            )))
+        }
+        Ok(Ok(channel)) => channel,
+    };
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}: tunnel to port {} open through {via}",
+        options.port,
+    );
+    Ok((handle, tunnel.into_stream()))
 }
 
 /// A connection that could not be made, said as that: refused or
@@ -2299,6 +2532,7 @@ pub async fn open_shell_through(
             Arc::clone(&store),
             progress.clone(),
             Login::Person,
+            None,
             None,
         )
         .await
