@@ -18,6 +18,11 @@
 //! line cannot be guessed back from the store and a secret on a
 //! configuration line is not hashed at all. A difference that lies only
 //! inside a secret therefore shows as two equal hashes.
+//!
+//! Texts that differ only in lines shaped like the session's prompt are no
+//! difference: the sidecar takes every such line out of a reply, as
+//! scrapli does, where the Rust session engine, knowing the prompt it saw,
+//! takes out only the one at the end.
 
 use hmac::{Hmac, Mac};
 use serde::Serialize;
@@ -30,6 +35,7 @@ use crate::run::{
     is_server_kind, open_by_policy, session_went, settle, sidecar_parser, CommandOutcome,
     DeviceRun, RunOptions, Target,
 };
+use crate::rust_session::{prompt_pattern, text, Patterns};
 use crate::scrub::scrub;
 use crate::session::{guarded_run, CollectorSession};
 use crate::sidecar::{Auth, SidecarError};
@@ -261,6 +267,7 @@ pub async fn replay<S: CollectorSession>(
         .context_kind
         .clone()
         .unwrap_or_else(|| "context".into());
+    let prompt = Patterns::default().get("mi", &prompt_pattern(&spec)).ok();
     let mut current: Option<String> = None;
     let mut gone = false;
     for result in primary.results.iter().filter(|r| was_sent(&r.outcome)) {
@@ -332,6 +339,14 @@ pub async fn replay<S: CollectorSession>(
         }
         if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
             outcome.raw = scrub(&outcome.raw);
+        }
+        if let Some(p) = &prompt {
+            let (first, second) = (&result.outcome.raw, &outcome.raw);
+            if text::same_but_for_prompt_lines(first, second, p)
+                || text::same_but_for_prompt_lines(second, first, p)
+            {
+                outcome.raw = first.clone();
+            }
         }
         out.compared += 1;
         if let Some(found) = compare(
@@ -583,6 +598,157 @@ mod tests {
             })
         }
         async fn quit(self) {}
+    }
+
+    /// The second engine as a device that answers each command with the
+    /// next of `raws`.
+    struct Answers {
+        raws: Vec<&'static str>,
+    }
+
+    impl CollectorSession for Answers {
+        async fn open(
+            &mut self,
+            session: &str,
+            _host: &str,
+            _port: u16,
+            _os: &str,
+            _auth: &Auth,
+            _spec: &Value,
+            _connect_ms: u64,
+            _auth_ms: u64,
+            _known: Option<&str>,
+            _transport: &str,
+            _via: &[crate::run::ViaHop],
+        ) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                session: Some(session.into()),
+                ..Default::default()
+            })
+        }
+        async fn run(
+            &mut self,
+            _session: &str,
+            _cmd: &crate::session::Allowed,
+            _parser: &str,
+            _also: &[String],
+            _timeout_ms: u64,
+        ) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                raw: self.raws.remove(0).into(),
+                ..Default::default()
+            })
+        }
+        async fn switch(
+            &mut self,
+            _session: &str,
+            _kind: &str,
+            _name: Option<&str>,
+        ) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                ..Default::default()
+            })
+        }
+        async fn close(&mut self, _session: &str) -> Result<crate::sidecar::Reply, SidecarError> {
+            Ok(crate::sidecar::Reply {
+                status: "ok".into(),
+                ..Default::default()
+            })
+        }
+        async fn quit(self) {}
+    }
+
+    fn catalogs() -> Vec<Catalog> {
+        corelens_catalog::load_dir(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/catalog"
+        )))
+        .unwrap()
+    }
+
+    fn step(cmd: &str, raw: &str) -> crate::run::StepResult {
+        crate::run::StepResult {
+            step: corelens_catalog::Step {
+                id: cmd.replace(' ', "_"),
+                cmd: cmd.into(),
+                gate: "always".into(),
+                because: Vec::new(),
+                parser: "none".into(),
+                feeds: Vec::new(),
+                weight: corelens_catalog::Weight::Light,
+                timeout: 30,
+                verified: corelens_catalog::Verified::Lab,
+                context: None,
+                scope: None,
+            },
+            outcome: ok(raw),
+        }
+    }
+
+    fn ios_target() -> Target {
+        Target {
+            host: "192.0.2.10".into(),
+            port: 22,
+            os_hint: Some("cisco_ios".into()),
+            role_override: None,
+            known_host_key: None,
+            transport: Default::default(),
+            via: Vec::new(),
+        }
+    }
+
+    fn reader() -> Auth {
+        Auth {
+            username: "reader".into(),
+            password: "not-a-real-password".into(),
+            enable: None,
+            private_key: None,
+        }
+    }
+
+    /// The sidecar takes every line shaped like the session's prompt out of
+    /// a reply; the Rust engine, knowing its prompt, takes out only the one
+    /// at the end. A reply that differs only so is no difference, whichever
+    /// engine went first; one that differs in any other line still is.
+    #[tokio::test]
+    async fn lines_shaped_like_the_prompt_are_no_difference_between_the_engines() {
+        let by_sidecar = "banner motd ^C\n\n^C\nend";
+        let by_rust = "banner motd ^C\ncore-1#\n^C\nend";
+        for (first, second) in [(by_sidecar, by_rust), (by_rust, by_sidecar)] {
+            let primary = DeviceRun {
+                host: "192.0.2.10".into(),
+                os: Some("cisco_ios".into()),
+                results: vec![
+                    step("show running-config", first),
+                    step("show clock", "12:00"),
+                ],
+                ..Default::default()
+            };
+            let mut engine = Answers {
+                raws: vec![second, "12:01"],
+            };
+            let out = replay(
+                &mut engine,
+                &catalogs(),
+                &ios_target(),
+                &reader(),
+                &RunOptions::default(),
+                &primary,
+                &key(10),
+            )
+            .await;
+            assert_eq!(out.compared, 2);
+            assert_eq!(
+                out.mismatches
+                    .iter()
+                    .map(|m| (m.cmd.as_str(), m.part.as_str()))
+                    .collect::<Vec<_>>(),
+                [("show clock", "text")]
+            );
+        }
     }
 
     /// A connection the second engine found dead ends the comparison as a

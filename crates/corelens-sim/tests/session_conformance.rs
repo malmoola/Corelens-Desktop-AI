@@ -10,7 +10,10 @@
 //! the prompt were handled; its rows after the collector settled them as a
 //! collection does; its status (a refusal is `unsupported`) and its error;
 //! and how the session opened and closed. A difference fails with the
-//! fixture, the device, the command and the first line that differs.
+//! fixture, the device, the command and the first line that differs. One
+//! difference is the engines' by design and is not one: lines inside a
+//! reply shaped like the session's prompt, which the sidecar takes out (as
+//! scrapli does) and the Rust engine keeps.
 //!
 //! The fixtures, and which are real:
 //! - `captured`: replies taken from devices. ntc-templates' test captures
@@ -43,7 +46,7 @@ use corelens_collect::run::{
     collect_device, settle, sidecar_parser, CommandOutcome, DeviceRun, Quiet, RunOptions, Target,
 };
 use corelens_collect::rust_session::wire::SessionStep;
-use corelens_collect::rust_session::RustStart;
+use corelens_collect::rust_session::{prompt_pattern, text, Patterns, RustStart};
 use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
 use corelens_collect::sidecar::{Auth, Reply, Sidecar, SidecarLocation};
 use corelens_sim::network::{slug, Device, DeviceSpec, Login, NetworkSpec};
@@ -1123,7 +1126,33 @@ async fn collect_network<S: CollectorSession>(
 }
 
 /// Every difference between one device's two collections.
+/// The Rust engine's outcome as the comparison sees it: where its text
+/// differs from the sidecar's only in lines shaped like the session's
+/// prompt (which scrapli takes out of a reply wherever they are, and the
+/// Rust engine, knowing the prompt it saw, only at the end), the sidecar's
+/// text. Any other difference stands.
+fn as_compared(
+    catalogs: &[Catalog],
+    run: &DeviceRun,
+    rust: &CommandOutcome,
+    sidecar: &CommandOutcome,
+) -> CommandOutcome {
+    let prompt = run.os.as_deref().and_then(|os| {
+        let catalog = catalogs
+            .iter()
+            .find(|c| c.os == os || c.session.variants.iter().any(|v| v.os == os))?;
+        let (_, spec) = catalog.session_spec_as(os);
+        Patterns::default().get("mi", &prompt_pattern(&spec)).ok()
+    });
+    let mut out = rust.clone();
+    if prompt.is_some_and(|p| text::same_but_for_prompt_lines(&rust.raw, &sidecar.raw, &p)) {
+        out.raw = sidecar.raw.clone();
+    }
+    out
+}
+
 fn run_differences(
+    catalogs: &[Catalog],
     r: &DeviceRun,
     s: &DeviceRun,
     rust_sent: &[String],
@@ -1171,7 +1200,8 @@ fn run_differences(
     }
     for (x, y) in r.results.iter().zip(&s.results) {
         tally.commands += 1;
-        for d in outcome_differences(&x.outcome, &y.outcome) {
+        let rust = as_compared(catalogs, r, &x.outcome, &y.outcome);
+        for d in outcome_differences(&rust, &y.outcome) {
             found.push(format!("`{}`: {d}", y.step.cmd));
         }
     }
@@ -1225,6 +1255,7 @@ async fn compare_network(
         let fixture = fixture_of(d);
         tally.fixtures.insert(fixture.clone());
         let found = run_differences(
+            catalogs,
             &by_rust[name],
             &by_sidecar[name],
             rust_sent.get(name).unwrap_or(&none),
