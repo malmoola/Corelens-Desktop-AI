@@ -312,6 +312,24 @@ describe('the register built from the project', () => {
     expect(found[0]).toMatchObject({ label: 'Printer', entryId: 'e1', ranges: [{ id: 'r1', name: 'Staff' }] });
   });
 
+  it('a static address inside a pool\'s exclusion, or an excluded record, is how a scope is written: no conflict', () => {
+    const state: IpamState = {
+      subnets: [{ id: 's1', cidr: '192.0.2.0/24' }],
+      ranges: [
+        { id: 'r1', from: '192.0.2.100', to: '192.0.2.199', kind: 'dhcp', name: 'Staff' },
+        { id: 'x1', from: '192.0.2.100', to: '192.0.2.109', kind: 'excluded', name: 'Statics' },
+      ],
+      entries: [
+        { id: 'e1', address: '192.0.2.105', label: 'Printer', kind: 'in-use', assignment: 'static' },
+        { id: 'e2', address: '192.0.2.150', label: 'Kept out', kind: 'excluded', assignment: 'static' },
+        { id: 'e3', address: '192.0.2.160', label: 'Camera', kind: 'in-use', assignment: 'static' },
+      ],
+    };
+    expect(buildIpam([], state).poolConflicts.map((c) => [c.kind, c.address])).toEqual([
+      ['held-in-pool', '192.0.2.160'],
+    ]);
+  });
+
   it('pools in two routing tables never conflict with each other', () => {
     const state: IpamState = {
       vrfs: [{ id: 'blue', name: 'Blue' }],

@@ -813,8 +813,8 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
  * The pools are the ones typed into the register: Corelens reads leases but
  * never holds a server's scopes, so this is about what the register says.
  * An excluded span inside a pool is how a scope's exclusions are written
- * down, and a DHCP reservation inside its pool is what a reservation is;
- * neither is reported.
+ * down, and a static address inside one is where it belongs; a DHCP
+ * reservation inside its pool is what a reservation is. None is reported.
  */
 export function poolConflictsIn(blocks: readonly IpamBlock[]): IpamPoolConflict[] {
   const out: IpamPoolConflict[] = [];
@@ -844,8 +844,11 @@ export function poolConflictsIn(blocks: readonly IpamBlock[]): IpamPoolConflict[
       if (a.source !== 'typed' || !a.entryId) continue;
       const byHand = a.assignment === 'static'
         || (a.kind === 'reserved' && a.assignment !== 'dhcp' && a.assignment !== 'dhcp-reservation');
-      if (!byHand) continue;
-      const pool = pools.find((r) => a.value >= r.fromValue && a.value <= r.toValue);
+      if (!byHand || a.kind === 'excluded') continue;
+      // A scope's exclusion is where its statics belong.
+      const inside = (r: { fromValue: number; toValue: number }) => a.value >= r.fromValue && a.value <= r.toValue;
+      if (b.ranges.some((r) => r.kind === 'excluded' && inside(r))) continue;
+      const pool = pools.find(inside);
       if (!pool) continue;
       out.push({
         kind: 'held-in-pool', vrfId: b.vrfId, cidr: b.cidr, ranges: [named(pool)],
