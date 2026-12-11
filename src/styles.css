@@ -2414,6 +2414,23 @@ tr[data-picked="yes"] td { background: var(--hover); }
 }
 .cv-capture-view-body .is-hit { background: var(--accent-soft); outline: 1px solid var(--accent); }
 .cv-capture-view-n { display: inline-block; min-width: 3.5em; margin-right: 0.76923077rem; text-align: right; color: var(--text-dim); user-select: none; }
+/* Golden configurations and each device judged against its group's. The
+   result is a word, so it reads without the colour. */
+.cv-baselines { margin-top: 1.07692308rem; display: flex; flex-direction: column; gap: 0.46153846rem; }
+.cv-baselines > .cv-help { margin: 0; }
+.cv-baselines-actions { display: flex; gap: 0.46153846rem; justify-content: flex-end; }
+.cv-baseline-form {
+  display: flex; flex-direction: column; gap: 0.46153846rem;
+  padding: 0.61538462rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+}
+.cv-baseline-form > .cv-help { margin: 0; }
+.cv-baseline-group { display: flex; flex-wrap: wrap; gap: 0.46153846rem 0.92307692rem; align-items: flex-end; }
+.cv-baseline-text { min-height: 12rem; }
+.cv-baseline-verdicts { display: flex; flex-direction: column; gap: 0.46153846rem; }
+.cv-baseline-result { margin-right: 0.61538462rem; }
+.cv-baseline-result.is-match { color: var(--healthy); }
+.cv-baseline-result.is-differ { color: var(--warning); }
+.cv-baseline-lines-row > td { padding-top: 0; }
 /* Checks against a run's captures. The verdict is a labelled pill, so
    it reads without the colour. */
 .cv-backup-checks { margin-top: 1.07692308rem; display: flex; flex-direction: column; gap: 0.46153846rem; align-items: stretch; }

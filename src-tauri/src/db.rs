@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 36;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -625,6 +625,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     credential_use_per_workspace(conn)?;
     crate::mcp::forward::table(conn)?;
     crate::session_shadow::tables(conn)?;
+    crate::baselines::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -677,6 +678,7 @@ const MIGRATIONS: &[Migration] = &[
     (33, credential_use_per_workspace),
     (34, crate::mcp::forward::table),
     (35, crate::session_shadow::tables),
+    (36, crate::baselines::tables),
 ];
 
 /// The setting that says the welcome has been seen on this computer.
@@ -1298,6 +1300,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
             params![id],
         )?;
         crate::mcp::forward::forget(conn, id)?;
+        crate::baselines::forget(conn, id)?;
     }
     Ok(())
 }
@@ -1347,6 +1350,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
         [],
     )?;
     removed += crate::mcp::forward::purge_orphans(&tx)?;
+    removed += crate::baselines::purge_orphans(&tx)?;
     removed += crate::workspaces::purge_orphans(&tx)?;
     tx.commit()?;
     Ok(removed)
@@ -5657,7 +5661,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 35);
+        assert_eq!(SCHEMA_VERSION, 36);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -5774,14 +5778,15 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 35 with 33's, 34's and 35's shapes, and
-    /// the migrations are listed in order, 33, 34, 35.
+    /// A fresh database is made at 36 with 33's, 34's, 35's and 36's
+    /// shapes, and the migrations are listed in order, 33, 34, 35, 36.
     #[test]
-    fn a_fresh_database_is_at_35_with_the_use_workspace_forwarding_and_shadows() {
+    fn a_fresh_database_is_at_36_with_the_use_workspace_forwarding_shadows_and_baselines() {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 35);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 36);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'config_baselines'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('session_shadow_devices', 'session_shadow_mismatches')"), 2);
@@ -5790,8 +5795,53 @@ mod upgrading_from_the_version_before {
             versions.windows(2).all(|w| w[0] < w[1]),
             "in order: {versions:?}"
         );
-        assert_eq!(&versions[versions.len() - 3..], &[33, 34, 35]);
+        assert_eq!(&versions[versions.len() - 4..], &[33, 34, 35, 36]);
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
+    }
+
+    /// A database at schema 35 gains the golden configurations, once, and
+    /// deleting a project, or finding it gone, takes its own.
+    #[test]
+    fn a_schema_35_database_gains_the_golden_configurations() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE config_baselines; UPDATE schema_info SET version = 35;")
+            .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has =
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'config_baselines'";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+        for (id, project) in [("b1", "p1"), ("b2", "p2"), ("b3", "gone")] {
+            c.execute(
+                "INSERT INTO config_baselines (id, project_id, name, group_kind, body, updated_ms) VALUES (?1, ?2, 'Access', 'all', 'ntp server 192.0.2.123', 0)",
+                params![id, project],
+            )
+            .unwrap();
+        }
+        c.execute_batch(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P1', 0, 0), ('p2', 'P2', 0, 0);",
+        )
+        .unwrap();
+        delete_project(&c, "p1").unwrap();
+        assert_eq!(
+            n(
+                &c,
+                "SELECT count(*) FROM config_baselines WHERE project_id = 'p1'"
+            ),
+            0
+        );
+        purge_orphans(&c).unwrap();
+        let left: String = c
+            .query_row("SELECT group_concat(id) FROM config_baselines", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, "b2", "only the open project's is left");
     }
 
     /// A database at schema 34 gains the session shadow tables, once, and
@@ -5806,7 +5856,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 0);
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 2);
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 35);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 2, "opened again: nothing changes");
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();

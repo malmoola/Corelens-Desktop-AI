@@ -1,5 +1,5 @@
 import { FolderSettings } from './FolderSettings';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   backupAwaiting, backupFailed, backupNotes, backupGroupsEnded, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
   byName, launchGroup, retryTargets, startCollection, stopBackup, stopCollection, watchBackupRuns, type GroupProgress,
@@ -63,6 +63,7 @@ function partStatus(p: ComparedPart): string {
 }
 import { BackupChecks } from './BackupChecks';
 import { BackupSearch } from './BackupSearch';
+import { BackupBaselines, type BaselineStart } from './BackupBaselines';
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
 import { allNodes } from '../lib/pages';
 
@@ -163,6 +164,9 @@ export function BackupPanel({
   const [comparison, setComparison] = useState<ComparedDevice[] | null>(null);
   const [comparing, setComparing] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(true);
+  // A backup handed to the golden configurations to start one from.
+  const [baselineStart, setBaselineStart] = useState<BaselineStart | null>(null);
+  const clearBaselineStart = useCallback(() => setBaselineStart(null), []);
 
   /** What a crawl's review sent here to be backed up, for as long as this
    *  panel is drawn. */
@@ -809,6 +813,18 @@ export function BackupPanel({
                         {t('backup.diffToPrevious')}
                       </button>
                     )}
+                    {(c.kind === 'running-config' || c.kind === 'startup-config') && (
+                      <button type="button" className="cv-btn cv-btn-small" data-action="use-as-baseline"
+                        onClick={() => {
+                          const device = openDevice;
+                          void ipc
+                            .baselineFromCapture(device, c.file)
+                            .then((text) => setBaselineStart({ device, text }))
+                            .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+                        }}>
+                        {t('baselines.useCapture')}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -853,6 +869,8 @@ export function BackupPanel({
       </div>
 
       {devices.length > 0 && <BackupSearch />}
+
+      <BackupBaselines refresh={groupsEnded} start={baselineStart} onStarted={clearBaselineStart} />
 
       <section className="cv-before-after">
         <h4 className="cv-backup-head">Before and after</h4>

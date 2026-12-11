@@ -1,0 +1,10 @@
+{
+  "id": "baseline-1",
+  "name": "Access switches",
+  "groupKind": "role",
+  "groupValue": "access",
+  "ignore": [
+    "^snmp-server location "
+  ],
+  "text": "hostname {{host}}\nntp server 192.0.2.123\n"
+}

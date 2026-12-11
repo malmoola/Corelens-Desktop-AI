@@ -5,9 +5,12 @@
  * exported as they are shown. The lifecycle table the screen used to be is
  * a section below it, read the same way as before.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
+import { baselineVerdicts, judgeBaselinesNow } from '../lib/baselines';
 import { saveExport, slug } from '../lib/exports';
+import { isDesktop } from '../lib/ipc';
+import { useKept } from '../lib/keptState';
 import {
   INVENTORY_COLUMNS,
   filterInventory,
@@ -43,8 +46,14 @@ export function InventoryPanel() {
   const [sort, setSort] = useState<{ key: InventoryColumn; dir: 1 | -1 }>({ key: 'label', dir: 1 });
   const [problem, setProblem] = useState<string | null>(null);
   const today = new Date().toISOString().slice(0, 10);
+  // Each device against its group's golden configurations, judged as the
+  // screen opens: a backup or a collection since may have changed them.
+  const [verdicts] = useKept(baselineVerdicts);
+  useEffect(() => {
+    if (isDesktop) void judgeBaselinesNow();
+  }, []);
 
-  const rows = useMemo(() => inventoryRows({ pages }, lifecycle, today), [pages, lifecycle, today]);
+  const rows = useMemo(() => inventoryRows({ pages }, lifecycle, today, verdicts ?? []), [pages, lifecycle, today, verdicts]);
   const models = useMemo(() => modelVersions(rows), [rows]);
   const terms = useMemo(() => parseInventoryQuery(query), [query]);
   // A chosen model that is no longer on the project chooses nothing.
@@ -165,6 +174,7 @@ export function InventoryPanel() {
                       <td className="cv-mono">{r.rack}</td>
                       <td className="cv-mono">{r.lastRead ? formatTime(r.lastRead, timeFormat, false) : <span className="cv-help">{t('inventory.notRead')}</span>}</td>
                       <td>{t(`lifecycle.state.${r.lifecycle}` as `lifecycle.state.${LifecycleState}`)}</td>
+                      <td data-baseline={r.baselineDiffers === null ? undefined : r.baselineDiffers ? 'differs' : 'matches'}>{r.baseline}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -1875,7 +1875,10 @@ pub struct BackupDevice {
 /// a new project opened showing the previous customer's device names and
 /// offered their runs for comparison. The folder is a property of the work,
 /// and the work is the project.
-fn backup_root(state: &State<'_, AppState>, project_id: &str) -> CmdResult<std::path::PathBuf> {
+pub(crate) fn backup_root(
+    state: &State<'_, AppState>,
+    project_id: &str,
+) -> CmdResult<std::path::PathBuf> {
     // Every backup command comes through here, so this is where another
     // project's captures are refused.
     crate::commands::not_another_project(state, project_id)?;

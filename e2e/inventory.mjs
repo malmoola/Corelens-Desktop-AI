@@ -92,7 +92,7 @@ await settle(page);
 check("Inventory opens on the device table", (await screen.count()) === 1 && (await screen.locator(".cv-inventory-table").count()) === 1);
 const heads = await screen.locator(".cv-inventory-table thead th").allInnerTexts();
 check("with what a device is, where, what it runs, when it was read and its lifecycle",
-  JSON.stringify(heads.map((h) => h.trim())) === JSON.stringify(["Device", "Address", "Vendor", "Model", "Serial", "Release", "Site", "Rack", "Last read", "Lifecycle"]), heads.join(" | "));
+  JSON.stringify(heads.map((h) => h.trim())) === JSON.stringify(["Device", "Address", "Vendor", "Model", "Serial", "Release", "Site", "Rack", "Last read", "Lifecycle", "Golden configuration"]), heads.join(" | "));
 check("every device once, sorted by name the way a person reads it, and no drawn box",
   JSON.stringify(await names()) === JSON.stringify(["FW-1", "SW-1", "SW-2", "SW-10", "SW-20"]), (await names()).join(","));
 check("the count says how many are shown", /5 of 5 devices shown/.test(await screen.locator('[data-region="inventory-count"]').innerText()));
