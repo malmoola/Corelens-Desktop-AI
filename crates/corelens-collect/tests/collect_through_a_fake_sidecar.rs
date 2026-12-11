@@ -1245,6 +1245,116 @@ async fn a_second_lost_connection_ends_the_device_as_one() {
     slot.quit().await;
 }
 
+/// A command that timed out on a session the engine found still answering
+/// (`session_kept`): the session is not opened again, the commands after
+/// it are asked on it, and the log says so.
+#[tokio::test]
+async fn a_timed_out_command_on_a_session_kept_open_is_followed_on_the_same_session() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut script = catalyst_script();
+    script["show cdp neighbors detail"]["status_once"] = json!("timeout");
+    script["show cdp neighbors detail"]["once_extra"] = json!({"session_kept": true});
+    let loc = fake_location(&script, "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &Target {
+            host: "192.0.2.10".into(),
+            port: 22,
+            os_hint: None,
+            role_override: None,
+            known_host_key: None,
+            transport: Default::default(),
+            via: Vec::new(),
+        },
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let asked = requests(&loc);
+    let slow = asked
+        .iter()
+        .position(|r| r == "run show cdp neighbors detail")
+        .expect("the slow command is asked");
+    assert!(
+        !asked[slow..].iter().any(|r| r == "open"),
+        "no session is opened after it: {asked:?}"
+    );
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|r| *r == "run show cdp neighbors detail")
+            .count(),
+        1,
+        "the slow command is asked once"
+    );
+    assert!(
+        run.results
+            .iter()
+            .any(|r| r.step.cmd == "show running-config" && r.outcome.status == "ok"),
+        "what comes after it is asked: {:?}",
+        run.log
+    );
+    assert!(
+        run.log.iter().any(|l| l
+            == "`show cdp neighbors detail`: timed out, but its prompt came back after a line end, so the session was kept"),
+        "{:?}",
+        run.log
+    );
+    assert!(!run.log.iter().any(|l| l.contains("opening it again")));
+    sidecar.quit().await;
+}
+
+/// A command that timed out on a session kept open is not asked again in
+/// its other form: the other form is for a reply that read to nothing, not
+/// for one that never came.
+#[tokio::test]
+async fn a_timed_out_command_is_not_asked_again_in_its_other_form() {
+    let system = "                   operational          applied\n-----------------  -------------------  -----------------\nhostname           leaf-b02             leaf-b02\nproduct-name       Cumulus Linux\n";
+    let script = json!({
+        "nv show system": {"status": "ok", "raw": system, "rows": []},
+        "nv show platform -o json": {
+            "status": "ok", "raw": "{}", "rows": [],
+            "status_once": "timeout", "once_extra": {"session_kept": true}
+        },
+        "nv show platform": {"status": "ok", "raw": "", "rows": []}
+    });
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let loc = fake_location(&script, "[]");
+    let mut sidecar = start(&loc).await;
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &Target {
+            host: "198.51.100.12".into(),
+            port: 22,
+            os_hint: None,
+            role_override: None,
+            known_host_key: None,
+            transport: Default::default(),
+            via: Vec::new(),
+        },
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.os.as_deref(), Some("cumulus_nvue"), "{:?}", run.log);
+    let asked = requests(&loc);
+    assert!(
+        asked.iter().any(|r| r == "run nv show platform -o json"),
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|r| r == "run nv show platform"),
+        "{asked:?}"
+    );
+    sidecar.quit().await;
+}
+
 /// Where an engine says a command that timed out was stuck, the outcome
 /// keeps it and the run's log says it in one line, without the reply's end.
 #[tokio::test]

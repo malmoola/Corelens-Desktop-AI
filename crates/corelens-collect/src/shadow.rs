@@ -321,8 +321,9 @@ pub async fn replay<S: CollectorSession>(
                 break;
             }
         };
-        // A timed-out command took the session with it, as does a
-        // connection the engine found dead.
+        // A timed-out command took the session with it (unless the engine
+        // found it still answering), as does a connection the engine found
+        // dead.
         let timed_out = reply.status == "timeout";
         let gone_with = session_went(&reply);
         let mut outcome: CommandOutcome = reply.into();
