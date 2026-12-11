@@ -30,7 +30,16 @@ pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
             let id = match ids.find(m.as_deref(), ip, Some(name), serial.as_deref()) {
                 Some(id) if id != controller => id,
                 _ => {
-                    let id = format!("ap-{}", crate::identity::name_key(name));
+                    // Keyed by what tells one AP from another: access
+                    // points left with one default name are as many boxes
+                    // as they have MACs.
+                    let id = format!(
+                        "ap-{}",
+                        m.clone()
+                            .or_else(|| serial.clone())
+                            .or_else(|| ip.map(str::to_string))
+                            .unwrap_or_else(|| crate::identity::name_key(name))
+                    );
                     if !graph.nodes.iter().any(|n| n.id == id) {
                         graph.nodes.push(bare(&id, name));
                     }

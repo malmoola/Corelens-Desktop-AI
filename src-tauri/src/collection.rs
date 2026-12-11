@@ -1833,8 +1833,12 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         if self.following {
             // Neighbours with no address to reach them on are listed, not dropped.
             let found = corelens_collect::follow::found_of_run(&run);
-            self.frontier.learn_found(job.hop, &found);
-            for (address, what) in &found.said {
+            let resolved = self.frontier.learn_found(job.hop, &found);
+            for (address, what) in found
+                .said
+                .iter()
+                .chain(resolved.iter().map(|(a, w)| (a, w)))
+            {
                 self.said
                     .entry(address.clone())
                     .or_insert_with(|| what.clone());

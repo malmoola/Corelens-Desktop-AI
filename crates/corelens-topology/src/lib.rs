@@ -87,6 +87,7 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     ha::heartbeat_links(devices, &mut graph, &ids);
     fdb::fdb_links(devices, &mut graph, &ids);
     aps::access_points(devices, &mut graph, &mut ids);
+    identity::addresses_from_arp(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
     lastresort::manual_links(devices, &mut graph, &ids, &options.manual_links);
     inferred::mac_placements(devices, &mut graph, &mut ids);

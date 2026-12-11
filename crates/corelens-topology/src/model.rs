@@ -304,6 +304,9 @@ pub struct Graph {
     pub unplaced: Vec<Unplaced>,
     pub groups: Vec<Group>,
     pub findings: Vec<Finding>,
+    /// Neighbours that advertised no address and were given one from an
+    /// ARP table, by node id: which device's table and which MAC said so.
+    pub arp_addresses: BTreeMap<String, Evidence>,
 }
 
 impl Graph {
