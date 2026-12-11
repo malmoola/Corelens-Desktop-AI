@@ -164,6 +164,8 @@ pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
                     .and_then(crate::oui::vendor)
                     .map(str::to_string),
                 chassis_id: mac,
+                peer_mac: None,
+                address_source: None,
             })
         })
         .collect()
@@ -250,6 +252,8 @@ fn lldp_block(block: &str) -> Option<Neighbor> {
             .and_then(crate::oui::vendor)
             .map(str::to_string),
         chassis_id: mac,
+        peer_mac: None,
+        address_source: None,
     })
 }
 

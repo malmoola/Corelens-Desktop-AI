@@ -263,6 +263,8 @@ mod tests {
             class,
             discovered_by: Protocol::Cdp,
             chassis_id: None,
+            peer_mac: None,
+            address_source: None,
             vendor: None,
         }
     }

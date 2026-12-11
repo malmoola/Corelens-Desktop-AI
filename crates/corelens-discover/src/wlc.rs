@@ -171,6 +171,8 @@ pub fn parse_ap_table(out: &str) -> Vec<Neighbor> {
                 discovered_by: Protocol::Controller,
                 vendor: None,
                 chassis_id: None,
+                peer_mac: None,
+                address_source: None,
             })
         })
         .collect()

@@ -570,6 +570,8 @@ fn blank_neighbour(local: Option<String>, proto: Protocol) -> Neighbor {
         discovered_by: proto,
         vendor: None,
         chassis_id: None,
+        peer_mac: None,
+        address_source: None,
     }
 }
 

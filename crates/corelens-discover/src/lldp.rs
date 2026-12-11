@@ -61,6 +61,7 @@ fn field<'a>(line: &'a str, label: &str) -> Option<&'a str> {
 
 fn parse_entry(block: &str) -> Option<Neighbor> {
     let mut chassis_id: Option<String> = None;
+    let mut peer_mac: Option<String> = None;
     let mut system_name: Option<String> = None;
     let mut local_interface = None;
     let mut remote_interface = None;
@@ -101,6 +102,9 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             port_description = non_empty(v);
         } else if let Some(v) = field(line, "Chassis id").or_else(|| field(line, "Chassis ID")) {
             chassis_id = non_empty(v);
+        } else if let Some(v) = field(line, "Peer Source MAC") {
+            // The MAC the frames came from: IOS-XE prints it last.
+            peer_mac = non_empty(v);
         } else if let Some(v) = field(line, "System Name") {
             system_name = non_empty(v);
         } else if field(line, "System Description").is_some() {
@@ -145,6 +149,8 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             .and_then(crate::oui::vendor)
             .map(str::to_string),
         chassis_id,
+        peer_mac,
+        address_source: None,
     })
 }
 
@@ -154,7 +160,8 @@ fn non_empty(v: &str) -> Option<String> {
 
 /// Labels that end a free-text System Description block.
 fn known_label(line: &str) -> bool {
-    const LABELS: [&str; 8] = [
+    const LABELS: [&str; 9] = [
+        "Peer Source MAC",
         "Time remaining",
         "System Capabilities",
         "Enabled Capabilities",
@@ -349,6 +356,48 @@ Port id: 1
 ";
         let n = &parse_lldp_detail(text)[0];
         assert_eq!(n.device_id, "00de.ad00.beef");
+    }
+
+    /// A Catalyst's entry for a Juniper EX that advertises no management
+    /// address, from a real switch with every value replaced by a
+    /// documentation one. Its chassis MAC and the MAC its frames came from
+    /// are the two keys left to find its address by.
+    const JUNIPER_WITHOUT_ADDRESS: &str = "\
+------------------------------------------------
+Local Intf: Te1/0/9
+Chassis id: 0200.5e00.532a
+Port id: 610
+Port Description: xe-0/1/0
+System Name: ex-sw-01
+
+System Description:
+Juniper Networks, Inc. ex2300-48t Ethernet Switch, kernel JUNOS 18.1R3.3, Build date: 2019-01-01 00:00:00 UTC Copyright (c) 1996-2019 Juniper Networks, Inc.
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses - not advertised
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+
+Peer Source MAC: 0200.5e00.53f7
+
+Total entries displayed: 1
+";
+
+    #[test]
+    fn a_neighbour_with_no_address_keeps_both_its_macs() {
+        let all = parse_lldp_detail(JUNIPER_WITHOUT_ADDRESS);
+        assert_eq!(all.len(), 1);
+        let n = &all[0];
+        assert_eq!(n.short_name, "ex-sw-01");
+        assert!(n.addresses.is_empty(), "{:?}", n.addresses);
+        assert_eq!(n.chassis_id.as_deref(), Some("0200.5e00.532a"));
+        assert_eq!(n.peer_mac.as_deref(), Some("0200.5e00.53f7"));
+        assert_eq!(n.local_interface.as_deref(), Some("Te1/0/9"));
+        assert_eq!(n.remote_interface.as_deref(), Some("xe-0/1/0"));
     }
 
     #[test]

@@ -599,6 +599,9 @@ pub struct FirstSeenKey {
 struct Visit {
     device: CrawledDevice,
     neighbors: Vec<Neighbor>,
+    /// Every address each MAC in its ARP table answered for, so a
+    /// neighbour another device heard with no address can be found here.
+    arp: HashMap<String, Vec<std::net::Ipv4Addr>>,
     /// Devices this one described well enough to place on a diagram, without
     /// the crawl ever connecting to them.
     reported: Vec<CrawledDevice>,
@@ -878,6 +881,14 @@ pub async fn crawl_from(
     let mut tried_addresses: HashSet<String> = HashSet::new();
     let mut reached = crate::reached::Reached::default();
     let mut pending_neighbors: HashMap<String, Neighbor> = HashMap::new();
+    // Every address each MAC answered for in the ARP tables read so far,
+    // and the neighbours heard with no address that none of them has yet:
+    // a layer-2 switch hears a neighbour its distribution switch's table
+    // knows. Each is kept with who heard it, at what hop and through what
+    // chain, so it is followed as if that device had named the address.
+    let mut arp_book: std::collections::BTreeMap<String, Vec<std::net::Ipv4Addr>> =
+        std::collections::BTreeMap::new();
+    let mut unresolved: Vec<Unresolved> = Vec::new();
 
     // Serialising authentication is the whole answer to "pause for Duo before
     // moving to the next device". Only the login is serialised, because that
@@ -1092,8 +1103,9 @@ pub async fn crawl_from(
                 // A device reached only over SNMP cannot be an SSH hop, so
                 // its neighbours are reached directly.
                 for neighbor in &device.neighbors {
+                    let key = pending_key(&pending_neighbors, neighbor);
                     pending_neighbors
-                        .entry(neighbor.short_name.clone())
+                        .entry(key)
                         .or_insert_with(|| neighbor.clone());
                     if let Some(next) = next_to_follow(
                         neighbor,
@@ -1177,8 +1189,9 @@ pub async fn crawl_from(
                     };
 
                 for neighbor in &visit.neighbors {
+                    let key = pending_key(&pending_neighbors, neighbor);
                     pending_neighbors
-                        .entry(neighbor.short_name.clone())
+                        .entry(key)
                         .or_insert_with(|| neighbor.clone());
                     if let Some(next) = next_to_follow(
                         neighbor,
@@ -1208,6 +1221,61 @@ pub async fn crawl_from(
                     queue.push_back((gateway.to_string(), hops + 1, Arc::clone(&child_chain)));
                 }
 
+                // A neighbour this device heard with no address that no ARP
+                // table had: waiting for one that does. Then every waiting
+                // neighbour is looked up again in what this device's table adds.
+                for neighbor in visit.neighbors.iter().filter(|n| {
+                    n.addresses.is_empty()
+                        && [n.chassis_id.as_deref(), n.peer_mac.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .any(|m| crate::arp::normalise_mac(m).is_some())
+                }) {
+                    unresolved.push((
+                        neighbor.clone(),
+                        visit.device.hostname.clone(),
+                        visit.device.address.clone(),
+                        hops,
+                        Arc::clone(&child_chain),
+                    ));
+                }
+                for (mac, ips) in &visit.arp {
+                    let known = arp_book.entry(mac.clone()).or_default();
+                    for ip in ips {
+                        if !known.contains(ip) {
+                            known.push(*ip);
+                        }
+                    }
+                }
+                let mut waiting = Vec::new();
+                for (mut neighbor, from, from_address, at, chain) in std::mem::take(&mut unresolved)
+                {
+                    let filled = fill_from_arp(
+                        std::slice::from_mut(&mut neighbor),
+                        |m| arp_book.get(m).cloned(),
+                        from_address.parse().ok(),
+                        |ip| options.filter.allows_address(&ip.to_string()),
+                    );
+                    if filled == 0 {
+                        waiting.push((neighbor, from, from_address, at, chain));
+                        continue;
+                    }
+                    crate::say!(
+                        crate::debuglog::Area::Crawl,
+                        "{from}: {} advertised no address; another device's ARP table has it at {}",
+                        neighbor.short_name,
+                        neighbor.address().unwrap_or(""),
+                    );
+                    let key = pending_key(&pending_neighbors, &neighbor);
+                    pending_neighbors.insert(key, neighbor.clone());
+                    if let Some(next) =
+                        next_to_follow(&neighbor, &from, at, &options, &reached, &tried_addresses)
+                    {
+                        queue.push_back((next.to_string(), at + 1, chain));
+                    }
+                }
+                unresolved = waiting;
+
                 let _ = events
                     .send(CrawlEvent::Reached(Box::new(visit.device.clone())))
                     .await;
@@ -1234,8 +1302,9 @@ pub async fn crawl_from(
                         reported.class,
                     );
                     for neighbor in &reported.neighbors {
+                        let key = pending_key(&pending_neighbors, neighbor);
                         pending_neighbors
-                            .entry(neighbor.short_name.clone())
+                            .entry(key)
                             .or_insert_with(|| neighbor.clone());
                     }
                     let _ = events
@@ -1266,8 +1335,25 @@ pub async fn crawl_from(
     // findings: a switch just outside the subnet limit is a link leaving the
     // estate, which is something you want to see precisely because the crawl
     // would not dial it.
-    result.not_visited = pending_neighbors
-        .into_values()
+    // What the ARP tables read after a neighbour was heard can still give
+    // it an address on the diagram, followed or not.
+    for d in &mut result.devices {
+        fill_from_arp(
+            &mut d.neighbors,
+            |m| arp_book.get(m).cloned(),
+            d.address.parse().ok(),
+            |ip| options.filter.allows_address(&ip.to_string()),
+        );
+    }
+    let mut pending: Vec<Neighbor> = pending_neighbors.into_values().collect();
+    fill_from_arp(
+        &mut pending,
+        |m| arp_book.get(m).cloned(),
+        None,
+        |ip| options.filter.allows_address(&ip.to_string()),
+    );
+    result.not_visited = pending
+        .into_iter()
         .filter(|n| !reached.already(&n.short_name, n.addresses.iter().map(|a| a.ip.as_str())))
         .collect();
     result
@@ -1637,6 +1723,21 @@ pub fn device_from_snmp(
 ) -> Option<CrawledDevice> {
     let attached =
         crate::snmp_topology::attached_devices(&topology.neighbors, &topology.mac_entries, arp);
+    // A neighbour that advertised no address, by its MAC in the same ARP table.
+    let mut neighbors = topology.neighbors;
+    fill_from_arp(
+        &mut neighbors,
+        |m| {
+            arp.iter()
+                .find(|(k, _)| {
+                    k.eq_ignore_ascii_case(m) || crate::arp::normalise_mac(k).as_deref() == Some(m)
+                })
+                .and_then(|(_, ip)| ip.parse().ok())
+                .map(|ip| vec![ip])
+        },
+        address.parse().ok(),
+        |_| false,
+    );
 
     // The device's own name first, then whatever the neighbour called it.
     let hostname = identity
@@ -1725,7 +1826,7 @@ pub fn device_from_snmp(
         version: identity.description,
         // Its LLDP neighbours, read from LLDP-MIB. Empty where the
         // device does not implement it, which is still the honest answer.
-        neighbors: topology.neighbors,
+        neighbors,
         hops,
         reached_by: ReachedBy::Snmp,
         // SNMP gave an identity. Nothing was asked about routing or
@@ -1979,9 +2080,14 @@ async fn visit(
     // `aabbcc-001122` spelling is a MAC by that rule already — so one parser
     // reads every spelling the dialect lists, first answer kept.
     let mut arp = HashMap::new();
+    // Every address each MAC answered for, for a neighbour that advertised
+    // none: the one chosen and the others beside it.
+    let mut arp_all: HashMap<String, Vec<std::net::Ipv4Addr>> = HashMap::new();
     for command in dialect.arp_commands() {
-        arp = read_arp(&device.run(command).await.unwrap_or_default());
+        let text = device.run(command).await.unwrap_or_default();
+        arp = read_arp(&text);
         if !arp.is_empty() {
+            arp_all = crate::arp::parse_arp_table_all(&text);
             break;
         }
     }
@@ -2213,6 +2319,14 @@ async fn visit(
 
     if let Some(f) = &forti {
         arp.extend(f.arp.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (mac, ip) in &f.arp {
+            if let Ok(ip) = ip.parse() {
+                let ips = arp_all.entry(mac.clone()).or_default();
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
         // The IOS command found nothing on this device because FortiOS does
         // not have it; what the FortiSwitch answered goes into the same list,
         // so port population, uplink detection and attachment all work on it
@@ -2272,23 +2386,7 @@ async fn visit(
     // Fill in an address for anything that did not advertise one. Only where
     // there is none: an address a device advertised about itself beats one
     // inferred from a MAC.
-    if !arp.is_empty() {
-        for n in &mut neighbors {
-            if !n.addresses.is_empty() {
-                continue;
-            }
-            let Some(mac) = n.chassis_id.as_deref().and_then(crate::arp::normalise_mac) else {
-                continue;
-            };
-            if let Some(ip) = arp.get(&mac) {
-                n.addresses.push(DeviceAddress {
-                    ip: ip.clone(),
-                    interface: None,
-                    is_management: true,
-                });
-            }
-        }
-    }
+    fill_from_arp(&mut neighbors, |m| arp_all.get(m).cloned(), near, inside);
 
     // The other way round, for a neighbour whose chassis id is a name rather
     // than a MAC. The switch learned exactly one address on that port, so the
@@ -2451,6 +2549,7 @@ async fn visit(
     }
 
     Ok(Visit {
+        arp: arp_all,
         reported,
         device: CrawledDevice {
             hostname,
@@ -3109,6 +3208,84 @@ pub fn merge_neighbors(cdp: Vec<Neighbor>, lldp: Vec<Neighbor>) -> Vec<Neighbor>
     merged
 }
 
+/// A neighbour heard with no address, waiting for an ARP table that has
+/// it: the neighbour, the name and address of the device that heard it,
+/// that device's hop, and the chain to reach what is behind it.
+type Unresolved = (Neighbor, String, String, usize, Arc<Vec<HopLink>>);
+
+/// Fills in the addresses of each neighbour that advertised none, from an
+/// ARP table: by its chassis MAC, then by the MAC its frames came from.
+/// Of several addresses for one MAC the one [`crate::arp::choose_address`]
+/// picks is the management address and the others are kept beside it, and
+/// the neighbour says its address came from ARP. Returns how many were
+/// filled.
+pub fn fill_from_arp(
+    neighbors: &mut [Neighbor],
+    lookup: impl Fn(&str) -> Option<Vec<std::net::Ipv4Addr>>,
+    near: Option<std::net::Ipv4Addr>,
+    inside: impl Fn(std::net::Ipv4Addr) -> bool,
+) -> usize {
+    let mut filled = 0;
+    for n in neighbors.iter_mut().filter(|n| n.addresses.is_empty()) {
+        let found = [n.chassis_id.as_deref(), n.peer_mac.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(crate::arp::normalise_mac)
+            .find_map(|m| lookup(&m).filter(|ips| !ips.is_empty()));
+        let Some((chosen, rest)) = found
+            .as_deref()
+            .and_then(|ips| crate::arp::choose_address(ips, near, &inside))
+        else {
+            continue;
+        };
+        n.addresses
+            .push(DeviceAddress::management(chosen.to_string()));
+        n.addresses
+            .extend(rest.iter().map(|ip| DeviceAddress::new(ip.to_string())));
+        n.address_source = Some("arp".into());
+        filled += 1;
+    }
+    filled
+}
+
+/// Whether two reports of one name can be one box: their chassis MACs
+/// agree where both gave one, their serials where both gave one, and
+/// otherwise their addresses share one where both gave any. Access points
+/// left with one default name are as many boxes as they have MACs.
+fn same_box(a: &Neighbor, b: &Neighbor) -> bool {
+    let mac = |n: &Neighbor| n.chassis_id.as_deref().and_then(crate::arp::normalise_mac);
+    if let (Some(x), Some(y)) = (mac(a), mac(b)) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.serial.as_deref(), b.serial.as_deref()) {
+        if !x.eq_ignore_ascii_case(y) {
+            return false;
+        }
+    }
+    if !a.addresses.is_empty() && !b.addresses.is_empty() {
+        return a
+            .addresses
+            .iter()
+            .any(|x| b.addresses.iter().any(|y| x.ip == y.ip));
+    }
+    true
+}
+
+/// The key a neighbour is kept under until the crawl ends: its name, or,
+/// where another box of that name is kept already, its name and a number.
+fn pending_key(pending: &HashMap<String, Neighbor>, n: &Neighbor) -> String {
+    let mut key = n.short_name.clone();
+    let mut i = 0;
+    while let Some(seen) = pending.get(&key) {
+        if same_box(seen, n) {
+            break;
+        }
+        i += 1;
+        key = format!("{}#{i}", n.short_name);
+    }
+    key
+}
+
 /// Whether an advertised address can be where a neighbour is. A camera
 /// or a host with no address configured advertises 0.0.0.0, and others a
 /// link-local, broadcast or multicast one: following it dials nothing, or
@@ -3596,6 +3773,8 @@ mod tests {
             class: DeviceClass::Switch,
             discovered_by: protocol,
             chassis_id: None,
+            peer_mac: None,
+            address_source: None,
             vendor: None,
         }
     }

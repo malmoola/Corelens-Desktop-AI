@@ -425,6 +425,8 @@ fn as_crawl_result(found: corelens_meraki::discover::Found) -> Discovered {
                         discovered_by: Protocol::Lldp,
                         vendor: None,
                         chassis_id: None,
+                        peer_mac: None,
+                        address_source: None,
                     })
                 })
                 .collect();
