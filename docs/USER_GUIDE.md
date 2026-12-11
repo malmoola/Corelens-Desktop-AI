@@ -930,8 +930,8 @@ holds hosts on your own segment. For a subnet you reach through a router, the
 *MAC address* and *Manufacturer* columns stay empty. That's the correct
 answer, not a fault.
 
-The router knows those MACs, so after a sweep you can ask it. Under **MAC
-addresses behind a router** above the results:
+The router knows those MACs, so after a sweep you can ask it. Under **With a
+saved SNMP credential** above the results:
 
 1. Pick an **SNMP credential**. Only credentials saved in the vault are
    offered, and the vault must be unlocked.
@@ -947,6 +947,27 @@ credential and press the button. The sweep itself never uses credentials.
 
 This uses the same SNMP credentials as discovery, v2c or v3, and reads the
 standard ARP table that routers and firewalls publish over SNMP.
+
+### What a host is, over SNMP
+
+The same credential can ask the ticked hosts what they are. Under **With a
+saved SNMP credential**, pick the credential and choose **Identify the N
+ticked over SNMP**. Each host is asked for its SNMP system group: its own
+name, who made it (from the maker's number in its `sysObjectID`), and the
+model and serial it reports in the standard ENTITY-MIB. Hosts are asked a
+few at a time with a short wait each, and every host asked is written to
+the audit ledger and the credential's use log.
+
+What a host says fills the *Name*, *Manufacturer* and *Model* columns where
+nothing better was known; hover a value to see it came from SNMP. A name the
+network gave, a manufacturer from the MAC, and a model or serial a crawl
+recorded are never replaced. **Add to diagram** draws a host as the kind of
+device SNMP says it is, and a host that answered SNMP is offered to
+**Discover devices** even with no SSH or Telnet open.
+
+On a large sweep the button counts the hosts done, and **Stop** beside it
+(or in the job list) stops asking. No further host is sent the credential,
+and what the hosts already asked said is kept.
 
 A sweep only sees hosts on this segment for MAC purposes — ARP does not cross
 a router — so a routed sweep shows a dash rather than the gateway's address.
