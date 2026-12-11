@@ -21,7 +21,7 @@ import { t } from '../i18n';
 
 export type DrySeed =
   | { kind: 'address'; seed: string; allowed: boolean; credentials: string[] }
-  | { kind: 'range'; seed: string; addresses: number; allowed: number; credentials: string[]; swept?: true }
+  | { kind: 'range'; seed: string; addresses: number; allowed: number; credentials: string[]; swept?: true; note?: string }
   | { kind: 'hostname'; seed: string }
   | { kind: 'invalid'; seed: string; reason: string };
 
@@ -50,6 +50,10 @@ export function ipToInt(ip: string): number | null {
     n = n * 256 + Number(p);
   }
   return n;
+}
+
+function intToIp(n: number): string {
+  return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
 }
 
 export function parseCidr(text: string): { network: number; prefix: number } | null {
@@ -162,17 +166,33 @@ export function dryRun(
     if (seed.includes('/')) {
       const c = parseCidr(seed);
       if (!c) {
-        seeds.push({ kind: 'invalid', seed, reason: 'not a range like 192.0.2.0/24' });
+        seeds.push({ kind: 'invalid', seed, reason: collector ? t('dryRun.collectorRangeInvalid') : 'not a range like 192.0.2.0/24' });
       } else if (hostsOf(c) > MAX_RANGE_HOSTS) {
         // The classic crawler skips it; the collector refuses the run.
         seeds.push({ kind: 'invalid', seed, reason: collector ? t('dryRun.collectorRangeTooLarge') : 'larger than a /20; sweep it first' });
       } else if (collector) {
         // A range is named, so the collector sweeps all of it whatever the
-        // subnet limit says, and offers what answers the logins a subnet
-        // rule over its first address would give.
-        const first = c.prefix >= 31 ? c.network : c.network + 1;
-        const sample = `${[first >>> 24, (first >>> 16) & 255, (first >>> 8) & 255, first & 255].join('.')}`;
-        seeds.push({ kind: 'range', seed, addresses: hostsOf(c), allowed: hostsOf(c), swept: true, credentials: collectorLoginOrder(sample, bindings.filter((b) => b.scope === 'subnet'), label, runLogin, more) });
+        // subnet limit says. What answers is offered the logins of the
+        // subnet rules that cover the whole range; a device rule or a
+        // narrower subnet rule inside it applies to some addresses only,
+        // which is said rather than listed as if it held for all.
+        const covering = bindings.filter((b) => {
+          const r = b.scope === 'subnet' ? parseCidr(b.value.trim()) : null;
+          return r !== null && r.prefix <= c.prefix && inCidr(c.network, r);
+        });
+        const partly = bindings.some((b) => {
+          if (b.scope === 'device') {
+            const ip = ipToInt(b.value.trim());
+            return ip !== null && inCidr(ip, c);
+          }
+          const r = b.scope === 'subnet' ? parseCidr(b.value.trim()) : null;
+          return r !== null && r.prefix > c.prefix && inCidr(r.network, c);
+        });
+        const credentials = collectorLoginOrder(intToIp(c.network), covering, label, runLogin, more);
+        seeds.push({
+          kind: 'range', seed, addresses: hostsOf(c), allowed: hostsOf(c), swept: true, credentials,
+          ...(partly ? { note: t('dryRun.collectorRangeOwnLogins', { logins: credentials.join(', then ') }) } : {}),
+        });
       } else {
         const first = c.prefix >= 31 ? c.network : c.network + 1;
         let inside = 0;
@@ -196,21 +216,26 @@ export function dryRun(
     const atOnce = input.concurrency ?? 4;
     const secs = Math.min(1800, Math.max(30, input.perHostTimeoutSecs ?? 300));
     const retries = Math.min(3, input.retries ?? 0);
+    const subnetList = input.subnets.join(', ');
+    // Telnet goes to the port named, unless it is SSH's own.
+    const telnet = input.port === 22 ? 23 : input.port;
     const limits = [
-      `Up to ${input.maxHops} hop${input.maxHops === 1 ? '' : 's'} from a seed and ${input.maxDevices} devices`,
+      t('dryRun.collectorReach', { hops: t('plural.hop', { count: input.maxHops }), devices: t('plural.device', { count: input.maxDevices }) }),
       input.subnets.length
-        ? input.followAnywhere
-          ? `Inside ${input.subnets.join(', ')}, and any neighbour of a ticked kind on a private address beyond them — Discover everything is on`
-          : `Only inside ${input.subnets.join(', ')} — a neighbour outside is drawn from what its neighbour said and never logged in to`
-        : 'No subnet limit — a crawl can follow a link out of the estate',
+        ? t(input.followAnywhere ? 'dryRun.collectorInsideAnywhere' : 'dryRun.collectorInside', { subnets: subnetList })
+        : t('dryRun.collectorNoLimit'),
       atOnce > COLLECTOR_AT_ONCE_SIDECAR ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
       ...(input.secondFactor ? [t('dryRun.collectorPush')] : []),
-      `Give up on a device after ${Math.round(secs / 60)} min; retry one that does not answer ${retries} time${retries === 1 ? '' : 's'}`,
-      `${input.transport === 'telnet' ? 'Telnet' : input.transport === 'sshThenTelnet' ? 'SSH, then telnet' : 'SSH'} on port ${input.port}`,
+      t('dryRun.collectorGiveUp', { minutes: Math.round(secs / 60), count: retries }),
+      input.transport === 'telnet'
+        ? t('dryRun.collectorTelnet', { port: telnet })
+        : input.transport === 'sshThenTelnet' && telnet !== input.port
+          ? t('dryRun.collectorSshThenTelnet', { port: input.port, telnet })
+          : t('dryRun.collectorSsh', { port: input.port }),
       ...(input.hopThrough && input.maxHops > 0 ? [t('dryRun.collectorHop')] : []),
       t('dryRun.collectorRemembered'),
     ];
-    const snmp = input.snmpSaved ? t('dryRun.collectorSnmp') : 'No SNMP: a device that refuses SSH is reported as failed';
+    const snmp = t(input.snmpSaved ? 'dryRun.collectorSnmp' : 'dryRun.collectorNoSnmp');
     return { seeds, limits, commands: [], commandsNote: t('dryRun.collectorCommands'), snmp, collector: true };
   }
 

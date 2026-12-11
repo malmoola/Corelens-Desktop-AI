@@ -113,6 +113,31 @@ describe('a collector dry run', () => {
     expect(plain.snmp).toMatch(/No SNMP/);
   });
 
+  it('offers a range only the logins of rules that cover all of it, and says when a rule inside it covers some addresses', () => {
+    const bindings = [
+      { scope: 'subnet' as const, value: '198.51.100.0/30', credentialId: 'edge' },
+      { scope: 'subnet' as const, value: '198.51.100.0/24', credentialId: 'site' },
+    ];
+    const run = ['the login typed above', 'Spare login', 'the second login typed above'];
+    const plan = dryRun({ ...base, seed: '198.51.100.0/29', bindings }, label, 'the login typed above');
+    const logins = ['Site login (198.51.100.0/24)', ...run];
+    expect(plan.seeds).toEqual([
+      { kind: 'range', seed: '198.51.100.0/29', addresses: 6, allowed: 6, swept: true, credentials: logins, note: t('dryRun.collectorRangeOwnLogins', { logins: logins.join(', then ') }) },
+    ]);
+    // A device rule inside the range is said the same way; one outside it is not.
+    const inside = dryRun({ ...base, seed: '198.51.100.0/29', bindings: [{ scope: 'device' as const, value: '198.51.100.5', credentialId: 'core' }] }, label, 'x');
+    expect(inside.seeds[0]).toMatchObject({ kind: 'range', credentials: ['x', ...run.slice(1)], note: expect.any(String) });
+    const outside = dryRun({ ...base, seed: '198.51.100.0/29', bindings: [{ scope: 'device' as const, value: '198.51.100.9', credentialId: 'core' }] }, label, 'x');
+    expect(outside.seeds[0]).not.toHaveProperty('note');
+  });
+
+  it('names the port each transport logs in on', () => {
+    expect(dryRun({ ...base, transport: 'telnet' }, label, 'x').limits).toContain(t('dryRun.collectorTelnet', { port: 23 }));
+    expect(dryRun({ ...base, transport: 'sshThenTelnet' }, label, 'x').limits).toContain(t('dryRun.collectorSshThenTelnet', { port: 22, telnet: 23 }));
+    expect(dryRun({ ...base, transport: 'telnet', port: 2323 }, label, 'x').limits).toContain(t('dryRun.collectorTelnet', { port: 2323 }));
+    expect(dryRun({ ...base, transport: 'ssh' }, label, 'x').limits).toContain(t('dryRun.collectorSsh', { port: 22 }));
+  });
+
   it('offers a seed its logins in the order the collector does, by the cases the backend is tested on', () => {
     const file = fileURLToPath(new URL('../../src-tauri/fixtures/login-order-cases.json', import.meta.url));
     const cases = JSON.parse(readText(file)) as {

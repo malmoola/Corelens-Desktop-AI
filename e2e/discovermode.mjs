@@ -236,14 +236,21 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   check("the preview that logs in is offered apart, and waits for a login", (await preview.count()) === 1 && (await preview.isDisabled()) && /Logs in to each seed/.test(await panel.textContent()));
   await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
   await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  // A ticked subnet's Scan box: a real run sweeps it and logs in to what answers; a preview does not.
+  await page.locator('input[aria-label="Stay inside these subnets 1"]').fill("192.0.2.0/24");
+  await settle(page);
+  await page.locator('input[aria-label="Scan 192.0.2.0/24"]').check();
   await settle(page);
   await preview.click();
   await settle(page);
   const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
   const input = sent[sent.length - 1]?.args.input ?? null;
   check("Preview the plan starts a collection that only plans", sent.length === startsBefore + 1 && input?.planOnly === true && input?.targets === "192.0.2.10, 198.51.100.0/29, 10.0.0.0/8", JSON.stringify(input));
+  check("and logs in to the seeds alone: a ticked subnet is not swept for it", !(input?.scanSubnets?.length), JSON.stringify(input?.scanSubnets));
   check("which the run in the store knows is a preview", (await st(() => window.__cvStore.getState().discoverRun?.planOnly)) === true);
   await st(() => window.__cvStore.getState().setDiscoverRun(null));
+  await page.locator('input[aria-label="Scan 192.0.2.0/24"]').uncheck();
+  await page.locator('input[aria-label="Stay inside these subnets 1"]').fill("");
   await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("");
   await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("");
   await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("");

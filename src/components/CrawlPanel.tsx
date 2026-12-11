@@ -543,8 +543,9 @@ export function CrawlPanel({
             apiCredentialId: apiCredentialId || undefined,
             snmpCredentialId: snmpSaved || undefined,
             follow: { maxHops, maxDevices: 500, subnetLimit: subnets.join(', ') || undefined, followAnywhere },
-            // The ticked subnets, swept and logged into after the neighbours.
-            scanSubnets: scannedOf(subnets, sweep),
+            // The ticked subnets, swept and logged into after the neighbours;
+            // not for a preview, which logs in to the seeds alone.
+            scanSubnets: planOnly ? undefined : scannedOf(subnets, sweep),
             // The project's other saved SSH logins, tried in turn when
             // a device refuses the first — the same set the classic crawler
             // uses. The one chosen above is not repeated.
@@ -1913,7 +1914,7 @@ function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
             <span className="cv-mono">{s.seed}</span>{' — '}
             {s.kind === 'address' && (s.allowed ? <>would be dialled with {s.credentials.join(', then ')}</> : <>outside the subnet limit — dialled anyway, because you named it; its neighbours are not followed</>)}
             {s.kind === 'range' && (s.swept
-              ? t('dryRun.collectorRangeSwept', { addresses: s.addresses, logins: s.credentials.join(', then ') })
+              ? <>{t('dryRun.collectorRangeSwept', { addresses: s.addresses, logins: s.credentials.join(', then ') })}{s.note ? `. ${s.note}` : ''}</>
               : <>{s.allowed} of {s.addresses} addresses inside the limit would be checked on the login port first, then dialled with {s.credentials.join(', then ')}</>)}
             {s.kind === 'hostname' && <>would be looked up in DNS when the run starts; which address it is is not known yet</>}
             {s.kind === 'invalid' && <span className="cv-dry-run-bad">{s.reason}</span>}
