@@ -11,8 +11,7 @@
 import { useMemo } from 'react';
 
 import { t } from '../i18n';
-import { allNodes } from '../lib/pages';
-import { buildIpam } from '../lib/ipam';
+import { ipamModelOf } from '../lib/ipam';
 import { dashboardRows, dashboardTotals, untouched, type Band } from '../lib/ipamDashboard';
 import { useStore } from '../state/store';
 
@@ -27,7 +26,7 @@ export function IpamDashboard() {
   // The register is derived from the pages and its own state only.
   const pages = useStore((s) => s.doc.pages);
   const ipam = useStore((s) => s.doc.ipam);
-  const model = useMemo(() => buildIpam(allNodes({ pages }), ipam), [pages, ipam]);
+  const model = useMemo(() => ipamModelOf({ pages, ipam }), [pages, ipam]);
   const rows = useMemo(() => dashboardRows(model), [model]);
   const totals = useMemo(() => dashboardTotals(rows), [rows]);
   const spare = useMemo(() => untouched(rows), [rows]);

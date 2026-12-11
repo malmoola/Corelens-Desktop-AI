@@ -18,8 +18,7 @@
 import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { buildIpam } from '../lib/ipam';
-import { allNodes } from '../lib/pages';
+import { ipamModelOf } from '../lib/ipam';
 import { ChromeIcon } from './chromeIcons';
 import { IpamDashboard } from './IpamDashboard';
 import { IpamPanel } from './IpamPanel';
@@ -47,8 +46,11 @@ const VIEWS: { id: Exclude<View, 'setup'>; label: () => string }[] = [
 
 export function RegisterScreen() {
   const close = useStore((s) => s.setRegisterOpen);
-  const doc = useStore((s) => s.doc);
-  const model = useMemo(() => buildIpam(allNodes(doc), doc.ipam), [doc]);
+  // Built once for the pages and the register as they stand, and shared
+  // with the table, the workbench and the dashboard below.
+  const pages = useStore((s) => s.doc.pages);
+  const ipam = useStore((s) => s.doc.ipam);
+  const model = useMemo(() => ipamModelOf({ pages, ipam }), [pages, ipam]);
   const [view, setView] = useState<View>('addresses');
   const [tool, setTool] = useState<Tool>('addresses');
   // The subnet chosen in the tree, as `<vrf>|<cidr>`; null is all of them.

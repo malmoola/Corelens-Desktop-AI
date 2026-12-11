@@ -27,7 +27,7 @@ import {
   DEFAULT_VRF,
   ENTRY_KINDS,
   RANGE_KINDS,
-  buildIpam,
+  ipamModelOf,
   utilisation,
   type AssignmentType,
   type EntryKind,
@@ -156,7 +156,7 @@ const rowOf = (b: Pick<IpamBlock, 'vrfId' | 'cidr'>) => `${b.vrfId}|${b.cidr}`;
 
 export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: string } = {}) {
   const doc = useStore((s) => s.doc);
-  const model = useMemo(() => buildIpam(allNodes(doc), doc.ipam), [doc]);
+  const model = useMemo(() => ipamModelOf(doc), [doc]);
   const blocks = useMemo(
     () => (focus ? model.blocks.filter((b) => b.cidr === focus && (!focusVrf || b.vrfId === focusVrf)) : model.blocks),
     [model.blocks, focus, focusVrf],

@@ -20,8 +20,9 @@
  * saying so. IPv6 addresses on a device are listed against the device; they
  * are simply not bucketed into prefixes here.
  */
-import type { TopoNode } from '../state/store';
+import type { ProjectDocument, TopoNode } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
+import { allNodes } from './pages';
 
 /**
  * A routing table of its own.
@@ -531,6 +532,20 @@ const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : und
  */
 export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefined): IpamModel {
   const blocks: IpamBlock[] = [];
+  // The blocks by routing table, then by prefix length, then by network
+  // address. A register of a crawled campus holds thousands of subnets and
+  // tens of thousands of addresses, and finding an address's subnet by
+  // trying every block was the square of that on every edit; this finds it
+  // in at most 33 lookups, one per prefix length.
+  const byVrf = new Map<string, Map<number, IpamBlock>[]>();
+  const tableOf = (vrfId: string) => {
+    let table = byVrf.get(vrfId);
+    if (!table) {
+      table = Array.from({ length: 33 }, () => new Map<number, IpamBlock>());
+      byVrf.set(vrfId, table);
+    }
+    return table;
+  };
   const add = (
     parsed: { network: number; prefix: number },
     origin: SubnetOrigin,
@@ -540,7 +555,8 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     const vrfId = extra.vrfId ?? DEFAULT_VRF.id;
     // Keyed by routing table as well as prefix: the same subnet in two VRFs is
     // two subnets, and that is the point of having them.
-    const already = blocks.find((b) => b.cidr === cidr && b.vrfId === vrfId);
+    const table = tableOf(vrfId);
+    const already = table[parsed.prefix]!.get(parsed.network);
     if (already) {
       // A subnet the operator declared *and* the network confirms. Adopting
       // one must not throw away the fact that a device routes it.
@@ -548,7 +564,7 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
       if (extra.routeInterface && !already.routeInterface) already.routeInterface = extra.routeInterface;
       return;
     }
-    blocks.push({
+    const block: IpamBlock = {
       cidr,
       network: parsed.network,
       prefix: parsed.prefix,
@@ -565,7 +581,9 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
       // After the spread: `extra` carries an explicit `vrfId: undefined` when
       // the caller did not set one, which would undo the default above.
       vrfId,
-    });
+    };
+    blocks.push(block);
+    table[parsed.prefix]!.set(parsed.network, block);
   };
 
   for (const s of state?.subnets ?? []) {
@@ -580,8 +598,16 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
 
   // Ids to names, once. An id with no name behind it — a site since
   // removed — resolves to nothing, which is the honest answer.
-  const siteName = (id?: string) => (id ? state?.sites?.find((x) => x.id === id)?.name : undefined);
-  const tenantName = (id?: string) => (id ? state?.tenants?.find((x) => x.id === id)?.name : undefined);
+  // The first of each id, as a search from the front would find it.
+  const firstNames = (list: readonly { id: string; name: string }[] | undefined) => {
+    const names = new Map<string, string>();
+    for (const x of list ?? []) if (!names.has(x.id)) names.set(x.id, x.name);
+    return names;
+  };
+  const siteNames = firstNames(state?.sites);
+  const tenantNames = firstNames(state?.tenants);
+  const siteName = (id?: string) => (id ? siteNames.get(id) : undefined);
+  const tenantName = (id?: string) => (id ? tenantNames.get(id) : undefined);
   const labelOf = new Map<string, string>();
   for (const n of nodes) {
     if (n.type === 'device') labelOf.set(n.id, text((n.data as Partial<DeviceNodeData>)?.label) ?? n.id);
@@ -664,12 +690,16 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
    *  table* — a /30 inside a declared /16 wins, exactly as the routing table
    *  would have it, and a block in another VRF is not a candidate at all. */
   const holderOf = (value: number, vrfId: string = DEFAULT_VRF.id): IpamBlock | undefined => {
-    let best: IpamBlock | undefined;
-    for (const b of blocks) {
-      if (b.vrfId !== vrfId || !contains(b, value)) continue;
-      if (!best || b.prefix > best.prefix) best = b;
+    const table = byVrf.get(vrfId);
+    if (!table) return undefined;
+    for (let prefix = 32; prefix >= 0; prefix -= 1) {
+      const level = table[prefix]!;
+      if (level.size === 0) continue;
+      const size = 2 ** (32 - prefix);
+      const found = level.get(Math.floor(value / size) * size);
+      if (found) return found;
     }
-    return best;
+    return undefined;
   };
 
   // Anything still homeless makes its own /24, so nothing is invisible. An
@@ -685,16 +715,20 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     add(twentyFourOf(a.value), 'from addresses', { vrfId: a.vrfId });
   }
 
+  // Each address's home, now that every block exists: asked once and used
+  // both to file it and to find the ones with none.
+  const loose: IpamAddress[] = [];
   for (const a of addresses) {
     const holder = holderOf(a.value, a.vrfId);
-    if (!holder) continue;
+    if (!holder) {
+      loose.push(a);
+      continue;
+    }
     holder.addresses.push(a);
     // What the address does not say for itself, its subnet says.
     if (!a.site && siteName(holder.siteId)) a.site = { name: siteName(holder.siteId)!, from: 'subnet' };
     if (!a.tenant && tenantName(holder.tenantId)) a.tenant = { name: tenantName(holder.tenantId)!, from: 'subnet' };
   }
-
-  const loose = addresses.filter((a) => !holderOf(a.value, a.vrfId));
 
   // Spans, placed in whichever block holds their first address.
   for (const r of state?.ranges ?? []) {
@@ -704,6 +738,22 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     const holder = holderOf(fromValue, r.vrfId ?? DEFAULT_VRF.id);
     if (!holder) continue;
     holder.ranges.push({ ...r, fromValue, toValue: toValueEnd, size: toValueEnd - fromValue + 1 });
+  }
+
+  // Each routing table's blocks in address order, the larger first where
+  // two start together. A block's subnets are then the run straight after
+  // it that starts inside it: an aligned block that starts inside another
+  // is always smaller than it.
+  const ordered = new Map<string, IpamBlock[]>();
+  for (const b of blocks) {
+    const list = ordered.get(b.vrfId);
+    if (list) list.push(b);
+    else ordered.set(b.vrfId, [b]);
+  }
+  const positionOf = new Map<IpamBlock, number>();
+  for (const list of ordered.values()) {
+    list.sort((x, y) => x.network - y.network || x.prefix - y.prefix);
+    list.forEach((b, i) => positionOf.set(b, i));
   }
 
   for (const b of blocks) {
@@ -762,12 +812,12 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     // of what is on them, and it used to offer, as its next free address,
     // one a router was on. Only the outermost are kept: what is inside
     // them is inside their span.
-    const inside = blocks
-      .filter((x) => x !== b && x.vrfId === b.vrfId && x.prefix > b.prefix && contains(b, x.network))
-      .map((x) => ({ fromValue: x.network, toValue: x.network + 2 ** (32 - x.prefix) - 1 }))
-      .sort((x, y) => x.fromValue - y.fromValue || y.toValue - x.toValue);
     const nested: { fromValue: number; toValue: number }[] = [];
-    for (const span of inside) {
+    const peers = ordered.get(b.vrfId)!;
+    for (let i = positionOf.get(b)! + 1; i < peers.length; i += 1) {
+      const x = peers[i]!;
+      if (!contains(b, x.network)) break;
+      const span = { fromValue: x.network, toValue: x.network + 2 ** (32 - x.prefix) - 1 };
       const last = nested[nested.length - 1];
       if (!last || span.fromValue > last.toValue) nested.push(span);
     }
@@ -805,6 +855,27 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     conflicts: conflictsIn(blocks),
     poolConflicts: poolConflictsIn(blocks),
   };
+}
+
+/** The last model built, and the pages and register it was built from. */
+let lastModel: { pages: unknown; ipam: unknown; model: IpamModel } | null = null;
+
+/**
+ * The register's model for a document, built once for its pages and its
+ * register as they stand.
+ *
+ * The register screen shows its tree, its table or workbench and its
+ * dashboard at once, and each used to build the model for itself, again
+ * after every change anywhere in the project. The model depends on the
+ * pages and the register only, and both are replaced rather than changed
+ * in place, so the same two give the same model and it is handed out
+ * again. The model is read-only to everyone who is given it.
+ */
+export function ipamModelOf(doc: Pick<ProjectDocument, 'pages' | 'ipam'>): IpamModel {
+  if (lastModel && lastModel.pages === doc.pages && lastModel.ipam === doc.ipam) return lastModel.model;
+  const model = buildIpam(allNodes(doc), doc.ipam);
+  lastModel = { pages: doc.pages, ipam: doc.ipam, model };
+  return model;
 }
 
 /**
@@ -1002,9 +1073,13 @@ export function containerTree(state: IpamState | undefined, blocks: readonly Ipa
  *  for one. */
 export function entriesOf(state: IpamState | undefined): IpamEntry[] {
   const entries = state?.entries ?? [];
-  const old = (state?.reservations ?? []).filter(
-    (r) => !entries.some((e) => e.id === r.id || e.address.trim() === r.address.trim()),
-  );
+  const reservations = state?.reservations ?? [];
+  if (!reservations.length) return [...entries];
+  // A reservation an entry already stands for, by id or by address, is
+  // that entry; looked up rather than searched for, once per reservation.
+  const ids = new Set(entries.map((e) => e.id));
+  const addresses = new Set(entries.map((e) => e.address.trim()));
+  const old = reservations.filter((r) => !ids.has(r.id) && !addresses.has(r.address.trim()));
   return [...entries, ...old.map((r): IpamEntry => ({ ...r, kind: 'reserved' }))];
 }
 
