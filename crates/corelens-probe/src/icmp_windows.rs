@@ -222,7 +222,8 @@ pub enum Blocking<T> {
 /// counted from when it starts. A call queued behind a busy pool (another
 /// sweep, the checks, the app's own blocking work) has not been sent yet,
 /// and counting its wait as the target's silence would report a host that
-/// answers as timed out.
+/// answers as timed out. A call whose caller has gone by the time a thread
+/// takes it up (a stopped sweep) is not made at all.
 pub async fn within<T, F>(call: F, wall: std::time::Duration) -> Blocking<T>
 where
     T: Send + 'static,
@@ -230,8 +231,10 @@ where
 {
     let (started, has_started) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::task::spawn_blocking(move || {
-        let _ = started.send(());
-        call()
+        // No one waiting any more: the caller was dropped while this sat
+        // in the queue.
+        started.send(()).ok()?;
+        Some(call())
     });
     // Dropped unsent: the runtime let the task go before it ran.
     if has_started.await.is_err() {
@@ -239,8 +242,8 @@ where
     }
     match tokio::time::timeout(wall, task).await {
         Err(_) => Blocking::Overran,
-        Ok(Err(_)) => Blocking::Lost,
-        Ok(Ok(v)) => Blocking::Done(v),
+        Ok(Err(_)) | Ok(Ok(None)) => Blocking::Lost,
+        Ok(Ok(Some(v))) => Blocking::Done(v),
     }
 }
 
@@ -569,6 +572,48 @@ mod tests {
             assert_eq!(got, Blocking::Done(7));
             busy.await.unwrap();
         });
+    }
+
+    /// A sweep that is stopped drops its pings. One still queued for a
+    /// thread of a busy pool is not sent afterwards: stopping stops the
+    /// echoes, as killing `ping.exe` did.
+    #[test]
+    fn a_call_given_up_before_it_started_is_never_made() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let made = Arc::new(AtomicBool::new(false));
+        rt.block_on(async {
+            let busy =
+                tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let flag = Arc::clone(&made);
+            // Queued behind the busy thread, then given up, as a stopped
+            // sweep's select gives up its ping.
+            let given_up = tokio::time::timeout(
+                Duration::from_millis(30),
+                within(
+                    move || flag.store(true, Ordering::SeqCst),
+                    Duration::from_secs(5),
+                ),
+            )
+            .await;
+            assert!(given_up.is_err());
+            busy.await.unwrap();
+            // Room for the queued task to run, if it were going to.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        assert!(
+            !made.load(Ordering::SeqCst),
+            "the call was made after it was given up"
+        );
     }
 
     /// A call that runs past its time is told apart from one that returned.
