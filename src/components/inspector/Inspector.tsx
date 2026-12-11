@@ -543,15 +543,18 @@ function BulkText({ label, shared: value, onSet }: { label: string; shared: Shar
   );
 }
 
-/** Several links at once — cable, path, line style, width, colour. */
+/** Several links at once — cable, path, line style, width, the label's font and size. */
 function MultiLinkInspector({ ids }: { ids: string[] }) {
   const edges = useStore((s) => activePage(s.doc).edges);
   const updateMany = useStore((s) => s.updateManyEdgeData);
+  const styleText = useStore((s) => s.styleEdgesText);
   const chosen = edges.filter((e) => ids.includes(e.id)).map((e) => (e.data ?? {}) as LinkData);
   const cable = shared(chosen.map((d) => d.cableType ?? ''));
   const path = shared(chosen.map((d) => d.pathType ?? 'smoothstep'));
   const style = shared(chosen.map((d) => d.lineStyle ?? 'auto'));
   const width = shared(chosen.map((d) => d.width ?? 2));
+  const font = shared(chosen.map((d) => d.labelStyle?.font));
+  const size = shared(chosen.map((d) => d.labelStyle?.size));
   const mixed = (x: Shared<unknown>) => x.kind === 'mixed';
   return (
     <>
@@ -595,6 +598,21 @@ function MultiLinkInspector({ ids }: { ids: string[] }) {
             value={width.kind === 'same' ? width.value : ''} placeholder={mixed(width) ? 'Mixed' : ''}
             onChange={(e) => e.target.value && updateMany(ids, { width: Math.max(1, Math.min(12, Number(e.target.value))) }, 'Set width')} />
         </Field>
+      </div>
+      <h3 className="cv-field-label">{tr('inspector.labelText')}</h3>
+      <div className="cv-row">
+        <Field label={tr('bulk.font')} hint={mixed(font) ? tr('bulk.mixedChoosing') : undefined}>
+          <FontSelect label={tr('bulk.linkLabelFontAll')} value={font.kind === 'same' ? font.value : undefined} mixed={mixed(font)} onChange={(f) => styleText(ids, { font: f ?? null })} />
+        </Field>
+        <BulkNumber
+          label={tr('bulk.textSize')}
+          aria={tr('bulk.linkLabelSizeAll')}
+          shared={size}
+          min={MIN_TEXT_SIZE}
+          max={MAX_TEXT_SIZE}
+          placeholder={tr('bulk.default')}
+          onSet={(v) => styleText(ids, { size: v })}
+        />
       </div>
       <p className="cv-help">Each change is one undo step for all {ids.length} links.</p>
     </>
