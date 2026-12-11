@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use corelens_probe::engine::{run_once, EngineEvent, SessionState};
 use corelens_probe::sweep::{
-    parse_sweepable_cidr, sweep_many, SweepEvent, SweepOptions, MAX_SWEEP_HOSTS,
+    pace_events, parse_sweepable_cidr, sweep_many, SweepEvent, SweepOptions, MAX_SWEEP_HOSTS,
+    PROGRESS_EVERY,
 };
 use corelens_probe::{
     run_traceroute, Engine, ProbeConfig, ProbeResult, ProbeSnapshot, TracerouteResult,
@@ -1736,23 +1737,21 @@ pub async fn start_sweep(
     let token = ticket.token();
     let progress = ticket.progress();
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<SweepEvent>(1024);
+    let (tx, rx) = tokio::sync::mpsc::channel::<SweepEvent>(1024);
     let emitter = app.clone();
-    tauri::async_runtime::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            // The registry hears where the sweep is.
-            match &event {
-                SweepEvent::Started { total } => {
-                    progress.set("Sweeping", 0, Some(u64::from(*total)))
-                }
-                SweepEvent::Progress { done, total } => {
-                    progress.set("Sweeping", u64::from(*done), Some(u64::from(*total)))
-                }
-                _ => {}
+    // Every row as it comes, the count at most ten times a second: one
+    // event per address is 65,534 redraws of a bar on a /16.
+    tauri::async_runtime::spawn(pace_events(rx, PROGRESS_EVERY, move |event| {
+        // The registry hears where the sweep is.
+        match &event {
+            SweepEvent::Started { total } => progress.set("Sweeping", 0, Some(u64::from(*total))),
+            SweepEvent::Progress { done, total } => {
+                progress.set("Sweeping", u64::from(*done), Some(u64::from(*total)))
             }
-            emit_in(&emitter, epoch, "corelens://sweep", &event);
+            _ => {}
         }
-    });
+        emit_in(&emitter, epoch, "corelens://sweep", &event);
+    }));
 
     tauri::async_runtime::spawn(async move {
         sweep_many(cidrs, options, tx, token).await;
@@ -1847,6 +1846,16 @@ pub fn job_cancel(state: State<'_, AppState>, id: u64) -> CmdResult<bool> {
 pub fn cancel_sweep(state: State<'_, AppState>) -> CmdResult<()> {
     state.jobs.cancel(crate::jobs::Kind::Sweep);
     Ok(())
+}
+
+/// This machine's own subnets and default gateway, read from the system
+/// and offered as a first seed and a first sweep. Nothing is sent: it is
+/// only a starting value, and nothing is dialled until a person presses.
+#[tauri::command]
+pub async fn local_networks() -> CmdResult<corelens_probe::localnet::LocalNetworks> {
+    tauri::async_runtime::spawn_blocking(corelens_probe::localnet::local_networks)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Checks a subnet without starting anything, so the form can say what is

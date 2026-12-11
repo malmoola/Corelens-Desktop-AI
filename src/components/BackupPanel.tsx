@@ -2,7 +2,7 @@ import { FolderSettings } from './FolderSettings';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   backupAwaiting, backupFailed, backupNotes, backupGroupsEnded, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
-  launchGroup, startCollection, stopBackup, stopCollection, watchBackupRuns, type GroupProgress,
+  byName, launchGroup, retryTargets, startCollection, stopBackup, stopCollection, watchBackupRuns, type GroupProgress,
 } from '../lib/backupRun';
 import { useKept } from '../lib/keptState';
 import {
@@ -201,6 +201,27 @@ export function BackupPanel({
   // which is what the button counts.
   const chosenCount = useMemo(() => targets.filter((t) => picked.has(t.address)).length, [targets, picked]);
 
+  // The devices the last run failed on, as the list has them now: what
+  // "Back up the N that failed" backs up. One the list no longer has (a
+  // crawl's hand-over is not kept when the tab is left) goes as it failed.
+  const retry = useMemo(
+    () =>
+      retryTargets(failed, targets, (f) => ({
+        address: f.address,
+        name: f.name,
+        role: undefined as string | undefined,
+        tags: [] as string[],
+        commands: [] as string[],
+        own: 0,
+        setNames: [] as string[],
+        site: meta?.site ?? '',
+      })),
+    [failed, targets, meta],
+  );
+  // Devices read side by side finish in any order; shown by name.
+  const savedShown = useMemo(() => byName(saved), [saved]);
+  const failedShown = useMemo(() => byName(failed), [failed]);
+
   const refreshDevices = () => {
     void ipc
       .listBackupDevices()
@@ -299,7 +320,7 @@ export function BackupPanel({
     watchBackupRuns();
   }, []);
 
-  const start = () => {
+  const start = (from: typeof targets = targets.filter((t) => picked.has(t.address))) => {
     // The timestamp is chosen once for the run, so every device in one backup
     // shares a filename and a set can be compared as a set — and every group
     // of an ordered collection shares it too, so the whole collection is one
@@ -311,9 +332,7 @@ export function BackupPanel({
       `-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
     // A device's own commands only travel when show commands are ticked, so
     // an ordinary backup never runs them by accident.
-    const chosen = targets
-      .filter((t) => picked.has(t.address))
-      .map((t) => ({ ...t, commands: showOn ? (t.commands ?? []) : [] }));
+    const chosen = from.map((t) => ({ ...t, commands: showOn ? (t.commands ?? []) : [] }));
     const input = {
       kinds,
       secondFactor,
@@ -334,6 +353,15 @@ export function BackupPanel({
       stopOnFailure,
       send: (ts) => ipc.startBackup({ ...input, targets: ts }, credentials, stamp),
     });
+  };
+
+  /** The devices that failed, backed up again in one press: ticked in the
+   *  list, so what ran is what the list shows, and started at once. */
+  const retryFailed = () => {
+    const unlisted = retry.filter((r) => !targets.some((t) => t.address === r.address));
+    if (unlisted.length) setHanded((prev) => [...prev, ...unlisted.map((r) => ({ address: r.address, name: r.name }))]);
+    setPicked(new Set(retry.map((r) => r.address)));
+    start(retry);
   };
 
   const openCaptures = (device: string) => {
@@ -384,6 +412,12 @@ export function BackupPanel({
   }
 
   const changed = diff ? diff.filter((l) => l.kind !== 'same').length : 0;
+  /** What stops any backup from starting, whichever devices it is of. */
+  const cannotStart =
+    (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) ||
+    (snmpCopy && (!snmpCredentialId || !settings.sftpHost)) ||
+    (!kinds.length && !anyShowCommand && !tablesOn) ||
+    !!patternIssue;
 
   return (
     <div className="cv-discover">
@@ -449,8 +483,8 @@ export function BackupPanel({
             Stop
           </button>
         ) : (
-          <button type="button" className="cv-btn cv-btn-start" onClick={start}
-            disabled={busy || !chosenCount || (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) || (snmpCopy && (!snmpCredentialId || !settings.sftpHost)) || (!kinds.length && !anyShowCommand && !tablesOn) || !!patternIssue}>
+          <button type="button" className="cv-btn cv-btn-start" onClick={() => start()}
+            disabled={busy || !chosenCount || cannotStart}>
             Back up {chosenCount || 'selected'}
           </button>
         )}
@@ -915,7 +949,15 @@ export function BackupPanel({
 
       {(saved.length > 0 || failed.length > 0 || notes.length > 0) && (
         <div className="cv-backup-results">
-          {saved.map((s) => (
+          {!busy && retry.length > 0 && (
+            <div className="cv-discover-actions">
+              <button type="button" className="cv-btn cv-btn-small" data-action="backup-retry-failed"
+                title={t('backup.retryFailedHint')} disabled={cannotStart} onClick={retryFailed}>
+                {t('backup.retryFailed', { count: retry.length })}
+              </button>
+            </div>
+          )}
+          {savedShown.map((s) => (
             <p key={s.path} className="cv-help">
               {/* Defensive: a payload that arrives without a
                   byte count must read as unknown, never throw. */}
@@ -925,7 +967,7 @@ export function BackupPanel({
               {s.endsEarly && <span className="cv-backup-early" data-hint="ends-early"> {t('backup.savedEndsEarly')}</span>}
             </p>
           ))}
-          {failed.map((f, i) => (
+          {failedShown.map((f, i) => (
             <p key={`${f.name}-${i}`} className="cv-discover-problem">{f.name} — {f.reason}</p>
           ))}
           {/* What was said of a device that did not fail it: why something

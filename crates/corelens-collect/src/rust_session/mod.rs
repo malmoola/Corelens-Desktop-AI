@@ -30,13 +30,25 @@
 //!   ends at the prompt drawn twice and the second echo of the command is
 //!   taken out of it. `return_char` is the line end the device wants.
 //! - **Terminal codes** are taken out of every chunk read, as scrapli
-//!   takes them out (`ansi`).
+//!   takes them out (`ansi`); one that the end of a packet cuts in two is
+//!   held back and taken out whole with the next chunk, where scrapli,
+//!   reading several packets at once, rarely meets one cut.
 //! - **Privilege**: the level the prompt shows, and `escalate` (with the
 //!   secret when `escalate_auth` and the device asks for it) to reach
 //!   `default_privilege`.
-//! - **Paging**: `on_open` (or `paging.off`) once logged in; `paging.check`
-//!   and `restore` put back what was found; with `paging.answer_more` each
-//!   pager marker is answered with a space instead.
+//! - **Paging**: `on_open` (or `paging.off`) once logged in, each reply
+//!   checked for a refusal, which the open reply names (`steps_refused`);
+//!   `paging.check` and `restore` put back what was found; with
+//!   `paging.answer_more` each pager marker is answered with a space
+//!   instead. Unlike the sidecar, a reply that stops at a marker with no
+//!   prompt after it is answered and read page by page wherever paging was
+//!   meant to be off (it was refused), and the reply says so (`paged`).
+//! - **A command that times out** says what it was waiting for and what
+//!   had arrived (`stall`: the write, the echo, the prompt or the pager;
+//!   the bytes, the silence before the deadline, and the end of the reply
+//!   with its secrets masked). A connection found closed mid-command takes
+//!   the session with it, as a timeout does (`session_closed`), and SSH
+//!   keepalives find a dead connection within a minute.
 //! - **Contexts**: `contexts.detect` and `list` once logged in, `enter`,
 //!   `enter_global` and `leave` on a switch.
 //! - **Closing**: back to the system context, paging restored, then
@@ -91,7 +103,7 @@ use corelens_catalog::textfsm::Engine;
 use corelens_discover::hop::HopDialect;
 use corelens_discover::hostkeys::{host_id, HostKeyStore};
 use corelens_discover::ssh::{
-    Credentials, Device, Handshake, Received, Secret, SshError, SshOptions,
+    Credentials, Device, Handshake, Keepalive, Received, Secret, SshError, SshOptions,
 };
 use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
@@ -114,6 +126,9 @@ const STEP_WAIT: Duration = Duration::from_secs(15);
 /// `aaa authentication enable`): the escalation secret is never typed at it.
 const USER_NAME_QUESTION: &str = r"(?i)(user ?name|login)\s*:\s*$";
 const PROMPT_WAIT: Duration = Duration::from_secs(30);
+/// What a device answers a command an account may not run (TACACS command
+/// authorization, a role allowed only some commands), lower case.
+const NOT_ALLOWED: [&str; 2] = ["authorization failed", "not authorized"];
 /// How long a closing step waits for the device to ask its question.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
 /// How long the session looks for a banner's question once logged in, as
@@ -176,11 +191,57 @@ impl Patterns {
     }
 }
 
+/// What was waited for when time ran out, and what had arrived: the
+/// evidence that tells a device that never echoed from one that went
+/// silent after the echo, one still sending when time ran out, and one
+/// stopped at a pager's marker.
+#[derive(Debug)]
+struct Stalled {
+    /// What was waited for, in words.
+    what: String,
+    /// `write` (the connection took nothing), `echo` (the command was not
+    /// echoed), `prompt` (no prompt after the line end) or `pager` (the
+    /// reply stopped at a pager's marker and went no further).
+    phase: &'static str,
+    /// What arrived during the wait that failed: since the command was
+    /// written for `echo`, since the line end for `prompt` and `pager`.
+    seen: Vec<u8>,
+    /// How many bytes that was, all told (`seen` keeps only its end).
+    bytes: usize,
+    /// How long nothing at all had arrived when time ran out.
+    quiet: Duration,
+}
+
+impl Stalled {
+    fn new(what: String) -> Stalled {
+        Stalled {
+            what,
+            phase: "prompt",
+            seen: Vec::new(),
+            bytes: 0,
+            quiet: Duration::ZERO,
+        }
+    }
+}
+
+/// How much of the end of what arrived a stall keeps.
+const STALL_KEEP: usize = 4096;
+/// How many characters of it the reply carries.
+const STALL_TAIL_CHARS: usize = 300;
+
+/// `chunk` added to `seen`, of which only the last [`STALL_KEEP`] bytes are kept.
+fn keep_end(seen: &mut Vec<u8>, chunk: &[u8]) {
+    seen.extend_from_slice(chunk);
+    if seen.len() > STALL_KEEP {
+        seen.drain(..seen.len() - STALL_KEEP);
+    }
+}
+
 /// Why an operation on a session stopped.
 #[derive(Debug)]
 enum Trouble {
     /// No prompt in the time given.
-    Timeout(String),
+    Timeout(Stalled),
     /// The device closed the session, or the channel failed.
     Closed(String),
     /// A step outside the vocabulary, or a command the allowlist refuses.
@@ -206,12 +267,31 @@ impl Trouble {
 
     fn message(&self) -> String {
         match self {
-            Trouble::Timeout(m)
-            | Trouble::Closed(m)
+            Trouble::Timeout(s) => s.what.clone(),
+            Trouble::Closed(m)
             | Trouble::Refused(m)
             | Trouble::Auth(m)
             | Trouble::Unsupported(m)
             | Trouble::Failed(m) => m.clone(),
+        }
+    }
+
+    /// A timeout with what the wait that failed saw: `seen` is the end of
+    /// it and `bytes` its whole size. A reply left at a pager's marker is
+    /// a stall at the pager, not at the prompt. A stalled write stays one.
+    fn during(self, phase: &'static str, seen: &[u8], bytes: usize) -> Trouble {
+        match self {
+            Trouble::Timeout(mut s) if s.phase != "write" => {
+                s.phase = if phase == "prompt" && text::at_marker(seen) {
+                    "pager"
+                } else {
+                    phase
+                };
+                s.seen = seen[seen.len().saturating_sub(STALL_KEEP)..].to_vec();
+                s.bytes = bytes;
+                Trouble::Timeout(s)
+            }
+            t => t,
         }
     }
 }
@@ -408,14 +488,15 @@ async fn first_prompt<L: Link>(
         .await
         .map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?;
     let mut buf = Vec::new();
+    let mut cleaner = text::Cleaner::default();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match device.next_bytes(left).await {
-            Received::Data(d) => buf.extend(text::chunk(&d)),
+            Received::Data(d) => buf.extend(cleaner.feed(&d)),
             Received::Quiet => {
-                return Err(Trouble::Timeout(
+                return Err(Trouble::Timeout(Stalled::new(
                     "no prompt from the first device to go through".into(),
-                ))
+                )))
             }
             Received::Closed => {
                 return Err(Trouble::Closed(
@@ -506,6 +587,15 @@ struct Live<L: Link = Carrier> {
     /// Set once a command timed out: the session is closed then, and
     /// every later operation says so.
     dead: Option<String>,
+    /// Reads the stream, holding back a terminal code a chunk ends inside.
+    cleaner: text::Cleaner,
+    /// When the device last sent anything.
+    last_heard: Instant,
+    /// Set when a reply stopped at a pager's marker on a session whose
+    /// catalog turns paging off: paging was not turned off after all.
+    paged_unasked: bool,
+    /// The opening steps the device answered with a refusal, and its words.
+    refused_steps: Vec<(String, String)>,
 }
 
 impl<L: Link> Live<L> {
@@ -516,23 +606,36 @@ impl<L: Link> Live<L> {
         };
         match tokio::time::timeout(WRITE_WAIT, self.device.send_bytes(&bytes)).await {
             Ok(sent) => sent.map_err(|e| Trouble::Closed(format!("connection lost: {e}"))),
-            Err(_) => Err(Trouble::Timeout(format!(
-                "{} took nothing written for {} s",
-                self.host,
-                WRITE_WAIT.as_secs()
-            ))),
+            Err(_) => Err(Trouble::Timeout(Stalled {
+                phase: "write",
+                quiet: self.last_heard.elapsed(),
+                ..Stalled::new(format!(
+                    "{} took nothing written for {} s",
+                    self.host,
+                    WRITE_WAIT.as_secs()
+                ))
+            })),
         }
     }
 
     /// The next chunk, as scrapli reads one, before `deadline`.
     async fn chunk(&mut self, deadline: Instant, what: &str) -> Result<Vec<u8>, Trouble> {
         let left = deadline.saturating_duration_since(Instant::now());
+        let late = |quiet: Duration| {
+            Trouble::Timeout(Stalled {
+                quiet,
+                ..Stalled::new(format!("no prompt after {what}"))
+            })
+        };
         if left.is_zero() {
-            return Err(Trouble::Timeout(format!("no prompt after {what}")));
+            return Err(late(self.last_heard.elapsed()));
         }
         match self.device.next_bytes(left).await {
-            Received::Data(d) => Ok(text::chunk(&d)),
-            Received::Quiet => Err(Trouble::Timeout(format!("no prompt after {what}"))),
+            Received::Data(d) => {
+                self.last_heard = Instant::now();
+                Ok(self.cleaner.feed(&d))
+            }
+            Received::Quiet => Err(late(self.last_heard.elapsed())),
             Received::Closed => Err(Trouble::Closed(format!(
                 "{} closed the session during {what}",
                 self.host
@@ -543,7 +646,11 @@ impl<L: Link> Live<L> {
     async fn read_until_input(&mut self, input: &str, deadline: Instant) -> Result<(), Trouble> {
         let mut seen = Vec::new();
         while !text::echo_seen(&seen, input) {
-            seen.extend(self.chunk(deadline, &format!("{input:?}")).await?);
+            let chunk = self
+                .chunk(deadline, &format!("{input:?}"))
+                .await
+                .map_err(|t| t.during("echo", &seen, seen.len()))?;
+            seen.extend(chunk);
             if seen.len() > MAX_REPLY_BYTES {
                 return Err(Trouble::Failed(format!("the echo of {input:?} never came")));
             }
@@ -560,7 +667,11 @@ impl<L: Link> Live<L> {
     ) -> Result<Vec<u8>, Trouble> {
         let mut buf = Vec::new();
         loop {
-            buf.extend(self.chunk(deadline, what).await?);
+            let chunk = self
+                .chunk(deadline, what)
+                .await
+                .map_err(|t| t.during("prompt", &buf, buf.len()))?;
+            buf.extend(chunk);
             let window = text::search_window(&buf);
             if patterns.iter().any(|p| text::found(p, &window)) {
                 return Ok(buf);
@@ -579,6 +690,11 @@ impl<L: Link> Live<L> {
     /// device echoes twice (RouterOS), the reply ends at the prompt drawn
     /// twice, and the second echo is taken off its first line, as
     /// scrapli_community's RouterOS driver reads one.
+    ///
+    /// A reply that stops at a pager's marker with no prompt after it is
+    /// paging that was not turned off (a refused `terminal length 0`): the
+    /// marker is answered and the rest read page by page, as where the
+    /// catalog says replies page, rather than waited on until the deadline.
     async fn send_input(
         &mut self,
         out: Out<'_>,
@@ -596,19 +712,81 @@ impl<L: Link> Live<L> {
         } else {
             Arc::clone(&self.prompt)
         };
-        let buf = self
-            .read_until(
-                std::slice::from_ref(&prompt),
-                deadline,
-                &format!("{echo:?}"),
-            )
-            .await?;
+        let what = format!("{echo:?}");
+        let mut buf = Vec::new();
+        loop {
+            let chunk = self
+                .chunk(deadline, &what)
+                .await
+                .map_err(|t| t.during("prompt", &buf, buf.len()))?;
+            buf.extend(chunk);
+            if text::found(&prompt, &text::search_window(&buf)) {
+                break;
+            }
+            if text::at_marker(&buf) {
+                self.paged_unasked = true;
+                let mut paged = PagedReply::new(&prompt);
+                let first = paged.feed(&buf);
+                let reply = self.read_paged(paged, first, &buf, deadline, &what).await?;
+                return Ok(if self.echo_twice {
+                    text::without_second_echo(&reply, echo)
+                } else {
+                    reply
+                });
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return Err(Trouble::Failed(format!(
+                    "more than {} MB arrived after {what} with no prompt",
+                    MAX_REPLY_BYTES / (1024 * 1024)
+                )));
+            }
+        }
         let reply = text::processed(&buf, Some(&prompt));
         Ok(if self.echo_twice {
             text::without_second_echo(&reply, echo)
         } else {
             reply
         })
+    }
+
+    /// The rest of a reply read page by page: each marker answered with
+    /// the pager's key as it arrives, to the prompt. `next` is what the
+    /// chunks already fed ask for, `arrived` what they were.
+    async fn read_paged(
+        &mut self,
+        mut reply: PagedReply<'_>,
+        mut next: Paged,
+        arrived: &[u8],
+        deadline: Instant,
+        what: &str,
+    ) -> Result<String, Trouble> {
+        let mut bytes = arrived.len();
+        let mut seen = Vec::new();
+        keep_end(&mut seen, arrived);
+        loop {
+            match next {
+                Paged::PressKey => self.write(Out::PagerKey).await?,
+                Paged::Whole => return Ok(reply.finish()),
+                Paged::More if reply.arrived() > MAX_REPLY_BYTES => {
+                    return Err(Trouble::Failed(format!(
+                        "{what} sent more than {} MB",
+                        MAX_REPLY_BYTES / (1024 * 1024)
+                    )))
+                }
+                Paged::More => {}
+            }
+            let chunk = self
+                .chunk(deadline, what)
+                .await
+                .map_err(|t| t.during("prompt", &seen, bytes))?;
+            bytes += chunk.len();
+            keep_end(&mut seen, &chunk);
+            next = if chunk.is_empty() {
+                Paged::More
+            } else {
+                reply.feed(&chunk)
+            };
+        }
     }
 
     /// What arrives until one of `questions` is in it (its index) or the
@@ -676,6 +854,63 @@ impl<L: Link> Live<L> {
             .collect()
     }
 
+    /// A stall as a reply carries it: the phase, how much arrived, how
+    /// long nothing had, and the last characters of what arrived with the
+    /// login's secrets, configuration secrets and every line naming a
+    /// secret masked, as a kept reply is. A line the kept end starts in
+    /// the middle of is dropped, so no value is kept without its label.
+    fn stall_record(&self, s: &Stalled) -> Value {
+        let mut text = text::decoded(&s.seen);
+        if s.bytes > s.seen.len() {
+            text = text
+                .split_once('\n')
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or_default();
+        }
+        let masked = self.password.masked(&self.secret.masked(&text));
+        let safe = corelens_discover::support::redact(&crate::scrub::scrub(&masked), &[]);
+        let safe = safe.trim_end();
+        let n = safe.chars().count();
+        let tail: String = safe
+            .chars()
+            .skip(n.saturating_sub(STALL_TAIL_CHARS))
+            .collect();
+        let tail = tail.trim_start_matches('\n');
+        json!({
+            "phase": s.phase,
+            "bytes": s.bytes,
+            "quiet_ms": u64::try_from(s.quiet.as_millis()).unwrap_or(u64::MAX),
+            "tail": tail,
+        })
+    }
+
+    /// The line of `reply` that refuses what was typed, if one does: one
+    /// of the catalog's `failed_when_contains`, or the words an account
+    /// allowed only some commands is answered with.
+    fn refusal(&self, reply: &str) -> Option<String> {
+        let failed_when = self.failed_when();
+        reply
+            .lines()
+            .map(str::trim)
+            .find(|line| {
+                let lower = line.to_ascii_lowercase();
+                failed_when.iter().any(|m| line.contains(m.as_str()))
+                    || NOT_ALLOWED.iter().any(|w| lower.contains(w))
+            })
+            .map(|line| line.chars().take(120).collect())
+    }
+
+    /// An opening step (`on_open`, `paging.off`), and its reply checked:
+    /// a refusal is noted for the open reply and the session goes on, its
+    /// replies read page by page if paging stayed on.
+    async fn opening_step(&mut self, step: &str) -> Result<(), Trouble> {
+        let reply = self.step(step, STEP_WAIT).await?;
+        if let Some(line) = self.refusal(&reply) {
+            self.refused_steps.push((step.trim_end().to_string(), line));
+        }
+        Ok(())
+    }
+
     /// One command's reply and whether it holds one of `failed_when`.
     async fn send(
         &mut self,
@@ -689,26 +924,10 @@ impl<L: Link> Live<L> {
             self.read_until_input(cmd.as_str(), deadline).await?;
             self.write(Out::Return).await?;
             let prompt = Arc::clone(&self.prompt);
-            let mut reply = PagedReply::new(&prompt);
-            loop {
-                let chunk = self.chunk(deadline, &format!("{:?}", cmd.as_str())).await?;
-                if chunk.is_empty() {
-                    continue;
-                }
-                match reply.feed(&chunk) {
-                    Paged::PressKey => self.write(Out::PagerKey).await?,
-                    Paged::Whole => break,
-                    Paged::More if reply.arrived() > MAX_REPLY_BYTES => {
-                        return Err(Trouble::Failed(format!(
-                            "{:?} sent more than {} MB",
-                            cmd.as_str(),
-                            MAX_REPLY_BYTES / (1024 * 1024)
-                        )))
-                    }
-                    Paged::More => {}
-                }
-            }
-            reply.finish()
+            let reply = PagedReply::new(&prompt);
+            let what = format!("{:?}", cmd.as_str());
+            self.read_paged(reply, Paged::More, &[], deadline, &what)
+                .await?
         } else {
             self.send_input(Out::Command(cmd), cmd.as_str(), wait)
                 .await?
@@ -894,7 +1113,7 @@ impl<L: Link> Live<L> {
             .and_then(|c| c.get(1).map(|g| g.as_str().to_string()));
         if self.original_paging.as_deref() != check.get("want").and_then(Value::as_str) {
             for s in strings(&paging["off"]) {
-                self.step(&s, STEP_WAIT).await?;
+                self.opening_step(&s).await?;
             }
         }
         if in_global {
@@ -1161,7 +1380,7 @@ impl<L: Link> Live<L> {
             on_open
         };
         for s in steps {
-            self.step(&s, STEP_WAIT).await?;
+            self.opening_step(&s).await?;
         }
         self.detect_contexts().await?;
         self.disable_paging().await
@@ -1247,6 +1466,8 @@ pub struct RustSession {
     templates: Arc<Engine>,
     /// The least the SSH banner, the channel and the shell are waited for.
     patience: Duration,
+    /// How an SSH session asks whether the device is still there.
+    keepalive: Keepalive,
 }
 
 impl RustSession {
@@ -1256,6 +1477,7 @@ impl RustSession {
             patterns: Arc::new(Patterns::default()),
             templates,
             patience: PATIENCE,
+            keepalive: Keepalive::ENGINE,
         }
     }
 
@@ -1264,6 +1486,14 @@ impl RustSession {
     /// cannot wait thirty seconds for a device that never answers.
     pub fn with_patience(mut self, patience: Duration) -> RustSession {
         self.patience = patience;
+        self
+    }
+
+    /// The same engine asking a silent device whether it is still there
+    /// every `interval` rather than every fifteen seconds: for a test that
+    /// cannot wait a minute for a connection to be found dead.
+    pub fn with_keepalive(mut self, interval: Duration) -> RustSession {
+        self.keepalive.interval = interval;
         self
     }
 
@@ -1395,7 +1625,11 @@ impl RustSession {
                     &credentials,
                     options(port),
                     Arc::clone(&store),
-                    &Handshake { legacy, patience },
+                    &Handshake {
+                        legacy,
+                        patience,
+                        keepalive: Some(self.keepalive),
+                    },
                 )
                 .await
                 {
@@ -1441,7 +1675,11 @@ impl RustSession {
                     &jump_login,
                     options(first.port),
                     Arc::clone(&store),
-                    &Handshake { legacy, patience },
+                    &Handshake {
+                        legacy,
+                        patience,
+                        keepalive: Some(self.keepalive),
+                    },
                 )
                 .await
                 {
@@ -1548,6 +1786,10 @@ impl RustSession {
             original_paging: None,
             current_context: None,
             dead: None,
+            cleaner: text::Cleaner::default(),
+            last_heard: Instant::now(),
+            paged_unasked: false,
+            refused_steps: Vec::new(),
         };
         let prepared = live.prepare().await;
         let shown = match prepared {
@@ -1560,6 +1802,19 @@ impl RustSession {
         extra.insert("prompt".into(), json!(shown));
         extra.insert("contexts".into(), json!(live.contexts));
         extra.insert("context_kind".into(), json!(live.context_kind));
+        if !live.refused_steps.is_empty() {
+            extra.insert(
+                "steps_refused".into(),
+                json!(live
+                    .refused_steps
+                    .iter()
+                    .map(|(step, reply)| json!({"step": step, "reply": reply}))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        if std::mem::take(&mut live.paged_unasked) {
+            extra.insert("paged".into(), json!(true));
+        }
         self.sessions.insert(session.to_string(), live);
         Reply {
             id: Value::Null,
@@ -1605,10 +1860,19 @@ impl RustSession {
         }
         let started = Instant::now();
         let failed_when = live.failed_when();
+        live.paged_unasked = false;
         let sent = live
             .send(cmd, Duration::from_millis(timeout_ms.max(1)), &failed_when)
             .await;
         let duration_ms = started.elapsed().as_millis() as u64;
+        let mut extra = HashMap::new();
+        if std::mem::take(&mut live.paged_unasked) {
+            extra.insert("paged".to_string(), json!(true));
+        }
+        if let Err(Trouble::Timeout(s)) = &sent {
+            extra.insert("stall".to_string(), live.stall_record(s));
+        }
+        let base = Reply { extra, ..base };
         match sent {
             Err(Trouble::Timeout(_)) => {
                 // The session is closed with the command, as the sidecar's is.
@@ -1623,6 +1887,23 @@ impl RustSession {
                     status: "timeout".into(),
                     duration_ms,
                     error: Some("timed out; the session is closed".into()),
+                    ..base
+                }
+            }
+            Err(Trouble::Closed(why)) => {
+                // The connection is gone: the session goes with it, and the
+                // reply says so, so the run can open it again rather than
+                // ask every command after this one of a dead connection.
+                if let Some(live) = self.sessions.remove(session) {
+                    close_link(live.device).await;
+                }
+                let mut base = base;
+                base.extra.insert("session_closed".into(), json!(true));
+                let why = why.strip_prefix("connection lost: ").unwrap_or(&why);
+                Reply {
+                    status: "error".into(),
+                    duration_ms,
+                    error: Some(format!("connection lost: {why}")),
                     ..base
                 }
             }

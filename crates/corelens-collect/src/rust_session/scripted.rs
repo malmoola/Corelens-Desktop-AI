@@ -340,6 +340,10 @@ fn live_on<L: Link>(spec: Value, console: L) -> Live<L> {
         original_paging: None,
         current_context: None,
         dead: None,
+        cleaner: text::Cleaner::default(),
+        last_heard: Instant::now(),
+        paged_unasked: false,
+        refused_steps: Vec::new(),
     }
 }
 
@@ -470,7 +474,8 @@ async fn a_device_that_takes_nothing_written_times_out_and_does_not_hang() {
     )
     .await
     .expect("the command waited past ten minutes");
-    assert_eq!(sent.unwrap_err().status(), "timeout");
+    let stall = stall_of(sent.unwrap_err());
+    assert_eq!(stall.phase, "write", "{stall:?}");
     assert!(
         started.elapsed() <= Duration::from_secs(60),
         "{:?}",
@@ -797,6 +802,379 @@ async fn answer_more_reads_past_every_page() {
         ["get system status"],
         "the pager's key is no line"
     );
+}
+
+/// A device that pages although its catalog turns paging off (its
+/// `terminal length 0` refused, say) has each marker answered and its
+/// reply read whole, with no marker left in it, rather than waited on
+/// until the command's deadline closes the session.
+#[tokio::test]
+async fn a_reply_that_pages_where_paging_was_turned_off_is_read_whole() {
+    let mut console = Console::new("SW1#").reply(
+        "show interfaces status",
+        "Port  Status\nGi1/0/1  up\nGi1/0/2  up\nGi1/0/3  down\nGi1/0/4  up\nGi1/0/5  up",
+    );
+    console.page_lines = Some(2);
+    let t = console.typed();
+    let raw = console.raw_in();
+    let mut l = live(ios(), console);
+    let (out, failed) = l
+        .send(
+            &allowed("show interfaces status"),
+            Duration::from_secs(5),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Port  Status\nGi1/0/1  up\nGi1/0/2  up\nGi1/0/3  down\nGi1/0/4  up\nGi1/0/5  up"
+    );
+    assert!(!failed);
+    assert_eq!(said(&t), ["show interfaces status"], "the key is no line");
+    let spaces = raw.lock().unwrap().iter().filter(|b| **b == b' ').count();
+    assert_eq!(spaces, 2 + 2, "two in the command, one per marker");
+}
+
+/// Paging that stayed on is noted, and a reply that does not page is not.
+#[tokio::test]
+async fn paging_that_stayed_on_is_noted() {
+    let mut console = Console::new("SW1#")
+        .reply("show clock", "12:00:00.000 UTC Mon Jan 1 2024")
+        .reply("show interfaces status", "a\nb\nc");
+    console.page_lines = Some(2);
+    let mut l = live(ios(), console);
+    l.send(&allowed("show clock"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert!(!l.paged_unasked);
+    l.send(
+        &allowed("show interfaces status"),
+        Duration::from_secs(5),
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(l.paged_unasked);
+}
+
+/// A marker inside a reply's text, with more text after it, is not a
+/// pager, even where a packet ends just after it: no key is pressed, and
+/// the reply ends at its prompt.
+#[tokio::test]
+async fn a_marker_in_the_middle_of_a_reply_is_text() {
+    let cmd = "show interfaces description";
+    let link = Replay::new(&[
+        &[cmd.as_bytes()],
+        &[
+            b"\r\nGi1/0/1  up  up  uplink --More-- spare\r\n",
+            b"Gi1/0/2  up  up  access\r\nSW1#",
+        ],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(ios(), link);
+    let (out, _) = l
+        .send(&allowed(cmd), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Gi1/0/1  up  up  uplink --More-- spare\nGi1/0/2  up  up  access"
+    );
+    assert!(!l.paged_unasked);
+    assert_eq!(
+        *written.lock().unwrap(),
+        [cmd.as_bytes().to_vec(), b"\n".to_vec()],
+        "no pager's key"
+    );
+}
+
+/// A marker at the end of a line of the reply, a packet ending just after
+/// that line, is text too: a pager waits on the marker's own line, so no
+/// key is pressed and the line is kept as the device sent it.
+#[tokio::test]
+async fn a_marker_ending_a_line_of_the_reply_is_text() {
+    let cmd = "show interfaces description";
+    let link = Replay::new(&[
+        &[cmd.as_bytes()],
+        &[
+            b"\r\nGi1/0/1  up  up  spare --More--\r\n",
+            b"Gi1/0/2  up  up  access\r\nSW1#",
+        ],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(ios(), link);
+    let (out, _) = l
+        .send(&allowed(cmd), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Gi1/0/1  up  up  spare --More--\nGi1/0/2  up  up  access"
+    );
+    assert!(!l.paged_unasked);
+    assert_eq!(
+        *written.lock().unwrap(),
+        [cmd.as_bytes().to_vec(), b"\n".to_vec()],
+        "no pager's key"
+    );
+}
+
+/// An opening step the device refuses (command authorization) is noted
+/// with the device's words, and the session goes on to the next step.
+#[tokio::test]
+async fn an_opening_step_the_device_refuses_is_noted_and_the_session_goes_on() {
+    let console = ios_console().reply("terminal length 0", "Command authorization failed.");
+    let t = console.typed();
+    let mut l = live(ios(), console);
+    l.prepare().await.unwrap();
+    assert_eq!(
+        l.refused_steps,
+        [(
+            "terminal length 0".to_string(),
+            "Command authorization failed.".to_string()
+        )]
+    );
+    assert_eq!(
+        said(&t),
+        ["enable", SECRET, "terminal length 0", "terminal width 512"]
+    );
+    // The catalog's own refusals count too.
+    let console = ios_console().reply(
+        "terminal width 512",
+        "                 ^\n% Invalid input detected at '^' marker.",
+    );
+    let mut l = live(ios(), console);
+    l.prepare().await.unwrap();
+    assert_eq!(
+        l.refused_steps,
+        [(
+            "terminal width 512".to_string(),
+            "% Invalid input detected at '^' marker.".to_string()
+        )]
+    );
+}
+
+// -------------------------------------------------- a stream cut anywhere
+
+/// A device that answers each write with the chunks scripted for it, in
+/// order, and nothing once the script runs out: a reply cut at exact
+/// places, or a device that stops.
+struct Replay {
+    answers: VecDeque<Vec<Vec<u8>>>,
+    out: VecDeque<Vec<u8>>,
+    /// Every write, as written.
+    written: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Replay {
+    fn new(answers: &[&[&[u8]]]) -> Replay {
+        Replay {
+            answers: answers
+                .iter()
+                .map(|a| a.iter().map(|c| c.to_vec()).collect())
+                .collect(),
+            out: VecDeque::new(),
+            written: Arc::default(),
+        }
+    }
+}
+
+impl Link for Replay {
+    async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.written.lock().unwrap().push(bytes.to_vec());
+        if let Some(chunks) = self.answers.pop_front() {
+            self.out.extend(chunks);
+        }
+        Ok(())
+    }
+
+    async fn next_bytes(&mut self, _wait: Duration) -> Received {
+        self.out
+            .pop_front()
+            .map(Received::Data)
+            .unwrap_or(Received::Quiet)
+    }
+
+    async fn close(self) {}
+}
+
+/// A prompt drawn with a terminal code that the end of a packet cuts in
+/// two is still the prompt, and so is an echo with one cut the same way:
+/// read a packet at a time, half a code is left in and neither is found.
+#[tokio::test]
+async fn a_terminal_code_split_between_packets_hides_neither_prompt_nor_echo() {
+    let link = Replay::new(&[
+        &[b"show \x1b[1", b"mversion\x1b[0m"],
+        &[b"\r\nVersion 1.0\r\nSW1#\x1b[", b"K"],
+    ]);
+    let mut l = live_on(ios(), link);
+    let (out, _) = l
+        .send(&allowed("show version"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "Version 1.0");
+
+    let link = Replay::new(&[&[b"\r\n\x1b[1;32mSW1\x1b[0m#\x1b", b"[K"]]);
+    let mut l = live_on(ios(), link);
+    assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
+}
+
+// ------------------------------------------------------ where a stall was
+
+fn stall_of(t: Trouble) -> Stalled {
+    match t {
+        Trouble::Timeout(s) => s,
+        other => panic!("not a timeout: {other:?}"),
+    }
+}
+
+/// A device that never echoes the command: the stall is at the echo, and
+/// what it sent instead is its end.
+#[tokio::test]
+async fn a_command_never_echoed_stalls_at_the_echo() {
+    let link = Replay::new(&[&[b"\r\n% Session idle\r\n"]]);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(&allowed("show version"), Duration::from_secs(5), &[])
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(s.phase, "echo");
+    let r = l.stall_record(&s);
+    assert_eq!(r["phase"], "echo");
+    assert_eq!(r["bytes"], 16);
+    assert_eq!(r["tail"], "% Session idle");
+    assert!(r["quiet_ms"].is_u64(), "{r}");
+}
+
+/// A device that echoes the command and then sends nothing, and one that
+/// was still sending when time ran out: both stall at the prompt, told
+/// apart by what arrived after the line end.
+#[tokio::test]
+async fn an_echo_and_then_silence_or_a_part_of_the_reply_stalls_at_the_prompt() {
+    let cmd = "show ip ospf interface brief";
+    let link = Replay::new(&[&[cmd.as_bytes()], &[b"\r\n"]]);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(&allowed(cmd), Duration::from_secs(5), &[])
+            .await
+            .unwrap_err(),
+    );
+    let r = l.stall_record(&s);
+    assert_eq!(
+        (r["phase"].as_str(), r["bytes"].as_u64()),
+        (Some("prompt"), Some(1))
+    );
+    assert_eq!(r["tail"], "");
+
+    let link = Replay::new(&[
+        &[cmd.as_bytes()],
+        &[b"\r\nInterface    PID   Area  IP Address/Mask\r\nGi1/0/1      1     0     192.0.2.1/30\r\n"],
+    ]);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(&allowed(cmd), Duration::from_secs(5), &[])
+            .await
+            .unwrap_err(),
+    );
+    let r = l.stall_record(&s);
+    assert_eq!(r["phase"], "prompt");
+    assert!(r["bytes"].as_u64().unwrap() > 60, "{r}");
+    assert!(
+        r["tail"]
+            .as_str()
+            .unwrap()
+            .ends_with("Gi1/0/1      1     0     192.0.2.1/30"),
+        "{r}"
+    );
+}
+
+/// A reply that stops at a pager's marker and goes no further once the
+/// key is pressed stalls at the pager.
+#[tokio::test]
+async fn a_reply_stopped_at_a_marker_stalls_at_the_pager() {
+    let link = Replay::new(&[
+        &[b"show interfaces status"],
+        &[b"\r\nPort  Status\r\nGi1/0/1  up\r\n --More-- "],
+    ]);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(
+            &allowed("show interfaces status"),
+            Duration::from_secs(5),
+            &[],
+        )
+        .await
+        .unwrap_err(),
+    );
+    let r = l.stall_record(&s);
+    assert_eq!(r["phase"], "pager");
+    assert!(r["tail"].as_str().unwrap().ends_with("--More--"), "{r}");
+    // The same where the catalog says replies page.
+    let link = Replay::new(&[
+        &[b"get system status"],
+        &[b"\r\nVersion: v7.4.3\r\n--More-- "],
+    ]);
+    let mut l = live_on(
+        json!({"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]", "paging": {"answer_more": true}}),
+        link,
+    );
+    let s = stall_of(
+        l.send(&allowed("get system status"), Duration::from_secs(5), &[])
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(s.phase, "pager");
+}
+
+/// The end of a stalled reply is kept with every secret masked: the
+/// login's password and enable secret wherever they appear, a
+/// configuration's secrets, and the value of any line naming one.
+#[tokio::test]
+async fn the_end_of_a_stalled_reply_is_kept_with_its_secrets_masked() {
+    let reply = format!(
+        "\r\nhostname SW1\r\nsnmp-server community FAKE-COMMUNITY RO\r\nusername reader secret 5 $1$FAKE$notreal\r\nbanner {PASSWORD} and {SECRET}\r\n"
+    );
+    let link = Replay::new(&[&[b"show running-config"], &[reply.as_bytes()]]);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(&allowed("show running-config"), Duration::from_secs(5), &[])
+            .await
+            .unwrap_err(),
+    );
+    let tail = l.stall_record(&s)["tail"].as_str().unwrap().to_string();
+    assert!(tail.contains("hostname SW1"), "{tail}");
+    for secret in [PASSWORD, SECRET, "FAKE-COMMUNITY", "$1$FAKE$notreal"] {
+        assert!(!tail.contains(secret), "{secret} in {tail}");
+    }
+}
+
+/// Only the end is kept: a long reply's tail is its last characters, and
+/// a line the kept part starts inside is not kept.
+#[tokio::test]
+async fn only_the_end_of_a_long_stalled_reply_is_kept() {
+    let mut reply = String::from("\r\n");
+    for i in 0..400 {
+        reply.push_str(&format!("Gi1/0/{i}  up  up\r\n"));
+    }
+    let link = Replay::new(&[&[b"show interfaces status"], &[reply.as_bytes()]]);
+    let mut l = live_on(ios(), link);
+    let s = stall_of(
+        l.send(
+            &allowed("show interfaces status"),
+            Duration::from_secs(5),
+            &[],
+        )
+        .await
+        .unwrap_err(),
+    );
+    assert!(s.seen.len() <= STALL_KEEP);
+    let r = l.stall_record(&s);
+    assert_eq!(r["bytes"].as_u64().unwrap() as usize, reply.len() - 400 - 1);
+    let tail = r["tail"].as_str().unwrap();
+    assert!(tail.chars().count() <= STALL_TAIL_CHARS, "{tail}");
+    assert!(tail.ends_with("Gi1/0/399  up  up"), "{tail}");
 }
 
 // ---------------------------------------------------- failed_when_contains

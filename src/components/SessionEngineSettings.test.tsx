@@ -1,20 +1,23 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { SessionEnginesView, type SessionEnginesViewProps } from './SessionEngineSettings';
+import { applyBulk, bulkChanges, SessionEnginesView, type SessionEnginesViewProps } from './SessionEngineSettings';
 import type { OsEngine, SessionEngineSwitch, ShadowPeriodLine } from '../lib/ipc';
 
-const row = (os: string, engine: 'sidecar' | 'rust', environment = false): OsEngine => ({
-  os, vendor: 'Vendor', name: os, catalog: 'sidecar', chosen: engine === 'rust' ? 'rust' : null, engine, rustSession: 'unverified', environment,
+const row = (os: string, engine: 'sidecar' | 'rust', environment = false, catalog: 'sidecar' | 'rust' = 'sidecar'): OsEngine => ({
+  os, vendor: 'Vendor', name: os, catalog, chosen: engine === catalog ? null : engine, engine, rustSession: 'unverified', environment,
 });
 const PERIOD: ShadowPeriodLine[] = [
   { os: 'cisco_asa', runs: 2, cleanRuns: 1, mismatchedRuns: 1, failedRuns: 0, devices: 3, commands: 140, mismatches: 2, firstMs: 1, lastMs: 2 },
 ];
 const none = () => {};
-const render = (sw: SessionEngineSwitch, rows: OsEngine[], period: ShadowPeriodLine[] = PERIOD) => {
+const render = (sw: SessionEngineSwitch, rows: OsEngine[], period: ShadowPeriodLine[] = PERIOD, more: Partial<SessionEnginesViewProps> = {}) => {
   const props: SessionEnginesViewProps = {
     sw, rows, period, problem: null, note: null, confirming: false,
+    ticked: new Set(), bulkAsk: null, bulkNote: null,
     onSwitch: none, onChoose: none, onExport: none, onClearAsk: none, onClearYes: none, onClearNo: none,
+    onTick: none, onTickAll: none, onBulk: none, onBulkYes: none, onBulkNo: none,
+    ...more,
   };
   const host = markupOf(renderToStaticMarkup(<SessionEnginesView {...props} />));
   return host;
@@ -83,5 +86,98 @@ describe('Settings → Session engines', () => {
       expect(html).not.toContain('data-hint="engines-off"');
       expect(html.includes('data-hint="engines-environment"')).toBe(rust);
     }
+  });
+
+  it('offers a tick per OS and one for every OS, and the bulk changes, all disabled while off', () => {
+    const { html, tags } = render(OFF, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')]);
+    const ticks = tags('input').filter((a) => a.includes('data-field="session-engine-tick"'));
+    const all = tags('input').filter((a) => a.includes('data-field="session-engine-tick-all"'));
+    expect(ticks).toHaveLength(2);
+    expect(all).toHaveLength(1);
+    expect([...ticks, ...all].every((a) => a.includes('disabled'))).toBe(true);
+    expect(ticks[0]).toContain('aria-label="Choose Vendor cisco_asa"');
+    const bulk = tags('button').filter((a) => /data-action="engine-bulk-(rust|default)"/.test(a));
+    expect(bulk).toHaveLength(2);
+    expect(bulk.every((a) => a.includes('disabled'))).toBe(true);
+    expect(html).toContain('data-region="session-engine-bulk"');
+    expect(html).toContain('Change every OS:');
+  });
+
+  it('on, the ticks and the bulk changes can be used, and the toolbar counts what is ticked', () => {
+    const { html, tags } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar'), row('fortios', 'sidecar')], PERIOD, { ticked: new Set(['cisco_asa', 'fortios']) });
+    const ticks = tags('input').filter((a) => a.includes('data-field="session-engine-tick"'));
+    expect(ticks.every((a) => !a.includes('disabled'))).toBe(true);
+    expect(ticks.filter((a) => a.includes('checked'))).toHaveLength(2);
+    expect(tags('button').filter((a) => /engine-bulk-/.test(a)).every((a) => !a.includes('disabled'))).toBe(true);
+    expect(html).toContain('Change the 2 ticked OSes:');
+    expect(render(ON, [row('cisco_asa', 'sidecar')], PERIOD, { ticked: new Set(['cisco_asa']) }).html).toContain('Change the 1 ticked OS:');
+  });
+
+  it('set by the start-up variable to rust, nothing can be ticked or changed in bulk', () => {
+    const { tags } = render({ on: true, setting: false, variable: 'rust' }, [row('cisco_asa', 'rust', true), row('cisco_ios', 'rust', true)]);
+    expect(tags('input').filter((a) => /session-engine-tick/.test(a)).every((a) => a.includes('disabled'))).toBe(true);
+    expect(tags('button').filter((a) => /engine-bulk-/.test(a)).every((a) => a.includes('disabled'))).toBe(true);
+  });
+
+  it('asks before putting several OSes on the Rust engine, naming how many have not met a device', () => {
+    const { html } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')], PERIOD, { bulkAsk: { oses: ['cisco_asa', 'cisco_ios'], unverified: 2 } });
+    expect(html).toContain('data-region="engine-bulk-confirm"');
+    expect(html).toContain('Put 2 OSes on the Rust session engine? 2 of them have not met a real device yet');
+    expect(html).toContain('data-action="engine-bulk-yes"');
+  });
+
+  it('while it asks, the ticks are held, so the question and what it sends stay the OSes it named', () => {
+    const { tags } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar'), row('fortios', 'sidecar')], PERIOD,
+      { ticked: new Set(['cisco_asa', 'cisco_ios']), bulkAsk: { oses: ['cisco_asa', 'cisco_ios'], unverified: 2 } });
+    const ticks = tags('input').filter((a) => /data-field="session-engine-tick(-all)?"/.test(a));
+    expect(ticks).toHaveLength(4);
+    expect(ticks.every((a) => a.includes('disabled'))).toBe(true);
+  });
+
+  it('with several OSes on the Rust engine unverified, says so once rather than under every row', () => {
+    const { html } = render(ON, [row('cisco_asa', 'rust'), row('cisco_ios', 'rust'), row('fortios', 'sidecar')]);
+    expect(html).toContain('data-hint="engines-unverified-many"');
+    expect(html).toContain('2 OSes on the Rust session engine have not met a real device yet');
+    expect(html).not.toContain('data-hint="engine-unverified"');
+  });
+});
+
+describe('a change to several OSes at once', () => {
+  const rows = [row('cisco_asa', 'rust'), row('cisco_ios', 'sidecar'), row('fortios', 'sidecar'), row('junos', 'sidecar', false, 'rust')];
+
+  it('to the Rust engine moves only what is not on it already, and keeps no choice equal to the catalog', () => {
+    // junos's catalog says rust and a person chose the sidecar: to the Rust
+    // engine is its catalog's own again, so that choice goes.
+    expect(bulkChanges(rows, null, 'rust')).toEqual(['cisco_ios', 'fortios', 'junos']);
+    expect(bulkChanges(rows, new Set(['cisco_asa', 'fortios']), 'rust')).toEqual(['fortios']);
+  });
+
+  it('back to each catalog only touches the OSes with a choice kept', () => {
+    expect(bulkChanges(rows, null, 'default')).toEqual(['cisco_asa', 'junos']);
+    expect(bulkChanges(rows, new Set(['cisco_ios']), 'default')).toEqual([]);
+    // A catalog that says rust, chosen sidecar: back to its own.
+    expect(bulkChanges([row('junos', 'sidecar', false, 'rust')], null, 'default')).toEqual(['junos']);
+  });
+
+  it('sends one change for every OS, then reads the list again once it is answered', async () => {
+    const calls: string[] = [];
+    const ok = await applyBulk(['cisco_ios', 'fortios'], 'rust', {
+      setMany: (oses, engine) => { calls.push(`set ${oses.join(',')} ${engine}`); return Promise.resolve([]); },
+      reload: () => calls.push('reload'),
+      fail: () => calls.push('fail'),
+    });
+    expect(ok).toBe(true);
+    expect(calls).toEqual(['set cisco_ios,fortios rust', 'reload']);
+  });
+
+  it('a refusal is shown, the list read again, and nothing claimed as done', async () => {
+    const calls: string[] = [];
+    const ok = await applyBulk(['cisco_ios'], null, {
+      setMany: () => Promise.reject(new Error('Choosing a session engine is off')),
+      reload: () => calls.push('reload'),
+      fail: (e) => calls.push(`fail ${e instanceof Error ? e.message : String(e)}`),
+    });
+    expect(ok).toBe(false);
+    expect(calls).toEqual(['fail Choosing a session engine is off', 'reload']);
   });
 });

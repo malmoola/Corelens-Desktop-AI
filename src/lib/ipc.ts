@@ -1367,6 +1367,20 @@ export type SweepHit = {
   webServer: string | null;
   webTitle: string | null;
 };
+/** One of this machine's own subnets: the interface, its address on it,
+ *  the subnet as a sweep takes it, and whether the default route leaves by
+ *  it. Mirrors `localnet::LocalInterface`. */
+export type LocalInterface = {
+  name: string;
+  address: string;
+  prefix: number;
+  subnet: string;
+  hosts: number;
+  defaultRoute: boolean;
+};
+/** The default route's interface first. `gateway` is null where the system
+ *  does not say (macOS) or there is no default route. */
+export type LocalNetworks = { interfaces: LocalInterface[]; gateway: string | null };
 /** Mirrors the Rust SweepEvent enum, which is tagged with `kind`. */
 export type SweepEvent =
   | { kind: 'started'; total: number }
@@ -1657,6 +1671,9 @@ export type CollectionInput = {
   /** Compare the two session engines on this run: every device is logged
    *  in to once more, through the other engine, after its first session. */
   sessionShadow?: boolean;
+  /** One session engine for every device on this run alone, whatever
+   *  Settings chose per OS; absent, as in Settings. Needs the switch. */
+  sessionEngineOverride?: 'rust' | 'sidecar';
 };
 
 export type CollectionRunSummary = {
@@ -3583,6 +3600,17 @@ export const ipc = {
     return invoke<SubnetInfo>('describe_subnet', { subnet });
   },
 
+  /** This machine's own subnets and default gateway, read from the system.
+   *  Nothing is sent; empty where the system would not say. */
+  async localNetworks(): Promise<LocalNetworks> {
+    if (!isDesktop) return { interfaces: [], gateway: null };
+    const r = await invoke<Partial<LocalNetworks> | null>('local_networks');
+    return {
+      interfaces: Array.isArray(r?.interfaces) ? r.interfaces : [],
+      gateway: typeof r?.gateway === 'string' ? r.gateway : null,
+    };
+  },
+
   /** Begin a ping sweep. Resolves with the number of addresses to be tried;
    *  results arrive on the sweep event. */
   startSweep(subnets: string[], options: SweepOptions) {
@@ -3731,6 +3759,11 @@ export const ipc = {
   /** Choose an OS's engine; null for its catalog's own. */
   sessionEngineSet(os: string, engine: 'sidecar' | 'rust' | null) {
     return invoke<OsEngine[]>('session_engine_set', { os, engine });
+  },
+  /** Several OSes to one engine, or each back to its catalog's own (null),
+   *  in one change: all of them or, on a refusal, none. */
+  sessionEngineSetMany(oses: string[], engine: 'sidecar' | 'rust' | null) {
+    return invoke<OsEngine[]>('session_engine_set_many', { oses, engine });
   },
   /** The compare period: per OS, the runs that compared the two engines. */
   sessionShadowReport(projectId?: string) {

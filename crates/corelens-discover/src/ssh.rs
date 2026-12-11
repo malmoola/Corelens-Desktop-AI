@@ -557,6 +557,32 @@ pub struct Handshake {
     /// connect timeout to send its banner; one that answers the handshake
     /// and then nothing is given up on after this, never waited on forever.
     pub patience: Duration,
+    /// How often the session asks the device whether it is still there
+    /// when nothing has arrived, and how many unanswered asks end it, as
+    /// OpenSSH's `ServerAliveInterval` and `ServerAliveCountMax` do. A
+    /// connection that died mid-command is then closed within a few
+    /// intervals rather than at the command's deadline, and a firewall
+    /// between sees traffic while a long command prints nothing. `None`
+    /// asks nothing.
+    pub keepalive: Option<Keepalive>,
+}
+
+/// SSH keepalives for an engine's session: [`Handshake::keepalive`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keepalive {
+    /// How long with nothing from the device before it is asked.
+    pub interval: Duration,
+    /// How many asks in a row may go unanswered; the next ends the session.
+    pub max_unanswered: usize,
+}
+
+impl Keepalive {
+    /// Every fifteen seconds of silence, three unanswered allowed: a dead
+    /// connection is closed within a minute.
+    pub const ENGINE: Keepalive = Keepalive {
+        interval: Duration::from_secs(15),
+        max_unanswered: 3,
+    };
 }
 
 impl Device {
@@ -684,8 +710,13 @@ impl Device {
                 ..Default::default()
             }
         } else {
+            // Only an engine's session asks the device whether it is still
+            // there; the crawler's sessions are as they were.
+            let keepalive = handshake.and_then(|h| h.keepalive);
             client::Config {
                 inactivity_timeout: Some(Duration::from_secs(300)),
+                keepalive_interval: keepalive.map(|k| k.interval),
+                keepalive_max: keepalive.map_or(3, |k| k.max_unanswered.max(1)),
                 preferred,
                 ..Default::default()
             }

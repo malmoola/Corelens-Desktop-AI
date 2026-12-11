@@ -29,7 +29,10 @@ import { LastResortLinks } from './LastResortLinks';
 const PLATFORMS = ['cisco_ios', 'cisco_nxos', 'cisco_iosxr', 'arista_eos', 'juniper_junos', 'fortios', 'panos', 'aoscx', 'aoss', 'cisco_asa', 'cisco_wlc_aireos', 'hosts', 'esxi', 'windows'];
 const ROLES = ['switch', 'router', 'firewall', 'wlc', 'host'];
 
-export function CollectionPanel() {
+/** `sessionEngineOverride`: the session engine for this run that Discover's
+ *  Advanced step offers, sent with this form's runs too, so one choice
+ *  governs both. */
+export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverride?: 'rust' | 'sidecar' } = {}) {
   const meta = useStore((s) => s.meta);
   const [targets, setTargets] = useState('');
   const [port, setPort] = useState(22);
@@ -147,7 +150,7 @@ export function CollectionPanel() {
     setProblem(null);
     useStore.getState().setCollectionRun({ live: [], busy: true, finished: null });
     void ipc.startCollection(
-      { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined },
+      { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined },
       credentialId ? undefined : { username, password, enablePassword: enable || undefined },
     ).catch((e: unknown) => { setBusy(false); setProblem(e instanceof Error ? e.message : String(e)); });
   };

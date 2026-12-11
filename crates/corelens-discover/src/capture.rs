@@ -213,6 +213,7 @@ pub fn write_capture_named(
     // up at some point.
     looks_like_config(contents)?;
 
+    let _filing = filing();
     let path = kept_apart(
         backup_path_named(root, name, address, site, stamp, kind, pattern).map_err(describe)?,
         address,
@@ -265,6 +266,7 @@ pub fn write_show_capture(
     if contents.trim().is_empty() {
         return Err("there was nothing to write".into());
     }
+    let _filing = filing();
     let path = kept_apart(
         backup_path_named(
             root,
@@ -294,6 +296,19 @@ pub fn write_show_capture(
         unchanged: false,
         ends_early: false,
     })
+}
+
+/// Held from choosing a capture's file name until it is written.
+///
+/// Devices are backed up side by side, and two that call themselves the
+/// same can be filed at the same moment: each looked for a file of the
+/// other's, found none, and both wrote the one name. Choosing and writing
+/// are short and on the disk, so one at a time costs nothing a person sees.
+fn filing() -> std::sync::MutexGuard<'static, ()> {
+    static FILING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FILING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Where a capture goes when the place it was to go is taken.
@@ -528,6 +543,11 @@ pub fn latest_capture(root: &Path, name: &str, address: &str, kind: BackupKind) 
     })
 }
 
+/// How many devices a backup works on at once, as a crawl does: enough to
+/// shorten a long run several times, few enough not to load an
+/// authentication server with logins.
+pub const BACKUPS_AT_ONCE: usize = 4;
+
 /// Backs up a list of devices.
 ///
 /// Never returns an error. A device that fails is recorded and the run
@@ -574,58 +594,106 @@ pub async fn run_backups(
     let auth_gate = Arc::new(Mutex::new(()));
     let serialise = Arc::new(std::sync::atomic::AtomicBool::new(options.second_factor));
 
-    for target in targets {
-        if cancel.is_cancelled() {
-            run.cancelled = true;
-            break;
-        }
+    // Devices run side by side, as a crawl's do: a backup of a hundred
+    // switches mostly waits on the network, and one slow login no longer
+    // holds up the rest. One at a time under the second-factor tick, where
+    // somebody approves each login by hand. Each device's own timeouts still
+    // bound it, and Stop starts no other while those under way finish.
+    let at_once = if options.second_factor {
+        1
+    } else {
+        BACKUPS_AT_ONCE
+    };
+    let credentials = Arc::new(credentials);
+    let options = Arc::new(options);
+    let stamp: Arc<str> = Arc::from(stamp);
+    let mut outcomes: Vec<Option<(Vec<BackupSaved>, Option<BackupFailed>)>> =
+        (0..targets.len()).map(|_| None).collect();
+    let mut running: tokio::task::JoinSet<Result<Taken, String>> = tokio::task::JoinSet::new();
+    let mut index_of: std::collections::HashMap<tokio::task::Id, usize> =
+        std::collections::HashMap::new();
+    let mut next = 0usize;
 
-        match back_up_one(
-            &target,
-            &credentials,
-            &options,
-            Arc::clone(&store),
-            &stamp,
-            &events,
-            Arc::clone(&auth_gate),
-            Arc::clone(&serialise),
-        )
-        .await
-        {
+    loop {
+        while running.len() < at_once && next < targets.len() && !cancel.is_cancelled() {
+            let target = targets[next].clone();
+            let credentials = Arc::clone(&credentials);
+            let options = Arc::clone(&options);
+            let store = Arc::clone(&store);
+            let stamp = Arc::clone(&stamp);
+            let events = events.clone();
+            let auth_gate = Arc::clone(&auth_gate);
+            let serialise = Arc::clone(&serialise);
+            // Boxed, as a crawl's visit is: every awaited call of a device's
+            // backup inlined into one state machine is a large one.
+            let task = running.spawn(async move {
+                Box::pin(back_up_one(
+                    &target,
+                    &credentials,
+                    &options,
+                    store,
+                    &stamp,
+                    &events,
+                    auth_gate,
+                    serialise,
+                ))
+                .await
+            });
+            index_of.insert(task.id(), next);
+            next += 1;
+        }
+        let Some(joined) = running.join_next_with_id().await else {
+            break;
+        };
+        let (index, outcome) = match joined {
+            Ok((id, outcome)) => (index_of[&id], outcome),
+            Err(e) => (
+                index_of[&e.id()],
+                Err(format!(
+                    "the backup of this device stopped unexpectedly: {e}"
+                )),
+            ),
+        };
+        let target = &targets[index];
+        let (saved, failure) = match outcome {
+            // What was asked of the device and not taken is a failure of
+            // its own, whatever else was filed: a device whose show output
+            // was saved and whose configuration was not read used to count
+            // as saved, with nothing said.
             Ok(taken) => {
-                for s in taken.saved {
-                    let _ = events.send(BackupEvent::Saved(s.clone())).await;
-                    run.saved.push(s);
-                }
-                // What was asked of the device and not taken is a failure
-                // of its own, whatever else was filed: a device whose show
-                // output was saved and whose configuration was not read
-                // used to count as saved, with nothing said.
-                if !taken.missing.is_empty() {
-                    let failure = BackupFailed {
-                        name: target.name.clone(),
-                        address: target.address.clone(),
-                        reason: format!("not taken: {}", taken.missing.join("; ")),
-                    };
-                    let _ = events.send(BackupEvent::Failed(failure.clone())).await;
-                    run.failed.push(failure);
-                }
+                let failure = (!taken.missing.is_empty()).then(|| BackupFailed {
+                    name: target.name.clone(),
+                    address: target.address.clone(),
+                    reason: format!("not taken: {}", taken.missing.join("; ")),
+                });
+                (taken.saved, failure)
             }
-            Err(reason) => {
-                let failure = BackupFailed {
+            Err(reason) => (
+                Vec::new(),
+                Some(BackupFailed {
                     name: target.name.clone(),
                     address: target.address.clone(),
                     reason,
-                };
-                let _ = events.send(BackupEvent::Failed(failure.clone())).await;
-                run.failed.push(failure);
-            }
+                }),
+            ),
+        };
+        // Said as each device ends; kept in the order the devices were
+        // listed, so one run reads the same as the next.
+        for s in &saved {
+            let _ = events.send(BackupEvent::Saved(s.clone())).await;
         }
+        if let Some(f) = &failure {
+            let _ = events.send(BackupEvent::Failed(f.clone())).await;
+        }
+        outcomes[index] = Some((saved, failure));
     }
-
-    // Stop is looked at before each device, and pressed during the last one
-    // there is no next to look before: the run was stopped all the same,
-    // and whoever starts what comes after it has to know.
+    for (saved, failure) in outcomes.into_iter().flatten() {
+        run.saved.extend(saved);
+        run.failed.extend(failure);
+    }
+    // Stop is looked at before each device is started, and pressed during
+    // the last ones there is no next to look before: the run was stopped
+    // all the same, and whoever starts what comes after it has to know.
     if cancel.is_cancelled() {
         run.cancelled = true;
     }
@@ -790,7 +858,7 @@ async fn back_up_over_snmp(
         .iter()
         .filter(|k| matches!(k, BackupKind::Running | BackupKind::Startup))
     {
-        let file = file_name(&name, *kind, stamp);
+        let file = file_name(&name, &target.address, *kind, stamp);
         if let Some(guard) = &snmp.before_write {
             if let Err(why) = (guard.0)(target, &name, *kind) {
                 problems.push(why);
@@ -1968,6 +2036,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(changed_at_latest(&root, dev), Some(true));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Devices are backed up side by side, so two of one name can be filed
+    /// at the same moment. Each looked for the other's file, neither found
+    /// it, and both wrote the one name: the later replaced the earlier.
+    #[test]
+    fn two_devices_of_one_name_filed_at_the_same_moment_both_keep_their_capture() {
+        let root = temp_root("same-name-race");
+        let pattern = Some("{stamp}-{kind}-{device}");
+        for round in 0..50 {
+            let stamp = format!("20260901-{round:06}");
+            let barrier = std::sync::Barrier::new(2);
+            let filed: Vec<(PathBuf, String)> = std::thread::scope(|s| {
+                let writers: Vec<_> = ["192.0.2.1", "192.0.2.2"]
+                    .into_iter()
+                    .map(|address| {
+                        let (root, stamp, barrier) = (&root, &stamp, &barrier);
+                        s.spawn(move || {
+                            let text = CONFIG.replace("Gi0/1", &format!("Gi0/1 {address}"));
+                            barrier.wait();
+                            let (path, _) = write_capture_named(
+                                root,
+                                "Switch",
+                                address,
+                                "",
+                                pattern,
+                                stamp,
+                                BackupKind::Running,
+                                &text,
+                            )
+                            .unwrap();
+                            (path, text)
+                        })
+                    })
+                    .collect();
+                writers.into_iter().map(|w| w.join().unwrap()).collect()
+            });
+            assert_ne!(
+                filed[0].0, filed[1].0,
+                "round {round}: one file for two devices"
+            );
+            for (path, text) in &filed {
+                assert_eq!(
+                    &std::fs::read_to_string(path).unwrap(),
+                    text,
+                    "round {round}: {path:?} holds the other device's configuration"
+                );
+            }
+        }
         std::fs::remove_dir_all(&root).ok();
     }
 

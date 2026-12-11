@@ -16,15 +16,25 @@ import { writeXlsx } from './xlsx';
 import { buildIpam, ipamRows } from './ipam';
 import { availability, type Sample } from './sparkline';
 import type { ProjectDocument } from '../state/store';
-import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type LinkData, type Probe, type ProbeRuntime } from '../types/domain';
+import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type LinkData, type NodeAddress, type Probe, type ProbeRuntime } from '../types/domain';
 import { allEdges, allNodes } from './pages';
 import type { AsBuiltView } from './reportPdf';
 import { t, type MessageKey } from '../i18n';
 
-const devicesOf = (doc: ProjectDocument) =>
-  allNodes(doc)
-    .filter((n) => n.type === 'device')
-    .map((n) => ({ id: n.id, d: n.data as DeviceNodeData, page: doc.pages.find((p) => p.nodes.some((x) => x.id === n.id))?.name ?? '' }));
+// Page by page, so each device's page is known without searching for it.
+const devicesOf = (doc: Pick<ProjectDocument, 'pages'>) =>
+  doc.pages.flatMap((p) => p.nodes.filter((n) => n.type === 'device').map((n) => ({ id: n.id, d: n.data as DeviceNodeData, page: p.name })));
+
+/** The devices an inventory lists, each with the page it is drawn on:
+ *  boxes, zones and text are drawn shapes, not devices, and are left out. */
+export function drawnDevices(doc: Pick<ProjectDocument, 'pages'>): { id: string; d: DeviceNodeData; page: string }[] {
+  return devicesOf(doc).filter(({ d }) => !SHAPE_DEVICE_TYPES.has(d.deviceType));
+}
+
+/** The address a device is reached on: the one marked primary, else the first. */
+export function primaryAddressOf(d: DeviceNodeData): NodeAddress | undefined {
+  return d.addresses?.find((a) => a.isPrimary) ?? d.addresses?.[0];
+}
 
 /** The address register, a row per known address. */
 export function ipamCsv(doc: ProjectDocument): string {
@@ -116,7 +126,7 @@ export function asBuiltCsv(doc: ProjectDocument): string {
 }
 
 function asBuiltRows(doc: ProjectDocument): unknown[][] {
-  const devices = devicesOf(doc).filter(({ d }) => !SHAPE_DEVICE_TYPES.has(d.deviceType));
+  const devices = drawnDevices(doc);
   const names = new Map(devices.map(({ id, d }) => [id, d.label]));
   // Each device's cables, told from its own end.
   const cabled = new Map<string, string[]>();
@@ -136,7 +146,7 @@ function asBuiltRows(doc: ProjectDocument): unknown[][] {
   }
   const rows = devices
     .map(({ id, d, page }) => {
-      const primary = d.addresses?.find((a) => a.isPrimary) ?? d.addresses?.[0];
+      const primary = primaryAddressOf(d);
       const others = (d.addresses ?? []).filter((a) => a !== primary && a.address);
       const ports = d.inventory?.ports ?? [];
       const up = ports.filter((p) => /^(connected|up)$/i.test(p.status)).length;

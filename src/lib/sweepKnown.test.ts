@@ -1,6 +1,10 @@
+import { readText } from './sourceText.fixture';
+
 import { describe, expect, it } from 'vitest';
 
-import { gatewayGuess, knownOnDiagram, sweepPatch, type SweptHost } from './sweepKnown';
+import {
+  gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, MAX_SWEEP_HOSTS, seedsFromHits, sweepPatch, type SweptHost,
+} from './sweepKnown';
 
 describe('a first guess at the gateway', () => {
   it('is the first usable address of the subnet', () => {
@@ -16,6 +20,65 @@ describe('a first guess at the gateway', () => {
     expect(gatewayGuess('192.0.2.0')).toBe('');
     expect(gatewayGuess('192.0.2.300/24')).toBe('');
     expect(gatewayGuess('192.0.2.1/32')).toBe('');
+  });
+});
+
+describe('this machine\'s own networks, offered', () => {
+  const nets = {
+    gateway: '192.0.2.1',
+    interfaces: [
+      { subnet: '192.0.2.0/24', hosts: 254 },
+      { subnet: '198.51.100.0/24', hosts: 254 },
+      { subnet: '192.0.2.0/24', hosts: 254 },
+    ],
+  };
+
+  it('offers the gateway as a seed only while nothing is typed', () => {
+    expect(gatewayOffer(nets, '')).toBe('192.0.2.1');
+    expect(gatewayOffer(nets, '   ')).toBe('192.0.2.1');
+    expect(gatewayOffer(nets, '198.51.100.7'), 'what was typed would be replaced').toBeNull();
+    expect(gatewayOffer(nets, 'core-sw1')).toBeNull();
+  });
+
+  it('offers nothing it cannot use', () => {
+    expect(gatewayOffer(null, '')).toBeNull();
+    expect(gatewayOffer({ gateway: null }, '')).toBeNull();
+    expect(gatewayOffer({ gateway: '192.0.2.300' }, '')).toBeNull();
+    expect(gatewayOffer({ gateway: 'fe80::1' }, '')).toBeNull();
+  });
+
+  it('lists the subnets for a sweep, in the order given, each once', () => {
+    expect(machineSubnets(nets)).toEqual(['192.0.2.0/24', '198.51.100.0/24']);
+    expect(machineSubnets(null)).toEqual([]);
+    expect(machineSubnets({ interfaces: [] })).toEqual([]);
+  });
+
+  it('fills only as many subnets as one sweep may take together', () => {
+    // A container bridge's /16 beside the subnet the default route uses:
+    // both together are more than a sweep takes, and a fill that the Sweep
+    // button then refuses is no help.
+    const crowded = {
+      interfaces: [
+        { subnet: '192.0.2.0/24', hosts: 254 },
+        { subnet: '172.17.0.0/16', hosts: 65534 },
+        { subnet: '198.51.100.0/24', hosts: 254 },
+      ],
+    };
+    expect(machineSubnets(crowded)).toEqual(['192.0.2.0/24', '198.51.100.0/24']);
+    const total = (list: string[]) =>
+      list.reduce((n, s) => n + (crowded.interfaces.find((i) => i.subnet === s)?.hosts ?? 0), 0);
+    expect(total(machineSubnets(crowded))).toBeLessThanOrEqual(MAX_SWEEP_HOSTS);
+    // The default route's subnet alone is always offered, whatever its size.
+    expect(machineSubnets({ interfaces: [{ subnet: '10.0.0.0/16', hosts: 65534 }, { subnet: '192.0.2.0/24', hosts: 254 }] }))
+      .toEqual(['10.0.0.0/16']);
+  });
+
+  it('holds to the limit the backend holds a sweep to', () => {
+    const rust = readText(new URL('../../crates/corelens-probe/src/sweep.rs', import.meta.url));
+    const m = /pub const MAX_SWEEP_HOSTS: u32 = ([\d_]+);/.exec(rust);
+    const backend = m?.[1];
+    expect(backend, 'the backend\'s limit was not found').toBeDefined();
+    expect(Number((backend ?? '').replace(/_/g, ''))).toBe(MAX_SWEEP_HOSTS);
   });
 });
 
@@ -61,6 +124,59 @@ describe('what the diagram knows about a swept host', () => {
   it('says nothing about a host that is not drawn', () => {
     expect(knownOnDiagram(nodes as never, host({ ip: '192.0.2.99' }))).toBeNull();
     expect(knownOnDiagram([], host())).toBeNull();
+  });
+});
+
+describe('what the diagram knows, as rows keep arriving', () => {
+  it('is worked out once per row while the diagram is the same', () => {
+    const index = new KnownIndex();
+    const doc1 = {};
+    let reads = 0;
+    const nodesOf = () => {
+      reads += 1;
+      return nodes as never;
+    };
+    const first = index.lookup(doc1, nodesOf, [host()]);
+    const second = index.lookup(doc1, nodesOf, [host(), host({ ip: '192.0.2.99' })]);
+    expect(reads, 'the diagram was read again for a new row').toBe(1);
+    expect(second.get('192.0.2.7'), 'a row already looked up was looked up again').toBe(first.get('192.0.2.7'));
+    expect(second.get('192.0.2.7')?.nodeId).toBe('sw');
+    expect(second.get('192.0.2.99')).toBeNull();
+  });
+
+  it('is looked up again when the diagram changes, or a row learns its MAC', () => {
+    const index = new KnownIndex();
+    const doc1 = {};
+    const before = index.lookup(doc1, () => nodes as never, [host({ ip: '192.0.2.129' })]);
+    expect(before.get('192.0.2.129')).toBeNull();
+    // The gateway's ARP table gave this row a MAC the diagram knows.
+    const withMac = index.lookup(doc1, () => nodes as never, [host({ ip: '192.0.2.129', mac: '02:00:5e:00:00:01' })]);
+    expect(withMac.get('192.0.2.129')?.nodeId).toBe('desk');
+    // The device deleted from the diagram.
+    const after = index.lookup({}, () => [] as never, [host({ ip: '192.0.2.129', mac: '02:00:5e:00:00:01' })]);
+    expect(after.get('192.0.2.129')).toBeNull();
+  });
+});
+
+describe('seeds for Discover devices from the sweep', () => {
+  const row = (ip: string, ports: number[], picked = true) =>
+    ({ ...host({ ip, ports: ports.map((port) => ({ port, service: '' })) }), picked });
+
+  it('are the ticked rows with SSH or Telnet open, each once, in the table\'s order', () => {
+    expect(seedsFromHits([
+      row('192.0.2.1', [22, 53]),
+      row('192.0.2.7', [23, 80]),
+      row('192.0.2.9', [80, 443]),
+      row('192.0.2.11', [22], false),
+      row('192.0.2.1', [22]),
+      row('198.51.100.4', [161]),
+      row('198.51.100.5', []),
+    ])).toEqual(['192.0.2.1', '192.0.2.7']);
+  });
+
+  it('are none when nothing ticked can be logged in to', () => {
+    expect(seedsFromHits([])).toEqual([]);
+    expect(seedsFromHits([row('192.0.2.9', [443])])).toEqual([]);
   });
 });
 
