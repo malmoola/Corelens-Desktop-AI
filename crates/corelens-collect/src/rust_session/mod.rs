@@ -47,11 +47,15 @@
 //!   (at open, after privilege, after a context), ends a reply at once. A
 //!   line only shaped like a prompt (a banner quoting another device's)
 //!   ends one only if nothing more comes for a moment, and is then taken
-//!   as the prompt from that reply on (`prompt_changed` on the reply). Only
-//!   the prompt at the end is taken out of a reply, where scrapli takes out
-//!   every line the prompt's pattern matches. A step that changes the
-//!   prompt (`escalate`, a context's steps) ends on the pattern, as the
-//!   sidecar's do, and its prompt is the session's after it.
+//!   as the prompt from that reply on (`prompt_changed` on the reply). The
+//!   session's own prompt with a message after it (a log line printed just
+//!   after it) ends a reply the same way, read as the sidecar reads it.
+//!   Only the prompt at the end is taken out of a reply, where scrapli
+//!   takes out every line the prompt's pattern matches (a shadow run and
+//!   the conformance suite count that as no difference). A step that
+//!   changes the prompt (`escalate`, a context's steps) ends on the
+//!   pattern, as the sidecar's do, and its prompt is the session's after
+//!   it.
 //! - **The echo** is waited for ten seconds at most, whatever the
 //!   command's wait. Every character of the command arriving in order, a
 //!   log message among them, is taken as the echo once two seconds pass
@@ -242,6 +246,11 @@ enum Ending {
     Pattern,
     /// On a line shaped like a prompt that is not the session's own.
     Shape(String),
+    /// Past the session's own prompt: drawn on a line of its own, with a
+    /// message after it that the device printed in the same breath (a log
+    /// line). The reply is whole if nothing more comes, read as the sidecar
+    /// reads one.
+    Passed,
     /// Not yet.
     Not,
 }
@@ -838,7 +847,11 @@ impl<L: Link> Live<L> {
 
     /// `prompt` taken as the session's from now on; a change of it noted
     /// for the reply where it was not expected (`said`).
+    /// An empty prompt is never taken: every reply would end on it.
     fn adopt(&mut self, prompt: String, said: bool) {
+        if prompt.trim().is_empty() {
+            return;
+        }
         if said {
             if let Some(old) = self.seen_prompt.as_ref().filter(|old| **old != prompt) {
                 self.prompt_changes.push((old.clone(), prompt.clone()));
@@ -862,6 +875,7 @@ impl<L: Link> Live<L> {
         }
         match text::ending_prompt(buf, prompt) {
             Some(line) => Ending::Shape(line),
+            None if text::holds_prompt(buf, own) => Ending::Passed,
             None => Ending::Not,
         }
     }
@@ -932,7 +946,8 @@ impl<L: Link> Live<L> {
         };
         let what = format!("{echo:?}");
         let mut buf = Vec::new();
-        let mut settling: Option<String> = None;
+        // A `Shape` or a `Passed` ending, waiting to see whether more comes.
+        let mut settling: Option<Ending> = None;
         let reply = loop {
             let next = match settling {
                 Some(_) => self.settle(&mut patience, &what).await,
@@ -940,12 +955,18 @@ impl<L: Link> Live<L> {
             }
             .map_err(|t| t.during("prompt", &buf, buf.len()))?;
             let Some(chunk) = next else {
-                // Nothing more came after a line shaped like a prompt: it
-                // is the prompt now.
-                let line = settling.take().unwrap_or_default();
-                let reply = text::processed_before(&buf, &line);
-                self.adopt(line, true);
-                break reply;
+                match settling.take() {
+                    // Nothing more came after a line shaped like a prompt:
+                    // it is the prompt now.
+                    Some(Ending::Shape(line)) => {
+                        let reply = text::processed_before(&buf, &line);
+                        self.adopt(line, true);
+                        break reply;
+                    }
+                    // Nothing more came after the message that followed
+                    // the session's own prompt.
+                    _ => break text::processed(&buf, Some(&prompt)),
+                }
             };
             buf.extend(chunk);
             settling = None;
@@ -959,10 +980,7 @@ impl<L: Link> Live<L> {
                     }
                     break text::processed(&buf, Some(&prompt));
                 }
-                Ending::Shape(line) => {
-                    settling = Some(line);
-                    continue;
-                }
+                waiting @ (Ending::Shape(_) | Ending::Passed) => settling = Some(waiting),
                 Ending::Not => {}
             }
             if text::at_marker(&buf) {

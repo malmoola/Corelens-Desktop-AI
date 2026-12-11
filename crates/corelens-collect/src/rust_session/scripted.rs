@@ -2135,6 +2135,51 @@ async fn a_prompt_shaped_line_inside_a_reply_does_not_end_it() {
     }
 }
 
+/// A message the device printed just after its own prompt, read in the
+/// same chunk (a log line on a session that shows them): the prompt was
+/// drawn, so the reply ends once nothing more comes, read as the sidecar
+/// reads it, rather than waiting out the command's whole wait. The
+/// session's prompt stays what it was.
+#[tokio::test]
+async fn a_message_just_after_the_session_s_own_prompt_still_ends_the_reply() {
+    let link = Replay::new(&[
+        &[b"\r\nSW1#"],
+        &[b"show version"],
+        &[b"\r\nVersion 1.0\r\nSW1#\r\n%SYS-5-CONFIG_I: Configured from console by vty0\r\n"],
+        &[b"show clock"],
+        &[b"\r\n12:00\r\nSW1#"],
+    ]);
+    let mut l = live_on(ios(), link);
+    l.get_prompt().await.unwrap();
+    let (out, _) = l
+        .send(&allowed("show version"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Version 1.0\n\n%SYS-5-CONFIG_I: Configured from console by vty0"
+    );
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+    assert_eq!(l.changes_said(), None);
+    let (out, _) = l
+        .send(&allowed("show clock"), Duration::from_secs(30), &[])
+        .await
+        .unwrap();
+    assert_eq!(out, "12:00");
+}
+
+/// A blank prompt is never the session's: every reply would end on it.
+#[test]
+fn a_blank_prompt_is_never_taken_as_the_session_s() {
+    let mut l = live_on(ios(), Replay::new(&[]));
+    l.adopt(" \n".into(), true);
+    assert_eq!(l.seen_prompt, None);
+    l.adopt("SW1#".into(), false);
+    l.adopt(String::new(), true);
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+    assert_eq!(l.changes_said(), None);
+}
+
 /// A prompt that changes under a command (the device renamed, a
 /// privilege dropped) ends the reply once nothing more comes, is the
 /// session's prompt from then on, and is said: the commands after it run.

@@ -208,6 +208,14 @@ pub fn ends_on(arrived: &[u8], prompt: &str) -> bool {
     ends_with_prompt(&lines, prompt)
 }
 
+/// Whether `prompt` stands on lines of its own anywhere in the search
+/// window of what arrived.
+pub fn holds_prompt(arrived: &[u8], prompt: &str) -> bool {
+    let window = search_window(arrived);
+    let lines: Vec<&str> = window.lines().collect();
+    (1..=lines.len()).any(|end| ends_with_prompt(&lines[..end], prompt))
+}
+
 /// The prompt-shaped text that what arrived ends on: the last match of
 /// `pattern` in the search window where nothing but blanks follows it, as
 /// [`prompt_line`] gives it.
@@ -238,6 +246,14 @@ pub fn processed_before(arrived: &[u8], prompt: &str) -> String {
     }
     let kept = lines[..lines.len() - prompt.lines().count()].join("\n");
     trim_ascii_end(&kept).to_string()
+}
+
+/// Whether `kept`, a reply as the Rust session engine reads it, is
+/// `dropped`, the sidecar's text of the same reply, but for lines shaped
+/// like the session's `prompt`: scrapli takes every line the pattern
+/// matches out of a reply, the engine only the prompt at its end.
+pub fn same_but_for_prompt_lines(kept: &str, dropped: &str, prompt: &Regex) -> bool {
+    kept != dropped && processed(kept.as_bytes(), Some(prompt)) == dropped
 }
 
 /// The part of what arrived that is searched for a prompt: its last
@@ -531,6 +547,24 @@ mod tests {
         ));
     }
 
+    /// The session's own prompt on lines of its own anywhere in the window,
+    /// with text after it or not; never as part of a longer line.
+    #[test]
+    fn the_own_prompt_is_found_with_a_message_after_it() {
+        assert!(holds_prompt(
+            b"\nVersion 1.0\nedge-9#\n%SYS-5: up\n",
+            "edge-9#"
+        ));
+        assert!(holds_prompt(b"\nedge-9# ", "edge-9#"));
+        assert!(!holds_prompt(b"\nlarge-edge-9#\n%SYS-5: up", "edge-9#"));
+        assert!(!holds_prompt(b"\nVersion 1.0\n", "edge-9#"));
+        assert!(holds_prompt(
+            b"\nx\n{master:0}\nsim@J1>\nmsg",
+            "{master:0}\nsim@J1>"
+        ));
+        assert!(!holds_prompt(b"\nx\nsim@J1>\nmsg", "{master:0}\nsim@J1>"));
+    }
+
     /// The prompt-shaped line a reply ends on, and none where text follows it.
     #[test]
     fn the_prompt_shaped_line_at_the_end_is_found() {
@@ -564,6 +598,26 @@ mod tests {
             processed_before(b"\nx\n{master:0}\nsim@J1> ", "{master:0}\nsim@J1>"),
             "x"
         );
+    }
+
+    /// Two texts of one reply that differ only in the prompt-shaped lines
+    /// the sidecar takes out; texts that differ in any other line do not.
+    #[test]
+    fn texts_that_differ_only_in_prompt_shaped_lines_are_told_apart() {
+        let p = ios_prompt();
+        let kept = "banner motd ^C\ncore-1#\n^C\nend";
+        assert!(same_but_for_prompt_lines(
+            kept,
+            "banner motd ^C\n\n^C\nend",
+            &p
+        ));
+        assert!(!same_but_for_prompt_lines(kept, kept, &p));
+        assert!(!same_but_for_prompt_lines(
+            kept,
+            "banner motd ^C\n\n^C\nexit",
+            &p
+        ));
+        assert!(!same_but_for_prompt_lines("a\nb", "a", &p));
     }
 
     /// A paged reply that knows its prompt waits on any other line shaped
