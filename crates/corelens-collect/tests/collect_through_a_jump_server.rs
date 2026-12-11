@@ -150,15 +150,25 @@ impl server::Handler for JumpServer {
 }
 
 async fn start_jump(device_port: u16) -> (u16, Arc<Mutex<Seen>>) {
+    start_jump_with(device_port, false).await
+}
+
+/// A jump server; with `new_key_each_time`, one that presents a different
+/// host key on every connection, as something put in its place would.
+async fn start_jump_with(device_port: u16, new_key_each_time: bool) -> (u16, Arc<Mutex<Seen>>) {
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let key =
-        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
-    let config = Arc::new(server::Config {
-        inactivity_timeout: Some(Duration::from_secs(60)),
-        auth_rejection_time: Duration::from_millis(1),
-        keys: vec![key],
-        ..Default::default()
-    });
+    let config_with = || {
+        let key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        Arc::new(server::Config {
+            inactivity_timeout: Some(Duration::from_secs(60)),
+            auth_rejection_time: Duration::from_millis(1),
+            keys: vec![key],
+            ..Default::default()
+        })
+    };
+    let mut config = config_with();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -169,6 +179,9 @@ async fn start_jump(device_port: u16) -> (u16, Arc<Mutex<Seen>>) {
     };
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            if new_key_each_time {
+                config = config_with();
+            }
             let (config, handler) = (Arc::clone(&config), handler.clone());
             tokio::spawn(async move {
                 let _ = server::run_stream(config, stream, handler).await;
@@ -355,4 +368,53 @@ fn a_jump_server_s_login_never_prints() {
     // And it is never handed to the sidecar.
     let sent = serde_json::to_string(&hop).unwrap();
     assert!(!sent.contains("jump-fixture"), "{sent}");
+}
+
+/// A device's sessions after the first (the real one after the fingerprint
+/// pass) check the jump server against the key the first was shown: one
+/// that presents another key the second time is refused before its login
+/// is sent again, and the device fails on it.
+#[tokio::test]
+async fn a_jump_server_whose_key_changes_between_a_device_s_sessions_is_refused() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let (device_port, tap) = start_tapped().await;
+    let (jump_port, jump) = start_jump_with(device_port, true).await;
+    let target = Target {
+        host: FAR.into(),
+        port: 22,
+        // No hint: a fingerprint session first, then the real one.
+        os_hint: None,
+        transport: Transport::Ssh,
+        via: vec![ViaHop::jump_server(
+            "127.0.0.1",
+            jump_port,
+            None,
+            jump_login("jump-fixture"),
+        )],
+        ..Default::default()
+    };
+    let mut rust = engine().await;
+    let run = collect_device(
+        &mut rust,
+        &catalogs,
+        &target,
+        &device_login(),
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("host_key"), "{:?}", run.log);
+    assert_eq!(
+        jump.lock().unwrap().logins,
+        vec!["jumper:jump-fixture".to_string()],
+        "the jump server's login went only to the key first shown"
+    );
+    assert_eq!(
+        tap.offered(),
+        1,
+        "the device's login went only through the first tunnel"
+    );
 }
