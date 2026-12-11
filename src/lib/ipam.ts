@@ -387,6 +387,29 @@ export interface IpamConflict {
   holders: { nodeId: string; label: string }[];
 }
 
+/**
+ * A DHCP pool at odds with the register.
+ *
+ * `pools-overlap` is two pools in one routing table that share addresses:
+ * two servers, or two scopes on one, that will lease the same address to
+ * two hosts. `held-in-pool` is an address kept by hand (static, or
+ * reserved for something other than a DHCP reservation) inside a pool,
+ * which the server will lease to somebody else.
+ */
+export interface IpamPoolConflict {
+  kind: 'pools-overlap' | 'held-in-pool';
+  vrfId: string;
+  cidr: string;
+  ranges: { id: string; from: string; to: string; name?: string }[];
+  /** For `pools-overlap`, the shared span. */
+  from?: string;
+  to?: string;
+  /** For `held-in-pool`, the address and the record holding it. */
+  address?: string;
+  label?: string;
+  entryId?: string;
+}
+
 export interface IpamContainerNode {
   id: string;
   name: string;
@@ -419,6 +442,8 @@ export interface IpamModel {
   vrfs: IpamVrf[];
   containers: IpamContainerNode[];
   conflicts: IpamConflict[];
+  /** DHCP pools that overlap, and addresses held by hand inside a pool. */
+  poolConflicts: IpamPoolConflict[];
   /** Addresses that parse but sit in no block — only possible when a block
    *  was removed while something was still on it. Kept visible rather than
    *  dropped: an address that vanishes from a register is worse than one in
@@ -778,7 +803,58 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     vrfs: vrfsOf(state),
     containers: containerTree(state, blocks),
     conflicts: conflictsIn(blocks),
+    poolConflicts: poolConflictsIn(blocks),
   };
+}
+
+/**
+ * Pools that overlap, and addresses held by hand inside a pool.
+ *
+ * The pools are the ones typed into the register: Corelens reads leases but
+ * never holds a server's scopes, so this is about what the register says.
+ * An excluded span inside a pool is how a scope's exclusions are written
+ * down, and a DHCP reservation inside its pool is what a reservation is;
+ * neither is reported.
+ */
+export function poolConflictsIn(blocks: readonly IpamBlock[]): IpamPoolConflict[] {
+  const out: IpamPoolConflict[] = [];
+  const named = (r: IpamBlock['ranges'][number]) => ({ id: r.id, from: r.from, to: r.to, ...(r.name ? { name: r.name } : {}) });
+  const pairs = new Set<string>();
+  for (const b of blocks) {
+    const pools = b.ranges.filter((r) => r.kind === 'dhcp');
+    for (let i = 0; i < pools.length; i++) {
+      for (let j = i + 1; j < pools.length; j++) {
+        const one = pools[i]!;
+        const other = pools[j]!;
+        const [x, y] = one.fromValue <= other.fromValue ? [one, other] : [other, one];
+        const from = Math.max(x.fromValue, y.fromValue);
+        const to = Math.min(x.toValue, y.toValue);
+        if (from > to) continue;
+        // A pool sits in every block that holds it; one pair, once.
+        const key = `${b.vrfId}|${[x.id, y.id].sort().join('|')}`;
+        if (pairs.has(key)) continue;
+        pairs.add(key);
+        out.push({
+          kind: 'pools-overlap', vrfId: b.vrfId, cidr: b.cidr,
+          from: toAddress(from), to: toAddress(to), ranges: [named(x), named(y)],
+        });
+      }
+    }
+    for (const a of b.addresses) {
+      if (a.source !== 'typed' || !a.entryId) continue;
+      const byHand = a.assignment === 'static'
+        || (a.kind === 'reserved' && a.assignment !== 'dhcp' && a.assignment !== 'dhcp-reservation');
+      if (!byHand) continue;
+      const pool = pools.find((r) => a.value >= r.fromValue && a.value <= r.toValue);
+      if (!pool) continue;
+      out.push({
+        kind: 'held-in-pool', vrfId: b.vrfId, cidr: b.cidr, ranges: [named(pool)],
+        address: a.address, label: a.label, entryId: a.entryId,
+      });
+    }
+  }
+  const at = (c: IpamPoolConflict) => toValue(c.address ?? c.from ?? '') ?? 0;
+  return out.sort((a, b) => a.vrfId.localeCompare(b.vrfId) || at(a) - at(b));
 }
 
 /** Every routing table the project has, the default one always first. */

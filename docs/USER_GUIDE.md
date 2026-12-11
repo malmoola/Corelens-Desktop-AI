@@ -1628,6 +1628,34 @@ chosen; **Addresses** again comes back to the table. **Utilisation** and
 **History** are the other two views, and the sites, tenants and custom
 fields are behind the cog at the top right.
 
+**The register and the runs a project keeps.** A ping sweep is kept with
+its project when it ends, beside the crawls and collection runs, and a
+project keeps its ten newest sweeps. **Hierarchy** offers three things
+from them, and none changes the register until you say so:
+
+- **From a kept run** plans what a crawl, a collection run or a sweep saw
+  into the register, the newest by default and any kept one by choice.
+  An address the register already holds is counted and left as it is,
+  and what is added says it was observed, not allocated. One Undo takes
+  it all back.
+- **Check against kept runs** reads every kept run and lists held
+  addresses answering with a MAC other than the one they are held for,
+  addresses that answered with two MACs in one run, and held addresses
+  that none of the last few runs that could have heard them did. A run
+  could have heard an address when it ran to its end and swept its subnet,
+  or heard something else in that subnet. This is a report: an address
+  that went quiet is never released. Nothing of it is stored; it is
+  worked out from the kept runs each time.
+- **Compare sweeps** sets a kept sweep against the one before it of the
+  same subnets, and lists what is new, what is gone and what answers with
+  another MAC, with **Export CSV**.
+
+In the address table, `seen:<30d` keeps what a kept run heard in the last
+thirty days, `seen:>30d` what it has not (hours `h` and weeks `w` work
+too), and `seen:never` what no kept run heard. Two DHCP pools that
+overlap, and an address held by hand inside a pool, are listed at the top
+of **Hierarchy**.
+
 **Filter.** **Filter** on the canvas toolbar dims everything that does not match —
 device type, vendor, role, tag, health, how it was discovered, VLAN, subnet or
 text — so the rest stands out without anything being hidden or moved.

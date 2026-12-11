@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { IpamAddress } from './ipam';
-import { matchesFilter, parseFilter, tagsInUse } from './ipamFilter';
+import { asksWhenSeen, matchesFilter, parseFilter, tagsInUse } from './ipamFilter';
 
 const addr = (a: Partial<IpamAddress>): IpamAddress =>
   ({ address: '192.0.2.10', value: 0, label: 'CORE-SW1', source: 'typed', vrfId: 'default', ...a }) as IpamAddress;
@@ -129,5 +129,46 @@ describe('where, whose, which device, and the operator\'s own fields', () => {
   it('without the field definitions, a custom name is just a word', () => {
     // The old rule, unchanged: an unknown field is text, not an error.
     expect(matchesFilter(hq, parseFilter('tier:gold'))).toBe(false);
+  });
+});
+
+describe('when an address was last seen', () => {
+  const DAY = 86_400_000;
+  const now = 100 * DAY;
+  const seen = { now, lastSeen: new Map([['192.0.2.10', now - 2 * DAY], ['192.0.2.11', now - 40 * DAY]]) };
+  const at = (address: string, q: string) => matchesFilter(addr({ address }), parseFilter(q), seen);
+
+  it('seen:<30d keeps what a kept run heard in the last thirty days', () => {
+    expect(at('192.0.2.10', 'seen:<30d')).toBe(true);
+    expect(at('192.0.2.11', 'seen:<30d')).toBe(false);
+    expect(at('192.0.2.12', 'seen:<30d')).toBe(false);
+  });
+
+  it('seen:>30d keeps what has been quiet longer than that, or was never heard', () => {
+    expect(at('192.0.2.10', 'seen:>30d')).toBe(false);
+    expect(at('192.0.2.11', 'seen:>30d')).toBe(true);
+    expect(at('192.0.2.12', 'seen:>30d')).toBe(true);
+  });
+
+  it('takes hours and weeks, and never', () => {
+    expect(at('192.0.2.10', 'seen:<1w')).toBe(true);
+    expect(at('192.0.2.10', 'seen:<24h')).toBe(false);
+    expect(at('192.0.2.12', 'seen:never')).toBe(true);
+    expect(at('192.0.2.10', 'seen:never')).toBe(false);
+    expect(at('192.0.2.10', '-seen:never')).toBe(true);
+  });
+
+  it('a value it cannot read matches nothing rather than everything', () => {
+    expect(at('192.0.2.10', 'seen:lately')).toBe(false);
+  });
+
+  it('with no runs read, nothing has been seen', () => {
+    expect(matchesFilter(addr({}), parseFilter('seen:<30d'))).toBe(false);
+    expect(matchesFilter(addr({}), parseFilter('seen:never'))).toBe(true);
+  });
+
+  it('says whether a query asks about sightings at all', () => {
+    expect(asksWhenSeen(parseFilter('core seen:<30d'))).toBe(true);
+    expect(asksWhenSeen(parseFilter('core'))).toBe(false);
   });
 });

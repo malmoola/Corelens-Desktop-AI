@@ -269,6 +269,61 @@ describe('the register built from the project', () => {
     expect(buildIpam([], state).blocks[0]!.pooled).toBe(16);
   });
 
+  it('two DHCP pools that overlap are a conflict, named by both', () => {
+    const state: IpamState = {
+      subnets: [{ id: 's1', cidr: '192.0.2.0/24' }],
+      ranges: [
+        { id: 'r1', from: '192.0.2.10', to: '192.0.2.20', kind: 'dhcp', name: 'Staff' },
+        { id: 'r2', from: '192.0.2.15', to: '192.0.2.25', kind: 'dhcp', name: 'Guests' },
+        // Touching but not overlapping, and an exclusion inside a pool: neither is a fault.
+        { id: 'r3', from: '192.0.2.26', to: '192.0.2.30', kind: 'dhcp' },
+        { id: 'r4', from: '192.0.2.12', to: '192.0.2.13', kind: 'excluded' },
+      ],
+    };
+    expect(buildIpam([], state).poolConflicts).toEqual([
+      {
+        kind: 'pools-overlap', vrfId: 'global', cidr: '192.0.2.0/24',
+        from: '192.0.2.15', to: '192.0.2.20',
+        ranges: [
+          { id: 'r1', from: '192.0.2.10', to: '192.0.2.20', name: 'Staff' },
+          { id: 'r2', from: '192.0.2.15', to: '192.0.2.25', name: 'Guests' },
+        ],
+      },
+    ]);
+  });
+
+  it('a static or reserved address inside a DHCP pool is a conflict; a DHCP reservation is not', () => {
+    const state: IpamState = {
+      subnets: [{ id: 's1', cidr: '192.0.2.0/24' }],
+      ranges: [{ id: 'r1', from: '192.0.2.100', to: '192.0.2.199', kind: 'dhcp', name: 'Staff' }],
+      entries: [
+        { id: 'e1', address: '192.0.2.110', label: 'Printer', kind: 'in-use', assignment: 'static' },
+        { id: 'e2', address: '192.0.2.111', label: 'Held', kind: 'reserved' },
+        { id: 'e3', address: '192.0.2.112', label: 'Phone', kind: 'reserved', assignment: 'dhcp-reservation' },
+        { id: 'e4', address: '192.0.2.113', label: 'Seen', kind: 'in-use' },
+        { id: 'e5', address: '192.0.2.50', label: 'Outside', kind: 'in-use', assignment: 'static' },
+      ],
+    };
+    const found = buildIpam([], state).poolConflicts;
+    expect(found.map((c) => [c.kind, c.address])).toEqual([
+      ['held-in-pool', '192.0.2.110'],
+      ['held-in-pool', '192.0.2.111'],
+    ]);
+    expect(found[0]).toMatchObject({ label: 'Printer', entryId: 'e1', ranges: [{ id: 'r1', name: 'Staff' }] });
+  });
+
+  it('pools in two routing tables never conflict with each other', () => {
+    const state: IpamState = {
+      vrfs: [{ id: 'blue', name: 'Blue' }],
+      subnets: [{ id: 's1', cidr: '192.0.2.0/24' }, { id: 's2', cidr: '192.0.2.0/24', vrfId: 'blue' }],
+      ranges: [
+        { id: 'r1', from: '192.0.2.10', to: '192.0.2.20', kind: 'dhcp' },
+        { id: 'r2', from: '192.0.2.10', to: '192.0.2.20', kind: 'dhcp', vrfId: 'blue' },
+      ],
+    };
+    expect(buildIpam([], state).poolConflicts).toEqual([]);
+  });
+
   it('says why a range is no good', () => {
     const block = { network: toValue('192.0.2.0')!, prefix: 24 };
     expect(rangeProblem('nonsense', '192.0.2.5')).toMatch(/first address/);

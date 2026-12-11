@@ -1525,9 +1525,62 @@ export const en = {
   'jobs.running': { one: '{count} job running', other: '{count} jobs running' },
 
   // Trace Path.
-  // What a crawl already saw, offered to the register. Read
-  // only — Corelens never serves or manages DHCP or DNS.
-  'ipam.ingest': 'From the last crawl',
+  // What a kept crawl, collection or sweep saw, offered to the register.
+  // Read only: Corelens never serves or manages DHCP or DNS.
+  'ipam.ingest': 'From a kept run',
+  'ipam.ingestRun': 'Run',
+  'ipam.noKeptRuns': 'This project keeps no crawl, collection or sweep yet. Run one, then come back.',
+  'ipam.runKind.crawl': 'Crawl',
+  'ipam.runKind.collection': 'Collection',
+  'ipam.runKind.sweep': 'Sweep',
+  'ipam.runOption': '{kind}, {when}: {label}',
+  'ipam.runStopped': '{run} (stopped)',
+  'ipam.sweepAnswered': 'Answered a ping sweep',
+  'ipam.sweepSeenOn': 'a ping sweep',
+  'ipam.sweepNote': 'Answered a ping sweep',
+  // The register checked against what the kept runs heard. A report only.
+  'ipam.check': 'Check against kept runs',
+  'ipam.checkRead': {
+    one: 'Read {count} kept run.',
+    other: 'Read {count} kept runs.',
+  },
+  'ipam.checkNote': 'Nothing here changes the register: an address that went quiet is reported, never released. Filter the addresses with seen:<30d, seen:>30d or seen:never.',
+  'ipam.checkQuietAfter': 'Quiet after this many runs',
+  'ipam.checkMacTitle': {
+    one: '{count} held address answering with another MAC',
+    other: '{count} held addresses answering with another MAC',
+  },
+  'ipam.checkTwoTitle': {
+    one: '{count} address with two MACs in one run',
+    other: '{count} addresses with two MACs in one run',
+  },
+  'ipam.checkQuietTitle': {
+    one: '{count} held address none of the last {runs} runs that could have heard it did',
+    other: '{count} held addresses none of the last {runs} runs that could have heard them did',
+  },
+  'ipam.checkNothing': 'No held address answers with another MAC, no address has two MACs, and nothing held has gone quiet.',
+  'ipam.colHeldFor': 'Held for',
+  'ipam.colHeard': 'Heard',
+  'ipam.colWhere': 'Where',
+  'ipam.colWhen': 'When',
+  'ipam.colMacs': 'MACs',
+  'ipam.colLastHeard': 'Last heard',
+  'ipam.never': 'never',
+  // One kept sweep against the one before it of the same subnets.
+  'ipam.compareSweeps': 'Compare sweeps',
+  'ipam.compareSweep': 'Sweep',
+  'ipam.noSweeps': 'This project keeps no finished sweep yet.',
+  'ipam.noPreviousSweep': 'No earlier finished sweep of the same subnets is kept to compare it with.',
+  'ipam.compareAgainst': 'Compared with the sweep of {when}.',
+  'ipam.compareNothing': 'Nothing changed: the same addresses answered, with the same MACs.',
+  'ipam.compareChange.new': 'New',
+  'ipam.compareChange.gone': 'Gone',
+  'ipam.compareChange.mac-changed': 'MAC changed',
+  'ipam.colChange': 'Change',
+  'ipam.colMacBefore': 'MAC before',
+  'ipam.colMacAfter': 'MAC after',
+  'ipam.compareExport': 'Export CSV',
+  'ipam.compareExported': 'Saved to {path}',
   'ipam.ingestReady': {
     one: '{count} address seen on the network that the register does not hold.',
     other: '{count} addresses seen on the network that the register does not hold.',
@@ -1539,8 +1592,8 @@ export const en = {
   'ipam.ingestSkipped': 'Not held by this register: {list}',
   'ipam.ingestApply': 'Add what was seen',
   'ipam.ingestedAll': {
-    one: 'Added {count} address the crawl saw.',
-    other: 'Added {count} addresses the crawl saw.',
+    one: 'Added {count} address that was seen.',
+    other: 'Added {count} addresses that were seen.',
   },
   // Reading the register back from a spreadsheet.
   'ipam.importCsv': 'Import CSV',
@@ -1564,7 +1617,7 @@ export const en = {
     other: 'Added {count} addresses.',
   },
   'ipam.importStep': 'Import addresses',
-  'ipam.ingestStep': 'Add addresses from a crawl',
+  'ipam.ingestStep': 'Add addresses seen on the network',
   'ipam.importedSome': 'Added {added}; {refused} the register already held or refused.',
   // Choosing what goes on the diagram by what it is.
   'crawl.selectEverything': 'Select all {count}',
@@ -3511,7 +3564,7 @@ export const en = {
   'ipam.tags': 'Tags',
   'dock.compare': 'Compare runs',
   'dock.filterPlaceholder': 'Name, IP, type… or status:down, type:router, tag:lab, -site:hq',
-  'ipam.filterPlaceholder': 'Name, address, MAC… or tag:pci, vlan:14, source:crawled, -tag:old',
+  'ipam.filterPlaceholder': 'Name, address, MAC… or tag:pci, vlan:14, source:crawled, seen:<30d, -tag:old',
   'ipam.noMatch': 'Nothing on this subnet matches that filter.',
 
   // Where, whose, which device, the operator's own fields, and columns.
@@ -3606,6 +3659,10 @@ export const en = {
   'lab.inThisVrf': '{count} in this routing table',
   'lab.conflicts': { one: '{count} address conflict', other: '{count} address conflicts' },
   'lab.conflictRow': '{address} in {cidr} is claimed by {who}',
+  'lab.poolConflicts': { one: '{count} DHCP pool conflict', other: '{count} DHCP pool conflicts' },
+  'lab.poolsOverlap': 'The DHCP pools {a} and {b} in {cidr} share {from} to {to}',
+  'lab.heldInPool': '{address} ({label}) is held by hand inside the DHCP pool {pool}',
+  'lab.poolSpan': '{from} to {to}',
   'lab.noConflicts': 'No two devices share an address.',
   'lab.step': 'Step {n}',
   'lab.pickSubnet': 'Which subnet',
