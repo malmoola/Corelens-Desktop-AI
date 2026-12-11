@@ -502,7 +502,9 @@ export function CrawlPanel({
   const snmpForRun = () =>
     snmpOpen ? snmpRowsForRun(snmpRows) : { typed: [], savedIds: [] };
 
-  const start = async () => {
+  /** A run, or under the collector with `planOnly` the preview of its plan:
+   *  each seed logged in to and recognised, and nothing more sent. */
+  const start = async (planOnly = false) => {
     setProblem(null);
     setRows([]);
     setFailures([]);
@@ -528,7 +530,7 @@ export function CrawlPanel({
             projectId,
             targets: seed.trim(),
             port,
-            planOnly: false,
+            planOnly,
             lightOnly: false,
             credentialId: credentialId ?? undefined,
             keepDiagnostic: supportCapture,
@@ -1325,18 +1327,33 @@ export function CrawlPanel({
           </select>
         </label>
         {!running && (
-          <button type="button" className="cv-btn" disabled={!seed.trim() || collectorChosen}
+          <button type="button" className="cv-btn" data-region="dry-run" disabled={!seed.trim()}
             title="Show what this run would do, without sending anything to the network"
             onClick={() => {
               void ipc.listCredentials().catch(() => []).then((saved) => {
                 const label = (id: string) => saved.find((c) => c.id === id)?.label ?? 'a credential no longer saved';
                 const runLogin = credentialId ? `${label(credentialId)} (chosen above)` : username ? `${username} (typed above)` : 'no login given';
                 const snmp = snmpForRun();
+                // The collector's logins after the run's own, as it is sent
+                // them: the project's default and other logins, then every
+                // other SSH login the project keeps, then the second login typed.
+                const defaults = useStore.getState().doc.credentialDefaults;
+                const ssh = saved.filter((c) => c.kind === 'ssh');
+                const others = [...new Set([defaults?.ssh, ...(defaults?.sshMore ?? []), ...ssh.map((c) => c.id)])]
+                  .filter((id): id is string => !!id && id !== credentialId && ssh.some((c) => c.id === id));
+                const moreLogins = [
+                  ...others.map(label),
+                  ...(backupUsername.trim() ? [`${backupUsername.trim()} (second login typed above)`] : []),
+                ];
                 setPlan(dryRun({
                   seed, subnets, followAnywhere, maxHops, maxDevices: 500, port, details, reverseDns, concurrency,
                   perHostTimeoutSecs: perHost, retries, secondFactor, transport,
                   bindings: bindingsFor(useStore.getState().doc),
                   snmpCount: snmp.typed.length + snmp.savedIds.length,
+                  engine,
+                  moreLogins,
+                  hopThrough,
+                  snmpSaved: snmpOpen && Boolean(snmp.savedIds[0] ?? defaults?.snmp?.[0]),
                 }, label, runLogin));
               });
             }}>
@@ -1397,6 +1414,8 @@ export function CrawlPanel({
               <li>{t('discover.uses.diagnostic')}</li>
               <li>{t('discover.uses.push')}</li>
               <li>{t('discover.uses.pace')}</li>
+              <li>{t('discover.uses.seedRanges')}</li>
+              <li>{t('discover.uses.dryRun')}</li>
             </ul>
           </div>
           <div data-engine-list="collector" aria-current={collectorChosen ? 'true' : undefined}>
@@ -1406,15 +1425,14 @@ export function CrawlPanel({
               <li>{t('discover.uses.snmpSaved')}</li>
               <li>{t('discover.uses.legacySsh')}</li>
               <li>{t('discover.uses.sessionEngine')}</li>
+              <li>{t('discover.uses.planPreview')}</li>
             </ul>
           </div>
           <div data-engine-list="classic" aria-current={collectorChosen ? undefined : 'true'}>
             <h5>{t('discover.uses.classic')}</h5>
             <ul>
-              <li>{t('discover.uses.seedRanges')}</li>
               <li>{t('discover.uses.snmpTyped')}</li>
               <li>{t('discover.uses.alsoRead')}</li>
-              <li>{t('discover.uses.dryRun')}</li>
             </ul>
           </div>
         </div>
@@ -1447,7 +1465,9 @@ export function CrawlPanel({
         </p>
       )}
 
-      {plan && <DryRunPanel plan={plan} onClose={() => setPlan(null)} />}
+      {plan && <DryRunPanel plan={plan} onClose={() => setPlan(null)}
+        onPreview={plan.collector && !running ? () => { setPlan(null); void start(true); } : undefined}
+        previewDisabled={!credentialId && (!username || !password)} />}
       {table.size > 0 && <LiveCrawlTable table={table} />}
       {result && <CrawlFindingsList result={result} />}
 
@@ -1871,13 +1891,19 @@ function LiveCrawlTable({ table }: { table: CrawlTable }) {
   );
 }
 
-/** A crawl's plan, from its settings alone. */
-function DryRunPanel({ plan, onClose }: { plan: DryRunPlan; onClose: () => void }) {
+/** A crawl's plan, from its settings alone. Under the collector it offers
+ *  the preview that logs in, apart from the dry run that sends nothing. */
+function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
+  plan: DryRunPlan;
+  onClose: () => void;
+  onPreview?: () => void;
+  previewDisabled?: boolean;
+}) {
   return (
-    <section className="cv-dry-run" aria-label="Dry run">
+    <section className="cv-dry-run" aria-label="Dry run" data-engine={plan.collector ? 'collector' : 'classic'}>
       <header>
         <strong>Dry run</strong>
-        <span className="cv-help">Nothing was sent: no ping, no DNS, no login.</span>
+        <span className="cv-help">Nothing was sent: no ping, no DNS, no login.{plan.collector ? ` ${t('dryRun.collectorEngine')}` : ''}</span>
         <button type="button" className="cv-layer-remove" aria-label="Close the dry run" onClick={onClose}>×</button>
       </header>
       <h4>Seeds</h4>
@@ -1886,7 +1912,9 @@ function DryRunPanel({ plan, onClose }: { plan: DryRunPlan; onClose: () => void 
           <li key={s.seed} data-kind={s.kind}>
             <span className="cv-mono">{s.seed}</span>{' — '}
             {s.kind === 'address' && (s.allowed ? <>would be dialled with {s.credentials.join(', then ')}</> : <>outside the subnet limit — dialled anyway, because you named it; its neighbours are not followed</>)}
-            {s.kind === 'range' && <>{s.allowed} of {s.addresses} addresses inside the limit would be checked on the login port first, then dialled with {s.credentials.join(', then ')}</>}
+            {s.kind === 'range' && (s.swept
+              ? t('dryRun.collectorRangeSwept', { addresses: s.addresses, logins: s.credentials.join(', then ') })
+              : <>{s.allowed} of {s.addresses} addresses inside the limit would be checked on the login port first, then dialled with {s.credentials.join(', then ')}</>)}
             {s.kind === 'hostname' && <>would be looked up in DNS when the run starts; which address it is is not known yet</>}
             {s.kind === 'invalid' && <span className="cv-dry-run-bad">{s.reason}</span>}
           </li>
@@ -1895,8 +1923,19 @@ function DryRunPanel({ plan, onClose }: { plan: DryRunPlan; onClose: () => void 
       <h4>Limits</h4>
       <ul>{plan.limits.map((l) => <li key={l}>{l}</li>)}</ul>
       <h4>Asked of each device</h4>
-      <p className="cv-mono cv-dry-run-commands">{plan.commands.join(' · ')}</p>
+      {plan.commandsNote
+        ? <p className="cv-help" data-region="dry-run-commands-note">{plan.commandsNote}</p>
+        : <p className="cv-mono cv-dry-run-commands">{plan.commands.join(' · ')}</p>}
       <p className="cv-help">{plan.snmp}. Neighbours found along the way are dialled within the same limits; who they are is only known once the run starts.</p>
+      {onPreview && (
+        <p className="cv-dry-run-preview">
+          <button type="button" className="cv-btn cv-btn-small" data-region="preview-plan" disabled={previewDisabled}
+            title={t('dryRun.previewPlanHint')} onClick={onPreview}>
+            {t('dryRun.previewPlan')}
+          </button>
+          <span className="cv-help">{t('dryRun.previewPlanHint')}</span>
+        </p>
+      )}
     </section>
   );
 }

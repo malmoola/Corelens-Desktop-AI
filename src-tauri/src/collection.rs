@@ -4979,6 +4979,48 @@ mod tests {
         );
     }
 
+    /// A seed's logins, in the order the cases the dry run is tested on
+    /// say: what a dry run lists is the order the run offers them in.
+    #[test]
+    fn a_seeds_logins_are_the_order_the_dry_run_lists() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../fixtures/login-order-cases.json")).unwrap();
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let rules: Vec<super::Rule> = cases["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let id = text(&r["credentialId"]);
+                rule(&text(&r["scope"]), &text(&r["value"]), &id, &id)
+            })
+            .collect();
+        let first = auth(&text(&cases["run"]));
+        let more: Vec<_> = cases["more"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| auth(&text(u)))
+            .collect();
+        let all = cases["cases"].as_array().unwrap();
+        assert!(all.len() >= 4);
+        for case in all {
+            let seed = text(&case["seed"]);
+            let offered: Vec<String> =
+                super::logins_for(&rules, &super::Said::default(), &seed, &first, &more)
+                    .into_iter()
+                    .map(|l| l.rule.unwrap_or(l.auth.username))
+                    .collect();
+            let wanted: Vec<String> = case["logins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(text)
+                .collect();
+            assert_eq!(offered, wanted, "{seed}");
+        }
+    }
+
     /// What a neighbour says a device is called and is, kept by the
     /// address it will be reached on: a rule by name or by vendor is
     /// judged on it before the device is dialled.
