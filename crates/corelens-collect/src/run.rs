@@ -7,6 +7,8 @@
 //! A raw configuration is scrubbed here, before it can reach anything.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use corelens_catalog::{plan, Catalog, Facts, Plan, Step, Verified, Weight};
 use serde::{Deserialize, Serialize};
@@ -175,8 +177,9 @@ async fn open_each_way<S: CollectorSession>(
             .join(" → ");
         run.log
             .push(format!("reaching {} through {path}", target.host));
-        let through = conn
-            .open(
+        let through = gated(
+            &options.login_gate,
+            conn.open(
                 session,
                 &target.host,
                 target.port,
@@ -188,8 +191,9 @@ async fn open_each_way<S: CollectorSession>(
                 None,
                 ssh_word(&target.via[0].host, options, run),
                 &target.via,
-            )
-            .await?;
+            ),
+        )
+        .await?;
         note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
@@ -209,8 +213,9 @@ async fn open_each_way<S: CollectorSession>(
             target.host,
             telnet_port(target)
         ));
-        return conn
-            .open(
+        return gated(
+            &options.login_gate,
+            conn.open(
                 session,
                 &target.host,
                 telnet_port(target),
@@ -222,11 +227,13 @@ async fn open_each_way<S: CollectorSession>(
                 None,
                 "telnet",
                 &[],
-            )
-            .await;
+            ),
+        )
+        .await;
     }
-    let first = conn
-        .open(
+    let first = gated(
+        &options.login_gate,
+        conn.open(
             session,
             &target.host,
             target.port,
@@ -238,8 +245,9 @@ async fn open_each_way<S: CollectorSession>(
             known,
             ssh_word(&target.host, options, run),
             &[],
-        )
-        .await?;
+        ),
+    )
+    .await?;
     note_algorithms(&first, &target.host, run);
     // An SSH server that answered and agreed on no algorithm is not a
     // device without SSH: the login is not sent over telnet in its place.
@@ -272,8 +280,9 @@ async fn open_each_way<S: CollectorSession>(
             first.error.clone().unwrap_or_else(|| first.status.clone()),
             telnet_port(target)
         ));
-        return conn
-            .open(
+        return gated(
+            &options.login_gate,
+            conn.open(
                 session,
                 &target.host,
                 telnet_port(target),
@@ -285,10 +294,25 @@ async fn open_each_way<S: CollectorSession>(
                 None,
                 "telnet",
                 &[],
-            )
-            .await;
+            ),
+        )
+        .await;
     }
     Ok(first)
+}
+
+/// `open`, run while holding the run's login gate where it has one: one
+/// login waits on a person at a time, and the gate is free again once the
+/// session is open or refused.
+async fn gated<T>(
+    gate: &Option<Arc<tokio::sync::Mutex<()>>>,
+    open: impl std::future::Future<Output = T>,
+) -> T {
+    let _turn = match gate {
+        Some(g) => Some(g.lock().await),
+        None => None,
+    };
+    open.await
 }
 
 /// The SSH a session to `host` opens with: `ssh_legacy`, with the older
@@ -347,6 +371,64 @@ pub struct RunOptions {
     /// The devices, by address, a person allowed the older SSH algorithms
     /// for: offered to them after the modern ones, and to no other.
     pub legacy_ssh: BTreeSet<String>,
+    /// Shared by every device of a run whose logins wait on a person (a
+    /// push factor such as Duo): each session's login holds it from the
+    /// moment it dials until the session is open or refused, so only one
+    /// approval is asked for at a time. The commands after a login still
+    /// run side by side. `None`: logins are not waited on.
+    pub login_gate: Option<Arc<tokio::sync::Mutex<()>>>,
+    /// How long one device may take, logins and every command, before
+    /// nothing more is asked of it. Checked before each step: what was read
+    /// stands, the session is closed as usual, and the device ends with
+    /// failure `budget`. `None`: each command's own timeout is the only limit.
+    pub device_budget: Option<Duration>,
+    /// How many more times a device whose login port did not answer is
+    /// dialled, 2 s, 4 s and 6 s apart, before its first session opens. Only
+    /// the port is dialled (`dial`); no login is sent until it answers, so
+    /// a login is never sent twice. 0: no dial before the first open.
+    pub retries: u32,
+    /// How the login port is dialled before a device's first session: a
+    /// TCP connection, closed at once, outside tests.
+    pub dial: Dialer,
+}
+
+/// Dials `host:port` within `timeout` and says whether it answered.
+pub type Dialer = Arc<
+    dyn Fn(String, u16, Duration) -> futures_util::future::BoxFuture<'static, Dialled>
+        + Send
+        + Sync,
+>;
+
+/// What dialling a device's login port found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialled {
+    /// The port took the connection.
+    Answered,
+    /// The device refused it: something is there, and no retry will change that.
+    Refused,
+    /// Nothing answered in time, or the network said the host is not
+    /// there: worth another try. The reason, for the log.
+    Silent(String),
+}
+
+/// A TCP connection to the port, dropped as soon as it is made; nothing is
+/// written to it.
+pub fn dial_tcp() -> Dialer {
+    Arc::new(|host: String, port: u16, timeout: Duration| {
+        Box::pin(async move {
+            match tokio::time::timeout(
+                timeout,
+                tokio::net::TcpStream::connect((host.as_str(), port)),
+            )
+            .await
+            {
+                Ok(Ok(_)) => Dialled::Answered,
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => Dialled::Refused,
+                Ok(Err(e)) => Dialled::Silent(e.to_string()),
+                Err(_) => Dialled::Silent(format!("no answer within {} ms", timeout.as_millis())),
+            }
+        })
+    })
 }
 
 impl Default for RunOptions {
@@ -362,6 +444,10 @@ impl Default for RunOptions {
             known_unsupported: Default::default(),
             api: BTreeSet::new(),
             legacy_ssh: BTreeSet::new(),
+            login_gate: None,
+            device_budget: None,
+            retries: 0,
+            dial: dial_tcp(),
         }
     }
 }
@@ -714,6 +800,11 @@ pub enum RunEvent<'a> {
     Planned(&'a Plan),
     Step(&'a StepResult),
     Log(String),
+    /// The login port did not answer; it is dialled again, this many
+    /// times so far.
+    Retrying {
+        attempt: u32,
+    },
 }
 
 pub trait RunSink: Sync {
@@ -851,6 +942,18 @@ pub async fn collect_device<S: CollectorSession>(
         ..Default::default()
     };
     let session = format!("s-{}", target.host);
+    let deadline = options
+        .device_budget
+        .map(|b| tokio::time::Instant::now() + b);
+
+    // 0. Where retries were asked for, the login port is dialled until it
+    // answers, before any login is sent.
+    if options.retries > 0 && target.via.is_empty() {
+        if let Err(failure) = wait_for_the_port(target, options, deadline, &mut run, sink).await {
+            run.failure = Some(failure);
+            return run;
+        }
+    }
 
     // 1. Which catalog.
     let identified = match &target.os_hint {
@@ -863,13 +966,15 @@ pub async fn collect_device<S: CollectorSession>(
                 probe: String::new(),
                 answer: String::new(),
             }),
-        None => match fingerprint(conn, catalogs, target, auth, options, &mut run).await {
-            Ok(found) => found,
-            Err(failure) => {
-                run.failure = Some(failure);
-                return run;
+        None => {
+            match fingerprint(conn, catalogs, target, auth, options, deadline, &mut run).await {
+                Ok(found) => found,
+                Err(failure) => {
+                    run.failure = Some(failure);
+                    return run;
+                }
             }
-        },
+        }
     };
     let Some(identified) = identified else {
         run.failure = Some("unrecognised".into());
@@ -896,6 +1001,7 @@ pub async fn collect_device<S: CollectorSession>(
             target,
             auth,
             options,
+            deadline,
             &mut run,
         )
         .await
@@ -925,6 +1031,9 @@ pub async fn collect_device<S: CollectorSession>(
             "opened as {session_os}, the form of {} the device is",
             catalog.os
         ));
+    }
+    if out_of_time(deadline, options, "its session opened", &mut run) {
+        return run;
     }
     let opened = match open_by_policy(
         conn,
@@ -1006,6 +1115,10 @@ pub async fn collect_device<S: CollectorSession>(
         }
     }
     for probe in &catalog.caps_probe {
+        if out_of_time(deadline, options, &format!("`{}`", probe.cmd), &mut run) {
+            let _ = conn.close(&session).await;
+            return run;
+        }
         if let Some(g) = &probe.gate {
             if !corelens_catalog::Gate::parse(g)
                 .map(|g| g.eval(&facts))
@@ -1081,7 +1194,7 @@ pub async fn collect_device<S: CollectorSession>(
         let mut steps = steps;
         loop {
             let Err(e) = run_steps(
-                conn, &session, catalog, &steps, &mut run, &mut ran, sink, options,
+                conn, &session, catalog, &steps, &mut run, &mut ran, sink, options, deadline,
             )
             .await
             else {
@@ -1091,9 +1204,14 @@ pub async fn collect_device<S: CollectorSession>(
             // command should not cost the device every command after it:
             // the session is opened again, once, and the rest are asked; the
             // one that timed out is not asked again.
+            // Not when the device's time is spent: the log says so, and
+            // the failure below is what happened to the session.
+            let late = matches!(e, SidecarError::SessionGone)
+                && !reopened
+                && out_of_time(deadline, options, "the session was opened again", &mut run);
             let last = run.results.last();
             let lost = last.is_some_and(|r| r.outcome.status != "timeout");
-            if matches!(e, SidecarError::SessionGone) && !reopened {
+            if matches!(e, SidecarError::SessionGone) && !reopened && !late {
                 reopened = true;
                 let (cmd, why) = last
                     .map(|r| (r.step.cmd.clone(), went_why(&r.outcome)))
@@ -1153,6 +1271,9 @@ pub async fn collect_device<S: CollectorSession>(
             }
             return run;
         }
+        if run.failure.as_deref() == Some("budget") {
+            break;
+        }
         // Anything that fed the vrf table may have named VRFs we did not
         // know, and the configuration AAA servers a step asks about.
         let mut learned = false;
@@ -1195,6 +1316,98 @@ pub async fn collect_device<S: CollectorSession>(
     run
 }
 
+/// Whether the device's time (`RunOptions::device_budget`) is spent. When
+/// it is, the device ends with failure `budget` and the log says what was
+/// not done: `before` names it.
+fn out_of_time(
+    deadline: Option<tokio::time::Instant>,
+    options: &RunOptions,
+    before: &str,
+    run: &mut DeviceRun,
+) -> bool {
+    let Some(deadline) = deadline else {
+        return false;
+    };
+    if tokio::time::Instant::now() < deadline {
+        return false;
+    }
+    run.failure = Some("budget".into());
+    run.log.push(format!(
+        "out of time after {} s, before {before}; what was read before it is kept",
+        options.device_budget.map_or(0, |b| b.as_secs())
+    ));
+    true
+}
+
+/// Dial the device's login port until it answers, up to
+/// `RunOptions::retries` more times, 2 s, 4 s and 6 s apart. Only the port is
+/// dialled, so nothing of a login has been sent when a dial is repeated.
+/// A port that refused, or answered, goes on to the session as before. One
+/// that never answered ends the device with `timeout`, unless telnet may
+/// still be tried after SSH, which the session then does as it always has.
+async fn wait_for_the_port(
+    target: &Target,
+    options: &RunOptions,
+    deadline: Option<tokio::time::Instant>,
+    run: &mut DeviceRun,
+    sink: &dyn RunSink,
+) -> Result<(), String> {
+    let port = if target.transport == Transport::Telnet {
+        telnet_port(target)
+    } else {
+        target.port
+    };
+    let tries = options.retries + 1;
+    let mut attempt = 0u32;
+    loop {
+        let why = match (options.dial)(
+            target.host.clone(),
+            port,
+            Duration::from_millis(options.connect_ms),
+        )
+        .await
+        {
+            Dialled::Answered | Dialled::Refused => {
+                if attempt > 0 {
+                    run.log.push(format!(
+                        "port {port} answered on try {} of {tries}",
+                        attempt + 1
+                    ));
+                }
+                return Ok(());
+            }
+            Dialled::Silent(why) => why,
+        };
+        if attempt >= options.retries {
+            run.log.push(format!(
+                "nothing answered on port {port} in {tries} tries ({why})"
+            ));
+            if target.transport == Transport::SshThenTelnet {
+                return Ok(());
+            }
+            run.log.push("no login was sent to it".into());
+            return Err("timeout".into());
+        }
+        attempt += 1;
+        let wait = Duration::from_secs(2 * u64::from(attempt));
+        // A wait that would outlast the device's time is not begun.
+        if deadline.is_some_and(|d| tokio::time::Instant::now() + wait >= d) {
+            run.log.push(format!(
+                "out of time after {} s, before its port was dialled again; no login was sent to it",
+                options.device_budget.map_or(0, |b| b.as_secs())
+            ));
+            return Err("budget".into());
+        }
+        run.log.push(format!(
+            "nothing answered on port {port} ({why}); trying again in {} s, try {} of {tries}",
+            wait.as_secs(),
+            attempt + 1
+        ));
+        sink.event(RunEvent::Retrying { attempt });
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// Record the key the device presented; first sight only when Corelens had none.
 fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::Reply) {
     if let Some(via) = opened.extra.get("via").and_then(Value::as_array) {
@@ -1226,6 +1439,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
     target: &Target,
     auth: &Auth,
     options: &RunOptions,
+    deadline: Option<tokio::time::Instant>,
     run: &mut DeviceRun,
 ) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
@@ -1258,6 +1472,10 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
         .to_string();
     let mut found = None;
     for probe in probes(catalogs) {
+        if out_of_time(deadline, options, &format!("`{probe}`"), run) {
+            let _ = conn.close(&session).await;
+            return Err("budget".into());
+        }
         let reply = match guarded_run(conn, &session, &probe, "none", &[], options.probe_ms).await {
             Ok(r) => r,
             Err(e) => {
@@ -1292,10 +1510,15 @@ async fn run_steps<S: CollectorSession>(
     ran: &mut BTreeSet<String>,
     sink: &dyn RunSink,
     options: &RunOptions,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<(), SidecarError> {
     let has_contexts = catalog.session.contexts.is_some() && !run.contexts.is_empty();
     let mut current: Option<String> = None; // None = system
     for step in steps {
+        // Out of time: nothing more is asked, and what was read stands.
+        if out_of_time(deadline, options, &format!("`{}`", step.cmd), run) {
+            break;
+        }
         // Where this step runs: a named VDOM/context/vsys, the global scope, or the system prompt.
         let wanted: Option<String> = match (&step.context, &step.scope) {
             (Some((kind, name)), _)

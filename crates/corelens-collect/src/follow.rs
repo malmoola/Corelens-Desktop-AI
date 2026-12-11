@@ -142,6 +142,14 @@ impl Frontier {
 
     /// The next device to collect and its hop, until the device limit.
     pub fn next_device(&mut self) -> Option<(String, u32)> {
+        self.next_device_where(|_| true)
+    }
+
+    /// The first device in the queue that `ok` accepts, taken out of it,
+    /// and its hop, until the device limit; the ones before it keep their
+    /// places. `None` when none is accepted now, and the queue is left
+    /// as it was.
+    pub fn next_device_where(&mut self, mut ok: impl FnMut(&str) -> bool) -> Option<(String, u32)> {
         if self.limits.max_devices > 0 && self.taken >= self.limits.max_devices {
             while let Some((host, _)) = self.queue.pop_front() {
                 self.cut_short = true;
@@ -155,7 +163,8 @@ impl Frontier {
             }
             return None;
         }
-        let next = self.queue.pop_front()?;
+        let at = self.queue.iter().position(|(host, _)| ok(host))?;
+        let next = self.queue.remove(at)?;
         self.taken += 1;
         Some(next)
     }
@@ -285,6 +294,78 @@ impl Frontier {
                     .push((name.clone(), "no address to reach it on".into()));
             }
         }
+    }
+}
+
+/// The devices a run has a session on right now, as the device itself or
+/// as a device a session goes through. A device carries at most one of a
+/// run's sessions at a time: two addresses of one switch are not logged in
+/// to together, and the devices found by one parent are reached through it
+/// one after another, so a run never takes two of a device's login lines
+/// or trips its login-rate protection.
+///
+/// A device is known by the address it is dialled on and, where a
+/// neighbour said what it is called, by that name without its domain and
+/// case: two addresses a neighbour named alike are taken for one device.
+/// Two devices left with one default name are then taken in turn as well,
+/// which costs time, never a session too many.
+#[derive(Debug, Default)]
+pub struct InFlight {
+    held: BTreeSet<String>,
+}
+
+/// What one device's sessions occupy while it is collected.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hold(BTreeSet<String>);
+
+impl InFlight {
+    /// What a session to `host` occupies: the device, by its address and
+    /// the name a neighbour gave it (`said_name`), and each device in `via`
+    /// that it goes through.
+    pub fn hold_for(host: &str, said_name: Option<&str>, via: &[String]) -> Hold {
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        keys.insert(format!("address:{}", host.trim()));
+        if let Some(name) = said_name
+            .map(|n| {
+                n.trim()
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+            })
+            .filter(|n| !n.is_empty())
+        {
+            keys.insert(format!("name:{name}"));
+        }
+        for v in via {
+            keys.insert(format!("address:{}", v.trim()));
+        }
+        Hold(keys)
+    }
+
+    /// Whether a session holding `hold` can start now: nothing it occupies
+    /// is occupied already.
+    pub fn is_free(&self, hold: &Hold) -> bool {
+        hold.0.is_disjoint(&self.held)
+    }
+
+    /// Mark what `hold` occupies as occupied; the hold is what `release`
+    /// takes back when the device is done.
+    pub fn take(&mut self, hold: Hold) -> Hold {
+        self.held.extend(hold.0.iter().cloned());
+        hold
+    }
+
+    /// The device is done: what it occupied is free again.
+    pub fn release(&mut self, hold: &Hold) {
+        for k in &hold.0 {
+            self.held.remove(k);
+        }
+    }
+
+    /// Whether nothing is occupied.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 }
 
