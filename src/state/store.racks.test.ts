@@ -90,7 +90,7 @@ describe('filling heights from the imported templates', () => {
       past: [],
     }));
     const said = useStore.getState().fillHeightsFromTemplates();
-    expect(said).toEqual({ filled: 2, unmatched: [{ label: 'CORE', model: 'ZZ-9000' }], noModel: 1 });
+    expect(said).toEqual({ filled: 2, unmatched: [{ label: 'CORE', model: 'ZZ-9000' }], noModel: 1, blocked: [] });
     expect(useStore.getState().past).toHaveLength(1);
     expect(data('a')).toMatchObject({ rackUnits: 1, rackDepth: 'full', airflow: 'front-to-back', vendor: 'Example Networks', model: 'EX-48P-R' });
     expect(data('b')).toMatchObject({ rackUnits: 2, model: 'ex 96p r' });
@@ -110,5 +110,27 @@ describe('filling heights from the imported templates', () => {
     useStore.setState((st) => ({ doc: { ...st.doc, deviceTemplates: [] }, past: [] }));
     expect(useStore.getState().fillHeightsFromTemplates()).toMatchObject({ filled: 0 });
     expect(useStore.getState().past).toHaveLength(0);
+  });
+
+  it('leaves a device already given a U unfilled where the template\'s height would not fit there', () => {
+    // A sheet that gives a rack and a U but no height places a device that
+    // has no height yet. A 2U template at U9 would reach U10, which NEIGH holds.
+    const at = (id: string, label: string, rackU: number, over: Record<string, unknown>) =>
+      ({ id, type: 'device', position: { x: 0, y: 0 }, data: { label, deviceType: 'switch', tags: [], addresses: [], rack: 'Rack A', rackU, ...over } }) as never;
+    useStore.setState((st) => ({
+      doc: {
+        ...st.doc,
+        racks: [{ id: 'r', name: 'Rack A', units: 12 }] as never,
+        deviceTemplates: [template('nb-96', 'EX Series 96P', 'EX-96P-R', 2)],
+        pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [at('n', 'NEIGH', 10, { rackUnits: 1 }), at('y', 'TIGHT', 9, { model: 'EX-96P-R' }), at('z', 'ROOMY', 3, { model: 'EX-96P-R' }), at('w', 'TOP', 12, { model: 'EX-96P-R' })] } : p)),
+      },
+      past: [],
+    }));
+    const said = useStore.getState().fillHeightsFromTemplates();
+    expect(said.filled).toBe(1);
+    expect(said.blocked.map((b) => b.label)).toEqual(['TIGHT', 'TOP']);
+    expect(data('y').rackUnits).toBeUndefined();
+    expect(data('w').rackUnits).toBeUndefined();
+    expect(data('z').rackUnits).toBe(2);
   });
 });
