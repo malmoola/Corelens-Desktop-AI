@@ -1812,6 +1812,7 @@ async fn a_device_is_reached_through_another_and_a_hop_that_fails_falls_back_to_
             port: 22,
             known_host_key: None,
             hop_command: hop_command("cisco_ios", "reader", "198.51.100.40").unwrap(),
+            jump_login: None,
         }],
     };
     let mut sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
@@ -1863,6 +1864,69 @@ async fn a_device_is_reached_through_another_and_a_hop_that_fails_falls_back_to_
         "{:?}",
         run.log
     );
+}
+
+/// The sidecar opens no tunnel: a session behind a jump server is answered
+/// `unsupported` without being asked of it, and the jump server's login
+/// never reaches it. The sidecar answers the next session as before.
+#[tokio::test]
+async fn the_sidecar_is_never_asked_to_go_through_a_jump_server() {
+    use corelens_collect::run::ViaHop;
+    let mut sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
+    let jump = ViaHop::jump_server(
+        "192.0.2.5",
+        22,
+        None,
+        Auth {
+            username: "jumper".into(),
+            password: "jump-fixture".into(),
+            enable: None,
+            private_key: None,
+        },
+    );
+    let spec = json!({});
+    let refused = sidecar
+        .open(
+            "behind",
+            "198.51.100.40",
+            22,
+            "cisco_ios",
+            &auth(),
+            &spec,
+            5000,
+            5000,
+            None,
+            "ssh",
+            &[jump],
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status, "unsupported", "{:?}", refused.error);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Rust session engine")),
+        "{:?}",
+        refused.error
+    );
+    let opened = sidecar
+        .open(
+            "direct",
+            "192.0.2.1",
+            22,
+            "cisco_ios",
+            &auth(),
+            &spec,
+            5000,
+            5000,
+            None,
+            "ssh",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(opened.status, "ok", "{:?}", opened.error);
 }
 
 #[test]

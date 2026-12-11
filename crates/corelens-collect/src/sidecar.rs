@@ -64,6 +64,10 @@ fn said(stderr: &str) -> String {
 
 /// How much of the interpreter's error output is kept to explain a start
 /// that failed: its last lines, each cut short.
+/// Why the sidecar answers no session behind a jump server.
+pub const JUMP_SERVER_UNSUPPORTED: &str =
+    "a device behind a jump server is reached by the Rust session engine only; the Python sidecar opens no SSH tunnel";
+
 const STDERR_LINES: usize = 20;
 const STDERR_LINE_CHARS: usize = 300;
 
@@ -341,6 +345,17 @@ impl Sidecar {
         transport: &str,
         via: &[ViaHop],
     ) -> Result<Reply, SidecarError> {
+        // The sidecar opens no SSH tunnel: a session behind a jump server
+        // is never asked of it, and the jump server's login never sent.
+        if via.iter().any(ViaHop::is_jump_server) {
+            return Ok(Reply {
+                id: Value::Null,
+                status: "unsupported".into(),
+                session: Some(session.into()),
+                error: Some(JUMP_SERVER_UNSUPPORTED.into()),
+                ..Default::default()
+            });
+        }
         let mut body = json!({
             "op": "open", "session": session, "host": host, "port": port, "os": os,
             "auth": auth, "session_spec": session_spec,

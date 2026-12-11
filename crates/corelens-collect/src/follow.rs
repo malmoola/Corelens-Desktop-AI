@@ -54,6 +54,68 @@ pub fn parse_subnet(text: &str) -> Result<(IpAddr, u8), String> {
     Ok((addr, len))
 }
 
+/// The devices a run reaches through its jump server: subnets, and
+/// addresses or host names, as the person gave them. None given is every
+/// device of the run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JumpReach {
+    subnets: Vec<(IpAddr, u8)>,
+    /// Addresses and names, lower case.
+    hosts: BTreeSet<String>,
+}
+
+impl JumpReach {
+    /// Subnets (`198.51.100.0/24`), addresses and host names, separated by
+    /// commas, semicolons or white space. Anything else is refused with
+    /// its reason, before a run starts.
+    pub fn parse(text: &str) -> Result<JumpReach, String> {
+        let mut reach = JumpReach::default();
+        for word in text
+            .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+        {
+            if word.contains('/') {
+                reach.subnets.push(parse_subnet(word)?);
+            } else if let Ok(ip) = word.parse::<IpAddr>() {
+                reach.hosts.insert(ip.to_string());
+            } else if is_host_name(word) {
+                reach.hosts.insert(word.to_ascii_lowercase());
+            } else {
+                return Err(format!("{word} is not a subnet, an address or a host name"));
+            }
+        }
+        Ok(reach)
+    }
+
+    /// Whether `host` (an address or a name) is reached through the jump server.
+    pub fn covers(&self, host: &str) -> bool {
+        if self.subnets.is_empty() && self.hosts.is_empty() {
+            return true;
+        }
+        match host.parse::<IpAddr>() {
+            Ok(ip) => {
+                self.hosts.contains(&ip.to_string()) || self.subnets.iter().any(|s| inside(ip, *s))
+            }
+            Err(_) => self.hosts.contains(&host.to_ascii_lowercase()),
+        }
+    }
+}
+
+/// A DNS name: letters, digits, hyphens and dots, no label starting or
+/// ending with a hyphen, and not only digits and dots (an address that did
+/// not parse is not a name).
+fn is_host_name(word: &str) -> bool {
+    word.len() <= 253
+        && !word.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && word.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
 fn inside(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
     match (ip, net) {
         (IpAddr::V4(a), IpAddr::V4(n)) => {
@@ -570,6 +632,39 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A jump server's reach: every device when nothing is named; else the
+    /// subnets and the addresses or names given, and nothing else.
+    #[test]
+    fn a_jump_server_reaches_what_it_was_given_and_nothing_else() {
+        let every = JumpReach::parse("  ").unwrap();
+        assert!(every.covers("192.0.2.1") && every.covers("core-1.example.test"));
+
+        let some =
+            JumpReach::parse("198.51.100.0/24, 192.0.2.7;edge-1.example.test\n2001:db8::/32")
+                .unwrap();
+        for host in [
+            "198.51.100.1",
+            "198.51.100.254",
+            "192.0.2.7",
+            "EDGE-1.example.test",
+            "2001:db8::5",
+        ] {
+            assert!(some.covers(host), "{host}");
+        }
+        for host in [
+            "198.51.101.1",
+            "192.0.2.8",
+            "edge-2.example.test",
+            "2001:db9::5",
+        ] {
+            assert!(!some.covers(host), "{host}");
+        }
+
+        for bad in ["198.51.100.0/33", "192.0.2.300", "a b/24", "-x"] {
+            assert!(JumpReach::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     fn limits(hops: u32, devices: usize, subnet: Option<&str>) -> Limits {
         Limits {

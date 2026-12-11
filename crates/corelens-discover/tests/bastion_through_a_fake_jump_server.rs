@@ -94,16 +94,12 @@ impl server::Handler for JumpServer {
             .tunnels
             .push(format!("{host_to_connect}:{port_to_connect}"));
         if host_to_connect != FAR || port_to_connect != 22 {
-            reply
-                .reject(russh::ChannelOpenFailure::ConnectFailed)
-                .await;
+            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         }
         let Ok(mut far) = tokio::net::TcpStream::connect(("127.0.0.1", self.device_port)).await
         else {
-            reply
-                .reject(russh::ChannelOpenFailure::ConnectFailed)
-                .await;
+            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
         reply.accept().await;

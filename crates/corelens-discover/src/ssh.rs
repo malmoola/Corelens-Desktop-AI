@@ -752,6 +752,7 @@ impl Device {
     /// closed for being quiet — a person leaves a session open while they
     /// think — and asks for the terminal type a terminal emulator draws, as
     /// [`Shell::open`] does.
+    #[allow(clippy::too_many_arguments)] // one connection, every part of it
     async fn connect_as(
         host: &str,
         credentials: &Credentials,
@@ -2202,7 +2203,11 @@ async fn open_tunnel(
         Ok(Err(SshError::AuthFailed { .. })) => {
             return Err(hop("the jump server refused its own login".into()))
         }
-        Ok(Err(e)) => return Err(hop(format!("the jump server's login did not complete: {e}"))),
+        Ok(Err(e)) => {
+            return Err(hop(format!(
+                "the jump server's login did not complete: {e}"
+            )))
+        }
         Ok(Ok(())) => {}
     }
     let tunnel = match timeout(

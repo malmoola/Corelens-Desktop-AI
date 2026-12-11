@@ -508,6 +508,7 @@ async fn a_silent_port_is_tried_again_and_a_login_is_sent_once() {
                 port: 22,
                 known_host_key: None,
                 hop_command: "ssh -l reader 192.0.2.36".into(),
+                jump_login: None,
             }],
             ..target("192.0.2.36")
         },
