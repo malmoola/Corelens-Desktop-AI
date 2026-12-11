@@ -337,6 +337,9 @@ export function CrawlPanel({
   const jumpServer = legacyOffered && jumpOn
     ? { host: jumpHost.trim(), port: jumpPort, credentialId: jumpCredentialId ?? '', reach: jumpReach.trim() }
     : undefined;
+  // A jump server ticked without its address or its own login cannot be
+  // used, so the run does not start until both are given.
+  const jumpIncomplete = !!jumpServer && (!jumpServer.host || !jumpServer.credentialId);
   // Silent devices — the ones that announce nothing — are drawn only when
   // asked for. A flat /24 can hold two hundred, and drawing them all buries
   // the topology the diagram exists to show.
@@ -1117,6 +1120,9 @@ export function CrawlPanel({
                 />
               </label>
               <p className="cv-help">{t('discover.jumpServerHelp')}</p>
+              {jumpIncomplete && (
+                <p className="cv-help" data-hint="jump-incomplete">{t('discover.jumpServerIncomplete')}</p>
+              )}
               {jumpCredentialId && jumpCredentialId === credentialId && (
                 <p className="cv-help" data-hint="jump-same-login">{t('discover.jumpServerSameLogin')}</p>
               )}
@@ -1510,7 +1516,7 @@ export function CrawlPanel({
           </button>
         ) : (
           <button type="button" className="cv-btn cv-btn-start" data-region="crawl-start" onClick={() => void start()}
-            disabled={!seed.trim() || (!credentialId && (!username || !password))}>
+            disabled={!seed.trim() || (!credentialId && (!username || !password)) || jumpIncomplete}>
             Discover
           </button>
         )}

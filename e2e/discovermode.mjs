@@ -45,6 +45,10 @@ await page.addInitScript(({ p }) => {
       // unless the harness turns it on.
       if (cmd === "session_engine_switch") { const on = localStorage.getItem("harness.switch") === "on"; return Promise.resolve({ on, setting: on, variable: null }); }
       if (cmd === "start_collection") return Promise.resolve(`col-${next++}`);
+      // One saved SSH login, and the vault open, only once the harness asks
+      // for them: the jump server's own login is chosen from it.
+      if (cmd === "vault_status" && localStorage.getItem("harness.jumpLogin") === "on") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 });
+      if (cmd === "list_credentials" && localStorage.getItem("harness.jumpLogin") === "on") return Promise.resolve([{ id: "cred-ssh-jump", label: "Jump login", kind: "ssh", username: "jumper", detail: "", hasSecondSecret: false }]);
       if (cmd === "list_collection_runs" || cmd === "list_crawl_runs" || cmd === "list_credentials") return Promise.resolve([]);
       // The sweep's subnet list asks what a subnet holds; an array back is not an answer.
       if (cmd === "describe_subnet") return Promise.resolve({ network: "192.0.2.0", broadcast: "192.0.2.255", prefix: 24, hosts: 254 });
@@ -317,26 +321,34 @@ await openDiscover();
     // login a saved one of its own.
     const jumpRegion = page.locator('[data-region="jump-server"]');
     check("with the switch on, a jump server is offered, off by default", (await jumpRegion.count()) === 1 && !(await jumpRegion.locator('input[type="checkbox"]').isChecked()));
+    await st(() => localStorage.setItem("harness.jumpLogin", "on"));
     await jumpRegion.locator('input[type="checkbox"]').check();
     await settle(page);
+    const discoverButton = form.locator(".cv-discover-run button", { hasText: /^Discover$/ });
+    check("ticked with no address and no login, Discover waits and says what is missing", (await discoverButton.isDisabled()) && (await jumpRegion.locator('[data-hint="jump-incomplete"]').count()) === 1);
     await jumpRegion.locator("label", { hasText: /^Jump server/ }).locator("input").fill("192.0.2.5");
     await jumpRegion.locator("label", { hasText: "Devices reached through it" }).locator("input").fill("198.51.100.0/24");
+    await settle(page);
+    check("with an address but still no login of its own, Discover still waits", await discoverButton.isDisabled());
     check("it says nothing is typed on it and each device's own key is checked", /Nothing is typed on the jump server/.test(await jumpRegion.textContent()) && /own host key is checked/.test(await jumpRegion.textContent()));
     check("its login is chosen from the saved logins, apart from the devices'", (await jumpRegion.locator("select").count()) === 1);
+    await jumpRegion.locator("select").selectOption("cred-ssh-jump");
+    await settle(page);
+    check("with its login chosen, Discover can start and the hint is gone", !(await discoverButton.isDisabled()) && (await jumpRegion.locator('[data-hint="jump-incomplete"]').count()) === 0);
     const before = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
     await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
     await settle(page);
     const starts = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
     input = starts[starts.length - 1]?.args.input ?? null;
     check("Discover sends the run engine with its collection", starts.length === before + 1 && input?.planOnly === false && input?.sessionEngineOverride === "rust", JSON.stringify(input));
-    check("and the jump server: its address, port and reach, its login by id only", input?.jumpServer?.host === "192.0.2.5" && input?.jumpServer?.port === 22 && input?.jumpServer?.reach === "198.51.100.0/24" && typeof input?.jumpServer?.credentialId === "string" && !("password" in (input?.jumpServer ?? {})), JSON.stringify(input?.jumpServer));
+    check("and the jump server: its address, port and reach, its login by id only", input?.jumpServer?.host === "192.0.2.5" && input?.jumpServer?.port === 22 && input?.jumpServer?.reach === "198.51.100.0/24" && input?.jumpServer?.credentialId === "cred-ssh-jump" && !("password" in (input?.jumpServer ?? {})), JSON.stringify(input?.jumpServer));
     check("and the addresses allowed the older SSH algorithms", JSON.stringify(input?.legacySshHosts) === JSON.stringify(["192.0.2.12", "192.0.2.13"]), JSON.stringify(input?.legacySshHosts));
     check("the run engine is not saved with the scan settings", await page.evaluate(() => !window.__calls.some((c) => c.cmd === "set_setting" && /^(rust|sidecar)$/.test(String(c.args.value)))));
   }
 }
 await openDiscover();
 check("opened again, the session engine for the run is back to as in Settings", (await page.locator('[data-field="run-session-engine"]').inputValue().catch(() => "")) === "settings");
-await st(() => localStorage.removeItem("harness.switch"));
+await st(() => { localStorage.removeItem("harness.switch"); localStorage.removeItem("harness.jumpLogin"); });
 await openDiscover();
 check("with the switch off again, no run engine and no older SSH field", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
 check("and no jump server", (await page.locator('[data-region="jump-server"]').count()) === 0);

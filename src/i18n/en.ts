@@ -812,6 +812,7 @@ export const en = {
   'discover.jumpServerReach': 'Devices reached through it',
   'discover.jumpServerReachPlaceholder': 'Subnets, addresses or names; empty for every device',
   'discover.jumpServerHelp': 'Corelens logs in to the jump server with its own login, checking its host key first, and asks it for an SSH tunnel to each device. Nothing is typed on the jump server. Each device\'s own host key is checked through the tunnel before its login is sent. A device the jump server cannot reach is not tried from this machine instead. Only the Rust session engine opens the tunnel, so these devices go through it whatever their OS\'s engine.',
+  'discover.jumpServerIncomplete': 'Give the jump server\'s address and choose its own saved login before Discover can start.',
   'discover.jumpServerSameLogin': 'The jump server and the devices use the same saved login. That works if one account is valid on both; the jump server\'s login is otherwise never offered to a device.',
   'discover.legacySsh': 'Older SSH algorithms for these devices only',
   'discover.legacySshPlaceholder': 'Addresses, separated by commas or spaces',
