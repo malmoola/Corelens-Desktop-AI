@@ -5,7 +5,9 @@ import { parsePortList, sweepCsv } from '../lib/sweepCsv';
 import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
 import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type SweepHit } from '../lib/ipc';
-import { sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSummary, watchSweepRuns } from '../lib/sweepRun';
+import {
+  newSweepTable, sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSummary, sweepTable, updateSweepTable, watchSweepRuns,
+} from '../lib/sweepRun';
 import { useKept } from '../lib/keptState';
 import { makeDeviceNode } from './Canvas';
 import { SubnetList } from './SubnetList';
@@ -82,8 +84,11 @@ export function DiscoverPanel() {
   }, []);
 
   const start = async () => {
+    newSweepTable();
     setHits([]);
     setSummary(null);
+    setGatewayNote(null);
+    setSnmpNote(null);
     sweepSeen.set(new Set());
     setRunning(true);
     try {
@@ -102,6 +107,9 @@ export function DiscoverPanel() {
     try {
       const r = await ipc.readNmapXml(await file.text());
       sweepSeen.set(new Set(r.hosts.map((h) => h.ip)));
+      newSweepTable();
+      setGatewayNote(null);
+      setSnmpNote(null);
       setHits(r.hosts.map((h) => ({ ...h, picked: true })));
       setSummary(`${t('plural.host', { count: r.hosts.length })} up in ${file.name}${r.scanned ? ` (of ${r.scanned} scanned)` : ''}`);
     } catch (err) {
@@ -138,18 +146,22 @@ export function DiscoverPanel() {
     setGatewayBusy(true);
     setGatewayNote(null);
     setProblem(null);
+    // The answer belongs to the rows as they are now, not to a table a later
+    // sweep or another project has put in their place.
+    const table = sweepTable.get();
     void ipc
       .readGatewayArp(gateway, gatewayCred)
       .then((entries) => {
         const byIp = new Map(entries.map((e) => [e.ip, e]));
-        const filled = hits.filter((h) => !h.mac && byIp.has(h.ip)).length;
-        setHits((prev) =>
+        const filled = sweepHits.get().filter((h) => !h.mac && byIp.has(h.ip)).length;
+        const ours = updateSweepTable(table, (prev) =>
           prev.map((h) => {
             const e = byIp.get(h.ip);
             if (!e || h.mac) return h;
             return { ...h, mac: e.mac, vendor: h.vendor ?? e.vendor, macFromGateway: gateway };
           }),
         );
+        if (!ours) return;
         setGatewayNote(
           `Read ${t('plural.entry', { count: entries.length })} from ${gateway}'s ARP table; ` +
             `filled ${t('plural.macAddress', { count: filled })} this machine could not see.`,
@@ -168,10 +180,11 @@ export function DiscoverPanel() {
     setSnmpNote(null);
     setProblem(null);
     const asked = snmpHosts.length;
+    const table = sweepTable.get();
     void ipc
       .identifySweepHosts(snmpHosts, gatewayCred)
       .then((r) => {
-        setHits((prev) => withSnmp(prev, r.identified));
+        if (!updateSweepTable(table, (prev) => withSnmp(prev, r.identified))) return;
         setSnmpNote(t('sweep.snmpSummary', {
           hosts: t('plural.host', { count: asked }),
           identified: r.identified.length,

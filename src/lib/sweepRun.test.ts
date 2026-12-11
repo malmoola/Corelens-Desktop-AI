@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ipc, type SweepEvent } from './ipc';
 import { projectLeft } from './projectLeft';
-import { flushSweepRows, sweepHits, sweepProgress, sweepRunning, sweepSummary, watchSweepRuns } from './sweepRun';
+import {
+  flushSweepRows, sweepHits, sweepProgress, sweepRunning, sweepSummary, sweepTable, updateSweepTable, watchSweepRuns,
+} from './sweepRun';
 
 let speak: (e: unknown) => void = () => undefined;
 function backend() {
@@ -111,5 +113,43 @@ describe('rows arriving in a burst', () => {
     speak({ kind: 'started', total: 254 });
     nextFrame();
     expect(sweepHits.get()).toEqual([]);
+  });
+});
+
+describe('an answer about a table\'s hosts', () => {
+  const snmp = { name: 'LAB-SW-01', vendor: null, model: null, serial: null, class: 'switch' as const };
+  const identified = (prev: ReturnType<typeof sweepHits.get>) => prev.map((h) => ({ ...h, snmp }));
+
+  it('is written into the table it was asked of', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.50'));
+    speak({ kind: 'finished', alive: 1, scanned: 254, cancelled: false });
+    const asked = sweepTable.get();
+    expect(updateSweepTable(asked, identified)).toBe(true);
+    expect(sweepHits.get()[0]?.snmp).toEqual(snmp);
+  });
+
+  it('is not written into the next sweep\'s rows for the same addresses', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.51'));
+    speak({ kind: 'finished', alive: 1, scanned: 254, cancelled: false });
+    const asked = sweepTable.get();
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.51'));
+    speak({ kind: 'finished', alive: 1, scanned: 254, cancelled: false });
+    expect(updateSweepTable(asked, identified)).toBe(false);
+    expect(sweepHits.get()[0]?.snmp, 'an answer about the last sweep\'s host was put on this one').toBeUndefined();
+  });
+
+  it('is not written into another project\'s table', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.52'));
+    speak({ kind: 'finished', alive: 1, scanned: 254, cancelled: false });
+    const asked = sweepTable.get();
+    projectLeft();
+    sweepHits.set([{ ip: '192.0.2.52', rttMs: 1, hostname: null, nameSource: null, mac: null, vendor: null, ports: [],
+      serial: null, product: null, webServer: null, webTitle: null, picked: true }]);
+    expect(updateSweepTable(asked, identified)).toBe(false);
+    expect(sweepHits.get()[0]?.snmp, 'an answer from the closed project was put on this one').toBeUndefined();
   });
 });
