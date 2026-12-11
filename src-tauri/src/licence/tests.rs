@@ -1069,6 +1069,10 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/grounded.rs", include_str!("../ai/grounded.rs")),
         ("asbuilt.rs", include_str!("../asbuilt.rs")),
         ("query.rs", include_str!("../query.rs")),
+        (
+            "endpoint_history.rs",
+            include_str!("../endpoint_history.rs"),
+        ),
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
         (
@@ -1247,6 +1251,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("asbuilt.rs", "pub fn asbuilt_data("),
         // A question asked of a run reads what the run already holds.
         ("query.rs", "pub fn query_run("),
+        // Endpoint history reads what the kept runs already hold.
+        ("endpoint_history.rs", "pub fn endpoint_history("),
+        ("endpoint_history.rs", "pub fn unused_ports("),
         ("query.rs", "pub(crate) fn ask_tool("),
         // Intent checks judge what a run already holds; a draft is only
         // dropped here, never written.

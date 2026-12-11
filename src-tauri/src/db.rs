@@ -2417,7 +2417,7 @@ pub fn all_settings(
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 31] = [
+pub const PROJECT_KEYS: [&str; 32] = [
     // Shadow mode — both parsers on every collection in this project.
     "collectorShadow",
     // Where this customer's work is written.
@@ -2470,6 +2470,9 @@ pub const PROJECT_KEYS: [&str; 31] = [
     // project starts without them.
     "linkDescriptionPattern",
     "manualLinks",
+    // The devices that belong on this estate's network, by MAC or maker
+    // prefix: another customer's network has its own.
+    "knownEndpoints",
 ];
 
 /// Whether a key belongs to a project rather than to this computer.

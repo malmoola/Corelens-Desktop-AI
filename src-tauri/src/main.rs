@@ -40,6 +40,7 @@ mod device_ledger;
 mod diagnose;
 mod discovery;
 mod edition;
+mod endpoint_history;
 mod folder_access;
 mod incident;
 mod intent;
@@ -702,6 +703,8 @@ fn main() {
             incident::incident_report,
             incident::incident_summary,
             query::query_run,
+            endpoint_history::endpoint_history,
+            endpoint_history::unused_ports,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

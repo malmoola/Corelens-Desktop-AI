@@ -1996,7 +1996,17 @@ pub fn topology_input(
     conn: &Connection,
     run_id: &str,
 ) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
-    run_input(conn, run_id, false)
+    run_input(conn, run_id, false, None)
+}
+
+/// `topology_input` with only `tables` read: what a question across many
+/// runs needs, without each run's whole set of tables.
+pub fn tables_input(
+    conn: &Connection,
+    run_id: &str,
+    tables: &[&str],
+) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
+    run_input(conn, run_id, false, Some(tables))
 }
 
 /// `topology_input` with each row's hash kept beside its extra
@@ -2006,13 +2016,14 @@ pub fn query_input(
     conn: &Connection,
     run_id: &str,
 ) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
-    run_input(conn, run_id, true)
+    run_input(conn, run_id, true, None)
 }
 
 fn run_input(
     conn: &Connection,
     run_id: &str,
     keep_hash: bool,
+    only: Option<&[&str]>,
 ) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
     let mut out = Vec::new();
     for d in list_devices(conn, run_id)? {
@@ -2021,6 +2032,9 @@ fn run_input(
         }
         let mut tables = std::collections::BTreeMap::new();
         for (table, _) in TABLES {
+            if only.is_some_and(|o| !o.contains(table)) {
+                continue;
+            }
             let rows: Vec<corelens_topology::Row> =
                 read_table(conn, run_id, table, Some(&d.device_id))?
                     .into_iter()
