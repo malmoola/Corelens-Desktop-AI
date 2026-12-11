@@ -15,6 +15,7 @@ import { parse as parseYaml } from 'yaml';
 
 import type { Airflow } from './rack';
 import type { FurnitureKind } from './rackFurniture';
+import type { DeviceNodeData } from '../types/domain';
 
 export interface DeviceTemplate {
   id: string;
@@ -179,4 +180,84 @@ export function deviceFieldsFrom(t: DeviceTemplate): { rackUnits: number; rackDe
   };
   for (const k of Object.keys(out) as (keyof typeof out)[]) if (out[k] === undefined) delete out[k];
   return out;
+}
+
+/** A name as the matcher compares it: lower case, letters and digits only. */
+const matchKey = (s: string | undefined | null): string => (s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * The one template a device's model names, or null.
+ *
+ * The part number first, then the model, each also with the maker in front
+ * (a neighbour reports `cisco WS-C2960X-24TS-L`). Case and punctuation are
+ * ignored and nothing else: a model that is only close to a template's
+ * matches nothing, and so does one two templates answer to, because a
+ * height taken from the wrong template puts a box where it does not fit.
+ */
+export function matchTemplate(model: string | undefined | null, templates: readonly DeviceTemplate[]): DeviceTemplate | null {
+  const want = matchKey(model);
+  if (!want) return null;
+  const level = (field: (t: DeviceTemplate) => string | undefined): DeviceTemplate[] | null => {
+    const found = new Map<string, DeviceTemplate>();
+    for (const t of templates) {
+      const own = matchKey(field(t));
+      if (!own) continue;
+      if (want === own || want === matchKey(t.manufacturer) + own) found.set(t.id, t);
+    }
+    return found.size > 0 ? [...found.values()] : null;
+  };
+  const hits = level((t) => t.partNumber) ?? level((t) => t.model);
+  return hits && hits.length === 1 ? hits[0]! : null;
+}
+
+/** The rack fields a matched template gives a device: only what the device
+ *  does not already say, and never its model, which is what the device
+ *  itself reported and what a later crawl compares against. */
+function fillFrom(t: DeviceTemplate, d: DeviceNodeData): Partial<DeviceNodeData> {
+  const fields: Partial<ReturnType<typeof deviceFieldsFrom>> = deviceFieldsFrom(t);
+  delete fields.model;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    const had = (d as unknown as Record<string, unknown>)[k];
+    if (had === undefined || had === '') out[k] = v;
+  }
+  return out as Partial<DeviceNodeData>;
+}
+
+export interface TemplateFill {
+  /** What each matched device is given, by id. */
+  patches: Map<string, Partial<DeviceNodeData>>;
+  matched: { id: string; label: string; template: string }[];
+  /** Devices without a height whose model no template names. */
+  unmatched: { id: string; label: string; model: string }[];
+  /** Devices without a height that name no model at all. */
+  noModel: number;
+}
+
+/**
+ * Heights for the devices that have none, from the templates their models
+ * name. A device that already has a height keeps it and everything else it
+ * has; a device drawn on several pages is one device.
+ */
+export function planTemplateFill(devices: readonly { id: string; data: DeviceNodeData }[], templates: readonly DeviceTemplate[]): TemplateFill {
+  const plan: TemplateFill = { patches: new Map(), matched: [], unmatched: [], noModel: 0 };
+  const seen = new Set<string>();
+  for (const { id, data } of devices) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (data.rackUnits !== undefined) continue;
+    const model = data.model?.trim();
+    if (!model) {
+      plan.noModel += 1;
+      continue;
+    }
+    const t = matchTemplate(model, templates);
+    if (!t) {
+      plan.unmatched.push({ id, label: data.label, model });
+      continue;
+    }
+    plan.patches.set(id, fillFrom(t, data));
+    plan.matched.push({ id, label: data.label, template: t.name });
+  }
+  return plan;
 }

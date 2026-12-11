@@ -171,6 +171,10 @@ export interface BuiltTopology {
   updated: { id: string; data: Partial<DeviceNodeData> }[];
   /** Adjacencies dropped because one end was filtered out. */
   danglingLinks: number;
+  /** Where each device this crawl reached says it is, by node id, new or
+   *  already drawn: free text as typed on the device. Not written to any
+   *  node; the review offers it, unticked. */
+  locations: { id: string; location: string }[];
 }
 
 /**
@@ -394,6 +398,8 @@ interface Entry {
   inventory?: DeviceInventory;
   /** Its PTR name. */
   dnsName?: string | null;
+  /** Where it says it is, as typed on it. */
+  location?: string | null;
   /** The part it plays, and why that was decided. */
   role?: InferredRole;
   /** How it was reached, in words an operator reads. */
@@ -546,6 +552,7 @@ export function buildTopology(
       stack: d.stack,
       inventory: inventoryOf(d, opts.collectedAt ?? Date.now()),
       dnsName: d.dnsName,
+      location: d.location?.trim() || null,
       evidence: d.evidence,
       via:
         d.reachedBy === 'ssh'
@@ -828,6 +835,7 @@ export function buildTopology(
   const nodes: TopoNode[] = [];
   const edgesFromAttached: TopoEdge[] = [];
   const updated: { id: string; data: Partial<DeviceNodeData> }[] = [];
+  const locations: { id: string; location: string }[] = [];
   for (const [depth, row] of [...byDepth.entries()].sort((a, b) => a[0] - b[0])) {
     row.sort((a, b) => a.name.localeCompare(b.name));
     // Each row centred against the widest, so the diagram reads as a tree
@@ -853,6 +861,7 @@ export function buildTopology(
           byName(findDrawn([identity(e.name, '')]), e));
       if (seen) {
         nodeFor.set(e.key, seen);
+        if (e.location) locations.push({ id: seen, location: e.location });
         // Only what a crawl can newly establish. The label is left alone: a
         // name someone corrected by hand should not be overwritten by the one
         // a neighbour advertises.
@@ -906,6 +915,7 @@ export function buildTopology(
       }
       const id = uid();
       nodeFor.set(e.key, id);
+      if (e.location) locations.push({ id, location: e.location });
       // "Ubiquiti device" beats "7456.3c00.0001" on a diagram. The identity
       // key stays the MAC, so two devices from the same maker remain two
       // devices — only what is drawn changes.
@@ -1567,5 +1577,5 @@ export function buildTopology(
     return { ...e, ...chooseHandles(source, target) };
   });
 
-  return { nodes, edges: routed, updated, danglingLinks, seenLinks };
+  return { nodes, edges: routed, updated, danglingLinks, seenLinks, locations };
 }

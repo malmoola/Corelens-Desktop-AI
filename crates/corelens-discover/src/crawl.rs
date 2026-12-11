@@ -237,6 +237,12 @@ pub struct CrawledDevice {
     /// estate has a PTR record for it.
     #[serde(default)]
     pub dns_name: Option<String>,
+    /// Where the device says it is: SNMP's sysLocation, free text exactly as
+    /// somebody typed it on the device. Never parsed into a rack or a U; the
+    /// review offers it and a person decides what it means. `None` where the
+    /// device was not read over SNMP or left it empty.
+    #[serde(default)]
+    pub location: Option<String>,
     /// Where each of the fields above came from, by field name —
     /// `hostname`, `class`, `platform`, `uptime`, `addresses`, `serial` — so
     /// the inspector can say why it says what it says.
@@ -1680,6 +1686,18 @@ pub fn device_from_snmp(
     if identity.uptime_ticks.is_some() {
         evidence.insert("uptime".into(), Evidence::now("snmp:sysUpTime"));
     }
+    let location = identity
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string);
+    if let Some(l) = location.as_deref() {
+        evidence.insert(
+            "location".into(),
+            Evidence::now("snmp:sysLocation").saying(l),
+        );
+    }
 
     Some(CrawledDevice {
         hostname,
@@ -1727,6 +1745,7 @@ pub fn device_from_snmp(
             ..DeviceDetails::default()
         },
         dns_name: None,
+        location,
         evidence,
     })
 }
@@ -2463,6 +2482,7 @@ async fn visit(
             stack,
             details,
             dns_name: None,
+            location: None,
             evidence,
         },
         neighbors,
@@ -2940,6 +2960,7 @@ fn reported_access_points(
                 port_channels: Vec::new(),
                 details: DeviceDetails::default(),
                 dns_name: None,
+                location: None,
                 // Everything here is the controller's word for it.
                 evidence: crate::types::EvidenceMap::from([
                     (

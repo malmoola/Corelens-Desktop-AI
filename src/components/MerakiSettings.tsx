@@ -182,8 +182,10 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
       // Additions and changes only. A device the Dashboard stopped reporting
       // is not evidence it was removed from the network, and a `moved` is a
       // decision about the drawing rather than about the estate.
+      // Only what the review would offer ticked: nothing that waits on a
+      // person's decision is applied here unasked.
       const changes = reconcile({ page, topo, devices: found.devices, inScope: null }).filter(
-        (c) => c.kind === 'added' || c.kind === 'changed',
+        (c) => (c.kind === 'added' || c.kind === 'changed') && c.accept,
       );
       const added = store.applyCrawlChanges(changes);
       setNote(
