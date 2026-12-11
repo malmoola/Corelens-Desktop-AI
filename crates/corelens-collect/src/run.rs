@@ -100,14 +100,30 @@ impl Transport {
             _ => Transport::Ssh,
         }
     }
+
+    /// The ports a device is logged in on with `port` named: SSH's, telnet's,
+    /// or both, each once. A sweep for devices to log in to checks these.
+    pub fn login_ports(self, port: u16) -> Vec<u16> {
+        let telnet = telnet_port_of(port);
+        match self {
+            Transport::Ssh => vec![port],
+            Transport::Telnet => vec![telnet],
+            Transport::SshThenTelnet if telnet == port => vec![port],
+            Transport::SshThenTelnet => vec![port, telnet],
+        }
+    }
 }
 
 /// The port telnet goes to: the operator's, unless it is SSH's default.
 fn telnet_port(target: &Target) -> u16 {
-    if target.port == 22 {
+    telnet_port_of(target.port)
+}
+
+fn telnet_port_of(port: u16) -> u16 {
+    if port == 22 {
         23
     } else {
-        target.port
+        port
     }
 }
 
@@ -970,9 +986,10 @@ pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
 ///
 /// A device its last run identified (`RunOptions::remembered_os`) is
 /// opened straight as that OS, one session instead of two. Should its
-/// session not open in time, or its version reply name another OS, it is
-/// closed and the device fingerprinted afresh with the same login, which
-/// it has not refused.
+/// version reply name another OS, the session is closed and the device
+/// fingerprinted afresh with the same login, which it has just accepted.
+/// A session that did not open is the device's failure, as on any run: a
+/// login that timed out is not sent again.
 pub async fn collect_device<S: CollectorSession>(
     conn: &mut S,
     catalogs: &[Catalog],
@@ -1187,17 +1204,17 @@ async fn collect_device_as<S: CollectorSession>(
         }
     };
     if opened.status != "ok" {
+        run.failure = Some(opened.status.clone());
         run.log.push(opened.error.clone().unwrap_or_default());
-        // A device that is no longer what it was may not show the prompt
-        // its old OS's session waits for.
-        if remembered.is_some() && opened.status == "timeout" {
+        // A timeout here may be a port that never answered or a login
+        // still waiting on its approval, so the login is not sent again
+        // to fingerprint it. The run's failed row makes the next run
+        // fingerprint it afresh.
+        if remembered.is_some() {
             run.log.push(format!(
-                "the session opened as {} did not reach a prompt; fingerprinted afresh",
+                "it was opened as {}, which its last run found; the next run recognises it afresh",
                 catalog.os
             ));
-            run.failure = Some(NOT_AS_REMEMBERED.into());
-        } else {
-            run.failure = Some(opened.status.clone());
         }
         return run;
     }

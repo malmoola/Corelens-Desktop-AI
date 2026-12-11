@@ -1355,6 +1355,32 @@ fn seeds_from_ranges(
     out
 }
 
+/// One sweep per login port, as one per range: what answered on any of
+/// the ports, in address order, each address once.
+fn merge_scans(
+    each: Vec<Vec<corelens_discover::subnetscan::SubnetScan>>,
+) -> Vec<corelens_discover::subnetscan::SubnetScan> {
+    let mut out: Vec<corelens_discover::subnetscan::SubnetScan> = Vec::new();
+    for scan in each.into_iter().flatten() {
+        match out.iter_mut().find(|s| s.subnet == scan.subnet) {
+            Some(s) => {
+                s.tried = s.tried.max(scan.tried);
+                for a in scan.answered {
+                    if !s.answered.contains(&a) {
+                        s.answered.push(a);
+                    }
+                }
+            }
+            None => out.push(scan),
+        }
+    }
+    for s in &mut out {
+        s.answered
+            .sort_by_key(|a| a.parse::<std::net::Ipv4Addr>().map(u32::from).ok());
+    }
+    out
+}
+
 /// Hop 0 of a run's topology: the seeds as typed, a range standing for
 /// the devices collected inside it.
 fn seed_hosts(seed: &str, collected: &[String]) -> Vec<String> {
@@ -1900,18 +1926,34 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     let targets = if ranges.is_empty() {
         targets
     } else {
+        // The ports its devices are logged in on: telnet's alone, for a
+        // run over telnet, and SSH's and telnet's when telnet follows SSH.
+        let ports = transport.login_ports(port);
         progress.set(
-            format!("Sweeping the targets' ranges for port {port}"),
+            format!(
+                "Sweeping the targets' ranges for port {}",
+                ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
             0,
             None,
         );
-        let scans = corelens_discover::subnetscan::sweep_login_port(
-            &ranges,
-            port,
-            corelens_discover::subnetscan::SCAN_TIMEOUT,
-            &token,
-        )
-        .await;
+        let mut each = Vec::new();
+        for p in &ports {
+            each.push(
+                corelens_discover::subnetscan::sweep_login_port(
+                    &ranges,
+                    *p,
+                    corelens_discover::subnetscan::SCAN_TIMEOUT,
+                    &token,
+                )
+                .await,
+            );
+        }
+        let scans = merge_scans(each);
         for scan in &scans {
             send(CollectionEvent::Scanned {
                 run_id: run_id2.clone(),
@@ -3936,6 +3978,55 @@ mod tests {
     /// The seeds a run dials: each range replaced, where it was named, by
     /// the addresses in it that answered; a range nothing answered in
     /// leaves nothing behind.
+    /// A range is swept on the ports its devices are logged in on: over
+    /// telnet, telnet's; with telnet after SSH, both, and a device that
+    /// answered on either is one seed, in address order.
+    #[test]
+    fn a_range_is_swept_on_the_ports_the_run_logs_in_on() {
+        use corelens_collect::run::Transport;
+        assert_eq!(Transport::Ssh.login_ports(22), [22]);
+        assert_eq!(Transport::Telnet.login_ports(22), [23]);
+        assert_eq!(Transport::SshThenTelnet.login_ports(22), [22, 23]);
+        assert_eq!(Transport::Telnet.login_ports(2222), [2222]);
+        assert_eq!(Transport::SshThenTelnet.login_ports(2222), [2222]);
+        let scan = |subnet: &str, tried: u32, answered: &[&str]| {
+            corelens_discover::subnetscan::SubnetScan {
+                subnet: subnet.into(),
+                tried,
+                answered: answered.iter().map(|a| a.to_string()).collect(),
+            }
+        };
+        let merged = merge_scans(vec![
+            vec![
+                scan("198.51.100.0/29", 6, &["198.51.100.2", "198.51.100.5"]),
+                scan("192.0.2.0/30", 2, &[]),
+            ],
+            vec![
+                scan("198.51.100.0/29", 6, &["198.51.100.3", "198.51.100.5"]),
+                scan("192.0.2.0/30", 2, &["192.0.2.1"]),
+            ],
+        ]);
+        let got: Vec<(String, u32, Vec<String>)> = merged
+            .into_iter()
+            .map(|s| (s.subnet, s.tried, s.answered))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "198.51.100.0/29".to_string(),
+                    6,
+                    vec![
+                        "198.51.100.2".to_string(),
+                        "198.51.100.3".to_string(),
+                        "198.51.100.5".to_string()
+                    ]
+                ),
+                ("192.0.2.0/30".to_string(), 2, vec!["192.0.2.1".to_string()]),
+            ]
+        );
+    }
+
     #[test]
     fn a_range_is_replaced_by_its_answers_where_it_was_named() {
         let targets: Vec<String> = ["192.0.2.9", "198.51.100.0/29", "192.0.2.0/30", "192.0.2.1"]
