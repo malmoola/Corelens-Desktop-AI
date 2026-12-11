@@ -322,8 +322,9 @@ mod tests {
     const SW_B: &str = "hostname EXAMPLE-SW-B\n!\nno ip http server\n!\ninterface GigabitEthernet1/0/2\n switchport mode access\n switchport access vlan 30\n!\nend\n";
     const SW_B_OLD: &str = "hostname EXAMPLE-SW-B\n!\nip http server\nntp server 192.0.2.123\n!\ninterface GigabitEthernet1/0/2\n!\nend\n";
 
-    fn lab() -> PathBuf {
-        let root = temp_root("lab");
+    /// A folder of captures of its own for each test: tests run side by side.
+    fn lab(label: &str) -> PathBuf {
+        let root = temp_root(label);
         write_capture(
             &root,
             "EXAMPLE-SW-A",
@@ -375,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_literal_finds_the_line_in_the_newest_capture_only() {
-        let root = lab();
+        let root = lab("lab1");
         let r = search(&root, &q("ntp server", false)).unwrap();
         // SW-B's older capture has the line; its newest does not.
         assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
@@ -390,7 +391,7 @@ mod tests {
 
     #[test]
     fn the_devices_without_the_line_are_listed() {
-        let root = lab();
+        let root = lab("lab2");
         let r = search(&root, &q("ntp server", false)).unwrap();
         let missing: Vec<&str> = r
             .devices
@@ -407,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_literal_is_not_read_as_a_pattern() {
-        let root = lab();
+        let root = lab("lab3");
         // `.` would match any character as a regular expression.
         let r = search(&root, &q("vlan 10.30", false)).unwrap();
         assert!(r.hits.is_empty());
@@ -417,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_regex_is_anchored_per_line_and_names_the_stanza() {
-        let root = lab();
+        let root = lab("lab4");
         let r = search(&root, &q(r"^ switchport .*vlan.*\b30\b", true)).unwrap();
         let found: Vec<(&str, usize, &[String])> = r
             .hits
@@ -447,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_nested_line_names_every_stanza_it_is_in() {
-        let root = lab();
+        let root = lab("lab5");
         let r = search(&root, &q("neighbor 198.51.100.1", false)).unwrap();
         assert_eq!(r.hits.len(), 1);
         assert_eq!(
@@ -461,7 +462,7 @@ mod tests {
 
     #[test]
     fn case_is_ignored_when_asked() {
-        let root = lab();
+        let root = lab("lab6");
         let mut query = q("HOSTNAME example-sw-a", false);
         assert!(search(&root, &query).unwrap().hits.is_empty());
         query.ignore_case = true;
@@ -470,7 +471,7 @@ mod tests {
 
     #[test]
     fn startup_configurations_are_searched_on_their_own() {
-        let root = lab();
+        let root = lab("lab7");
         let mut query = q("switchport access vlan 30", false);
         query.kind = BackupKind::Startup;
         let r = search(&root, &query).unwrap();
@@ -483,7 +484,7 @@ mod tests {
 
     #[test]
     fn a_pattern_too_big_to_build_is_refused_not_run() {
-        let root = lab();
+        let root = lab("lab8");
         let err = search(&root, &q("(a{1000}){1000}", true)).unwrap_err();
         assert!(err.contains("cannot be searched"), "{err}");
         let err = search(&root, &q("(unclosed", true)).unwrap_err();
