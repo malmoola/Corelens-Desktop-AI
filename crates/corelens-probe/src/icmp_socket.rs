@@ -35,19 +35,25 @@ pub enum PingMethod {
     Socket,
     /// The system's `ping`, started with an argument vector.
     Program,
+    /// Windows' own ICMP call, `IcmpSendEcho` in iphlpapi.dll
+    /// (`icmp_windows`): one call per echo, its answer a number rather
+    /// than text in the system's language.
+    IcmpApi,
 }
 
 impl PingMethod {
     /// For an operating system by the name `std::env::consts::OS` gives it.
-    /// Only macOS pings from this program: there a sandbox may forbid the
-    /// system's `ping`. Linux keeps the program, which reports a router's
-    /// errors that its datagram socket does not hand on; Windows keeps
-    /// `ping.exe`.
+    /// macOS pings from this program: there a sandbox may forbid the
+    /// system's `ping`. Windows asks its own ICMP call, which answers with
+    /// a status number rather than `ping.exe`'s text in the system's
+    /// language, and costs no process per address. Linux keeps the
+    /// program, which reports a router's errors that its datagram socket
+    /// does not hand on.
     pub fn for_os(os: &str) -> Self {
-        if os == "macos" {
-            PingMethod::Socket
-        } else {
-            PingMethod::Program
+        match os {
+            "macos" => PingMethod::Socket,
+            "windows" => PingMethod::IcmpApi,
+            _ => PingMethod::Program,
         }
     }
 
@@ -1123,10 +1129,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_pings_from_this_program_and_the_others_start_ping() {
+    fn a_mac_pings_from_this_program_windows_by_its_icmp_call_and_linux_starts_ping() {
         assert_eq!(PingMethod::for_os("macos"), PingMethod::Socket);
         assert_eq!(PingMethod::for_os("linux"), PingMethod::Program);
-        assert_eq!(PingMethod::for_os("windows"), PingMethod::Program);
+        assert_eq!(PingMethod::for_os("windows"), PingMethod::IcmpApi);
         assert_eq!(PingMethod::here(), PingMethod::for_os(std::env::consts::OS));
     }
 }
