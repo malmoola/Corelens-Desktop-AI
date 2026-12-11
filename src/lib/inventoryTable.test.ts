@@ -186,9 +186,9 @@ describe('exporting the inventory', () => {
 
   it('writes the rows shown as CSV, with the release and whether it differs', () => {
     const csv = parseCsv(inventoryCsv(rows));
-    expect(csv[0]).toEqual(['Device', 'Address', 'Vendor', 'Model', 'Serial', 'Software', 'Release', 'Most common release of its model', 'Site', 'Rack', 'Last read', 'Lifecycle', 'Page']);
+    expect(csv[0]).toEqual(['Device', 'Address', 'Vendor', 'Model', 'Serial', 'Software', 'Release', 'Most common release of its model', 'Site', 'Rack', 'Last read', 'Lifecycle', 'Golden configuration', 'Page']);
     const sw10 = csv.find((r) => r[0] === 'SW-10')!;
-    expect(sw10).toEqual(['SW-10', '192.0.2.13', 'Contoso', 'CS-9000', 'FAKE0003', 'Contoso OS Software, Version 4.0(9), RELEASE', '4.0(9)', '4.1(2)', 'Site B', '', '', 'Past end of sale', 'Page 1']);
+    expect(sw10).toEqual(['SW-10', '192.0.2.13', 'Contoso', 'CS-9000', 'FAKE0003', 'Contoso OS Software, Version 4.0(9), RELEASE', '4.0(9)', '4.1(2)', 'Site B', '', '', 'Past end of sale', '', 'Page 1']);
     expect(csv.find((r) => r[0] === 'SW-1')![10]).toBe('1970-01-01T00:00:01.000Z');
     expect(csv).toHaveLength(rows.length + 1);
   });
@@ -198,5 +198,32 @@ describe('exporting the inventory', () => {
     const sheet = files.get('xl/worksheets/sheet1.xml')!;
     expect(sheet).toContain('FAKE0003');
     expect(sheet).toContain('Most common release of its model');
+  });
+});
+
+describe('golden configurations in the inventory', () => {
+  const verdict = (device: string, address: string, missingCount: number, taken = '20260829-090000') => ({
+    baselineId: 'b1', baselineName: 'Access', device, address, source: 'backup' as const, folder: device, file: 'f', taken,
+    missing: [], extra: [], missingCount, extraCount: 0, ignored: 0, truncated: false,
+  });
+  // SW-1 by its name, SW-2 by its address under the name it calls itself;
+  // SW-2's older backup differed, its newest matches.
+  const verdicts = [verdict('SW-1', '192.0.2.11', 2), verdict('EXAMPLE-SW-2', '192.0.2.12', 1, '20260801-090000'), verdict('EXAMPLE-SW-2', '192.0.2.12', 0)];
+  const rows = inventoryRows(doc(), TABLE, '2026-01-01', verdicts);
+  const by = (label: string) => rows.find((r) => r.label === label)!;
+
+  it('says of each device how its newest configuration stands against its group\'s', () => {
+    expect([by('SW-1').baseline, by('SW-1').baselineDiffers]).toEqual(['Access: 2 missing', true]);
+    expect([by('SW-2').baseline, by('SW-2').baselineDiffers]).toEqual(['Matches Access', false]);
+    expect([by('FW-1').baseline, by('FW-1').baselineDiffers]).toEqual(['', null]);
+  });
+
+  it('is filtered, sorted and exported like every other column', () => {
+    expect(filterInventory(rows, parseInventoryQuery('golden:differs'), null).map((r) => r.label)).toEqual(['SW-1']);
+    expect(filterInventory(rows, parseInventoryQuery('golden:matches'), null).map((r) => r.label)).toEqual(['SW-2']);
+    expect(sortInventory(rows, 'baseline', 1).slice(0, 2).map((r) => r.label)).toEqual(['SW-1', 'SW-2']);
+    expect(sortInventory(rows, 'baseline', -1).slice(0, 2).map((r) => r.label)).toEqual(['SW-2', 'SW-1']);
+    const csv = parseCsv(inventoryCsv(sortInventory(rows, 'label', 1)));
+    expect(csv.find((r) => r[0] === 'SW-1')![12]).toBe('Access: 2 missing');
   });
 });

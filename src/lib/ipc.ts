@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { backupCheck, backupInput, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { backupCheck, backupInput, baselineInput, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -2578,6 +2578,48 @@ export type CaptureHistoryRow = {
   previous: string | null;
   changed: boolean | null;
 };
+/** One line of a configuration search, with the stanzas it sits in. */
+export type ConfigSearchHit = { device: string; folder: string; file: string; line: number; text: string; section: string[] };
+/** One device searched: its newest capture of the kind and how many lines matched. */
+export type ConfigSearchDevice = { device: string; folder: string; file: string; address: string | null; count: number };
+/** Every device's newest configuration searched at once. */
+export type ConfigSearchResult = {
+  hits: ConfigSearchHit[];
+  devices: ConfigSearchDevice[];
+  /** Devices with backups but none of the kind searched. */
+  noCapture: string[];
+  leftOut: { device: string; reason: string }[];
+  truncated: boolean;
+};
+/** Which devices a golden configuration is for. */
+export type BaselineGroupKind = 'all' | 'site' | 'role' | 'vendor' | 'tag' | 'device';
+/** A golden configuration as it is kept: its text scrubbed of secrets. */
+export type Baseline = { id: string; name: string; groupKind: BaselineGroupKind; groupValue: string; ignore: string[]; text: string; updatedMs: number };
+/** A golden configuration as it is sent to be kept; no id is a new one. */
+export type BaselineDraft = { id?: string; name: string; groupKind: BaselineGroupKind; groupValue: string; ignore: string[]; text: string };
+/** What the diagram says of one device, for matching a golden configuration's group. */
+export type DeviceKeys = { site: string; role: string; vendor: string; tags: string[] };
+/** A line one side has and the other lacks, with the stanzas it sits in. */
+export type BaselineLine = { line: number; text: string; section: string[] };
+/** One device's newest configuration against one golden configuration. */
+export type BaselineVerdict = {
+  baselineId: string;
+  baselineName: string;
+  device: string;
+  address: string | null;
+  source: 'backup' | 'collection';
+  /** The backup's folder and file, for opening it; null for a collection. */
+  folder: string | null;
+  file: string | null;
+  /** A backup's stamp, or a collection's time in milliseconds as text. */
+  taken: string;
+  missing: BaselineLine[];
+  extra: BaselineLine[];
+  missingCount: number;
+  extraCount: number;
+  ignored: number;
+  truncated: boolean;
+};
 /** Mirrors the Rust DiffLine, which is tagged with `kind`. */
 export type DiffLine =
   | { kind: 'same'; value: string }
@@ -4270,6 +4312,32 @@ export const ipc = {
   },
   readCapture(device: string, filename: string) {
     return invoke<string>('read_capture', { device, filename, projectId: forProject() });
+  },
+  /** Every device's newest running or startup configuration searched for
+   *  a line. Reads the backup folder only. */
+  searchBackups(pattern: string, regex: boolean, ignoreCase: boolean, kind: 'running' | 'startup') {
+    return invoke<ConfigSearchResult>('search_backups', { pattern, regex, ignoreCase, kind, projectId: forProject() });
+  },
+  /** The project's golden configurations. */
+  listBaselines() {
+    return isDesktop ? invoke<Baseline[]>('list_baselines', { projectId: forProject() }) : Promise.resolve([] as Baseline[]);
+  },
+  /** Keeps a golden configuration, scrubbed of secrets, and gives it back as kept. */
+  saveBaseline(b: BaselineDraft) {
+    return invoke<Baseline>('save_baseline', { baseline: baselineInput(b), projectId: forProject() });
+  },
+  deleteBaseline(id: string) {
+    return invoke<void>('delete_baseline', { id, projectId: forProject() });
+  },
+  /** A backup, scrubbed of secrets, to start a golden configuration from. */
+  baselineFromCapture(device: string, filename: string) {
+    return invoke<string>('baseline_from_capture', { device, filename, projectId: forProject() });
+  },
+  /** Every device's newest configuration against its group's golden
+   *  configurations. `devices` is keyed by drawn name and by address. */
+  judgeBaselines(devices: Record<string, DeviceKeys>) {
+    const sent = Object.fromEntries(Object.entries(devices).map(([k, v]) => [k, deviceKeys(v)]));
+    return isDesktop ? invoke<BaselineVerdict[]>('judge_baselines', { devices: sent, projectId: forProject() }) : Promise.resolve([] as BaselineVerdict[]);
   },
   diffCaptures(device: string, before: string, after: string) {
     return invoke<DiffLine[]>('diff_captures', { device, before, after, projectId: forProject() });

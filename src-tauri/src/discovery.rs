@@ -1875,7 +1875,10 @@ pub struct BackupDevice {
 /// a new project opened showing the previous customer's device names and
 /// offered their runs for comparison. The folder is a property of the work,
 /// and the work is the project.
-fn backup_root(state: &State<'_, AppState>, project_id: &str) -> CmdResult<std::path::PathBuf> {
+pub(crate) fn backup_root(
+    state: &State<'_, AppState>,
+    project_id: &str,
+) -> CmdResult<std::path::PathBuf> {
     // Every backup command comes through here, so this is where another
     // project's captures are refused.
     crate::commands::not_another_project(state, project_id)?;
@@ -1967,6 +1970,36 @@ pub fn read_capture(
     let root = backup_root(&state, &project_id)?;
     let path = capture_path(&root, &device, &filename)?;
     std::fs::read_to_string(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))
+}
+
+/// Searches every device's newest running or startup configuration for
+/// a line. Reads the backup folder only; the matches, each with its stanza,
+/// and every device searched with its count, so "which devices lack it" is
+/// the ones counted zero.
+#[tauri::command(async)]
+pub fn search_backups(
+    state: State<'_, AppState>,
+    pattern: String,
+    regex: bool,
+    ignore_case: bool,
+    kind: String,
+    project_id: String,
+) -> CmdResult<corelens_discover::configsearch::SearchResult> {
+    let root = backup_root(&state, &project_id)?;
+    let kind = match kind.as_str() {
+        "running" => corelens_discover::backup::BackupKind::Running,
+        "startup" => corelens_discover::backup::BackupKind::Startup,
+        other => return Err(format!("`{other}` is not a configuration to search")),
+    };
+    corelens_discover::configsearch::search(
+        &root,
+        &corelens_discover::configsearch::Query {
+            pattern,
+            regex,
+            ignore_case,
+            kind,
+        },
+    )
 }
 
 /// Compares two captures of one device.

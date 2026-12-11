@@ -88,6 +88,13 @@ describe('a report\u2019s results, from what was recorded', () => {
     expect(r.resultsNote).toMatch(/not running when the report was made/);
   });
 
+  it('carries the golden configurations’ verdicts as the report prints them, and none where none were asked for', () => {
+    expect(made('verification').baselines).toBeUndefined();
+    const verdict = { baselineId: 'b1', baselineName: 'Access', device: 'CORE-SW1', address: '192.0.2.10', source: 'backup' as const, folder: 'CORE-SW1', file: 'f', taken: '19700101-000000', missing: [{ line: 3, text: 'ntp server 192.0.2.123', section: [] }], extra: [], missingCount: 1, extraCount: 0, ignored: 0, truncated: false };
+    const r = made('verification', { baselines: [verdict] });
+    expect(r.baselines).toEqual([expect.objectContaining({ device: 'CORE-SW1', baseline: 'Access', result: '1 missing', lines: ['- ntp server 192.0.2.123'] })]);
+  });
+
   it('a verification report is of the last run of checks, not of the month before it', () => {
     const r = made('verification');
     expect(r.results[0]).toMatchObject({ status: 'Up', availability: '100.00%', last: 'Reply in 3 ms' });

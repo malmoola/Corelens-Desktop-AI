@@ -3,12 +3,13 @@
  * already worded, so the layout only lays them out.
  */
 import { availabilityModel, type AvailabilityModel, type MonitoredSpan, type ReportCheck } from './availabilityReport';
+import { reportRows } from './baselines';
 import { cableSchedule } from './cableSchedule';
 import { allEdges, allNodes } from './pages';
 import { availability, type Sample } from './sparkline';
 import type { AsBuiltView, ModelSummaryView, ReportInput, ReportSection, ReportTemplate } from './reportPdf';
 import { coverageLabel } from './cite';
-import type { AsBuilt, AsBuiltPart, AsBuiltSummary, Cite, CollectionRunSummary, TopologyBuilt } from './ipc';
+import type { AsBuilt, AsBuiltPart, AsBuiltSummary, BaselineVerdict, Cite, CollectionRunSummary, TopologyBuilt } from './ipc';
 import { buildTopology } from './topology';
 import type { TopoEdge, TopoNode } from '../state/store';
 import { t, type MessageKey } from '../i18n';
@@ -43,6 +44,9 @@ export interface ReportSources {
   typeLabel: (type: string) => string;
   diagrams: { name: string; svg: string }[];
   diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[];
+  /** Each device against its group's golden configurations, as judged
+   *  when the report was made. */
+  baselines?: readonly BaselineVerdict[];
   /** A collection run's as-built, where one was chosen for the report. */
   asBuilt?: AsBuilt;
   /** A model's summary of that as-built, and whether the engineer ticked
@@ -169,6 +173,7 @@ export function reportInput(s: ReportSources): ReportInput {
         detail: e.message,
       })),
     diffs: s.diffs,
+    baselines: s.baselines ? reportRows(s.baselines) : undefined,
     asBuilt: s.asBuilt ? asBuiltView(s.asBuilt) : undefined,
     // A summary is printed only beside the as-built of the run it is of.
     modelSummary: s.modelSummary && s.modelSummary.summary.runId === s.asBuilt?.run.id ? modelSummaryView(s.modelSummary.summary, s.modelSummary.reviewed) : undefined,

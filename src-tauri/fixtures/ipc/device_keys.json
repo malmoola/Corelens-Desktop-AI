@@ -1,0 +1,8 @@
+{
+  "site": "Example Site",
+  "role": "access",
+  "vendor": "Cisco",
+  "tags": [
+    "floor-2"
+  ]
+}

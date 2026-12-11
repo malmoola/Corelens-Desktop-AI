@@ -30,6 +30,7 @@ mod sim_tests {
 }
 mod ai;
 mod asbuilt;
+mod baselines;
 mod cite;
 mod collection;
 mod collection_db;
@@ -715,6 +716,12 @@ fn main() {
             discovery::list_device_captures,
             discovery::device_capture_history,
             discovery::read_capture,
+            discovery::search_backups,
+            baselines::list_baselines,
+            baselines::save_baseline,
+            baselines::delete_baseline,
+            baselines::baseline_from_capture,
+            baselines::judge_baselines,
             discovery::diff_captures,
             discovery::list_backup_runs,
             discovery::compare_backup_runs,

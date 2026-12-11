@@ -34,6 +34,7 @@ import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import { asBuiltView, documentableRuns, reportInput, runDiagram } from '../lib/reportData';
+import { judgeBaselinesNow } from '../lib/baselines';
 import type { AsBuilt, AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
@@ -471,6 +472,9 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           diffs.push({ title: 'Crawls', rows: [], notCompared: true, note: t('report.crawlsNotCompared', { whole, partial }) });
         }
       }
+      // Each device against its group's golden configurations, judged now:
+      // a backup or a collection since the Backups tab last judged counts.
+      const baselines = sections.includes('baselines') && isDesktop ? await judgeBaselinesNow() : undefined;
       // What was recorded of the checks, for the results: all of it, not the
       // window of the session in progress, which is empty once checks stop.
       let history: { events: EventRow[]; sessions: ReturnType<typeof monitoredSpans>; now: number } | undefined;
@@ -487,6 +491,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           typeLabel: (t) => DEVICE_LABEL[t as keyof typeof DEVICE_LABEL] ?? t,
           diagrams,
           diffs,
+          baselines,
           asBuilt,
           modelSummary: modelSummary ?? undefined,
         }),

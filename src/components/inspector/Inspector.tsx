@@ -5,6 +5,8 @@ import { useRuntimeSlowly, useStore, type InspectorTab, type TopoNode } from '..
 import { openSsh } from '../sshActions';
 import { deviceContext } from '../../lib/aiChat';
 import { isDesktop } from '../../lib/ipc';
+import { baselineSummary, baselineVerdicts, judgeBaselinesNow, verdictsFor } from '../../lib/baselines';
+import { useKept } from '../../lib/keptState';
 import { InventorySection } from './InventorySection';
 import { whySays } from '../../lib/evidence';
 import { defaultPort, portForKind } from '../../lib/probePort';
@@ -2052,6 +2054,13 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
     }
   }
   const platform = [d.vendor, d.model, d.osVersion].map((v) => v?.trim()).filter(Boolean).join(' · ');
+  // The device against its group's golden configurations, as last judged;
+  // judged once here when nothing has judged them yet this session.
+  const [verdicts] = useKept(baselineVerdicts);
+  useEffect(() => {
+    if (isDesktop && baselineVerdicts.get() === null) void judgeBaselinesNow();
+  }, []);
+  const golden = verdicts ? baselineSummary(verdictsFor(verdicts, d)) : '';
   const rows: [string, string, boolean][] = [
     [tr('inspector.status.address'), primaryAddress(d), true],
     [tr('inspector.status.lastCheck'), lastCheck, false],
@@ -2059,6 +2068,7 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
     [tr('inspector.status.seenBy'), d.discoveredVia ?? '', false],
     [tr('inspector.status.platform'), platform, false],
     [tr('inspector.status.serial'), d.serial ?? '', true],
+    [tr('baselines.inspector'), golden, false],
   ];
   return (
     <>

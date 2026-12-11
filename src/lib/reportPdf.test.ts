@@ -84,6 +84,25 @@ describe('the PDF report', () => {
     expect(withDiff.flatMap(text)).toContain('Availability fell');
   });
 
+  it('prints each device against its golden configuration, with the lines that differ, and says so when there is none', () => {
+    const verification = REPORT_TEMPLATES.find((t) => t.id === 'verification')!;
+    expect(verification.sections).toContain('baselines');
+    const none = reportPages(input({ template: verification, sections: ['baselines'] }));
+    expect(none.flatMap(text).join(' ')).toMatch(/No golden configuration is kept/);
+    const rows = [
+      { device: 'EXAMPLE-SW-B', baseline: 'Access', source: 'Backup', taken: '2026-08-29 09:00', result: '1 missing, 1 extra', lines: ['- ntp server 192.0.2.123', '+ interface Vlan10 › shutdown'], more: 3 },
+      { device: 'EXAMPLE-SW-A', baseline: 'Access', source: 'Collection', taken: '2026-08-29 09:05', result: 'Matches', lines: [], more: 0 },
+    ];
+    const some = reportPages(input({ template: verification, sections: ['baselines'], baselines: rows })).flatMap(text);
+    expect(some).toContain('Golden configurations');
+    expect(some).toContain('1 missing, 1 extra');
+    expect(some).toContain('Matches');
+    expect(some).toContain('EXAMPLE-SW-B · Access');
+    expect(some).toContain('- ntp server 192.0.2.123');
+    expect(some.join(' ')).toMatch(/3 more lines are not printed/);
+    expect(some.join(' ')).toMatch(/Secrets were removed/);
+  });
+
   it('has the templates engineers are asked for', () => {
     expect(REPORT_TEMPLATES.map((t) => t.name)).toEqual(['Pre-change baseline', 'Post-change verification', 'Monthly health', 'New-site handover', 'As-built']);
   });
