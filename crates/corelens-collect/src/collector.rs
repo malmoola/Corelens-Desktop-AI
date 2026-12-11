@@ -105,9 +105,11 @@ impl<L: StartSession> SessionSlot<L> {
 }
 
 impl SessionSlot<crate::engine::EngineLocation> {
-    /// The engine a device of catalog `os` is collected through on this run.
-    pub fn engine_for(&self, os: &str) -> crate::engine::Kind {
-        self.location.choice().for_os(os)
+    /// The engine a device of catalog `os`, reached through `via`, is
+    /// collected through on this run: the Rust engine behind a jump server,
+    /// whatever its OS's engine.
+    pub fn engine_for(&self, os: &str, via: &[crate::run::ViaHop]) -> crate::engine::Kind {
+        self.location.choice().for_session(os, via)
     }
 
     /// A session shadow of one device this slot has just collected: its
@@ -130,7 +132,7 @@ impl SessionSlot<crate::engine::EngineLocation> {
         if cancel.is_cancelled() {
             return None;
         }
-        let first = self.engine_for(primary.os.as_deref().unwrap_or("generic"));
+        let first = self.engine_for(primary.os.as_deref().unwrap_or("generic"), &target.via);
         let second = first.other();
         if self.engine.is_none() {
             match self.location.start().await {
@@ -171,5 +173,39 @@ impl SessionSlot<crate::engine::EngineLocation> {
                 Some(found)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{EngineLocation, Kind};
+    use crate::run::ViaHop;
+    use std::path::PathBuf;
+
+    /// A device behind a jump server was collected through the Rust engine
+    /// whatever its OS's engine, so that is the engine the slot names for it:
+    /// the log line says so, and a comparison repeats it through the other.
+    #[test]
+    fn a_device_behind_a_jump_server_is_named_as_the_rust_engine_s() {
+        let sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: PathBuf::from("/nonexistent"),
+        };
+        let slot = SessionSlot::new(EngineLocation::choosing(sidecar, false));
+        let jump = ViaHop::jump_server(
+            "192.0.2.5",
+            22,
+            None,
+            Auth {
+                username: "jumper".into(),
+                password: "jump-fixture".into(),
+                enable: None,
+                private_key: None,
+            },
+        );
+        assert_eq!(slot.engine_for("cisco_ios", &[]), Kind::Sidecar);
+        assert_eq!(slot.engine_for("cisco_ios", &[jump]), Kind::Rust);
     }
 }

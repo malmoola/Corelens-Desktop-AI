@@ -43,6 +43,23 @@ pub struct Target {
     pub via: Vec<ViaHop>,
 }
 
+impl Target {
+    /// This target with the key `learned` for its jump server, when it goes
+    /// through one Corelens had no key for: a later session to the same
+    /// device (the real one after the fingerprint pass, another login)
+    /// then checks the jump server against the key the first presented
+    /// instead of taking whatever it is shown again.
+    pub fn with_jump_key(&self, learned: Option<&str>) -> Target {
+        let mut target = self.clone();
+        if let (Some(first), Some(key)) = (target.via.first_mut(), learned) {
+            if first.is_jump_server() && first.known_host_key.is_none() {
+                first.known_host_key = Some(key.to_string());
+            }
+        }
+        target
+    }
+}
+
 /// One device a session goes through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ViaHop {
@@ -1263,6 +1280,8 @@ async fn collect_device_as<S: CollectorSession>(
     // A catalog whose OS comes in forms with sessions of their own (an FTD
     // under the ASA catalog) needs the device's answer to its fingerprint
     // probe to open the right one; a run from a hint has not read it yet.
+    // A jump server's key the fingerprint pass learned is checked from now on.
+    let target = &target.with_jump_key(run.jump_host_key.as_deref());
     if run.version_text.is_empty() && !catalog.session.variants.is_empty() {
         match fingerprint(
             conn,
@@ -1284,7 +1303,9 @@ async fn collect_device_as<S: CollectorSession>(
     }
 
     // 2. Open the real session.
-    // The key the fingerprint pass learned counts as known for the real session.
+    // The keys the fingerprint passes learned count as known for the real
+    // session: the device's, and its jump server's.
+    let target = &target.with_jump_key(run.jump_host_key.as_deref());
     let known = target
         .known_host_key
         .clone()
