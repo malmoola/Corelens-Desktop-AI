@@ -2616,11 +2616,17 @@ pub async fn start_collection(
     }
     // What each host refused last time is not asked again, unless
     // the operator ticked "ask everything again".
-    let known_unsupported = if input.ask_again {
+    // And each host's OS, as its last run identified it, is opened as
+    // that without a fingerprint session first; "ask everything again"
+    // identifies every device afresh too.
+    let (known_unsupported, remembered_os) = if input.ask_again {
         Default::default()
     } else {
         let conn = state.db.lock().map_err(db_err)?;
-        cdb::unsupported_by_host(&conn, &project_id).map_err(db_err)?
+        (
+            cdb::unsupported_by_host(&conn, &project_id).map_err(db_err)?,
+            cdb::last_os_by_host(&conn, &project_id).map_err(db_err)?,
+        )
     };
     let options = RunOptions {
         connect_ms: input.connect_timeout_secs.unwrap_or(8).clamp(1, 120) * 1000,
@@ -2631,6 +2637,7 @@ pub async fn start_collection(
         engine: Some(rust_engine(&app)?),
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
+        remembered_os,
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
         // A push factor: one login waits on a person at a time.

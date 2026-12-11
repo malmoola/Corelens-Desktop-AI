@@ -1886,7 +1886,7 @@ export const en = {
   'collect.lightOnly': 'Light commands only',
   'collect.keepDiagnostic': 'Keep every reply, redacted, in a diagnostic folder',
   'collect.askAgain': 'Ask everything again',
-  'collect.askAgainHint': 'Commands a device refused on its last run are not asked again; tick this to ask them all',
+  'collect.askAgainHint': 'Commands a device refused on its last run are not asked again, and a device is opened as the OS its last run found, without a separate login to recognise it first; tick this to ask them all and recognise every device afresh',
   'collect.start': 'Start collection',
   'collect.again': 'Collect again',
   'collect.again.title': 'Collect what the chosen run was pointed at once more (its devices, limits, subnets and logins), then compare the two runs',

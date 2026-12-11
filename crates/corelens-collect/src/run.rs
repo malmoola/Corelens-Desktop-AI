@@ -364,6 +364,14 @@ pub struct RunOptions {
     /// ("Invalid input", "Unknown action", …). They are not asked again; the
     /// log says so, and a run with `--ask-again` (an empty map) asks everything.
     pub known_unsupported: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// Per host, the catalog `os` its last run identified it as. A device
+    /// with no hint of its own is then opened straight as that OS, without
+    /// the generic fingerprint session, and its version reply, asked in the
+    /// real session, must still say so: one that says otherwise is closed
+    /// and fingerprinted afresh. An OS whose forms open sessions of their
+    /// own (an FTD under the ASA catalog) is fingerprinted as before, since
+    /// only the fingerprint pass says which form to open.
+    pub remembered_os: BTreeMap<String, String>,
     /// The OSes this run reads through their own API (`fortios` when a
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
@@ -442,6 +450,7 @@ impl Default for RunOptions {
             engine: None,
             shadow: false,
             known_unsupported: Default::default(),
+            remembered_os: BTreeMap::new(),
             api: BTreeSet::new(),
             legacy_ssh: BTreeSet::new(),
             login_gate: None,
@@ -958,6 +967,12 @@ pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
+///
+/// A device its last run identified (`RunOptions::remembered_os`) is
+/// opened straight as that OS, one session instead of two. Should its
+/// session not open in time, or its version reply name another OS, it is
+/// closed and the device fingerprinted afresh with the same login, which
+/// it has not refused.
 pub async fn collect_device<S: CollectorSession>(
     conn: &mut S,
     catalogs: &[Catalog],
@@ -965,6 +980,82 @@ pub async fn collect_device<S: CollectorSession>(
     auth: &Auth,
     options: &RunOptions,
     sink: &dyn RunSink,
+) -> DeviceRun {
+    let Some(remembered) = remembered_catalog(catalogs, target, options) else {
+        return collect_device_as(conn, catalogs, target, auth, options, sink, None).await;
+    };
+    let started = tokio::time::Instant::now();
+    let tried = collect_device_as(
+        conn,
+        catalogs,
+        target,
+        auth,
+        options,
+        sink,
+        Some(remembered),
+    )
+    .await;
+    if tried.failure.as_deref() != Some(NOT_AS_REMEMBERED) {
+        return tried;
+    }
+    // Afresh: the key the device just presented is the one to hold it to,
+    // its port has answered, and what is left of its time is what it has.
+    let again = Target {
+        known_host_key: target
+            .known_host_key
+            .clone()
+            .or_else(|| tried.host_key.clone()),
+        ..target.clone()
+    };
+    let later = RunOptions {
+        retries: 0,
+        device_budget: options
+            .device_budget
+            .map(|b| b.saturating_sub(started.elapsed())),
+        remembered_os: BTreeMap::new(),
+        ..options.clone()
+    };
+    let mut run = collect_device_as(conn, catalogs, &again, auth, &later, sink, None).await;
+    let mut log = tried.log;
+    log.append(&mut run.log);
+    run.log = log;
+    if tried.host_key_first_seen {
+        run.host_key_first_seen = true;
+        run.host_key = run.host_key.or(tried.host_key);
+    }
+    run
+}
+
+/// What a device opened as its remembered OS ends with when that OS
+/// proved wrong; never the end of a run, which then fingerprints it.
+const NOT_AS_REMEMBERED: &str = "not_as_remembered";
+
+/// The catalog a device's last run identified it as, where it may be
+/// opened straight as that: no hint of the run's own, a fingerprint probe
+/// to check the device against, and no forms with sessions of their own.
+fn remembered_catalog<'c>(
+    catalogs: &'c [Catalog],
+    target: &Target,
+    options: &RunOptions,
+) -> Option<&'c Catalog> {
+    if target.os_hint.is_some() {
+        return None;
+    }
+    let os = options.remembered_os.get(&target.host)?;
+    catalogs
+        .iter()
+        .find(|c| &c.os == os)
+        .filter(|c| c.fingerprint.is_some() && c.session.variants.is_empty())
+}
+
+async fn collect_device_as<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    sink: &dyn RunSink,
+    remembered: Option<&Catalog>,
 ) -> DeviceRun {
     let mut run = DeviceRun {
         host: target.host.clone(),
@@ -985,9 +1076,9 @@ pub async fn collect_device<S: CollectorSession>(
     }
 
     // 1. Which catalog.
-    let identified = match &target.os_hint {
+    let identified = match (&target.os_hint, remembered) {
         // A hint may name a form of a catalog's OS (an FTD under the ASA catalog).
-        Some(os) => catalogs
+        (Some(os), _) => catalogs
             .iter()
             .find(|c| c.answers_to(os))
             .map(|c| Identified {
@@ -995,7 +1086,18 @@ pub async fn collect_device<S: CollectorSession>(
                 probe: String::new(),
                 answer: String::new(),
             }),
-        None => {
+        (None, Some(c)) => {
+            run.log.push(format!(
+                "identified as {} on its last run: opened as that, and its version checked in the same session",
+                c.os
+            ));
+            Some(Identified {
+                os: c.os.clone(),
+                probe: String::new(),
+                answer: String::new(),
+            })
+        }
+        (None, None) => {
             match fingerprint(conn, catalogs, target, auth, options, deadline, &mut run).await {
                 Ok(found) => found,
                 Err(failure) => {
@@ -1085,8 +1187,18 @@ pub async fn collect_device<S: CollectorSession>(
         }
     };
     if opened.status != "ok" {
-        run.failure = Some(opened.status.clone());
         run.log.push(opened.error.clone().unwrap_or_default());
+        // A device that is no longer what it was may not show the prompt
+        // its old OS's session waits for.
+        if remembered.is_some() && opened.status == "timeout" {
+            run.log.push(format!(
+                "the session opened as {} did not reach a prompt; fingerprinted afresh",
+                catalog.os
+            ));
+            run.failure = Some(NOT_AS_REMEMBERED.into());
+        } else {
+            run.failure = Some(opened.status.clone());
+        }
         return run;
     }
     note_host_key(&mut run, target, &opened);
@@ -1123,9 +1235,38 @@ pub async fn collect_device<S: CollectorSession>(
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
-            if let Ok(r) =
-                guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await
-            {
+            let reply = guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await;
+            // Opened as the OS its last run found: the reply must still say
+            // so, or the device is something else now.
+            if remembered.is_some() {
+                let confirmed = match &reply {
+                    Ok(r) => {
+                        r.status == "ok"
+                            && !is_refusal(&r.raw)
+                            && identify(catalogs, &fp.probe, &r.raw)
+                                .is_some_and(|i| i.os == catalog.os)
+                    }
+                    Err(e) => {
+                        run.failure = Some("sidecar".into());
+                        run.log.push(e.to_string());
+                        if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
+                            let _ = conn.close(&session).await;
+                        }
+                        return run;
+                    }
+                };
+                if !confirmed {
+                    run.log.push(format!(
+                        "`{}` did not answer as {} does; closed and fingerprinted afresh",
+                        fp.probe, catalog.os
+                    ));
+                    let _ = conn.close(&session).await;
+                    run.failure = Some(NOT_AS_REMEMBERED.into());
+                    return run;
+                }
+                run.identified_by = Some(fp.probe.clone());
+            }
+            if let Ok(r) = reply {
                 if r.status == "ok" {
                     run.version_text = r.raw.clone();
                     let role = crate::capabilities::role_hint(catalog, &run.version_text);
