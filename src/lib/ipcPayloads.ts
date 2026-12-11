@@ -102,6 +102,8 @@ export const collectionInput = (o: object) => {
   const out = pickAll(i, ['projectId', 'targets', 'port', 'osHint', 'roleOverride', 'planOnly', 'lightOnly', 'credentialId', 'keepDiagnostic', 'askAgain', 'loginClasses', 'transport', 'hopThrough', 'connectTimeoutSecs', 'authTimeoutSecs', 'apiCredentialId', 'fmcHost', 'snmpCredentialId', 'follow', 'fallbackCredentialIds', 'scanSubnets', 'legacySshHosts', 'sessionShadow', 'sessionEngineOverride', 'secondFactor', 'atOnce', 'perHostTimeoutSecs', 'retries']);
   // How far to follow neighbours.
   if (i.follow && typeof i.follow === 'object') out.follow = pickAll(i.follow, ['maxHops', 'maxDevices', 'subnetLimit', 'followAnywhere']);
+  // The jump server: where it is, its own saved login by id, and its reach.
+  if (i.jumpServer && typeof i.jumpServer === 'object') out.jumpServer = pickAll(i.jumpServer, ['host', 'port', 'credentialId', 'reach']);
   // The saved-login rules: ids, never what a login holds.
   if (Array.isArray(i.bindings)) out.bindings = i.bindings.map((b) => pickAll(b, ['scope', 'value', 'credentialId']));
   return out;

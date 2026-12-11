@@ -37,7 +37,9 @@ pub struct Target {
     /// reach directly: the session opens to the first and runs each one's
     /// own `ssh` to the next. Empty: straight from here. A hop that does
     /// not land falls back to a direct session, as the classic crawler's
-    /// does, so no device is lost to it.
+    /// does, so no device is lost to it. The first may be a jump server
+    /// ([`ViaHop::jump_server`]): the next device is then reached through
+    /// its SSH tunnel, and a device behind one is never tried directly.
     pub via: Vec<ViaHop>,
 }
 
@@ -50,9 +52,61 @@ pub struct ViaHop {
     /// credential is sent to it.
     pub known_host_key: Option<String>,
     /// The command run on this device to reach the next one, spelled for
-    /// its platform (`hop_command`).
+    /// its platform (`hop_command`). Empty for a jump server.
     pub hop_command: String,
+    /// A jump server's own login, set only on one: the next device is
+    /// reached through an SSH `direct-tcpip` tunnel the jump server opens,
+    /// and nothing is typed on it. Only the first device a session goes
+    /// through may be one. Never sent to the sidecar, which opens no tunnel.
+    #[serde(skip)]
+    pub jump_login: Option<JumpLogin>,
 }
+
+impl ViaHop {
+    /// A jump server at `host`:`port`, logged in to with `login`, its own
+    /// and never a device's.
+    pub fn jump_server(
+        host: impl Into<String>,
+        port: u16,
+        known_host_key: Option<String>,
+        login: Auth,
+    ) -> ViaHop {
+        ViaHop {
+            host: host.into(),
+            port,
+            known_host_key,
+            hop_command: String::new(),
+            jump_login: Some(JumpLogin(login)),
+        }
+    }
+
+    /// Whether this is a jump server reached by a tunnel rather than a
+    /// device typed on.
+    pub fn is_jump_server(&self) -> bool {
+        self.jump_login.is_some()
+    }
+}
+
+/// A jump server's login. Its `Debug` names the user and never the secrets.
+#[derive(Clone)]
+pub struct JumpLogin(pub Auth);
+
+impl std::fmt::Debug for JumpLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JumpLogin({}, ***)", self.0.username)
+    }
+}
+
+impl PartialEq for JumpLogin {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.username == other.0.username
+            && self.0.password == other.0.password
+            && self.0.enable == other.0.enable
+            && self.0.private_key == other.0.private_key
+    }
+}
+
+impl Eq for JumpLogin {}
 
 /// How a device of this catalog `os` spells `ssh` to the next device, as
 /// the classic crawler's `dialect::hop_dialect_for` decides it per family;
@@ -168,6 +222,68 @@ async fn open_each_way<S: CollectorSession>(
     known: Option<&str>,
     run: &mut DeviceRun,
 ) -> Result<Reply, SidecarError> {
+    // A device behind a jump server is reached through it or not at all:
+    // it is there because this machine does not reach it, and the person
+    // said how it is reached.
+    let behind_jump = target.via.first().is_some_and(ViaHop::is_jump_server);
+    if behind_jump && target.transport == Transport::Telnet {
+        run.log.push(format!(
+            "{} is reached through the jump server {}, which carries SSH only; telnet was not tried",
+            target.host, target.via[0].host
+        ));
+        return Ok(Reply {
+            id: Value::Null,
+            status: "unsupported".into(),
+            session: Some(session.into()),
+            error: Some("a jump server's tunnel carries SSH only".into()),
+            ..Default::default()
+        });
+    }
+    if behind_jump {
+        let path = target.via[1..]
+            .iter()
+            .map(|v| format!(" → {}", v.host))
+            .collect::<String>();
+        run.log.push(format!(
+            "reaching {} through the jump server {}{path}",
+            target.host, target.via[0].host
+        ));
+        // The session's SSH is the device's: the jump server is offered
+        // the same algorithms.
+        let first = target
+            .via
+            .get(1)
+            .map_or(target.host.as_str(), |v| v.host.as_str());
+        let through = gated(
+            &options.login_gate,
+            conn.open(
+                session,
+                &target.host,
+                target.port,
+                os,
+                auth,
+                spec,
+                options.connect_ms,
+                options.auth_ms,
+                known,
+                ssh_word(first, options, run),
+                &target.via,
+            ),
+        )
+        .await?;
+        note_algorithms(&through, first, run);
+        if through.status != "ok" {
+            run.log.push(format!(
+                "the jump server did not reach {} ({}); it was not tried directly",
+                target.host,
+                through
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| through.status.clone()),
+            ));
+        }
+        return Ok(through);
+    }
     if !target.via.is_empty() && target.transport != Transport::Telnet {
         let path = target
             .via
@@ -820,6 +936,11 @@ pub struct DeviceRun {
     /// The devices the session went through, first to last, when it was
     /// reached by hopping; empty when it was reached directly.
     pub reached_via: Vec<String>,
+    /// The host key the jump server the session went through presented,
+    /// and whether Corelens had none for it before: the caller remembers
+    /// it then, under the jump server's own address.
+    pub jump_host_key: Option<String>,
+    pub jump_host_key_first_seen: bool,
 }
 
 /// Progress, for a screen that watches the run.
@@ -1439,17 +1560,31 @@ async fn wait_for_the_port(
 
 /// Record the key the device presented; first sight only when Corelens had none.
 fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::Reply) {
+    if let Some(k) = opened.extra.get("jump_host_key").and_then(Value::as_str) {
+        if run.jump_host_key.is_none() {
+            run.jump_host_key_first_seen = target
+                .via
+                .first()
+                .is_some_and(|j| j.known_host_key.is_none());
+        }
+        run.jump_host_key = Some(k.to_string());
+    }
     if let Some(via) = opened.extra.get("via").and_then(Value::as_array) {
         run.reached_via = via
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
-        // The far device's key was checked by the last device's own client;
-        // there is none of it here to remember.
-        return;
+        // Through a jump server's tunnel alone, the device's own key was
+        // checked here and is remembered as a direct session's is; after a
+        // device typed on, it was checked by that device's own client and
+        // there is none of it here.
+        if !target.via.iter().all(ViaHop::is_jump_server) {
+            return;
+        }
+    } else {
+        run.reached_via.clear();
     }
-    run.reached_via.clear();
     if let Some(k) = opened.extra.get("host_key").and_then(Value::as_str) {
         if run.host_key.is_none() {
             run.host_key_first_seen = target.known_host_key.is_none();

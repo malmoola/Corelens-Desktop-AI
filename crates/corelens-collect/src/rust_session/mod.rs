@@ -101,6 +101,13 @@
 //!   each device's own `ssh` to the next (`Device::hop_from`, the classic
 //!   crawler's hop). Each hop command must be exactly the one its dialect
 //!   spells for the next device, or nothing is contacted.
+//! - **Through a jump server** (the first of `via`, `ViaHop::jump_server`):
+//!   an SSH session to the jump server with its own login, its host key
+//!   checked first, then a `direct-tcpip` tunnel to the next device and
+//!   that device's own SSH session inside it (`Device::connect_engine_through`).
+//!   Nothing is typed on the jump server. The device's host key is checked
+//!   here, as a direct session's is, and reported (`host_key`); the jump
+//!   server's is reported as `jump_host_key`. Devices typed on may follow it.
 //!
 //! **Patience.** The device's SSH banner and key exchange, the session
 //! channel and the shell's answer are each waited for as long as the login
@@ -128,7 +135,7 @@ use corelens_catalog::textfsm::Engine;
 use corelens_discover::hop::HopDialect;
 use corelens_discover::hostkeys::{host_id, HostKeyStore};
 use corelens_discover::ssh::{
-    Credentials, Device, Handshake, Keepalive, Received, Secret, SshError, SshOptions,
+    Bastion, Credentials, Device, Handshake, Keepalive, Received, Secret, SshError, SshOptions,
 };
 use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
@@ -1902,6 +1909,40 @@ impl RustSession {
         if legacy.is_none() && !via.is_empty() {
             return answer("error", "a hop starts with an SSH session".into());
         }
+        // A jump server first, reached by its tunnel; the devices typed on
+        // after it, if any.
+        let (jump, via) = match via.split_first() {
+            Some((first, rest)) if first.is_jump_server() => (Some(first), rest),
+            _ => (None, via),
+        };
+        if via.iter().any(ViaHop::is_jump_server) {
+            return answer(
+                "refused",
+                "only the first device a session goes through may be a jump server".into(),
+            );
+        }
+        let bastion = jump.and_then(|j| {
+            let login = &j.jump_login.as_ref()?.0;
+            Some(Bastion {
+                host: j.host.clone(),
+                port: j.port,
+                credentials: Credentials {
+                    username: login.username.clone(),
+                    password: Secret::new(login.password.clone()),
+                    enable_password: None,
+                },
+            })
+        });
+        if jump.is_some_and(|j| {
+            j.jump_login
+                .as_ref()
+                .is_some_and(|l| l.0.private_key.as_deref().is_some_and(|k| !k.is_empty()))
+        }) {
+            return answer(
+                "unsupported",
+                "the Rust session engine does not log in to a jump server with a key yet".into(),
+            );
+        }
         if auth.private_key.as_deref().is_some_and(|k| !k.is_empty()) {
             return answer(
                 "unsupported",
@@ -1962,22 +2003,43 @@ impl RustSession {
                 Err(e) => return answer("error", e.to_string()),
             },
             Some(legacy) if via.is_empty() => {
+                // Straight from here, or through a jump server's tunnel:
+                // the device's own key checked here either way.
                 let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(
-                    known.map(|k| (host_id(host, port), k.to_string())),
+                    known
+                        .map(|k| (host_id(host, port), k.to_string()))
+                        .into_iter()
+                        .chain(jump_key_pair(jump)),
                 )));
-                let device = match Device::connect_engine(
-                    host,
-                    &credentials,
-                    options(port),
-                    Arc::clone(&store),
-                    &Handshake {
-                        legacy,
-                        patience,
-                        keepalive: Some(self.keepalive),
-                    },
-                )
-                .await
-                {
+                let handshake = Handshake {
+                    legacy,
+                    patience,
+                    keepalive: Some(self.keepalive),
+                };
+                let connected = match &bastion {
+                    None => {
+                        Device::connect_engine(
+                            host,
+                            &credentials,
+                            options(port),
+                            Arc::clone(&store),
+                            &handshake,
+                        )
+                        .await
+                    }
+                    Some(b) => {
+                        Device::connect_engine_through(
+                            host,
+                            &credentials,
+                            options(port),
+                            Arc::clone(&store),
+                            &handshake,
+                            b,
+                        )
+                        .await
+                    }
+                };
+                let device = match connected {
                     Ok(d) => d,
                     Err(e) => return ssh_refused(session, host, legacy, e),
                 };
@@ -1986,6 +2048,10 @@ impl RustSession {
                     json!(store.lock().ok().and_then(|s| s.known(host, port))),
                 );
                 extra.insert("host_key_first_seen".into(), json!(known.is_none()));
+                if let Some(j) = jump {
+                    extra.insert("via".into(), json!([j.host.clone()]));
+                    note_jump_key(&mut extra, &store, j);
+                }
                 note_algorithms(&mut extra, &device);
                 Carrier::Ssh(Box::new(device))
             }
@@ -2013,21 +2079,41 @@ impl RustSession {
                     first
                         .known_host_key
                         .as_ref()
-                        .map(|k| (host_id(&first.host, first.port), k.clone())),
+                        .map(|k| (host_id(&first.host, first.port), k.clone()))
+                        .into_iter()
+                        .chain(jump_key_pair(jump)),
                 )));
-                let mut device = match Device::connect_engine(
-                    &first.host,
-                    &jump_login,
-                    options(first.port),
-                    Arc::clone(&store),
-                    &Handshake {
-                        legacy,
-                        patience,
-                        keepalive: Some(self.keepalive),
-                    },
-                )
-                .await
-                {
+                let handshake = Handshake {
+                    legacy,
+                    patience,
+                    keepalive: Some(self.keepalive),
+                };
+                // The first device typed on, straight from here or through
+                // a jump server's tunnel.
+                let connected = match &bastion {
+                    None => {
+                        Device::connect_engine(
+                            &first.host,
+                            &jump_login,
+                            options(first.port),
+                            Arc::clone(&store),
+                            &handshake,
+                        )
+                        .await
+                    }
+                    Some(b) => {
+                        Device::connect_engine_through(
+                            &first.host,
+                            &jump_login,
+                            options(first.port),
+                            Arc::clone(&store),
+                            &handshake,
+                            b,
+                        )
+                        .await
+                    }
+                };
+                let mut device = match connected {
                     Ok(d) => d,
                     Err(e) => return ssh_refused(session, &first.host, legacy, e),
                 };
@@ -2084,13 +2170,20 @@ impl RustSession {
                 extra.insert("host_key_first_seen".into(), json!(false));
                 extra.insert(
                     "via".into(),
-                    json!(via.iter().map(|v| v.host.clone()).collect::<Vec<_>>()),
+                    json!(jump
+                        .into_iter()
+                        .chain(via)
+                        .map(|v| v.host.clone())
+                        .collect::<Vec<_>>()),
                 );
                 extra.insert("via_host_key".into(), json!(jump_key));
                 extra.insert(
                     "via_host_key_first_seen".into(),
                     json!(first.known_host_key.is_none()),
                 );
+                if let Some(j) = jump {
+                    note_jump_key(&mut extra, &store, j);
+                }
                 Carrier::Ssh(Box::new(device))
             }
         };
@@ -2433,6 +2526,29 @@ impl CollectorSession for RustSession {
 
 /// The algorithms an SSH session agreed on, for the open reply: names
 /// only, and whether any is one of the older ones.
+/// The key remembered for the jump server `jump`, as the store holds one.
+fn jump_key_pair(jump: Option<&ViaHop>) -> Option<(String, String)> {
+    let j = jump?;
+    let key = j.known_host_key.as_ref()?;
+    Some((host_id(&j.host, j.port), key.clone()))
+}
+
+/// The jump server's key in the open reply, for the caller to remember
+/// under its own address when it is seen for the first time.
+fn note_jump_key(extra: &mut HashMap<String, Value>, store: &Mutex<HostKeyStore>, jump: &ViaHop) {
+    extra.insert(
+        "jump_host_key".into(),
+        json!(store
+            .lock()
+            .ok()
+            .and_then(|s| s.known(&jump.host, jump.port))),
+    );
+    extra.insert(
+        "jump_host_key_first_seen".into(),
+        json!(jump.known_host_key.is_none()),
+    );
+}
+
 fn note_algorithms(extra: &mut HashMap<String, Value>, device: &Device) {
     if let Some(n) = device.negotiated() {
         extra.insert("ssh_algorithms".into(), json!(n.to_string()));

@@ -144,6 +144,102 @@ pub struct CollectionInput {
     /// dialled before its first login (at most 3); absent, none.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// A jump server the devices (or those it names) are reached through,
+    /// by an SSH tunnel it opens: for an estate that allows device logins
+    /// only from it. Its login is a saved one of its own.
+    #[serde(default)]
+    pub jump_server: Option<JumpServerInput>,
+}
+
+/// A run's jump server, as the form gives it: where it is, the saved SSH
+/// login that is its own (by vault id), and which devices are reached
+/// through it.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JumpServerInput {
+    /// Its address or host name.
+    pub host: String,
+    /// Its SSH port; absent, 22.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// The saved SSH login it is logged in to with.
+    pub credential_id: String,
+    /// The devices reached through it: subnets, addresses and host names,
+    /// separated by commas or spaces. Empty, every device of the run.
+    #[serde(default)]
+    pub reach: String,
+}
+
+/// A run's jump server, opened: its login read from the vault and its
+/// reach parsed.
+struct JumpServer {
+    host: String,
+    port: u16,
+    login: Auth,
+    reach: corelens_collect::follow::JumpReach,
+}
+
+impl JumpServer {
+    /// The jump server as the first device a session goes through, with
+    /// the key the store remembers for it now.
+    fn hop(
+        &self,
+        host_keys: &std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>,
+    ) -> corelens_collect::run::ViaHop {
+        corelens_collect::run::ViaHop::jump_server(
+            self.host.clone(),
+            self.port,
+            host_keys
+                .lock()
+                .ok()
+                .and_then(|k| k.known(&self.host, self.port)),
+            self.login.clone(),
+        )
+    }
+}
+
+/// A run's jump server, checked and opened before anything starts: the
+/// switch that lets the Rust session engine be used (only it opens the
+/// tunnel), its address, its reach, and its own saved login, whose use is
+/// noted and whose secrets join those redacted from what is kept.
+fn open_jump_server(
+    state: &AppState,
+    project_id: &str,
+    input: &JumpServerInput,
+    switch: corelens_collect::engine::Switch,
+    secrets: &mut Vec<String>,
+) -> CmdResult<JumpServer> {
+    crate::session_shadow::switch_allows(switch, "Reaching devices through a jump server")?;
+    let host = input.host.trim();
+    if host.is_empty()
+        || host.len() > 255
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err("The jump server's address is not an address or a host name.".into());
+    }
+    let reach = corelens_collect::follow::JumpReach::parse(&input.reach)
+        .map_err(|e| format!("Reached through the jump server: {e}"))?;
+    let id = input.credential_id.trim();
+    if id.is_empty() {
+        return Err("The jump server needs a saved login of its own.".into());
+    }
+    let c = crate::vault_commands::ssh_credentials(state, id)?;
+    crate::vault_commands::note_use(
+        state,
+        Some(project_id),
+        id,
+        "Collection (jump server)",
+        host,
+    );
+    secrets.extend(c.secrets());
+    Ok(JumpServer {
+        host: host.to_string(),
+        port: input.port.filter(|p| *p != 0).unwrap_or(22),
+        login: auth_of(&c),
+        reach,
+    })
 }
 
 /// The session engine a run asked for, for every device on it.
@@ -217,6 +313,8 @@ pub struct RunScope {
     pub scan_subnets: Vec<String>,
     pub legacy_ssh_hosts: Vec<String>,
     pub bindings: Vec<crate::discovery::BindingInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump_server: Option<JumpServerInput>,
 }
 
 impl RunScope {
@@ -241,6 +339,7 @@ impl RunScope {
             scan_subnets: input.scan_subnets.clone(),
             legacy_ssh_hosts: input.legacy_ssh_hosts.clone(),
             bindings: input.bindings.clone(),
+            jump_server: input.jump_server.clone(),
         }
     }
 }
@@ -1374,6 +1473,8 @@ struct Collecting<'a> {
     auth: &'a Auth,
     more_logins: &'a [Auth],
     host_keys: &'a std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+    /// The jump server the devices it reaches are collected through.
+    jump: Option<&'a JumpServer>,
     hop_through: bool,
     following: bool,
     port: u16,
@@ -1466,6 +1567,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
                             .ok()
                             .and_then(|k| k.known(parent, self.port)),
                         hop_command,
+                        jump_login: None,
                     });
                     Some(via)
                 })
@@ -1473,6 +1575,21 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         } else {
             Vec::new()
         };
+        // A device the jump server reaches, and not through a device
+        // found from here, goes through the jump server's tunnel. A chain
+        // that starts at the jump server takes the key remembered for it now.
+        let mut via = match self
+            .jump
+            .filter(|j| via.is_empty() && j.reach.covers(&host))
+        {
+            Some(j) => vec![j.hop(self.host_keys)],
+            None => via,
+        };
+        if let (Some(first), Some(j)) = (via.first_mut(), self.jump) {
+            if first.is_jump_server() {
+                *first = j.hop(self.host_keys);
+            }
+        }
         // The hint and the role override are for what the operator named, not what was followed.
         let target = Target {
             host: host.clone(),
@@ -1488,11 +1605,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             .take(corelens_collect::follow::InFlight::hold_for(
                 &host,
                 known.name.as_deref(),
-                &target
-                    .via
-                    .iter()
-                    .map(|v| v.host.clone())
-                    .collect::<Vec<_>>(),
+                &held_via(&target.via),
             ));
         self.flying += 1;
         Next::Job(CollectJob {
@@ -1533,6 +1646,20 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             crate::discovery::persist_host_keys_to(self.state, self.host_keys);
             run.log.push(format!(
                 "host key seen for the first time and now remembered: {key}"
+            ));
+        }
+        if let (true, Some(key), Some(jump)) = (
+            run.jump_host_key_first_seen,
+            run.jump_host_key.clone(),
+            job.target.via.first().filter(|v| v.is_jump_server()),
+        ) {
+            if let Ok(mut k) = self.host_keys.lock() {
+                k.remember(&jump.host, jump.port, &key);
+            }
+            crate::discovery::persist_host_keys_to(self.state, self.host_keys);
+            run.log.push(format!(
+                "the jump server {}'s host key seen for the first time and now remembered: {key}",
+                jump.host
             ));
         }
         let commands =
@@ -1610,10 +1737,18 @@ fn via_hosts(
     if corelens_collect::run::hop_dialect_for_os(os).is_none() {
         return Vec::new();
     }
-    chain
-        .iter()
+    let mut hosts = held_via(chain);
+    hosts.push(parent.clone());
+    hosts
+}
+
+/// The devices a session through `via` holds while it runs: each device
+/// typed on, which takes one session at a time. A jump server is not held:
+/// it carries a tunnel for every device behind it at once.
+fn held_via(via: &[corelens_collect::run::ViaHop]) -> Vec<String> {
+    via.iter()
+        .filter(|v| !v.is_jump_server())
         .map(|v| v.host.clone())
-        .chain(std::iter::once(parent.clone()))
         .collect()
 }
 
@@ -1635,6 +1770,8 @@ struct RunPlan {
     api_login: Option<corelens_collect::api::ApiLogin>,
     fmc_host: Option<String>,
     snmp_auth: Option<corelens_discover::snmp::SnmpAuth>,
+    /// The jump server devices are reached through, if the run has one.
+    jump: Option<JumpServer>,
     catalogs: Vec<Catalog>,
     options: RunOptions,
     /// How many devices at once the run asked for; `at_once_for` holds it
@@ -1702,6 +1839,8 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "secondFactor": plan.options.login_gate.is_some(),
         "deviceBudgetSecs": plan.options.device_budget.map(|b| b.as_secs()),
         "retries": plan.options.retries,
+        // The jump server devices were reached through, by address only.
+        "jumpServer": plan.jump.as_ref().map(|j| format!("{}:{}", j.host, j.port)),
     });
     if let Err(e) = crate::device_ledger::started(
         state,
@@ -1747,6 +1886,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         api_login,
         fmc_host,
         snmp_auth,
+        jump,
         catalogs,
         options,
         at_once,
@@ -1815,6 +1955,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         auth: &auth,
         more_logins: &more_logins,
         host_keys: &host_keys,
+        jump: jump.as_ref(),
         hop_through,
         following,
         port,
@@ -2325,6 +2466,14 @@ pub async fn start_collection(
         if !crate::vault_commands::credential_exists(&state, id) {
             continue;
         }
+        // The jump server's own login is never offered to a device in turn.
+        if input
+            .jump_server
+            .as_ref()
+            .is_some_and(|j| j.credential_id.trim() == id.as_str())
+        {
+            continue;
+        }
         let c = crate::vault_commands::ssh_credentials(&state, id)?;
         crate::vault_commands::note_use(
             &state,
@@ -2441,6 +2590,19 @@ pub async fn start_collection(
     if input.session_shadow && !input.plan_only {
         crate::session_shadow::switch_allows(switch, "Comparing the session engines")?;
     }
+    // The jump server: only the Rust session engine opens its tunnel, so
+    // it needs the switch; its login is its own saved one, redacted from
+    // what is kept as every other login is.
+    let jump = match &input.jump_server {
+        None => None,
+        Some(j) => Some(open_jump_server(
+            &state,
+            &project_id,
+            j,
+            switch,
+            &mut secrets,
+        )?),
+    };
     let session_shadow =
         (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
@@ -2575,6 +2737,7 @@ pub async fn start_collection(
         api_login,
         fmc_host,
         snmp_auth,
+        jump,
         catalogs,
         options,
         at_once: input.at_once,
@@ -3225,6 +3388,7 @@ mod tests {
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
+            jump: None,
             catalogs: Vec::new(),
             options: RunOptions::default(),
             // An interpreter that is not there: reaching it would fail the
@@ -3343,6 +3507,7 @@ mod tests {
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
+            jump: None,
             catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
             options: RunOptions {
                 engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
@@ -3552,6 +3717,7 @@ mod tests {
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
+            jump: None,
             catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
             options: RunOptions {
                 engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
@@ -3675,6 +3841,7 @@ mod tests {
             port: 22,
             known_host_key: None,
             hop_command: "ssh x".into(),
+            jump_login: None,
         };
         let found_by: HashMap<String, String> = [
             ("leaf".to_string(), "spine".to_string()),
@@ -3722,6 +3889,108 @@ mod tests {
                 .is_some();
             assert_eq!(named, spelled, "{parent}: held and taken agree");
         }
+    }
+
+    /// A jump server carries a tunnel for every device behind it at once,
+    /// so no session is held against it; the devices typed on after it are
+    /// held as before. A device found through one reached behind the jump
+    /// server takes the jump server and that device.
+    #[test]
+    fn a_jump_server_is_never_held_but_the_devices_after_it_are() {
+        use corelens_collect::run::ViaHop;
+        use std::collections::HashMap;
+        let jump = ViaHop::jump_server(
+            "192.0.2.5",
+            22,
+            None,
+            Auth {
+                username: "jumper".into(),
+                password: "jump-fixture".into(),
+                enable: None,
+                private_key: None,
+            },
+        );
+        let typed = ViaHop {
+            host: "edge".into(),
+            port: 22,
+            known_host_key: None,
+            hop_command: "ssh x".into(),
+            jump_login: None,
+        };
+        assert!(held_via(std::slice::from_ref(&jump)).is_empty());
+        assert_eq!(held_via(&[jump.clone(), typed]), vec!["edge"]);
+        let found_by: HashMap<String, String> = [("leaf".to_string(), "spine".to_string())].into();
+        let reached: HashMap<String, (Vec<ViaHop>, Option<String>)> = [(
+            "spine".to_string(),
+            (vec![jump], Some("cisco_nxos".to_string())),
+        )]
+        .into();
+        assert_eq!(via_hosts(true, &found_by, &reached, "leaf"), vec!["spine"]);
+    }
+
+    /// A run's jump server is refused unless the Rust session engine may
+    /// be used, and with a bad address or reach or no login; otherwise its
+    /// own saved login is opened, its port defaults to 22 and its secret
+    /// joins those redacted.
+    #[test]
+    fn a_jump_server_is_checked_before_a_run_starts() {
+        use corelens_collect::engine::Switch;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let given = |host: &str, reach: &str, id: &str| JumpServerInput {
+            host: host.into(),
+            port: None,
+            credential_id: id.into(),
+            reach: reach.into(),
+        };
+        let mut secrets = Vec::new();
+        let off = open_jump_server(
+            &state,
+            "p1",
+            &given("192.0.2.5", "", "cred-1"),
+            Switch::Off,
+            &mut secrets,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            off.contains("jump server") && off.contains("Session engines"),
+            "{off}"
+        );
+        assert!(secrets.is_empty(), "nothing opened while refused");
+        for (input, why) in [
+            (given("", "", "cred-1"), "not an address"),
+            (given("192.0.2.5;x", "", "cred-1"), "not an address"),
+            (
+                given("192.0.2.5", "198.51.100.0/40", "cred-1"),
+                "Reached through",
+            ),
+            (given("192.0.2.5", "", " "), "saved login"),
+        ] {
+            let e = open_jump_server(&state, "p1", &input, Switch::Choose, &mut secrets)
+                .err()
+                .unwrap();
+            assert!(e.contains(why), "{e}");
+        }
+        let jump = open_jump_server(
+            &state,
+            "p1",
+            &given(" 192.0.2.5 ", "198.51.100.0/24", "cred-1"),
+            Switch::Choose,
+            &mut secrets,
+        )
+        .unwrap();
+        assert_eq!((jump.host.as_str(), jump.port), ("192.0.2.5", 22));
+        assert_eq!(jump.login.username, "reader");
+        assert!(!secrets.is_empty() && secrets.contains(&jump.login.password));
+        assert!(jump.reach.covers("198.51.100.20") && !jump.reach.covers("192.0.2.20"));
+        let hop = jump.hop(&std::sync::Mutex::new(
+            corelens_discover::hostkeys::HostKeyStore::from_pairs([(
+                "192.0.2.5:22".to_string(),
+                "SHA256:fixture".to_string(),
+            )]),
+        ));
+        assert!(hop.is_jump_server());
+        assert_eq!(hop.known_host_key.as_deref(), Some("SHA256:fixture"));
     }
 
     /// The number at once is the run's, or four, never below one, and never

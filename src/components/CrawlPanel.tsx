@@ -326,6 +326,18 @@ export function CrawlPanel({
   const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
   const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
   const legacyOffered = collectorChosen && (rustSessions || enginesOn);
+  // A jump server the devices are reached through, by an SSH tunnel it
+  // opens. Only the Rust session engine opens one, so it is offered where
+  // the older-algorithms field is. Its login is a saved one of its own,
+  // never the devices' and never offered to a device in turn.
+  const [jumpOn, setJumpOn] = useState(false);
+  const [jumpHost, setJumpHost] = useState('');
+  const [jumpPort, setJumpPort] = useState(22);
+  const [jumpCredentialId, setJumpCredentialId] = useState<string | undefined>(undefined);
+  const [jumpReach, setJumpReach] = useState('');
+  const jumpServer = legacyOffered && jumpOn
+    ? { host: jumpHost.trim(), port: jumpPort, credentialId: jumpCredentialId ?? '', reach: jumpReach.trim() }
+    : undefined;
   // Silent devices — the ones that announce nothing — are drawn only when
   // asked for. A flat /24 can hold two hundred, and drawing them all buries
   // the topology the diagram exists to show.
@@ -547,13 +559,15 @@ export function CrawlPanel({
             // The project's other saved SSH logins, tried in turn when
             // a device refuses the first — the same set the classic crawler
             // uses. The one chosen above is not repeated.
+            // The jump server's own login is never one of them.
             fallbackCredentialIds: [
               useStore.getState().doc.credentialDefaults?.ssh,
               ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
-            ].filter((id): id is string => !!id && id !== credentialId),
+            ].filter((id): id is string => !!id && id !== credentialId && id !== jumpServer?.credentialId),
             // The saved-login rules and each device's own login, as the
             // classic crawler is sent them: offered first where they apply.
             bindings: bindingsFor(useStore.getState().doc),
+            jumpServer,
             // The pace, as the classic crawler is sent it: one login at a
             // time behind a push factor, devices at once, each device's
             // time, and the retries of a port that did not answer.
@@ -1049,6 +1063,67 @@ export function CrawlPanel({
           <span className="cv-help">{t('discover.legacySshHelp')}</span>
           {!rustSessions && <span className="cv-help" data-hint="legacy-ssh-switch">{t('discover.legacySshSwitchHint')}</span>}
         </label>
+      )}
+
+      {legacyOffered && (
+        <div data-region="jump-server">
+          <label className="cv-check">
+            <input type="checkbox" checked={jumpOn} disabled={running} onChange={(e) => setJumpOn(e.target.checked)} />
+            {t('discover.jumpServerUse')}
+          </label>
+          {jumpOn && (
+            <>
+              <div className="cv-discover-form">
+                <label className="cv-field">
+                  <span>{t('discover.jumpServerHost')}</span>
+                  <input
+                    className="cv-input"
+                    value={jumpHost}
+                    disabled={running}
+                    placeholder={t('discover.jumpServerHostPlaceholder')}
+                    onChange={(e) => setJumpHost(e.target.value)}
+                  />
+                </label>
+                <label className="cv-field cv-field-narrow">
+                  <span>{t('discover.jumpServerPort')}</span>
+                  <input
+                    className="cv-input"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={jumpPort}
+                    disabled={running}
+                    onChange={(e) => setJumpPort(Math.min(65535, Math.max(1, Number(e.target.value) || 22)))}
+                  />
+                </label>
+                <label className="cv-field">
+                  <span>{t('discover.jumpServerLogin')}</span>
+                  <SavedCredentialSelect
+                    kind="ssh"
+                    label={t('discover.jumpServerLogin')}
+                    value={jumpCredentialId}
+                    disabled={running}
+                    onChange={setJumpCredentialId}
+                  />
+                </label>
+              </div>
+              <label className="cv-field">
+                <span>{t('discover.jumpServerReach')}</span>
+                <input
+                  className="cv-input"
+                  value={jumpReach}
+                  disabled={running}
+                  placeholder={t('discover.jumpServerReachPlaceholder')}
+                  onChange={(e) => setJumpReach(e.target.value)}
+                />
+              </label>
+              <p className="cv-help">{t('discover.jumpServerHelp')}</p>
+              {jumpCredentialId && jumpCredentialId === credentialId && (
+                <p className="cv-help" data-hint="jump-same-login">{t('discover.jumpServerSameLogin')}</p>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       {/* Two logins, because one estate rarely has one. Sites migrate between

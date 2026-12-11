@@ -13,7 +13,9 @@
 //! moves its OS whatever the switch says; a person's choice, where the
 //! switch allows one, wins over the catalog. A fingerprint pass, which
 //! does not know the OS yet, goes through the sidecar unless every OS is
-//! on the Rust engine.
+//! on the Rust engine. A session behind a jump server goes through the
+//! Rust engine whatever its OS's engine ([`Choice::for_session`]): the
+//! sidecar opens no tunnel.
 //!
 //! A run's [`Engine`] holds whichever of the two its sessions need, starting
 //! each the first time a session asks for it, and sends each session's
@@ -179,6 +181,19 @@ impl Choice {
             Kind::Rust
         } else {
             Kind::Sidecar
+        }
+    }
+
+    /// The engine a session opened as `os` through `via` goes through: its
+    /// OS's, unless it is behind a jump server. The sidecar opens no
+    /// tunnel, so such a session is the Rust engine's, whatever its OS's
+    /// engine; a run only reaches one where the switch that lets the Rust
+    /// engine be used is on.
+    pub fn for_session(&self, os: &str, via: &[ViaHop]) -> Kind {
+        if via.first().is_some_and(ViaHop::is_jump_server) {
+            Kind::Rust
+        } else {
+            self.for_os(os)
         }
     }
 
@@ -412,7 +427,7 @@ impl CollectorSession for Engine {
         transport: &str,
         via: &[ViaHop],
     ) -> Result<Reply, SidecarError> {
-        let kind = self.location.choice.for_os(os);
+        let kind = self.location.choice.for_session(os, via);
         self.open_on(
             kind,
             session,
@@ -706,6 +721,47 @@ mod tests {
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog"),
         )
         .unwrap()
+    }
+
+    /// A session behind a jump server goes through the Rust engine, whatever
+    /// its OS's engine, the fingerprint pass's too: the sidecar opens no
+    /// tunnel. Any other session keeps its OS's engine, one through devices
+    /// typed on included.
+    #[test]
+    fn a_session_behind_a_jump_server_goes_through_the_rust_engine() {
+        let login = Auth {
+            username: "jumper".into(),
+            password: "jump-fixture".into(),
+            enable: None,
+            private_key: None,
+        };
+        let jump = ViaHop::jump_server("192.0.2.5", 22, None, login);
+        let typed = ViaHop {
+            host: "192.0.2.6".into(),
+            port: 22,
+            known_host_key: None,
+            hop_command: "ssh -l reader 192.0.2.7".into(),
+            jump_login: None,
+        };
+        let choice = Choice::of(&catalogs(), &BTreeMap::new(), false);
+        for os in ["generic", "cisco_ios", "fortios"] {
+            assert_eq!(
+                choice.for_session(os, std::slice::from_ref(&jump)),
+                Kind::Rust,
+                "{os}"
+            );
+            assert_eq!(
+                choice.for_session(os, &[jump.clone(), typed.clone()]),
+                Kind::Rust,
+                "{os}"
+            );
+            assert_eq!(choice.for_session(os, &[]), Kind::Sidecar, "{os}");
+            assert_eq!(
+                choice.for_session(os, std::slice::from_ref(&typed)),
+                Kind::Sidecar,
+                "{os}"
+            );
+        }
     }
 
     /// As shipped, every OS's sessions go through the sidecar, the
