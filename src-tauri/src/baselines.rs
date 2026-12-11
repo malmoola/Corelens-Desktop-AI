@@ -35,7 +35,7 @@ const MAX_NAME: usize = 120;
 /// Most baselines one project keeps.
 const MAX_BASELINES: usize = 200;
 
-/// Schema 36: the golden configurations, per project.
+/// Schema 37: the golden configurations, per project.
 pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS config_baselines (
