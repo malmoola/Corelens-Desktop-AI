@@ -12,7 +12,7 @@
  * The Addresses tab is unchanged and still the place to read and edit rows.
  * This is the tab for the questions that need the whole picture at once.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import {
@@ -20,7 +20,6 @@ import {
   DEFAULT_VRF,
   ENTRY_KINDS,
   buildIpam,
-  entriesOf,
   utilisation,
   type AssignmentType,
   type EntryKind,
@@ -30,13 +29,11 @@ import {
 import { auditSentence } from '../lib/ipamAudit';
 import type { CsvImportResult } from '../lib/ipamImport';
 import { parseIpamCsv } from '../lib/ipamImport';
-import type { IngestPlan } from '../lib/ipamIngest';
-import { asEntry, planIngest } from '../lib/ipamIngest';
-import { ipc } from '../lib/ipc';
 import { allocationProblems, freeBlocks, planMerge, planSplit } from '../lib/ipamPlan';
 import { allNodes } from '../lib/pages';
 import { formatTime } from '../lib/timeFormat';
 import { useStore } from '../state/store';
+import { RegisterRuns, type RunsMode } from './RegisterRuns';
 
 export type WorkbenchView = 'hierarchy' | 'allocate' | 'split' | 'history';
 
@@ -60,10 +57,12 @@ export function IpamWorkbench({ view: fixed, selected }: { view?: WorkbenchView;
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
 
-  const say = (message: string | null, ok?: string) => {
+  // The same function every render, so what reads the kept runs is not
+  // read again each time a message is shown.
+  const say = useCallback((message: string | null, ok?: string) => {
     setProblem(message);
     setSaid(message ? null : (ok ?? null));
-  };
+  }, []);
 
   const inVrf = <T extends { vrfId: string }>(xs: readonly T[]) =>
     vrfId ? xs.filter((x) => x.vrfId === vrfId) : xs;
@@ -109,6 +108,24 @@ export function IpamWorkbench({ view: fixed, selected }: { view?: WorkbenchView;
                 })}
               </li>
             ))}
+          </ul>
+        </div>
+      )}
+
+      {inVrf(model.poolConflicts).length > 0 && (
+        <div className="cv-lab-conflicts cv-lab-pool-conflicts">
+          <strong>{t('lab.poolConflicts', { count: inVrf(model.poolConflicts).length })}</strong>
+          <ul>
+            {inVrf(model.poolConflicts).slice(0, 6).map((c) => {
+              const pool = (r: (typeof c.ranges)[number]) => r.name ?? t('lab.poolSpan', { from: r.from, to: r.to });
+              return (
+                <li key={`${c.vrfId}-${c.kind}-${c.ranges.map((r) => r.id).join('-')}-${c.address ?? ''}`}>
+                  {c.kind === 'pools-overlap'
+                    ? t('lab.poolsOverlap', { a: pool(c.ranges[0]!), b: pool(c.ranges[1]!), cidr: c.cidr, from: c.from!, to: c.to! })
+                    : t('lab.heldInPool', { address: c.address!, label: c.label ?? '', pool: pool(c.ranges[0]!) })}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -238,29 +255,17 @@ function Hierarchy({
   // that half-worked is worse than one that did not run, so the file is
   // summarised first and nothing touches the register until Apply.
   const [imported, setImported] = useState<CsvImportResult | null>(null);
-  // What a crawl already saw, offered to the register. Read
+  // What a kept crawl, collection or sweep saw, offered to the register; the
+  // register checked against the kept runs; and two sweeps compared. Read
   // only — nothing is ever written to a DHCP or DNS server, and an ingested
   // address says it was observed, not that anyone allocated it.
-  const [ingest, setIngest] = useState<IngestPlan | null>(null);
-  const loadIngest = () => {
-    const meta = useStore.getState().meta;
-    if (!meta) return;
-    void ipc
-      .listCrawlRuns(meta.id)
-      .then((runs) => (runs[0] ? ipc.crawlRunResult(runs[0].id) : null))
-      .then((result) => {
-        setIngest(planIngest(result, entriesOf(store.doc.ipam)));
-        say(null);
-      })
-      .catch((e: unknown) => say(e instanceof Error ? e.message : String(e)));
+  const [runs, setRuns] = useState<RunsMode | null>(null);
+  const openRuns = (mode: RunsMode) => {
+    setImported(null);
+    setRuns((was) => (was === mode ? null : mode));
+    say(null);
   };
-  const applyIngest = () => {
-    if (!ingest) return;
-    // All of them as one change: one Undo takes the ingest back.
-    const { added, refused } = store.addIpamEntries(ingest.candidates.map(asEntry), t('ipam.ingestStep'));
-    setIngest(null);
-    say(refused ? t('ipam.importedSome', { added, refused }) : t('ipam.ingestedAll', { count: added }));
-  };
+  const closeRuns = useCallback(() => setRuns(null), []);
   const applyImport = () => {
     if (!imported) return;
     // All of them as one change: one Undo takes the import back.
@@ -290,8 +295,17 @@ function Hierarchy({
             }}
           />
         </label>
-        <button type="button" className="cv-btn cv-btn-small" onClick={loadIngest}>
+        <button type="button" className="cv-btn cv-btn-small cv-runs-ingest" aria-pressed={runs === 'ingest'}
+          onClick={() => openRuns('ingest')}>
           {t('ipam.ingest')}
+        </button>
+        <button type="button" className="cv-btn cv-btn-small cv-runs-check" aria-pressed={runs === 'check'}
+          onClick={() => openRuns('check')}>
+          {t('ipam.check')}
+        </button>
+        <button type="button" className="cv-btn cv-btn-small cv-runs-compare" aria-pressed={runs === 'compare'}
+          onClick={() => openRuns('compare')}>
+          {t('ipam.compareSweeps')}
         </button>
         <button type="button" className="cv-btn cv-btn-small"
           onClick={() => { setAddingContainer((a) => !a); say(null); }}>
@@ -332,31 +346,7 @@ function Hierarchy({
         </div>
       )}
 
-      {ingest && (
-        <div className="cv-lab-panel">
-          <p>{t('ipam.ingestReady', { count: ingest.candidates.length })}</p>
-          {ingest.alreadyHeld > 0 && (
-            <p className="cv-help">{t('ipam.ingestHeld', { count: ingest.alreadyHeld })}</p>
-          )}
-          {ingest.skipped.length > 0 && (
-            <p className="cv-help">
-              {t('ipam.ingestSkipped', { list: ingest.skipped.map((s) => `${s.value} (${s.why})`).join(', ') })}
-            </p>
-          )}
-          <ul className="cv-help">
-            {ingest.candidates.slice(0, 8).map((c) => (
-              <li key={c.address}>{c.address} — {c.label} ({c.seenOn})</li>
-            ))}
-          </ul>
-          <button type="button" className="cv-btn cv-btn-start" onClick={applyIngest}
-            disabled={ingest.candidates.length === 0}>
-            {t('ipam.ingestApply')}
-          </button>
-          <button type="button" className="cv-btn cv-btn-small" onClick={() => setIngest(null)}>
-            {t('ipam.importDiscard')}
-          </button>
-        </div>
-      )}
+      {runs && <RegisterRuns key={runs} mode={runs} blocks={model.blocks} say={say} onClose={closeRuns} />}
 
       {addingContainer && (
         <div className="cv-discover-form cv-ipam-add">

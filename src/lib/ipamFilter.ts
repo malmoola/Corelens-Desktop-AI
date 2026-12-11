@@ -14,6 +14,7 @@
  *     vlan:14 kind:reserved   both, not either
  *     -tag:decommissioned  everything except those
  *     source:crawled       what a crawl found rather than what was typed
+ *     seen:<30d            heard by a kept run in the last thirty days
  *
  * **An unknown field is a word, not an error.** Someone typing `printer:2f`
  * means to search for that text, and refusing the whole query because
@@ -30,7 +31,7 @@ export type FilterTerm = QueryTerm;
 const FIELDS = new Set([
   'tag', 'vlan', 'kind', 'source', 'owner', 'purpose', 'hostname', 'fqdn',
   'mac', 'note', 'label', 'address', 'assignment',
-  'site', 'tenant', 'device',
+  'site', 'tenant', 'device', 'seen',
 ]);
 
 /** Fields matched whole rather than by substring. `site:hq` must not also
@@ -111,13 +112,53 @@ function fieldValue(a: IpamAddress, field: string): string[] {
   }
 }
 
+/**
+ * When each address was last heard by a kept run, worked out from the runs
+ * when asked (`ipamSightings`) and never stored on the address.
+ */
+export interface SeenContext {
+  /** Epoch milliseconds of the newest sighting, by address. */
+  lastSeen: ReadonlyMap<string, number>;
+  now: number;
+}
+
+const UNIT_MS: Record<string, number> = { h: 3_600_000, d: 86_400_000, w: 7 * 86_400_000 };
+
+/**
+ * One `seen:` term. `<30d` is heard in the last thirty days; `>30d` is not
+ * heard in them, which includes never heard; `never` is not heard by any
+ * kept run. Hours, days and weeks. A value it cannot read matches nothing,
+ * so a typo narrows to an empty table rather than hiding nothing.
+ */
+function seenHits(value: string, at: number | undefined, now: number): boolean {
+  if (value === 'never') return at === undefined;
+  const m = /^([<>])(\d+)([hdw])$/.exec(value);
+  if (!m) return false;
+  const since = now - Number(m[2]) * UNIT_MS[m[3]!]!;
+  const recent = at !== undefined && at >= since;
+  return m[1] === '<' ? recent : !recent;
+}
+
+/** Whether a query asks when addresses were seen, so the runs are worth reading. */
+export function asksWhenSeen(terms: readonly FilterTerm[]): boolean {
+  return terms.some((t) => t.field === 'seen');
+}
+
 /** Whether an address satisfies every term. An empty filter matches all.
  *  `tag:` and `vlan:` are exact — a register where `tag:core` also matched
  *  `core-switches` would make an exclusion untrustworthy. The free-text
  *  fields stay substring, because that is how people remember a note. */
-export function matchesFilter(a: IpamAddress, terms: readonly FilterTerm[]): boolean {
+export function matchesFilter(a: IpamAddress, terms: readonly FilterTerm[], seen?: SeenContext): boolean {
   if (terms.length === 0) return true;
-  return matchesQuery(terms, {
+  for (const term of terms) {
+    if (term.field !== 'seen') continue;
+    // Not read yet, or not readable: nothing is known about when anything
+    // was heard, and a bulk change must not take that as "never".
+    if (!seen) return false;
+    if (seenHits(term.value, seen.lastSeen.get(a.address), seen.now) === term.negated) return false;
+  }
+  const rest = terms.filter((term) => term.field !== 'seen');
+  return matchesQuery(rest, {
     text: haystack(a),
     values: (field) => fieldValue(a, field),
     exact: (field) => EXACT.has(field) || field.startsWith('custom='),

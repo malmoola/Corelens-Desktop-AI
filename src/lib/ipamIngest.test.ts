@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AttachedDevice, CrawlResult, CrawledDevice } from './ipc';
 import type { IpamEntry } from './ipam';
-import { asEntry, planIngest } from './ipamIngest';
+import { asEntry, crawlSightings, planIngest, planIngestOf, sweepSightings, type SweptHost } from './ipamIngest';
 
 const attached = (a: Partial<AttachedDevice>): AttachedDevice => ({
   mac: '00:00:5e:00:53:99', port: 'Gi0/9', address: null, vendor: null,
@@ -102,5 +102,42 @@ describe('ingesting what a crawl saw', () => {
     const e = asEntry(plan.candidates.find((c) => c.address === '192.0.2.60')!);
     expect(e.kind).toBe('in-use');
     expect(e.note).toBe('Seen by a crawl on LAB-ACCESS-SW1 Gi0/7, VLAN 14');
+  });
+});
+
+describe('ingesting what a ping sweep heard', () => {
+  const host = (ip: string, more: Partial<SweptHost> = {}): SweptHost => ({ ip, mac: null, hostname: null, vendor: null, ...more });
+
+  it('takes every address that answered, with its MAC and name', () => {
+    const plan = planIngestOf(sweepSightings([
+      host('192.0.2.40', { mac: '00:00:5e:00:53:40', hostname: 'PRINTER-TEST' }),
+      host('192.0.2.41', { vendor: 'Example Vendor' }),
+      host('192.0.2.42'),
+    ]));
+    expect(plan.candidates.map((c) => c.address)).toEqual(['192.0.2.40', '192.0.2.41', '192.0.2.42']);
+    expect(plan.candidates[0]).toMatchObject({ hostname: 'PRINTER-TEST', mac: '00:00:5e:00:53:40', by: 'sweep', isDeviceItself: false });
+    expect(plan.candidates[1]!.label).toBe('Example Vendor');
+    expect(plan.candidates[2]!.label).toBe('Answered a ping sweep');
+  });
+
+  it('counts what the register holds and leaves it as it was typed', () => {
+    const existing = [entry('192.0.2.40')];
+    const plan = planIngestOf(sweepSightings([host('192.0.2.40', { hostname: 'other-name' }), host('192.0.2.43')]), existing);
+    expect(plan.alreadyHeld).toBe(1);
+    expect(plan.candidates.map((c) => c.address)).toEqual(['192.0.2.43']);
+    expect(existing[0]!.label).toBe('typed by hand');
+  });
+
+  it('records a swept address as observed, and says it came from a sweep', () => {
+    const [c] = planIngestOf(sweepSightings([host('192.0.2.44', { mac: '00:00:5e:00:53:44' })])).candidates;
+    const e = asEntry(c!);
+    expect(e.kind).toBe('in-use');
+    expect(e.mac).toBe('00:00:5e:00:53:44');
+    expect(e.note).toBe('Answered a ping sweep');
+  });
+
+  it('a crawl planned through the same path plans as it always did', () => {
+    const r = result([device({ attached: [attached({ address: '192.0.2.60' })] })]);
+    expect(planIngestOf(crawlSightings(r))).toEqual(planIngest(r));
   });
 });

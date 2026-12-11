@@ -1381,6 +1381,25 @@ export type LocalInterface = {
 /** The default route's interface first. `gateway` is null where the system
  *  does not say (macOS) or there is no default route. */
 export type LocalNetworks = { interfaces: LocalInterface[]; gateway: string | null };
+/** A kept sweep, without its hosts. Mirrors `sweep_store::SweepRunRow`. */
+export type SweepRunSummary = {
+  id: string;
+  takenAt: number;
+  subnets: string[];
+  scanned: number;
+  alive: number;
+  /** False when it was stopped before the end. */
+  complete: boolean;
+};
+/** One address that answered a kept sweep. Mirrors `sweep_store::SweepHostRow`. */
+export type KeptSweepHost = {
+  ip: string;
+  mac: string | null;
+  vendor: string | null;
+  hostname: string | null;
+  ports: OpenPort[];
+  rttMs: number | null;
+};
 /** Mirrors the Rust SweepEvent enum, which is tagged with `kind`. */
 export type SweepEvent =
   | { kind: 'started'; total: number }
@@ -3167,6 +3186,18 @@ export const ipc = {
     if (!isDesktop) throw new BackendUnavailable('Stored crawls');
     // A run is read only from the project it belongs to.
     return invoke('crawl_run_result', { id, projectId: forProject() });
+  },
+  /** The project's kept ping sweeps, newest first. Written by the sweep
+   *  itself when it ends; nothing on the page saves one. */
+  async listSweepRuns(projectId: string): Promise<SweepRunSummary[]> {
+    if (!isDesktop) return [];
+    return invoke('list_sweep_runs', { projectId });
+  },
+  /** What answered one kept sweep, in address order. */
+  async sweepRunHosts(id: string): Promise<KeptSweepHost[]> {
+    if (!isDesktop) throw new BackendUnavailable('Kept sweeps');
+    // A sweep is read only from the project it belongs to.
+    return invoke('sweep_run_hosts', { id, projectId: forProject() });
   },
 
   /** A probe's recorded results since `sinceMs`, oldest first. */

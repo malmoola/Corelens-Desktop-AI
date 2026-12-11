@@ -18,7 +18,7 @@
  * Nothing ships in it. There are no example subnets and no default plan:
  * an empty register says what it is for and waits.
  */
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { askForText } from '../lib/ask';
@@ -42,7 +42,9 @@ import { cleanCustom, customValueProblem, visibleColumns, type AddressColumn } f
 import { allNodes } from '../lib/pages';
 import type { BulkAction } from '../lib/ipamBulk';
 import { describeBulk, planBulk } from '../lib/ipamBulk';
-import { matchesFilter, parseFilter } from '../lib/ipamFilter';
+import { asksWhenSeen, matchesFilter, parseFilter, type SeenContext } from '../lib/ipamFilter';
+import { keptSightings, loadSightings } from '../lib/keptRuns';
+import { useKept } from '../lib/keptState';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
 
@@ -119,6 +121,9 @@ interface RegisterMeta {
   fields: IpamCustomField[];
   devices: { id: string; label: string }[];
   columns: AddressColumn[];
+  /** When each address was last heard by a kept run, once something read
+   *  the runs; what `seen:` filters on. */
+  seen?: SeenContext;
 }
 const Meta = createContext<RegisterMeta>({ ipam: undefined, fields: [], devices: [], columns: [] });
 
@@ -140,8 +145,8 @@ function customProblem(fields: readonly IpamCustomField[], on: 'subnet' | 'addre
  * `source:crawled` and the rest, and a leading `-` excludes — which is what
  * makes a register of two hundred addresses answerable rather than scrollable.
  */
-const matches = (a: IpamAddress, needle: string, fields: readonly IpamCustomField[] = []) =>
-  matchesFilter(a, parseFilter(needle, fields));
+const matches = (a: IpamAddress, needle: string, fields: readonly IpamCustomField[] = [], seen?: SeenContext) =>
+  matchesFilter(a, parseFilter(needle, fields), seen);
 
 /** `focus` narrows the table to one subnet, opened — the one chosen in the
  *  register's tree. */
@@ -158,6 +163,11 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
   );
   const hidden = useStore((s) => s.settings.registerHiddenColumns);
   const fields = useMemo(() => doc.ipam?.customFields ?? [], [doc.ipam?.customFields]);
+  // When each address was last heard, worked out from the kept runs when a
+  // filter asks `seen:`, and never written into the project.
+  const [sightings] = useKept(keptSightings);
+  const seen = useMemo((): SeenContext | undefined =>
+    (sightings ? { lastSeen: sightings.lastSeen, now: sightings.readAt } : undefined), [sightings]);
   const meta = useMemo((): RegisterMeta => ({
     ipam: doc.ipam,
     fields,
@@ -166,7 +176,8 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
       .map((n) => ({ id: n.id, label: String((n.data as { label?: string })?.label ?? '').trim() || n.id }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     columns: visibleColumns(hidden, fields),
-  }), [doc, fields, hidden]);
+    ...(seen ? { seen } : {}),
+  }), [doc, fields, hidden, seen]);
 
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [adding, setAdding] = useState(false);
@@ -195,9 +206,10 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
   // It was of the whole register: with one subnet in front, "apply to
   // these" changed every matching address in every other subnet as well.
   const matching = useMemo(
-    () => blocks.flatMap((b) => b.addresses.filter((a) => matches(a, filter, fields))),
-    [blocks, filter, fields],
+    () => blocks.flatMap((b) => b.addresses.filter((a) => matches(a, filter, fields, seen))),
+    [blocks, filter, fields, seen],
   );
+  const asksSeen = useMemo(() => asksWhenSeen(parseFilter(filter, fields)), [filter, fields]);
   const bulkAction = useMemo((): BulkAction => {
     const tags = bulkValue.split(',');
     switch (bulkKind) {
@@ -210,6 +222,14 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
   }, [bulkKind, bulkValue, bulkHold]);
   const bulkPlan = useMemo(() => planBulk(matching, bulkAction), [matching, bulkAction]);
   const [problem, setProblem] = useState<string | null>(null);
+  // Each time a query starts asking: a run kept since the last time is
+  // counted, and the runs are read again only when they changed.
+  useEffect(() => {
+    if (!asksSeen) return;
+    const project = useStore.getState().meta;
+    if (!project) return;
+    void loadSightings(project.id).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+  }, [asksSeen]);
 
   const known = model.blocks.reduce((n, b) => n + b.used + b.excluded, 0) + model.loose.length;
   const free = model.blocks.reduce((n, b) => n + b.free, 0);
@@ -906,9 +926,9 @@ function SubnetRows({
   const declared = Boolean(block.subnetId);
   // The columns this machine shows, and the address and actions
   // either side of them.
-  const { columns: addressColumns, fields } = useContext(Meta);
+  const { columns: addressColumns, fields, seen } = useContext(Meta);
   const span = addressColumns.length + 2;
-  const shown = block.addresses.filter((a) => matches(a, filter, fields));
+  const shown = block.addresses.filter((a) => matches(a, filter, fields, seen));
   return (
     <>
       <tr className="cv-ipam-subnet">
