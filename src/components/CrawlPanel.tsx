@@ -1912,7 +1912,7 @@ function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
         {plan.seeds.map((s) => (
           <li key={s.seed} data-kind={s.kind}>
             <span className="cv-mono">{s.seed}</span>{' — '}
-            {s.kind === 'address' && (s.allowed ? <>would be dialled with {s.credentials.join(', then ')}</> : <>outside the subnet limit — dialled anyway, because you named it; its neighbours are not followed</>)}
+            {s.kind === 'address' && (s.allowed ? <>would be dialled with {s.credentials.join(', then ')}</> : s.note ? <>{t('dryRun.collectorOutsideSeedWith', { note: s.note, logins: s.credentials.join(', then ') })}</> : <>outside the subnet limit — dialled anyway, because you named it; its neighbours are not followed</>)}
             {s.kind === 'range' && (s.swept
               ? <>{t('dryRun.collectorRangeSwept', { addresses: s.addresses, logins: s.credentials.join(', then ') })}{s.note ? `. ${s.note}` : ''}</>
               : <>{s.allowed} of {s.addresses} addresses inside the limit would be checked on the login port first, then dialled with {s.credentials.join(', then ')}</>)}

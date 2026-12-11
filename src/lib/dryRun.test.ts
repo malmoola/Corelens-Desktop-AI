@@ -90,8 +90,12 @@ describe('a collector dry run', () => {
       { kind: 'hostname', seed: 'core-sw1.example.test' },
       { kind: 'range', seed: '198.51.100.0/29', addresses: 6, allowed: 6, swept: true, credentials: run },
       { kind: 'invalid', seed: '10.0.0.0/8', reason: t('dryRun.collectorRangeTooLarge') },
-      { kind: 'address', seed: '203.0.113.5', allowed: false, credentials: run },
+      // Outside the limit and dialled anyway; the collector still follows
+      // its neighbours that are inside the limit, which is said.
+      { kind: 'address', seed: '203.0.113.5', allowed: false, credentials: run, note: t('dryRun.collectorOutsideSeed') },
     ]);
+    // A seed inside the limit carries no such note.
+    expect(plan.seeds[0]).not.toHaveProperty('note');
     // What each device is asked is its catalog's, known only once it is recognised.
     expect(plan.commands).toEqual([]);
     expect(plan.commandsNote).toBe(t('dryRun.collectorCommands'));

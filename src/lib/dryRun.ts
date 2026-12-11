@@ -20,7 +20,7 @@ import type { CrawlInput } from './ipc';
 import { t } from '../i18n';
 
 export type DrySeed =
-  | { kind: 'address'; seed: string; allowed: boolean; credentials: string[] }
+  | { kind: 'address'; seed: string; allowed: boolean; credentials: string[]; note?: string }
   | { kind: 'range'; seed: string; addresses: number; allowed: number; credentials: string[]; swept?: true; note?: string }
   | { kind: 'hostname'; seed: string }
   | { kind: 'invalid'; seed: string; reason: string };
@@ -204,7 +204,15 @@ export function dryRun(
       // A typed seed is always dialled; `allowed` now says only
       // whether it sits inside the limit, so the panel can point out a seed
       // that is outside one without claiming it will be skipped.
-      seeds.push({ kind: 'address', seed, allowed: allowed(ipToInt(seed)!), credentials: collector ? collectorLoginOrder(seed, bindings, label, runLogin, more) : credentialOrder(seed, bindings, label, runLogin) });
+      const inside = allowed(ipToInt(seed)!);
+      seeds.push({
+        kind: 'address', seed, allowed: inside,
+        credentials: collector ? collectorLoginOrder(seed, bindings, label, runLogin, more) : credentialOrder(seed, bindings, label, runLogin),
+        // The collector judges each neighbour against the limit, not the
+        // device that named it, so a seed outside the limit still leads to
+        // its neighbours inside it.
+        ...(collector && !inside ? { note: t('dryRun.collectorOutsideSeed') } : {}),
+      });
     } else if (HOSTNAME.test(seed) && /[a-z]/i.test(seed)) {
       seeds.push({ kind: 'hostname', seed });
     } else {
