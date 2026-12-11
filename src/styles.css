@@ -133,9 +133,10 @@
   /* The start screen's own ground: chrome, so it stays dark whatever the
      canvas ground is. */
   --welcome-ground: #14181e;
-  /* A starred device's star, on either ground. */
+  /* A starred device's star, on either ground: the yellow stands off the
+     dark desk, the dark outline off the white page. */
   --star: #ffd43b;
-  --star-line: #b08900;
+  --star-line: #5c4300;
 
   /* The faint dots behind the chrome. A texture, not a pattern to
      read: at this alpha it reads as grain on a dark ground and disappears
@@ -2741,9 +2742,18 @@ img.cv-glyph-art { object-fit: contain; }
   width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--page);
 }
 .cv-glyph-lock { position: absolute; top: -6px; left: -8px; font-size: var(--canvas-text-2xs); }
-.cv-glyph-star { position: absolute; top: -8px; right: -9px; z-index: 2; pointer-events: none; }
-.cv-card-star { position: absolute; top: -7px; right: -7px; z-index: 2; pointer-events: none; }
-.cv-star { fill: var(--star); stroke: var(--star-line); stroke-width: 1; stroke-linejoin: round; }
+/* The star grows against the zoom (--cv-star-k, set on the canvas in steps)
+   from its corner nearest the device, so it stays in sight zoomed out and
+   grows away from the device rather than over it. Full size until the
+   canvas says otherwise. */
+.cv-canvas { --cv-star-k: 1; }
+.cv-glyph-star, .cv-card-star {
+  position: absolute; z-index: 2; pointer-events: none;
+  transform: scale(var(--cv-star-k)); transform-origin: 0 100%;
+}
+.cv-glyph-star { top: -12px; right: -13px; }
+.cv-card-star { top: -11px; right: -11px; }
+.cv-star { fill: var(--star); stroke: var(--star-line); stroke-width: 1.2; stroke-linejoin: round; }
 .cv-glyph-link {
   position: absolute; bottom: -6px; left: -8px; font-size: var(--canvas-text-2xs);
   pointer-events: auto; cursor: pointer;

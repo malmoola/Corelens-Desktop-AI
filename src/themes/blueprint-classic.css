@@ -27,7 +27,7 @@
   --bp-alarm: #D32F2F;
   --bp-select: #1E88C7;
   --bp-star: #FFD43B;
-  --bp-star-stroke: #B08900;
+  --bp-star-stroke: #5C4300;
   --bp-frame: #1F2328;
   --bp-annotation: #9AA5B1;
   --bp-font: Arial, Helvetica, Inter, sans-serif;
@@ -223,7 +223,10 @@
 
 /* --------------------------------------------- legend and title block */
 
-.cv-canvas[data-theme="blueprint-classic"] .cv-bp-legend,
+/* The legend is the diagram's own (what its links are), drawn here as the
+   sheet is: white, a one-pixel frame, the theme's ink, so a black fabric
+   line can be seen in it. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-legend,
 .cv-canvas[data-theme="blueprint-classic"] .cv-bp-title {
   background: var(--bp-canvas);
   border: 1px solid var(--bp-frame);
@@ -232,10 +235,12 @@
   color: var(--bp-text);
   font-family: var(--bp-font);
 }
-.cv-bp-legend { padding: 6px 8px; font-size: 10px; display: grid; gap: 3px; min-width: 9.5rem; }
-.cv-bp-legend-head { font-weight: 700; text-transform: uppercase; font-size: 9px; letter-spacing: 0.04em; }
-.cv-bp-legend-row { display: flex; align-items: center; gap: 8px; }
-.cv-bp-legend-row svg { flex: none; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-legend :is(.cv-legend-head, .cv-legend-key, .cv-legend-count, .cv-legend-off, .cv-help) {
+  color: var(--bp-text);
+  font-family: var(--bp-font);
+}
+.cv-canvas[data-theme="blueprint-classic"] .cv-legend .cv-legend-links:not(:first-child) { border-top-color: var(--bp-frame); }
+.cv-bp-swatch { flex: none; }
 .cv-bp-title {
   display: grid;
   grid-template-columns: auto auto auto 1.4fr 1.8fr auto;
@@ -258,16 +263,8 @@
   display: none;
 }
 
-/* Clear of the page tabs, which lie over the foot of the canvas, and of the
-   minimap in the same corner when it is shown. */
-.cv-bp-legend.react-flow__panel,
+/* Clear of the page tabs, which lie over the foot of the canvas. */
 .cv-bp-title.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px); }
-/* Above the minimap rather than beside it: beside it, a narrow canvas put
-   the legend over the title block. */
-.react-flow:has(.cv-minimap) .cv-bp-legend.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px + 150px + 10px); }
-@media (max-width: 1320px), (max-height: 860px) {
-  .react-flow:has(.cv-minimap) .cv-bp-legend.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px + 92px + 10px); }
-}
 .cv-bp-title dd { white-space: nowrap; }
 
 /* A starred device's star, in the theme's own colours. */

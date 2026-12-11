@@ -22,12 +22,14 @@ import { ChromeIcon } from '../chromeIcons';
 import { BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
 import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
 import { STAR_PATH } from '../../themes/blueprint-classic';
+import { STAR_SIZE } from '../../lib/starMark';
 
 
-/** The star on a starred device. */
+/** The star on a starred device: `STAR_SIZE` across at full size, and
+ *  enlarged against the zoom by the canvas (`--cv-star-k`). */
 function StarMark({ className }: { className: string }) {
   return (
-    <svg className={className} viewBox="-8 -8 16 16" width="14" height="14" aria-hidden="true">
+    <svg className={className} viewBox="-7.5 -7.5 15 15" width={STAR_SIZE} height={STAR_SIZE} aria-hidden="true">
       <path className="cv-star" d={STAR_PATH} />
     </svg>
   );
