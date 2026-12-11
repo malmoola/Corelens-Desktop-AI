@@ -19,7 +19,9 @@
 //!
 //! A MAC missing from the newest run is "gone" only when the newest run
 //! read the same devices that saw it last; otherwise the run simply did
-//! not look, and it says so ([`Status::NotRecollected`]).
+//! not look, and it says so ([`Status::NotRecollected`]). The same holds
+//! the other way: a MAC only in the newest run is "new" only when an
+//! earlier run read a device that sees it now ([`Status::FirstRead`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,7 +69,8 @@ pub enum Seen {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
-    /// In the newest run and in none of the earlier ones.
+    /// In the newest run and in none of the earlier ones, at least one of
+    /// which read a device that sees it now.
     New,
     /// On another access port than the last run that placed it.
     Moved,
@@ -75,6 +78,9 @@ pub enum Status {
     Gone,
     /// Not in the newest run, which did not read the devices that saw it last.
     NotRecollected,
+    /// Only in the newest run, but no earlier run read the devices that
+    /// see it: whether it is new there cannot be told.
+    FirstRead,
     /// Where it was.
     Steady,
 }
@@ -87,6 +93,7 @@ impl Status {
             Status::Moved => "moved",
             Status::Gone => "gone",
             Status::NotRecollected => "notRecollected",
+            Status::FirstRead => "firstRead",
             Status::Steady => "steady",
         }
     }
@@ -369,7 +376,18 @@ pub fn history(runs: &[HistoryRun]) -> History {
                     Status::NotRecollected
                 }
             } else if present.len() == 1 && runs.len() > 1 {
-                Status::New
+                // New only where an earlier run looked: a switch first
+                // read by the newest run has everything on it unseen.
+                let saw: BTreeSet<String> =
+                    per_run[0].iter().map(|s| name_key(&s.device)).collect();
+                if seen[1..]
+                    .iter()
+                    .any(|r| saw.iter().any(|d| r.asked.contains(d)))
+                {
+                    Status::New
+                } else {
+                    Status::FirstRead
+                }
             } else {
                 let now = places(&per_run[0]);
                 let before = per_run[1..]

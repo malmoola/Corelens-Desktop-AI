@@ -2083,7 +2083,7 @@ export type Coverage =
 /** How a run saw a MAC: on an access port, on a port leading to another device, or in a controller's client list. */
 export type EndpointSeen = 'edge' | 'onward' | 'recorded';
 /** What the newest run says of a MAC against the runs before it. */
-export type EndpointStatus = 'new' | 'moved' | 'gone' | 'notRecollected' | 'steady';
+export type EndpointStatus = 'new' | 'moved' | 'gone' | 'notRecollected' | 'firstRead' | 'steady';
 export type EndpointFilter = 'all' | 'unknown' | EndpointStatus;
 export type EndpointSighting = {
   run: string; startedMs: number; device: string; port: string; vlan: string; ip: string;

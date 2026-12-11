@@ -15,7 +15,7 @@ import { t } from '../i18n';
 import type { MessageKey } from '../i18n';
 import { ipc } from '../lib/ipc';
 import type { EndpointFilter, EndpointPage, EndpointSighting, EndpointStatus, EndpointTrack, PortPage } from '../lib/ipc';
-import { formatKnown, knownListText, parseKnownList, readKnownEndpoints } from '../lib/knownEndpoints';
+import { formatKnown, knownListText, parseKnownList, readKnownEndpoints, saveKnownEndpoints } from '../lib/knownEndpoints';
 import { formatTime } from '../lib/timeFormat';
 
 /** How many runs a history reads, as the page offers it. */
@@ -31,15 +31,17 @@ const STATUS_KEY: Record<EndpointStatus, MessageKey> = {
   moved: 'endpoints.statusMoved',
   gone: 'endpoints.statusGone',
   notRecollected: 'endpoints.statusNotRecollected',
+  firstRead: 'endpoints.statusFirstRead',
   steady: 'endpoints.statusSteady',
 };
-const FILTERS: EndpointFilter[] = ['all', 'new', 'moved', 'gone', 'notRecollected', 'steady', 'unknown'];
+const FILTERS: EndpointFilter[] = ['all', 'new', 'moved', 'gone', 'notRecollected', 'firstRead', 'steady', 'unknown'];
 const FILTER_KEY: Record<EndpointFilter, MessageKey> = {
   all: 'endpoints.filterAll',
   new: 'endpoints.filterNew',
   moved: 'endpoints.filterMoved',
   gone: 'endpoints.filterGone',
   notRecollected: 'endpoints.filterNotRecollected',
+  firstRead: 'endpoints.filterFirstRead',
   steady: 'endpoints.filterSteady',
   unknown: 'endpoints.filterUnknown',
 };
@@ -353,21 +355,23 @@ export function KnownDevicesView({ projectId }: { projectId: string }) {
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
+    let live = true;
     void ipc
       .getSettings()
       .then((s) => {
+        if (!live) return;
         const entries = readKnownEndpoints(s.knownEndpoints);
         setText(knownListText(entries));
         setKept(entries.length);
       })
-      .catch((e: unknown) => setProblem(fail(e)));
+      .catch((e: unknown) => { if (live) setProblem(fail(e)); });
+    return () => { live = false; };
   }, [projectId]);
 
   const save = () => {
     const parsed = parseKnownList(text);
     setBad(parsed.bad);
-    void ipc
-      .setSetting('knownEndpoints', parsed.entries.length ? JSON.stringify(parsed.entries) : null)
+    void saveKnownEndpoints(parsed.entries)
       .then(() => {
         setKept(parsed.entries.length);
         setProblem(null);
@@ -383,7 +387,7 @@ export function KnownDevicesView({ projectId }: { projectId: string }) {
       <label className="cv-field">
         <span>{t('endpoints.knownList')}</span>
         <textarea className="cv-input cv-mono" rows={10} value={text} spellCheck={false} data-field="known-list"
-          placeholder={'00:00:5e:00:53:01 Printer 2F\n00:50:c2 # cameras'} onChange={(e) => setText(e.target.value)} />
+          placeholder={t('endpoints.knownPlaceholder')} onChange={(e) => setText(e.target.value)} />
       </label>
       <div className="cv-discover-form">
         <button type="button" className="cv-btn cv-btn-small" onClick={save}>{t('endpoints.knownSave')}</button>

@@ -233,6 +233,25 @@ fn a_mac_whose_switch_the_newest_run_did_not_collect_is_not_called_gone() {
 }
 
 #[test]
+fn a_mac_on_a_switch_no_earlier_run_read_is_not_called_new() {
+    let mut d = runs();
+    // Only the newest run reached ACC-2, where the newcomer is: the earlier
+    // runs never looked there, so they cannot say it was not there.
+    d[1].retain(|x| x.device_id != "dev-acc-2");
+    d[2].retain(|x| x.device_id != "dev-acc-2");
+    let h = history(&as_runs(&d));
+    assert_eq!(track(&h, NEWCOMER).status, Status::FirstRead);
+    // A switch an earlier run did read still tells what is new on it.
+    d[0][0].tables.get_mut("mac_table").unwrap().push(row(&[
+        ("mac", "0000.5e00.5305"),
+        ("interface", "Gi1/0/4"),
+        ("vlan", "10"),
+    ]));
+    let h = history(&as_runs(&d));
+    assert_eq!(track(&h, "0000.5e00.5305").status, Status::New);
+}
+
+#[test]
 fn with_one_run_nothing_is_new() {
     let d = runs();
     let h = history(&as_runs(&d[..1]));

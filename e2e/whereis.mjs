@@ -226,7 +226,7 @@ await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse 
       .map((t) => ({ ...t, known: known.find((k) => (k.length === 12 ? t.key === k : t.key.startsWith(k))) ?? null }))
       .filter((t) => !text || (/^[0-9a-f]{12}$/.test(text) ? t.key === text : JSON.stringify(t).toLowerCase().includes(text)));
     const unknown = (t) => known.length > 0 && t.known === null;
-    const counts = { all: rows.length, unknown: rows.filter(unknown).length, new: 0, moved: 0, gone: 0, notRecollected: 0, steady: 0 };
+    const counts = { all: rows.length, unknown: rows.filter(unknown).length, new: 0, moved: 0, gone: 0, notRecollected: 0, firstRead: 0, steady: 0 };
     for (const t of rows) counts[t.status] += 1;
     const f = a.filter ?? "all";
     const chosen = rows.filter((t) => f === "all" || (f === "unknown" ? unknown(t) : t.status === f));

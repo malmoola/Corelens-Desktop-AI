@@ -15,8 +15,9 @@
 //! none of them is "not on the known list"; with no list kept, nothing is.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-use corelens_query::history::{self, HistoryRun, PortUse, RunRef, Track};
+use corelens_query::history::{self, History, HistoryRun, PortUse, RunRef, Track};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -73,16 +74,21 @@ pub fn known_list(conn: &Connection, project: &str) -> Vec<String> {
 }
 
 /// The project's newest runs that collected something and finished, up
-/// to `runs`, with the rows the history reads; newest first.
-fn load(
-    conn: &Connection,
-    project: &str,
-    runs: usize,
-) -> rusqlite::Result<Vec<(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)>> {
-    cdb::list_runs(conn, project)?
+/// to `runs`; newest first.
+fn chosen(conn: &Connection, project: &str, runs: usize) -> rusqlite::Result<Vec<cdb::RunSummary>> {
+    Ok(cdb::list_runs(conn, project)?
         .into_iter()
         .filter(|r| !r.plan_only && r.devices > 0 && r.status != "running")
         .take(runs.clamp(1, MAX_RUNS))
+        .collect())
+}
+
+/// The chosen runs with the rows the history reads.
+fn load_runs(
+    conn: &Connection,
+    runs: Vec<cdb::RunSummary>,
+) -> rusqlite::Result<Vec<(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)>> {
+    runs.into_iter()
         .map(|r| {
             let devices = cdb::tables_input(conn, &r.id, TABLES)?;
             Ok((r, devices))
@@ -90,7 +96,69 @@ fn load(
         .collect()
 }
 
-fn history_of(loaded: &[(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)]) -> history::History {
+#[cfg(test)]
+fn load(
+    conn: &Connection,
+    project: &str,
+    runs: usize,
+) -> rusqlite::Result<Vec<(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)>> {
+    load_runs(conn, chosen(conn, project, runs)?)
+}
+
+/// What a history was worked out from: the project and each run read as
+/// it stood. A run that is no longer running keeps its rows, so the same
+/// key is the same history.
+type Key = (String, Vec<(String, String, Option<i64>, i64)>);
+
+fn key_of(project: &str, runs: &[cdb::RunSummary]) -> Key {
+    (
+        project.to_string(),
+        runs.iter()
+            .map(|r| (r.id.clone(), r.status.clone(), r.finished_ms, r.devices))
+            .collect(),
+    )
+}
+
+/// The last history worked out. Paging, filtering and narrowing ask again
+/// and again of the same runs; without this each asking read every run's
+/// rows again while holding the database every other command waits on.
+fn last() -> &'static Mutex<Option<(Key, Arc<History>)>> {
+    static LAST: Mutex<Option<(Key, Arc<History>)>> = Mutex::new(None);
+    &LAST
+}
+
+/// The history of `project`'s newest `runs` runs and its known list. The
+/// runs are listed and, unless the history of exactly those runs is kept,
+/// read under the database's lock; the history is worked out after the
+/// lock is let go.
+fn kept_history(
+    db: &Mutex<Connection>,
+    project: &str,
+    runs: usize,
+) -> CmdResult<(Arc<History>, Vec<String>)> {
+    let (key, loaded, known) = {
+        let conn = db.lock().map_err(db_err)?;
+        let picked = chosen(&conn, project, runs).map_err(db_err)?;
+        let key = key_of(project, &picked);
+        let known = known_list(&conn, project);
+        let hit = last().lock().ok().and_then(|l| {
+            l.as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, h)| h.clone())
+        });
+        if let Some(h) = hit {
+            return Ok((h, known));
+        }
+        (key, load_runs(&conn, picked).map_err(db_err)?, known)
+    };
+    let h = Arc::new(history_of(&loaded));
+    if let Ok(mut l) = last().lock() {
+        *l = Some((key, h.clone()));
+    }
+    Ok((h, known))
+}
+
+fn history_of(loaded: &[(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)]) -> History {
     let runs: Vec<HistoryRun> = loaded
         .iter()
         .map(|(r, d)| HistoryRun {
@@ -164,18 +232,25 @@ fn endpoint_page(
 ) -> CmdResult<EndpointPage> {
     let loaded = load(conn, project, runs).map_err(db_err)?;
     let known = known_list(conn, project);
-    endpoint_page_of(&loaded, &known, filter, text, offset, limit)
+    endpoint_page_of(&history_of(&loaded), &known, filter, text, offset, limit)
 }
 
 fn endpoint_page_of(
-    loaded: &[(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)],
+    h: &History,
     known: &[String],
     filter: &str,
     text: &str,
     offset: usize,
     limit: usize,
 ) -> CmdResult<EndpointPage> {
-    const STATUSES: &[&str] = &["new", "moved", "gone", "notRecollected", "steady"];
+    const STATUSES: &[&str] = &[
+        "new",
+        "moved",
+        "gone",
+        "notRecollected",
+        "firstRead",
+        "steady",
+    ];
     let filter = match filter.trim() {
         "" => "all",
         f if f == "all" || f == "unknown" || STATUSES.contains(&f) => f,
@@ -186,29 +261,29 @@ fn endpoint_page_of(
             ))
         }
     };
-    let h = history_of(loaded);
-    let rows: Vec<EndpointRow> = h
+    // Matched and counted by reference: only the page's rows are copied.
+    let rows: Vec<(&Track, Option<&str>)> = h
         .endpoints
-        .into_iter()
+        .iter()
         .filter(|t| holds(t, text))
-        .map(|t| EndpointRow {
-            known: history::known_match(&t.key, known).map(str::to_string),
-            track: t,
-        })
+        .map(|t| (t, history::known_match(&t.key, known)))
         .collect();
-    let unknown = |r: &EndpointRow| !known.is_empty() && r.known.is_none();
+    let unknown = |m: Option<&str>| !known.is_empty() && m.is_none();
     let mut counts: BTreeMap<String, usize> = STATUSES.iter().map(|s| (s.to_string(), 0)).collect();
     counts.insert("all".into(), rows.len());
-    counts.insert("unknown".into(), rows.iter().filter(|r| unknown(r)).count());
-    for r in &rows {
-        *counts.entry(r.track.status.word().to_string()).or_default() += 1;
+    counts.insert(
+        "unknown".into(),
+        rows.iter().filter(|(_, m)| unknown(*m)).count(),
+    );
+    for (t, _) in &rows {
+        *counts.entry(t.status.word().to_string()).or_default() += 1;
     }
-    let chosen: Vec<EndpointRow> = rows
+    let chosen: Vec<(&Track, Option<&str>)> = rows
         .into_iter()
-        .filter(|r| match filter {
+        .filter(|(t, m)| match filter {
             "all" => true,
-            "unknown" => unknown(r),
-            f => r.track.status.word() == f,
+            "unknown" => unknown(*m),
+            f => t.status.word() == f,
         })
         .collect();
     let total = chosen.len();
@@ -218,12 +293,20 @@ fn endpoint_page_of(
         limit.min(MAX_PAGE)
     };
     Ok(EndpointPage {
-        runs: h.runs,
+        runs: h.runs.clone(),
         counts,
         known_list: known.len(),
         total,
         offset,
-        endpoints: chosen.into_iter().skip(offset).take(limit).collect(),
+        endpoints: chosen
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(t, m)| EndpointRow {
+                track: t.clone(),
+                known: m.map(str::to_string),
+            })
+            .collect(),
     })
 }
 
@@ -241,18 +324,12 @@ pub struct PortPage {
     pub ports: Vec<PortUse>,
 }
 
-fn port_page_of(
-    loaded: &[(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)],
-    at_least: usize,
-    offset: usize,
-    limit: usize,
-) -> PortPage {
-    let h = history_of(loaded);
+fn port_page_of(h: &History, at_least: usize, offset: usize, limit: usize) -> PortPage {
     let at_least = at_least.max(1);
     let ports_read = h.ports.len();
-    let mut ports: Vec<PortUse> = h
+    let mut ports: Vec<&PortUse> = h
         .ports
-        .into_iter()
+        .iter()
         .filter(|p| p.unused_runs >= at_least)
         .collect();
     // The longest unused first; the device's own order within a length.
@@ -268,12 +345,17 @@ fn port_page_of(
         limit.min(MAX_PAGE)
     };
     PortPage {
-        runs: h.runs,
+        runs: h.runs.clone(),
         at_least,
         ports_read,
         total,
         offset,
-        ports: ports.into_iter().skip(offset).take(limit).collect(),
+        ports: ports
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .cloned()
+            .collect(),
     }
 }
 
@@ -289,17 +371,9 @@ pub fn endpoint_history(
     limit: Option<usize>,
 ) -> CmdResult<EndpointPage> {
     crate::commands::not_another_project(&state, &project_id)?;
-    // The rows are read under the lock and the history worked out after it
-    // is let go: a long history does not hold up the rest of the window.
-    let (loaded, known) = {
-        let conn = state.db.lock().map_err(db_err)?;
-        (
-            load(&conn, project_id.trim(), runs.unwrap_or(DEFAULT_RUNS)).map_err(db_err)?,
-            known_list(&conn, project_id.trim()),
-        )
-    };
+    let (h, known) = kept_history(&state.db, project_id.trim(), runs.unwrap_or(DEFAULT_RUNS))?;
     endpoint_page_of(
-        &loaded,
+        &h,
         &known,
         filter.as_deref().unwrap_or("all"),
         text.as_deref().unwrap_or(""),
@@ -320,12 +394,9 @@ pub fn unused_ports(
     limit: Option<usize>,
 ) -> CmdResult<PortPage> {
     crate::commands::not_another_project(&state, &project_id)?;
-    let loaded = {
-        let conn = state.db.lock().map_err(db_err)?;
-        load(&conn, project_id.trim(), runs.unwrap_or(DEFAULT_RUNS)).map_err(db_err)?
-    };
+    let (h, _) = kept_history(&state.db, project_id.trim(), runs.unwrap_or(DEFAULT_RUNS))?;
     Ok(port_page_of(
-        &loaded,
+        &h,
         at_least.unwrap_or(3),
         offset.unwrap_or(0),
         limit.unwrap_or(DEFAULT_PAGE),
@@ -508,10 +579,45 @@ mod tests {
     }
 
     #[test]
+    fn the_same_runs_asked_again_are_not_read_again_and_a_new_run_is() {
+        let db = Mutex::new(estate());
+        let (first, _) = kept_history(&db, "p1", 10).unwrap();
+        let (again, _) = kept_history(&db, "p1", 10).unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "a page or a filter reads nothing again"
+        );
+        // The known list is read every time: it is not part of what is kept.
+        crate::db::set_project_setting(
+            &db.lock().unwrap(),
+            "p1",
+            KNOWN_KEY,
+            Some(r#"[{"value":"00-00-5e"}]"#),
+        )
+        .unwrap();
+        let (kept, known) = kept_history(&db, "p1", 10).unwrap();
+        assert!(Arc::ptr_eq(&first, &kept));
+        assert_eq!(known, ["00005e"]);
+        // Fewer runs asked for, or a run finished since, is another history.
+        let (one, _) = kept_history(&db, "p1", 1).unwrap();
+        assert_eq!(one.runs.len(), 1);
+        run(
+            &db.lock().unwrap(),
+            "p1",
+            "col-3",
+            4_000,
+            &[("0000.5e00.5303", "Gi1/0/3")],
+        );
+        let (newer, _) = kept_history(&db, "p1", 10).unwrap();
+        assert_eq!(newer.runs[0].id, "col-3");
+        assert!(newer.endpoints.iter().any(|t| t.key == "00005e005303"));
+    }
+
+    #[test]
     fn unused_ports_are_those_quiet_in_enough_runs_in_a_row() {
         let c = estate();
-        let loaded = load(&c, "p1", 10).unwrap();
-        let page = port_page_of(&loaded, 2, 0, 0);
+        let h = history_of(&load(&c, "p1", 10).unwrap());
+        let page = port_page_of(&h, 2, 0, 0);
         assert_eq!(page.ports_read, 3);
         let names: Vec<&str> = page.ports.iter().map(|p| p.port.as_str()).collect();
         assert_eq!(
@@ -521,7 +627,7 @@ mod tests {
         );
         assert_eq!(page.ports[0].unused_runs, 2);
         assert_eq!(page.ports[0].unused_since_ms, Some(1_000));
-        let page = port_page_of(&loaded, 3, 0, 0);
+        let page = port_page_of(&h, 3, 0, 0);
         assert_eq!(page.total, 0, "two runs cannot show three unused");
     }
 }

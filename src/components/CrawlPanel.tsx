@@ -37,7 +37,7 @@ import { reconcile, type Change } from '../lib/reconcile';
 import { keptIdentities, reviewable } from '../lib/reviewFilter';
 import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
-import { readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
+import { onKnownEndpointsSaved, readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
 import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
@@ -1972,8 +1972,18 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
   const projectId = useStore((s) => s.meta?.id);
   // The project's list of known devices; none kept, nothing is unknown.
   const [known, setKnown] = useState<KnownEntry[]>([]);
+  // Read again when it is saved, so a finding never judges by a list since changed.
   useEffect(() => {
-    void ipc.getSettings().then((s) => setKnown(readKnownEndpoints(s.knownEndpoints))).catch(() => setKnown([]));
+    let live = true;
+    const read = () => {
+      void ipc
+        .getSettings()
+        .then((s) => { if (live) setKnown(readKnownEndpoints(s.knownEndpoints)); })
+        .catch(() => { if (live) setKnown([]); });
+    };
+    read();
+    const stop = onKnownEndpointsSaved(read);
+    return () => { live = false; stop(); };
   }, [projectId]);
   const findings = useMemo(() => {
     // Links already drawn between devices, by the names a crawl knows them by.
