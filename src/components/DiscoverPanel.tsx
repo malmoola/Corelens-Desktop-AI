@@ -6,7 +6,8 @@ import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
 import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type SweepHit } from '../lib/ipc';
 import {
-  newSweepTable, sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSummary, sweepTable, updateSweepTable, watchSweepRuns,
+  newSweepTable, sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSnmpNote, sweepSummary, sweepTable, updateSweepTable,
+  watchSweepRuns,
 } from '../lib/sweepRun';
 import { useKept } from '../lib/keptState';
 import { makeDeviceNode } from './Canvas';
@@ -17,7 +18,7 @@ import { newProbe } from '../lib/probes';
 import { activePage, allNodes } from '../lib/pages';
 import { findDrawnNode, glyphFor } from '../lib/topology';
 import {
-  gatewayGuess, KnownIndex, LOGIN_PORTS, machineSubnets, seedsFromHits, snmpTargets, sweepPatch, sweptFacts, withSnmp,
+  gatewayGuess, KnownIndex, LOGIN_PORTS, machineSubnets, seedsFromHits, snmpSummary, snmpTargets, sweepPatch, sweptFacts, withSnmp,
 } from '../lib/sweepKnown';
 
 import { EmptyState } from './EmptyState';
@@ -74,9 +75,13 @@ export function DiscoverPanel() {
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayNote, setGatewayNote] = useState<string | null>(null);
   // The other optional step with the same credential: the ticked hosts
-  // asked over SNMP what they are.
-  const [snmpBusy, setSnmpBusy] = useState(false);
-  const [snmpNote, setSnmpNote] = useState<string | null>(null);
+  // asked over SNMP what they are. It runs as a job, so whether one is
+  // running, how far it is and its Stop come from the job list, which
+  // outlives the panel; the note is kept with the rows.
+  const [snmpAsking, setSnmpAsking] = useState(false);
+  const [snmpNote, setSnmpNote] = useKept(sweepSnmpNote);
+  const snmpJob = useStore((s) => s.jobs.find((j) => j.kind === 'sweep-identify'));
+  const snmpBusy = snmpAsking || !!snmpJob;
   // One listener that outlives the panel: a sweep goes on while another
   // tab is shown, and what answered meanwhile is here on return.
   useEffect(() => {
@@ -88,7 +93,6 @@ export function DiscoverPanel() {
     setHits([]);
     setSummary(null);
     setGatewayNote(null);
-    setSnmpNote(null);
     sweepSeen.set(new Set());
     setRunning(true);
     try {
@@ -109,7 +113,6 @@ export function DiscoverPanel() {
       sweepSeen.set(new Set(r.hosts.map((h) => h.ip)));
       newSweepTable();
       setGatewayNote(null);
-      setSnmpNote(null);
       setHits(r.hosts.map((h) => ({ ...h, picked: true })));
       setSummary(`${t('plural.host', { count: r.hosts.length })} up in ${file.name}${r.scanned ? ` (of ${r.scanned} scanned)` : ''}`);
     } catch (err) {
@@ -176,7 +179,7 @@ export function DiscoverPanel() {
   const snmpHosts = useMemo(() => snmpTargets(hits), [hits]);
   const identifySnmp = () => {
     if (!gatewayCred || !snmpHosts.length) return;
-    setSnmpBusy(true);
+    setSnmpAsking(true);
     setSnmpNote(null);
     setProblem(null);
     const asked = snmpHosts.length;
@@ -185,15 +188,10 @@ export function DiscoverPanel() {
       .identifySweepHosts(snmpHosts, gatewayCred)
       .then((r) => {
         if (!updateSweepTable(table, (prev) => withSnmp(prev, r.identified))) return;
-        setSnmpNote(t('sweep.snmpSummary', {
-          hosts: t('plural.host', { count: asked }),
-          identified: r.identified.length,
-          refused: r.refused,
-          silent: r.silent,
-        }));
+        setSnmpNote(snmpSummary(asked, r));
       })
       .catch((err: unknown) => setProblem(err instanceof Error ? err.message : String(err)))
-      .finally(() => setSnmpBusy(false));
+      .finally(() => setSnmpAsking(false));
   };
 
   // What the diagram — and so any crawl that drew it — already knows
@@ -491,9 +489,16 @@ export function DiscoverPanel() {
                 title={t('sweep.snmpIdentifyHint')}
                 disabled={snmpBusy || !gatewayCred || !snmpHosts.length}>
                 {snmpBusy
-                  ? t('sweep.snmpBusy')
+                  ? (snmpJob?.total ? t('sweep.snmpBusyCount', { done: snmpJob.done, total: snmpJob.total }) : t('sweep.snmpBusy'))
                   : snmpHosts.length ? t('sweep.snmpIdentify', { count: snmpHosts.length }) : t('sweep.snmpIdentifyNone')}
               </button>
+              {snmpJob && (
+                <button type="button" className="cv-btn cv-btn-small cv-sweep-snmp-stop" title={t('sweep.snmpStopHint')}
+                  disabled={snmpJob.state !== 'running'}
+                  onClick={() => void ipc.cancelJob(snmpJob.id).catch(() => false)}>
+                  {t('sweep.snmpStop')}
+                </button>
+              )}
             </div>
           )}
           {gatewayNote && <p className="cv-help">{gatewayNote}</p>}

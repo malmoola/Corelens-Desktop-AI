@@ -161,6 +161,13 @@ await page.addInitScript(({ p }) => {
         { id: "snmp-lab", label: "Lab SNMP", kind: "snmp", username: "", detail: "", hasSecondSecret: false },
         { id: "ssh-lab", label: "Lab SSH", kind: "ssh", username: "e2e", detail: "", hasSecondSecret: false },
       ]);
+      if (cmd === "job_cancel") {
+        window.__cvJobCancels = [...(window.__cvJobCancels ?? []), args.id];
+        window.__cvStore.getState().setJobs([]);
+        window.__cvSnmpHold = false;
+        window.__cvSnmpRelease?.();
+        return Promise.resolve(true);
+      }
       if (cmd === "read_gateway_arp") {
         window.__cvGatewayCalls = [...(window.__cvGatewayCalls ?? []), args];
         return Promise.resolve([
@@ -173,6 +180,15 @@ await page.addInitScript(({ p }) => {
       // models and serials, in the shapes the system group gives them.
       if (cmd === "identify_sweep_hosts") {
         window.__cvSnmpCalls = [...(window.__cvSnmpCalls ?? []), args];
+        // Held: the backend runs it as a job, which is in the job list
+        // until Stop lets it go with what it had.
+        if (window.__cvSnmpHold) {
+          window.__cvStore.getState().setJobs([{ id: 77, kind: "sweep-identify", state: "running", phase: "Asking over SNMP",
+            done: 2, total: args.hosts.length, startedMs: Date.now() }]);
+          return new Promise((resolve) => {
+            window.__cvSnmpRelease = () => resolve({ identified: [], refused: 0, silent: 2, stopped: true });
+          });
+        }
         return Promise.resolve({
           identified: [
             { ip: "192.168.77.23", name: "LAB-OFFICE-AP-0001", description: "FortiAP-231F v7.0", objectId: "1.3.6.1.4.1.12356.120.10.231",
@@ -485,6 +501,25 @@ check("the result is summarised",
   check("the result is summarised",
     /Asked 7 hosts over SNMP: 2 said what they are, 1 refused the credential, 4 gave no answer/.test(await arp.innerText()),
     await arp.innerText());
+  // A long one shows how far it has got, and can be stopped from here.
+  await page.evaluate(() => { window.__cvSnmpHold = true; });
+  await snmpButton.click();
+  await settle(page);
+  const stopButton = arp.locator(".cv-sweep-snmp-stop");
+  check("while it runs, the button counts the hosts done and cannot be pressed again",
+    (await snmpButton.innerText()) === `Asking… 2 of ${ticked.length}` && await snmpButton.isDisabled(), await snmpButton.innerText());
+  check("and Stop is beside it", (await stopButton.count()) === 1 && !(await stopButton.isDisabled()));
+  await stopButton.click();
+  await settle(page);
+  check("Stop asks the backend to stop that job",
+    JSON.stringify(await page.evaluate(() => window.__cvJobCancels ?? [])) === "[77]");
+  check("a stopped identification says it was stopped, and what it had heard",
+    new RegExp(`Stopped\\. Of ${ticked.length} hosts ticked, 0 said what they are, 0 refused the credential and 2 gave no answer before Stop`)
+      .test(await arp.innerText()),
+    await arp.innerText());
+  check("what the first identification learned is kept", (await cell("192.168.77.251", "Model")) === "FS-108E");
+  check("once stopped, Stop goes and the button is back",
+    (await stopButton.count()) === 0 && !(await snmpButton.isDisabled()), await snmpButton.innerText());
   // A host with no SSH or Telnet open that answered SNMP can now be crawled.
   const hand = page.locator(".cv-sweep-to-discover");
   const reachable = ticked.filter((ip) => hits.find((h) => h.ip === ip).ports.some((p) => p.port === 22 || p.port === 23) || ip === "192.168.77.23" || ip === "192.168.77.251");

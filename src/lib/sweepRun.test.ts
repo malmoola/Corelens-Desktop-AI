@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ipc, type SweepEvent } from './ipc';
 import { projectLeft } from './projectLeft';
 import {
-  flushSweepRows, sweepHits, sweepProgress, sweepRunning, sweepSummary, sweepTable, updateSweepTable, watchSweepRuns,
+  flushSweepRows, sweepHits, sweepProgress, sweepRunning, sweepSnmpNote, sweepSummary, sweepTable, updateSweepTable, watchSweepRuns,
 } from './sweepRun';
 
 let speak: (e: unknown) => void = () => undefined;
@@ -151,5 +151,19 @@ describe('an answer about a table\'s hosts', () => {
       serial: null, product: null, webServer: null, webTitle: null, picked: true }]);
     expect(updateSweepTable(asked, identified)).toBe(false);
     expect(sweepHits.get()[0]?.snmp, 'an answer from the closed project was put on this one').toBeUndefined();
+  });
+
+  // The note is kept with the rows so it is there after another tab was
+  // shown, and so it must go when the rows do.
+  it('leaves no note about the last table\'s hosts on the next table', () => {
+    speak({ kind: 'started', total: 254 });
+    speak(alive('192.0.2.53'));
+    speak({ kind: 'finished', alive: 1, scanned: 254, cancelled: false });
+    sweepSnmpNote.set('Asked 1 host over SNMP: 1 said what they are, 0 refused the credential, 0 gave no answer.');
+    speak({ kind: 'started', total: 254 });
+    expect(sweepSnmpNote.get()).toBeNull();
+    sweepSnmpNote.set('a note');
+    projectLeft();
+    expect(sweepSnmpNote.get()).toBeNull();
   });
 });

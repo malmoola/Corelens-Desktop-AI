@@ -36,6 +36,8 @@ describe('the running jobs', () => {
     expect(meraki).toBe('Meraki · Backing up Branch · 1 of 4 · 3 s');
     const scan = jobLine(snap({ kind: 'icon-scan', phase: 'Converting EMF/WMF', done: 40, total: 120, startedMs: 0 }), 3_000);
     expect(scan).toBe('Icon library · Converting EMF/WMF · 40 of 120 · 3 s');
+    const snmp = jobLine(snap({ kind: 'sweep-identify', phase: 'Asking over SNMP', done: 12, total: 40, startedMs: 0 }), 9_000);
+    expect(snmp).toBe('SNMP identification · Asking over SNMP · 12 of 40 · 9 s');
   });
 
   // The collector's header read "undefined · Collecting…".

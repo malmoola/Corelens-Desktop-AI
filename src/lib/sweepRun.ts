@@ -33,9 +33,15 @@ export const sweepSeen = kept(() => new Set<string>());
  */
 export const sweepTable = kept<object>(() => ({}));
 
-/** The rows are a new table from here on. */
+/** What the last SNMP identification of these rows came to, kept with
+ *  them so it is still there after another tab was shown. */
+export const sweepSnmpNote = kept<string | null>(() => null);
+
+/** The rows are a new table from here on, and what was said of the last
+ *  table's rows goes with it. */
 export function newSweepTable(): void {
   sweepTable.set({});
+  sweepSnmpNote.set(null);
 }
 
 /** Changes the rows, only while they are still the table `table` was

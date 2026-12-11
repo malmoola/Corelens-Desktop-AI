@@ -14,7 +14,8 @@
  * and the sweep already share (`findDrawnNode`: MAC, then address, then name).
  */
 import type { DeviceNodeData } from '../types/domain';
-import type { DeviceClassName, SweepSnmpIdentity } from './ipc';
+import type { DeviceClassName, SweepSnmpIdentity, SweepSnmpResult } from './ipc';
+import { t } from '../i18n';
 import { findDrawnNode } from './topology';
 
 type DrawnNodes = Parameters<typeof findDrawnNode>[0];
@@ -72,6 +73,13 @@ export function snmpTargets(hits: readonly (SweptHost & { picked: boolean })[]):
     out.push(h.ip);
   }
   return out;
+}
+
+/** What asking `asked` ticked hosts over SNMP came to, in one line: the
+ *  counts, and that it was stopped where it was. */
+export function snmpSummary(asked: number, r: SweepSnmpResult): string {
+  const counts = { hosts: t('plural.host', { count: asked }), identified: r.identified.length, refused: r.refused, silent: r.silent };
+  return t(r.stopped ? 'sweep.snmpStopped' : 'sweep.snmpSummary', counts);
 }
 
 /** The rows with what SNMP said about each attached. A row the answer does

@@ -39,6 +39,8 @@ pub enum Kind {
     IconScan,
     /// The catalog-driven collection through the sidecar.
     Collect,
+    /// A sweep's hosts asked over SNMP what they are.
+    SweepIdentify,
 }
 
 impl Kind {
@@ -50,6 +52,7 @@ impl Kind {
             Kind::Meraki => "A Meraki collection",
             Kind::IconScan => "An icon-library scan",
             Kind::Collect => "A collection",
+            Kind::SweepIdentify => "An SNMP identification",
         }
     }
 }

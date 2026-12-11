@@ -2144,6 +2144,10 @@ const MAX_SWEEP_IDENTIFY: usize = corelens_probe::sweep::MAX_SWEEP_HOSTS as usiz
 /// credential-free. Every host is written to the ledger and to the
 /// credential's use log before it is asked; they are asked a few at a time,
 /// paced, each with a short timeout.
+///
+/// A job of its own: one at a time, listed with the others, stopped by the
+/// jobs' Stop or by opening another project, and its count of hosts done
+/// reported as it goes. A stopped one returns what it had learned.
 #[tauri::command]
 pub async fn identify_sweep_hosts(
     state: State<'_, AppState>,
@@ -2171,7 +2175,17 @@ pub async fn identify_sweep_hosts(
         ));
     }
     let auth = crate::vault_commands::snmp_credentials(&state, &credential_id)?;
+    // Claimed before anything is written or sent, so a second press while
+    // one runs is refused rather than asking every host twice.
+    let ticket = state.jobs.start(crate::jobs::Kind::SweepIdentify)?;
+    let token = ticket.token();
+    let progress = ticket.progress();
+    let total = addresses.len() as u64;
+    progress.set("Recording the hosts to ask", 0, Some(total));
     for address in &addresses {
+        if token.is_cancelled() {
+            break;
+        }
         crate::device_ledger::device_action(
             &state,
             "SNMP identification after a sweep",
@@ -2186,15 +2200,19 @@ pub async fn identify_sweep_hosts(
             &address.to_string(),
         );
     }
-    Ok(corelens_discover::snmp::identify_hosts(
+    progress.set("Asking over SNMP", 0, Some(total));
+    let found = corelens_discover::snmp::identify_hosts(
         &addresses,
         161,
         &auth,
-        std::time::Duration::from_secs(2),
-        corelens_discover::snmp::SWEEP_AT_ONCE,
-        corelens_discover::snmp::SWEEP_PACE,
+        corelens_discover::snmp::SweepAsking::STANDARD,
+        &token,
+        |done| progress.set("Asking over SNMP", done as u64, Some(total)),
     )
-    .await)
+    .await;
+    // The slot empties here, however the run ended.
+    drop(ticket);
+    Ok(found)
 }
 
 /// Builds a path inside the backup folder from a device and a filename, and

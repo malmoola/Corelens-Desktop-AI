@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, MAX_SWEEP_HOSTS, seedsFromHits, snmpTargets, sweepPatch,
-  sweptFacts, withSnmp, type SweptHost,
+  snmpSummary, sweptFacts, withSnmp, type SweptHost,
 } from './sweepKnown';
 import type { SweepSnmpIdentity } from './ipc';
 
@@ -271,5 +271,17 @@ describe('what a host said over SNMP', () => {
       { ...host({ ip: '192.0.2.22' }), picked: false },
     ], [said('192.0.2.20'), said('192.0.2.22')]);
     expect(seedsFromHits(rows)).toEqual(['192.0.2.20']);
+  });
+
+  // A stopped identification used to be reported as though every ticked
+  // host had been asked.
+  it('says what came of it, and that it was stopped where it was', () => {
+    const one = [said('192.0.2.7')];
+    expect(snmpSummary(7, { identified: one, refused: 1, silent: 5 }))
+      .toBe('Asked 7 hosts over SNMP: 1 said what they are, 1 refused the credential, 5 gave no answer.');
+    expect(snmpSummary(7, { identified: one, refused: 1, silent: 5, stopped: false }))
+      .toBe('Asked 7 hosts over SNMP: 1 said what they are, 1 refused the credential, 5 gave no answer.');
+    expect(snmpSummary(40, { identified: one, refused: 0, silent: 2, stopped: true }))
+      .toBe('Stopped. Of 40 hosts ticked, 1 said what they are, 0 refused the credential and 2 gave no answer before Stop.');
   });
 });
