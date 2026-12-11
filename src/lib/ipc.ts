@@ -1144,6 +1144,8 @@ export interface LibraryDocDto {
   name: string;
   kind: string;
   project: boolean;
+  /** Attached to the project in the chat, and removable there. */
+  attached: boolean;
   error: string | null;
   /** The runbook's title when the document is one. */
   runbook: string | null;
@@ -1171,6 +1173,7 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
     projectOpen: o.projectOpen === true,
     documents: o.documents.filter((d): d is LibraryDocDto => typeof d === 'object' && d !== null && typeof d.name === 'string').map((d) => ({
       ...d,
+      attached: d.attached === true,
       parts: Array.isArray(d.parts) ? d.parts : [],
       runbook: str(d.runbook),
       copyOf: str(d.copyOf),
@@ -3679,6 +3682,18 @@ export const ipc = {
   async libraryFolderSet(scope: 'library' | 'project', path: string | null): Promise<LibraryStatusDto | null> {
     return readLibraryStatus(await invoke<unknown>('library_folder_set', { scope, path }));
   },
+  /** Asks Rust to open the system's file dialog and attach the document
+   *  chosen to the open project: the path never passes through here. Null
+   *  when the dialog was closed without one. Nothing is sent anywhere. */
+  async libraryAttach(): Promise<LibraryStatusDto | null> {
+    if (!isDesktop) throw new BackendUnavailable('Attaching a document');
+    return readLibraryStatus(await invoke<unknown>('library_attach'));
+  },
+  /** Takes an attached document, by its listed name, out of the open
+   *  project's documents; the file itself is left where it is. */
+  async libraryDetach(name: string): Promise<LibraryStatusDto | null> {
+    return readLibraryStatus(await invoke<unknown>('library_detach', { name }));
+  },
   /** Marks a runbook step, or with no step and `pending` starts the Part over. */
   async runbookStepSet(document: string, part: string, step: string | null, status: 'done' | 'skipped' | 'failed' | 'pending'): Promise<LibraryStatusDto | null> {
     return readLibraryStatus(await invoke<unknown>('runbook_step_set', { document, part, step, status }));
@@ -4107,6 +4122,12 @@ export const ipc = {
   /** Keystrokes, base64 as they came off the terminal. */
   sshSend(id: string, bytes: string) {
     return invoke<void>('ssh_send', { id, bytes });
+  },
+  /** The clipboard's text, read by Rust for the terminal's right-click
+   *  paste; empty when the clipboard holds no text. */
+  async terminalClipboardText(): Promise<string> {
+    if (!isDesktop) throw new BackendUnavailable('Reading the clipboard');
+    return invoke<string>('terminal_clipboard_text');
   },
   sshResize(id: string, cols: number, rows: number) {
     return invoke<void>('ssh_resize', { id, cols, rows });

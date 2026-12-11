@@ -141,6 +141,11 @@ await page.addInitScript(({ p }) => {
         return Promise.resolve(`telnet-${sessions}`);
       }
       if (cmd === "ssh_send") { window.__sent.push({ id: args.id, text: atob(args.bytes) }); return Promise.resolve(); }
+      // The clipboard as Rust reads it for a right-click paste.
+      if (cmd === "terminal_clipboard_text") {
+        window.__clipReads = (window.__clipReads ?? 0) + 1;
+        return window.__clipFails ? Promise.reject("The clipboard could not be read: no display") : Promise.resolve(window.__clip ?? "");
+      }
       if (cmd === "ssh_resize") { window.__resized.push(args); return Promise.resolve(); }
       if (cmd === "ssh_close") { window.__closed.push(args.id); return Promise.resolve(); }
       if (cmd === "ssh_close_all") { window.__closedAll += 1; return Promise.resolve(window.__closed.length); }
@@ -556,28 +561,44 @@ check("turning copy on select off is remembered on this machine",
 // A right-click paste goes in as a keyboard paste does: each line's end is
 // one Enter. The clipboard's own line ends were sent as they stood, and a
 // device that takes the line feed for a second Enter answered a question
-// nobody had read.
+// nobody had read. The clipboard is read by Rust: the page's own read is
+// refused here throughout, as WKWebView refuses it on a Mac.
 {
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await pasteBox.check();
   await settle(page);
   await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").first().focus();
-  await st(() => navigator.clipboard.writeText("show clock\r\nshow version\r\n"));
-  await st(() => { window.__sent.length = 0; });
+  await st(() => {
+    window.__pageReads = 0;
+    const refuse = () => { window.__pageReads += 1; return Promise.reject(new DOMException("", "NotAllowedError")); };
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.resolve(), readText: refuse } });
+    window.__clip = "show clock\r\nshow version\r\n";
+    window.__clipReads = 0;
+    window.__sent.length = 0;
+  });
   await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
   await settle(page);
   const pasted = (await st(() => window.__sent)).map((x) => x.text).join("");
   check("a right-click paste sends each line's end as one Enter",
     pasted === "show clock\rshow version\r", JSON.stringify(pasted));
-  // A clipboard the engine will not let the page read (WKWebView asks, or
-  // refuses, where WebView2 allows): the right-click did nothing and said
-  // nothing.
-  await st(() => { navigator.clipboard.readText = () => Promise.reject(new DOMException("", "NotAllowedError")); window.__sent.length = 0; });
+  check("the right-click paste asks Rust for the clipboard, never the page",
+    (await st(() => window.__clipReads)) === 1 && (await st(() => window.__pageReads)) === 0,
+    JSON.stringify(await st(() => [window.__clipReads, window.__pageReads])));
+  check("and says nothing about a clipboard it read",
+    !/clipboard could not be read/i.test((await st(() => window.__cvStore.getState().statusMessage)) ?? ""));
+  // An empty clipboard pastes nothing and is no failure.
+  await st(() => { window.__clip = ""; window.__sent.length = 0; window.__cvStore.getState().setStatusMessage(null); });
+  await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
+  await settle(page);
+  check("an empty clipboard pastes nothing and says nothing",
+    (await st(() => window.__sent.length)) === 0 && !(await st(() => window.__cvStore.getState().statusMessage)));
+  // A clipboard Rust could not read at all is said.
+  await st(() => { window.__clipFails = true; window.__sent.length = 0; });
   await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
   await settle(page);
   check("a clipboard that cannot be read is said, not passed over",
     /clipboard could not be read/i.test((await st(() => window.__cvStore.getState().statusMessage)) ?? "") && (await st(() => window.__sent.length)) === 0,
     String(await st(() => window.__cvStore.getState().statusMessage)));
+  await st(() => { window.__clipFails = false; });
   await pasteBox.uncheck();
   await settle(page);
 }

@@ -1,6 +1,8 @@
 // The in-app AI chat and the approval of a configuration change, against a
 // stubbed backend that records every message the page sends and lets the
-// harness play Rust's events: the Ask AI button and its shortcut, a turn
+// harness play Rust's events: the Ask AI button and its shortcut, the chat
+// resized from its edges, its corner and the keyboard, filled to the window,
+// the button dragged and kept inside a smaller window, a turn
 // streamed with a tool call and a parsed table, Stop, a question about a
 // device from the inspector, the approval dialog with a hard block (the
 // name typed), a high-risk device with no hard block (the name typed too),
@@ -154,6 +156,87 @@ await page.keyboard.press("Control+Shift+A");
 await settle(page);
 check("and closes it again, to the button", (await chat.count()) === 0 && (await page.locator('[data-action="ask-ai"]').count()) === 1);
 check("nothing was sent to a provider while off", (await sent("ai_chat_send")).length === 0 && (await sent("ai_models")).length === 0 && (await sent("ai_test_connection")).length === 0);
+
+// ------------------------------------------------- a window that grows, a button that moves
+{
+  const near = (a, b, d = 2) => Math.abs(a - b) <= d;
+  const kept = (key) => page.evaluate((k) => localStorage.getItem(k), key);
+  const drag = async (from, to) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    await page.mouse.up();
+    await settle(page);
+  };
+  await page.locator('[data-action="ask-ai"]').click();
+  await settle(page);
+  const b0 = await chat.boundingBox();
+  const left = await chat.locator('[data-region="ai-chat-edge-left"]').boundingBox();
+  await drag({ x: left.x + 2, y: left.y + left.height / 2 }, { x: left.x + 2 - 200, y: left.y + left.height / 2 });
+  const b1 = await chat.boundingBox();
+  check("dragging the chat's left edge widens it, its right side staying put",
+    near(b1.width, b0.width + 200) && near(b1.x + b1.width, b0.x + b0.width) && near(b1.height, b0.height), JSON.stringify([b0, b1]));
+  const grip = chat.locator('[data-region="ai-chat-grip"]');
+  const g = await grip.boundingBox();
+  await drag({ x: g.x + 4, y: g.y + 4 }, { x: g.x + 4 - 40, y: g.y + 4 - 100 });
+  const b2 = await chat.boundingBox();
+  check("the top-left corner resizes both ways", near(b2.width, b1.width + 40) && near(b2.height, b1.height + 100), JSON.stringify([b1, b2]));
+  check("and the size is remembered", JSON.stringify(JSON.parse((await kept("corelens.ai.chatSize")) ?? "null")) === JSON.stringify({ w: Math.round(b2.width), h: Math.round(b2.height) }), String(await kept("corelens.ai.chatSize")));
+  await grip.focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowLeft");
+  await settle(page);
+  const b3 = await chat.boundingBox();
+  check("the corner is reached from the keyboard, and the arrow keys resize the chat", near(b3.height, b2.height + 24) && near(b3.width, b2.width + 24), JSON.stringify([b2, b3]));
+  const max = chat.locator('[data-region="ai-chat-maximise"]');
+  await max.click();
+  await settle(page);
+  const full = await chat.boundingBox();
+  check("Fill the window makes the chat as large as the window allows, and says it is on",
+    full.width > 1400 && full.height > 900 && (await max.getAttribute("aria-pressed")) === "true" && (await chat.locator('[data-region="ai-chat-grip"]').count()) === 0, JSON.stringify(full));
+  await max.click();
+  await settle(page);
+  const back = await chat.boundingBox();
+  check("and pressed again it goes back to the size it had", near(back.width, b3.width) && near(back.height, b3.height), JSON.stringify([b3, back]));
+  await chat.locator('[data-region="ai-chat-collapse"]').click();
+  await settle(page);
+  await page.locator('[data-action="ask-ai"]').click();
+  await settle(page);
+  const again = await chat.boundingBox();
+  check("closed and opened again, it keeps its size", near(again.width, b3.width) && near(again.height, b3.height), JSON.stringify(again));
+  await chat.locator('[data-region="ai-chat-collapse"]').click();
+  await settle(page);
+
+  const button = page.locator('[data-action="ask-ai"]');
+  const s0 = await button.boundingBox();
+  await drag({ x: s0.x + s0.width / 2, y: s0.y + s0.height / 2 }, { x: 300, y: 200 });
+  const s1 = await button.boundingBox();
+  check("the Ask AI button is dragged to where it is dropped", near(s1.x + s1.width / 2, 300) && near(s1.y + s1.height / 2, 200), JSON.stringify(s1));
+  check("a drag does not open the chat", (await chat.count()) === 0);
+  check("and the place is remembered", (await kept("corelens.ai.buttonAt")) === JSON.stringify({ x: Math.round(s1.x), y: Math.round(s1.y) }), String(await kept("corelens.ai.buttonAt")));
+  await button.click();
+  await settle(page);
+  check("a click where it now is still opens the chat", (await chat.count()) === 1);
+  await chat.locator('[data-region="ai-chat-collapse"]').click();
+  await settle(page);
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await settle(page);
+  check("and so does Enter on the button", (await chat.count()) === 1);
+  await page.keyboard.press("Control+Shift+A");
+  await settle(page);
+  const s2 = await button.boundingBox();
+  await drag({ x: s2.x + s2.width / 2, y: s2.y + s2.height / 2 }, { x: 1480, y: 980 });
+  await page.setViewportSize({ width: 800, height: 560 });
+  await settle(page);
+  const s3 = await button.boundingBox();
+  check("a window made smaller brings the button back inside it",
+    s3.x >= 0 && s3.y >= 0 && s3.x + s3.width <= 800 && s3.y + s3.height <= 560, JSON.stringify(s3));
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await settle(page);
+  const s4 = await button.boundingBox();
+  check("and it stays in reach when the window grows again", s4.x + s4.width <= 1500 && s4.y + s4.height <= 1000 && s4.x > 1000, JSON.stringify(s4));
+}
 
 // ------------------------------------------------- nothing is sent before the person agreed
 // The chat is on and nobody was asked: an install from before the question

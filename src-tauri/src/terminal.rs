@@ -869,6 +869,28 @@ pub async fn ssh_send(state: State<'_, AppState>, id: String, bytes: String) -> 
         .map_err(|_| "That session is no longer open.".to_string())
 }
 
+/// The clipboard's text, for the terminal's right-click paste.
+///
+/// Read here rather than by the page: a web view lets the page read the
+/// clipboard only inside a paste it started itself, and WKWebView refuses a
+/// right-click's read outright. The text goes back to the terminal, which
+/// types it into the session the way a paste from the keyboard is typed.
+/// Nothing is kept and the clipboard is left as it was.
+#[tauri::command(async)]
+pub fn terminal_clipboard_text() -> CmdResult<String> {
+    clipboard_text(|| arboard::Clipboard::new()?.get_text())
+}
+
+/// An empty clipboard, or one holding no text (a picture, a file), is
+/// nothing to paste; anything else is a clipboard that could not be read.
+fn clipboard_text(read: impl FnOnce() -> Result<String, arboard::Error>) -> CmdResult<String> {
+    match read() {
+        Ok(text) => Ok(text),
+        Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+        Err(e) => Err(format!("The clipboard could not be read: {e}")),
+    }
+}
+
 /// The terminal changed size, so the device should rewrap its output.
 #[tauri::command]
 pub async fn ssh_resize(
@@ -2554,5 +2576,40 @@ mod tail_tests {
             "{}",
             out.header
         );
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::clipboard_text;
+
+    #[test]
+    fn the_clipboards_text_is_handed_back_unchanged() {
+        assert_eq!(
+            clipboard_text(|| Ok("show version\r\nshow clock\r\n".into())).unwrap(),
+            "show version\r\nshow clock\r\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_clipboard_is_nothing_to_paste_not_a_failure() {
+        assert_eq!(
+            clipboard_text(|| Err(arboard::Error::ContentNotAvailable)).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_read_is_said_to_be_one() {
+        for e in [
+            arboard::Error::ClipboardNotSupported,
+            arboard::Error::ClipboardOccupied,
+            arboard::Error::Unknown {
+                description: "no display".into(),
+            },
+        ] {
+            let why = clipboard_text(|| Err(e)).unwrap_err();
+            assert!(why.starts_with("The clipboard could not be read"), "{why}");
+        }
     }
 }

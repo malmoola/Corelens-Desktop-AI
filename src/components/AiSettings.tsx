@@ -342,7 +342,7 @@ function DocumentsSection() {
     </div>
   );
   const docs = status?.documents ?? [];
-  const folder = status?.folders.project || status?.folders.library;
+  const folder = status?.folders.project || status?.folders.library || docs.some((d) => d.attached);
   return (
     <div data-region="ai-documents">
       <h3>{t('docs.title')}</h3>
@@ -361,7 +361,7 @@ function DocumentsSection() {
               {docs.map((d) => (
                 <li key={`${d.project ? 'p' : 'l'}:${d.name}`} data-doc={d.name} data-kind={d.runbook ? 'runbook' : d.kind}>
                   <code>{d.name}</code>
-                  <span className="cv-help"> · {t(d.project ? 'docs.whose.project' : 'docs.whose.library')}</span>
+                  <span className="cv-help"> · {t(d.attached ? 'docs.whose.attached' : d.project ? 'docs.whose.project' : 'docs.whose.library')}</span>
                   {d.runbook && <span className="cv-docs-badge"> {t('docs.runbook', { count: d.parts.length })}</span>}
                   {d.copyOf && <span className="cv-help"> · {t('docs.copyOf', { name: d.copyOf })}</span>}
                   {d.error && <span className="cv-help cv-update-problem"> · {t('docs.unreadable', { why: d.error })}</span>}
