@@ -1529,7 +1529,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 47] = [
+pub(crate) const SETTABLE: [&str; 48] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1622,6 +1622,10 @@ pub(crate) const SETTABLE: [&str; 47] = [
     // Per project; names and ports only, no secret.
     "linkDescriptionPattern",
     "manualLinks",
+    // The devices an engineer says belong on one estate's network, by MAC
+    // or maker prefix, as a JSON list of `{ value, note }`. Per project;
+    // no secret.
+    "knownEndpoints",
     // Whether to ask the update address for a newer release when the app starts.
     // Off until switched on: "1" when it is, absent otherwise. A machine
     // preference, and the only setting that makes the app speak to a

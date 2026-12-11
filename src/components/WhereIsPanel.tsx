@@ -12,7 +12,13 @@
  * what every device learned on every port, as before; a crawl can still be
  * chosen where both exist.
  *
- * Nothing is sent to the network: both are queries over what was collected.
+ * Beside it, over the project's kept collection runs: where a MAC was
+ * seen in each run, every MAC with what is new, moved or gone since the
+ * run before, the access ports unused in run after run, and the project's
+ * list of known devices (`EndpointHistory.tsx`).
+ *
+ * Nothing is sent to the network: all of it is queries over what was
+ * collected.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -23,6 +29,17 @@ import { formatTime } from '../lib/timeFormat';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
 import { askableRun, runAge, whereIs } from '../lib/whereIs';
+import { macKey } from '../lib/topology';
+import { EndpointHistoryView, KnownDevicesView, MacHistory, UnusedPortsView } from './EndpointHistory';
+
+/** What the panel shows: one search, or a view across the kept runs. */
+type View = 'find' | 'history' | 'ports' | 'known';
+const VIEWS: { id: View; label: 'whereis.viewFind' | 'whereis.viewHistory' | 'whereis.viewPorts' | 'whereis.viewKnown' }[] = [
+  { id: 'find', label: 'whereis.viewFind' },
+  { id: 'history', label: 'whereis.viewHistory' },
+  { id: 'ports', label: 'whereis.viewPorts' },
+  { id: 'known', label: 'whereis.viewKnown' },
+];
 
 /** The source chosen: a collection run is prefixed so it never collides with a crawl's id. */
 const COLLECTED = 'collected:';
@@ -41,6 +58,7 @@ export function WhereIsPanel() {
   const [answer, setAnswer] = useState<QueryAnswer | null>(null);
   const [asking, setAsking] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const [view, setView] = useState<View>('find');
   // Only the newest question's answer is shown, however the replies arrive.
   const asked = useRef(0);
   // A question asked from the inspector's action row.
@@ -49,6 +67,7 @@ export function WhereIsPanel() {
     if (requested === null) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setQuery(requested);
+    setView('find');
     useStore.getState().requestWhereIs(null);
   }, [requested]);
 
@@ -118,94 +137,116 @@ export function WhereIsPanel() {
     [devices],
   );
   const nothingYet = runs.length === 0 && collected === null;
+  // The views across runs read collection runs; a project with crawls only has none.
+  const shown: View = collected ? view : 'find';
+  const askedMac = onRun ? macKey(query.trim()) : null;
 
   return (
     <div className="cv-whereis">
-      <div className="cv-discover-form">
-        <label className="cv-field cv-field-narrow">
-          <span>{t('whereis.run')}</span>
-          <select className="cv-input" value={source} onChange={(e) => setSource(e.target.value)}>
-            {nothingYet && <option value="">{t('whereis.noRuns')}</option>}
-            {collected && (
-              <option value={`${COLLECTED}${collected.id}`}>
-                {t('whereis.collectionRun', { run: collected.id, age: runAge(collected.startedMs) })}
-              </option>
-            )}
-            {runs.map((r) => (
-              <option key={r.id} value={r.id}>
-                {new Date(r.takenAt).toLocaleString()} — {t('whereis.runDevices', { count: r.devices })}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="cv-field cv-field-wide">
-          <span>{t('whereis.find')}</span>
-          <input
-            className="cv-input cv-mono"
-            value={query}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder={t('whereis.placeholder')}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-      </div>
-
-      {problem && <p className="cv-problem">{problem}</p>}
-
-      {onRun && collected ? (
-        <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} />
-      ) : (
+      {collected && meta && (
+        <div className="cv-seg cv-whereis-views" role="group" aria-label={t('whereis.views')} data-region="whereis-views">
+          {VIEWS.map((v) => (
+            <button key={v.id} type="button" data-view={v.id} className={shown === v.id ? 'is-on' : ''} aria-pressed={shown === v.id} onClick={() => setView(v.id)}>
+              {t(v.label)}
+            </button>
+          ))}
+        </div>
+      )}
+      {shown === 'history' && meta && <EndpointHistoryView projectId={meta.id} />}
+      {shown === 'ports' && meta && <UnusedPortsView projectId={meta.id} />}
+      {shown === 'known' && meta && <KnownDevicesView projectId={meta.id} />}
+      {shown === 'find' && (
         <>
-          <p className="cv-muted">
-            {runs.length === 0
-              ? t('whereis.needCrawl')
-              : t('whereis.source', { devices: devices.length, learned })}
-          </p>
-
-          {query.trim() !== '' && hits.length === 0 && (
-            <p className="cv-muted">{t('whereis.nothing', { query: query.trim() })}</p>
-          )}
-
-          {hits.length > 0 && (
-            <table className="cv-table">
-              <thead>
-                <tr>
-                  <th>{t('whereis.colWhat')}</th>
-                  <th>{t('whereis.colAddress')}</th>
-                  <th>{t('whereis.colMac')}</th>
-                  <th>{t('whereis.colSeenBy')}</th>
-                  <th>{t('whereis.colPort')}</th>
-                  <th>{t('whereis.colVlan')}</th>
-                  <th>{t('whereis.colMaker')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {hits.map((h, i) => (
-                  <tr key={`${h.seenBy}-${h.mac ?? h.address ?? i}-${i}`}>
-                    <td>
-                      {h.hostname ?? (h.isDevice ? h.seenBy : '—')}
-                      {h.isDevice && <span className="cv-pill">{t('whereis.isDevice')}</span>}
-                    </td>
-                    <td className="cv-mono">{h.address ?? '—'}</td>
-                    <td className="cv-mono">{h.mac ?? '—'}</td>
-                    <td>{h.isDevice ? '—' : h.seenBy}</td>
-                    <td className="cv-mono">
-                      {h.port || '—'}
-                      {/* A port with many addresses behind it leads to another
-                          switch: saying which switch would be a guess. */}
-                      {h.sharedPort && (
-                        <span className="cv-pill" title={t('whereis.sharedTitle', { count: h.portPopulation })}>
-                          {t('whereis.shared')}
-                        </span>
-                      )}
-                    </td>
-                    <td className="cv-mono">{h.vlan ?? '—'}</td>
-                    <td>{h.vendor ?? '—'}</td>
-                  </tr>
+          <div className="cv-discover-form">
+            <label className="cv-field cv-field-narrow">
+              <span>{t('whereis.run')}</span>
+              <select className="cv-input" value={source} onChange={(e) => setSource(e.target.value)}>
+                {nothingYet && <option value="">{t('whereis.noRuns')}</option>}
+                {collected && (
+                  <option value={`${COLLECTED}${collected.id}`}>
+                    {t('whereis.collectionRun', { run: collected.id, age: runAge(collected.startedMs) })}
+                  </option>
+                )}
+                {runs.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {new Date(r.takenAt).toLocaleString()} — {t('whereis.runDevices', { count: r.devices })}
+                  </option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+            </label>
+            <label className="cv-field cv-field-wide">
+              <span>{t('whereis.find')}</span>
+              <input
+                className="cv-input cv-mono"
+                value={query}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder={t('whereis.placeholder')}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          </div>
+
+          {problem && <p className="cv-problem">{problem}</p>}
+
+          {onRun && collected ? (
+            <>
+              <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} />
+              {askedMac && meta && <MacHistory projectId={meta.id} mac={askedMac} />}
+            </>
+          ) : (
+            <>
+              <p className="cv-muted">
+                {runs.length === 0
+                  ? t('whereis.needCrawl')
+                  : t('whereis.source', { devices: devices.length, learned })}
+              </p>
+
+              {query.trim() !== '' && hits.length === 0 && (
+                <p className="cv-muted">{t('whereis.nothing', { query: query.trim() })}</p>
+              )}
+
+              {hits.length > 0 && (
+                <table className="cv-table">
+                  <thead>
+                    <tr>
+                      <th>{t('whereis.colWhat')}</th>
+                      <th>{t('whereis.colAddress')}</th>
+                      <th>{t('whereis.colMac')}</th>
+                      <th>{t('whereis.colSeenBy')}</th>
+                      <th>{t('whereis.colPort')}</th>
+                      <th>{t('whereis.colVlan')}</th>
+                      <th>{t('whereis.colMaker')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hits.map((h, i) => (
+                      <tr key={`${h.seenBy}-${h.mac ?? h.address ?? i}-${i}`}>
+                        <td>
+                          {h.hostname ?? (h.isDevice ? h.seenBy : '—')}
+                          {h.isDevice && <span className="cv-pill">{t('whereis.isDevice')}</span>}
+                        </td>
+                        <td className="cv-mono">{h.address ?? '—'}</td>
+                        <td className="cv-mono">{h.mac ?? '—'}</td>
+                        <td>{h.isDevice ? '—' : h.seenBy}</td>
+                        <td className="cv-mono">
+                          {h.port || '—'}
+                          {/* A port with many addresses behind it leads to another
+                              switch: saying which switch would be a guess. */}
+                          {h.sharedPort && (
+                            <span className="cv-pill" title={t('whereis.sharedTitle', { count: h.portPopulation })}>
+                              {t('whereis.shared')}
+                            </span>
+                          )}
+                        </td>
+                        <td className="cv-mono">{h.vlan ?? '—'}</td>
+                        <td>{h.vendor ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </>
           )}
         </>
       )}

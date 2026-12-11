@@ -265,6 +265,8 @@
     incident_report: ["investigationId", "audience", "format", "summary", "read"],
     incident_summary: ["investigationId"],
     query_run: ["projectId", "runId", "query", "args"],
+    endpoint_history: ["projectId", "runs", "filter", "text", "offset", "limit"],
+    unused_ports: ["projectId", "runs", "atLeast", "offset", "limit"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],
     stop_validation: [],
