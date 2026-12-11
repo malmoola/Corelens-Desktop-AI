@@ -2080,6 +2080,39 @@ export type Coverage =
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
 
+/** How a run saw a MAC: on an access port, on a port leading to another device, or in a controller's client list. */
+export type EndpointSeen = 'edge' | 'onward' | 'recorded';
+/** What the newest run says of a MAC against the runs before it. */
+export type EndpointStatus = 'new' | 'moved' | 'gone' | 'notRecollected' | 'steady';
+export type EndpointFilter = 'all' | 'unknown' | EndpointStatus;
+export type EndpointSighting = {
+  run: string; startedMs: number; device: string; port: string; vlan: string; ip: string;
+  seen: EndpointSeen; wireless: boolean;
+};
+/** One MAC across the project's kept collection runs (`endpoint_history`). */
+export type EndpointTrack = {
+  mac: string; key: string; randomized: boolean; status: EndpointStatus;
+  runsSeen: number; firstSeenMs: number; lastSeenMs: number; moves: number;
+  ips: string[]; sightings: EndpointSighting[];
+  /** The known-list entry it matched, as hex digits. */
+  known: string | null;
+};
+export type HistoryRunRef = { id: string; startedMs: number };
+export type EndpointPage = {
+  runs: HistoryRunRef[];
+  counts: Record<EndpointFilter, number>;
+  knownList: number;
+  total: number;
+  offset: number;
+  endpoints: EndpointTrack[];
+};
+/** An access port of the newest run and how long it has gone unused (`unused_ports`). */
+export type PortUse = {
+  device: string; port: string; status: string; description: string;
+  unusedRuns: number; unusedSinceMs: number | null; lastUsedMs: number | null;
+};
+export type PortPage = { runs: HistoryRunRef[]; atLeast: number; portsRead: number; total: number; offset: number; ports: PortUse[] };
+
 /** A question asked of a collection run (`query_run`): its facts, each cited, and why a table in its scope is empty. */
 export type QueryName = 'locate' | 'ports_in_vlan' | 'trunk_vlan_not_on_far_side' | 'who_routes' | 'devices' | 'neighbors_of' | 'interfaces';
 export type QueryFact = { device: string; says: string; fields: Record<string, string>; cites: Cite[]; likeliest?: boolean };
@@ -2784,6 +2817,8 @@ export type StoredSettings = Partial<{
   linkDescriptionPattern: string;
   /** The links entered by hand, as a JSON list of `ManualLink`; the project's. */
   manualLinks: string;
+  /** The devices that belong on the network, by MAC or maker prefix, as a JSON list of `{ value, note }`; the project's. */
+  knownEndpoints: string;
   sshFontFamily: string;
   sshFontSize: string;
   sshColourise: string;
@@ -3889,6 +3924,14 @@ export const ipc = {
   /** A question asked of one of the open project's collection runs (its newest when none is named). */
   queryRun(projectId: string, query: QueryName, args: Record<string, string | number>, runId?: string) {
     return invoke<QueryAnswer>('query_run', { projectId, runId, query, args });
+  },
+  /** Where each MAC was seen across the open project's newest kept collection runs, a page at a time. */
+  endpointHistory(projectId: string, q: { runs?: number; filter?: EndpointFilter; text?: string; offset?: number; limit?: number }) {
+    return invoke<EndpointPage>('endpoint_history', { projectId, ...q });
+  },
+  /** The open project's access ports unused in at least `atLeast` of its newest runs in a row. */
+  unusedPorts(projectId: string, q: { runs?: number; atLeast?: number; offset?: number; limit?: number }) {
+    return invoke<PortPage>('unused_ports', { projectId, ...q });
   },
   /** The as-built of one of the open project's collection runs. */
   asbuiltData(runId: string) {

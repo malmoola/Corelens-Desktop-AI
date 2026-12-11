@@ -37,6 +37,7 @@ import { reconcile, type Change } from '../lib/reconcile';
 import { keptIdentities, reviewable } from '../lib/reviewFilter';
 import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
+import { readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
 import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
@@ -1968,6 +1969,12 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
   // The pages and the rules, not the whole document.
   const pages = useStore((s) => s.doc.pages);
   const intentRules = useStore((s) => s.doc.intentRules) ?? NO_RULES;
+  const projectId = useStore((s) => s.meta?.id);
+  // The project's list of known devices; none kept, nothing is unknown.
+  const [known, setKnown] = useState<KnownEntry[]>([]);
+  useEffect(() => {
+    void ipc.getSettings().then((s) => setKnown(readKnownEndpoints(s.knownEndpoints))).catch(() => setKnown([]));
+  }, [projectId]);
   const findings = useMemo(() => {
     // Links already drawn between devices, by the names a crawl knows them by.
     const nameOf = new Map(
@@ -1982,8 +1989,8 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
       .map((e) => ({ a: nameOf.get(e.source) ?? '', b: nameOf.get(e.target) ?? '' }))
       .filter((l) => l.a && l.b);
     // The user's own rules, judged against the same crawl.
-    return [...crawlFindings(result, drawn), ...intentFindings(result.devices, intentRules)];
-  }, [pages, intentRules, result]);
+    return [...crawlFindings(result, drawn, known), ...intentFindings(result.devices, intentRules)];
+  }, [pages, intentRules, result, known]);
   const unjudged = useMemo(() => intentUnjudged(result.devices, intentRules), [intentRules, result]);
   return (
     <>

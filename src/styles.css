@@ -3734,6 +3734,19 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 }
 .cv-seg button + button { border-left: 1px solid var(--line); }
 .cv-seg button.is-on { background: var(--panel-2); color: var(--text); }
+/* Where is: the views across a project's kept collection runs. */
+.cv-whereis-views { margin-bottom: 0.61538462rem; }
+.cv-whereis-pager { display: flex; align-items: center; gap: 0.61538462rem; margin-top: 0.46153846rem; }
+.cv-whereis-history h4 { margin: 0.92307692rem 0 0.30769231rem; }
+.cv-endpoint-status {
+  display: inline-block; font-size: var(--text-xs); padding: 0 0.46153846rem; border-radius: 9px;
+  border: 1px solid var(--line); color: var(--text-dim);
+}
+.cv-endpoint-status.is-new, .cv-endpoint-status.is-moved { color: var(--warning); border-color: var(--warning); }
+.cv-endpoint-status.is-gone { color: var(--down); border-color: var(--down); }
+.cv-endpoint-unknown, .cv-endpoint-known { margin-left: 0.46153846rem; font-size: var(--text-xs); }
+.cv-endpoint-unknown { color: var(--down); }
+.cv-endpoint-known { color: var(--healthy); }
 .cv-racks-zoomctl { display: inline-flex; gap: 0.15384615rem; align-items: center; }
 .cv-racks-zoomvalue { min-width: 3.4rem; font-variant-numeric: tabular-nums; }
 .cv-racks-place-filter { max-width: 20rem; }
