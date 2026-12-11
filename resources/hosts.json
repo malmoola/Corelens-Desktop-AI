@@ -119,8 +119,8 @@
       "why": "Text from other programs' own output in tests: a controller's version banner, the attribute a draw.io file records, and an error Ollama returns."
     },
     {
-      "hosts": ["platform.claude.com", "standards-oui.ieee.org", "docs.nvidia.com"],
-      "why": "Sources named in comments: where prices, the vendor table and a command's documentation were taken from. The application never contacts them."
+      "hosts": ["platform.claude.com", "standards-oui.ieee.org", "docs.nvidia.com", "www.iana.org"],
+      "why": "Sources named in comments: where prices, the vendor table, the SNMP enterprise numbers and a command's documentation were taken from. The application never contacts them."
     },
     {
       "hosts": ["timestamp.acs.microsoft.com"],
