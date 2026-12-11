@@ -38,6 +38,8 @@ export function reasonFor(code: string): string {
       return t('discover.failure.sidecar');
     case 'store':
       return t('discover.failure.store');
+    case 'budget':
+      return t('discover.failure.budget');
     default:
       return t('discover.failure.other', { code });
   }
@@ -61,7 +63,8 @@ export function watchDiscoverRuns(): void {
     if (run.runId !== e.runId) return;
     if (e.kind === 'device') {
       hosts.set(e.deviceId, e.host);
-      store.setDiscoverRun({ ...run, status: t('discover.collecting', { host: e.host }) });
+      // A device whose login port did not answer is dialled again.
+      store.setDiscoverRun({ ...run, status: t(e.phase === 'retrying' ? 'discover.retrying' : 'discover.collecting', { host: e.host }) });
     }
     // The last command a device answered, so a stall says where.
     if (e.kind === 'step') store.setDiscoverRun({ ...run, status: t('discover.collectingStep', { host: hosts.get(e.deviceId) ?? e.deviceId, cmd: e.cmd }) });

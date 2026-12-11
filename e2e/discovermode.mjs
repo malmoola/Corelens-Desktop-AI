@@ -100,7 +100,7 @@ check("and is disabled until there is a seed and a login", await form.locator(".
 check("with the sidecar carrying sessions, no field for older SSH algorithms", (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
 {
   const title = await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").getAttribute("title");
-  check("the seed field's help says the collector works on four devices at once, not one", /four devices at once/.test(title) && !/one device at a time/.test(title), title);
+  check("the seed field's help says the collector works on as many devices at once as At once says, not one", /as many devices at once as At once says/.test(title) && !/one device at a time/.test(title), title);
 }
 
 // ------------------------------------------------------------- Advanced
@@ -151,22 +151,56 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   await engine.selectOption("collector");
   await settle(page);
   const push = step("logins").locator("label.cv-check", { hasText: /Duo or another push factor/ });
-  const pushNote = await push.locator('[data-region="push-note"]').textContent();
-  // The collector works on four devices at once and has no way to wait
-  // for a push approval, so the tick must not claim it logs in one at a time.
-  check("with the collector the push-factor tick is off and held, and says the collector works on four devices at once", !(await push.locator("input").isChecked()) && (await push.locator("input").isDisabled()) && /four devices at once/.test(pushNote) && /classic crawler/.test(pushNote) && !/one device at a time/.test(pushNote), pushNote);
+  // The collector honours the tick: one login at a time across its slots.
+  check("with the collector the push-factor tick is the person's own to set, off by default and with no note while off", !(await push.locator("input").isChecked()) && !(await push.locator("input").isDisabled()) && (await push.locator('[data-region="push-note"]').count()) === 0);
+  await push.locator("input").check();
+  await settle(page);
+  const pushNote = await push.locator('[data-region="push-note"]').textContent().catch(() => "");
+  check("ticked, the note says the collector logs in one device at a time, waits 90 seconds, and that a device can ask more than once", (await push.locator("input").isChecked()) && /one device at a time/.test(pushNote) && /90 seconds/.test(pushNote) && /more than one approval/.test(pushNote) && !/classic crawler/.test(pushNote), pushNote);
   const optionsNote = await step("options").locator('[data-region="options-classic-note"]').textContent();
-  check("and the controls that are the classic crawler's say so beside them, without claiming one device at a time", /classic crawler/.test(optionsNote) && /four devices at once/.test(optionsNote) && !/one device at a time/.test(optionsNote), optionsNote);
+  check("the note beside the options names only Also read from each device as the classic crawler's", /Also read from each device/.test(optionsNote) && /classic crawler/.test(optionsNote) && !/At once|Give up after|Retries|four devices at once/.test(optionsNote), optionsNote);
   const engineNote = page.locator('[data-region="discover-engine-note"]');
   const lists = async () => engineNote.locator("[data-engine-list]").evaluateAll((els) => els.map((e) => [e.dataset.engineList, e.getAttribute("aria-current")]));
   check("Advanced lists what both engines use, what only the collector uses and what only the classic crawler uses, the collector's marked", JSON.stringify(await lists()) === JSON.stringify([["both", null], ["collector", "true"], ["classic", null]]), JSON.stringify(await lists()));
-  check("and none of it says the collector works one device at a time", (await engineNote.count()) === 1 && !/one device at a time/.test(await engineNote.textContent()) && /four devices at once/.test(await engineNote.textContent()));
+  const both = await engineNote.locator('[data-engine-list="both"]').textContent();
+  const classicOnly = await engineNote.locator('[data-engine-list="classic"]').textContent();
+  check("the push-factor tick, At once, Give up after and Retries are listed for both engines, not the classic crawler alone", /push-factor tick/.test(both) && /At once, Give up after and Retries/.test(both) && !/push-factor tick|At once/.test(classicOnly), `${both} | ${classicOnly}`);
+  check("and none of it says the collector works one device at a time or four at once", (await engineNote.count()) === 1 && !/one device at a time|four devices at once/.test(await engineNote.textContent()));
   const atOnce = step("options").locator("label", { hasText: "At once" });
-  check("with the collector, At once carries the classic crawler's tag", (await atOnce.locator('[data-engine-tag="classic"]').count()) === 1 && /Classic crawler/.test(await atOnce.locator('[data-engine-tag="classic"]').textContent().catch(() => "")));
-  check("and so does Also read from each device", (await step("options").locator('fieldset.cv-crawl-details > [data-engine-tag="classic"]').count()) === 1);
+  check("with the collector, At once, Give up after and Retries carry no classic tag and can be set", (await atOnce.locator("[data-engine-tag]").count()) === 0 && (await step("options").locator("label", { hasText: /^(At once|Give up after|Retries)/ }).locator("[data-engine-tag]").count()) === 0 && !(await atOnce.locator("select").isDisabled()));
+  check("Also read from each device still carries the classic crawler's tag", (await step("options").locator('fieldset.cv-crawl-details > [data-engine-tag="classic"]').count()) === 1);
+  // More at once than the sidecar takes: the run is held to it, and the form says so.
+  await atOnce.locator("select").selectOption("16");
+  await settle(page);
+  const cap = step("options").locator('[data-region="at-once-cap"]');
+  check("16 at once with the collector says it takes at most 8 while an OS goes through the sidecar", (await cap.count()) === 1 && /at most 8/.test(await cap.textContent()), await cap.textContent().catch(() => ""));
+  await atOnce.locator("select").selectOption("2");
+  await step("options").locator("label", { hasText: "Give up after" }).locator("select").selectOption("120");
+  await step("options").locator("label", { hasText: "Retries" }).locator("select").selectOption("2");
+  await settle(page);
+  check("and says nothing at 2", (await cap.count()) === 0);
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10");
+  await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  await settle(page);
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
+  await settle(page);
+  const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+  const paced = sent[sent.length - 1]?.args.input ?? null;
+  check("Discover sends the collector the push factor, At once, Give up after and Retries", sent.length === startsBefore + 1 && paced?.secondFactor === true && paced?.atOnce === 2 && paced?.perHostTimeoutSecs === 120 && paced?.retries === 2, JSON.stringify(paced));
+  // The stub sends no events: the run is let go, and the form put back as it was.
+  await st(() => window.__cvStore.getState().setDiscoverRun(null));
+  await push.locator("input").uncheck();
+  await atOnce.locator("select").selectOption("4");
+  await step("options").locator("label", { hasText: "Give up after" }).locator("select").selectOption("300");
+  await step("options").locator("label", { hasText: "Retries" }).locator("select").selectOption("1");
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("");
+  await settle(page);
   await engine.selectOption("classic");
   await settle(page);
   check("with the classic crawler the push-factor tick is the operator's own", !(await push.locator("input").isDisabled()) && (await push.locator("input").isChecked()) === false);
+  check("with the classic crawler the 16-at-once note is not shown", (await step("options").locator('[data-region="at-once-cap"]').count()) === 0);
   check("the engine note is still there, the classic crawler's list marked", JSON.stringify(await lists()) === JSON.stringify([["both", null], ["collector", null], ["classic", "true"]]), JSON.stringify(await lists()));
   check("and no classic tag shows where it applies", (await step("options").locator('[data-engine-tag]').count()) === 0);
   await engine.selectOption("collector");

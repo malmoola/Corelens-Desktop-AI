@@ -1674,6 +1674,17 @@ export type CollectionInput = {
   /** One session engine for every device on this run alone, whatever
    *  Settings chose per OS; absent, as in Settings. Needs the switch. */
   sessionEngineOverride?: 'rust' | 'sidecar';
+  /** Behind Duo or another push factor: one login at a time across the
+   *  run, each waiting at least 90 seconds for the approval. */
+  secondFactor?: boolean;
+  /** Devices collected at once; absent, four. At most 8 while any OS
+   *  goes through the Python sidecar, 32 with every OS on the Rust engine. */
+  atOnce?: number;
+  /** How long one device may take, in seconds (30 to 1800); absent, no limit. */
+  perHostTimeoutSecs?: number;
+  /** How many more times a silent login port is dialled before the first
+   *  login (at most 3); absent, none. */
+  retries?: number;
 };
 
 export type CollectionRunSummary = {
