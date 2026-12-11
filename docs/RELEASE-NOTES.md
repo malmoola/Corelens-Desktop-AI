@@ -2,6 +2,75 @@
 
 Newest first.
 
+## 2.25.0 — 2026-12-11
+
+Discovery and collection, faster and steadier: the collector takes ranges
+and several devices at once on your terms, the Rust session engine copes
+with more of what devices do, and the sweep, register, inventory, racks and
+backups do more on their own.
+
+**New**
+- **Session engines in bulk and per run.** In Settings, tick several OSes
+  (or all) and move them to the Rust session engine or back to each
+  catalog's default in one change. Discover's Advanced has "Session engine
+  for this run" while the Rust engine is allowed in Settings.
+- **The collector's run controls.** At once is a setting (4 by default; up
+  to 8 while any OS uses the Python sidecar, up to 32 with every OS on the
+  Rust engine). The push-factor tick holds logins to one at a time. Give up
+  after keeps what a device already answered. Retries dial a silent login
+  port again before any login is sent. A device, or a jump server, never
+  has two sessions at once.
+- **Ranges as collector seeds**, up to a /20: swept on the login port, then
+  collected. Dry run and Preview the plan describe the collector's own plan
+  and contact nothing beyond recognising the seeds.
+- **Jump servers.** Devices behind a bastion are reached through it, with
+  the jump server's key checked before its login is sent and on every later
+  session.
+- **Collect again and compare** a kept run in one press, and **what was
+  not reached**: routing neighbours, ARP-only switches and routed networks
+  the run saw but did not collect, each addable as a seed.
+- **Ping sweep:** rows appear as hosts answer; it can start from this
+  computer's own subnets; one press hands the hosts answering on SSH,
+  Telnet or SNMP to Discover devices; with a saved SNMP credential, the
+  hosts that answered are asked their name, maker, model and serial (it
+  can be stopped). On Windows, pings use the system's own ICMP call.
+- **The address register from runs and sweeps:** a kept run or sweep is
+  planned against the register (last seen, MAC observed, conflicts), and
+  nothing is written until applied. Sweeps are kept and compared. The
+  register stays quick with thousands of subnets.
+- **Inventory** is a table of every device, filtered, sorted and exported,
+  with the release that differs from its model's most common one marked.
+  The diagram can be coloured by site, vendor, model or software version.
+- **Endpoint history:** where each MAC was seen across kept runs (steady,
+  moved, new, gone), unused ports, and a known-device list that crawl
+  findings check against.
+- **Configuration search** across every device's newest backup, including
+  the devices without a line, and **golden configurations** per device
+  group.
+- **Racks fill themselves:** heights from rack templates by model, never
+  past a rack's top or over a neighbour; a device's SNMP location offered
+  as its rack.
+- **Blueprint Classic:** a link's role can be set by hand, and a device can
+  carry a star.
+
+**Changed**
+- **Backups** run four devices at once (one at a time under the
+  second-factor tick), and the devices that failed can be backed up again
+  in one press.
+- **The Rust session engine** learns the exact prompt at login, answers a
+  pager it did not expect, keeps a terminal code split across packets
+  whole, notices a dead connection within seconds (keepalive), and waits on
+  progress rather than one fixed deadline.
+- **A kept diagnostic** says why each device stopped, how long each command
+  took and, for a timeout, where it stalled.
+
+**Fixed**
+- A command or a close on a half-dead connection could hold a collection
+  for many minutes; every write and close now has a deadline, and after a
+  timed-out command the device's session is opened again once for the rest.
+- The older-SSH field follows the Settings switch.
+- Leaving a project with Blueprint Classic on left the start screen light.
+
 ## 2.24.8 — 2026-12-10
 
 A second look for the diagram: Blueprint Classic, drawn like a printed
