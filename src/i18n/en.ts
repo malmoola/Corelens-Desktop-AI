@@ -1382,6 +1382,7 @@ export const en = {
   'evidence.reportedBy': 'reported by {device}',
   'evidence.when': '{ago}',
   'evidence.itSaid': 'It said: {detail}',
+  'evidence.source.arp': 'an ARP table, for its MAC (it advertised no address)',
   'evidence.minutesAgo': { one: '{count} minute ago', other: '{count} minutes ago' },
   'evidence.hoursAgo': { one: '{count} hour ago', other: '{count} hours ago' },
   'evidence.daysAgo': { one: '{count} day ago', other: '{count} days ago' },

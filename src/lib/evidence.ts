@@ -31,6 +31,7 @@ const SOURCE_WORDS: Record<string, string> = {
 };
 
 export function sourceWords(source: string): string {
+  if (source === 'arp') return t('evidence.source.arp');
   return SOURCE_WORDS[source] ?? source;
 }
 

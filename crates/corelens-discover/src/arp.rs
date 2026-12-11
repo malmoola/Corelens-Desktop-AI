@@ -67,7 +67,53 @@ pub fn parse_arp_table_near(
     near: Option<Ipv4Addr>,
     inside: impl Fn(Ipv4Addr) -> bool,
 ) -> HashMap<String, String> {
-    // Every address each MAC answered for, in the order the table gave them.
+    let rank = |ip: Ipv4Addr| {
+        let shared = near.map_or(0, |n| (u32::from(ip) ^ u32::from(n)).leading_zeros());
+        (inside(ip), shared)
+    };
+    every_address(out)
+        .into_iter()
+        .map(|(mac, ips)| {
+            // Strictly better only, so a tie keeps the one listed first.
+            let mut best = ips[0];
+            for &ip in &ips[1..] {
+                if rank(ip) > rank(best) {
+                    best = ip;
+                }
+            }
+            (mac, best.to_string())
+        })
+        .collect()
+}
+
+/// MAC to every address it answered for, from `show ip arp`, each once.
+pub fn parse_arp_table_all(out: &str) -> HashMap<String, Vec<Ipv4Addr>> {
+    every_address(out).into_iter().collect()
+}
+
+/// Of the addresses one MAC answered for, the one to reach the device on
+/// and the others, lowest first. Inside the crawl's limit beats outside;
+/// then the one sharing more leading bits with `near`, the device whose
+/// table it is (its own management network); then the lowest address, so
+/// the same tables give the same answer whatever order they were read in.
+pub fn choose_address(
+    ips: &[Ipv4Addr],
+    near: Option<Ipv4Addr>,
+    inside: impl Fn(Ipv4Addr) -> bool,
+) -> Option<(Ipv4Addr, Vec<Ipv4Addr>)> {
+    let rank = |ip: Ipv4Addr| {
+        let shared = near.map_or(0, |n| (u32::from(ip) ^ u32::from(n)).leading_zeros());
+        (inside(ip), shared, std::cmp::Reverse(ip))
+    };
+    let chosen = ips.iter().copied().max_by_key(|ip| rank(*ip))?;
+    let mut rest: Vec<Ipv4Addr> = ips.iter().copied().filter(|ip| *ip != chosen).collect();
+    rest.sort();
+    rest.dedup();
+    Some((chosen, rest))
+}
+
+/// Every address each MAC answered for, in the order the table gave them.
+fn every_address(out: &str) -> Vec<(String, Vec<Ipv4Addr>)> {
     let mut seen: Vec<(String, Vec<Ipv4Addr>)> = Vec::new();
     for line in out.lines() {
         let mut ip: Option<Ipv4Addr> = None;
@@ -91,28 +137,13 @@ pub fn parse_arp_table_near(
         }
         if let (Some(ip), Some(mac)) = (ip, mac) {
             match seen.iter_mut().find(|(m, _)| *m == mac) {
+                Some((_, ips)) if ips.contains(&ip) => {}
                 Some((_, ips)) => ips.push(ip),
                 None => seen.push((mac, vec![ip])),
             }
         }
     }
-
-    let rank = |ip: Ipv4Addr| {
-        let shared = near.map_or(0, |n| (u32::from(ip) ^ u32::from(n)).leading_zeros());
-        (inside(ip), shared)
-    };
-    seen.into_iter()
-        .map(|(mac, ips)| {
-            // Strictly better only, so a tie keeps the one listed first.
-            let mut best = ips[0];
-            for &ip in &ips[1..] {
-                if rank(ip) > rank(best) {
-                    best = ip;
-                }
-            }
-            (mac, best.to_string())
-        })
-        .collect()
+    seen
 }
 
 #[cfg(test)]
@@ -246,6 +277,37 @@ Address         Age       MAC Address     Interface       Flags
             map.get("aabbcc001122").map(String::as_str),
             Some("192.0.2.1")
         );
+    }
+
+    /// A switch answering on two VLANs, as a Catalyst's table lists a
+    /// Juniper EX's chassis MAC (documentation values). Every address is
+    /// kept; the one chosen does not depend on the order the table gave.
+    #[test]
+    fn every_address_of_a_mac_is_kept_and_one_chosen_whatever_the_order() {
+        let table = "\
+Internet  198.51.100.31           1   0200.5e00.532a  ARPA   Vlan11
+Internet  192.0.2.32             85   0200.5e00.532a  ARPA   Vlan110
+";
+        let all = parse_arp_table_all(table);
+        let ips = all.get("02005e00532a").expect("the MAC");
+        assert_eq!(ips.len(), 2);
+        let a: Ipv4Addr = "192.0.2.32".parse().unwrap();
+        let b: Ipv4Addr = "198.51.100.31".parse().unwrap();
+        // Near the visited switch's own address.
+        let near: Ipv4Addr = "192.0.2.10".parse().unwrap();
+        assert_eq!(
+            choose_address(ips, Some(near), |_| true),
+            Some((a, vec![b]))
+        );
+        // Inside the crawl's limit beats nearness.
+        assert_eq!(
+            choose_address(ips, Some(near), |ip| ip == b),
+            Some((b, vec![a]))
+        );
+        // Nothing to go on: the lowest, in either order.
+        assert_eq!(choose_address(&[b, a], None, |_| false), Some((a, vec![b])));
+        assert_eq!(choose_address(&[a, b], None, |_| false), Some((a, vec![b])));
+        assert_eq!(choose_address(&[], None, |_| false), None);
     }
 
     #[test]

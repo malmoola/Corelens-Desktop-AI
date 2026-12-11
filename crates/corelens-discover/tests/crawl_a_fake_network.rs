@@ -310,7 +310,7 @@ impl FakeSwitch {
     fn hostname_address(&self) -> String {
         if self.hostname == "SW1" {
             "127.0.0.1".into()
-        } else if self.hostname == UNNAMED {
+        } else if self.hostname == UNNAMED || self.hostname.starts_with("ARP-") {
             // Each of the namesakes at its own address: the one whose last
             // part its loopback ends in.
             format!(
@@ -2382,4 +2382,184 @@ async fn a_ticked_subnet_reaches_a_device_no_neighbour_names() {
         }
     }
     assert_eq!(scanned, Some(("127.0.0.64/29".to_string(), 6, 2)));
+}
+
+/// An LLDP entry as a Catalyst prints it for a neighbour that advertises
+/// no management address: its chassis MAC and the MAC its frames came from.
+fn lldp_without_address(local: &str, name: &str, chassis: &str, peer: &str) -> String {
+    format!(
+        "------------------------------------------------\r\n\
+         Local Intf: {local}\r\n\
+         Chassis id: {chassis}\r\n\
+         Port id: 610\r\n\
+         Port Description: xe-0/1/0\r\n\
+         System Name: {name}\r\n\r\n\
+         System Description:\r\n\
+         Juniper Networks, Inc. ex2300-48t Ethernet Switch, kernel JUNOS 18.1R3.3\r\n\r\n\
+         Time remaining: 101 seconds\r\n\
+         System Capabilities: B,R\r\n\
+         Enabled Capabilities: B,R\r\n\
+         Management Addresses - not advertised\r\n\
+         Vlan ID: - not advertised\r\n\r\n\
+         Peer Source MAC: {peer}\r\n\r\n"
+    )
+}
+
+/// An access point's LLDP entry: its default name, its MAC and its address.
+fn lldp_access_point(local: &str, chassis: &str, address: &str) -> String {
+    format!(
+        "------------------------------------------------\r\n\
+         Local Intf: {local}\r\n\
+         Chassis id: {chassis}\r\n\
+         Port id: eth1\r\n\
+         System Name: ap-01\r\n\r\n\
+         System Description:\r\n\
+         Wireless access point\r\n\r\n\
+         Time remaining: 101 seconds\r\n\
+         System Capabilities: B,W\r\n\
+         Enabled Capabilities: W\r\n\
+         Management Addresses:\r\n    IP: {address}\r\n\r\n"
+    )
+}
+
+/// A neighbour that advertises no address of its own, where the switch
+/// that hears it has no ARP entry for it: another switch's ARP table has
+/// its chassis MAC, on two VLANs. The address inside the crawl's limit is
+/// taken, the other kept beside it, both marked as from ARP, and the
+/// neighbour is crawled there. A neighbour whose chassis MAC is in no ARP
+/// table is found by the MAC its frames came from. And three access points
+/// left with one default name are three devices, not one.
+#[tokio::test]
+async fn a_neighbour_with_no_address_is_found_in_any_arp_table_and_crawled() {
+    let net = Network::on(&["127.0.0.31", "127.0.0.32", "127.0.0.33"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.31",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "ARP-SW1".into(),
+            cdp: cdp_entry(
+                "ARP-SW2",
+                "127.0.0.32",
+                "GigabitEthernet1/0/1",
+                "GigabitEthernet1/0/2",
+            ),
+            lldp: format!(
+                "{}{}Total entries displayed: 2\r\n",
+                lldp_without_address("Te1/0/9", "ARP-EX", "0200.5e00.532a", "0200.5e00.53aa"),
+                lldp_without_address("Te1/0/10", "ARP-PEER", "0200.5e00.5399", "0200.5e00.53f7"),
+            ),
+            loopback: "10.255.0.31".into(),
+            arp: concat!(
+                "Protocol  Address          Age (min)  Hardware Addr   Type   Interface\r\n",
+                "Internet  198.51.100.77           1   0200.5e00.53f7  ARPA   Vlan11\r\n",
+            )
+            .into(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    net.start(
+        "127.0.0.32",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "ARP-SW2".into(),
+            cdp: cdp_entry(
+                "ARP-SW1",
+                "127.0.0.31",
+                "GigabitEthernet1/0/2",
+                "GigabitEthernet1/0/1",
+            ),
+            lldp: format!(
+                "{}{}{}Total entries displayed: 3\r\n",
+                lldp_access_point("Gi1/0/5", "0200.5e00.0a01", "198.51.100.101"),
+                lldp_access_point("Gi1/0/6", "0200.5e00.0a02", "198.51.100.102"),
+                lldp_access_point("Gi1/0/7", "0200.5e00.0a03", "198.51.100.103"),
+            ),
+            loopback: "10.255.0.32".into(),
+            arp: concat!(
+                "Protocol  Address          Age (min)  Hardware Addr   Type   Interface\r\n",
+                "Internet  198.51.100.31           1   0200.5e00.532a  ARPA   Vlan11\r\n",
+                "Internet  127.0.0.33             85   0200.5e00.532a  ARPA   Vlan110\r\n",
+            )
+            .into(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    net.start(
+        "127.0.0.33",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "ARP-EX".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: "10.255.0.33".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(4096);
+    let result = crawl(
+        "127.0.0.31",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+
+    let ex = result
+        .devices
+        .iter()
+        .find(|d| d.hostname == "ARP-EX")
+        .unwrap_or_else(|| {
+            panic!(
+                "the neighbour with no address was not crawled: {:?} {:?}",
+                result
+                    .devices
+                    .iter()
+                    .map(|d| &d.hostname)
+                    .collect::<Vec<_>>(),
+                result.failures
+            )
+        });
+    assert_eq!(ex.address, "127.0.0.33");
+
+    let sw1 = result
+        .devices
+        .iter()
+        .find(|d| d.hostname == "ARP-SW1")
+        .expect("ARP-SW1");
+    let seen = |name: &str| {
+        sw1.neighbors
+            .iter()
+            .find(|n| n.short_name == name)
+            .unwrap_or_else(|| panic!("{name}: {:#?}", sw1.neighbors))
+    };
+    let ex = seen("ARP-EX");
+    let ips: Vec<(&str, bool)> = ex
+        .addresses
+        .iter()
+        .map(|a| (a.ip.as_str(), a.is_management))
+        .collect();
+    assert_eq!(ips, [("127.0.0.33", true), ("198.51.100.31", false)]);
+    assert_eq!(ex.address_source.as_deref(), Some("arp"));
+    let peer = seen("ARP-PEER");
+    assert_eq!(peer.address(), Some("198.51.100.77"));
+    assert_eq!(peer.address_source.as_deref(), Some("arp"));
+
+    let aps: std::collections::BTreeSet<Option<&str>> = result
+        .not_visited
+        .iter()
+        .filter(|n| n.short_name == "ap-01")
+        .map(|n| n.chassis_id.as_deref())
+        .collect();
+    assert_eq!(aps.len(), 3, "{:#?}", result.not_visited);
 }

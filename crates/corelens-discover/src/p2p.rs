@@ -183,6 +183,8 @@ fn record(to: &CrawledDevice, local: &Claim, remote: &Claim, net: (IpAddr, u8)) 
         discovered_by: Protocol::Subnet,
         serial: to.serial.clone(),
         chassis_id: None,
+        peer_mac: None,
+        address_source: None,
         vendor: None,
     }
 }

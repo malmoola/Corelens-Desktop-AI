@@ -149,6 +149,8 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
                 },
                 vendor: None,
                 chassis_id: None,
+                peer_mac: None,
+                address_source: None,
             });
             descr.push(None);
             continue;

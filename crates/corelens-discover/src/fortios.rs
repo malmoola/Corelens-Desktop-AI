@@ -187,6 +187,8 @@ pub fn parse_lldp_summary(out: &str) -> Vec<Neighbor> {
             class: class_from_codes(&capabilities),
             discovered_by: Protocol::Lldp,
             chassis_id: None,
+            peer_mac: None,
+            address_source: None,
             vendor: None,
         });
     }
@@ -344,6 +346,8 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
             },
             discovered_by: Protocol::Lldp,
             chassis_id: chassis,
+            peer_mac: None,
+            address_source: None,
             vendor: None,
         });
     }
@@ -855,6 +859,8 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
         ),
         discovered_by: Protocol::Lldp,
         chassis_id: chassis.clone(),
+        peer_mac: None,
+        address_source: None,
         vendor: chassis
             .as_deref()
             .and_then(crate::oui::vendor)
@@ -927,6 +933,8 @@ pub fn parse_managed_switches(out: &str) -> Vec<Neighbor> {
             class: DeviceClass::Switch,
             discovered_by: Protocol::FortiLink,
             chassis_id: None,
+            peer_mac: None,
+            address_source: None,
             vendor: Some("Fortinet".to_string()),
         });
     }
