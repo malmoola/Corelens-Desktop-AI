@@ -143,3 +143,40 @@ describe('a bulk change', () => {
     expect(steps()).toBe(0);
   });
 });
+
+describe('a bulk change to links', () => {
+  const link = (id: string, data: Record<string, unknown> = {}) => ({ id, source: 'a', target: 'b', type: 'live', data: { enabled: true, ...data } });
+  const withLinks = (edges: ReturnType<typeof link>[]) =>
+    useStore.setState((st) => ({
+      doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [dev('a'), dev('b')], edges: edges as never } : p)) },
+      past: [],
+      future: [],
+    }));
+  const edge = (id: string) => useStore.getState().doc.pages[0]!.edges.find((e) => e.id === id)!.data as Record<string, unknown>;
+
+  it('sets the label font and text size of every selected link as one step each, keeping each one’s own style', () => {
+    withLinks([link('l1', { labelStyle: { bold: true, color: '#112233' } }), link('l2'), link('l3', { labelStyle: { size: 9 } }), link('other')]);
+    expect(useStore.getState().styleEdgesText(['l1', 'l2', 'l3'], { font: 'mono' })).toBe(3);
+    expect(useStore.getState().styleEdgesText(['l1', 'l2', 'l3'], { size: 16 })).toBe(3);
+    expect(steps()).toBe(2);
+    expect(edge('l1').labelStyle).toEqual({ bold: true, color: '#112233', font: 'mono', size: 16 });
+    expect(edge('l2').labelStyle).toEqual({ font: 'mono', size: 16 });
+    expect(edge('l3').labelStyle).toEqual({ font: 'mono', size: 16 });
+    expect(edge('other').labelStyle).toBeUndefined();
+    useStore.getState().undo();
+    expect(edge('l3').labelStyle).toEqual({ font: 'mono', size: 9 });
+    useStore.getState().undo();
+    expect(edge('l1').labelStyle).toEqual({ bold: true, color: '#112233' });
+    expect(edge('l2').labelStyle).toBeUndefined();
+  });
+
+  it('puts the font and size back to the default, and takes no step when nothing changes', () => {
+    withLinks([link('l1', { labelStyle: { font: 'serif', size: 14 } }), link('l2', { labelStyle: { font: 'serif' } })]);
+    expect(useStore.getState().styleEdgesText(['l1', 'l2'], { font: 'serif' })).toBe(0);
+    expect(steps()).toBe(0);
+    expect(useStore.getState().styleEdgesText(['l1', 'l2'], { font: null, size: null })).toBe(2);
+    expect(steps()).toBe(1);
+    expect('labelStyle' in edge('l1')).toBe(false);
+    expect('labelStyle' in edge('l2')).toBe(false);
+  });
+});

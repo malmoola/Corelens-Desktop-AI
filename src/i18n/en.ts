@@ -4407,6 +4407,8 @@ export const en = {
   'bulk.fontAll': 'Font of every selected shape',
   'bulk.textSize': 'Size',
   'bulk.textSizeAll': 'Text size of every selected shape',
+  'bulk.linkLabelFontAll': 'Label font of every selected link',
+  'bulk.linkLabelSizeAll': 'Label text size of every selected link',
   'bulk.textColour': 'Colour',
   'bulk.nameBackground': 'Name background',
   'bulk.alignAll': 'Alignment of every selected name',

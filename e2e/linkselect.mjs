@@ -146,6 +146,41 @@ await clear();
   check("a lasso drawn across a link catches it", (await chosen()).links === "e3" && (await chosen()).devices === "", JSON.stringify(await chosen()));
 }
 
+// ------------------------------------------- the label's font and size for all
+{
+  await clear();
+  await st(() => {
+    const s = window.__cvStore.getState();
+    s.updateEdgeData("e1", { label: "uplink", labelStyle: { bold: true } });
+    s.updateEdgeData("e2", { label: "uplink", labelStyle: { font: "serif" } });
+    s.onEdgesChange(["e1", "e2"].map((id) => ({ id, type: "select", selected: true })));
+  });
+  await settle();
+  const style = (id) => st((id) => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === id).data.labelStyle ?? null, id);
+  const fontBox = page.getByLabel("Label font of every selected link");
+  const sizeBox = page.getByLabel("Label text size of every selected link");
+  check("several links selected offer the label's font and text size", (await fontBox.count()) === 1 && (await sizeBox.count()) === 1);
+  check("a font the links disagree on reads as mixed", (await fontBox.inputValue()) === "__mixed", await fontBox.inputValue());
+  const before = await st(() => window.__cvStore.getState().past.length);
+  await fontBox.selectOption("mono");
+  await settle();
+  await sizeBox.fill("16");
+  await sizeBox.press("Enter");
+  await settle();
+  const e1 = await style("e1"), e2 = await style("e2"), e3 = await style("e3");
+  check("both take the font and the size, each keeping the rest of its own style, and the third is left alone",
+    JSON.stringify(e1) === JSON.stringify({ bold: true, font: "mono", size: 16 }) && JSON.stringify(e2) === JSON.stringify({ font: "mono", size: 16 }) && e3 === null,
+    JSON.stringify({ e1, e2, e3 }));
+  check("and the fields now show the shared values", (await fontBox.inputValue()) === "mono" && (await sizeBox.inputValue()) === "16");
+  check("each change is one step to undo for all of them", (await st(() => window.__cvStore.getState().past.length)) === before + 2);
+  await st(() => window.__cvStore.getState().undo());
+  await settle();
+  check("one undo takes the size back from both", (await style("e1")).size === undefined && (await style("e2")).size === undefined && (await style("e2")).font === "mono");
+  await st(() => window.__cvStore.getState().undo());
+  await settle();
+  check("and the next the font", JSON.stringify(await style("e1")) === JSON.stringify({ bold: true }) && JSON.stringify(await style("e2")) === JSON.stringify({ font: "serif" }));
+}
+
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

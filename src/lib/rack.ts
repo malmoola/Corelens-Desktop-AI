@@ -171,10 +171,16 @@ export function placeOf(rack: Pick<Rack, 'building' | 'floor' | 'room' | 'row' |
     .join(' · ');
 }
 
+type Placed = Pick<Rack, 'building' | 'floor' | 'room' | 'row' | 'position' | 'name'>;
+
 /** Racks grouped by building, then floor, then room, each group in
- *  row and position order. Racks with no place come first, under no heading. */
-export function groupRacks<R extends Pick<Rack, 'building' | 'floor' | 'room' | 'row' | 'position' | 'name'>>(racks: readonly R[]): { heading: string; racks: R[] }[] {
-  const key = (r: R) => [r.building, r.floor, r.room].map((v) => (v ?? '').trim()).join('\u0000');
+ *  row and position order. Racks with no place come first, under no heading.
+ *  `hold` keeps one rack grouped and ordered by the place it had, while its
+ *  place is being edited: moving it to another group would draw it, and the
+ *  fields being typed into, anew under the pointer. */
+export function groupRacks<R extends Placed & { id?: string }>(racks: readonly R[], hold?: { id: string; place: Placed } | null): { heading: string; racks: R[] }[] {
+  const at = (r: R): Placed => (hold && r.id === hold.id ? hold.place : r);
+  const key = (r: R) => { const p = at(r); return [p.building, p.floor, p.room].map((v) => (v ?? '').trim()).join('\u0000'); };
   const groups = new Map<string, R[]>();
   for (const r of racks) {
     const k = key(r);
@@ -186,7 +192,7 @@ export function groupRacks<R extends Pick<Rack, 'building' | 'floor' | 'room' | 
     .sort(([a], [b]) => cmp(a, b))
     .map(([k, list]) => ({
       heading: k.split('\u0000').map((v, i) => (v ? (i === 1 ? `Floor ${v}` : i === 2 ? `Room ${v}` : v) : '')).filter(Boolean).join(' · '),
-      racks: list.sort((a, b) => cmp(a.row, b.row) || cmp(a.position, b.position) || cmp(a.name, b.name)),
+      racks: list.sort((x, y) => { const a = at(x); const b = at(y); return cmp(a.row, b.row) || cmp(a.position, b.position) || cmp(a.name, b.name); }),
     }));
 }
 
