@@ -1678,7 +1678,8 @@ export type CollectionInput = {
    *  run, each waiting at least 90 seconds for the approval. */
   secondFactor?: boolean;
   /** Devices collected at once; absent, four. At most 8 while any OS
-   *  goes through the Python sidecar, 32 with every OS on the Rust engine. */
+   *  goes through the Python sidecar or the engines are compared, 32 with
+   *  every OS on the Rust engine. */
   atOnce?: number;
   /** How long one device may take, in seconds (30 to 1800); absent, no limit. */
   perHostTimeoutSecs?: number;

@@ -1203,9 +1203,11 @@ const AT_ONCE_SIDECAR: usize = 8;
 const AT_ONCE_RUST: usize = 32;
 
 /// The devices a run collects at once: the number it asked for, or four,
-/// held between one and its engines' limit.
-fn at_once_for(asked: Option<usize>, every_os_rust: bool) -> usize {
-    let most = if every_os_rust {
+/// held between one and its engines' limit. A run that compares the
+/// engines (`compared`) starts a sidecar in every slot for the second
+/// session, so it is held to the sidecar's limit whatever the OSes are on.
+fn at_once_for(asked: Option<usize>, every_os_rust: bool, compared: bool) -> usize {
+    let most = if every_os_rust && !compared {
         AT_ONCE_RUST
     } else {
         AT_ONCE_SIDECAR
@@ -1581,7 +1583,11 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "anyRust": plan.engines.any_rust(),
         // How the run was paced: devices at once, one login at a time for a
         // push factor, each device's time and the retries of a silent port.
-        "atOnce": at_once_for(plan.at_once, plan.engines.every()),
+        "atOnce": at_once_for(
+            plan.at_once,
+            plan.engines.every(),
+            plan.session_shadow.is_some(),
+        ),
         "secondFactor": plan.options.login_gate.is_some(),
         "deviceBudgetSecs": plan.options.device_budget.map(|b| b.as_secs()),
         "retries": plan.options.retries,
@@ -1669,7 +1675,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             };
         }
     };
-    let at_once = at_once_for(at_once, location.is_rust());
+    let at_once = at_once_for(at_once, location.is_rust(), session_shadow.is_some());
     let mut slots = vec![corelens_collect::collector::EngineSlot::started(
         location.clone(),
         first,
@@ -3547,16 +3553,21 @@ mod tests {
 
     /// The number at once is the run's, or four, never below one, and never
     /// above eight while any OS goes through the Python sidecar or above
-    /// thirty-two with every OS on the Rust session engine.
+    /// thirty-two with every OS on the Rust session engine. A run that
+    /// compares the engines starts a sidecar in every slot whatever the
+    /// OSes are on, so it is held to the sidecar's limit.
     #[test]
     fn at_once_is_held_to_the_engines_limit() {
-        assert_eq!(at_once_for(None, false), 4);
-        assert_eq!(at_once_for(None, true), 4);
-        assert_eq!(at_once_for(Some(0), false), 1);
-        assert_eq!(at_once_for(Some(2), false), 2);
-        assert_eq!(at_once_for(Some(16), false), 8);
-        assert_eq!(at_once_for(Some(16), true), 16);
-        assert_eq!(at_once_for(Some(64), true), 32);
+        assert_eq!(at_once_for(None, false, false), 4);
+        assert_eq!(at_once_for(None, true, false), 4);
+        assert_eq!(at_once_for(Some(0), false, false), 1);
+        assert_eq!(at_once_for(Some(2), false, false), 2);
+        assert_eq!(at_once_for(Some(16), false, false), 8);
+        assert_eq!(at_once_for(Some(16), true, false), 16);
+        assert_eq!(at_once_for(Some(64), true, false), 32);
+        assert_eq!(at_once_for(Some(16), true, true), 8);
+        assert_eq!(at_once_for(Some(64), true, true), 8);
+        assert_eq!(at_once_for(Some(2), true, true), 2);
     }
 
     /// A login waits 20 seconds unless the run says otherwise; behind a
