@@ -162,9 +162,21 @@ describe('when an address was last seen', () => {
     expect(at('192.0.2.10', 'seen:lately')).toBe(false);
   });
 
-  it('with no runs read, nothing has been seen', () => {
-    expect(matchesFilter(addr({}), parseFilter('seen:<30d'))).toBe(false);
-    expect(matchesFilter(addr({}), parseFilter('seen:never'))).toBe(true);
+  it('with the runs read and none kept, nothing has been seen', () => {
+    const none = { now, lastSeen: new Map<string, number>() };
+    expect(matchesFilter(addr({}), parseFilter('seen:<30d'), none)).toBe(false);
+    expect(matchesFilter(addr({}), parseFilter('seen:never'), none)).toBe(true);
+    expect(matchesFilter(addr({}), parseFilter('seen:>30d'), none)).toBe(true);
+  });
+
+  // The bulk change applies to what the filter matches: while the runs are
+  // still being read, or could not be, "never seen" and "quiet for 30 days"
+  // must not stand for the whole register.
+  it('before the runs are read, a seen: term matches nothing, negated or not', () => {
+    for (const q of ['seen:never', 'seen:>30d', 'seen:<30d', '-seen:never', '-seen:<30d']) {
+      expect(matchesFilter(addr({}), parseFilter(q)), q).toBe(false);
+    }
+    expect(matchesFilter(addr({}), parseFilter('core'))).toBe(true);
   });
 
   it('says whether a query asks about sightings at all', () => {

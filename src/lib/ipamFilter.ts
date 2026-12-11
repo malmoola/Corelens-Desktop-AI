@@ -150,10 +150,12 @@ export function asksWhenSeen(terms: readonly FilterTerm[]): boolean {
  *  fields stay substring, because that is how people remember a note. */
 export function matchesFilter(a: IpamAddress, terms: readonly FilterTerm[], seen?: SeenContext): boolean {
   if (terms.length === 0) return true;
-  const at = seen?.lastSeen.get(a.address);
-  const now = seen?.now ?? Date.now();
   for (const term of terms) {
-    if (term.field === 'seen' && seenHits(term.value, at, now) === term.negated) return false;
+    if (term.field !== 'seen') continue;
+    // Not read yet, or not readable: nothing is known about when anything
+    // was heard, and a bulk change must not take that as "never".
+    if (!seen) return false;
+    if (seenHits(term.value, seen.lastSeen.get(a.address), seen.now) === term.negated) return false;
   }
   const rest = terms.filter((term) => term.field !== 'seen');
   return matchesQuery(rest, {
