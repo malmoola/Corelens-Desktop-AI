@@ -1443,6 +1443,11 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
     run: &mut DeviceRun,
 ) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
+    // A login with no time left to use it is not sent: behind a push
+    // factor it would ask a person for nothing.
+    if out_of_time(deadline, options, "it was logged in to", run) {
+        return Err("budget".into());
+    }
     let opened = open_by_policy(
         conn,
         &session,

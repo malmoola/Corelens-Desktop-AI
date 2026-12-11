@@ -516,6 +516,65 @@ async fn a_silent_port_is_tried_again_and_a_login_is_sent_once() {
     assert_eq!(dials.load(Ordering::SeqCst), 0);
 }
 
+/// A device whose time ran out while its port was dialled again is not
+/// logged in to at all, not even to find out what it is: a login that
+/// cannot be used is not sent, and behind a push factor not asked of a
+/// person.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn no_login_is_sent_once_the_time_is_spent() {
+    let catalogs = catalogs();
+    // Silent at once, then answering only after two seconds more: the
+    // three-second budget is spent by the time the port answers.
+    let dials = Arc::new(AtomicUsize::new(0));
+    let counted = dials.clone();
+    let dial: Dialer = Arc::new(move |_host: String, _port: u16, _timeout: Duration| {
+        let nth = counted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if nth == 0 {
+                silent()
+            } else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Dialled::Answered
+            }
+        })
+    });
+    let engine = Slow::new(10, 1);
+    let mut slot = engine.clone();
+    // No OS hint: the first login would be the fingerprint's.
+    let run = collect_device(
+        &mut slot,
+        &catalogs,
+        &Target {
+            os_hint: None,
+            ..target("192.0.2.41")
+        },
+        &auth(),
+        &RunOptions {
+            retries: 1,
+            dial,
+            device_budget: Some(Duration::from_secs(3)),
+            ..Default::default()
+        },
+        &corelens_collect::run::Quiet,
+    )
+    .await;
+    assert_eq!(dials.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        engine.count("open "),
+        0,
+        "a login sent with no time left: {:?}",
+        engine.calls()
+    );
+    assert_eq!(run.failure.as_deref(), Some("budget"), "{:?}", run.log);
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.starts_with("out of time after 3 s")),
+        "{:?}",
+        run.log
+    );
+}
+
 /// A crawl as the collection's coordinator runs it: devices from the
 /// frontier, a device's neighbours learned when it finishes, each followed
 /// device reached through the one that found it, and the name a neighbour
