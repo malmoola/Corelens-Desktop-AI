@@ -207,6 +207,43 @@ fn local_failure(status: u32) -> &'static str {
 #[derive(Debug)]
 pub struct NotSent;
 
+/// What became of a blocking call given a time to finish in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Blocking<T> {
+    /// It returned, with this.
+    Done(T),
+    /// It started and had not returned when the time was up.
+    Overran,
+    /// It never ran to an end: the runtime dropped it, or it panicked.
+    Lost,
+}
+
+/// Runs `call` on tokio's blocking pool and waits at most `wall` for it,
+/// counted from when it starts. A call queued behind a busy pool (another
+/// sweep, the checks, the app's own blocking work) has not been sent yet,
+/// and counting its wait as the target's silence would report a host that
+/// answers as timed out.
+pub async fn within<T, F>(call: F, wall: std::time::Duration) -> Blocking<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (started, has_started) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        call()
+    });
+    // Dropped unsent: the runtime let the task go before it ran.
+    if has_started.await.is_err() {
+        return Blocking::Lost;
+    }
+    match tokio::time::timeout(wall, task).await {
+        Err(_) => Blocking::Overran,
+        Ok(Err(_)) => Blocking::Lost,
+        Ok(Ok(v)) => Blocking::Done(v),
+    }
+}
+
 /// One echo to an IPv4 address through `IcmpSendEcho`, answered within
 /// `timeout_ms` or not. The call blocks, so it runs on tokio's blocking
 /// pool; the sweep's own limit on pings at once bounds how many do.
@@ -216,20 +253,19 @@ pub async fn ping(target: &Target, timeout_ms: u64) -> Result<PingParse, NotSent
 
     let ip = sent_by_call(target).ok_or(NotSent)?;
     let wait = call_timeout(timeout_ms);
-    let call = tokio::task::spawn_blocking(move || sys::send(ip, wait));
     // The call ends at its own timeout; this is only so a call that never
     // returns cannot hold a slot of the sweep.
     let wall = Duration::from_millis(timeout_ms.saturating_add(2_000));
-    let sent = match tokio::time::timeout(wall, call).await {
-        Err(_) => {
+    let sent = match within(move || sys::send(ip, wait), wall).await {
+        Blocking::Overran => {
             return Ok(PingParse {
                 outcome: Outcome::Timeout,
                 rtt_ms: None,
                 summary: "Ping did not return within the timeout".into(),
             })
         }
-        Ok(Err(_)) | Ok(Ok(Err(NotSent))) => return Err(NotSent),
-        Ok(Ok(Ok(sent))) => sent,
+        Blocking::Lost | Blocking::Done(Err(NotSent)) => return Err(NotSent),
+        Blocking::Done(Ok(sent)) => sent,
     };
     outcome_of(sent, ip).ok_or(NotSent)
 }
@@ -510,6 +546,47 @@ mod tests {
         assert_eq!(call_timeout(0), 1);
         assert_eq!(call_timeout(1500), 1500);
         assert_eq!(call_timeout(u64::MAX), u32::MAX);
+    }
+
+    /// A call waiting for a thread of a busy blocking pool has not started:
+    /// the time it is given counts from when it starts, so a host that would
+    /// answer is not reported as timed out because other work held the pool.
+    #[test]
+    fn time_waiting_for_a_thread_is_not_the_calls_time() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // The pool's one thread, busy for longer than the call's time.
+            let busy = tokio::task::spawn_blocking(|| {
+                std::thread::sleep(std::time::Duration::from_millis(400))
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let got = within(|| 7, std::time::Duration::from_millis(150)).await;
+            assert_eq!(got, Blocking::Done(7));
+            busy.await.unwrap();
+        });
+    }
+
+    /// A call that runs past its time is told apart from one that returned.
+    #[test]
+    fn a_call_that_runs_past_its_time_overran() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let got = within(
+                || std::thread::sleep(std::time::Duration::from_millis(300)),
+                std::time::Duration::from_millis(50),
+            )
+            .await;
+            assert_eq!(got, Blocking::Overran);
+        });
     }
 
     /// The status numbers written here are the ones Windows uses.
