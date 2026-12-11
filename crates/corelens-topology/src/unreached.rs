@@ -68,6 +68,12 @@ pub fn unreached(
         owned.extend(n.mgmt_ip.as_deref().and_then(ip));
         owned.extend(n.addresses.iter().filter_map(|(a, ..)| ip(a)));
     }
+    // A gateway's virtual address belongs to the routers that share it.
+    for d in devices {
+        for r in d.rows("fhrp") {
+            owned.extend(r.get("vip").and_then(ip));
+        }
+    }
     let own_macs: BTreeSet<String> = graph
         .nodes
         .iter()
@@ -130,7 +136,9 @@ pub fn unreached(
             ) else {
                 continue;
             };
-            if own_macs.contains(&mac) {
+            // A collected device's own MAC, or a virtual router's (HSRP,
+            // VRRP, GLBP), which answers for a shared gateway address.
+            if own_macs.contains(&mac) || crate::filters::is_virtual_router_mac(&mac) {
                 continue;
             }
             let Some(vendor) = corelens_discover::oui::vendor(&mac).filter(|v| network_vendor(v))
@@ -155,13 +163,17 @@ pub fn unreached(
         .flat_map(|s| s.split(','))
         .filter_map(prefix)
         .collect();
-    let mut nets: BTreeMap<(IpAddr, u8), (String, String)> = BTreeMap::new();
+    let node_of: BTreeMap<&str, &crate::model::Node> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Collected)
+        .flat_map(|n| n.device_ids.iter().map(move |d| (d.as_str(), n)))
+        .collect();
+    // Each routed network once, with the first device that routes it:
+    // routers of one routing domain share most of their table.
+    let mut routed: BTreeMap<(IpAddr, u8), (String, String)> = BTreeMap::new();
     for d in devices {
-        let Some(node) = graph
-            .nodes
-            .iter()
-            .find(|n| n.kind == NodeKind::Collected && n.device_ids.contains(&d.device_id))
-        else {
+        let Some(node) = node_of.get(d.device_id.as_str()) else {
             continue;
         };
         for r in &node.routes {
@@ -172,19 +184,23 @@ pub fn unreached(
             if len < 8 || len >= host || !is_private(net) {
                 continue;
             }
-            let covered = subnets
-                .iter()
-                .any(|s| inside(net, *s) || inside(s.0, (net, len)))
-                || owned.iter().any(|a| inside(*a, (net, len)));
-            if !covered {
-                nets.entry((net, len))
-                    .or_insert_with(|| (r.proto.clone(), name_of(d)));
-            }
+            routed
+                .entry((first(net, len), len))
+                .or_insert_with(|| (r.proto.clone(), name_of(d)));
         }
     }
-    let keys: Vec<(IpAddr, u8)> = nets.keys().copied().collect();
+    let nets: BTreeMap<(IpAddr, u8), (String, String)> = routed
+        .into_iter()
+        .filter(|((net, len), _)| {
+            let covered = subnets
+                .iter()
+                .any(|s| inside(*net, *s) || inside(s.0, (*net, *len)))
+                || owned.range(*net..=last(*net, *len)).next().is_some();
+            !covered
+        })
+        .collect();
     for ((net, len), (proto, seen_on)) in &nets {
-        let within_another = keys.iter().any(|(n, l)| l < len && inside(*net, (*n, *l)));
+        let within_another = (8..*len).any(|l| nets.contains_key(&(first(*net, l), l)));
         if !within_another {
             out.push(Unreached {
                 address: format!("{net}/{len}"),
@@ -250,6 +266,34 @@ fn prefix(text: &str) -> Option<(IpAddr, u8)> {
     let a: IpAddr = a.trim().parse().ok()?;
     let l: u8 = l.trim().parse().ok()?;
     (l <= if a.is_ipv4() { 32 } else { 128 }).then_some((a, l))
+}
+
+/// The first address of `net/len`.
+fn first(net: IpAddr, len: u8) -> IpAddr {
+    match net {
+        IpAddr::V4(a) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
+            IpAddr::V4((u32::from(a) & mask).into())
+        }
+        IpAddr::V6(a) => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+            IpAddr::V6((u128::from(a) & mask).into())
+        }
+    }
+}
+
+/// The last address of `net/len`.
+fn last(net: IpAddr, len: u8) -> IpAddr {
+    match first(net, len) {
+        IpAddr::V4(a) => {
+            let host = u32::MAX.checked_shr(u32::from(len)).unwrap_or(0);
+            IpAddr::V4((u32::from(a) | host).into())
+        }
+        IpAddr::V6(a) => {
+            let host = u128::MAX.checked_shr(u32::from(len)).unwrap_or(0);
+            IpAddr::V6((u128::from(a) | host).into())
+        }
+    }
 }
 
 fn inside(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
@@ -578,5 +622,124 @@ mod tests {
         // With no subnet given, the network the scan would have covered is listed too.
         let wider = candidates(&[]);
         assert!(find(&wider, "10.60.0.0/24").is_some(), "{wider:?}");
+    }
+
+    /// A gateway's virtual address answers from a virtual router's MAC,
+    /// which a maker of network equipment registered: it is the routers'
+    /// shared address, never a device of its own to log into.
+    #[test]
+    fn a_virtual_gateway_address_is_not_a_candidate() {
+        let mut router = router();
+        router.tables.insert(
+            "fhrp".into(),
+            vec![row(
+                "show_standby_brief",
+                &[
+                    ("proto", "hsrp"),
+                    ("group", "10"),
+                    ("interface", "Gi0/0"),
+                    ("vip", "192.0.2.254"),
+                ],
+            )],
+        );
+        let arp = router.tables.get_mut("arp").unwrap();
+        for (ip, mac) in [
+            // The router's own group, by its virtual MAC.
+            ("192.0.2.254", "0000.0c07.ac0a"),
+            // Another pair's group the router only sees, HSRP version 2.
+            ("192.0.2.253", "0000.0c9f.f00b"),
+        ] {
+            arp.push(row(
+                "show_ip_arp",
+                &[("ip", ip), ("mac", mac), ("interface", "Gi0/0")],
+            ));
+        }
+        let devices = vec![router];
+        let graph = crate::build(&devices);
+        let list = unreached(&devices, &graph, &[], &BTreeSet::new());
+        for vip in ["192.0.2.254", "192.0.2.253"] {
+            assert!(
+                find(&list, vip).is_none(),
+                "{vip} is a gateway's virtual address: {list:?}"
+            );
+        }
+        assert!(
+            find(&list, "192.0.2.30").is_some(),
+            "a real MAC still is: {list:?}"
+        );
+    }
+
+    /// An estate of a few hundred routers sharing a routing domain of
+    /// thousands of networks is listed in well under a second: the list is
+    /// worked out while the database is held.
+    #[test]
+    fn a_large_routing_domain_is_listed_in_good_time() {
+        use crate::model::{Node, NodeRoute};
+        let routes: Vec<NodeRoute> = (0..1500u32)
+            .map(|i| NodeRoute {
+                vrf: None,
+                prefix: format!("10.{}.{}.0/24", 100 + i / 256, i % 256),
+                proto: "O".into(),
+                next_hops: vec![],
+                interface: None,
+                ad: None,
+                metric: None,
+            })
+            .collect();
+        let mut devices = Vec::new();
+        let mut graph = Graph::default();
+        for d in 0..120u32 {
+            let id = format!("dev-{d}");
+            let own: Vec<Row> = (0..40u32)
+                .map(|a| {
+                    let ip = format!("172.16.{d}.{a}");
+                    row("show_ip_interface", &[("ip", ip.as_str())])
+                })
+                .collect();
+            let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+            tables.insert("ip_address".into(), own);
+            devices.push(DeviceIn {
+                device_id: id.clone(),
+                host: format!("172.16.{d}.0"),
+                os: None,
+                role: None,
+                prompt: String::new(),
+                version_text: String::new(),
+                tables,
+            });
+            graph.nodes.push(Node {
+                id: id.clone(),
+                name: format!("R{d}"),
+                kind: NodeKind::Collected,
+                os: None,
+                role: None,
+                model: None,
+                version: None,
+                serials: BTreeSet::new(),
+                macs: BTreeSet::new(),
+                addresses: vec![],
+                mgmt_ip: None,
+                stack_kind: None,
+                members: vec![],
+                pair: None,
+                device_ids: vec![id],
+                platform: None,
+                capabilities: vec![],
+                routes: routes.clone(),
+            });
+        }
+        let known: BTreeSet<String> = (0..6000u32)
+            .map(|i| format!("172.20.{}.{}", i / 250, i % 250))
+            .collect();
+        let started = std::time::Instant::now();
+        let list = unreached(&devices, &graph, &[], &known);
+        let took = started.elapsed();
+        assert_eq!(
+            list.iter()
+                .filter(|u| u.kind == UnreachedKind::UncoveredPrefix)
+                .count(),
+            1500
+        );
+        assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
     }
 }
