@@ -122,7 +122,20 @@ describe('the location a device reports', () => {
     const typed = { ...both, nodes: both.nodes.map((n) => ({ ...n, data: { ...n.data, rack: 'R12' } }) as TopoNode) };
     const replacing = run(typed, again).find((c) => c.id.startsWith('location:'))!;
     expect([replacing.accept, replacing.details[1]]).toEqual([false, 'Rack: R12 → Lab row 2 rack B']);
+    // Racks are named without regard to case: the same name in other
+    // capitals is the same rack, and nothing is offered.
+    const lower = { ...both, nodes: both.nodes.map((n) => ({ ...n, data: { ...n.data, rack: 'lab ROW 2 rack b' } }) as TopoNode) };
+    expect(run(lower, again).filter((c) => c.id.startsWith('location:'))).toEqual([]);
     // A device that says nothing about where it is is offered nothing.
     expect(run(page, [dev('CORE', '192.0.2.1', [], { platform: 'C9300-48P' })]).filter((c) => c.id.startsWith('location:'))).toEqual([]);
+  });
+
+  it('is offered once for a device two crawled entries resolve to', () => {
+    const page = first([dev('CORE', '192.0.2.1', [])]);
+    const devices = [dev('CORE', '192.0.2.1', [], { location: 'Lab rack 1' })];
+    const topo = buildTopology({ devices, notVisited: [] }, 'p', { existingNodes: page.nodes, existingEdges: page.edges });
+    const twice = { ...topo, locations: [...topo.locations, ...topo.locations] };
+    const offered = reconcile({ page, topo: twice, devices, inScope: inside }).filter((c) => c.id.startsWith('location:'));
+    expect(offered.map((c) => c.id)).toEqual([`location:${page.nodes[0]!.id}`]);
   });
 });

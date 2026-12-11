@@ -511,6 +511,7 @@ export function RackPanel() {
             const parts = [got.filled > 0 ? t('rackPanel.filledHeights', { devices: t('plural.device', { count: got.filled }) }) : t('rackPanel.fillNothing')];
             if (got.unmatched.length > 0) parts.push(t('rackPanel.noTemplateFor', { list: got.unmatched.map((u) => `${u.label} (${u.model})`).join(', ') }));
             if (got.noModel > 0) parts.push(t('rackPanel.noModel', { count: got.noModel }));
+            if (got.blocked.length > 0) parts.push(t('rackPanel.fillWouldNotFit', { list: got.blocked.map((b) => `${b.label} (${b.problem})`).join(', ') }));
             setMessage(parts.join(' '));
           }}
         >

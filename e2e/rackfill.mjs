@@ -152,6 +152,29 @@ const undone = await nodeData("LAB-ACC1");
 check("undone, the device has no height again and its rack text stays", undone.rackUnits === undefined && undone.rackU === undefined && undone.rack === LOCATION, JSON.stringify(undone));
 check("and the button counts it again", (await fill.innerText()).trim() === "Fill heights from templates (1 matched)", await fill.innerText());
 
+// A device a sheet already put at a U, with no height: the template's 2U
+// would reach past the top of its 4U rack, so it is left as it is and named.
+await page.evaluate(() => {
+  const s = window.__cvStore;
+  const st = s.getState();
+  s.setState({
+    doc: {
+      ...st.doc,
+      racks: [...(st.doc.racks ?? []), { id: "r-tight", name: "Tight rack", units: 4 }],
+      pages: st.doc.pages.map((p, i) => (i === 0 ? { ...p, nodes: [...p.nodes, { id: "tight", type: "device", position: { x: 0, y: 400 },
+        data: { label: "LAB-TIGHT", deviceType: "switch", tags: [], addresses: [], model: "EX-48P-R", rack: "Tight rack", rackU: 4 } }] } : p)),
+    },
+  });
+});
+await settle(page);
+await fill.click();
+await settle(page);
+const tightMessage = await page.locator(".cv-racks-message").textContent();
+check("a placed device the template's height would not fit is named, not grown",
+  tightMessage.includes("Left as they are, because the template's height would not fit where they are placed: LAB-TIGHT"), tightMessage);
+check("and keeps having no height", (await nodeData("LAB-TIGHT")).rackUnits === undefined, JSON.stringify(await nodeData("LAB-TIGHT")));
+check("while the device with room is filled", (await nodeData("LAB-ACC1")).rackUnits === 2, JSON.stringify(await nodeData("LAB-ACC1")));
+
 check("no page errors", pageErrors === 0, String(pageErrors));
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

@@ -700,6 +700,7 @@ export const en = {
   'rackPanel.filledHeights': '{devices} given a height from a template.',
   'rackPanel.fillNothing': 'No device without a height matched an imported template.',
   'rackPanel.noTemplateFor': 'No template for {list}.',
+  'rackPanel.fillWouldNotFit': 'Left as they are, because the template\'s height would not fit where they are placed: {list}.',
   'rackPanel.noModel': { one: '{count} device without a height names no model.', other: '{count} devices without a height name no model.' },
   'reconcile.locationTitle': '{name}: its location as its rack',
   'reconcile.locationDetail': 'The device says it is at “{location}” (SNMP sysLocation, as typed on it). Ticked, that becomes its rack, which Build racks from devices builds racks from.',

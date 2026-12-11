@@ -1133,9 +1133,10 @@ interface Store {
   applyTemplate: (nodeId: string, t: DeviceTemplate) => string | null;
   /** Every device with no height whose model an imported template names
    *  exactly takes that template's rack fields, as one undo step. Says how
-   *  many were filled, which models matched nothing, and how many devices
-   *  without a height name no model. */
-  fillHeightsFromTemplates: () => { filled: number; unmatched: { label: string; model: string }[]; noModel: number };
+   *  many were filled, which models matched nothing, how many devices
+   *  without a height name no model, and which placed devices the height
+   *  would not fit where they are. */
+  fillHeightsFromTemplates: () => { filled: number; unmatched: { label: string; model: string }[]; noModel: number; blocked: { label: string; problem: string }[] };
   /** Stacks. */
   addStack: (stack: Omit<Stack, 'id'>) => string | null;
   updateStack: (id: string, patch: Partial<Omit<Stack, 'id'>>) => string | null;
@@ -4188,10 +4189,30 @@ export const useStore = create<Store>((set, get) => ({
     const doc = get().doc;
     const devices = allNodes(doc).filter((n) => n.type === 'device').map((n) => ({ id: n.id, data: n.data as DeviceNodeData }));
     const plan = planTemplateFill(devices, doc.deviceTemplates ?? []);
-    const said = { filled: plan.patches.size, unmatched: plan.unmatched.map(({ label, model }) => ({ label, model })), noModel: plan.noModel };
-    if (plan.patches.size === 0) return said;
+    // A device that already has a U (a sheet can give one without a height)
+    // must still fit there at the template's height, as when one template is
+    // applied by hand; one that would not is left as it is and named.
+    let placed = rackables(doc);
+    const patches = new Map<string, Partial<DeviceNodeData>>();
+    const blocked: { label: string; problem: string }[] = [];
+    for (const [id, patch] of plan.patches) {
+      const device = placed.find((d) => d.id === id);
+      const rack = device && device.rackU !== undefined ? (doc.racks ?? []).find((r) => sameRack(device.rack, r.name)) : undefined;
+      if (device && rack && device.rackU !== undefined) {
+        const grown: Rackable = { ...device, rackUnits: patch.rackUnits ?? device.rackUnits, rackDepth: patch.rackDepth ?? device.rackDepth };
+        const problem = placementProblem(rack, [...placed, ...furnitureRackables(rack)], grown, device.rackU, device.rackFace);
+        if (problem) {
+          blocked.push({ label: device.label, problem });
+          continue;
+        }
+        placed = placed.map((d) => (d.id === id ? grown : d));
+      }
+      patches.set(id, patch);
+    }
+    const said = { filled: patches.size, unmatched: plan.unmatched.map(({ label, model }) => ({ label, model })), noModel: plan.noModel, blocked };
+    if (patches.size === 0) return said;
     get().commit('Fill heights from templates');
-    set((s) => ({ doc: patchDevices(s.doc, plan.patches), dirty: true }));
+    set((s) => ({ doc: patchDevices(s.doc, patches), dirty: true }));
     return said;
   },
 
