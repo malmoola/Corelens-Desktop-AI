@@ -1705,6 +1705,21 @@ export type CollectionInput = {
   /** How many more times a silent login port is dialled before the first
    *  login (at most 3); absent, none. */
   retries?: number;
+  /** A jump server the devices (or those `reach` names) are reached
+   *  through, by an SSH tunnel it opens. Its login is a saved one of its
+   *  own, by vault id. Needs the Rust session engine's switch. */
+  jumpServer?: JumpServerInput;
+};
+
+/** `JumpServerInput` in src-tauri/src/collection.rs. */
+export type JumpServerInput = {
+  host: string;
+  /** Absent, 22. */
+  port?: number;
+  credentialId: string;
+  /** Subnets, addresses and host names, separated by commas or spaces;
+   *  empty, every device of the run. */
+  reach: string;
 };
 
 /** What a live run was pointed at, as `RunScope` in src-tauri/src/collection.rs:
