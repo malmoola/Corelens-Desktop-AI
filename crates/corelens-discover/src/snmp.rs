@@ -895,6 +895,190 @@ pub fn classify_identity(identity: &SnmpIdentity) -> crate::types::DeviceClass {
     }
 }
 
+/// Who made a device, from the enterprise number at the head of its
+/// `sysObjectID` (`1.3.6.1.4.1.<number>…`).
+///
+/// **Built from IANA's Private Enterprise Numbers registry**
+/// (`https://www.iana.org/assignments/enterprise-numbers.txt`), not from
+/// captured device output: the number is the one the registry assigns to
+/// the maker, and a device's `sysObjectID` sits under its maker's number.
+/// Only makers of network equipment are listed. `net-snmp`'s number is
+/// left out on purpose: it names the agent software a Linux host runs, not
+/// who made the host. Anything unlisted is `None`, never a guess.
+pub fn vendor_from_object_id(object_id: &str) -> Option<&'static str> {
+    let rest = object_id
+        .trim()
+        .trim_start_matches('.')
+        .strip_prefix("1.3.6.1.4.1.")?;
+    let number: u32 = rest.split('.').next()?.parse().ok()?;
+    Some(match number {
+        9 => "Cisco",
+        11 => "HP",
+        171 => "D-Link",
+        311 => "Microsoft",
+        674 => "Dell",
+        1588 | 1991 => "Brocade",
+        1916 => "Extreme Networks",
+        2011 => "Huawei",
+        2620 => "Check Point",
+        2636 | 4874 => "Juniper Networks",
+        3224 => "NetScreen",
+        3375 => "F5",
+        4413 => "Broadcom",
+        4526 => "Netgear",
+        5624 => "Enterasys",
+        6027 => "Force10",
+        6486 => "Alcatel-Lucent Enterprise",
+        6876 => "VMware",
+        6889 => "Avaya",
+        7779 => "Infoblox",
+        11863 => "TP-Link",
+        12356 => "Fortinet",
+        14179 => "Cisco (Airespace)",
+        14823 => "Aruba",
+        14988 => "MikroTik",
+        25461 => "Palo Alto Networks",
+        25506 => "H3C",
+        29671 => "Meraki",
+        30065 => "Arista Networks",
+        41112 => "Ubiquiti",
+        47196 => "Hewlett Packard Enterprise",
+        _ => return None,
+    })
+}
+
+/// What SNMP's system group says one host of a ping sweep is: its own
+/// name, who made it, the model and serial ENTITY-MIB gives, and the class
+/// the crawl would give it from the same answer.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepIdentity {
+    pub ip: String,
+    /// `sysName`.
+    pub name: Option<String>,
+    /// `sysDescr`, the software banner.
+    pub description: Option<String>,
+    /// `sysObjectID`, dotted.
+    pub object_id: Option<String>,
+    /// From the enterprise number in `sysObjectID`.
+    pub vendor: Option<String>,
+    /// The first chassis model ENTITY-MIB reports.
+    pub model: Option<String>,
+    /// Every chassis serial, joined as the crawl joins a stack's.
+    pub serial: Option<String>,
+    pub class: crate::types::DeviceClass,
+}
+
+impl SweepIdentity {
+    /// A host's identity as the sweep table shows it.
+    pub fn from_identity(identity: &SnmpIdentity) -> Self {
+        let first = |v: &[String]| {
+            v.iter()
+                .map(|s| s.trim())
+                .find(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let serials: Vec<String> = identity
+            .serials
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        SweepIdentity {
+            ip: identity.address.clone(),
+            name: identity.name.clone(),
+            description: identity.description.clone(),
+            object_id: identity.object_id.clone(),
+            vendor: identity
+                .object_id
+                .as_deref()
+                .and_then(vendor_from_object_id)
+                .map(str::to_string),
+            model: first(&identity.models),
+            serial: (!serials.is_empty()).then(|| serials.join(", ")),
+            class: classify_identity(identity),
+        }
+    }
+}
+
+/// What asking a sweep's hosts over SNMP came to.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepIdentification {
+    /// The hosts that said what they are, in address order.
+    pub identified: Vec<SweepIdentity>,
+    /// Hosts that answered SNMP but would not identify themselves with this
+    /// credential: a wrong community or v3 user, or a view without the
+    /// system group.
+    pub refused: usize,
+    /// Hosts that gave no SNMP answer at all.
+    pub silent: usize,
+}
+
+/// How many hosts are asked at once, and the least time between starting
+/// one and the next. A sweep's hosts can be thousands, and SNMP sent to
+/// all of them in a burst is what an intrusion detector is there to see;
+/// this keeps it to a steady trickle that still reads a /24 in seconds.
+pub const SWEEP_AT_ONCE: usize = 8;
+pub const SWEEP_PACE: Duration = Duration::from_millis(20);
+
+/// Asks each host for its system group with one credential, a few at a
+/// time and paced, and reports who answered.
+///
+/// The optional step after a ping sweep. The sweep itself sends no
+/// credential; this runs only with a saved SNMP credential somebody picked,
+/// and only to the hosts given.
+pub async fn identify_hosts(
+    hosts: &[std::net::Ipv4Addr],
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    at_once: usize,
+    pace: Duration,
+) -> SweepIdentification {
+    /// Files one host's answer: identified, refused, or no answer at all. A
+    /// task that ended without an answer counts as no answer.
+    fn settle(
+        done: Result<Result<SnmpIdentity, SnmpError>, tokio::task::JoinError>,
+        out: &mut SweepIdentification,
+    ) {
+        match done {
+            Ok(Ok(identity)) => out.identified.push(SweepIdentity::from_identity(&identity)),
+            Ok(Err(
+                SnmpError::Timeout { .. } | SnmpError::NoListener { .. } | SnmpError::Socket { .. },
+            ))
+            | Err(_) => out.silent += 1,
+            Ok(Err(_)) => out.refused += 1,
+        }
+    }
+    let mut out = SweepIdentification::default();
+    let mut running = tokio::task::JoinSet::new();
+    let at_once = at_once.max(1);
+    for (i, host) in hosts.iter().enumerate() {
+        while running.len() >= at_once {
+            if let Some(done) = running.join_next().await {
+                settle(done, &mut out);
+            }
+        }
+        if i > 0 && !pace.is_zero() {
+            tokio::time::sleep(pace).await;
+        }
+        let host = host.to_string();
+        let auth = auth.clone();
+        running.spawn(async move { Box::pin(identify(&host, port, &auth, timeout)).await });
+    }
+    while let Some(done) = running.join_next().await {
+        settle(done, &mut out);
+    }
+    out.identified.sort_by_key(|id| {
+        id.ip
+            .parse::<std::net::Ipv4Addr>()
+            .map(u32::from)
+            .unwrap_or(u32::MAX)
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,6 +1181,89 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify_identity(&identity), DeviceClass::Switch);
+    }
+
+    /// The enterprise numbers are IANA's registry, not captured output; the
+    /// OIDs here are shaped as devices give them, with invented model arcs.
+    #[test]
+    fn the_maker_is_read_from_the_enterprise_number_and_nothing_else() {
+        assert_eq!(vendor_from_object_id("1.3.6.1.4.1.9.1.2191"), Some("Cisco"));
+        assert_eq!(
+            vendor_from_object_id(".1.3.6.1.4.1.12356.101.1.1"),
+            Some("Fortinet")
+        );
+        assert_eq!(
+            vendor_from_object_id(" 1.3.6.1.4.1.30065.1.3011 "),
+            Some("Arista Networks")
+        );
+        assert_eq!(
+            vendor_from_object_id("1.3.6.1.4.1.2636"),
+            Some("Juniper Networks")
+        );
+        // The agent software, not the maker of the host.
+        assert_eq!(vendor_from_object_id("1.3.6.1.4.1.8072.3.2.10"), None);
+        // Not under the enterprises arc, a number nobody is listed for,
+        // and nonsense.
+        assert_eq!(vendor_from_object_id("1.3.6.1.2.1.1.2.0"), None);
+        assert_eq!(vendor_from_object_id("1.3.6.1.4.1.999999.1"), None);
+        assert_eq!(vendor_from_object_id("1.3.6.1.4.1.x.1"), None);
+        assert_eq!(vendor_from_object_id(""), None);
+        // A number is matched whole, not by its first digits.
+        assert_eq!(vendor_from_object_id("1.3.6.1.4.1.90.1"), None);
+    }
+
+    /// System-group answers in the shapes devices give them, with invented
+    /// names and serials.
+    #[test]
+    fn a_sweep_host_is_described_from_its_system_group() {
+        let switch = SnmpIdentity {
+            address: "192.0.2.7".into(),
+            name: Some("LAB-ACCESS-SW".into()),
+            description: Some(
+                "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), Version 15.2(7)E"
+                    .into(),
+            ),
+            object_id: Some("1.3.6.1.4.1.9.1.2191".into()),
+            serials: vec!["FOC0000TEST".into(), " ".into(), "FOC1111TEST".into()],
+            models: vec![" ".into(), "WS-C2960CX-8PC-L".into()],
+            ..Default::default()
+        };
+        let seen = SweepIdentity::from_identity(&switch);
+        assert_eq!(seen.ip, "192.0.2.7");
+        assert_eq!(seen.name.as_deref(), Some("LAB-ACCESS-SW"));
+        assert_eq!(seen.vendor.as_deref(), Some("Cisco"));
+        assert_eq!(seen.model.as_deref(), Some("WS-C2960CX-8PC-L"));
+        assert_eq!(seen.serial.as_deref(), Some("FOC0000TEST, FOC1111TEST"));
+        assert_eq!(seen.class, DeviceClass::Switch);
+
+        let firewall = SnmpIdentity {
+            address: "192.0.2.1".into(),
+            name: Some("LAB-EDGE-FW".into()),
+            description: Some("FortiGate-60F".into()),
+            object_id: Some("1.3.6.1.4.1.12356.101.1.1".into()),
+            routes: true,
+            ..Default::default()
+        };
+        let seen = SweepIdentity::from_identity(&firewall);
+        assert_eq!(seen.vendor.as_deref(), Some("Fortinet"));
+        assert_eq!(seen.class, DeviceClass::Firewall);
+        assert_eq!((seen.model, seen.serial), (None, None));
+
+        // A Linux host's agent: a name, no maker claimed, and no class
+        // beyond what its services say.
+        let host = SnmpIdentity {
+            address: "192.0.2.50".into(),
+            name: Some("lab-nas".into()),
+            description: Some("Linux lab-nas 6.1.0 x86_64".into()),
+            object_id: Some("1.3.6.1.4.1.8072.3.2.10".into()),
+            ..Default::default()
+        };
+        let seen = SweepIdentity::from_identity(&host);
+        assert_eq!(seen.vendor, None);
+        assert_eq!(seen.class, DeviceClass::Unknown);
+        let json = serde_json::to_value(&seen).unwrap();
+        assert_eq!(json["objectId"], "1.3.6.1.4.1.8072.3.2.10");
+        assert_eq!(json["class"], "unknown");
     }
 
     #[test]

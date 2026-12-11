@@ -177,6 +177,7 @@
     baseline_from_capture: ["device", "filename", "projectId"],
     judge_baselines: ["devices", "projectId"],
     read_gateway_arp: ["gateway", "credentialId"],
+    identify_sweep_hosts: ["hosts", "credentialId"],
     read_import: ["path"],
     read_nmap_xml: ["text"],
     read_snmp_walk: ["text", "address"],

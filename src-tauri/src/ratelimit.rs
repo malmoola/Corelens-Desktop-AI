@@ -38,6 +38,8 @@ pub enum Job {
     DeviceLinks,
     /// A gateway's ARP table read over SNMP, for the address register.
     GatewayArp,
+    /// A sweep's hosts asked over SNMP what they are.
+    SweepSnmp,
     /// A diagnosis: every device of its scope is logged in to.
     Diagnose,
     /// An error the page reports to the app's log. Sends nothing, but a
@@ -72,6 +74,9 @@ impl Job {
             // A person reads a gateway's table a few times while filling a
             // register in.
             Job::GatewayArp => (30, "Reading a gateway's ARP table"),
+            // Each one asks every ticked host of a sweep; a person runs it
+            // once a sweep, again with another credential at most.
+            Job::SweepSnmp => (10, "Identifying a sweep's hosts over SNMP"),
             // Each one logs in to every device of its scope.
             Job::Diagnose => (10, "A diagnosis"),
             // A broken panel fails once a render; the first few say what
@@ -173,6 +178,11 @@ mod tests {
                 include_str!("diagnose/mod.rs"),
                 "pub async fn diagnose_start(",
             ),
+            (
+                "discovery.rs",
+                include_str!("discovery.rs"),
+                "pub async fn identify_sweep_hosts(",
+            ),
         ] {
             let source = crate::source_scan::text(source);
             let from = source
@@ -187,7 +197,7 @@ mod tests {
         }
         let limiter = RateLimiter::default();
         let t0 = Instant::now();
-        for job in [Job::GatewayArp, Job::Diagnose] {
+        for job in [Job::GatewayArp, Job::Diagnose, Job::SweepSnmp] {
             assert!(limiter.allow_at(job, t0).is_ok());
             let burst = (0..1000)
                 .filter(|_| limiter.allow_at(job, t0).is_err())

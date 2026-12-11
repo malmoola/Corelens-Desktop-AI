@@ -168,6 +168,22 @@ await page.addInitScript(({ p }) => {
           { ip: "192.168.77.129", mac: "02:00:5e:00:00:99", vendor: null },
         ]);
       }
+      // The SNMP step after a sweep: two hosts say what they are, one
+      // refuses the credential, the rest are silent. Invented names,
+      // models and serials, in the shapes the system group gives them.
+      if (cmd === "identify_sweep_hosts") {
+        window.__cvSnmpCalls = [...(window.__cvSnmpCalls ?? []), args];
+        return Promise.resolve({
+          identified: [
+            { ip: "192.168.77.23", name: "LAB-OFFICE-AP-0001", description: "FortiAP-231F v7.0", objectId: "1.3.6.1.4.1.12356.120.10.231",
+              vendor: "Fortinet", model: "FAP-231F", serial: "FP231FTF00000000", class: "access-point" },
+            { ip: "192.168.77.251", name: "LAB-FSW-01", description: "FortiSwitch-108E v7.2", objectId: "1.3.6.1.4.1.12356.106.1.1081",
+              vendor: "Fortinet", model: "FS-108E", serial: "S000TESTSERIAL00", class: "switch" },
+          ],
+          refused: 1,
+          silent: args.hosts.length - 3,
+        });
+      }
       return Promise.resolve([]);
     },
   };
@@ -422,6 +438,81 @@ check("a MAC the sweep already had is never replaced",
   (await cell("192.168.77.129", "MAC address")) === macBefore129, await cell("192.168.77.129", "MAC address"));
 check("the result is summarised",
   (await arp.innerText()).includes("filled 1 MAC address"), await arp.innerText());
+
+// ------------------------------------- what hosts say over SNMP
+// The other optional step: off until a saved SNMP credential is chosen,
+// and then only to the ticked rows.
+{
+  const snmpButton = arp.locator(".cv-sweep-snmp-identify");
+  const snmpCalls = () => page.evaluate(() => window.__cvSnmpCalls ?? []);
+  check("the SNMP step is offered beside the gateway read", (await snmpButton.count()) === 1);
+  await arpCred.selectOption("");
+  await page.locator("button", { hasText: "Select all" }).first().click();
+  await settle(page);
+  check("with no credential chosen nothing can be asked", await snmpButton.isDisabled());
+  await arpCred.selectOption("snmp-lab");
+  await page.locator("button", { hasText: "Select none" }).first().click();
+  await settle(page);
+  check("with nothing ticked nothing can be asked", await snmpButton.isDisabled());
+  check("and nothing has been sent", (await snmpCalls()).length === 0, JSON.stringify(await snmpCalls()));
+  await page.locator("button", { hasText: "Select all" }).first().click();
+  await rowFor("192.168.77.213").locator("input[type=checkbox]").uncheck();
+  await settle(page);
+  const ticked = hits.map((h) => h.ip).filter((ip) => ip !== "192.168.77.213");
+  check("the button counts the ticked hosts", (await snmpButton.innerText()) === `Identify the ${ticked.length} ticked over SNMP`,
+    await snmpButton.innerText());
+  await snmpButton.click();
+  await settle(page);
+  const calls = await snmpCalls();
+  check("the ticked hosts and the chosen credential are what is sent",
+    calls.length === 1 && JSON.stringify(calls[0].hosts) === JSON.stringify(ticked) && calls[0].credentialId === "snmp-lab",
+    JSON.stringify(calls));
+  const nameTitle = await rowFor("192.168.77.251").locator("td").nth(col("Name")).getAttribute("title");
+  check("a host nothing else could name is named by what it said over SNMP, and says so",
+    (await cell("192.168.77.251", "Name")).split(" · on diagram as ")[0] === "LAB-FSW-01" && /SNMP/.test(nameTitle ?? ""),
+    `${await cell("192.168.77.251", "Name")} / ${nameTitle}`);
+  check("a name the network gave is kept over the one SNMP gives",
+    (await cell("192.168.77.23", "Name")) === "LAB-OFFICE-AP-0001.local", await cell("192.168.77.23", "Name"));
+  const modelTitle = await rowFor("192.168.77.251").locator("td").nth(col("Model")).getAttribute("title");
+  check("the model the host reports over SNMP fills the Model column, with its serial in the tooltip",
+    (await cell("192.168.77.251", "Model")) === "FS-108E" && /SNMP/.test(modelTitle ?? "") && /S000TESTSERIAL00/.test(modelTitle ?? ""),
+    `${await cell("192.168.77.251", "Model")} / ${modelTitle}`);
+  check("a model a crawl recorded is still the one shown", (await cell("192.168.77.7", "Model")) === "WS-C2960CX-8PC-L");
+  const makerTitle = await rowFor("192.168.77.251").locator("td").nth(col("Manufacturer")).getAttribute("title");
+  check("a host with no MAC gets its maker from SNMP, and says where from",
+    (await cell("192.168.77.251", "Manufacturer")) === "Fortinet" && /sysObjectID/.test(makerTitle ?? ""),
+    `${await cell("192.168.77.251", "Manufacturer")} / ${makerTitle}`);
+  check("the result is summarised",
+    /Asked 7 hosts over SNMP: 2 said what they are, 1 refused the credential, 4 gave no answer/.test(await arp.innerText()),
+    await arp.innerText());
+  // A host with no SSH or Telnet open that answered SNMP can now be crawled.
+  const hand = page.locator(".cv-sweep-to-discover");
+  const reachable = ticked.filter((ip) => hits.find((h) => h.ip === ip).ports.some((p) => p.port === 22 || p.port === 23) || ip === "192.168.77.23" || ip === "192.168.77.251");
+  check("the hand-over to Discover devices counts the hosts that answered SNMP too",
+    (await hand.innerText()) === `Discover the ${reachable.length} reachable by SSH, Telnet or SNMP`, await hand.innerText());
+  // Adding a host SNMP identified carries what it said; adding one already
+  // drawn fills only its gaps.
+  await page.locator("button", { hasText: "Select none" }).first().click();
+  await rowFor("192.168.77.23").locator("input[type=checkbox]").check();
+  await rowFor("192.168.77.251").locator("input[type=checkbox]").check();
+  await page.locator("button", { hasText: /Add 2 to diagram/ }).first().click();
+  await settle(page);
+  const snmpNodes = await page.evaluate(() => {
+    const d = window.__cvStore.getState().doc;
+    const nodes = d.pages ? Object.values(d.pages).flatMap((pg) => pg.nodes ?? []) : d.nodes ?? [];
+    const at = (ip) => nodes.filter((n) => (n.data?.addresses ?? []).some((a) => a.address === ip));
+    const pick = (n) => n && { label: n.data.label, hostname: n.data.hostname, model: n.data.model, serial: n.data.serial, vendor: n.data.vendor, type: n.data.deviceType };
+    return { ap: at("192.168.77.23").map(pick), fsw: at("192.168.77.251").map(pick) };
+  });
+  check("a new device carries the model and serial SNMP gave, drawn as what it is",
+    snmpNodes.ap.length === 1 && snmpNodes.ap[0].model === "FAP-231F" && snmpNodes.ap[0].serial === "FP231FTF00000000" &&
+      snmpNodes.ap[0].label === "LAB-OFFICE-AP-0001.local" && snmpNodes.ap[0].type === "access-point",
+    JSON.stringify(snmpNodes.ap));
+  check("a device already drawn gains the name and model and keeps its serial",
+    snmpNodes.fsw.length === 1 && snmpNodes.fsw[0].hostname === "LAB-FSW-01" && snmpNodes.fsw[0].model === "FS-108E" &&
+      snmpNodes.fsw[0].serial === "S000TESTSERIAL00",
+    JSON.stringify(snmpNodes.fsw));
+}
 
 if (process.env.CV_SHOT) {
   await page.locator(".cv-discover-table").first().screenshot({ path: process.env.CV_SHOT });

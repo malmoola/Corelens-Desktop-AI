@@ -11,9 +11,12 @@ import { ipc } from './ipc';
 import type { SweepEvent, SweepHit } from './ipc';
 import { kept } from './keptState';
 import { onProjectLeft } from './projectLeft';
+import type { SweptHost } from './sweepKnown';
 
-/** One address that answered, and whether it is ticked to be drawn. */
-export type Hit = SweepHit & { picked: boolean; macFromGateway?: string };
+/** One address that answered, and whether it is ticked to be drawn.
+ *  `macFromGateway`: the MAC was read from that gateway's ARP table.
+ *  `snmp`: what the host said when asked over SNMP after the sweep. */
+export type Hit = SweepHit & { picked: boolean; macFromGateway?: string; snmp?: SweptHost['snmp'] };
 
 export const sweepHits = kept<Hit[]>(() => []);
 export const sweepProgress = kept<{ done: number; total: number } | null>(() => null);
