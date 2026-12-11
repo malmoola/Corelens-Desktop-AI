@@ -12,6 +12,7 @@
  * and the export, which writes a standalone file, reads the values.
  */
 import type { DeviceType, LinkCap, LinkData } from '../types/domain';
+import { STAR_SIZE } from '../lib/starMark';
 
 export type CanvasTheme = 'standard' | 'blueprint-classic';
 export const CANVAS_THEMES: readonly CanvasTheme[] = ['standard', 'blueprint-classic'];
@@ -43,7 +44,7 @@ export const BLUEPRINT = {
   alarm: '#D32F2F',
   select: '#1E88C7',
   star: '#FFD43B',
-  starStroke: '#B08900',
+  starStroke: '#5C4300',
   /** The sheet's edge, the minimap's and the controls' frame. */
   frame: '#1F2328',
   /** An annotation's dashed outline. */
@@ -210,9 +211,12 @@ export function isWanLink(data: Pick<LinkData, 'cableType'>, a: LinkEnd, b: Link
 export const STAR_PATH =
   'M0 -7 L1.65 -2.27 L6.66 -2.16 L2.67 0.87 L4.11 5.66 L0 2.8 L-4.11 5.66 L-2.67 0.87 L-6.66 -2.16 L-1.65 -2.27 Z';
 
-/** The star as a standalone mark, centred on x,y, in a file's own colours. */
+/** The star as a standalone mark, centred on x,y, in a file's own colours:
+ *  `STAR_SIZE` across, as on the canvas at full size, outlined dark so it
+ *  stands off a white sheet as well as a dark one. */
 export function starMarkup(x: number, y: number): string {
-  return `<path class="cv-star" transform="translate(${x} ${y})" d="${STAR_PATH}" fill="${BLUEPRINT.star}" stroke="${BLUEPRINT.starStroke}" stroke-width="1" stroke-linejoin="round"/>`;
+  const k = Math.round((STAR_SIZE / 14) * 1000) / 1000;
+  return `<path class="cv-star" transform="translate(${x} ${y}) scale(${k})" d="${STAR_PATH}" fill="${BLUEPRINT.star}" stroke="${BLUEPRINT.starStroke}" stroke-width="1" stroke-linejoin="round"/>`;
 }
 
 /** A lightning bolt on a 12-unit square, centred on 0,0, for the middle of a

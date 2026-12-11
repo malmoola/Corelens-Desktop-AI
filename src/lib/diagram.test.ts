@@ -1166,3 +1166,76 @@ describe('a diagnosis drawn into the export', () => {
     expect(JSON.stringify({ nodes, edges: [link, other] })).toBe(before);
   });
 });
+
+// The title block and the legend belong on the paper with the drawing, at a
+// size that can be read, and nothing of either is pushed off the sheet.
+describe('the title block and the legend on the sheet', () => {
+  /** How much the groups around a place in the file scale what is there. */
+  const scaleAt = (svg: string, at: number) => {
+    const stack: number[] = [];
+    for (const m of svg.slice(0, at).matchAll(/<g\b([^>]*)>|<\/g>/g)) {
+      if (m[0] === '</g>') stack.pop();
+      else stack.push(Number(/scale\(([\d.]+)\)/.exec(m[1] ?? '')?.[1] ?? 1));
+    }
+    return stack.reduce((a, b) => a * b, 1);
+  };
+  const met = (id: string, source: string, target: string, media: 'ethernet' | 'sfp'): TopoEdge =>
+    ({ ...link, id, source, target, data: { ...link.data, drawnCheck: 'met', media } }) as TopoEdge;
+  const wide = [device('wa', 0, 0), device('wb', 400, 0), device('xa', 7000, 2600), device('xb', 7400, 2600)];
+  const wideEdges = [met('l1', 'wa', 'wb', 'sfp'), met('l2', 'xa', 'xb', 'ethernet')];
+  const a4 = { width: 1123, height: 794 };
+
+  it('keeps the title block and the legend at their own size while a large drawing is shrunk onto A4', () => {
+    const svg = renderDiagramSvg({
+      meta, nodes: wide, edges: wideEdges, nodeStatus: () => 'healthy', linkStatus: () => 'healthy',
+      includeTitleBlock: true, nodeStyle: 'card', page: a4, now: new Date(0),
+    });
+    const name = svg.indexOf('>Branch cutover<');
+    const legendEntry = svg.indexOf('>Ethernet (copper)<');
+    const drawn = svg.indexOf('>Device wa<');
+    expect(name).toBeGreaterThan(0);
+    expect(legendEntry).toBeGreaterThan(0);
+    expect(scaleAt(svg, name)).toBe(1);
+    expect(scaleAt(svg, legendEntry)).toBe(1);
+    expect(scaleAt(svg, drawn)).toBeLessThan(0.2);
+  });
+
+  it('keeps the status key on a page narrower than it', () => {
+    const svg = renderDiagramSvg({
+      meta, nodes: [device('n1', 0, 0)], edges: [], nodeStatus: () => 'healthy', linkStatus: () => 'healthy',
+      includeTitleBlock: true, nodeStyle: 'card', sheetRect: { x: -48, y: -48, w: 420, h: 300 }, now: new Date(0),
+    });
+    const width = Number(/<svg[^>]*\swidth="(\d+)"/.exec(svg)![1]);
+    const keys = [...svg.matchAll(/<circle cx="(-?[\d.]+)" cy="[\d.]+" r="6"/g)].map((m) => Number(m[1]));
+    expect(keys).toHaveLength(5);
+    for (const x of keys) {
+      expect(x).toBeGreaterThanOrEqual(6);
+      expect(x).toBeLessThanOrEqual(width - 6);
+    }
+  });
+
+  it('writes the legend the canvas shows, and none when it is hidden', () => {
+    const base = { meta, nodes: wide, edges: wideEdges, nodeStatus: () => 'healthy' as const, linkStatus: () => 'healthy' as const, includeTitleBlock: true, nodeStyle: 'card' as const, now: new Date(0) };
+    for (const page of [a4, undefined]) {
+      const shown = renderDiagramSvg({ ...base, page });
+      expect(shown).toContain('>Ethernet (copper)<');
+      expect(shown).toContain('>SFP<');
+      expect(shown).not.toContain('>QSFP<');
+      const hidden = renderDiagramSvg({ ...base, page, legend: false });
+      expect(hidden).not.toContain('>Ethernet (copper)<');
+      expect(hidden).not.toContain('>SFP<');
+    }
+  });
+
+  it('draws Blueprint Classic\'s legend from the roles the links have', () => {
+    const fw = device('fw', 0, 0, { deviceType: 'firewall' });
+    const rt = device('rt', 500, 0, { deviceType: 'router' });
+    const svg = renderDiagramSvg({
+      meta, nodes: [fw, rt], edges: [{ ...link, source: 'fw', target: 'rt' } as TopoEdge],
+      nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: true, nodeStyle: 'glyph',
+      theme: 'blueprint-classic', page: a4, now: new Date(0),
+    });
+    expect(svg).toContain('>Untrust<');
+    for (const absent of ['>Trust<', '>Fabric<', '>Access<', '>Boundary<', '>Down<']) expect(svg).not.toContain(absent);
+  });
+});

@@ -189,6 +189,9 @@ export interface ProjectPage {
     viewpoints?: { id: string; name: string; x: number; y: number; zoom: number }[];
     /** The minimap coloured by health rather than drawn plain. */
     minimapHealth?: boolean;
+    /** The legend kept off the canvas, and out of what is exported from
+     *  this page. Shown unless it was hidden. */
+    legendHidden?: boolean;
   };
 }
 

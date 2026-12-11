@@ -203,6 +203,19 @@ check("a legend says what the link colours mean, for the ones on the page",
   JSON.stringify(rows) === JSON.stringify(["SFP1", "QSFP1", "Management3", "Logical: no cable found2"]), JSON.stringify(rows));
 const swatch = await legend.locator(".cv-legend-item i").evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
 check("in the colours the links are drawn in", swatch[1] === s1.stroke && swatch[2] === m.stroke && swatch[3] === x.stroke, JSON.stringify(swatch));
+check("only one legend is drawn", (await page.locator('[data-region="legend"]').count()) === 1 && (await page.locator('[data-region="bp-legend"]').count()) === 0);
+const toggle = page.locator('[data-region="legend-toggle"]');
+check("the canvas strip has a legend button, pressed while it is shown", (await toggle.getAttribute("aria-pressed")) === "true");
+await toggle.click();
+await settle(page);
+check("which hides the legend", (await legend.count()) === 0 && (await toggle.getAttribute("aria-pressed")) === "false");
+check("for this page, kept in the document", await page.evaluate(() => {
+  const s = window.__cvStore.getState();
+  return s.doc.pages.find((p) => p.id === s.doc.activePageId).canvas.legendHidden === true;
+}));
+await toggle.click();
+await settle(page);
+check("and shows it again", (await legend.count()) === 1);
 
 // ------------------------------------------------ hiding management links
 

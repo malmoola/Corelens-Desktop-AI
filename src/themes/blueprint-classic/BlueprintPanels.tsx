@@ -1,58 +1,42 @@
 /**
- * Blueprint Classic's two panels on the canvas: the legend for its link
- * colours, and the drawing's title block.
+ * Blueprint Classic on the canvas: the swatches its legend draws for link
+ * roles, and the drawing's title block.
  *
- * The legend is built from `EDGE_ROLE_STYLE`, the same map the links are
- * stroked from, so the two cannot drift apart. The title block takes its
- * values from the project, and the export writes the same cells.
+ * A swatch is drawn from `EDGE_ROLE_STYLE`, the same map the links are
+ * stroked from, so the two cannot drift apart. Which roles the legend lists
+ * is the diagram's own (`diagramLegend`): only those its links have. The
+ * title block takes its values from the project, and the export writes the
+ * same cells.
  */
 import { memo } from 'react';
 import { Panel } from '@xyflow/react';
 
 import { useStore } from '../../state/store';
-import { t, type MessageKey } from '../../i18n';
-import { DOWN_STYLE, EDGE_ROLE_STYLE, LINK_ROLES, WAN_BOLT_PATH, bpVar, type LinkRole } from '../blueprint-classic';
+import { t } from '../../i18n';
+import { DOWN_STYLE, EDGE_ROLE_STYLE, WAN_BOLT_PATH, bpVar, type LinkRole } from '../blueprint-classic';
 
 function Swatch({ token, width, dash }: { token: Parameters<typeof bpVar>[0]; width: number; dash?: string }) {
   return (
-    <svg width="28" height="8" aria-hidden>
+    <svg className="cv-bp-swatch" width="28" height="8" aria-hidden>
       <line x1="1" y1="4" x2="27" y2="4" style={{ stroke: bpVar(token), strokeWidth: width, strokeDasharray: dash, strokeLinecap: 'square' }} />
     </svg>
   );
 }
 
-const ROLE_KEY: Record<LinkRole, MessageKey> = {
-  fabric: 'blueprint.role.fabric',
-  access: 'blueprint.role.access',
-  untrust: 'blueprint.role.untrust',
-  trust: 'blueprint.role.trust',
-  boundary: 'blueprint.role.boundary',
-};
-
-export const BlueprintLegend = memo(function BlueprintLegend() {
-  return (
-    <Panel position="bottom-right" className="cv-bp-legend" data-region="bp-legend" aria-label={t('blueprint.legend')}>
-      <div className="cv-bp-legend-head">{t('blueprint.legend')}</div>
-      {LINK_ROLES.map((role) => (
-        <div key={role} className="cv-bp-legend-row" data-role={role}>
-          <Swatch token={EDGE_ROLE_STYLE[role].token} width={EDGE_ROLE_STYLE[role].width} dash={EDGE_ROLE_STYLE[role].dash} />
-          <span>{t(ROLE_KEY[role])}</span>
-        </div>
-      ))}
-      <div className="cv-bp-legend-row" data-role="wan">
-        <svg width="28" height="14" viewBox="-14 -7 28 14" aria-hidden>
-          <line x1="-13" y1="0" x2="13" y2="0" style={{ stroke: bpVar('linkFabric'), strokeWidth: 1 }} />
-          <path d={WAN_BOLT_PATH} style={{ fill: bpVar('wanBolt'), stroke: bpVar('text'), strokeWidth: 1 }} />
-        </svg>
-        <span>{t('blueprint.wan')}</span>
-      </div>
-      <div className="cv-bp-legend-row" data-role="down">
-        <Swatch token={DOWN_STYLE.token} width={1.5} dash={DOWN_STYLE.dash} />
-        <span>{t('blueprint.down')}</span>
-      </div>
-    </Panel>
-  );
-});
+/** The line a legend entry stands for, as the theme strokes it. */
+export function BlueprintSwatch({ entry }: { entry: LinkRole | 'wan' | 'down' }) {
+  if (entry === 'wan') {
+    return (
+      <svg className="cv-bp-swatch" width="28" height="14" viewBox="-14 -7 28 14" aria-hidden>
+        <line x1="-13" y1="0" x2="13" y2="0" style={{ stroke: bpVar('linkFabric'), strokeWidth: 1 }} />
+        <path d={WAN_BOLT_PATH} style={{ fill: bpVar('wanBolt'), stroke: bpVar('text'), strokeWidth: 1 }} />
+      </svg>
+    );
+  }
+  if (entry === 'down') return <Swatch token={DOWN_STYLE.token} width={1.5} dash={DOWN_STYLE.dash} />;
+  const style = EDGE_ROLE_STYLE[entry];
+  return <Swatch token={style.token} width={style.width} dash={style.dash} />;
+}
 
 /** The cells of the title block, as the canvas and the export both write
  *  them. Dates in the machine's own format. */
