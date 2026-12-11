@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { formatKnown, knownListText, knownMatch, knownValue, parseKnownList, readKnownEndpoints } from './knownEndpoints';
+import { ipc } from './ipc';
+import { formatKnown, knownListText, knownMatch, knownValue, onKnownEndpointsSaved, parseKnownList, readKnownEndpoints, saveKnownEndpoints } from './knownEndpoints';
 
 describe('the known-device list', () => {
   it('reads a MAC or a maker prefix however it is punctuated', () => {
@@ -61,5 +62,31 @@ describe('the known-device list', () => {
     expect(readKnownEndpoints('not json')).toEqual([]);
     expect(readKnownEndpoints('{"value":"00005e"}')).toEqual([]);
     expect(readKnownEndpoints(undefined)).toEqual([]);
+  });
+});
+
+describe('saving the known-device list', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('tells every open view that judges by it, so none keeps judging by the list before', async () => {
+    const set = vi.spyOn(ipc, 'setSetting').mockResolvedValue();
+    let heard = 0;
+    const stop = onKnownEndpointsSaved(() => { heard += 1; });
+    await saveKnownEndpoints([{ value: '00005e', note: 'lab' }]);
+    expect(set).toHaveBeenCalledWith('knownEndpoints', JSON.stringify([{ value: '00005e', note: 'lab' }]));
+    expect(heard).toBe(1);
+    stop();
+    await saveKnownEndpoints([]);
+    expect(set).toHaveBeenLastCalledWith('knownEndpoints', null);
+    expect(heard).toBe(1);
+  });
+
+  it('a save that failed tells no one', async () => {
+    vi.spyOn(ipc, 'setSetting').mockRejectedValue(new Error('refused'));
+    let heard = 0;
+    const stop = onKnownEndpointsSaved(() => { heard += 1; });
+    await expect(saveKnownEndpoints([{ value: '00005e', note: '' }])).rejects.toThrow('refused');
+    expect(heard).toBe(0);
+    stop();
   });
 });

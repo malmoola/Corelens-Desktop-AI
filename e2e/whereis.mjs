@@ -200,6 +200,8 @@ const tracks = [
   track("0000.5e00.5302", "new", [sight(0, "ACC-2", "Gi1/0/5")]),
   track("0210.0101.0001", "moved", [sight(0, "ACC-1", "Gi1/0/1", "edge", "192.0.2.50"), sight(0, "DIST-1", "Po11", "onward"), sight(2, "ACC-2", "Gi1/0/9")], { moves: 1 }),
   track("0000.5e00.5303", "gone", [sight(1, "ACC-2", "Gi1/0/2"), sight(2, "ACC-2", "Gi1/0/2")]),
+  // On a switch the newest run read for the first time: not called new.
+  track("0000.5e00.5304", "firstRead", [sight(0, "ACC-9", "Gi1/0/4")]),
   track("0000.5e00.5301", "steady", [sight(0, "ACC-1", "Gi1/0/7"), sight(1, "ACC-1", "Gi1/0/7"), sight(2, "ACC-1", "Gi1/0/7")]),
   // Enough MACs that the list comes in pages.
   ...Array.from({ length: 60 }, (_, i) => track(`0000.5e00.54${String(i).padStart(2, "0")}`, "steady", [sight(0, "ACC-3", `Gi1/0/${i + 1}`), sight(1, "ACC-3", `Gi1/0/${i + 1}`)])),
@@ -222,11 +224,14 @@ await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse 
     let known = [];
     try { known = JSON.parse(window.__settings.knownEndpoints ?? "[]").map((k) => k.value); } catch { known = []; }
     const text = (a.text ?? "").toLowerCase();
+    // Part of a MAC typed with separators is matched by its digits.
+    const fragment = /^[0-9a-f]{1,2}([:-][0-9a-f]{1,2})+$/.test(text) ? text.replace(/[:-]/g, "") : null;
     const rows = tracks
       .map((t) => ({ ...t, known: known.find((k) => (k.length === 12 ? t.key === k : t.key.startsWith(k))) ?? null }))
-      .filter((t) => !text || (/^[0-9a-f]{12}$/.test(text) ? t.key === text : JSON.stringify(t).toLowerCase().includes(text)));
+      .filter((t) => !text || (/^[0-9a-f]{12}$/.test(text) ? t.key === text
+        : JSON.stringify(t).toLowerCase().includes(text) || (fragment !== null && t.key.includes(fragment))));
     const unknown = (t) => known.length > 0 && t.known === null;
-    const counts = { all: rows.length, unknown: rows.filter(unknown).length, new: 0, moved: 0, gone: 0, notRecollected: 0, steady: 0 };
+    const counts = { all: rows.length, unknown: rows.filter(unknown).length, new: 0, moved: 0, gone: 0, notRecollected: 0, firstRead: 0, steady: 0 };
     for (const t of rows) counts[t.status] += 1;
     const f = a.filter ?? "all";
     const chosen = rows.filter((t) => f === "all" || (f === "unknown" ? unknown(t) : t.status === f));
@@ -364,7 +369,9 @@ check("the page says which runs it read and that nothing is sent", /Read from 3 
 check("without a known list it says nothing is flagged unknown", /No known-device list is kept/.test(await endpoints.innerText()));
 const filter = endpoints.locator('[data-field="endpoint-filter"]');
 const options = (await filter.locator("option").allTextContents()).join(" | ");
-check("the filter counts what each holds", /New since the run before \(1\)/.test(options) && /Moved \(1\)/.test(options) && /All \(64\)/.test(options), options);
+check("the filter counts what each holds", /New since the run before \(1\)/.test(options) && /Moved \(1\)/.test(options) && /All \(65\)/.test(options), options);
+check("a MAC on a switch first read in the newest run is its own filter, not counted as new",
+  /On a device first read in the newest run \(1\)/.test(options), options);
 check("and cannot show what is unknown without a list", await filter.locator('option[value="unknown"]').evaluate((o) => o.disabled));
 const first = await endpointRows.first().innerText();
 check("the new ones come first, marked", /0000\.5e00\.5302/.test(first) && /new/.test(first), first);
@@ -372,10 +379,12 @@ const moved = await endpoints.locator('tr[data-mac="021001010001"]').innerText()
 check("a moved MAC shows the access ports it has been on, newest first", /ACC-1 Gi1\/0\/1 ← ACC-2 Gi1\/0\/9/.test(moved) && /2 of 3/.test(moved), moved);
 
 const pager = endpoints.locator('[data-region="whereis-pager"]');
-check("the pager says where in the list this is", /1 to 50 of 64/.test(await pager.innerText()), await pager.innerText());
+const firstLook = await endpoints.locator('tr[data-mac="00005e005304"]').innerText().catch(() => "");
+check("and is marked as a first look, not as new", /first look here/.test(firstLook) && !/\bnew\b/.test(firstLook), firstLook);
+check("the pager says where in the list this is", /1 to 50 of 65/.test(await pager.innerText()), await pager.innerText());
 await pager.getByRole("button", { name: "Next" }).click();
 await settle(page2);
-check("the next page is asked from where the last ended", (await lastCall("endpoint_history"))?.offset === 50 && (await endpointRows.count()) === 14,
+check("the next page is asked from where the last ended", (await lastCall("endpoint_history"))?.offset === 50 && (await endpointRows.count()) === 15,
   JSON.stringify(await lastCall("endpoint_history")));
 
 await filter.selectOption("moved");
@@ -390,6 +399,10 @@ await filter.selectOption("all");
 await endpoints.locator('[data-field="endpoint-text"]').fill("ACC-2");
 await settle(page2);
 check("typing narrows the list by device, port or address", (await lastCall("endpoint_history"))?.text === "ACC-2" && (await endpointRows.count()) === 3,
+  `${JSON.stringify(await lastCall("endpoint_history"))} ${await endpointRows.count()}`);
+await endpoints.locator('[data-field="endpoint-text"]').fill("00:53:0");
+await settle(page2);
+check("part of a MAC typed with colons finds the MACs the switch wrote with dots", (await endpointRows.count()) === 4,
   `${JSON.stringify(await lastCall("endpoint_history"))} ${await endpointRows.count()}`);
 
 await views.locator('[data-view="ports"]').click();
@@ -420,6 +433,12 @@ check("the known list is kept as the project's setting, each entry as its hex di
   JSON.stringify(stored) === JSON.stringify([{ value: "00005e005301", note: "Printer 2F" }, { value: "021001010001", note: "" }]), JSON.stringify(stored));
 check("it says what was kept", /2 entries kept/.test(await known.innerText()), await known.innerText());
 check("and shows the line that is neither a MAC nor a prefix", /printer-3f/.test(await known.locator('[data-region="whereis-known-bad"]').innerText().catch(() => "")));
+await views.locator('[data-view="find"]').click();
+await settle(page2);
+await views.locator('[data-view="known"]').click();
+await settle(page2);
+const reopened = await known.locator('[data-field="known-list"]').inputValue().catch(() => "");
+check("opened again, the box shows the list as it was kept", reopened === "00:00:5e:00:53:01 Printer 2F\n02:10:01:01:00:01", JSON.stringify(reopened));
 
 await views.locator('[data-view="history"]').click();
 await settle(page2);

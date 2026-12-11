@@ -10,6 +10,7 @@
  * for a maker's prefix. The endpoint history matches the same list the
  * same way in Rust.
  */
+import { ipc } from './ipc';
 import { macKey } from './topology';
 
 export interface KnownEntry {
@@ -97,4 +98,20 @@ export function knownMatch(mac: string | null | undefined, entries: readonly Kno
   const key = macKey(mac);
   if (!key) return null;
   return entries.find((e) => (e.value.length === 12 ? e.value === key : key.startsWith(e.value))) ?? null;
+}
+
+/** Views that judge by the list and must read it again once it is saved. */
+const listeners = new Set<() => void>();
+
+/** Calls `fn` each time the list is saved; the returned function stops it. */
+export function onKnownEndpointsSaved(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
+/** Keeps the list as the project's setting (none kept when it is empty)
+ *  and tells every view that judges by it. A save that fails tells no one. */
+export async function saveKnownEndpoints(entries: readonly KnownEntry[]): Promise<void> {
+  await ipc.setSetting('knownEndpoints', entries.length ? JSON.stringify(entries) : null);
+  for (const fn of [...listeners]) fn();
 }
