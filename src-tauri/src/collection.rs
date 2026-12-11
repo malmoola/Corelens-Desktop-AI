@@ -1443,7 +1443,10 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         // Through the device that found it, the way that device was reached
         // plus one hop spelled for its platform; a parent with no ssh client
         // (a controller) or none known leaves it to be reached directly.
-        let via = if self.hop_through {
+        // Built only where `via_hosts` (what the device was held by just
+        // above) names a chain, so a session never goes through a device
+        // that was not held for it.
+        let via = if !via_hosts(self.hop_through, &self.found_by, &self.reached, &host).is_empty() {
             self.found_by
                 .get(&host)
                 .and_then(|parent| {
@@ -3655,6 +3658,69 @@ mod tests {
                 .3;
             assert_eq!(started["atOnce"], json!(at_once));
             assert_eq!(started["secondFactor"], json!(false));
+        }
+    }
+
+    /// The devices a session is held against are the chain it would take:
+    /// none without hopping, none through a parent of unknown platform or
+    /// one with no ssh client, otherwise the parent's own chain and the
+    /// parent; and wherever a chain is named, the hop to the next device
+    /// can be spelled, so the session takes exactly that chain.
+    #[test]
+    fn a_session_is_held_against_the_chain_it_takes() {
+        use corelens_collect::run::ViaHop;
+        use std::collections::HashMap;
+        let hop = |host: &str| ViaHop {
+            host: host.into(),
+            port: 22,
+            known_host_key: None,
+            hop_command: "ssh x".into(),
+        };
+        let found_by: HashMap<String, String> = [
+            ("leaf".to_string(), "spine".to_string()),
+            ("ap".to_string(), "wlc".to_string()),
+            ("odd".to_string(), "unknown".to_string()),
+        ]
+        .into();
+        let reached: HashMap<String, (Vec<ViaHop>, Option<String>)> = [
+            (
+                "spine".to_string(),
+                (vec![hop("edge")], Some("cisco_nxos".to_string())),
+            ),
+            (
+                "wlc".to_string(),
+                (vec![], Some("cisco_wlc_aireos".to_string())),
+            ),
+            ("unknown".to_string(), (vec![], None)),
+        ]
+        .into();
+        assert!(via_hosts(false, &found_by, &reached, "leaf").is_empty());
+        assert_eq!(
+            via_hosts(true, &found_by, &reached, "leaf"),
+            vec!["edge", "spine"]
+        );
+        assert!(
+            via_hosts(true, &found_by, &reached, "ap").is_empty(),
+            "a controller has no ssh client"
+        );
+        assert!(
+            via_hosts(true, &found_by, &reached, "odd").is_empty(),
+            "a parent of unknown platform"
+        );
+        assert!(
+            via_hosts(true, &found_by, &reached, "seed").is_empty(),
+            "a seed was found by nobody"
+        );
+        for (parent, (_, os)) in &reached {
+            let named = found_by
+                .iter()
+                .filter(|(_, p)| *p == parent)
+                .any(|(child, _)| !via_hosts(true, &found_by, &reached, child).is_empty());
+            let spelled = os
+                .as_deref()
+                .and_then(|os| corelens_collect::run::hop_command(os, "u", "next"))
+                .is_some();
+            assert_eq!(named, spelled, "{parent}: held and taken agree");
         }
     }
 
