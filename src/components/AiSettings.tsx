@@ -52,7 +52,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
   );
 }
 
-const PROVIDER_NAMES: Record<AiProviderId, string> = { anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'Ollama', snowflake: 'Snowflake Cortex', local: 'Local AI server (OpenAI-compatible)' };
+const PROVIDER_NAMES: Record<AiProviderId, string> = { anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'Ollama', snowflake: 'Snowflake Cortex', local: t('aiSettings.providerLocal') };
 
 /** The providers local only accepts while their address is this computer. */
 const LOCAL_PROVIDERS: readonly AiProviderId[] = ['ollama', 'local'];

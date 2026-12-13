@@ -2566,6 +2566,7 @@ export const en = {
   'aiSettings.unreadable': 'The AI settings could not be read from Corelens, so this part of Settings is not shown. Restart Corelens; if it stays, the app log says why.',
   'aiSettings.pasteKey': 'Paste key from the clipboard',
   'aiSettings.forgetKey': 'Forget key',
+  'aiSettings.providerLocal': 'Local AI server (OpenAI-compatible)',
   'aiSettings.localServerHint': 'Any AI program on this computer that speaks OpenAI\u2019s Chat Completions: LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1), llama.cpp, mlx_lm and the like. Press Refresh models to list what it has loaded. The model must be able to call tools.',
   'aiSettings.localKeyHint': 'Most local servers need no key. If yours asks for one, copy it and press Paste.',
   'aiSettings.keyHint': 'Copy the API key, then press Paste. Corelens reads it from the clipboard, keeps it in the system keychain and empties the clipboard; it never appears on this page, in a log or in an export.',
