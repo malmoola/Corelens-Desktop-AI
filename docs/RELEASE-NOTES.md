@@ -2,6 +2,34 @@
 
 Newest first.
 
+## 2.26.1 — 2026-12-13
+
+Ask AI with an AI program on your own computer, and safer changes from the chat.
+
+**New**
+- **Local AI server (OpenAI-compatible)** as a provider: LM Studio, Ollama's
+  OpenAI address, llama.cpp, mlx_lm and the like, chosen by address rather than
+  by make. Refresh models lists what the server has loaded; no key is needed
+  (one can be kept if the server asks for it).
+- **Local only accepts a local AI server** whose address is this computer, as
+  it accepts Ollama there. Any other address is still refused.
+- **Documents tips** in Settings → AI → Documents: which files are read, which
+  are fastest and most exact, how a runbook is laid out, and how to ask for them.
+
+**Changed**
+- The chat reads a device's model and version and searches your documents for
+  the syntax before proposing configuration, keeps to the scope you set, and
+  warns before `aaa new-model`.
+- After a push fails, the chat may propose a corrected change, but never a line
+  the device already refused in that answer; after three failed pushes in one
+  answer it stops and explains.
+
+**Fixed**
+- A change that creates a block such as `radius server`, `tacacs server`,
+  `service-template` or an interface `template` is checked inside its block,
+  and is taken back with `no <block>` rather than line by line, which IOS
+  refused. A key the device shows encrypted (`key 7 …`) counts as taken.
+
 ## 2.26.0 — 2026-12-11
 
 Fixes and requests from daily use: racks, links, the legend and exports,

@@ -73,7 +73,7 @@ pub fn price(provider: &str, model: &str, prompt_tokens: u64) -> Option<Price> {
 /// price is not known. `input_tokens` is every prompt token, cache reads
 /// and writes included.
 pub fn cost_micros(provider: &str, model: &str, u: &Usage) -> Option<u64> {
-    if provider == "ollama" {
+    if provider == "ollama" || provider == "local" {
         return Some(0);
     }
     let price = price(provider, model, u.input_tokens)?;

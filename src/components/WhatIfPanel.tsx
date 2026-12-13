@@ -53,7 +53,7 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
   useEffect(() => {
     void ipc
       .aiSettings()
-      .then((s) => setAiReady(!!s && s.chatEnabled && s.agreed === true && (s.provider === 'ollama' || s.keys[s.provider] === true)))
+      .then((s) => setAiReady(!!s && s.chatEnabled && s.agreed === true && (s.provider === 'ollama' || s.provider === 'local' || s.keys[s.provider] === true)))
       .catch(() => setAiReady(false));
   }, [projectId]);
 

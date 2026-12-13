@@ -1181,7 +1181,7 @@ fn local_only_row(
 ) -> Option<audit::Entry> {
     let on = after.local_only.on();
     let effect = if on {
-        "the chat uses Ollama on this computer only, and the AI bridge is off and refuses every call."
+        "the chat uses Ollama or a local AI server on this computer only, and the AI bridge is off and refuses every call."
     } else {
         "the chat may use the provider chosen, and the AI bridge follows its own switch again."
     };
@@ -1192,7 +1192,7 @@ fn local_only_row(
             let result = match (after.local_only.app, on) {
                 (true, _) => format!("Local only turned on for every workspace: {effect}"),
                 (false, false) => format!("Local only turned off for every workspace: {effect}"),
-                (false, true) => "Local only turned off for every workspace; the open project's workspace keeps it on, so the chat still uses Ollama on this computer only and the AI bridge stays off.".to_string(),
+                (false, true) => "Local only turned off for every workspace; the open project's workspace keeps it on, so the chat still uses Ollama or a local AI server on this computer only and the AI bridge stays off.".to_string(),
             };
             (None, turned, result)
         }

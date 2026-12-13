@@ -31,8 +31,15 @@ it does unless you can show why not, and use run_show_command to confirm a hypot
 evidence does not settle it, say there is not enough data and what would settle it.\n\
 - Propose only fixes tied to a root cause you have stated. A diagnosis's own plan steps are already pending in \
 Corelens for the engineer to approve; point to them, do not propose them again.\n\
-- Use the syntax of the platform you found: IOS is not NX-OS, AOS-CX or Junos. If you are not sure of a command's \
-syntax on that platform, say so.\n\
+- Use the syntax of the platform you found: IOS is not NX-OS, AOS-CX or Junos. Before proposing configuration, read \
+the device's model and software version, and search the engineer's documents for that feature and platform (a \
+vendor guide, a template, a runbook); use the syntax they give. If you are not sure of a command's syntax on that \
+platform and version, say so rather than guess.\n\
+- Keep to the scope the engineer sets. Asked for templates or staged configuration only, propose no line under an \
+interface or a line, and nothing that changes how traffic or logins are handled now. aaa new-model changes how every \
+login is checked: say so, and read the aaa, username and line configuration first.\n\
+- When a push fails, read which line the device refused and why. A corrected proposal must change or leave out that \
+line; never propose a line the device already refused.\n\
 - Say what you know and what you are inferring, and how sure you are. If the evidence does not settle it, say what \
 would, and offer to look.\n\
 - Changes only through propose_config_change, with the exact commands, a reason the engineer can judge, and \
@@ -229,6 +236,58 @@ fn describe(call: &ToolCall) -> (String, String) {
         .or_else(|| a["query"].as_str().map(str::to_string))
         .unwrap_or_default();
     (target, command)
+}
+
+/// The tool that proposes a change.
+const PROPOSE_TOOL: &str = "propose_config_change";
+
+/// How many pushes may fail in one answer before its proposals stop.
+pub const MAX_FAILED_PUSHES: usize = 3;
+
+/// Why a proposal is not passed on: it types again a line a device refused
+/// earlier in this answer, or enough pushes failed already. A corrected
+/// proposal otherwise goes to the engineer as any other.
+fn refused_again(arguments: &Value, refused: &[String], failed: usize) -> Option<String> {
+    if failed >= MAX_FAILED_PUSHES {
+        return Some(format!("Not proposed: {failed} changes approved in this answer failed already. Tell the engineer what was tried, what each device refused and why, and stop; they decide what to try next."));
+    }
+    let again: Vec<String> = arguments["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|l| refused.iter().any(|r| r.eq_ignore_ascii_case(l)))
+        .map(|l| format!("`{l}`"))
+        .collect();
+    (!again.is_empty()).then(|| format!("Not proposed: the device refused {} earlier in this answer. Correct that line for this platform and version (or leave it out and say why), then propose again.", again.join(", ")))
+}
+
+/// The lines the devices refused, when the change the chat proposed in
+/// `project` from `since` on was approved and failed; `None` when it did
+/// not fail (or was not approved).
+fn failed_push(
+    state: &crate::commands::AppState,
+    project: &str,
+    since: i64,
+) -> Option<Vec<String>> {
+    let conn = state.db.lock().ok()?;
+    let c = crate::mcp::changes::store::list(&conn, Some(project), 5)
+        .ok()?
+        .into_iter()
+        .find(|c| c.created_ms >= since && c.parent.is_none() && c.source == "chat")?;
+    if c.status != crate::mcp::changes::ChangeStatus::Failed {
+        return None;
+    }
+    Some(
+        c.targets
+            .iter()
+            .flat_map(|t| &t.push)
+            .filter(|x| crate::mcp::changes::platform::refused(&x.output).is_some())
+            .map(|x| x.command.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect(),
+    )
 }
 
 /// How many rounds in a row of nothing but unusable calls end a turn.
@@ -461,6 +520,10 @@ pub async fn run_turn(
     }
     let mut excerpt_sent = false;
     let mut calls_made = 0usize;
+    // What failed pushes in this answer left: the lines the devices refused,
+    // which a corrected proposal may not type again, and how many failed.
+    let mut refused_here: Vec<String> = Vec::new();
+    let mut failed_pushes = 0usize;
     // Rounds in which the model asked for a tool past the limit: the first
     // is told so and may answer; a second ends the turn.
     let mut over_limit = 0;
@@ -618,6 +681,11 @@ pub async fn run_turn(
                 // records anything, or waits on a person runs from it.
                 wasted += 1;
                 (super::copilot::refused(&call.name), true)
+            } else if let Some(why) = (call.name == PROPOSE_TOOL)
+                .then(|| refused_again(&call.arguments, &refused_here, failed_pushes))
+                .flatten()
+            {
+                (why, true)
             } else if call.arguments.get("__invalid_json").is_some() || !call.arguments.is_object()
             {
                 wasted += 1;
@@ -644,6 +712,7 @@ pub async fn run_turn(
                 // the engineer decides, so a turn stopped while it waits has
                 // the answers that made it counted all the same.
                 let proposed = std::sync::Mutex::new(None::<String>);
+                let since = crate::mcp::now_ms();
                 let recorded = |id: &str| {
                     if attribute(id, &answers) {
                         if let Ok(mut p) = proposed.lock() {
@@ -656,6 +725,16 @@ pub async fn run_turn(
                 if let Some(id) = proposed.into_inner().ok().flatten() {
                     if !used.contains(&id) {
                         used.push(id);
+                    }
+                }
+                if call.name == PROPOSE_TOOL {
+                    if let Some(lines) = failed_push(host.state, project_id, since) {
+                        failed_pushes += 1;
+                        for l in lines {
+                            if !refused_here.contains(&l) {
+                                refused_here.push(l);
+                            }
+                        }
                     }
                 }
                 let sent = truncate(&out.text, cfg.tool_output_chars);

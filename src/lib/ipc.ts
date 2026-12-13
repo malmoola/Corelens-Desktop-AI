@@ -1127,7 +1127,7 @@ export function investigationsView(v: Partial<InvestigationsView> | null | undef
 
 /** The in-app chat (`src-tauri/src/ai`). The page never sees a key or a
  *  request; only text, settings and whether a key is kept. */
-export type AiProviderId = 'anthropic' | 'openai' | 'ollama' | 'snowflake';
+export type AiProviderId = 'anthropic' | 'openai' | 'ollama' | 'snowflake' | 'local';
 /** A runbook Part, as the chat panel lists it: how many steps, how many
  *  done or skipped, how many failed, and the next one. */
 export interface RunbookPartDto {
@@ -1184,7 +1184,7 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
 
 export interface AiSettingsDto {
   chatEnabled: boolean;
-  /** Questions go only to Ollama on this computer: this computer's switch or the open project's workspace's is on. */
+  /** Questions go only to Ollama or a local AI server on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
   /** This computer's own local-only switch, which holds in every workspace. */
   localOnlyApp?: boolean;
@@ -1195,6 +1195,9 @@ export interface AiSettingsDto {
   openaiBaseUrl: string;
   openaiStyle: 'responses' | 'chat';
   ollamaBaseUrl: string;
+  /** The address of an OpenAI-compatible server on this computer or elsewhere,
+   *  for the `local` provider. Absent from a backend older than it. */
+  localBaseUrl?: string;
   /** The Snowflake account identifier as typed; empty until one is. */
   snowflakeAccount?: string;
   /** The Anthropic workspace a key scoped to the organization names,

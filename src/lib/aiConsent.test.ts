@@ -53,7 +53,7 @@ describe('what the page tells Rust its question named', () => {
   // to be the very text Rust keeps for the same settings.
   const file = fileURLToPath(new URL('../../src-tauri/fixtures/ai-agreement-cases.json', import.meta.url));
   const { cases } = JSON.parse(readText(file)) as {
-    cases: { provider: AiProviderId; openaiBaseUrl: string; ollamaBaseUrl: string; snowflakeAccount: string; kept: string }[];
+    cases: { provider: AiProviderId; openaiBaseUrl: string; ollamaBaseUrl: string; localBaseUrl?: string; snowflakeAccount: string; kept: string }[];
   };
 
   it('is the provider and where its requests go, as Rust keeps it', () => {
