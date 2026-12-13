@@ -2513,7 +2513,7 @@ are all held to it.
 **Local AI server (OpenAI-compatible)** under **AI providers** is any AI
 program on this computer that speaks OpenAI's Chat Completions: LM Studio
 (`http://localhost:1234/v1`), Ollama's own OpenAI address
-(`http://localhost:11434/v1`), llama.cpp, mlx_lm and the like. Type its
+(`http://localhost:11434/v1`), llama-server, mlx_lm and the like. Type its
 address in **Base URL**, press **Refresh models** and choose the model it has
 loaded; the model must be able to call tools. No key is needed; if the server
 asks for one, copy it and press **Paste key from the clipboard**. Corelens
