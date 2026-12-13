@@ -820,6 +820,45 @@ async fn a_change_proposed_in_the_chat_waits_for_the_same_approval_and_says_who_
     );
 }
 
+/// After a push failed, the chat may propose a corrected change, but not
+/// one that types again a line the device refused in this answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_failed_push_a_line_the_device_refused_is_not_proposed_again() {
+    let desk = desk().await;
+    desk.dev.refuse("REFUSED-LINE");
+    let input = json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description REFUSED-LINE"], "reason": "label it" });
+    let fixed = json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description FIXED-LINE"], "reason": "label it" });
+    let mut replies = anthropic_replies("propose_config_change", input.clone());
+    let again = replies[0].clone();
+    let corrected = anthropic_replies("propose_config_change", fixed).remove(0);
+    replies.insert(1, again);
+    replies.insert(2, corrected);
+    let fake = fake_provider("text/event-stream", replies).await;
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
+    p.base = fake.base.clone();
+    desk.turn(&p, "label the spare port", 15).await.unwrap();
+    let changes = store::list(&desk.state.db.lock().unwrap(), None, 10).unwrap();
+    let proposed: Vec<_> = changes.iter().filter(|c| c.parent.is_none()).collect();
+    assert_eq!(
+        proposed.len(),
+        2,
+        "the failed one and the corrected one, not the refused line again: {changes:?}"
+    );
+    assert!(proposed.iter().any(|c| c.targets[0]
+        .commands
+        .iter()
+        .any(|l| l.contains("FIXED-LINE"))));
+    assert!(desk.dev.running().iter().any(|l| l.contains("FIXED-LINE")));
+    let events = desk.events.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| matches!(e, ChatEvent::ToolResult { is_error: true, text, .. } if text.contains("refused `description REFUSED-LINE` earlier in this answer"))),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn nothing_is_built_while_the_chat_is_off() {
     let mut s = super::settings_from(&Default::default(), Default::default());
@@ -997,6 +1036,9 @@ fn the_page_and_the_backend_keep_an_agreement_as_the_same_text() {
         ];
         if !text("snowflakeAccount").is_empty() {
             pairs.push(("aiSnowflakeAccount", text("snowflakeAccount")));
+        }
+        if let Some(local) = c["localBaseUrl"].as_str() {
+            pairs.push(("aiLocalBaseUrl", local.to_string()));
         }
         let settings = super::settings_from(
             &pairs
@@ -1549,6 +1591,105 @@ fn local_only_sends_only_to_ollama_on_this_computer() {
     assert!(
         super::build(&s, "ollama").is_ok(),
         "off: any Ollama the person set"
+    );
+}
+
+/// Local only accepts a local AI server of any make while its address is
+/// this computer, and refuses it, like any other provider, elsewhere.
+#[test]
+fn local_only_accepts_a_local_ai_server_on_this_computer() {
+    let mut s = super::settings_from(
+        &kept(&[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "local"),
+        ]),
+        Default::default(),
+    );
+    assert_eq!(s.provider, "local", "a local server chosen stays chosen");
+    assert_eq!(s.local_base_url, super::LOCAL_DEFAULT_BASE);
+    for (url, here) in [
+        ("http://localhost:1234/v1", true),
+        ("http://127.0.0.1:8080/v1", true),
+        ("http://[::1]:1234/v1", true),
+        ("http://192.0.2.10:1234/v1", false),
+        ("https://api.openai.com/v1", false),
+        ("http://localhost.example.invalid/v1", false),
+    ] {
+        s.local_base_url = url.into();
+        assert_eq!(super::not_local(&s, "local").is_none(), here, "{url}");
+    }
+    s.local_base_url = "http://localhost:1234/v1".into();
+    for p in ["anthropic", "openai", "snowflake"] {
+        let why = super::not_local(&s, p).unwrap();
+        assert!(why.contains("Nothing was sent"), "{p}: {why}");
+    }
+    // Any other stored provider still runs on Ollama under local only.
+    let other = super::settings_from(
+        &kept(&[("aiLocalOnly", "1"), ("aiProvider", "openai")]),
+        Default::default(),
+    );
+    assert_eq!(other.provider, "ollama");
+}
+
+/// Turning local only on keeps a local AI server chosen and brings its
+/// address back to this computer; while it is on, its address cannot be
+/// set elsewhere.
+#[test]
+fn local_only_switched_on_keeps_a_local_ai_server_on_this_computer() {
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    super::set_setting(&state, "aiProvider".into(), Some("local".into())).unwrap();
+    super::set_setting(
+        &state,
+        "aiLocalBaseUrl".into(),
+        Some("http://192.0.2.10:1234/v1".into()),
+    )
+    .unwrap();
+    let s = super::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
+    assert!(
+        s.local_only && s.provider == "local" && s.local_base_url == super::LOCAL_DEFAULT_BASE,
+        "{} {}",
+        s.provider,
+        s.local_base_url
+    );
+    assert!(super::set_setting(
+        &state,
+        "aiLocalBaseUrl".into(),
+        Some("http://192.0.2.10:1234/v1".into())
+    )
+    .unwrap_err()
+    .contains("this computer"));
+    assert!(super::set_setting(
+        &state,
+        "aiLocalBaseUrl".into(),
+        Some("http://127.0.0.1:8080/v1".into())
+    )
+    .is_ok());
+    assert!(super::set_setting(&state, "aiProvider".into(), Some("ollama".into())).is_ok());
+    assert!(super::set_setting(&state, "aiProvider".into(), Some("local".into())).is_ok());
+    assert!(
+        super::set_setting(&state, "aiProvider".into(), Some("openai".into()))
+            .unwrap_err()
+            .contains("Local only")
+    );
+}
+
+/// A local server may take a short key or none; OpenAI's keeps its shape.
+#[test]
+fn a_local_server_takes_any_key_or_none() {
+    assert!(super::keys::check("local", "lm").is_ok());
+    assert!(super::keys::check("local", "two words").is_err());
+    assert!(super::keys::check("openai", "lm-studio").is_err());
+    let none = super::openai::OpenAi {
+        key: Default::default(),
+        model: "m".into(),
+        base: "http://localhost:1234/v1".into(),
+        style: super::openai::Style::Chat,
+    };
+    assert!(none.headers().is_empty(), "no key, no authorization header");
+    assert_eq!(
+        super::pricing::cost_micros("local", "any", &Default::default()),
+        Some(0)
     );
 }
 

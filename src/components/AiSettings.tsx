@@ -52,7 +52,10 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
   );
 }
 
-const PROVIDER_NAMES: Record<AiProviderId, string> = { anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'Ollama', snowflake: 'Snowflake Cortex' };
+const PROVIDER_NAMES: Record<AiProviderId, string> = { anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'Ollama', snowflake: 'Snowflake Cortex', local: t('aiSettings.providerLocal') };
+
+/** The providers local only accepts while their address is this computer. */
+const LOCAL_PROVIDERS: readonly AiProviderId[] = ['ollama', 'local'];
 
 /** Models offered before a list is fetched — fetching is a call to the
  *  provider, made only when Refresh models is pressed. */
@@ -61,6 +64,7 @@ const SUGGESTED: Record<AiProviderId, string[]> = {
   openai: [],
   ollama: ['qwen3', 'llama3.1', 'mistral-small3.1', 'gpt-oss'],
   snowflake: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-5', 'openai-gpt-5.4', 'openai-gpt-5'],
+  local: [],
 };
 
 type Ai = ReturnType<typeof useAiSettings>;
@@ -99,6 +103,7 @@ function ModelPicker({ provider, chosen, listed, onChoose, field }: { provider: 
         else onChoose(e.target.value);
       }}
     >
+      {!chosen.trim() && <option value="" disabled>{t('aiSettings.modelNone')}</option>}
       {choices.map((m) => (
         <option key={m.id} value={m.id}>
           {m.id}
@@ -347,6 +352,14 @@ function DocumentsSection() {
     <div data-region="ai-documents">
       <h3>{t('docs.title')}</h3>
       <p className="cv-help">{t('docs.intro')}</p>
+      <details className="cv-docs-tips" data-region="docs-tips">
+        <summary>{t('docs.tips.title')}</summary>
+        <ul className="cv-help">
+          {(['where', 'kinds', 'best', 'pdf', 'runbook', 'ask'] as const).map((k) => (
+            <li key={k}>{t(`docs.tips.${k}`)}</li>
+          ))}
+        </ul>
+      </details>
       {row('project', t('docs.project'), t('docs.projectHint'), status?.folders.project, !projectId)}
       {row('library', t('docs.library'), t('docs.libraryHint'), status?.folders.library, !projectId)}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
@@ -440,7 +453,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
           <span>{t('aiSettings.provider')}</span>
           <select className="cv-input" data-field="ai-provider" value={p} onChange={(e) => void choose(e.target.value as AiProviderId)}>
             {(Object.keys(PROVIDER_NAMES) as AiProviderId[]).map((id) => (
-              <option key={id} value={id} disabled={!!settings.localOnly && id !== 'ollama'}>{PROVIDER_NAMES[id]}</option>
+              <option key={id} value={id} disabled={!!settings.localOnly && !LOCAL_PROVIDERS.includes(id)}>{PROVIDER_NAMES[id]}</option>
             ))}
           </select>
         </label>
@@ -470,8 +483,8 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
   if (!settings) return null;
   const shown = picked ?? settings.provider;
   const optionLabel = (p: AiProviderId) =>
-    p === 'ollama'
-      ? t(isThisComputer(settings.ollamaBaseUrl) ? 'aiSettings.optLocal' : 'aiSettings.optAway', { name: PROVIDER_NAMES[p] })
+    p === 'ollama' || p === 'local'
+      ? t(isThisComputer((p === 'ollama' ? settings.ollamaBaseUrl : settings.localBaseUrl) ?? '') ? 'aiSettings.optLocal' : 'aiSettings.optAway', { name: PROVIDER_NAMES[p] })
       : t(settings.keys[p] ? 'aiSettings.optKeyKept' : 'aiSettings.optNoKey', { name: PROVIDER_NAMES[p] });
   const run = async (f: () => Promise<void>) => {
     setProblem(null);
@@ -501,7 +514,7 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
             )}
           </div>
         )}
-        {p !== 'ollama' && <p className="cv-help">{t(p === 'snowflake' ? 'aiSettings.snowflakeKeyHint' : 'aiSettings.keyHint')}</p>}
+        {p !== 'ollama' && <p className="cv-help">{t(p === 'snowflake' ? 'aiSettings.snowflakeKeyHint' : p === 'local' ? 'aiSettings.localKeyHint' : 'aiSettings.keyHint')}</p>}
         {p === 'anthropic' && (
           <label className="cv-field">
             <span>{t('aiSettings.anthropicWorkspace')}</span>
@@ -544,6 +557,13 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
             <input className="cv-input" data-field="ai-ollama-base" defaultValue={settings.ollamaBaseUrl} onBlur={(e) => void set('aiOllamaBaseUrl', e.target.value)} />
           </label>
         )}
+        {p === 'local' && (
+          <label className="cv-field">
+            <span>{t('aiSettings.baseUrl')}</span>
+            <input className="cv-input" data-field="ai-local-base" placeholder="http://localhost:1234/v1" defaultValue={settings.localBaseUrl ?? ''} onBlur={(e) => void set('aiLocalBaseUrl', e.target.value)} />
+          </label>
+        )}
+        {p === 'local' && <p className="cv-help" data-hint="ai-local-server">{t('aiSettings.localServerHint')}</p>}
         <div className="cv-row">
           <label className="cv-field">
             <span>{t('aiSettings.model')}</span>

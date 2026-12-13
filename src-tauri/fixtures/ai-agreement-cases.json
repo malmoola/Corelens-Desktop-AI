@@ -8,6 +8,8 @@
     { "provider": "ollama", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "ollama http://localhost:11434" },
     { "provider": "ollama", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://192.0.2.10:11434", "snowflakeAccount": "", "kept": "ollama http://192.0.2.10:11434" },
     { "provider": "snowflake", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "myorg-myaccount", "kept": "snowflake myorg-myaccount" },
-    { "provider": "snowflake", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "snowflake " }
+    { "provider": "snowflake", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "snowflake " },
+    { "provider": "local", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "localBaseUrl": "http://localhost:1234/v1", "snowflakeAccount": "", "kept": "local http://localhost:1234/v1" },
+    { "provider": "local", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "localBaseUrl": "http://192.0.2.10:8080/v1", "snowflakeAccount": "", "kept": "local http://192.0.2.10:8080/v1" }
   ]
 }

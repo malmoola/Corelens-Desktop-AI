@@ -25,7 +25,9 @@
   on your local network.
 - **AI is optional.** Everything else works without it. To use the chat you
   need an account with Anthropic, OpenAI (or a compatible server) or
-  Snowflake, or Ollama on this computer with a model that can call tools.
+  Snowflake, or an AI program on this computer (Ollama, LM Studio or any
+  server that speaks OpenAI's Chat Completions) with a model that can call
+  tools.
 
 There is no account to make. Without a licence file Corelens runs as a
 14-day trial (see *The licence*).
@@ -134,7 +136,7 @@ earlier.
 **Its switches.** A workspace has two switches of its own, which hold for
 every project in it. Open one of its projects and go to **Settings** →
 **AI in this project**, where the part headed with the workspace's name
-shows **Local only for this workspace: questions go only to Ollama on this computer**
+shows **Local only for this workspace: questions go only to Ollama or a local AI server on this computer**
 and **Let assistants use Corelens in this workspace**. The same two
 switches for every workspace are listed on the start screen under
 **Settings** → **AI** → **Each workspace**. Each combines with this
@@ -2493,17 +2495,30 @@ conversation's total is shown only when every answer in it was priced.
 
 ## Local only
 
-Tick **Local only for every workspace: questions go only to Ollama on this computer**, under
+Tick **Local only for every workspace: questions go only to Ollama or a local AI server on this computer**, under
 **AI chat in Corelens**, and while it is on Corelens sends no question to
-Anthropic, OpenAI or Snowflake, nor to an Ollama at another address,
-whatever else is set. The chat, the model lists and Test connection are all
-held to it.
+Anthropic, OpenAI or Snowflake, nor to Ollama or an AI server at another
+address, whatever else is set. The chat, the model lists and Test connection
+are all held to it.
 
-- Ticking it moves the chat to Ollama, and moves Ollama's address back to
-  this computer where it was set to another machine. As with any change of
-  provider, the first question after it asks before it is sent.
-- While it is on, no other provider can be chosen, and Ollama's address
-  cannot be set to another machine.
+- Ticking it keeps **Local AI server (OpenAI-compatible)** if that is the
+  provider chosen, and otherwise moves the chat to Ollama; either address is
+  moved back to this computer where it was set to another machine. As with
+  any change of provider, the first question after it asks before it is sent.
+- While it is on, only Ollama and the local AI server can be chosen, and
+  neither address can be set to another machine.
+
+### A local AI server
+
+**Local AI server (OpenAI-compatible)** under **AI providers** is any AI
+program on this computer that speaks OpenAI's Chat Completions: LM Studio
+(`http://localhost:1234/v1`), Ollama's own OpenAI address
+(`http://localhost:11434/v1`), llama-server, mlx_lm and the like. Type its
+address in **Base URL**, press **Refresh models** and choose the model it has
+loaded; the model must be able to call tools. No key is needed; if the server
+asks for one, copy it and press **Paste key from the clipboard**. Corelens
+tells it apart by address, not by make, so local only accepts it whenever the
+address is this computer.
 - It also turns the AI bridge off. The bridge stops listening,
   **Let AI assistants use Corelens** cannot be turned on, and an assistant that
   calls Corelens is refused with the reason and how to turn local only off.

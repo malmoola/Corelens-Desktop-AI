@@ -262,6 +262,15 @@ pub fn opens_block_in(dialect: Dialect, line: &str) -> bool {
         "redundancy",
         "ip dhcp pool ",
         "event manager applet ",
+        // AAA servers and the identity-based networking blocks.
+        "radius server ",
+        "tacacs server ",
+        "ldap server ",
+        "aaa server radius dynamic-author",
+        "service-template ",
+        "parameter-map ",
+        "template ",
+        "dot1x credentials ",
     ];
     !l.starts_with("no ") && OPENERS.iter().any(|o| l.starts_with(o) || l == o.trim_end())
         // `vlan 10` opens a block; `vlan internal allocation …` does not.
@@ -1006,6 +1015,7 @@ pub fn took_effect_in(
                 scope.iter().any(|l| l.eq_ignore_ascii_case(line))
                     || (unprinted_default(line) && !scope.iter().any(|l| key_of(l) == key_of(line)))
                     || (dialect == Dialect::Asa && shown_masked(&scope, line))
+                    || shown_encrypted(&scope, line)
             }
         };
         if !ok {
@@ -1463,6 +1473,40 @@ fn apply_ace(lines: &mut Vec<Node>, ace: &Ace, remove: bool) {
 /// Whether a line set in `scope` is how ASA shows `typed` once set: the
 /// same words up to where the device prints the mask in place of the
 /// value.
+/// Whether a secret typed in clear is held in a form the device prints
+/// instead: `key X` shown as `key 7 0822…` (or `key 0 X`), and the same for
+/// `password` and `secret`. What it was set to cannot be compared; that it
+/// is set can.
+fn shown_encrypted(scope: &[String], typed: &str) -> bool {
+    let t: Vec<&str> = typed.split_whitespace().collect();
+    let Some(at) = t.iter().position(|w| {
+        matches!(
+            w.to_ascii_lowercase().as_str(),
+            "key" | "password" | "secret"
+        )
+    }) else {
+        return false;
+    };
+    // One value after the word, not one already carrying its type.
+    if t.len() != at + 2 || (t[at + 1].len() == 1 && t[at + 1].chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    scope.iter().any(|s| {
+        let w: Vec<&str> = s.split_whitespace().collect();
+        w.len() == at + 3
+            && w[..=at]
+                .iter()
+                .zip(&t[..=at])
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            && match w[at + 1] {
+                "0" => w[at + 2] == t[at + 1],
+                "5" | "6" | "7" | "8" | "9" => true,
+                _ => false,
+            }
+    })
+}
+
 fn shown_masked(scope: &[String], typed: &str) -> bool {
     let t: Vec<&str> = typed.split_whitespace().collect();
     scope.iter().any(|s| {
@@ -1799,6 +1843,50 @@ mod tests {
         assert_eq!(
             but.lines[0].children[1].text,
             "switchport trunk allowed vlan 1-19,21-4094"
+        );
+    }
+
+    // `radius server X` opens a block on IOS: its lines were looked for at
+    // the top level, so a change that took was called missing, and its
+    // reverse typed `no address …` where the device refuses it.
+    #[test]
+    fn a_radius_server_block_is_judged_and_taken_back_as_a_block() {
+        let before = parse(RUNNING);
+        let typed = lines(&[
+            "aaa new-model",
+            "radius server AAA-TEST-1",
+            "address ipv4 192.0.2.50 auth-port 1812 acct-port 1813",
+            "key EXAMPLE-NOT-A-SECRET",
+            "timeout 10",
+        ]);
+        // How IOS prints it with password encryption on.
+        let after = parse(&RUNNING.replace(
+            "ip default-gateway",
+            "aaa new-model\nradius server AAA-TEST-1\n address ipv4 192.0.2.50 auth-port 1812 acct-port 1813\n timeout 10\n key 7 0000FIXTURE0000\nip default-gateway",
+        ));
+        assert_eq!(
+            took_effect_in(Dialect::Cisco, &before, &after, &typed),
+            Ok(())
+        );
+        let predicted = apply_in(Dialect::Cisco, &before, &typed);
+        let back = reverse_in(Dialect::Cisco, &before, &predicted).unwrap();
+        assert!(
+            back.contains(&"no radius server AAA-TEST-1".to_string()),
+            "{back:?}"
+        );
+        assert!(back.contains(&"no aaa new-model".to_string()), "{back:?}");
+        assert!(
+            !back.iter().any(|l| l.trim().starts_with("no address")),
+            "{back:?}"
+        );
+        // A key the device does not hold is still missing.
+        let no_key = parse(&RUNNING.replace(
+            "ip default-gateway",
+            "aaa new-model\nradius server AAA-TEST-1\n address ipv4 192.0.2.50 auth-port 1812 acct-port 1813\n timeout 10\nip default-gateway",
+        ));
+        assert_eq!(
+            took_effect_in(Dialect::Cisco, &before, &no_key, &typed).unwrap_err(),
+            ["radius server AAA-TEST-1 / key EXAMPLE-NOT-A-SECRET"]
         );
     }
 

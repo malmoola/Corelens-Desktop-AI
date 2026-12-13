@@ -94,7 +94,7 @@ describe('asking before a question goes to an AI provider', () => {
   it('calls Ollama this computer only while its address is', () => {
     expect(en['aiSettings.optLocal']).toMatch(/on this computer/);
     expect(en['aiSettings.optAway']).toMatch(/on another machine/);
-    expect(component('AiSettings.tsx')).toContain("isThisComputer(settings.ollamaBaseUrl) ? 'aiSettings.optLocal' : 'aiSettings.optAway'");
+    expect(component('AiSettings.tsx')).toContain("isThisComputer((p === 'ollama' ? settings.ollamaBaseUrl : settings.localBaseUrl) ?? '') ? 'aiSettings.optLocal' : 'aiSettings.optAway'");
     expect(read('docs/MCP.md')).not.toMatch(/Let Claude use Corelens/);
   });
 

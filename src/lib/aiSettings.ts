@@ -7,7 +7,7 @@
 import { t } from '../i18n';
 import type { AiProviderId, AiSettingsDto } from './ipc';
 
-const PROVIDERS: readonly AiProviderId[] = ['anthropic', 'openai', 'ollama', 'snowflake'];
+const PROVIDERS: readonly AiProviderId[] = ['anthropic', 'openai', 'ollama', 'snowflake', 'local'];
 /** Every backend since the chat began sends these; Snowflake came later. */
 const ALWAYS: readonly AiProviderId[] = ['anthropic', 'openai', 'ollama'];
 
@@ -41,13 +41,17 @@ function onThisComputer(url: string): boolean {
 /**
  * Whether a panel may offer to hand something to the chat: the chat is on,
  * the person agreed to what is chosen now, the provider can answer (Ollama,
- * or a key is kept), and, while local only is on, the questions would go to
- * Ollama on this computer and nowhere else. The backend refuses the rest
+ * a local AI server with a model chosen, or a key is kept), and, while local
+ * only is on, the questions would go to Ollama or a local AI server on this
+ * computer and nowhere else. The backend refuses the rest
  * again when the question is sent; this keeps the offer from being made.
  */
 export function chatReady(s: AiSettingsDto | null): boolean {
   if (!s || !s.chatEnabled || s.agreed !== true) return false;
-  if (s.provider !== 'ollama' && s.keys[s.provider] !== true) return false;
-  if (s.localOnly && !(s.provider === 'ollama' && onThisComputer(s.ollamaBaseUrl))) return false;
+  // Ollama and a local AI server answer without a key.
+  if (s.provider !== 'ollama' && s.provider !== 'local' && s.keys[s.provider] !== true) return false;
+  if (s.provider === 'local' && !(s.models.local ?? '').trim()) return false;
+  const address = s.provider === 'ollama' ? s.ollamaBaseUrl : s.provider === 'local' ? (s.localBaseUrl ?? '') : null;
+  if (s.localOnly && !(address !== null && onThisComputer(address))) return false;
   return true;
 }

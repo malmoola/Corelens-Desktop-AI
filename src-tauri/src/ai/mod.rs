@@ -41,10 +41,19 @@ type CmdResult<T> = Result<T, String>;
 
 pub const EVENT: &str = "corelens://ai-chat";
 
-pub const PROVIDERS: &[&str] = &["anthropic", "openai", "ollama", "snowflake"];
+pub const PROVIDERS: &[&str] = &["anthropic", "openai", "ollama", "snowflake", "local"];
 
-/// The providers that take a key (Snowflake's is a programmatic access token).
-pub const KEYED: &[&str] = &["anthropic", "openai", "snowflake"];
+/// The providers local only accepts, while their address is this computer:
+/// Ollama, and any server that speaks OpenAI's Chat Completions (LM Studio,
+/// llama.cpp, mlx_lm and the like), told apart by address, not by make.
+pub const LOCAL_PROVIDERS: &[&str] = &["ollama", "local"];
+
+/// Where a local server is looked for until another address is typed.
+pub const LOCAL_DEFAULT_BASE: &str = "http://localhost:1234/v1";
+
+/// The providers that take a key (Snowflake's is a programmatic access token;
+/// a local server's is optional).
+pub const KEYED: &[&str] = &["anthropic", "openai", "snowflake", "local"];
 
 /// The settings the page may change, and only these.
 pub(crate) const KEYS: &[&str] = &[
@@ -56,12 +65,14 @@ pub(crate) const KEYS: &[&str] = &[
     "aiModel.openai",
     "aiModel.ollama",
     "aiModel.snowflake",
+    "aiModel.local",
     "aiSnowflakeAccount",
     "aiAnthropicWorkspace",
     "aiSnowflakeLibrary",
     "aiOpenAiBaseUrl",
     "aiOpenAiStyle",
     "aiOllamaBaseUrl",
+    "aiLocalBaseUrl",
     transcript::RETENTION_SETTING,
     crate::mcp::audit::RETENTION_SETTING,
     crate::mcp::changes::TIMEOUT_SETTING,
@@ -195,6 +206,8 @@ pub struct AiSettings {
     pub openai_base_url: String,
     pub openai_style: String,
     pub ollama_base_url: String,
+    /// The address of an OpenAI-compatible server, for the `local` provider.
+    pub local_base_url: String,
     /// The Snowflake account identifier as typed; empty until one is.
     pub snowflake_account: String,
     /// The Anthropic workspace a key scoped to the organization names;
@@ -224,6 +237,7 @@ pub(crate) fn provider_name(id: &str) -> &'static str {
         "openai" => "OpenAI",
         "ollama" => "Ollama",
         "snowflake" => "Snowflake Cortex",
+        "local" => "the local AI server",
         _ => "that provider",
     }
 }
@@ -235,6 +249,7 @@ pub(crate) fn agreement(s: &AiSettings) -> String {
     match s.provider.as_str() {
         "openai" => format!("openai {}", s.openai_base_url),
         "ollama" => format!("ollama {}", s.ollama_base_url),
+        "local" => format!("local {}", s.local_base_url),
         "snowflake" => format!("snowflake {}", s.snowflake_account.trim()),
         other => other.to_string(),
     }
@@ -377,7 +392,13 @@ fn settings_with(
         local_only_app: local_only.app,
         local_only_workspace: local_only.workspace,
         provider: if local_only.on() {
-            "ollama".into()
+            // A local server chosen stays chosen; anything else runs on
+            // Ollama. Whether its address is this computer is `not_local`'s.
+            if s.get("aiProvider").map(String::as_str) == Some("local") {
+                "local".into()
+            } else {
+                "ollama".into()
+            }
         } else {
             s.get("aiProvider")
                 .cloned()
@@ -391,6 +412,7 @@ fn settings_with(
                     "anthropic" => "claude-opus-5-5",
                     "openai" => "gpt-6-astra",
                     "snowflake" => snowflake::DEFAULT_MODEL,
+                    "local" => "",
                     _ => "qwen3",
                 };
                 (
@@ -417,6 +439,11 @@ fn settings_with(
             .cloned()
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_else(|| ollama::DEFAULT_BASE.into()),
+        local_base_url: s
+            .get("aiLocalBaseUrl")
+            .cloned()
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| LOCAL_DEFAULT_BASE.into()),
         snowflake_account: s.get("aiSnowflakeAccount").cloned().unwrap_or_default(),
         anthropic_workspace: s.get("aiAnthropicWorkspace").cloned().unwrap_or_default(),
         snowflake_library: s.get("aiSnowflakeLibrary").cloned().unwrap_or_default(),
@@ -512,23 +539,38 @@ pub(crate) fn check_workspace(v: &str) -> Result<String, String> {
     Ok(v.to_string())
 }
 
+/// The address a local provider's requests go to; `None` for the others.
+pub fn local_address<'a>(settings: &'a AiSettings, which: &str) -> Option<&'a str> {
+    match which {
+        "ollama" => Some(&settings.ollama_base_url),
+        "local" => Some(&settings.local_base_url),
+        _ => None,
+    }
+}
+
 /// Why this provider may not be asked while local only is on: anything but
-/// Ollama, and Ollama at an address that is not this computer.
+/// Ollama or a local AI server, and either at an address that is not this
+/// computer.
 pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
     if !settings.local_only {
         return None;
     }
     let place = where_local_only(settings);
-    if which != "ollama" {
-        return Some(format!("Local only is on {place}, so nothing is sent to {}; questions go only to Ollama on this computer. Nothing was sent.", provider_name(which)));
-    }
-    if !on_this_computer(&settings.ollama_base_url) {
+    let Some(address) = local_address(settings, which) else {
+        return Some(format!("Local only is on {place}, so nothing is sent to {}; questions go only to Ollama or a local AI server on this computer. Nothing was sent.", provider_name(which)));
+    };
+    if !on_this_computer(address) {
         let off = if settings.local_only_app {
             "turn local only off"
         } else {
             "turn local only off for the workspace"
         };
-        return Some(format!("Local only is on {place}, and Ollama's address ({}) is not this computer. Set Ollama's address in Settings → AI to http://localhost:11434, or {off}. Nothing was sent.", settings.ollama_base_url));
+        let (name, here) = if which == "ollama" {
+            ("Ollama's", ollama::DEFAULT_BASE)
+        } else {
+            ("the local AI server's", LOCAL_DEFAULT_BASE)
+        };
+        return Some(format!("Local only is on {place}, and {} address ({address}) is not this computer. Set it in Settings → AI to an address on this computer, such as {here}, or {off}. Nothing was sent.", name));
     }
     None
 }
@@ -548,13 +590,13 @@ pub(crate) fn may_still_send(
     if scope.project.as_deref() != Some(project_id) {
         return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
     }
-    if scope.local_only.on() && !(provider == "ollama" && on_this_computer(url)) {
+    if scope.local_only.on() && !(LOCAL_PROVIDERS.contains(&provider) && on_this_computer(url)) {
         let place = if scope.local_only.app {
             "in Settings → AI"
         } else {
             "for the workspace of the project open"
         };
-        return Err(format!("Local only is on {place}, so the answer stopped here: nothing more is sent to {}. Ask again to have Ollama on this computer answer.", provider_name(provider)));
+        return Err(format!("Local only is on {place}, so the answer stopped here: nothing more is sent to {}. Ask again to have Ollama or a local AI server on this computer answer.", provider_name(provider)));
     }
     Ok(())
 }
@@ -608,6 +650,12 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
         "ollama" => Ok(Box::new(ollama::Ollama {
             model,
             base: settings.ollama_base_url.clone(),
+        })),
+        "local" => Ok(Box::new(openai::OpenAi {
+            key: keys::read("local")?.unwrap_or_default(),
+            model,
+            base: settings.local_base_url.clone(),
+            style: openai::Style::Chat,
         })),
         "snowflake" => {
             if settings.snowflake_account.trim().is_empty() {
@@ -668,20 +716,33 @@ pub(crate) fn set_setting(
     }
     let value = match (key.as_str(), value) {
         (_, None) => None,
-        ("aiProvider", Some(v)) if v != "ollama" && current(state).local_only => {
+        ("aiProvider", Some(v))
+            if !LOCAL_PROVIDERS.contains(&v.as_str()) && current(state).local_only =>
+        {
             let s = current(state);
             return Err(format!(
-                "Local only is on {}, so the chat can use only Ollama on this computer, not {}. {}",
+                "Local only is on {}, so the chat can use only Ollama or a local AI server on this computer, not {}. {}",
                 where_local_only(&s),
                 provider_name(&v),
                 how_to_turn_local_only_off(&s)
             ));
         }
-        ("aiOllamaBaseUrl", Some(v)) if current(state).local_only && !on_this_computer(&v) => {
-            return Err(format!("Local only is on {}, so Ollama's address must be this computer (localhost, 127.0.0.1 or ::1).", where_local_only(&current(state))));
+        ("aiOllamaBaseUrl" | "aiLocalBaseUrl", Some(v))
+            if current(state).local_only && !on_this_computer(&v) =>
+        {
+            let whose = if key == "aiOllamaBaseUrl" {
+                "Ollama's"
+            } else {
+                "the local AI server's"
+            };
+            return Err(format!("Local only is on {}, so {whose} address must be this computer (localhost, 127.0.0.1 or ::1).", where_local_only(&current(state))));
         }
-        ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl", Some(v)) if v.trim().is_empty() => None,
-        ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl", Some(v)) => Some(check_url(&v)?),
+        ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl" | "aiLocalBaseUrl", Some(v))
+            if v.trim().is_empty() =>
+        {
+            None
+        }
+        ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl" | "aiLocalBaseUrl", Some(v)) => Some(check_url(&v)?),
         ("aiSnowflakeAccount", Some(v)) if v.trim().is_empty() => None,
         ("aiSnowflakeAccount", Some(v)) => {
             snowflake::host_for(&v)?;
@@ -715,16 +776,19 @@ pub(crate) fn set_setting(
             db::set_setting(&conn, "aiChatAgreed", None).map_err(db_err)?;
             db::set_setting(&conn, AGREED_LOCAL_ONLY, None).map_err(db_err)?;
         }
-        // Local only turned on: the chat moves to Ollama, and Ollama to this
-        // computer where its address was elsewhere.
+        // Local only turned on: a local AI server on this computer stays
+        // chosen; anything else moves to Ollama. Each local address that was
+        // elsewhere goes back to this computer.
         if key == "aiLocalOnly" && value.is_some() {
-            db::set_setting(&conn, "aiProvider", Some("ollama")).map_err(db_err)?;
-            let kept = db::all_settings(&conn)
-                .map_err(db_err)?
-                .get("aiOllamaBaseUrl")
-                .cloned();
-            if kept.is_some_and(|u| !on_this_computer(&u)) {
-                db::set_setting(&conn, "aiOllamaBaseUrl", None).map_err(db_err)?;
+            let kept = db::all_settings(&conn).map_err(db_err)?;
+            let elsewhere = |k: &str| kept.get(k).is_some_and(|u| !on_this_computer(u));
+            if kept.get("aiProvider").map(String::as_str) != Some("local") {
+                db::set_setting(&conn, "aiProvider", Some("ollama")).map_err(db_err)?;
+            }
+            for k in ["aiOllamaBaseUrl", "aiLocalBaseUrl"] {
+                if elsewhere(k) {
+                    db::set_setting(&conn, k, None).map_err(db_err)?;
+                }
             }
         }
     }
@@ -777,16 +841,21 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                 })
                 .collect())
         }
-        "openai" => {
+        "openai" | "local" => {
+            let base = if which == "local" {
+                &settings.local_base_url
+            } else {
+                &settings.openai_base_url
+            };
             let o = openai::OpenAi {
-                key: keys::read("openai")?.unwrap_or_default(),
+                key: keys::read(which)?.unwrap_or_default(),
                 model: String::new(),
-                base: settings.openai_base_url.clone(),
+                base: base.clone(),
                 style: openai::Style::Responses,
             };
             let v = provider::get(
                 p.as_ref(),
-                &format!("{}/models", settings.openai_base_url.trim_end_matches('/')),
+                &format!("{}/models", base.trim_end_matches('/')),
                 &o.headers(),
             )
             .await
@@ -898,6 +967,8 @@ fn connected(
         ("snowflake", Some(m)) if m.tools == Some(false) => ProviderError::NoTools(format!("Connected, but Snowflake does not offer tool calls on {model}, which the chat needs. Choose a Claude or OpenAI model.")).to_string(),
         (_, Some(_)) => format!("Connected: {} models available, {model} among them.", models.len()),
         ("snowflake", None) => format!("Connected: {} models listed; {model} is not among them. Cross-region inference may still serve it, and the first question will say if not.", models.len()),
+        ("local", None) if model.trim().is_empty() => format!("Connected: {} models listed. Choose one of them as the model.", models.len()),
+        ("local", None) => format!("Connected: {} models listed; {model} is not among them. Press Refresh models and choose one the server has.", models.len()),
         ("openai", None) if settings.openai_base_url != openai::API => format!("Connected: {} models listed; {model} is not among them, which an OpenAI-compatible server may still accept.", models.len()),
         (_, None) => format!("Connected, but {model} is not among the {} models this account can use. Choose one of them.", models.len()),
     }
@@ -981,6 +1052,14 @@ pub(crate) fn ready(
     may_send(&settings)?;
     // Built here so a missing key or a chat that is off is said at once.
     let provider = build(&settings, &which)?;
+    if which == "local"
+        && settings
+            .models
+            .get("local")
+            .is_none_or(|m| m.trim().is_empty())
+    {
+        return Err("No model is chosen for the local AI server yet: press Refresh models in Settings → AI → AI providers and choose one.".into());
+    }
     // A copilot turn searches nothing outside Corelens.
     let library = if attachment.is_some() {
         None

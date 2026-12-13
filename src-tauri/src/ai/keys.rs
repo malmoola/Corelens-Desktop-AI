@@ -16,6 +16,7 @@ fn account(provider: &str) -> Result<&'static str, String> {
         "anthropic" => Ok("anthropic-api-key"),
         "openai" => Ok("openai-api-key"),
         "snowflake" => Ok("snowflake-access-token"),
+        "local" => Ok("local-server-key"),
         _ => Err(format!("{provider} takes no key.")),
     }
 }
@@ -57,12 +58,15 @@ pub fn check(provider: &str, text: &str) -> Result<Zeroizing<String>, String> {
     if key.is_empty() {
         return Err("The clipboard is empty: copy the API key first, then press Paste key.".into());
     }
-    if key.chars().any(char::is_whitespace) || key.len() < 20 || key.len() > 400 {
+    // A server on this computer may want a key of its own choosing, or
+    // none: any one line is taken, however short.
+    let shortest = if provider == "local" { 1 } else { 20 };
+    if key.chars().any(char::is_whitespace) || key.len() < shortest || key.len() > 400 {
         return Err("What is on the clipboard does not look like an API key (one line, no spaces). Copy the key itself.".into());
     }
     match provider {
         "anthropic" if !key.starts_with("sk-ant-") => Err("That is not an Anthropic API key (they start sk-ant-). Copy it from the Claude Console.".into()),
-        "openai" | "anthropic" | "snowflake" => Ok(Zeroizing::new(key.to_string())),
+        "openai" | "anthropic" | "snowflake" | "local" => Ok(Zeroizing::new(key.to_string())),
         _ => Err(format!("{provider} takes no key.")),
     }
 }

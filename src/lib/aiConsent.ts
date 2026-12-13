@@ -31,7 +31,7 @@ export function isThisComputer(address: string): boolean {
 }
 
 /** Where a provider's questions go, in the words the question uses. */
-export function sendsTo(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaBaseUrl' | 'snowflakeAccount'>, provider: AiProviderId): string {
+export function sendsTo(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaBaseUrl' | 'localBaseUrl' | 'snowflakeAccount'>, provider: AiProviderId): string {
   switch (provider) {
     case 'anthropic':
       return t('aiAgree.anthropic');
@@ -48,6 +48,10 @@ export function sendsTo(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaB
       return isThisComputer(settings.ollamaBaseUrl)
         ? t('aiAgree.ollamaHere', { address: settings.ollamaBaseUrl })
         : t('aiAgree.ollamaAt', { address: settings.ollamaBaseUrl });
+    case 'local': {
+      const address = settings.localBaseUrl ?? '';
+      return isThisComputer(address) ? t('aiAgree.localHere', { address }) : t('aiAgree.localAt', { address });
+    }
     case 'snowflake': {
       const account = (settings.snowflakeAccount ?? '').trim();
       return account ? t('aiAgree.snowflake', { account }) : t('aiAgree.snowflakeUnset');
@@ -62,12 +66,14 @@ export function sendsTo(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaB
  * longer names what is chosen. `src-tauri/fixtures/ai-agreement-cases.json`
  * holds the two to each other.
  */
-export function agreementFor(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaBaseUrl' | 'snowflakeAccount'>, provider: AiProviderId): string {
+export function agreementFor(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaBaseUrl' | 'localBaseUrl' | 'snowflakeAccount'>, provider: AiProviderId): string {
   switch (provider) {
     case 'openai':
       return `openai ${settings.openaiBaseUrl}`;
     case 'ollama':
       return `ollama ${settings.ollamaBaseUrl}`;
+    case 'local':
+      return `local ${settings.localBaseUrl ?? ''}`;
     case 'snowflake':
       return `snowflake ${(settings.snowflakeAccount ?? '').trim()}`;
     case 'anthropic':

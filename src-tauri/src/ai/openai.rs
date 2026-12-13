@@ -49,7 +49,10 @@ impl OpenAi {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        if host.ends_with(".azure.com") || host.ends_with(".azure.us") {
+        if self.key.is_empty() {
+            // A local server that takes no key is sent none.
+            Vec::new()
+        } else if host.ends_with(".azure.com") || host.ends_with(".azure.us") {
             vec![("api-key".into(), self.key.to_string())]
         } else {
             vec![(
