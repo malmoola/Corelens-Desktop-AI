@@ -1577,6 +1577,51 @@ fn a_mac_seen_on_two_edge_ports_is_placed_once() {
     );
 }
 
+/// A MAC that several boxes share by design names none of them: a
+/// firewall cluster's virtual MAC (FortiGate FGCP, PAN-OS HA, SRX), a
+/// virtual router's (VRRP, HSRP) and a vPC domain's system MAC are each
+/// learned on a switch port alone, and none of them is placed there as a
+/// host. A real host beside them still is.
+#[test]
+fn a_mac_shared_by_design_is_never_placed_as_a_host() {
+    let shared = [
+        "0009.0f09.0003",
+        "001b.1700.0110",
+        "0010.dbff.2001",
+        "0000.5e00.0101",
+        "0000.0c07.ac0a",
+        "0023.04ee.be05",
+    ];
+    let mut table: Vec<Row> = shared
+        .iter()
+        .enumerate()
+        .map(|(i, m)| mt(m, &format!("Gi1/0/{}", i + 1)))
+        .collect();
+    table.push(mt("0000.0000.0e01", "Gi1/0/20"));
+    let acc = device(
+        "acc",
+        "cisco_ios",
+        vec![
+            base("acc", "FAKEACC00001", "0000.0000.a001"),
+            ("mac_table", table),
+        ],
+    );
+    let g = build(&[acc]);
+    for m in shared {
+        let m = corelens_topology::ifname::mac(m).unwrap();
+        assert!(
+            !g.endpoints.iter().any(|e| e.mac == m),
+            "{m} was placed as a host: {:#?}",
+            g.endpoints
+        );
+    }
+    assert!(
+        g.endpoints.iter().any(|e| e.mac == "000000000e01"),
+        "{:#?}",
+        g.endpoints
+    );
+}
+
 /// A host the access switch has aged out, still learned upstream on the
 /// distribution switch's port to that access switch, is not placed on the
 /// distribution switch nor on the router's VLAN interface: it is unplaced,
