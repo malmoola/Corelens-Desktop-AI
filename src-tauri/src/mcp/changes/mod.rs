@@ -923,6 +923,20 @@ mod tests {
             .unwrap_err();
             assert!(e.contains("not a configuration line"), "{line}: {e}");
         }
+        // A `?` is help to the line editor, which then runs what is left.
+        for platform in [
+            Platform::CiscoIosXr,
+            Platform::CiscoIos,
+            Platform::Junos,
+            Platform::AristaEos,
+            Platform::FortiOs,
+            Platform::PanOs,
+        ] {
+            for line in ["commi?", "ab?", "ru? ls", "description why?"] {
+                let e = normalise(platform, &[line.to_string()]).unwrap_err();
+                assert!(e.contains("help"), "{platform:?} {line}: {e}");
+            }
+        }
         for line in [
             "end-policy",
             "community-set LAB",

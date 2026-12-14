@@ -76,6 +76,15 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
                     show::shown(line.trim())
                 ));
             }
+            // A device's line editor acts on `?` the moment it arrives: it
+            // prints help and redraws the line without it, so `commi?` runs
+            // as `commi`. No platform takes one as text in a line typed.
+            if line.contains('?') {
+                return Err(format!(
+                    "`{}` was refused: a device's line editor takes `?` as a request for help, not as text, so the line it ran would not be the one shown. Leave the `?` out.",
+                    show::shown(line.trim())
+                ));
+            }
             if platform.framing(line) {
                 continue;
             }
