@@ -2328,7 +2328,7 @@ otherwise.
 - Several kinds of device can be changed at once: tick them in the list (or
   tick none for every one), then press **To the Rust session engine** or
   **Back to each catalog’s default**. Moving them to the Rust engine asks
-  first, saying how many have not met a real device yet. The change is made
+  first. The change is made
   whole or, if refused, not at all.
 - On, **Discover → Advanced** also offers **Session engine for this run**:
   as in Settings, the Rust session engine for every device, or the Python

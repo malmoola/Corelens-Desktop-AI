@@ -98,7 +98,7 @@ export function applyBulk(oses: string[], engine: 'rust' | null, io: BulkIo): Pr
 }
 
 /** A change to the Rust engine waiting for its confirmation. */
-export type BulkAsk = { oses: string[]; unverified: number };
+export type BulkAsk = { oses: string[] };
 
 /** What the section shows; the state and the backend calls are the caller's. */
 export type SessionEnginesViewProps = {
@@ -142,14 +142,11 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
   const list = rows ?? [];
   const tickedCount = list.filter((r) => p.ticked.has(r.os)).length;
   const allTicked = list.length > 0 && tickedCount === list.length;
-  // Several OSes on an unverified Rust session: said once, above the list.
-  const unverifiedRust = list.filter((r) => r.engine === 'rust' && r.rustSession !== 'lab').length;
-  const unverifiedOnce = unverifiedRust > 1;
   let bulkControls: ReactNode;
   if (p.bulkAsk) {
     bulkControls = (
       <span data-region="engine-bulk-confirm">
-        {t('settings.engineBulkConfirmRust', { count: p.bulkAsk.oses.length, unverified: p.bulkAsk.unverified })}{' '}
+        {t('settings.engineBulkConfirmRust', { count: p.bulkAsk.oses.length })}{' '}
         <button type="button" className="cv-btn is-danger" data-action="engine-bulk-yes" disabled={locked} onClick={p.onBulkYes}>{t('settings.engineBulkConfirmYes')}</button>
         <button type="button" className="cv-btn" onClick={p.onBulkNo}>{t('settings.engineBulkConfirmNo')}</button>
       </span>
@@ -184,7 +181,6 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
           {p.bulkNote && <span className="cv-help" data-hint="engine-bulk-note">{p.bulkNote}</span>}
         </div>
       )}
-      {unverifiedOnce && <p className="cv-help" data-hint="engines-unverified-many">{t('settings.engineUnverifiedMany', { count: unverifiedRust })}</p>}
       {rows && rows.length > 0 && (
         <table className="cv-tr-table" data-region="session-engine-list">
           <thead>
@@ -195,7 +191,7 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
                   ref={(el) => { if (el) el.indeterminate = tickedCount > 0 && !allTicked; }}
                   onChange={(e) => p.onTickAll(e.target.checked)} />
               </th>
-              <th>{t('settings.engineOs')}</th><th>{t('settings.engineChoice')}</th><th>{t('settings.engineRustSession')}</th>
+              <th>{t('settings.engineOs')}</th><th>{t('settings.engineChoice')}</th>
             </tr>
           </thead>
           <tbody>
@@ -212,11 +208,7 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
                     <option value="sidecar">{engineLabel('sidecar', r.catalog)}</option>
                     <option value="rust">{engineLabel('rust', r.catalog)}</option>
                   </select>
-                  {!unverifiedOnce && r.engine === 'rust' && r.rustSession !== 'lab' && (
-                    <p className="cv-field-hint" data-hint="engine-unverified">{t('settings.engineUnverifiedChosen', { name: `${r.vendor} ${r.name}` })}</p>
-                  )}
                 </td>
-                <td data-verification={r.rustSession}>{r.rustSession === 'lab' ? t('settings.rustSessionLab') : t('settings.rustSessionUnverified')}</td>
               </tr>
             ))}
           </tbody>
@@ -331,19 +323,15 @@ export function SessionEngineSettings() {
     }).finally(() => setBulking(false));
   };
 
-  // Every OS when none is ticked; the Rust engine only after a question
-  // where any of them has a Rust session that has not met a device.
+  // Every OS when none is ticked; the Rust engine only after a question.
   const bulk = (target: BulkTarget) => {
     setProblem(null);
     const list = rows ?? [];
     const oses = bulkChanges(list, ticked.size > 0 ? ticked : null, target);
     if (oses.length === 0) { setBulkNote(t('settings.engineBulkNothing')); return; }
     setBulkNote(null);
-    if (target === 'rust') {
-      const unverified = list.filter((r) => oses.includes(r.os) && r.rustSession !== 'lab').length;
-      if (unverified > 0) { setBulkAsk({ oses, unverified }); return; }
-    }
-    sendBulk(oses, target === 'rust' ? 'rust' : null);
+    if (target === 'rust') { setBulkAsk({ oses }); return; }
+    sendBulk(oses, null);
   };
 
   const exportAll = () => {
