@@ -2535,3 +2535,51 @@ fn a_neighbour_s_address_comes_from_another_device_s_arp() {
     assert_eq!(ex.mgmt_ip.as_deref(), Some("192.0.2.32"), "{ex:#?}");
     assert!(ex.addresses.iter().any(|(ip, ..)| ip == "198.51.100.31"));
 }
+
+/// A routed port whose ARP table holds one other box's interface MAC is
+/// cabled to that interface. One whose ARP table holds two or more boxes'
+/// MACs is on a shared segment (a management VLAN through a switch), and
+/// no cable is drawn from it to any of them.
+#[test]
+fn arp_on_a_routed_port_is_a_cable_only_where_it_names_one_box() {
+    let iface = |name: &str, mac: &str| row("show_interfaces", &[("name", name), ("mac", mac)]);
+    let arp_on = |port: &str, entries: &[(&str, &str)]| {
+        (
+            "arp",
+            entries
+                .iter()
+                .map(|(ip, mac)| row("show_arp", &[("ip", ip), ("mac", mac), ("interface", port)]))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let far = |id: &str, serial: &str, port: &str, mac: &str| {
+        device(id, "cisco_iosxr", vec![named(id, serial), ("interface", vec![iface(port, mac)])])
+    };
+    let b = far("r-b", "FAKEB1", "MgmtEth0/RSP0/CPU0/0", "02:00:00:00:00:b1");
+    let c = far("r-c", "FAKEC1", "mgmt", "02:00:00:00:00:c1");
+    let mine = |entries: &[(&str, &str)]| {
+        device(
+            "r-a",
+            "cisco_viptela",
+            vec![
+                named("r-a", "FAKEA1"),
+                ("interface", vec![iface("mgmt0", "02:00:00:00:00:a1")]),
+                arp_on("mgmt0", entries),
+            ],
+        )
+    };
+    let from_a = |g: &Graph| {
+        g.links
+            .iter()
+            .filter(|l| l.kind == LinkKind::InferredMac && (l.a.node == "n-r-a" || l.b.node == "n-r-a"))
+            .count()
+    };
+    let shared = build(&[
+        mine(&[("192.0.2.11", "02:00:00:00:00:b1"), ("192.0.2.12", "02:00:00:00:00:c1")]),
+        b.clone(),
+        c.clone(),
+    ]);
+    assert_eq!(from_a(&shared), 0, "{:#?}", shared.links);
+    let one = build(&[mine(&[("192.0.2.11", "02:00:00:00:00:b1")]), b, c]);
+    assert_eq!(from_a(&one), 1, "{:#?}", one.links);
+}
