@@ -1017,7 +1017,7 @@ mod tests {
         ] {
             assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
-        assert!(
+        const _: () = assert!(
             DEFAULT_MAX_TOOL_CALLS >= 40,
             "a full diagnosis fits in one turn"
         );
