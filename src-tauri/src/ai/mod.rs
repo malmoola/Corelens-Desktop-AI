@@ -73,6 +73,8 @@ pub(crate) const KEYS: &[&str] = &[
     "aiOpenAiStyle",
     "aiOllamaBaseUrl",
     "aiLocalBaseUrl",
+    crate::connected::AI_TOOLS_KEY,
+    crate::mcp::discovery::AI_TOOLS_KEY,
     transcript::RETENTION_SETTING,
     crate::mcp::audit::RETENTION_SETTING,
     crate::mcp::changes::TIMEOUT_SETTING,
@@ -191,6 +193,12 @@ pub fn stop_all(app: &AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct AiSettings {
     pub chat_enabled: bool,
+    /// The AI may read connected devices and write their workbook; off
+    /// unless the engineer ticks it.
+    pub connected_tools: bool,
+    /// The AI may propose discovery runs, each approved by the engineer;
+    /// off unless the engineer ticks it.
+    pub discovery_tools: bool,
     /// Local only: questions go to a model on this computer and nowhere
     /// else, whatever else is set. On while this computer's switch or the
     /// open project's workspace's is.
@@ -388,6 +396,11 @@ fn settings_with(
     };
     let mut out = AiSettings {
         chat_enabled: s.get("aiChatEnabled").map(String::as_str) == Some("1"),
+        connected_tools: s.get(crate::connected::AI_TOOLS_KEY).map(String::as_str) == Some("1"),
+        discovery_tools: s
+            .get(crate::mcp::discovery::AI_TOOLS_KEY)
+            .map(String::as_str)
+            == Some("1"),
         local_only: local_only.on(),
         local_only_app: local_only.app,
         local_only_workspace: local_only.workspace,
@@ -756,6 +769,7 @@ pub(crate) fn set_setting(
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
         ("aiChatEnabled", Some(v)) => (v == "1").then(|| "1".to_string()),
+        ("aiConnectedTools" | "aiDiscoveryTools", Some(v)) => (v == "1").then(|| "1".to_string()),
         // The page says what its question named; that is kept only while
         // it is what is chosen here.
         ("aiChatAgreed", Some(named)) => Some(agreed_to(&named, &current(state))?),

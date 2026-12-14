@@ -27,6 +27,7 @@ corelens-impact = { path = "../crates/corelens-impact" }
 corelens-policy = { path = "../crates/corelens-policy" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
+corelens-endpoints = { path = "../crates/corelens-endpoints" }
 corelens-query = { path = "../crates/corelens-query" }
 corelens-macos = { path = "../crates/corelens-macos" }
 # The licence file, checked offline against the publisher's public key.

@@ -206,6 +206,8 @@ fn moved_since_proposal(
 pub struct ChangeHub {
     /// The investigations waiting for the engineer's approval.
     pub investigations: super::investigations::Waits,
+    /// The discovery runs the AI proposed, waiting for the engineer.
+    pub discoveries: super::discovery::Waits,
     waiting: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Woken whenever a change moves, for `get_change_status`.

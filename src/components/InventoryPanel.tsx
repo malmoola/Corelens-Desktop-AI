@@ -27,6 +27,7 @@ import { formatTime } from '../lib/timeFormat';
 import { useStore } from '../state/store';
 import { t, type MessageKey } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
+import { ConnectedDevices } from './ConnectedDevices';
 import { LifecyclePanel } from './LifecyclePanel';
 
 // A stable empty list, so the selector's result compares equal render to render.
@@ -34,7 +35,33 @@ const NO_ROWS: LifecycleRow[] = [];
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
+/** The Inventory screen: the project's network devices, or what is plugged into them. */
 export function InventoryPanel() {
+  const projectId = useStore((s) => s.meta?.id ?? null);
+  const [view, setView] = useState<'network' | 'connected'>('network');
+  return (
+    <>
+      <div className="cv-inventory-views" role="tablist" aria-label={t('inventory.views')}>
+        {(['network', 'connected'] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={view === v}
+            className={`cv-chip${view === v ? ' is-on' : ''}`}
+            data-view={v}
+            onClick={() => setView(v)}
+          >
+            {t(v === 'network' ? 'inventory.viewNetwork' : 'inventory.viewConnected')}
+          </button>
+        ))}
+      </div>
+      {view === 'connected' && projectId ? <ConnectedDevices projectId={projectId} /> : <NetworkInventory />}
+    </>
+  );
+}
+
+function NetworkInventory() {
   const pages = useStore((s) => s.doc.pages);
   const lifecycle = useStore((s) => s.doc.lifecycle) ?? NO_ROWS;
   const meta = useStore((s) => s.meta);

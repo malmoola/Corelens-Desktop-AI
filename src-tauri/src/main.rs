@@ -35,6 +35,7 @@ mod cite;
 mod collection;
 mod collection_db;
 mod commands;
+mod connected;
 mod db;
 mod device_ledger;
 mod diagnose;
@@ -454,6 +455,14 @@ fn main() {
                     use tauri::Emitter;
                     let _ = investigations_window.emit(mcp::investigations::EVENT, c);
                 });
+            // The discovery runs the AI proposed reach the window the same way.
+            let discoveries_window = app.handle().clone();
+            app.state::<mcp::changes::ChangeHub>()
+                .discoveries
+                .report_to(move |list| {
+                    use tauri::Emitter;
+                    let _ = discoveries_window.emit(mcp::discovery::EVENT, list);
+                });
             mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
             register_snmp_uptime(app.handle().clone());
@@ -708,6 +717,11 @@ fn main() {
             query::query_run,
             endpoint_history::endpoint_history,
             endpoint_history::unused_ports,
+            connected::connected_devices,
+            connected::connected_devices_workbook,
+            connected::connected_device_note_set,
+            mcp::discovery::discovery_proposals,
+            mcp::discovery::discovery_decide,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

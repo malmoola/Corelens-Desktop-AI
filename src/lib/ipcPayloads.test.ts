@@ -1,7 +1,7 @@
 import { writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-import { backupCheck, backupInput, baselineInput, deviceKeys, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
+import { backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
 import { readText } from './sourceText.fixture';
 
@@ -55,6 +55,8 @@ const payloads: Record<string, unknown> = {
   save_credential: saveCredential({ id: 'cred-ssh', label: 'Read-only', kind: 'ssh', username: 'reader', secret: 'not-a-real-password', secondSecret: 'not-a-real-enable', detail: '', forWorkspace: false, ...extra }),
   check: backupCheck({ id: 'check-1', name: 'NTP synchronised', command: 'show ntp status', expect: 'contains', pattern: 'synchronized', ignoreCase: true, block: 'line vty', severity: 'critical', roles: ['router'], ...extra }),
   baseline_input: baselineInput({ id: 'baseline-1', name: 'Access switches', groupKind: 'role', groupValue: 'access', ignore: ['^snmp-server location '], text: 'hostname {{host}}\nntp server 192.0.2.123\n', ...extra }),
+  connected_scope: connectedScope({ switches: ['SW-TEST-1'], vlans: ['10'], kinds: ['printer'], text: 'desk', needsReview: true, includeGone: false, ...extra }),
+  device_note: deviceNote({ kind: 'printer', owner: 'Example Team', location: 'Example Room', notes: 'Example note', ...extra }),
   device_keys: deviceKeys({ site: 'Example Site', role: 'access', vendor: 'Cisco', tags: ['floor-2'], ...extra }),
   client_error: clientError({ where: 'The tools', kind: 'TypeError', message: "Cannot read properties of null (reading 'host')", stack: 'TypeError: x\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx:81:31)', ...extra }),
   visio_drawing: visioDrawing({

@@ -89,6 +89,9 @@ const FACT_KEYS: &[(&str, &[&str])] = &[
     ("vrf", &["name"]),
     ("route", &["vrf", "prefix", "mask"]),
     ("fib", &["vrf", "prefix", "mask"]),
+    ("poe", &["interface"]),
+    ("port_auth", &["interface", "mac"]),
+    ("endpoint_profile", &["mac"]),
     (
         "routing_neighbor",
         &["vrf", "proto", "neighbor_id", "neighbor_ip"],

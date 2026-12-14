@@ -1,0 +1,14 @@
+{
+  "switches": [
+    "SW-TEST-1"
+  ],
+  "vlans": [
+    "10"
+  ],
+  "kinds": [
+    "printer"
+  ],
+  "text": "desk",
+  "needsReview": true,
+  "includeGone": false
+}

@@ -312,10 +312,23 @@ async fn dist_handle(w: &World) -> String {
 #[test]
 fn every_reader_reads_reaches_nothing_and_is_offered_as_it_should_be() {
     let names: Vec<&str> = mcp_tools::TOOLS.iter().map(|t| t.name).collect();
-    let after_record = &names[names.iter().position(|n| *n == "record_step").unwrap() + 1..];
+    let after_record = &names[names.iter().position(|n| *n == "record_step").unwrap() + 1
+        ..=names.iter().position(|n| *n == "intents").unwrap()];
     assert_eq!(
         after_record, READERS,
         "a tool appended to the list is held by these tests too"
+    );
+    // After the readers come the connected-devices and discovery tools,
+    // each refused until the engineer allows it in Settings.
+    assert_eq!(
+        &names[names.iter().position(|n| *n == "intents").unwrap() + 1..],
+        [
+            "list_connected_devices",
+            "export_connected_devices",
+            "propose_discovery",
+            "get_discovery_status"
+        ],
+        "a tool appended to the list is held by a test too"
     );
     for name in READERS {
         let t = mcp_tools::find(name).unwrap();

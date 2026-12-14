@@ -429,6 +429,13 @@ pub const TABLES: &[&str] = &[
     // forwarding-table, a kernel's routes), which the path builder walks
     // in preference to the RIB.
     "fib",
+    // What is plugged into the ports: the power each port gives, how each
+    // device authenticated (802.1X, MAB), and what a switch's device sensor
+    // heard a device say about itself (DHCP host name and vendor class,
+    // CDP/LLDP), read for the connected-devices list.
+    "poe",
+    "port_auth",
+    "endpoint_profile",
 ];
 
 /// The capability flags the spec defines, plus the few the catalogs needed.

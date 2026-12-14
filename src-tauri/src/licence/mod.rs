@@ -372,6 +372,7 @@ pub const DEVICE_TOOLS: &[&str] = &[
     "propose_config_change",
     "propose_save_config",
     "propose_investigation",
+    "propose_discovery",
 ];
 
 /// The licence state, held in memory for as long as the application runs.

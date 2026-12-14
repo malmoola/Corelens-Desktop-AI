@@ -41,6 +41,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "ios_glbp_brief" => Ok(cisco::ios_glbp_brief(raw)),
         "ios_stackwise_virtual" => Ok(cisco::ios_stackwise_virtual(raw)),
         "ios_device_tracking" => Ok(cisco::ios_device_tracking(raw)),
+        "ios_device_sensor" => Ok(cisco::ios_device_sensor(raw)),
         "iosxe_ap_lldp_neighbors" => Ok(cisco::iosxe_ap_lldp_neighbors(raw)),
         "ios_lacp_neighbor" => Ok(cisco::ios_lacp_neighbor(raw)),
         "ios_lacp_internal" => Ok(cisco::ios_lacp_internal(raw)),
@@ -195,6 +196,7 @@ pub fn exists(name: &str) -> bool {
             | "ios_glbp_brief"
             | "ios_stackwise_virtual"
             | "ios_device_tracking"
+            | "ios_device_sensor"
             | "iosxe_ap_lldp_neighbors"
             | "ios_lacp_neighbor"
             | "ios_lacp_internal"

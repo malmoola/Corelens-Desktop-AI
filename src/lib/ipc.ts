@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { backupCheck, backupInput, baselineInput, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -1182,8 +1182,29 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
   };
 }
 
+/** A discovery run the AI proposed, waiting for the engineer's approval. */
+export interface DiscoveryProposal {
+  id: string;
+  projectId: string;
+  engine: 'collect' | 'crawl' | 'sweep';
+  targets: string[];
+  credentialId: string | null;
+  credentialLabel: string | null;
+  maxHops: number;
+  maxDevices: number;
+  /** Subnets a follow stays inside; empty, only the limits hold it. */
+  within: string[];
+  why: string;
+  askedBy: string;
+  createdMs: number;
+}
+
 export interface AiSettingsDto {
   chatEnabled: boolean;
+  /** The AI may read connected devices and write their workbook (off unless ticked). */
+  connectedTools?: boolean;
+  /** The AI may propose discovery runs, each approved by the engineer (off unless ticked). */
+  discoveryTools?: boolean;
   /** Questions go only to Ollama or a local AI server on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
   /** This computer's own local-only switch, which holds in every workspace. */
@@ -2118,6 +2139,94 @@ export type EndpointSighting = {
   run: string; startedMs: number; device: string; port: string; vlan: string; ip: string;
   seen: EndpointSeen; wireless: boolean;
 };
+/** What a connected-devices list is narrowed to (`ConnectedScope`). Empty means everything. */
+export interface ConnectedScope {
+  switches?: string[];
+  vlans?: string[];
+  kinds?: string[];
+  text?: string;
+  needsReview?: boolean;
+  includeGone?: boolean;
+}
+
+/** The engineer's word about one connected device, kept by MAC. */
+export interface DeviceNote {
+  kind: string;
+  owner: string;
+  location: string;
+  notes: string;
+}
+
+export type ConnectedKind =
+  | 'ip_phone' | 'access_point' | 'camera' | 'printer' | 'workstation' | 'mobile' | 'server' | 'iot'
+  | 'building_control' | 'audio_visual' | 'ups' | 'network_device' | 'powered_device' | 'unknown';
+
+export type ConnectedConfidence = 'unknown' | 'low' | 'medium' | 'high' | 'confirmed';
+
+/** One connected device (`ConnectedDevice` in corelens-endpoints). */
+export interface ConnectedDevice {
+  switch: string;
+  switchAddress: string;
+  port: string;
+  mac: string;
+  ip: string | null;
+  otherIps: string[];
+  vlan: string | null;
+  randomized: boolean;
+  vendor: string | null;
+  dhcpHost: string | null;
+  dhcpClass: string | null;
+  dnsName: string | null;
+  localName: string | null;
+  neighbour: { name: string; platform: string; description: string; capabilities: string[]; protocol: string } | null;
+  power: { watts: number | null; class: string; device: string } | null;
+  auth: { method: string; status: string; domain: string; username: string } | null;
+  portConfig: {
+    mode: string; accessVlan: string | null; voiceVlan: string | null; dot1x: boolean | null; mab: boolean | null;
+    portSecurity: boolean | null; status: string; speed: string; duplex: string; media: string; description: string;
+  } | null;
+  confirmedKind: string | null;
+  owner: string;
+  location: string;
+  notes: string;
+  firstSeen: number | null;
+  lastSeen: number | null;
+  status: 'same' | 'new' | 'moved' | 'gone' | 'unknown';
+  was: string;
+  name: string;
+  nameSource: string;
+  profile: {
+    kind: ConnectedKind;
+    kindLabel: string;
+    confidence: ConnectedConfidence;
+    os: string;
+    evidence: { kind: ConnectedKind; weight: number; reason: string }[];
+    notes: string[];
+    suggestedAuth: string;
+    mabCandidate: boolean;
+    dot1xSeen: boolean;
+  };
+}
+
+/** A page of the connected devices of the project's newest collection run. */
+export interface ConnectedPage {
+  runId: string;
+  runStartedMs: number;
+  runFinishedMs: number | null;
+  total: number;
+  shown: number;
+  devices: ConnectedDevice[];
+  switches: string[];
+  vlans: string[];
+  kinds: [ConnectedKind, string, number][];
+  ports: number;
+  freePorts: number;
+  unplaced: number;
+  history: boolean;
+  dnsNames: boolean;
+  localNames: boolean;
+}
+
 /** One MAC across the project's kept collection runs (`endpoint_history`). */
 export type EndpointTrack = {
   mac: string; key: string; randomized: boolean; status: EndpointStatus;
@@ -2866,6 +2975,10 @@ export type StoredSettings = Partial<{
   manualLinks: string;
   /** The devices that belong on the network, by MAC or maker prefix, as a JSON list of `{ value, note }`; the project's. */
   knownEndpoints: string;
+  /** Connected devices: "0" when names are not looked up in DNS (they are by default). */
+  connectedDnsNames: string;
+  /** Connected devices: "1" when names are also asked over NetBIOS/mDNS. */
+  connectedLocalNames: string;
   sshFontFamily: string;
   sshFontSize: string;
   sshColourise: string;
@@ -3573,6 +3686,18 @@ export const ipc = {
   },
   /** Every change to an investigation or the live session, whoever made
    *  it: the bridge, the chat, the clock, or this window. */
+  discoveryProposals() {
+    if (!isDesktop) return Promise.resolve([] as DiscoveryProposal[]);
+    return invoke<DiscoveryProposal[]>('discovery_proposals');
+  },
+  discoveryDecide(id: string, approve: boolean, runId: string | null, problem: string | null, note: string | null) {
+    return invoke<void>('discovery_decide', { id, approve, runId, problem, note });
+  },
+  async onDiscoveryProposals(handler: (list: DiscoveryProposal[]) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://discovery-proposals', (e) => handler(e.payload as DiscoveryProposal[]));
+  },
   async onInvestigationsChanged(handler: (c: InvestigationsChanged) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -3987,6 +4112,19 @@ export const ipc = {
   /** Where each MAC was seen across the open project's newest kept collection runs, a page at a time. */
   endpointHistory(projectId: string, q: { runs?: number; filter?: EndpointFilter; text?: string; offset?: number; limit?: number }) {
     return invoke<EndpointPage>('endpoint_history', { projectId, ...q });
+  },
+  /** What is plugged into the switches of the open project's newest collection run, a page at a time. */
+  connectedDevices(projectId: string, scope: ConnectedScope, offset = 0, limit = 500) {
+    return invoke<ConnectedPage>('connected_devices', { projectId, scope: connectedScope(scope), offset, limit });
+  },
+  /** The connected-devices workbook (.xlsx bytes); usernames only when asked for. */
+  async connectedDevicesWorkbook(projectId: string, scope: ConnectedScope, includeUsernames: boolean) {
+    const bytes = await invoke<number[]>('connected_devices_workbook', { projectId, scope: connectedScope(scope), includeUsernames });
+    return new Uint8Array(bytes);
+  },
+  /** Keeps (or, all empty, forgets) the engineer's word about one connected device. */
+  connectedDeviceNoteSet(projectId: string, mac: string, note: DeviceNote) {
+    return invoke<void>('connected_device_note_set', { projectId, mac, note: deviceNote(note) });
   },
   /** The open project's access ports unused in at least `atLeast` of its newest runs in a row. */
   unusedPorts(projectId: string, q: { runs?: number; atLeast?: number; offset?: number; limit?: number }) {

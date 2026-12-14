@@ -1546,6 +1546,17 @@ pub(crate) fn write_file(
     run_id: &str,
     text: &str,
 ) -> Result<PathBuf, String> {
+    write_bytes(dir, kind, run_id, "md", text.as_bytes())
+}
+
+/// [`write_file`] for any content: a workbook as well as a report.
+pub(crate) fn write_bytes(
+    dir: &Path,
+    kind: &str,
+    run_id: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("The reports folder could not be made: {e}"))?;
     let safe: String = run_id
@@ -1568,7 +1579,7 @@ pub(crate) fn write_file(
         } else {
             format!("-{n}")
         };
-        let path = dir.join(format!("{kind}-{safe}-{stamp}{suffix}.md"));
+        let path = dir.join(format!("{kind}-{safe}-{stamp}{suffix}.{ext}"));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1576,7 +1587,7 @@ pub(crate) fn write_file(
         {
             Ok(mut f) => {
                 use std::io::Write;
-                f.write_all(text.as_bytes())
+                f.write_all(bytes)
                     .map_err(|e| format!("The report could not be written: {e}"))?;
                 crate::db::owner_only(&path);
                 return Ok(path);

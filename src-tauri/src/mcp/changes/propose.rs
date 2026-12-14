@@ -1039,7 +1039,7 @@ pub(super) async fn propose_inner(
         ),
     );
     let mut stopped = false;
-    for i in 0..change.targets.len() {
+    for (i, target_lines) in lines.iter().enumerate().take(change.targets.len()) {
         if change.targets[i].status == TargetStatus::Denied {
             continue;
         }
@@ -1049,7 +1049,16 @@ pub(super) async fn propose_inner(
                 "Not run: the batch stopped at an earlier device's failure.".into();
             continue;
         }
-        let ok = run_target(host, hub, project_id, &mut change, i, &lines[i], &secrets).await;
+        let ok = run_target(
+            host,
+            hub,
+            project_id,
+            &mut change,
+            i,
+            target_lines,
+            &secrets,
+        )
+        .await;
         if !ok {
             stopped = true;
         }
