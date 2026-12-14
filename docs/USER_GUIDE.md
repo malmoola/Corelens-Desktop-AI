@@ -2307,8 +2307,9 @@ Settings are kept in two places, by whose they are.
 **Settings → Session engines** (the application's Settings, on the start
 screen) decides what carries a collection's sessions to each device. Each
 kind of device has a default engine, marked **(default)** in the list: the
-Rust session engine for Cisco IOS, the Python collector for the rest. The
-default carries its sessions unless you choose otherwise.
+Rust session engine for every kind of device, the first identification of
+each device included. The default carries its sessions unless you choose
+otherwise.
 
 - At the top is **Let me use the Rust session engine**, off by default.
   Off, every kind of device uses its default engine, the engine per kind
