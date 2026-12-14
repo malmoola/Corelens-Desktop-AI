@@ -44,7 +44,7 @@ export function ConnectedDevices({ projectId }: { projectId: string }) {
   const [needsReview, setNeedsReview] = useState(false);
   const [includeGone, setIncludeGone] = useState(false);
   const [page, setPage] = useState<ConnectedPage | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(isDesktop ? null : t('connected.desktopOnly'));
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const [usernames, setUsernames] = useState(false);
@@ -76,11 +76,9 @@ export function ConnectedDevices({ projectId }: { projectId: string }) {
   }), [switchName, vlan, kind, text, needsReview, includeGone]);
 
   useEffect(() => {
-    if (!isDesktop) {
-      setProblem(t('connected.desktopOnly'));
-      return;
-    }
+    if (!isDesktop) return;
     let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; marking busy first is intended
     setBusy(true);
     ipc.connectedDevices(projectId, scope, 0, 5000)
       .then((p) => { if (live) { setPage(p); setProblem(null); } })

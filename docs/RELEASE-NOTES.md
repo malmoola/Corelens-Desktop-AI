@@ -2,7 +2,7 @@
 
 Newest first.
 
-## 2.27.0 — 2026-12-14
+## 2.27.1 — 2026-12-14
 
 What is plugged into your switches, profiled and exported for a refresh or an
 802.1X rollout; and discovery the AI may ask to run, with your approval.
