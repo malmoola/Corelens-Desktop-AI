@@ -1017,7 +1017,10 @@ mod tests {
         ] {
             assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
-        assert!(DEFAULT_MAX_TOOL_CALLS >= 40, "a full diagnosis fits in one turn");
+        assert!(
+            DEFAULT_MAX_TOOL_CALLS >= 40,
+            "a full diagnosis fits in one turn"
+        );
     }
 
     #[test]
