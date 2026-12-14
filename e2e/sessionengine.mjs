@@ -1,8 +1,8 @@
 // Settings → Session engines, always shown: the switch "Let me use the
 // Rust session engine", off by default, with every OS's choice disabled
 // and the compare period still readable while it is off; on, every OS on
-// the Python sidecar until chosen otherwise, the Rust engine's session marked unverified (never as having
-// met a device), a choice for one OS sent as that OS alone, the compare
+// the Python sidecar until chosen otherwise, nothing said about whether an OS's Rust session has
+// met a device, a choice for one OS sent as that OS alone, the compare
 // period per OS, its export and Clear behind a confirmation; several OSes
 // ticked, or every OS, moved to the Rust engine (after a question) or back
 // to each catalog's own in one change. The stub
@@ -111,8 +111,7 @@ check("on, the section says so, and each OS can be chosen", (await section.getAt
 check("every OS is listed", (await list.count()) === 3);
 const engines = await section.locator('select[data-field="session-engine"]').evaluateAll((els) => els.map((e) => e.value));
 check("every OS is on the Python sidecar to begin with", engines.length === 3 && engines.every((v) => v === "sidecar"), JSON.stringify(engines));
-const verification = await section.locator("td[data-verification]").evaluateAll((els) => els.map((e) => [e.dataset.verification, e.textContent]));
-check("the Rust engine's session is shown unverified for every OS, never as having met a device", verification.every(([v, text]) => v === "unverified" && /Unverified/.test(text) && !/Met a real device/.test(text)), JSON.stringify(verification));
+check("no OS is marked as having met a real device or not", (await section.locator("td[data-verification]").count()) === 0 && !/unverified|met a real device/i.test(await section.innerText()));
 check("nothing is chosen by being shown", (await sent("session_engine_set")).length === 0);
 
 // Choosing the Rust engine for one OS.
@@ -121,7 +120,7 @@ await page.waitForTimeout(300);
 const chose = await sent("session_engine_set");
 check("choosing the Rust engine for the ASA sends that OS alone", chose.length === 1 && chose[0].args.os === "cisco_asa" && chose[0].args.engine === "rust", JSON.stringify(chose));
 const asa = section.locator('[data-region="session-engine-list"] tr[data-os="cisco_asa"]');
-check("and the ASA row says its Rust session has not met a real device", (await asa.getAttribute("data-engine")) === "rust" && /has not logged in to a real Cisco ASA \/ FTD yet/.test(await asa.locator('[data-hint="engine-unverified"]').innerText()) && (await asa.locator("td[data-verification]").getAttribute("data-verification")) === "unverified");
+check("and the ASA row shows the Rust engine, with no note under it", (await asa.getAttribute("data-engine")) === "rust" && (await asa.locator('[data-hint="engine-unverified"]').count()) === 0);
 check("the other OSes stay on the sidecar", (await section.locator('tr[data-engine="sidecar"]').count()) === 2);
 await asa.locator("select").selectOption("sidecar");
 await page.waitForTimeout(300);
@@ -178,7 +177,7 @@ const oneBefore = (await sent("session_engine_set")).length;
 await bulkBar.locator('[data-action="engine-bulk-rust"]').click();
 const confirmRust = section.locator('[data-region="engine-bulk-confirm"]');
 await confirmRust.waitFor();
-check("to the Rust engine asks first, saying how many have not met a device, and sends nothing yet", /Put 2 OSes on the Rust session engine\? 2 of them have not met a real device yet/.test(await confirmRust.innerText()) && (await sent("session_engine_set_many")).length === manyBefore);
+check("to the Rust engine asks first and sends nothing yet", /Put 2 OSes on the Rust session engine\?/.test(await confirmRust.innerText()) && !/met a real device/.test(await confirmRust.innerText()) && (await sent("session_engine_set_many")).length === manyBefore);
 check("while it asks, the ticks are held", (await ticks.evaluateAll((els) => els.every((e) => e.disabled))) && (await tickAll.isDisabled()));
 await confirmRust.getByRole("button", { name: "Leave them as they are" }).click();
 await page.waitForTimeout(200);
@@ -191,7 +190,7 @@ check("confirmed, the two ticked OSes are sent in one change, to the Rust engine
 check("the list shows them on it, the other OS as it was, and says how many changed", (await page.evaluate(() => JSON.stringify(window.__chosen))) === JSON.stringify({ cisco_ios: "rust", cisco_asa: "rust", fortios: "rust" })
   && /2 OSes changed/.test(await section.locator('[data-hint="engine-bulk-note"]').innerText()) && (await section.locator('tr[data-engine="rust"]').count()) === 3);
 check("and the ticks are cleared", (await ticks.evaluateAll((els) => els.every((e) => !e.checked))) && /Change every OS:/.test(await bulkBar.innerText()));
-check("several OSes on an unverified Rust session say so once, not under each row", (await section.locator('[data-hint="engines-unverified-many"]').count()) === 1 && (await section.locator('[data-hint="engine-unverified"]').count()) === 0);
+check("several OSes on the Rust engine carry no note about real devices", (await section.locator('[data-hint="engines-unverified-many"]').count()) === 0 && (await section.locator('[data-hint="engine-unverified"]').count()) === 0);
 await bulkBar.locator('[data-action="engine-bulk-default"]').click();
 await page.waitForFunction(() => /3 OSes changed/.test(document.querySelector('[data-hint="engine-bulk-note"]')?.textContent ?? ""));
 const back3 = (await sent("session_engine_set_many")).pop();

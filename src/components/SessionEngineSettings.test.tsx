@@ -79,7 +79,6 @@ describe('Settings → Session engines', () => {
     expect(box).not.toContain('disabled');
     expect(tags('select').some((a) => a.includes('disabled'))).toBe(false);
     expect(html).not.toContain('data-hint="engines-off"');
-    expect(html).toContain('data-hint="engine-unverified"');
     expect(html).toContain('data-switch="on"');
   });
 
@@ -128,26 +127,26 @@ describe('Settings → Session engines', () => {
     expect(tags('button').filter((a) => /engine-bulk-/.test(a)).every((a) => a.includes('disabled'))).toBe(true);
   });
 
-  it('asks before putting several OSes on the Rust engine, naming how many have not met a device', () => {
-    const { html } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')], PERIOD, { bulkAsk: { oses: ['cisco_asa', 'cisco_ios'], unverified: 2 } });
+  it('asks before putting several OSes on the Rust engine', () => {
+    const { html } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')], PERIOD, { bulkAsk: { oses: ['cisco_asa', 'cisco_ios'] } });
     expect(html).toContain('data-region="engine-bulk-confirm"');
-    expect(html).toContain('Put 2 OSes on the Rust session engine? 2 of them have not met a real device yet');
+    expect(html).toContain('Put 2 OSes on the Rust session engine?');
+    expect(html).not.toContain('met a real device');
     expect(html).toContain('data-action="engine-bulk-yes"');
   });
 
   it('while it asks, the ticks are held, so the question and what it sends stay the OSes it named', () => {
     const { tags } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar'), row('fortios', 'sidecar')], PERIOD,
-      { ticked: new Set(['cisco_asa', 'cisco_ios']), bulkAsk: { oses: ['cisco_asa', 'cisco_ios'], unverified: 2 } });
+      { ticked: new Set(['cisco_asa', 'cisco_ios']), bulkAsk: { oses: ['cisco_asa', 'cisco_ios'] } });
     const ticks = tags('input').filter((a) => /data-field="session-engine-tick(-all)?"/.test(a));
     expect(ticks).toHaveLength(4);
     expect(ticks.every((a) => a.includes('disabled'))).toBe(true);
   });
 
-  it('with several OSes on the Rust engine unverified, says so once rather than under every row', () => {
+  it('says nothing about whether an OS’s Rust session has met a real device', () => {
     const { html } = render(ON, [row('cisco_asa', 'rust'), row('cisco_ios', 'rust'), row('fortios', 'sidecar')]);
-    expect(html).toContain('data-hint="engines-unverified-many"');
-    expect(html).toContain('2 OSes on the Rust session engine have not met a real device yet');
-    expect(html).not.toContain('data-hint="engine-unverified"');
+    expect(html).not.toMatch(/unverified|met a real device|data-verification/i);
+    expect(html).not.toContain('Rust engine’s session');
   });
 });
 

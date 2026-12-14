@@ -289,9 +289,11 @@ async fn a_refused_login_is_reported_rather_than_retried_forever() {
 
 #[tokio::test]
 async fn nothing_listening_fails_quickly() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound and never listening: no other program can be handed the port
+    // while the test runs, and a connection to it is refused.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
 
     let err = TelnetDevice::connect(
         "127.0.0.1",

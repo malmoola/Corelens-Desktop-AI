@@ -591,9 +591,18 @@ mod tests {
             .unwrap();
         let made = Arc::new(AtomicBool::new(false));
         rt.block_on(async {
-            let busy =
-                tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)));
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // The pool's one thread is held until the call has been given
+            // up, however slow the machine: no clock decides the order.
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let started = Arc::new(AtomicBool::new(false));
+            let running = Arc::clone(&started);
+            let busy = tokio::task::spawn_blocking(move || {
+                running.store(true, Ordering::SeqCst);
+                let _ = held.recv();
+            });
+            while !started.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             let flag = Arc::clone(&made);
             // Queued behind the busy thread, then given up, as a stopped
             // sweep's select gives up its ping.
@@ -606,6 +615,7 @@ mod tests {
             )
             .await;
             assert!(given_up.is_err());
+            release.send(()).unwrap();
             busy.await.unwrap();
             // Room for the queued task to run, if it were going to.
             tokio::time::sleep(Duration::from_millis(100)).await;
