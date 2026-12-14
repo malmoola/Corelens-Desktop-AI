@@ -1191,6 +1191,11 @@ which technology holds it together — StackWise, VSF, VSX, Virtual Chassis —
 and lists its members with their numbers, roles and serials. It is drawn with
 the **stacked glyph** — its symbol doubled, one box behind the other.
 
+A collection that reads a firewall's HA status (a FortiGate cluster, ASA
+failover, a PAN-OS pair) or a vPC, MLAG or VSX pair draws each box with the
+stacked glyph too, and the inspector names the cluster or pair and the other
+boxes in it.
+
 Discovery cannot see every pair, so the device inspector has an **HA pair or
 cluster** checkbox. Tick it on a firewall pair, a cluster or a stack not yet
 crawled and that device draws stacked too. A re-crawl never unticks it.
@@ -2456,8 +2461,19 @@ this project** has **Clear this project’s chat**.
 **Changes wait for you.** When the chat wants to change a device it
 proposes the change, and the approval dialog opens over the window, with
 **Open approval** in the chat if you closed it. The dialog shows the
-commands as they will be entered, the predicted difference against the
-running configuration, the risk and the rollback. A line that could cut
+commands, then **Exactly what is typed on the device, in order**: every
+line the push will send, marked read, mode, change or commit, from the
+line that opens configuration mode to the commit with its timer. It also
+shows the predicted difference against the running configuration, the
+risk and the rollback. On Junos and IOS XR the lines are first typed into
+the device's candidate configuration when the change is proposed. The
+device's own diff is read and shown, and the candidate is then discarded,
+so nothing is committed before you approve. A line the device refuses
+there stops the proposal before it reaches you. A line that could run a
+command or leave the candidate is never typed before approval; the
+dialog then says that no trial was run. Arista EOS runs privileged
+commands from configuration mode, so nothing is typed on it before
+approval. A line that could cut
 the device off or restart it needs the device's name typed before
 **Approve** works. **Deny** refuses it. Saving the configuration is always
 a proposal of its own. A proposal not decided in time counts as denied:
@@ -2554,7 +2570,7 @@ keychain. Test connection and Refresh models send the key to the
 provider's address and nothing of your project; they are not asked about
 first.
 
-**Limits.** One answer may use at most 15 tools; past that the model is
+**Limits.** One answer may use at most 40 tools; past that the model is
 told to answer with what it has. A tool's output longer than 12,000
 characters is cut before it is sent, its beginning and end kept and the cut
 said. A request a provider turns away as busy or too frequent is tried

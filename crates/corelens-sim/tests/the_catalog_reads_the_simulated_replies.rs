@@ -1253,7 +1253,7 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("fabric", 5, 6, 6, 0, 0, 0),
         ("branch-fortigate", 4, 7, 7, 0, 0, 0),
         ("site-asa", 3, 4, 4, 0, 0, 0),
-        ("edge-paloalto", 2, 2, 2, 0, 0, 0),
+        ("edge-paloalto", 2, 4, 4, 0, 0, 0),
         ("wireless-9800", 3, 4, 4, 0, 0, 0),
         ("access-junos", 4, 4, 4, 0, 0, 0),
         ("campus-quiet", 6, 4, 4, 0, 1, 5),

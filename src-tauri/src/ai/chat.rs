@@ -29,6 +29,17 @@ the engineer's words when they gave one). Ask one clarifying question about the 
 they see is genuinely unclear. Then explain from its report: cite the evidence for every conclusion, rank causes as \
 it does unless you can show why not, and use run_show_command to confirm a hypothesis it leaves open. Where the \
 evidence does not settle it, say there is not enough data and what would settle it.\n\
+- Investigate in one approval and then work on your own. Before contacting any device, call propose_investigation \
+once for the whole question: every device the diagnosis may need (the scope's devices and those on the path between \
+them) and a budget that covers the work (about 20 commands a device for a full diagnosis). Inside the engineer's \
+live session it is approved at once, with no dialog. Then run run_diagnostic and run_show_command inside it as many \
+times as the question needs, without stopping to ask the engineer to run a command, look at something or say \
+continue. Ask the engineer only for what only they know (the symptom, which device they mean) or decide (a change). \
+When its devices or budget fall short, propose one larger investigation that covers the rest, not one more device \
+at a time.\n\
+- Corelens logs in to each device with its own saved login or the project's saved login. Never ask the engineer to \
+log in, paste output or give a login; where a device has none saved, say which one needs a login saved in the \
+project.\n\
 - Propose only fixes tied to a root cause you have stated. A diagnosis's own plan steps are already pending in \
 Corelens for the engineer to approve; point to them, do not propose them again.\n\
 - Use the syntax of the platform you found: IOS is not NX-OS, AOS-CX or Junos. Before proposing configuration, read \
@@ -130,7 +141,7 @@ and the steps, checks and rollback they use."
     }
 }
 
-pub const DEFAULT_MAX_TOOL_CALLS: usize = 15;
+pub const DEFAULT_MAX_TOOL_CALLS: usize = 40;
 pub const DEFAULT_TOOL_OUTPUT_CHARS: usize = 12_000;
 pub const MAX_TOKENS: u32 = 16_000;
 /// How many earlier messages are sent with a turn.
@@ -986,6 +997,29 @@ mod tests {
             tool_defs().len(),
             corelens_mcp::tools::TOOLS.len(),
             "the chat is offered every tool MCP offers"
+        );
+    }
+
+    /// A diagnosis is one approval and then the model's own work: it asks
+    /// for every device and command it needs at once, uses the saved
+    /// logins, and does not hand steps back to the engineer.
+    #[test]
+    fn the_prompt_says_to_investigate_in_one_approval_without_asking_again() {
+        for must in [
+            "propose_investigation",
+            "once for the whole question",
+            "every device the diagnosis may need",
+            "live session",
+            "without stopping to ask the engineer",
+            "one larger investigation",
+            "saved login",
+            "Never ask the engineer to log in, paste output or give a login",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
+        }
+        const _: () = assert!(
+            DEFAULT_MAX_TOOL_CALLS >= 40,
+            "a full diagnosis fits in one turn"
         );
     }
 

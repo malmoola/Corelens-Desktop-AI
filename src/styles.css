@@ -1686,6 +1686,12 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-change-hard p { color: var(--text); margin: 0 0 var(--space-1); display: flex; align-items: center; gap: var(--space-1); font-weight: 600; }
 .cv-change-hard ul { margin: 0 0 var(--space-2); padding-left: var(--space-4); color: var(--text); font-size: var(--text-sm); }
 .cv-change-commands, .cv-change-diff { white-space: pre-wrap; word-break: break-all; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2); font-size: var(--text-sm); color: var(--text); max-height: 18rem; overflow: auto; margin: 0; }
+.cv-change-typed { list-style: none; margin: 0; padding: var(--space-2); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); font-size: var(--text-sm); max-height: 18rem; overflow: auto; }
+.cv-change-typed li { display: flex; gap: var(--space-2); align-items: baseline; color: var(--text-dim); }
+.cv-change-typed li.is-line { color: var(--text); }
+.cv-change-typed li.is-commit { color: var(--text); font-weight: 600; }
+.cv-change-typed code { white-space: pre-wrap; word-break: break-all; }
+.cv-change-typed-kind { flex: 0 0 4.5rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); }
 .cv-change-diff .is-add { color: var(--healthy); }
 .cv-change-diff .is-del { color: var(--down); }
 .cv-change-verify { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }

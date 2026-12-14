@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { canPlanRollback, canReadBack, tone, typedReason } from '../lib/changes';
-import { type Change, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
+import { type Change, type ChangeRollbackMechanism, type ChangeTarget, type ChangeTrial } from '../lib/ipc';
 import { BlastRadius } from './BlastRadius';
 import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
 import { ChromeIcon } from './chromeIcons';
@@ -95,6 +95,21 @@ export function TargetCard({
           {t('changes.touchesSecret', { mark: '<removed-by-corelens>' })}
         </p>
       )}
+      {(target.typed?.length ?? 0) > 0 && (
+        <>
+          <h3>{t('changes.typed')}</h3>
+          <ol className="cv-mono cv-change-typed" data-region="change-typed">
+            {target.typed?.map((l, i) => (
+              <li key={i} className={`is-${l.kind}`} data-kind={l.kind}>
+                <span className="cv-change-typed-kind">{t(`changes.typedKind.${l.kind}`)}</span>
+                <code>{l.text}</code>
+              </li>
+            ))}
+          </ol>
+          <p className="cv-help">{t('changes.typedHint')}</p>
+        </>
+      )}
+      {target.trial && <Trial trial={target.trial} />}
       <h3>{target.actual.length ? t('changes.actualDiff') : target.predictedIsModel ? t('changes.predictedDiff') : t('changes.asTyped')}</h3>
       <ChangeDiff lines={target.actual.length ? target.actual : target.predicted} />
       {target.verifyCommands.length > 0 && (
@@ -169,6 +184,38 @@ function Mechanism({ mechanism, failed }: { mechanism: ChangeRollbackMechanism; 
       </p>
       {failed.length > 0 && <p className="cv-help">{t('changes.failedBefore', { mechanisms: failed.map((m) => t(`changes.mechanismName.${m}`)).join('; ') })}</p>}
     </>
+  );
+}
+
+/** The device's own diff of the change's lines, from its candidate
+ *  configuration at proposal, or why there is none. */
+function Trial({ trial }: { trial: ChangeTrial }) {
+  return (
+    <section data-region="change-trial">
+      <h3>{t('changes.trial')}</h3>
+      {trial.note ? (
+        <p className="cv-help" data-hint="change-trial-not-run">
+          {t('changes.trialNotRun', { why: trial.note })}
+        </p>
+      ) : (
+        <>
+          <p className="cv-help">{t('changes.trialHint', { command: trial.command })}</p>
+          <pre className="cv-mono cv-change-diff" data-field="change-trial-diff">
+            {trial.diff}
+          </pre>
+        </>
+      )}
+      {trial.exchanges.length > 0 && (
+        <details className="cv-change-readback">
+          <summary>{t('changes.trialLog', { count: trial.exchanges.length })}</summary>
+          {trial.exchanges.map((e, i) => (
+            <pre key={i} className="cv-mono cv-ai-result">
+              {`> ${e.command}\n${e.output}`}
+            </pre>
+          ))}
+        </details>
+      )}
+    </section>
   );
 }
 

@@ -49,7 +49,7 @@ async fn ios_xr_is_driven_with_the_xr_procedure_and_confirmed_in_its_own_session
     let t = &c.targets[0];
     assert_eq!(t.platform, Platform::CiscoIosXr);
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
-    let asked = lab.dev.asked();
+    let asked = past_the_trial(&lab.dev.asked(), &c);
     // Nothing of IOS's procedure.
     assert!(
         !asked.iter().any(|a| a.starts_with("configure terminal")
@@ -294,7 +294,7 @@ async fn ios_xr_an_inconsistency_alarm_refuses_the_push_and_a_cleared_one_does_n
         "{}",
         t.message
     );
-    let asked = lab.dev.asked();
+    let asked = past_the_trial(&lab.dev.asked(), &c);
     assert!(
         !asked.iter().any(|a| a.starts_with("configure")),
         "{asked:?}"
@@ -363,13 +363,18 @@ async fn ios_xr_a_held_change_is_never_confirmed_and_the_device_puts_it_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn ios_xr_a_refused_line_is_aborted_and_nothing_is_committed() {
     let lab = lab_as(FakeKind::IosXr).await;
-    lab.dev.refuse("LAB-PORT");
     let before = lab.dev.running();
     let ids = lab.dev.xr_commit_ids();
-    let (_, c) = lab.propose_and(label(), all).await;
+    // Taken in the trial at proposal, refused at the push.
+    let (_, c) = lab
+        .propose_and(label(), |c| {
+            lab.dev.refuse("LAB-PORT");
+            all(c)
+        })
+        .await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
-    let asked = lab.dev.asked();
+    let asked = past_the_trial(&lab.dev.asked(), &c);
     assert!(asked.iter().any(|a| a == "abort"), "{asked:?}");
     assert!(!asked.iter().any(|a| a.starts_with("commit")), "{asked:?}");
     assert_eq!(lab.dev.running(), before);
@@ -385,10 +390,10 @@ async fn ios_xr_another_configuration_session_open_stops_the_push_before_anythin
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
     assert!(t.message.contains("configuration session"), "{}", t.message);
+    let asked = past_the_trial(&lab.dev.asked(), &c);
     assert!(
-        !lab.dev.asked().iter().any(|a| a.starts_with("configure")),
-        "{:?}",
-        lab.dev.asked()
+        !asked.iter().any(|a| a.starts_with("configure")),
+        "{asked:?}"
     );
     assert_eq!(lab.dev.running(), before);
 }

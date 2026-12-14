@@ -181,6 +181,15 @@ pub struct Target {
     /// cited, with the devices read before and after it; a change's only.
     #[serde(default)]
     pub blast_radius: Option<impact_source::BlastRadius>,
+    /// Every line the push types, in order, as the dialog shows it before
+    /// approval; a change's only.
+    #[serde(default)]
+    pub typed: Vec<platform::typed::TypedLine>,
+    /// The device's own diff of the change's lines in its candidate
+    /// configuration, typed and discarded at proposal; a change's only, on
+    /// the platforms that have one.
+    #[serde(default)]
+    pub trial: Option<platform::typed::Trial>,
 }
 
 /// A change, as the record keeps it and the page shows it.

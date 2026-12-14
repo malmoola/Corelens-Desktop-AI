@@ -524,6 +524,22 @@ export interface ChangeTarget {
   checks?: ChangeChecks | null;
   /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
   blastRadius?: ChangeBlastRadius | null;
+  /** Every line the push types, in order: a change's only. */
+  typed?: ChangeTypedLine[];
+  /** The device's own diff of the lines, typed into its candidate configuration at proposal and discarded; Junos and IOS XR only. */
+  trial?: ChangeTrial | null;
+}
+/** One line a push types: a read, a line that opens or leaves configuration mode, one of the change's lines, or the commit. */
+export interface ChangeTypedLine {
+  text: string;
+  kind: 'read' | 'mode' | 'line' | 'commit';
+}
+/** The trial at proposal: the read of the candidate's diff, its reply, why there is none, and what was sent. */
+export interface ChangeTrial {
+  command: string;
+  diff: string;
+  note: string;
+  exchanges: { command: string; output: string }[];
 }
 /** A device's own confirm timer as sized for one change: the number the push types. */
 export interface ChangeTimer {
@@ -1596,6 +1612,8 @@ export type CrawledDevice = {
     peers: { address: string; state?: string | null; vnis: number[] }[];
     learned: { routeType: number; vni?: number | null; mac?: string | null; address?: string | null; nextHop?: string | null }[];
   };
+  /** The HA cluster or vPC/MLAG/VSX pair this box is one of, from a collection's graph. */
+  ha?: HaPair;
   /** Tunnels this device is one end of, from a collection's graph. */
   tunnels?: { kind: string; name?: string | null; local?: string | null; remote?: string | null; peer?: string | null }[];
   /** OTV on a Nexus 7000 — the VLANs it extends, the far edges, and
@@ -4680,3 +4698,6 @@ export interface DeviceLinks {
   commands: string[];
   unverified: boolean;
 }
+
+/** The pair or cluster a box is one of: an HA cluster, or a vPC, MLAG or VSX pair; the other boxes by name. */
+export type HaPair = { kind: 'ha_cluster' | 'mlag'; name?: string | null; peers: string[] };

@@ -59,6 +59,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "routeros_neighbors" => Ok(routers::routeros_neighbors(raw)),
         "routeros_interfaces" => Ok(routers::routeros_interfaces(raw)),
         "lldpd_detail" => Ok(routers::lldpd_detail(raw)),
+        "panos_lacp" => Ok(panos::lacp(raw)),
         "fortios_system_status" => Ok(fortinet::system_status(raw)),
         "fortios_routing_table" => Ok(fortinet::routing_table(raw)),
         "fortiswitch_lldp_summary" => Ok(fortinet::lldp_neighbors_summary(raw)),
@@ -183,6 +184,7 @@ pub fn exists(name: &str) -> bool {
             | "routeros_neighbors"
             | "routeros_interfaces"
             | "lldpd_detail"
+            | "panos_lacp"
             | "fortios_system_status"
             | "fortios_routing_table"
             | "fortiswitch_lldp_summary"

@@ -7,3 +7,5 @@
 cables:
   - [PA-EDGE-1, ethernet1/2, CORE-SW, GigabitEthernet1/0/48]
   - [PA-EDGE-1, management, CORE-SW, GigabitEthernet1/0/47]
+  - [PA-EDGE-1, ethernet1/5, CORE-SW, GigabitEthernet1/0/43]
+  - [PA-EDGE-1, ethernet1/6, CORE-SW, GigabitEthernet1/0/44]

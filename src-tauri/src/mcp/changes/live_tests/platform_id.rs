@@ -93,6 +93,7 @@ async fn ios_xr_is_driven_with_the_xr_procedure_never_with_ios_s() {
     assert!(shown > 0, "proposed as XR: {}", outcome.text);
     let c = lab.shown.lock().unwrap()[0].clone();
     assert_eq!(c.targets[0].platform, Platform::CiscoIosXr);
+    let asked = past_the_trial(&asked, &c);
     assert!(
         !asked.iter().any(|a| a.starts_with("configure")
             || a.starts_with("copy ")

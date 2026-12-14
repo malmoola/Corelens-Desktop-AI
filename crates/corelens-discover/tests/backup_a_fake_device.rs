@@ -51,6 +51,10 @@ struct FakeSwitch {
     /// configuration as `show running-config`. From Cisco's documentation
     /// of the FTD command line, not a capture.
     ftd: bool,
+    /// A FortiOS console left at its default, `output more`, when the host
+    /// name begins `PAGED-`: a reply longer than a page stops at `--More-- `
+    /// until a space is typed, and these are the pages still to come.
+    pages: Arc<std::sync::Mutex<Vec<String>>>,
     /// Where `show running-config` waits, shared by several devices, to see
     /// how many of them are being read at once.
     gate: Option<Arc<Gate>>,
@@ -231,6 +235,35 @@ impl server::Handler for FakeSwitch {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let line = String::from_utf8_lossy(data);
+        if let Some(mark) = self.fortios {
+            let next = {
+                let mut pages = self.pages.lock().unwrap();
+                (!pages.is_empty()).then(|| (pages.remove(0), pages.is_empty()))
+            };
+            if let Some((page, last)) = next {
+                // FortiOS answers the pager's keys without echoing them:
+                // a space shows the next page, anything else ends the reply.
+                self.received
+                    .lock()
+                    .unwrap()
+                    .push(format!("<pager {:?}>", line.as_ref()));
+                let tail = if line.as_ref() != " " {
+                    self.pages.lock().unwrap().clear();
+                    format!("\r\n{} {mark} ", self.hostname)
+                } else if last {
+                    format!("{} {mark} ", self.hostname)
+                } else {
+                    "--More-- ".to_string()
+                };
+                let body = if line.as_ref() == " " {
+                    page
+                } else {
+                    String::new()
+                };
+                session.data(channel, format!("\r         \r{body}{tail}").into_bytes())?;
+                return Ok(());
+            }
+        }
         let command = line.trim();
         if !command.is_empty() {
             self.received.lock().unwrap().push(command.to_string());
@@ -250,6 +283,19 @@ impl server::Handler for FakeSwitch {
                     other.split_whitespace().last().unwrap_or(other)
                 ),
             };
+            if self.hostname.starts_with("PAGED-") {
+                let lines: Vec<String> = body.split_inclusive("\r\n").map(str::to_string).collect();
+                let mut pages: Vec<String> = lines.chunks(8).map(|c| c.concat()).collect();
+                if pages.len() > 1 {
+                    let first = pages.remove(0);
+                    *self.pages.lock().unwrap() = pages;
+                    session.data(
+                        channel,
+                        format!("{command}\r\n{first}--More-- ").into_bytes(),
+                    )?;
+                    return Ok(());
+                }
+            }
             session.data(
                 channel,
                 format!("{command}\r\n{body}{} {mark} ", self.hostname).into_bytes(),
@@ -364,6 +410,7 @@ async fn start_any(
         hostname: hostname.to_string(),
         stuck_in_user_mode,
         enabled: Arc::new(std::sync::Mutex::new(false)),
+        pages: Arc::new(std::sync::Mutex::new(Vec::new())),
         received: Arc::clone(&received),
         fortios,
         ftd,
@@ -374,6 +421,7 @@ async fn start_any(
             let config = Arc::clone(&config);
             let switch = FakeSwitch {
                 enabled: Arc::new(std::sync::Mutex::new(false)),
+                pages: Arc::new(std::sync::Mutex::new(Vec::new())),
                 ..switch.clone()
             };
             tokio::spawn(async move {
@@ -1077,6 +1125,53 @@ async fn stop_pressed_during_the_last_device_ends_the_run_as_stopped() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A FortiGate whose console is at its default, `output more`: every page
+/// of the configuration is read by answering the pager with a space, and
+/// the console is never changed, so no `config` line is ever typed.
+#[tokio::test]
+async fn a_paging_fortigate_is_read_whole_without_touching_its_console() {
+    let name = "PAGED-FGT";
+    let (port, received) = start_device(name, false, Some('$')).await;
+    let root = temp_root("fortios-paged");
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(128);
+    let run = run_backups(
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: name.into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
+        creds("correct-horse"),
+        options(root.clone(), port, vec![BackupKind::Running]),
+        store,
+        "20260929-120000".into(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
+    let text = std::fs::read_to_string(&run.saved[0].path).unwrap();
+    let whole = fortios_config(name).replace("\r\n", "\n");
+    assert_eq!(
+        text.trim_end().replace("\r\n", "\n"),
+        whole.trim_end(),
+        "the file:\n{text}"
+    );
+    let sent = received.lock().unwrap().clone();
+    assert!(
+        sent.iter().any(|c| c == "<pager \" \">"),
+        "the pager was never answered: {sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|c| c.starts_with("config ") || c.starts_with("set ") || c == "end"),
+        "a configuration line was typed: {sent:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// A FortiGate logged in with a read-only profile (`$`) and
 /// a FortiSwitch as super_admin (`#`). FortiOS has no `show running-config`
 /// and no `enable`; its configuration is read whole with `show
@@ -1471,6 +1566,7 @@ async fn start_once(hostname: &str) -> u16 {
         hostname: hostname.to_string(),
         stuck_in_user_mode: false,
         enabled: Arc::new(std::sync::Mutex::new(false)),
+        pages: Arc::new(std::sync::Mutex::new(Vec::new())),
         received: Arc::new(std::sync::Mutex::new(Vec::new())),
         fortios: None,
         ftd: false,
@@ -1567,6 +1663,7 @@ async fn start_on(devices: &[(&str, &str)], gate: &Arc<Gate>) -> u16 {
                 hostname: hostname.to_string(),
                 stuck_in_user_mode: false,
                 enabled: Arc::new(std::sync::Mutex::new(false)),
+                pages: Arc::new(std::sync::Mutex::new(Vec::new())),
                 received: Arc::new(std::sync::Mutex::new(Vec::new())),
                 fortios: None,
                 ftd: false,
@@ -1577,6 +1674,7 @@ async fn start_on(devices: &[(&str, &str)], gate: &Arc<Gate>) -> u16 {
                     let config = Arc::clone(&config);
                     let switch = FakeSwitch {
                         enabled: Arc::new(std::sync::Mutex::new(false)),
+                        pages: Arc::new(std::sync::Mutex::new(Vec::new())),
                         ..switch.clone()
                     };
                     tokio::spawn(async move {

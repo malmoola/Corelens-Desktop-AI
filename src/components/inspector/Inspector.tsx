@@ -1923,6 +1923,11 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           />
           {tr('inspector.haPairOrCluster')}
         </label>
+        {d.haPair && (
+          <p className="cv-help" data-hint="ha-pair-found">
+            {tr(`inspector.haFound.${d.haPair.kind}`, { name: d.haPair.name ?? '', peers: d.haPair.peers.join(', ') || tr('inspector.haPeerUnknown') })}
+          </p>
+        )}
       </div>
 
       <LayerPicker
