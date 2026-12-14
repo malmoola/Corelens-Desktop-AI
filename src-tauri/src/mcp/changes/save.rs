@@ -180,6 +180,8 @@ pub(super) async fn propose_save_inner(
             timer: None,
             safety_net: None,
             blast_radius: None,
+            typed: Vec::new(),
+            trial: None,
         }],
         parent: None,
         request: record::Request::default(),

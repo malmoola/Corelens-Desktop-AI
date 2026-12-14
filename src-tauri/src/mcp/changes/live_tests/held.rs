@@ -290,7 +290,7 @@ async fn a_confirm_waiting_from_elsewhere_stops_an_approved_change_before_anythi
             "{kind:?}: {}",
             t.message
         );
-        let asked = lab.dev.asked();
+        let asked = past_the_trial(&lab.dev.asked(), &c);
         assert!(
             !asked.iter().any(|a| a.starts_with("configure")
                 || a.starts_with("commit")

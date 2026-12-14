@@ -2456,8 +2456,19 @@ this project** has **Clear this project’s chat**.
 **Changes wait for you.** When the chat wants to change a device it
 proposes the change, and the approval dialog opens over the window, with
 **Open approval** in the chat if you closed it. The dialog shows the
-commands as they will be entered, the predicted difference against the
-running configuration, the risk and the rollback. A line that could cut
+commands, then **Exactly what is typed on the device, in order**: every
+line the push will send, marked read, mode, change or commit, from the
+line that opens configuration mode to the commit with its timer. It also
+shows the predicted difference against the running configuration, the
+risk and the rollback. On Junos and IOS XR the lines are first typed into
+the device's candidate configuration when the change is proposed. The
+device's own diff is read and shown, and the candidate is then discarded,
+so nothing is committed before you approve. A line the device refuses
+there stops the proposal before it reaches you. A line that could run a
+command or leave the candidate is never typed before approval; the
+dialog then says that no trial was run. Arista EOS runs privileged
+commands from configuration mode, so nothing is typed on it before
+approval. A line that could cut
 the device off or restart it needs the device's name typed before
 **Approve** works. **Deny** refuses it. Saving the configuration is always
 a proposal of its own. A proposal not decided in time counts as denied:

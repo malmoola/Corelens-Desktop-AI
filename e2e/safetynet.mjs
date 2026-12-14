@@ -110,7 +110,23 @@ const dialog = page.locator('[data-region="change-approval"]');
 const card = (device) => dialog.locator(`.cv-change-target[data-device="${device}"]`);
 
 // ------------------------------------------------- before approval: what undoes this, per platform
-const proposal = change("5afe0001", {}, devices.map((d, i) => target(i, d)));
+// What the push types, and the device's own diff from a trial in its candidate.
+const typedSw1 = [
+  { text: "show archive config rollback timer", kind: "read" },
+  { text: "configure terminal revert timer 7", kind: "mode" },
+  { text: "interface Gi1/0/24", kind: "line" },
+  { text: " description LAB-PORT", kind: "line" },
+  { text: "end", kind: "mode" },
+];
+const extra = {
+  SW1: { typed: typedSw1 },
+  SW3: {
+    typed: [{ text: "configure exclusive", kind: "mode" }, { text: "set interfaces ge-0/0/5 description LAB-PORT", kind: "line" }, { text: 'commit confirmed 9 comment "corelens 5afe0001"', kind: "commit" }, { text: "exit", kind: "mode" }],
+    trial: { command: "show | compare", diff: "[edit interfaces ge-0/0/5]\n+   description LAB-PORT;", note: "", exchanges: [{ command: "configure exclusive", output: "Entering configuration mode" }, { command: "set interfaces ge-0/0/5 description LAB-PORT", output: "" }, { command: "show | compare", output: "[edit interfaces ge-0/0/5]" }, { command: "rollback 0", output: "load complete" }, { command: "exit", output: "" }] },
+  },
+  SW4: { trial: { command: "show | compare", diff: "", note: "`run show version` is not typed before approval", exchanges: [] } },
+};
+const proposal = change("5afe0001", {}, devices.map((d, i) => target(i, d, extra[d.device] ?? {})));
 await emit("corelens://change", proposal);
 await settle(page);
 check("the proposal opens the dialog by itself with nothing ticked", (await dialog.count()) === 1 && (await dialog.locator('[data-field="change-tick"]:checked').count()) === 0);
@@ -133,6 +149,12 @@ for (const d of devices) {
 }
 check("a save, where the platform needs one, is named as its own approval", /Saving is an approval of its own: write memory/.test(await card("SW1").locator('[data-fact="persistence"]').innerText()));
 check("commands in the safety net are shown as code", (await card("SW1").locator('[data-fact="mechanism"] code').innerText()) === "copy running-config flash:corelens-<id>.cfg");
+const typedRows = card("SW1").locator('[data-region="change-typed"] li');
+check("every line the push types is listed in order, each with what it is", (await typedRows.count()) === typedSw1.length && (await typedRows.nth(1).getAttribute("data-kind")) === "mode" && (await typedRows.nth(1).innerText()).includes("configure terminal revert timer 7") && (await typedRows.nth(2).getAttribute("data-kind")) === "line", await card("SW1").locator('[data-region="change-typed"]').innerText().catch(() => ""));
+check("the commit line is listed with the frozen timer", (await card("SW3").locator('[data-region="change-typed"] li[data-kind="commit"]').innerText()).includes("commit confirmed 9"));
+check("a trial shows the device's own diff and says nothing was committed", (await card("SW3").locator('[data-field="change-trial-diff"]').innerText()).includes("+   description LAB-PORT;") && /Nothing was committed/.test(await card("SW3").locator('[data-region="change-trial"]').innerText()));
+check("a trial not run says why", (await card("SW4").locator('[data-hint="change-trial-not-run"]').innerText()).includes("is not typed before approval"));
+check("a device without a trial shows none", (await card("SW1").locator('[data-region="change-trial"]').count()) === 0);
 check("nothing is sent before a decision", (await changeCalls()).length === 0, JSON.stringify(await changeCalls()));
 await dialog.locator('[data-action="change-deny"]').click();
 await settle(page);

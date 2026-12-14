@@ -524,6 +524,22 @@ export interface ChangeTarget {
   checks?: ChangeChecks | null;
   /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
   blastRadius?: ChangeBlastRadius | null;
+  /** Every line the push types, in order: a change's only. */
+  typed?: ChangeTypedLine[];
+  /** The device's own diff of the lines, typed into its candidate configuration at proposal and discarded; Junos and IOS XR only. */
+  trial?: ChangeTrial | null;
+}
+/** One line a push types: a read, a line that opens or leaves configuration mode, one of the change's lines, or the commit. */
+export interface ChangeTypedLine {
+  text: string;
+  kind: 'read' | 'mode' | 'line' | 'commit';
+}
+/** The trial at proposal: the read of the candidate's diff, its reply, why there is none, and what was sent. */
+export interface ChangeTrial {
+  command: string;
+  diff: string;
+  note: string;
+  exchanges: { command: string; output: string }[];
 }
 /** A device's own confirm timer as sized for one change: the number the push types. */
 export interface ChangeTimer {

@@ -30,6 +30,27 @@ pub(crate) async fn lab_as(kind: FakeKind) -> Lab {
     }
 }
 
+/// What the device was asked, less the trial each target's proposal ran in
+/// its candidate configuration (its exchanges as the change records them):
+/// what the push and everything after it sent.
+pub(crate) fn past_the_trial(asked: &[String], c: &Change) -> Vec<String> {
+    let mut out: Vec<String> = asked.to_vec();
+    for t in &c.targets {
+        let Some(trial) = &t.trial else { continue };
+        let sent: Vec<&str> = trial.exchanges.iter().map(|e| e.command.trim()).collect();
+        if sent.is_empty() {
+            continue;
+        }
+        if let Some(at) = out
+            .windows(sent.len())
+            .position(|w| w.iter().map(|a| a.trim()).eq(sent.iter().copied()))
+        {
+            out.drain(at..at + sent.len());
+        }
+    }
+    out
+}
+
 pub(crate) async fn lab() -> Lab {
     lab_as(FakeKind::Ios).await
 }
