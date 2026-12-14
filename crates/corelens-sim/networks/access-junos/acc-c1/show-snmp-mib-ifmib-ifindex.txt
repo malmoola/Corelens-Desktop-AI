@@ -1,0 +1,3 @@
+GigabitEthernet1/0/10: Ifindex = 1
+TenGigabitEthernet1/1/1unassigned: Ifindex = 2
+Vlan99: Ifindex = 50

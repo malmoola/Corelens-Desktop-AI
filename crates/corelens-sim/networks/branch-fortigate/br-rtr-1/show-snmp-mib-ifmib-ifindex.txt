@@ -1,0 +1,3 @@
+GigabitEthernet0/0/0: Ifindex = 1
+GigabitEthernet0/0/1: Ifindex = 2
+GigabitEthernet0/0/2: Ifindex = 3

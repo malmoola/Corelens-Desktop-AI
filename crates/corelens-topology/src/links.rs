@@ -60,7 +60,7 @@ impl Aliases {
 /// The interface row's SNMP ifIndex, which parsers name differently (Junos
 /// `snmp-index`, NX-OS `ifindex`).
 fn ifindex_of(r: &Row) -> Option<u32> {
-    ["snmp_index", "ifindex", "if_index", "snmp_ifindex"]
+    ["snmp_index", "ifindex", "if_index", "snmp_ifindex", "ifmib"]
         .iter()
         .find_map(|k| r.extra.get(*k))
         .and_then(|v| {

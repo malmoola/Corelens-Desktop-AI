@@ -174,10 +174,13 @@ pub fn port_id(raw: &str) -> PortId {
     if let Some(m) = mac(t) {
         return PortId::Mac(m);
     }
-    if t.len() <= 6 && t.chars().all(|c| c.is_ascii_digit()) {
-        // A bare number is an ifIndex — except where it is the port itself,
-        // which AOS-S and FortiSwitch do (`24`, `1`); the caller tries both.
-        return PortId::IfIndex(t.parse().unwrap_or(0));
+    // A bare number is an ifIndex, up to ten digits (NX-OS numbers its
+    // ports from 83886080 and 436207616) — except where it is the port
+    // itself, which AOS-S and FortiSwitch do (`24`, `1`); the caller tries both.
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(i) = t.parse::<u32>() {
+            return PortId::IfIndex(i);
+        }
     }
     PortId::Name(t.to_string())
 }
@@ -298,6 +301,7 @@ mod tests {
             PortId::Mac("000000000001".into())
         );
         assert_eq!(port_id("523"), PortId::IfIndex(523));
+        assert_eq!(port_id("440401920"), PortId::IfIndex(440401920));
         assert_eq!(port_id(" "), PortId::Empty);
         // A name that happens to be hex-ish is not a MAC.
         assert_eq!(port_id("Eth1/1"), PortId::Name("Eth1/1".into()));

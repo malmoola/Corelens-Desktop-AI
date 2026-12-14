@@ -56,6 +56,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "iosxe_wireless_clients" => Ok(cisco::iosxe_wireless_clients(raw)),
         "linux_ip_addr" => Ok(hosts::ip_addr(raw)),
         "linux_lldp" => Ok(hosts::lldp(raw)),
+        "ios_ifmib_ifindex" => Ok(cisco::ios_ifmib_ifindex(raw)),
         "routeros_neighbors" => Ok(routers::routeros_neighbors(raw)),
         "routeros_interfaces" => Ok(routers::routeros_interfaces(raw)),
         "lldpd_detail" => Ok(routers::lldpd_detail(raw)),
@@ -181,6 +182,7 @@ pub fn exists(name: &str) -> bool {
             | "iosxe_wireless_clients"
             | "linux_ip_addr"
             | "linux_lldp"
+            | "ios_ifmib_ifindex"
             | "routeros_neighbors"
             | "routeros_interfaces"
             | "lldpd_detail"

@@ -2678,3 +2678,54 @@ fn arp_on_a_routed_port_is_a_cable_only_where_it_names_one_box() {
     let one = build(&[mine(&[("192.0.2.11", "02:00:00:00:00:b1")]), b, c]);
     assert_eq!(from_a(&one), 1, "{:#?}", one.links);
 }
+
+/// A neighbour that names an NX-OS or IOS port by its SNMP ifIndex (the
+/// LLDP port-ID subtype `local`, Junos's default) is looked up in that
+/// switch's ifIndex table: NX-OS `show interface snmp-ifindex` gives it as
+/// `ifmib`, IOS `show snmp mib ifmib ifindex` as `ifindex`.
+#[test]
+fn a_port_named_by_its_ifindex_is_found_on_nx_os_and_ios() {
+    for (os, column, index, port) in [
+        ("cisco_nxos", "ifmib", "440401920", "Ethernet9/1"),
+        ("cisco_ios", "ifindex", "36", "GigabitEthernet3/0/28"),
+    ] {
+        let mut r = row(
+            "show_interface_snmp_ifindex",
+            &[(
+                "name",
+                if os == "cisco_nxos" {
+                    "Eth9/1"
+                } else {
+                    "GigabitEthernet3/0/28"
+                },
+            )],
+        );
+        r.extra.insert(column.into(), serde_json::json!(index));
+        let sw = device(
+            "core",
+            os,
+            vec![named("core", "FAKECORE0001"), ("interface", vec![r])],
+        );
+        let edge = device(
+            "edge",
+            "juniper_junos",
+            vec![
+                named("edge", "FAKEEDGE0001"),
+                ("neighbor", vec![lldp("ge-0/0/0", "CORE", index)]),
+            ],
+        );
+        let g = build(&[sw, edge]);
+        let ends: Vec<Option<String>> = g
+            .links
+            .iter()
+            .map(|l| {
+                if g.node(&l.a.node).unwrap().name == "CORE" {
+                    l.a.port.clone()
+                } else {
+                    l.b.port.clone()
+                }
+            })
+            .collect();
+        assert_eq!(ends, vec![Some(port.to_string())], "{os}: {:#?}", g.links);
+    }
+}

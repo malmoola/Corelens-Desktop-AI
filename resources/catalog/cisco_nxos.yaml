@@ -151,6 +151,17 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (5 captures)
+  - id: show_interface_snmp_ifindex
+    cmd: show interface snmp-ifindex
+    gate: always
+    # Each port's SNMP ifIndex, which an LLDP neighbour may name it by.
+    parser: textfsm:cisco_nxos_show_interface_snmp-ifindex
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: ntc-templates tests (1 captures)
   - id: show_interface_description
     cmd: show interface description
     gate: always
