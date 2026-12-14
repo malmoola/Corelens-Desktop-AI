@@ -1237,7 +1237,10 @@ pub struct BulkProject {
 /// Writes several projects into one folder a dialog gave, none over a file
 /// or folder already there: a name taken gets `-2`, `-3`... Returns where
 /// each went, in order. Every name is checked before anything is written.
-pub fn write_projects(folder: &std::path::Path, projects: &[BulkProject]) -> CmdResult<Vec<String>> {
+pub fn write_projects(
+    folder: &std::path::Path,
+    projects: &[BulkProject],
+) -> CmdResult<Vec<String>> {
     if !folder.is_absolute() || !folder.is_dir() {
         return Err(format!("{} is not a folder that exists.", folder.display()));
     }
@@ -1246,7 +1249,10 @@ pub fn write_projects(folder: &std::path::Path, projects: &[BulkProject]) -> Cmd
         !(n.is_empty() || n == "." || n == ".." || n.contains(['/', '\\', '\0']))
     };
     if let Some(bad) = projects.iter().find(|p| !plain(&p.name)) {
-        return Err(format!("{:?} is not a plain name for a project's file.", bad.name));
+        return Err(format!(
+            "{:?} is not a plain name for a project's file.",
+            bad.name
+        ));
     }
     let mut taken = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -1351,19 +1357,43 @@ mod export_tests {
         };
         let wrote = write_projects(
             &base,
-            &[p("core", None), p("core", None), p("lab", Some("name: lab\n")), p("lab", Some("name: lab\n"))],
+            &[
+                p("core", None),
+                p("core", None),
+                p("lab", Some("name: lab\n")),
+                p("lab", Some("name: lab\n")),
+            ],
         )
         .unwrap();
         let names: Vec<String> = wrote
             .iter()
-            .map(|w| std::path::Path::new(w).file_name().unwrap().to_string_lossy().into_owned())
+            .map(|w| {
+                std::path::Path::new(w)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
-        assert_eq!(names, ["core-2.corelens", "core-3.corelens", "lab", "lab-2"]);
-        assert_eq!(std::fs::read_to_string(base.join("core.corelens")).unwrap(), "older");
-        assert!(base.join("lab-2/project.yaml").is_file() && base.join("lab/project.corelens").is_file());
+        assert_eq!(
+            names,
+            ["core-2.corelens", "core-3.corelens", "lab", "lab-2"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("core.corelens")).unwrap(),
+            "older"
+        );
+        assert!(
+            base.join("lab-2/project.yaml").is_file()
+                && base.join("lab/project.corelens").is_file()
+        );
         let before = std::fs::read_dir(&base).unwrap().count();
         assert!(write_projects(&base, &[p("fine", None), p("../out", None)]).is_err());
-        assert_eq!(std::fs::read_dir(&base).unwrap().count(), before, "nothing written");
+        assert_eq!(
+            std::fs::read_dir(&base).unwrap().count(),
+            before,
+            "nothing written"
+        );
         assert!(write_projects(std::path::Path::new("relative"), &[p("x", None)]).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
