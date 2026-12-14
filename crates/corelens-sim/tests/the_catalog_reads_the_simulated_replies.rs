@@ -1259,10 +1259,7 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-quiet", 6, 4, 4, 0, 1, 5),
         ("chain-quiet", 4, 3, 3, 0, 0, 4),
         ("campus-flood", 5, 1, 1, 0, 2, 0),
-        // XR-PE-1 is named after its inventory's first module (IOS XR's
-        // `show version` has no hostname, and the inventory's NAME column
-        // is read as one), so its cable to VEDGE-1 is not found by name.
-        ("office-mixed", 5, 4, 4, 0, 0, 0),
+        ("office-mixed", 6, 5, 5, 0, 0, 0),
         ("multivendor-campus", 7, 7, 7, 0, 0, 6),
     ];
     let mut report = Vec::new();
