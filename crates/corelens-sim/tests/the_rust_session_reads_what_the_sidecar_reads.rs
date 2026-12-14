@@ -49,6 +49,40 @@ fn dev_sidecar() -> Option<SidecarLocation> {
     })
 }
 
+/// FortiOS's `config vdom`, `edit <a VDOM it listed>` and `config global`:
+/// the session entering a context, the only configuration words a reading
+/// session types.
+fn entering(net: &Network, device: &str, command: &str) -> bool {
+    let contexts = net
+        .device(device)
+        .map(|d| d.spec.contexts.clone())
+        .unwrap_or_default();
+    command == "config vdom"
+        || command == "config global"
+        || command
+            .strip_prefix("edit ")
+            .is_some_and(|c| contexts.iter().any(|x| x == c))
+}
+
+/// Every command that enters or changes configuration the simulator was
+/// asked, per device, sorted, leaving out a context being entered.
+fn configuring(net: &Network, sim: &Simulator) -> Vec<String> {
+    let mut out: Vec<String> = sim
+        .asked()
+        .iter()
+        .filter(|a| {
+            a.command.starts_with("conf")
+                || a.command.starts_with("edit ")
+                || (a.command.starts_with("set ")
+                    && !a.command.starts_with("set system setting target-vsys "))
+        })
+        .filter(|a| !entering(net, &a.device, &a.command))
+        .map(|a| format!("{}: {}", a.device, a.command))
+        .collect();
+    out.sort();
+    out
+}
+
 fn networks() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks");
     let mut out: Vec<PathBuf> = std::fs::read_dir(&root)
@@ -196,6 +230,14 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
     for path in networks() {
         let net = Network::load(&path).unwrap().paging_on();
         let (by_rust, rust_sim) = collect_all(rust.start().await.unwrap(), &catalogs, &net).await;
+        // A pager is answered, never turned off by configuration: a
+        // FortiGate's only way to stop paging is `config system console`.
+        let configured = configuring(&net, &rust_sim);
+        assert!(
+            configured.is_empty(),
+            "{}: the Rust session typed configuration: {configured:?}",
+            net.spec.name
+        );
         for (name, run) in &by_rust {
             assert_eq!(
                 run.failure, None,
