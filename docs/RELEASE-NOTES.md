@@ -2,6 +2,22 @@
 
 Newest first.
 
+## 2.28.1 — 2026-12-14
+
+Every kind of device through Corelens's own session engine.
+
+**Changed**
+- **Every kind of device** now logs in and sends its commands through the
+  Rust session engine by default, the first identification of each device
+  included; a collection starts no Python process. Both engines read every
+  reply alike on Corelens's simulated networks; the engine has not yet met
+  real devices of most kinds, and Settings → Session engines says so per
+  kind. Dell OS10 has no collection commands yet, so only its login is
+  compared.
+- With **Let me use the Rust session engine** on, you can still put any kind
+  of device on the Python collector, in Settings or for one run under
+  **Discover → Advanced**.
+
 ## 2.28.0 — 2026-12-14
 
 Cisco IOS sessions through Corelens's own session engine.
