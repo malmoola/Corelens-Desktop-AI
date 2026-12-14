@@ -2287,9 +2287,58 @@ pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Norma
 pub fn rows_from_json(value: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     collect_json(value, None, &mut out, 0);
+    let partners = eos_lacp_partners(value);
+    if !partners.is_empty() {
+        for r in &mut out {
+            if let Value::Object(o) = r {
+                o.insert(TABLE_KEY.into(), Value::String("lag".into()));
+            }
+        }
+        out.extend(partners);
+        return out;
+    }
     if out.is_empty() {
         if let Value::Object(o) = value {
             out.push(Value::Object(o.clone()));
+        }
+    }
+    out
+}
+
+/// EOS `show lacp neighbor`'s partners, as Arista documents its JSON:
+/// `portChannels.<bundle>.interfaces.<member>` with `partnerSystemId`
+/// (`priority,MAC`) and `partnerPortId`. Each member is a neighbour row of
+/// protocol LACP, which names the far switch and its member port where LLDP
+/// is off. Empty for any other document.
+fn eos_lacp_partners(value: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Some(bundles) = value.get("portChannels").and_then(Value::as_object) else {
+        return out;
+    };
+    for (bundle, b) in bundles {
+        let Some(members) = b.get("interfaces").and_then(Value::as_object) else {
+            continue;
+        };
+        for (member, m) in members {
+            let Some(system) = m.get("partnerSystemId").and_then(Value::as_str) else {
+                continue;
+            };
+            let (priority, mac) = system.split_once(',').unwrap_or(("", system));
+            let port = match m.get("partnerPortId") {
+                Some(Value::Number(n)) => n.to_string(),
+                Some(Value::String(t)) => t.clone(),
+                _ => String::new(),
+            };
+            out.push(serde_json::json!({
+                TABLE_KEY: "neighbor",
+                "local_interface": member,
+                "proto": "lacp",
+                "group": bundle,
+                "partner_priority": priority,
+                "remote_chassis_id": mac,
+                "remote_port_id": port,
+                "partner_key": m.get("partnerOperKey"),
+            }));
         }
     }
     out
@@ -3877,6 +3926,50 @@ mod tests {
     /// An inventory names each item it lists (`module 0/RSP0/CPU0`,
     /// `Chassis`, `Switch 1`), never the device: from any vendor's `show
     /// inventory` the device takes its serial and model, and no host name.
+    /// EOS `show lacp neighbor | json`, in the shape Arista documents and
+    /// the simulator answers with: each member's partner is a neighbour row
+    /// of protocol LACP, its system ID's MAC and its port number, and the
+    /// bundles are still bundles.
+    #[test]
+    fn an_eos_lacp_partner_is_a_neighbour_row() {
+        let raw = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../corelens-sim/networks/site-ftd-eos/core-sw/show-lacp-neighbor-json.txt"),
+        )
+        .unwrap();
+        let doc: Value = serde_json::from_str(&raw).unwrap();
+        let step = corelens_catalog::Step {
+            id: "show_lacp_neighbor".into(),
+            cmd: "show lacp neighbor".into(),
+            gate: "always".into(),
+            because: vec![],
+            parser: "json".into(),
+            feeds: vec!["lag".into(), "neighbor".into()],
+            weight: corelens_catalog::schema::Weight::Light,
+            timeout: 30,
+            verified: corelens_catalog::schema::Verified::Docs,
+            context: None,
+            scope: None,
+        };
+        let got = rows_for_step(&step, &rows_from_json(&doc));
+        let n: Vec<_> = got.iter().filter(|n| n.table == "neighbor").collect();
+        assert_eq!(n.len(), 2, "{got:#?}");
+        let col = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
+        assert_eq!(col(0, "local_if"), "Ethernet1");
+        assert_eq!(col(0, "proto"), "lacp");
+        assert_eq!(col(0, "rem_chassis_id"), "02-00-92-00-03-01");
+        assert_eq!(col(0, "rem_port_id"), "3");
+        assert_eq!(col(1, "local_if"), "Ethernet2");
+        assert_eq!(col(1, "rem_port_id"), "4");
+        assert!(got.iter().any(|n| n.table == "lag"), "{got:#?}");
+        assert!(
+            got.iter()
+                .filter(|n| n.table == "neighbor")
+                .all(|n| n.columns.contains_key("rem_chassis_id")),
+            "a bundle row reached the neighbour table: {got:#?}"
+        );
+    }
+
     #[test]
     fn an_inventory_item_s_name_is_never_the_device_s_host_name() {
         for cmd in [
