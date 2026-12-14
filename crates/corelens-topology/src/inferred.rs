@@ -204,8 +204,9 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                 continue;
             };
             let port = port.split([',', ' ']).next().unwrap_or(port);
-            // A virtual router's MAC is whichever router is active: no box.
-            if not_a_cable(port) || own.contains(&m) || crate::filters::is_virtual_router_mac(&m) {
+            // A MAC shared by design (a virtual router's, a cluster's, a vPC
+            // domain's) is whichever box is active: it names no host.
+            if not_a_cable(port) || own.contains(&m) || crate::identity::never_identifies(&m) {
                 continue;
             }
             let t = r.get("type").unwrap_or("").to_ascii_lowercase();
