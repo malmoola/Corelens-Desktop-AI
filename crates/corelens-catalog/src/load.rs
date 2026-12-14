@@ -466,20 +466,31 @@ mod tests {
     }
 
     /// Every OS names its session engine and the Rust engine's session
-    /// verification, and both are the safe ones: the Python sidecar
-    /// carries every OS's sessions until a person chooses otherwise, and
-    /// no OS says its Rust session has met hardware, because none has.
+    /// verification. The Rust engine carries the sessions of the OSes listed
+    /// here, each moved once both engines read every reply of its simulated
+    /// devices alike; the Python sidecar carries the rest until a person
+    /// chooses otherwise. No OS says its Rust session has met hardware,
+    /// because none has.
     #[test]
-    fn every_os_is_on_the_sidecar_and_its_rust_session_is_unverified() {
+    fn each_os_names_its_engine_and_its_rust_session_is_unverified() {
+        const ON_RUST: &[&str] = &["cisco_ios"];
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        for os in ON_RUST {
+            assert!(catalogs.iter().any(|c| c.os == *os), "{os} has a catalog");
+        }
         for c in &catalogs {
+            let engine = if ON_RUST.contains(&c.os.as_str()) {
+                "rust"
+            } else {
+                "sidecar"
+            };
             assert_eq!(
                 c.session_engine.as_deref(),
-                Some("sidecar"),
-                "{}: session_engine is written out, and is sidecar",
+                Some(engine),
+                "{}: session_engine is written out, and is {engine}",
                 c.os
             );
-            assert_eq!(c.session_engine(), "sidecar", "{}", c.os);
+            assert_eq!(c.session_engine(), engine, "{}", c.os);
             assert_eq!(
                 c.session_verified.as_deref(),
                 Some("unverified"),

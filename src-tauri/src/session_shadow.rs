@@ -893,17 +893,36 @@ mod tests {
     /// A person's choice moves one OS and is kept only as `rust` or
     /// `sidecar`; choosing the catalog's own forgets the choice; an OS that
     /// is not there, or a word that is not an engine, is refused. Every OS
-    /// is listed on the sidecar with its Rust session unverified until then.
+    /// is listed on its catalog's engine, Cisco IOS's the Rust engine and
+    /// the rest's the sidecar, with its Rust session unverified until then.
     #[test]
-    fn an_engine_is_chosen_per_os_and_the_default_is_the_sidecar() {
+    fn an_engine_is_chosen_per_os_and_the_default_is_the_catalogs() {
         let c = db();
         let catalogs = catalogs();
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert!(listed.len() >= 29, "{}", listed.len());
-        assert!(listed.iter().all(|e| e.engine == "sidecar"
-            && e.catalog == "sidecar"
+        assert!(listed.iter().all(|e| e.engine == e.catalog
             && e.rust_session == "unverified"
             && e.chosen.is_none()));
+        let catalog_of = |os: &str| listed.iter().find(|e| e.os == os).unwrap().catalog;
+        assert_eq!(
+            (catalog_of("cisco_ios"), catalog_of("cisco_nxos")),
+            ("rust", "sidecar")
+        );
+        // The sidecar chosen for an OS whose catalog names the Rust engine
+        // is a choice, and is kept until the catalog's own is chosen again.
+        set_engine(&c, &catalogs, "cisco_ios", Some("sidecar")).unwrap();
+        assert_eq!(
+            chosen(&c),
+            [("cisco_ios".to_string(), "sidecar".to_string())].into()
+        );
+        let ios = engines(&catalogs, &chosen(&c), Switch::Choose)
+            .into_iter()
+            .find(|e| e.os == "cisco_ios")
+            .unwrap();
+        assert_eq!((ios.engine, ios.catalog), ("sidecar", "rust"));
+        set_engine(&c, &catalogs, "cisco_ios", Some("rust")).unwrap();
+        assert!(chosen(&c).is_empty());
         assert!(
             !listed.iter().any(|e| e.os == "meraki"),
             "the Dashboard API has no session"
@@ -919,7 +938,7 @@ mod tests {
         assert!(listed
             .iter()
             .filter(|e| e.os != "cisco_asa")
-            .all(|e| e.engine == "sidecar"));
+            .all(|e| e.engine == e.catalog));
         assert!(set_engine(&c, &catalogs, "cisco_asa", Some("python")).is_err());
         assert!(set_engine(&c, &catalogs, "nonesuch", Some("rust")).is_err());
         assert!(set_engine(&c, &catalogs, "meraki", Some("rust")).is_err());
@@ -947,7 +966,8 @@ mod tests {
     }
 
     /// With the switch off, the default, a choice kept in Settings moves
-    /// no OS, none can be made, and no run may compare the two engines.
+    /// no OS from its catalog's engine, none can be made, and no run may
+    /// compare the two engines.
     #[test]
     fn with_the_switch_off_no_choice_or_comparison_takes_effect() {
         let c = db();
@@ -957,7 +977,7 @@ mod tests {
         assert!(
             listed
                 .iter()
-                .all(|e| e.engine == "sidecar" && !e.environment),
+                .all(|e| e.engine == e.catalog && !e.environment),
             "an OS moved with the switch off"
         );
         let refused = switch_allows(Switch::Off, "Choosing a session engine").unwrap_err();
@@ -1018,7 +1038,7 @@ mod tests {
         assert_eq!(crate::db::all_settings(&c).unwrap().get(SWITCH_KEY), None);
     }
 
-    /// Turned off, every OS is back on the sidecar at the next collection,
+    /// Turned off, every OS is back on its catalog's engine at the next collection,
     /// and the choices made are kept for when it is turned on again.
     #[test]
     fn turning_the_switch_off_keeps_the_choices() {
@@ -1036,7 +1056,7 @@ mod tests {
         assert_eq!(rust_for(&c), corelens_collect::engine::Kind::Sidecar);
         assert!(engines(&catalogs, &chosen(&c), switch_of(&c, None))
             .iter()
-            .all(|e| e.engine == "sidecar"));
+            .all(|e| e.engine == e.catalog));
         assert_eq!(
             chosen(&c).get("cisco_asa").map(String::as_str),
             Some("rust")
@@ -1064,7 +1084,7 @@ mod tests {
         );
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert_eq!(
-            listed.iter().filter(|e| e.engine == "rust").count(),
+            listed.iter().filter(|e| e.engine != e.catalog).count(),
             2,
             "only the two named moved"
         );
@@ -1075,7 +1095,7 @@ mod tests {
         assert!(set_engines(&c, &catalogs, &two, Some("python")).is_err());
         assert_eq!(chosen(&c).len(), 2, "a refused list changed something");
         assert!(!chosen(&c).contains_key("cisco_ios"));
-        // The sidecar, every catalog's own as shipped, is no choice to keep.
+        // The sidecar, these two catalogs' own, is no choice to keep.
         set_engines(&c, &catalogs, &two[..1], Some("sidecar")).unwrap();
         assert_eq!(
             chosen(&c),
@@ -1093,7 +1113,8 @@ mod tests {
 
     /// A run's own session engine, chosen for that run alone, needs the
     /// switch like every other choice of engine: off, it is refused
-    /// whichever engine it names, and a run with none is on the sidecar.
+    /// whichever engine it names, and a run with none has each OS on its
+    /// catalog's engine.
     #[test]
     fn a_run_override_needs_the_switch() {
         let c = db();
@@ -1108,7 +1129,11 @@ mod tests {
             );
         }
         let none = run_choice(Switch::Off, &catalogs, &chosen(&c), None).unwrap();
-        assert!(!none.any_rust(), "the switch off moved an OS");
+        assert_eq!(
+            (none.for_os("cisco_asa"), none.for_os("cisco_ios")),
+            (Kind::Sidecar, Kind::Rust),
+            "the switch off moved an OS from its catalog's engine"
+        );
     }
 
     /// With the switch on, a run's own engine puts every OS on it for that
@@ -1121,8 +1146,12 @@ mod tests {
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         let settings = run_choice(Switch::Choose, &catalogs, &chosen(&c), None).unwrap();
         assert_eq!(
-            (settings.for_os("cisco_asa"), settings.for_os("cisco_ios")),
-            (Kind::Rust, Kind::Sidecar)
+            (
+                settings.for_os("cisco_asa"),
+                settings.for_os("cisco_nxos"),
+                settings.for_os("cisco_ios")
+            ),
+            (Kind::Rust, Kind::Sidecar, Kind::Rust)
         );
         let sidecar =
             run_choice(Switch::Choose, &catalogs, &chosen(&c), Some(Kind::Sidecar)).unwrap();

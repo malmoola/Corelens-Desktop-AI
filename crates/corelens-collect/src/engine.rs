@@ -9,7 +9,7 @@
 //! compare the two engines on a run; `rust` does that too and puts every
 //! OS on the Rust engine (for testing it against the sidecar). With the
 //! switch off neither a choice made in Settings nor a comparison takes
-//! effect. A catalog's `session_engine: rust` (none says so as shipped)
+//! effect. A catalog's `session_engine: rust` (Cisco IOS's, as shipped)
 //! moves its OS whatever the switch says; a person's choice, where the
 //! switch allows one, wins over the catalog. A fingerprint pass, which
 //! does not know the OS yet, goes through the sidecar unless every OS is
@@ -692,14 +692,19 @@ mod tests {
         let chosen: BTreeMap<String, String> =
             [("cisco_asa".to_string(), "rust".to_string())].into();
         let off = Switch::Off.choice(&catalogs, &chosen);
-        assert!(
-            !off.any_rust(),
+        assert_eq!(
+            (off.for_os("cisco_asa"), off.for_os("cisco_ftd")),
+            (Kind::Sidecar, Kind::Sidecar),
             "a choice in Settings moved an OS with the switch off"
         );
-        assert_eq!(off.for_os("cisco_ftd"), Kind::Sidecar);
+        assert_eq!(
+            off.for_os("cisco_ios"),
+            Kind::Rust,
+            "the IOS catalog's own word holds with the switch off"
+        );
         let on = Switch::Choose.choice(&catalogs, &chosen);
         assert_eq!(
-            (on.for_os("cisco_asa"), on.for_os("cisco_ios"), on.every()),
+            (on.for_os("cisco_asa"), on.for_os("cisco_nxos"), on.every()),
             (Kind::Rust, Kind::Sidecar, false)
         );
         assert!(Switch::Rust.choice(&catalogs, &BTreeMap::new()).every());
@@ -744,7 +749,7 @@ mod tests {
             jump_login: None,
         };
         let choice = Choice::of(&catalogs(), &BTreeMap::new(), false);
-        for os in ["generic", "cisco_ios", "fortios"] {
+        for os in ["generic", "cisco_nxos", "fortios"] {
             assert_eq!(
                 choice.for_session(os, std::slice::from_ref(&jump)),
                 Kind::Rust,
@@ -764,20 +769,36 @@ mod tests {
         }
     }
 
-    /// As shipped, every OS's sessions go through the sidecar, the
-    /// fingerprint pass's too.
+    /// As shipped, each OS's sessions go through the engine its catalog
+    /// names, its session variants' too: Cisco IOS through the Rust
+    /// engine, the rest through the sidecar. The fingerprint pass stays on
+    /// the sidecar.
     #[test]
-    fn every_shipped_os_is_on_the_sidecar() {
+    fn each_shipped_os_is_on_its_catalogs_engine() {
         let catalogs = catalogs();
         let choice = Choice::of(&catalogs, &BTreeMap::new(), false);
-        assert!(!choice.any_rust());
+        let kind = |c: &Catalog| {
+            if c.session_engine() == "rust" {
+                Kind::Rust
+            } else {
+                Kind::Sidecar
+            }
+        };
         for c in &catalogs {
-            assert_eq!(choice.for_os(&c.os), Kind::Sidecar, "{}", c.os);
+            assert_eq!(choice.for_os(&c.os), kind(c), "{}", c.os);
             for v in &c.session.variants {
-                assert_eq!(choice.for_os(&v.os), Kind::Sidecar, "{}", v.os);
+                assert_eq!(choice.for_os(&v.os), kind(c), "{}", v.os);
             }
         }
-        assert_eq!(choice.for_os("generic"), Kind::Sidecar);
+        assert_eq!(
+            (
+                choice.for_os("cisco_ios"),
+                choice.for_os("cisco_nxos"),
+                choice.for_os("generic"),
+                choice.every()
+            ),
+            (Kind::Rust, Kind::Sidecar, Kind::Sidecar, false)
+        );
     }
 
     /// A person's choice for one OS moves that OS alone, its session
@@ -788,7 +809,7 @@ mod tests {
         let catalogs = catalogs();
         let chosen: BTreeMap<String, String> = [
             ("cisco_asa", "rust"),
-            ("cisco_ios", "Rust"),
+            ("cisco_nxos", "Rust"),
             ("fortios", "python"),
         ]
         .into_iter()
@@ -801,7 +822,7 @@ mod tests {
             Kind::Rust,
             "the ASA catalog's FTD form goes with it"
         );
-        for os in ["cisco_ios", "fortios", "cisco_nxos", "generic"] {
+        for os in ["cisco_iosxr", "fortios", "cisco_nxos", "generic"] {
             assert_eq!(choice.for_os(os), Kind::Sidecar, "{os}");
         }
         let every = Choice::of(&catalogs, &BTreeMap::new(), true);

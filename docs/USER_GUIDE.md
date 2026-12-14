@@ -2305,11 +2305,13 @@ Settings are kept in two places, by whose they are.
 ### Session engines: the Rust session engine, off unless you turn it on
 
 **Settings → Session engines** (the application's Settings, on the start
-screen) decides what carries a collection's sessions to each device. The
-Python collector carries every session unless you choose otherwise.
+screen) decides what carries a collection's sessions to each device. Each
+kind of device has a default engine, marked **(default)** in the list: the
+Rust session engine for Cisco IOS, the Python collector for the rest. The
+default carries its sessions unless you choose otherwise.
 
 - At the top is **Let me use the Rust session engine**, off by default.
-  Off, every kind of device uses the Python collector, the engine per kind
+  Off, every kind of device uses its default engine, the engine per kind
   of device cannot be changed, and the Collect form does not offer a
   comparison. It is a setting of this computer, turned on only by your
   click: no assistant, import or project can turn it on.
@@ -2319,7 +2321,7 @@ Python collector carries every session unless you choose otherwise.
   the collection's own, then a second through the other engine sending the
   same commands. A change of the switch applies to the next collection; no
   restart is needed.
-- Turned off again, every kind of device goes back to the Python collector
+- Turned off again, every kind of device goes back to its default engine
   at the next collection. Your choices per kind of device are kept for when
   you turn it on again.
 - Several kinds of device can be changed at once: tick them in the list (or

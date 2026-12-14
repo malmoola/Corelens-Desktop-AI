@@ -40,8 +40,17 @@ describe('Settings → Session engines', () => {
     expect(box).not.toContain('checked');
     expect(box).not.toContain('disabled');
     expect(html).toContain('Let me use the Rust session engine');
-    expect(html.indexOf('Let me use the Rust session engine')).toBeLessThan(html.indexOf('the Python sidecar, which every OS uses unless you choose otherwise'));
+    expect(html.indexOf('Let me use the Rust session engine')).toBeLessThan(html.indexOf('Each OS uses its default, marked in the list, unless you choose otherwise'));
     expect(html).toContain('data-switch="off"');
+  });
+
+  it('marks as the default the engine each OS’s catalog names', () => {
+    const { html } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'rust', false, 'rust')]);
+    const rowOf = (os: string) => html.slice(html.indexOf(`data-os="${os}"`), html.indexOf('</tr>', html.indexOf(`data-os="${os}"`)));
+    expect(rowOf('cisco_asa')).toContain('>Python sidecar (default)</option>');
+    expect(rowOf('cisco_asa')).toContain('>Rust session engine</option>');
+    expect(rowOf('cisco_ios')).toContain('>Python sidecar</option>');
+    expect(rowOf('cisco_ios')).toContain('>Rust session engine (default)</option>');
   });
 
   it('off, every OS is shown on the sidecar with its choice disabled and a note saying why', () => {
