@@ -372,8 +372,9 @@ MAC Address    AP Name                                        Type ID   State   
 /// names the far end of a cable even with CDP and LLDP off, and across a
 /// switch that runs no spanning tree. PVST+, rapid PVST+ (`is designated
 /// forwarding`) and the 802.1D form without a role (`is forwarding`), and
-/// MST instances. Layout from Cisco's command reference; no ntc template
-/// reads it, and it has not met a device here.
+/// MST instances. NX-OS prints the same layout, a vPC port with its kind
+/// after its name. Layout from Cisco's command reference and published
+/// NX-OS samples; no ntc template reads it, and it has not met a device here.
 pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
     fn after<'a>(t: &'a str, prefix: &str) -> Option<&'a str> {
         t.find(prefix).map(|i| &t[i + prefix.len()..])
@@ -449,7 +450,9 @@ pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
             };
             let mut m = serde_json::Map::new();
             m.insert("instance".into(), json!(instance.trim()));
-            m.insert("interface".into(), json!(rest[open + 1..close].trim()));
+            // NX-OS adds the port's vPC kind: `port-channel31, vPC Peer-link`.
+            let name = rest[open + 1..close].split(',').next().unwrap_or("").trim();
+            m.insert("interface".into(), json!(name));
             m.insert("role".into(), json!(role));
             m.insert("state".into(), json!(state));
             m.insert("bridge_priority".into(), json!(bridge.0));
@@ -491,6 +494,72 @@ pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
 #[cfg(test)]
 mod stp_detail_tests {
     use super::*;
+
+    /// NX-OS prints the same layout, a vPC port with its kind after the
+    /// name (`port-channel31, vPC Peer-link`), the bridge lines unindented
+    /// under MST, and a long state wrapped onto the next line. Invented
+    /// values in the layout of published NX-OS output (Cisco's genieparser
+    /// test samples for this command).
+    #[test]
+    fn an_nx_os_port_is_named_without_its_vpc_kind() {
+        let raw = "LEAF-A# show spanning-tree detail
+
+ VLAN0109 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 20480, sysid 109, address 0200.0c90.0001
+  Configured hello time 2, max age 20, forward delay 15
+  Current root has priority 4205, address 0200.0c90.0009
+  Topology change flag not set, detected flag not set
+
+ Port 4126 (port-channel31, vPC Peer-link) of VLAN0109 is root forwarding 
+   Port path cost 2, Port priority 128, Port Identifier 128.4126
+   Designated root has priority 4205, address 0200.0c90.0009
+   Designated bridge has priority 4205, address 0200.0c90.0009
+   Designated port id is 128.4126, designated path cost 0
+   The port type is network
+
+ Port 4194 (port-channel99, vPC) of VLAN0109 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.4194
+   Designated bridge has priority 20589, address 0200.0c90.0001
+   Designated port id is 128.4194, designated path cost 0
+
+ Port 257 (Ethernet1/2) of VLAN0109 is designated forwarding 
+   Port path cost 2, Port priority 128, Port Identifier 128.257
+   Designated bridge has priority 20589, address 0200.0c90.0001
+   Designated port id is 128.257, designated path cost 0
+
+ MST0000 is executing the mstp compatible Spanning Tree protocol
+Bridge Identifier has priority 32768, sysid 0, address 0200.0c90.0001
+We are the root of the spanning tree
+
+Port 4125 (port-channel30, vPC Peer-link) of MST0000 is broken  (Bridge Assuran
+ce Inconsistent, VPC Peer-link Inconsistent)
+Port path cost 500, Port priority 128, Port Identifier 128.4125
+Designated bridge has priority 61440, address 0200.0c90.0002
+Designated port id is 128.4125, designated path cost 0
+";
+        let rows = ios_stp_detail(raw);
+        let ports: Vec<&str> = rows
+            .iter()
+            .map(|r| r["interface"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ports,
+            vec![
+                "port-channel31",
+                "port-channel99",
+                "Ethernet1/2",
+                "port-channel30"
+            ],
+            "{rows:#?}"
+        );
+        assert_eq!(rows[0]["role"], "root");
+        assert_eq!(rows[0]["port_id"], "128.4126");
+        assert_eq!(rows[0]["designated_bridge_mac"], "0200.0c90.0009");
+        assert_eq!(rows[0]["bridge_priority"], "20589");
+        assert_eq!(rows[3]["instance"], "MST0000");
+        assert_eq!(rows[3]["state"], "broken");
+        assert_eq!(rows[3]["root_mac"], "0200.0c90.0001");
+    }
 
     /// Rapid PVST+ on an access switch: its uplink is its root port and
     /// hears the distribution switch's port 128.10; its access port is
