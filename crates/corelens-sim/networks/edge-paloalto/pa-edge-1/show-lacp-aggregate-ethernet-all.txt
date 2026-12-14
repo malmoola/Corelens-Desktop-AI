@@ -1,0 +1,36 @@
+**********************************************************************************
+AE group: ae2
+Members:                Bndl Rx state       Mux state  Sel state
+  ethernet1/5           yes  Current        Tx_Rx      Selected
+  ethernet1/6           yes  Current        Tx_Rx      Selected
+Status:           Enabled
+Mode:             Active
+Rate:             Slow
+Max-port:         8
+Fast-failover:    Disabled
+Pre-negotiation:  Enabled
+Local:            System Priority: 32768
+                  System MAC:      02:1b:17:60:01:00
+                  Key:             65
+Partner:          System Priority: 32768
+                  System MAC:      02:00:0c:61:00:01
+                  Key:             2
+Port State
+--------------------------------------------------------------------------------
+Interface                       Port
+                    Number Priority  Mode    Rate  Key      State
+--------------------------------------------------------------------------------
+ethernet1/5          21     32768    Active  Slow  65       0x3D
+Partner              299    32768    Active  Slow  2        0x3D
+
+ethernet1/6          22     32768    Active  Slow  65       0x3D
+Partner              300    32768    Active  Slow  2        0x3D
+
+Port Counters
+--------------------------------------------------------------------------------
+Interface               LACPDUs         Marker      Marker Response       Error
+                    Sent     Recv     Sent Recv     Sent     Recv     Unknown  Illegal
+--------------------------------------------------------------------------------
+ethernet1/5          18220    18221    0    0        0        0        0        0
+ethernet1/6          18220    18219    0    0        0        0        0        0
+

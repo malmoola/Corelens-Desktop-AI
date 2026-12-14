@@ -998,6 +998,143 @@ pub fn pbf_rules(raw: &str) -> Vec<Value> {
     out
 }
 
+/// `show lacp aggregate-ethernet all`: a block per AE group. Each group
+/// gives a `lag` row (its members, mode and state, in the ntc template's
+/// columns), and the LACP identities that link a firewall to its switch
+/// where LLDP is off: the firewall's own system MAC (`device`), each
+/// member's own port number (`interface`), and each member's partner, a
+/// system MAC and a port number (`neighbor`, protocol `lacp`). Read against
+/// the two captures in the ntc-templates tests.
+pub fn lacp(raw: &str) -> Vec<Value> {
+    use crate::tables::TABLE_KEY;
+    let mut out: Vec<Value> = Vec::new();
+    let mut own_system: Option<(String, String)> = None;
+    for block in raw.replace("\r\n", "\n").split("AE group:").skip(1) {
+        let lines: Vec<&str> = block.lines().collect();
+        let Some(group) = lines
+            .first()
+            .map(|l| l.trim().to_string())
+            .filter(|g| !g.is_empty())
+        else {
+            continue;
+        };
+        let mut lag = Map::new();
+        lag.insert(TABLE_KEY.into(), json!("lag"));
+        lag.insert("bundle_name".into(), json!(group));
+        let mut members: Vec<String> = Vec::new();
+        let mut bundled: Vec<String> = Vec::new();
+        let mut side = "";
+        let mut system: [(Option<String>, Option<String>); 2] = Default::default();
+        let mut in_members = false;
+        let mut in_ports = false;
+        let mut last_port: Option<(String, String)> = None;
+        for line in &lines[1..] {
+            let t = line.trim();
+            if t.starts_with("Members:") {
+                in_members = true;
+                continue;
+            }
+            if in_members {
+                let w: Vec<&str> = t.split_whitespace().collect();
+                if w.len() >= 2 && w[0].contains('/') && (w[1] == "yes" || w[1] == "no") {
+                    members.push(w[0].to_string());
+                    bundled.push(w[1].to_string());
+                    continue;
+                }
+                in_members = false;
+            }
+            if let Some((k, v)) = t.split_once(':') {
+                let (k, v) = (k.trim(), v.trim());
+                let k = match k {
+                    "Local" | "Partner" => {
+                        side = if k == "Local" { "local" } else { "partner" };
+                        // `Local:            System Priority: 32768`
+                        match v.split_once(':') {
+                            Some((k2, v2)) => (k2.trim(), v2.trim()),
+                            None => continue,
+                        }
+                    }
+                    _ => (k, v),
+                };
+                let at = usize::from(side == "partner");
+                match k {
+                    ("System Priority", v) if !side.is_empty() => system[at].0 = Some(v.into()),
+                    ("System MAC", v) if !side.is_empty() => system[at].1 = Some(v.into()),
+                    ("Key", v) if !side.is_empty() => {
+                        lag.insert(format!("{side}_key"), json!(v));
+                    }
+                    ("Status", v) => {
+                        lag.insert("status".into(), json!(v));
+                    }
+                    ("Mode", v) => {
+                        lag.insert("mode".into(), json!(v));
+                    }
+                    ("Rate", v) => {
+                        lag.insert("rate".into(), json!(v));
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if t.starts_with("Port State") {
+                in_ports = true;
+                continue;
+            }
+            if t.starts_with("Port Counters") {
+                in_ports = false;
+                continue;
+            }
+            if !in_ports {
+                continue;
+            }
+            // `ethernet1/19   34   32768   Active  Slow  64   0x3D`, then
+            // `Partner        3    1       Active  Slow  103  0x3D`.
+            let w: Vec<&str> = t.split_whitespace().collect();
+            if w.len() < 6 || !w[1].chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if w[0] == "Partner" {
+                if let Some((port, _)) = last_port.take() {
+                    out.push(json!({
+                        TABLE_KEY: "neighbor",
+                        "local_interface": port,
+                        "proto": "lacp",
+                        "group": group,
+                        "partner_priority": system[1].0,
+                        "remote_chassis_id": system[1].1,
+                        "remote_port_id": w[1],
+                        "partner_key": w.get(5),
+                        "partner_state": w.get(6),
+                    }));
+                }
+            } else if members.iter().any(|m| m == w[0]) {
+                out.push(json!({
+                    TABLE_KEY: "interface",
+                    "interface": w[0],
+                    "lacp_group": group,
+                    "lacp_port_number": w[1],
+                    "lacp_port_priority": w[2],
+                    "lacp_oper_key": w.get(5),
+                    "lacp_port_state": w.get(6),
+                }));
+                last_port = Some((w[0].to_string(), w[1].to_string()));
+            }
+        }
+        lag.insert("member_interface".into(), json!(members));
+        lag.insert("bundled".into(), json!(bundled));
+        if let (Some(p), Some(m)) = (&system[0].0, &system[0].1) {
+            own_system.get_or_insert_with(|| (p.clone(), m.clone()));
+        }
+        lag.insert("local_system_mac".into(), json!(system[0].1));
+        lag.insert("partner_system_mac".into(), json!(system[1].1));
+        out.push(Value::Object(lag));
+    }
+    if let Some((p, m)) = own_system {
+        out.push(json!({TABLE_KEY: "device", "lacp_priority": p, "lacp_system_id": m}));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1711,5 +1848,63 @@ VIRTUAL ROUTER: vr-dmz (id 2)
     fn an_xml_reply_is_read_as_xml() {
         let rows = routing_interface("<response status=\"success\"><result><dp0><ifnet><entry><name>ethernet1/1</name><addr>203.0.113.10/29</addr></entry><entry><name>ethernet1/2</name><addr>10.60.0.1/30</addr></entry></ifnet></dp0></result></response>");
         assert_eq!(rows.len(), 2, "{rows:#?}");
+    }
+
+    /// The two captures in the ntc-templates tests: ae1 of two members
+    /// bundled to a partner, ae2 of one.
+    #[test]
+    fn each_ae_member_names_its_lacp_partner_and_its_own_port_number() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../resources/templates/tests/paloalto_panos/show_lacp_aggregate-ethernet_all",
+        );
+        for (file, groups) in [
+            ("paloalto_panos_show_lacp_aggregate-ethernet_all.raw", 2),
+            ("paloalto_panos_show_lacp_aggregate-ethernet_all2.raw", 5),
+        ] {
+            let rows = lacp(&std::fs::read_to_string(dir.join(file)).unwrap());
+            let of = |t: &str| -> Vec<&Value> {
+                rows.iter()
+                    .filter(|r| r[crate::tables::TABLE_KEY] == t)
+                    .collect()
+            };
+            let lags = of("lag");
+            assert_eq!(lags.len(), groups, "{file}: {rows:#?}");
+            assert_eq!(lags[0]["bundle_name"], "ae1");
+            assert_eq!(
+                lags[0]["member_interface"],
+                json!(["ethernet1/19", "ethernet1/20"])
+            );
+            assert_eq!(lags[0]["mode"], "Active");
+            assert_eq!(lags[0]["partner_system_mac"], "0a:00:00:aa:bb:cc");
+            assert_eq!(lags[1]["member_interface"], json!(["ethernet1/11"]));
+            let n = of("neighbor");
+            assert!(n.len() >= 3, "{file}: {n:#?}");
+            assert_eq!(n[0]["local_interface"], "ethernet1/19");
+            assert_eq!(n[0]["remote_chassis_id"], "0a:00:00:aa:bb:cc");
+            assert_eq!(n[0]["remote_port_id"], "3");
+            assert_eq!(n[1]["local_interface"], "ethernet1/20");
+            assert_eq!(n[1]["remote_port_id"], "1003");
+            assert_eq!(n[2]["local_interface"], "ethernet1/11");
+            assert_eq!(n[2]["remote_port_id"], "27");
+            let i = of("interface");
+            assert_eq!(
+                i.iter()
+                    .take(3)
+                    .map(|r| (
+                        r["interface"].as_str().unwrap(),
+                        r["lacp_port_number"].as_str().unwrap()
+                    ))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("ethernet1/19", "34"),
+                    ("ethernet1/20", "35"),
+                    ("ethernet1/11", "26")
+                ]
+            );
+            let d = of("device");
+            assert_eq!(d.len(), 1);
+            assert_eq!(d[0]["lacp_system_id"], "64:7c:e8:aa:bb:01");
+        }
+        assert!(lacp("").is_empty());
     }
 }

@@ -55,6 +55,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "iosxe_wireless_clients" => Ok(cisco::iosxe_wireless_clients(raw)),
         "linux_ip_addr" => Ok(hosts::ip_addr(raw)),
         "linux_lldp" => Ok(hosts::lldp(raw)),
+        "panos_lacp" => Ok(panos::lacp(raw)),
         "fortios_system_status" => Ok(fortinet::system_status(raw)),
         "fortios_routing_table" => Ok(fortinet::routing_table(raw)),
         "fortiswitch_lldp_summary" => Ok(fortinet::lldp_neighbors_summary(raw)),
@@ -176,6 +177,7 @@ pub fn exists(name: &str) -> bool {
             | "iosxe_wireless_clients"
             | "linux_ip_addr"
             | "linux_lldp"
+            | "panos_lacp"
             | "fortios_system_status"
             | "fortios_routing_table"
             | "fortiswitch_lldp_summary"
