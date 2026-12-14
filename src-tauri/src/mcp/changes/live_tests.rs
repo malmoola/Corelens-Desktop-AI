@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::live::{lab, lab_as, ntc, Lab};
+use super::live::{lab, lab_as, ntc, past_the_trial, Lab};
 use super::*;
 use crate::mcp::fake_device::{FakeDevice, FakeKind};
 use crate::mcp::{execute, Activity, Host, Source};
@@ -42,6 +42,7 @@ mod safety;
 mod save_binds;
 mod signed;
 mod timer_race;
+mod trial;
 mod typed;
 mod verdict_unrecorded;
 

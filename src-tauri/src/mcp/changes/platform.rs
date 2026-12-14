@@ -47,6 +47,7 @@ use corelens_discover::dialect::Family;
 
 pub mod asa;
 pub mod eos;
+pub mod typed;
 
 /// What the comment on the Junos commit a change makes begins with.
 pub const COMMIT_COMMENT: &str = "corelens";

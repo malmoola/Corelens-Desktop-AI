@@ -782,6 +782,8 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         timer: None,
         safety_net: None,
         blast_radius: None,
+        typed: Vec::new(),
+        trial: None,
     };
     let change = Change {
         id,
@@ -939,6 +941,8 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         timer: None,
         safety_net: None,
         blast_radius: None,
+        typed: Vec::new(),
+        trial: None,
     };
     let change = Change {
         id: new_id(),
@@ -2397,6 +2401,8 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         timer: None,
         safety_net: None,
         blast_radius: None,
+        typed: Vec::new(),
+        trial: None,
     };
     Change {
         id: id.into(),

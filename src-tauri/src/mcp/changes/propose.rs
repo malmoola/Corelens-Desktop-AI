@@ -454,18 +454,58 @@ pub(super) async fn plan_target(
     )
     .await?;
     let read = read_running(&mut s).await;
+    let staged = match read {
+        Err(e) => Err(e),
+        Ok(running) => match (s.platform, platform::fortios_cfg_save(&running)) {
+            (Platform::FortiOs, platform::CfgSave::Revert(timeout)) => Err(format!(
+                "The change for {} cannot be proposed: {}.",
+                s.label,
+                platform::fortios_revert_refused(timeout)
+            )),
+            _ => normalise(s.platform, &item.commands).map(|c| (running, c)),
+        },
+    };
+    // Where the platform edits a candidate, the lines are typed into it in
+    // this same session, the device's own diff read, and the candidate
+    // discarded: nothing is committed before approval. Only lines that can
+    // be shown for approval are typed.
+    let tried = match &staged {
+        Ok((_, commands))
+            if platform::typed::has_trial(s.platform)
+                && redact::gate_lines(commands, secrets)
+                    .iter()
+                    .all(Result::is_ok) =>
+        {
+            let mut cli = platform::Cli::new(&mut s.wire);
+            let (end, diff) = platform::typed::trial(&mut cli, s.platform, commands).await;
+            Some((end, diff, cli.take()))
+        }
+        _ => None,
+    };
     s.wire.close().await;
-    let running = read?;
-    if let (Platform::FortiOs, platform::CfgSave::Revert(timeout)) =
-        (s.platform, platform::fortios_cfg_save(&running))
-    {
-        return Err(format!(
-            "The change for {} cannot be proposed: {}.",
-            s.label,
-            platform::fortios_revert_refused(timeout)
-        ));
-    }
-    let commands = normalise(s.platform, &item.commands)?;
+    let (running, commands) = staged?;
+    let trial = match tried {
+        None => None,
+        Some((platform::typed::TrialEnd::Refused { line, why }, _, _)) => {
+            return Err(format!(
+                "The change for {} cannot be proposed: the device refused `{}` when it was typed into its candidate configuration ({}). The candidate was discarded and nothing was committed. Correct or leave out that line.",
+                s.label,
+                gate_line(&line, secrets),
+                gate_line(&why, secrets)
+            ));
+        }
+        Some((end, diff, exchanges)) => Some(platform::typed::Trial {
+            command: platform::typed::trial_frame(s.platform)
+                .map(|(_, read, _)| read.to_string())
+                .unwrap_or_default(),
+            diff: gate(&diff, secrets),
+            note: match end {
+                platform::typed::TrialEnd::NotRun(why) => gate_line(&why, secrets),
+                _ => String::new(),
+            },
+            exchanges: gate_exchanges(exchanges, secrets),
+        }),
+    };
     // Held to this platform's list now that it is known; the push holds
     // each one to it again before sending it.
     let aliases = verify::aliases(
@@ -633,6 +673,13 @@ pub(super) async fn plan_target(
         checks: planned,
         neighbours,
     };
+    let typed = platform::typed::typed(
+        s.platform,
+        id,
+        &shown_commands,
+        timer.as_ref().map(|t| t.minutes),
+        &s.admin,
+    );
     let target = Target {
         seq,
         device: s.label,
@@ -676,6 +723,8 @@ pub(super) async fn plan_target(
         timer,
         safety_net: Some(safety::net_for(s.platform, &running)),
         blast_radius: Some(blast),
+        typed,
+        trial,
     };
     Ok((target, running, lines))
 }
