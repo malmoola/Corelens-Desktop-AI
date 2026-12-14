@@ -630,6 +630,7 @@ fn main() {
             commands::read_import,
             commands::read_spreadsheet,
             commands::save_project_folder,
+            commands::save_projects,
             shared::list_shared_projects,
             shared::link_project_folder,
             shared::unlink_project_folder,

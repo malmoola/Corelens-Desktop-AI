@@ -71,7 +71,8 @@ The first time Corelens opens there are three ways in:
 - **Import a project** someone exported.
 
 Once you have projects of your own the screen lists them instead, with
-**Create project** and **Import project** above the list.
+**Create project**, **Import projects** and **Export projects** above the
+list.
 
 To see the app working immediately, pick one of the four samples — each card
 shows the network it draws. They use documentation address ranges plus
@@ -2200,7 +2201,7 @@ holds. Untick any you don't want, then:
   **Undo** takes the whole import back. Saved credentials don't come this
   way.
 - **Open as a separate project** saves and closes this project, then opens
-  the file as a project of its own, the same as **Import project** on the
+  the file as a project of its own, the same as **Import projects** on the
   start screen. If the file carries saved credentials, it asks for their
   passphrase there.
 
@@ -2214,10 +2215,29 @@ plugged in. Walk with `-On` for the most complete result.
 
 ## Move a project to another machine
 
-Export the `.corelens` package, copy it over, and use **Import project** on the
+Export the `.corelens` package, copy it over, and use **Import projects** on the
 start screen, or **Import… ▸ From a project** inside a project to add its pages
 to that one. Diagram, metadata, probes and health rules come across. Event
 history does not — it stays with the machine that recorded it.
+
+**Several projects at once.** On the start screen, **Export projects** writes
+the projects you tick (every one to begin with) into one folder you choose, in
+one of three forms:
+
+- **Project packages (.corelens), without saved credentials**, one file each.
+- **Project packages with saved credentials**: each file carries the saved
+  credentials that project refers to, still encrypted; whoever opens one needs
+  your vault passphrase. The vault must be unlocked.
+- **Folders for version control**: a folder each with `project.corelens` and a
+  readable `project.yaml`, for Git. Never with saved credentials.
+
+A name already in the folder is never written over: the new one gets `-2`.
+**Import projects** takes one file or several. One file is imported as before
+and opens. Several are listed first, with any that is not a Corelens project
+said so; the passphrase is asked once for those carrying saved credentials,
+the workspace once for all of them, and they are brought in without opening.
+A file whose credentials the passphrase does not open comes in without them,
+and the list afterwards says so.
 
 **Its workspace goes with it by name.** A package, a folder export and the
 shared folder's copy say which workspace the project was in, whether local

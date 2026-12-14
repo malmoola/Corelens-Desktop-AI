@@ -194,6 +194,7 @@
     pick_export_folder: ["folder"],
     save_project: ["package", "knownUpdatedAt", "workspaceId"],
     save_project_folder: ["token", "name", "json", "yaml"],
+    save_projects: ["token", "projects"],
     list_shared_projects: [],
     link_project_folder: ["projectId", "name"],
     unlink_project_folder: ["projectId"],

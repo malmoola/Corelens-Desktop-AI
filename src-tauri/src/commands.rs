@@ -1223,6 +1223,87 @@ pub fn save_project_folder(
     write_project_folder(&folder.to_string_lossy(), &name, &json, &yaml)
 }
 
+/// One project of a bulk export: a package (`yaml` none), written as
+/// `<name>.corelens`, or a folder for version control (`yaml` given),
+/// written as `<name>/project.corelens` and `<name>/project.yaml`.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BulkProject {
+    pub name: String,
+    pub json: String,
+    pub yaml: Option<String>,
+}
+
+/// Writes several projects into one folder a dialog gave, none over a file
+/// or folder already there: a name taken gets `-2`, `-3`... Returns where
+/// each went, in order. Every name is checked before anything is written.
+pub fn write_projects(
+    folder: &std::path::Path,
+    projects: &[BulkProject],
+) -> CmdResult<Vec<String>> {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(format!("{} is not a folder that exists.", folder.display()));
+    }
+    let plain = |n: &str| {
+        let n = n.trim();
+        !(n.is_empty() || n == "." || n == ".." || n.contains(['/', '\\', '\0']))
+    };
+    if let Some(bad) = projects.iter().find(|p| !plain(&p.name)) {
+        return Err(format!(
+            "{:?} is not a plain name for a project's file.",
+            bad.name
+        ));
+    }
+    let mut taken = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for p in projects {
+        let entry = |n: &str| {
+            if p.yaml.is_some() {
+                n.to_string()
+            } else {
+                format!("{n}.corelens")
+            }
+        };
+        let base = p.name.trim();
+        let mut name = base.to_string();
+        let mut k = 1;
+        while taken.contains(&entry(&name).to_lowercase()) || folder.join(entry(&name)).exists() {
+            k += 1;
+            name = format!("{base}-{k}");
+        }
+        taken.insert(entry(&name).to_lowercase());
+        match &p.yaml {
+            Some(yaml) => out.push(write_project_folder(
+                &folder.to_string_lossy(),
+                &name,
+                &p.json,
+                yaml,
+            )?),
+            None => {
+                let target = folder.join(entry(&name));
+                let tmp = folder.join(format!(".{}.part", entry(&name)));
+                std::fs::write(&tmp, &p.json)
+                    .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+                std::fs::rename(&tmp, &target)
+                    .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+                out.push(target.display().to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`write_projects`] into the folder a dialog returned, spent by this write.
+#[tauri::command(async)]
+pub fn save_projects(
+    state: State<'_, AppState>,
+    token: String,
+    projects: Vec<BulkProject>,
+) -> CmdResult<Vec<String>> {
+    let folder = state.export_targets.take(&token)?;
+    write_projects(&folder, &projects)
+}
+
 /// Every sheet of an Excel workbook the user chose, as rows of text.
 #[tauri::command(async)]
 pub fn read_spreadsheet(path: String) -> CmdResult<Vec<crate::spreadsheet::Sheet>> {
@@ -1257,6 +1338,65 @@ pub fn read_import(path: String) -> CmdResult<String> {
 
 #[cfg(test)]
 mod export_tests {
+
+    /// Several projects go into one folder: packages as files, version
+    /// control as folders, a name already there or used twice never
+    /// overwritten, and a name that is a path refused before anything is
+    /// written.
+    #[test]
+    fn several_projects_are_written_into_one_folder_and_none_over_another() {
+        use super::{write_projects, BulkProject};
+        let base = std::env::temp_dir().join(format!("cv-bulk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("core.corelens"), "older").unwrap();
+        let p = |name: &str, yaml: Option<&str>| BulkProject {
+            name: name.into(),
+            json: format!("{{\"name\":\"{name}\"}}"),
+            yaml: yaml.map(String::from),
+        };
+        let wrote = write_projects(
+            &base,
+            &[
+                p("core", None),
+                p("core", None),
+                p("lab", Some("name: lab\n")),
+                p("lab", Some("name: lab\n")),
+            ],
+        )
+        .unwrap();
+        let names: Vec<String> = wrote
+            .iter()
+            .map(|w| {
+                std::path::Path::new(w)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            ["core-2.corelens", "core-3.corelens", "lab", "lab-2"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("core.corelens")).unwrap(),
+            "older"
+        );
+        assert!(
+            base.join("lab-2/project.yaml").is_file()
+                && base.join("lab/project.corelens").is_file()
+        );
+        let before = std::fs::read_dir(&base).unwrap().count();
+        assert!(write_projects(&base, &[p("fine", None), p("../out", None)]).is_err());
+        assert_eq!(
+            std::fs::read_dir(&base).unwrap().count(),
+            before,
+            "nothing written"
+        );
+        assert!(write_projects(std::path::Path::new("relative"), &[p("x", None)]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// The folder a project is kept in is where its files are written on
     /// every save. It is set by keeping the project in the company folder,
