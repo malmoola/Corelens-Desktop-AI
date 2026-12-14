@@ -2,6 +2,22 @@
 
 Newest first.
 
+## 2.28.0 — 2026-12-14
+
+Cisco IOS sessions through Corelens's own session engine.
+
+**Changed**
+- **Cisco IOS and IOS-XE** collections now log in and send their commands
+  through the Rust session engine by default, instead of the Python
+  collector. Both engines read every reply alike on Corelens's simulated
+  networks; the engine has not yet met a real IOS device, and Settings →
+  Session engines says so. Every other kind of device stays on the Python
+  collector.
+- **Settings → Session engines** marks each kind of device's default engine
+  in its list. With **Let me use the Rust session engine** on, you can
+  still put IOS on the Python collector, in Settings or for one run under
+  **Discover → Advanced**.
+
 ## 2.27.1 — 2026-12-14
 
 What is plugged into your switches, profiled and exported for a refresh or an
