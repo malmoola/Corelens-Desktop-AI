@@ -2,6 +2,34 @@
 
 Newest first.
 
+## 2.27.0 — 2026-12-14
+
+What is plugged into your switches, profiled and exported for a refresh or an
+802.1X rollout; and discovery the AI may ask to run, with your approval.
+
+**New**
+- **Inventory → Connected devices**: every device the newest collection run
+  found on a switch port, with its name (DHCP, CDP/LLDP, reverse DNS, or
+  NetBIOS/mDNS when ticked), address, MAC and maker, the kind of device it
+  looks like with how sure that is and why, its switch, port and VLAN, the
+  power it draws, its 802.1X or MAB state, and whether it is new, moved or
+  gone. Filter by switch, VLAN, kind or words, or to the ones that need
+  review; keep your own word about a device (what it is, owner, location).
+  Endpoints are never port-scanned.
+- **Export Excel** from that view: a summary, every device, a sheet per VLAN,
+  the port map with free ports, 802.1X and MAB readiness, devices to review
+  and what changed. 802.1X usernames only when you tick it for that export.
+- **Cisco IOS and IOS-XE** collections also read `show power inline` on
+  switches that give power, and `show access-session`, `show authentication
+  sessions` and the device-sensor cache on switches with 802.1X or MAB
+  configured. Aruba AOS-CX reads its port-access clients.
+- **Two ticks in Settings → AI, both off**: let the AI use connected devices
+  (never usernames), and let the AI run discovery. With the second, the AI
+  asks you for where to start, how far and which saved login, then proposes
+  a collection, crawl or ping sweep; nothing starts until you approve it in
+  a dialog, it runs as Discover would with the session engine you chose,
+  and the AI then reports what it reached and what failed.
+
 ## 2.26.1 — 2026-12-13
 
 Ask AI with an AI program on your own computer, and safer changes from the chat.
