@@ -19,6 +19,12 @@ import { useSettingsSection } from './settingsSection';
 
 const when = (ms: number) => (ms > 0 ? new Date(ms).toLocaleDateString() : '');
 
+/** An engine's name in an OS's list, marked as the default where the OS's catalog names it. */
+const engineLabel = (engine: 'sidecar' | 'rust', catalog: 'sidecar' | 'rust') => {
+  const name = t(engine === 'rust' ? 'settings.engineRust' : 'settings.engineSidecar');
+  return engine === catalog ? t('settings.engineDefault', { engine: name }) : name;
+};
+
 /**
  * A read that may be started again before its last answer is in: only the
  * answer of the latest start is applied, so an earlier read served after it
@@ -203,8 +209,8 @@ export function SessionEnginesView(p: SessionEnginesViewProps) {
                 <td>
                   <select className="cv-input" data-field="session-engine" aria-label={`${t('settings.engineChoice')}: ${r.vendor} ${r.name}`} value={r.engine} disabled={!sw.on || r.environment || p.bulking === true}
                     onChange={(e) => p.onChoose(r, e.target.value === 'rust' ? 'rust' : 'sidecar')}>
-                    <option value="sidecar">{t('settings.engineSidecar')}</option>
-                    <option value="rust">{t('settings.engineRust')}</option>
+                    <option value="sidecar">{engineLabel('sidecar', r.catalog)}</option>
+                    <option value="rust">{engineLabel('rust', r.catalog)}</option>
                   </select>
                   {!unverifiedOnce && r.engine === 'rust' && r.rustSession !== 'lab' && (
                     <p className="cv-field-hint" data-hint="engine-unverified">{t('settings.engineUnverifiedChosen', { name: `${r.vendor} ${r.name}` })}</p>
