@@ -1236,6 +1236,31 @@ fn an_ha_pair_with_one_hostname_is_two_nodes_in_one_cluster() {
     want.sort();
     assert_eq!(nodes, want);
     assert_eq!(clusters[0].name.as_deref(), Some("HA A-P"));
+    // Each box is drawn as one of the pair, naming the other by its serial,
+    // since both carry the one hostname.
+    let view = crawl_view::view(&g);
+    let fgt: Vec<_> = view
+        .devices
+        .iter()
+        .filter(|d| d.hostname == "FGT-BR")
+        .collect();
+    assert_eq!(fgt.len(), 2);
+    for d in fgt {
+        let ha = d
+            .details
+            .ha
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} drawn alone", d.hostname));
+        assert_eq!(ha.kind, "ha_cluster");
+        assert_eq!(ha.name.as_deref(), Some("HA A-P"));
+        assert_eq!(ha.peers.len(), 1, "{ha:?}");
+        let other = if d.serial.as_deref() == Some("FGTFAKE0000001") {
+            "FGTFAKE0000002"
+        } else {
+            "FGTFAKE0000001"
+        };
+        assert!(ha.peers[0].contains(other), "{ha:?}");
+    }
 }
 
 /// A virtual appliance cloned into a second site carries the same name and
@@ -1457,6 +1482,22 @@ fn stacks_ha_clusters_and_pairs_are_three_groupings() {
     );
     assert_eq!(pairs[0].nodes.len(), 2);
     assert!(g.groups.iter().all(|x| x.kind != GroupKind::HaCluster));
+    // The vPC peers are each drawn as one of the pair; the stack is not.
+    let view = crawl_view::view(&g);
+    let ha_of = |name: &str| {
+        view.devices
+            .iter()
+            .find(|d| d.hostname == name)
+            .and_then(|d| d.details.ha.clone())
+    };
+    let n1 = ha_of("N1").expect("N1 is one of a vPC pair");
+    assert_eq!(
+        (n1.kind.as_str(), n1.name.as_deref()),
+        ("mlag", Some("vpc"))
+    );
+    assert_eq!(n1.peers, ["N2"]);
+    assert_eq!(ha_of("N2").expect("N2 too").peers, ["N1"]);
+    assert!(ha_of("STK").is_none());
 }
 
 // ------------------------------------------------------------- endpoints

@@ -280,6 +280,64 @@ fn stack_of(node: &Node) -> Option<StackInfo> {
     })
 }
 
+/// The HA cluster or vPC/MLAG/VSX pair `node` is one of, with the other
+/// boxes named; none for a stack, which is drawn as one node.
+fn ha_of(
+    graph: &Graph,
+    node: &Node,
+    by_id: &BTreeMap<&str, &Node>,
+) -> Option<corelens_discover::crawl::HaMembership> {
+    let g = graph.groups.iter().find(|g| {
+        matches!(g.kind, GroupKind::HaCluster | GroupKind::Mlag) && g.nodes.contains(&node.id)
+    })?;
+    let shown = |n: &Node| {
+        let twin = graph
+            .nodes
+            .iter()
+            .filter(|o| o.name.eq_ignore_ascii_case(&n.name))
+            .count()
+            > 1;
+        match n.serials.iter().next() {
+            Some(s) if twin => format!("{} ({s})", n.name),
+            _ => n.name.clone(),
+        }
+    };
+    let mut peers: Vec<String> = g
+        .nodes
+        .iter()
+        .filter(|id| **id != node.id)
+        .filter_map(|id| by_id.get(id.as_str()))
+        .map(|n| shown(n))
+        .collect();
+    // A pair whose peer was not collected: its note, an address or a name.
+    if peers.is_empty() {
+        if let Some((_, peer)) = node.pair.as_ref().filter(|(_, p)| !p.is_empty()) {
+            peers.push(
+                by_id
+                    .get(peer.as_str())
+                    .map(|n| shown(n))
+                    .unwrap_or_else(|| peer.clone()),
+            );
+        }
+    }
+    if peers.is_empty() && g.kind == GroupKind::HaCluster {
+        peers = g
+            .members
+            .iter()
+            .filter(|s| !node.serials.contains(&s.to_ascii_uppercase()))
+            .cloned()
+            .collect();
+    }
+    Some(corelens_discover::crawl::HaMembership {
+        kind: match g.kind {
+            GroupKind::HaCluster => "ha_cluster".into(),
+            _ => "mlag".into(),
+        },
+        name: g.name.clone(),
+        peers,
+    })
+}
+
 pub fn view(graph: &Graph) -> CrawlView {
     view_with(graph, &ViewOptions::default())
 }
@@ -504,6 +562,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                             .map(|n| n.name.clone()),
                     })
                     .collect(),
+                ha: ha_of(graph, node, &by_id),
                 ..details_of(node, opts.vrf.as_deref())
             },
             dns_name: None,

@@ -285,6 +285,22 @@ pub struct DeviceDetails {
     /// collection's P2 graph; a crawl leaves it empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tunnels: Vec<crate::overlay::Tunnel>,
+    /// The HA cluster or vPC, MLAG or VSX pair this box is one of, where
+    /// it is. Filled from a collection's P2 graph; a crawl leaves it empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ha: Option<HaMembership>,
+}
+
+/// The pair or cluster a box is one of, as two or more boxes drawn apart.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HaMembership {
+    /// `ha_cluster` (a firewall's HA or failover) or `mlag` (vPC, MLAG, VSX).
+    pub kind: String,
+    /// What the device calls it: the HA mode, or `vpc`, `mlag`, `vsx`.
+    pub name: Option<String>,
+    /// The other boxes, by name; where two share a name, with the serial.
+    pub peers: Vec<String>,
 }
 
 /// Which of the extra tables a crawl collects. Each costs a

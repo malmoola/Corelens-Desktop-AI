@@ -1271,6 +1271,24 @@ describe('a chassis pair draws as two chassis', () => {
     );
     expect(drawsStacked(plain.nodes[0]!.data as DeviceNodeData)).toBe(true);
   });
+
+  it('draws each box of an HA cluster as one of a pair, naming the other, and leaves the hand-ticked HA alone', () => {
+    const ha = (peer: string) => ({ ha: { kind: 'ha_cluster', name: 'HA A-P', peers: [peer] } }) as never;
+    const t = buildTopology(
+      { devices: [device('FW-A', '10.0.0.1', [], ha('FW-B')), device('FW-B', '10.0.0.2', [], ha('FW-A'))], notVisited: [] },
+      'p',
+    );
+    expect(t.nodes).toHaveLength(2);
+    for (const n of t.nodes) {
+      const d = n.data as DeviceNodeData;
+      expect(drawsStacked(d)).toBe(true);
+      expect(d.haPair).toEqual({ kind: 'ha_cluster', name: 'HA A-P', peers: [d.label === 'FW-A' ? 'FW-B' : 'FW-A'] });
+      expect(d.ha).toBeUndefined();
+    }
+    const alone = buildTopology({ devices: [device('FW-C', '10.0.0.3', [])], notVisited: [] }, 'p');
+    expect((alone.nodes[0]!.data as DeviceNodeData).haPair).toBeUndefined();
+    expect(drawsStacked(alone.nodes[0]!.data as DeviceNodeData)).toBe(false);
+  });
 });
 
 describe('direction comes from the default route', () => {
