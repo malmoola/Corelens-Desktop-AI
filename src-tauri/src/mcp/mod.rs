@@ -2274,6 +2274,28 @@ mod tests {
         assert!(err.contains("other than the one that is open"), "{err}");
     }
 
+    /// A device with no login of its own is tried with every login the
+    /// project keeps, so the assistant reads and changes it without the
+    /// engineer being asked for one.
+    #[test]
+    fn a_device_with_no_login_of_its_own_is_tried_with_every_project_login() {
+        let state = super::roundtrip::app_state();
+        {
+            let conn = state.db.lock().unwrap();
+            let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+            package.document["pages"][0]["nodes"][0]["data"]["sshCredentialId"] = json!("");
+            db::upsert_project(&conn, &package).unwrap();
+            let mut second = db::credential(&conn, "p1", "cred-1").unwrap().unwrap();
+            second.id = "cred-3".into();
+            second.label = "second reader".into();
+            db::save_credential(&conn, "p1", &second, 2).unwrap();
+        }
+        let (_, _, chain) = login_for(&state, "p1", "SW1").unwrap();
+        let mut ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["cred-1", "cred-3"]);
+    }
+
     /// A login kept for every project of a workspace is known to the gate
     /// as a project's own is, so what a tool hands an assistant never
     /// carries it, even where the project's own data repeats it.
