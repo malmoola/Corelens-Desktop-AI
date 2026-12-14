@@ -1,0 +1,8 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name; a bundle is its member cables.
+# Cables to what is not simulated are not listed.
+# ACC-SW and HQ are not simulated.
+cables:
+  - [FTD-1, Ethernet1/2, CORE-SW, Ethernet48]

@@ -18,6 +18,7 @@ pub mod nvue;
 pub mod onyx;
 pub mod panos;
 pub mod panos_objects;
+pub mod routers;
 pub mod sonic;
 pub(crate) mod text;
 
@@ -55,6 +56,9 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "iosxe_wireless_clients" => Ok(cisco::iosxe_wireless_clients(raw)),
         "linux_ip_addr" => Ok(hosts::ip_addr(raw)),
         "linux_lldp" => Ok(hosts::lldp(raw)),
+        "routeros_neighbors" => Ok(routers::routeros_neighbors(raw)),
+        "routeros_interfaces" => Ok(routers::routeros_interfaces(raw)),
+        "lldpd_detail" => Ok(routers::lldpd_detail(raw)),
         "fortios_system_status" => Ok(fortinet::system_status(raw)),
         "fortios_routing_table" => Ok(fortinet::routing_table(raw)),
         "fortiswitch_lldp_summary" => Ok(fortinet::lldp_neighbors_summary(raw)),
@@ -176,6 +180,9 @@ pub fn exists(name: &str) -> bool {
             | "iosxe_wireless_clients"
             | "linux_ip_addr"
             | "linux_lldp"
+            | "routeros_neighbors"
+            | "routeros_interfaces"
+            | "lldpd_detail"
             | "fortios_system_status"
             | "fortios_routing_table"
             | "fortiswitch_lldp_summary"

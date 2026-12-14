@@ -1,0 +1,15 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name; a bundle is its member cables.
+# Cables to what is not simulated are not listed.
+# cl-leaf1's MLAG peer cl-leaf1b is not simulated. nv-leaf2's uplink is
+# swp52, as both its own LLDP and the spine's say.
+cables:
+  - [mt-br1, ether2, mt-br2, ether2]
+  - [vyos-edge1, eth1, mt-br1, ether1]
+  - [vyos-edge1, eth2, er-edge1, eth2]
+  - [cl-leaf1, swp51, sonic-spine1, Ethernet0]
+  - [nv-leaf2, swp52, sonic-spine1, Ethernet4]
+  # The management port cabled to the router's, as cl-leaf1's LLDP has it.
+  - [cl-leaf1, eth0, mt-br1, ether5]

@@ -1,5 +1,5 @@
 name: edge-and-rack
-description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE, SONiC - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device; it has no answer key.
+description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE, SONiC - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device.
 # Each platform's console is written from its vendor's documentation (see
 # crates/corelens-sim/src/platform/). The replies are written by hand in the
 # layouts those documents and ntc-templates' captures show. Invented names
@@ -25,7 +25,7 @@ description: A branch's edge on routers that speak their own shells - MikroTik R
 #           an MLAG peer cl-leaf1b over peerlink (not simulated), vlan10
 #           10.65.10.2/24, lo 10.65.255.11/32, eth0 management
 #           10.255.63.21/24 in VRF mgmt.
-#   nv-leaf2  Cumulus Linux 5.9 (NVUE), a second leaf: swp51 to the spine
+#   nv-leaf2  Cumulus Linux 5.9 (NVUE), a second leaf: swp52 to the spine
 #           (BGP unnumbered, AS 65112), bond1 in VLAN 20, vlan20
 #           10.65.20.2/24, lo 10.65.255.12/32, eth0 management
 #           10.255.63.23/24 in VRF mgmt.

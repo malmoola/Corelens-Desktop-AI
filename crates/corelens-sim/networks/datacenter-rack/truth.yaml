@@ -1,0 +1,13 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name; a bundle is its member cables.
+# Cables to what is not simulated are not listed.
+cables:
+  - [ONYX-1, Eth1/1, esx-01, vmnic0]
+  - [ONYX-1, Eth1/2, pve-1, eno1]
+  - [ONYX-1, Eth1/3, WIN-1, Ethernet]
+  - [ONYX-1, Eth1/21, OS10-1, ethernet1/1/49]
+  - [ONYX-1, Eth1/22, OS10-1, ethernet1/1/50]
+  # A guest's virtual port on its host: lnx-1 on pve-1's tap100i0.
+  - [pve-1, tap100i0, lnx-1, ens18]
