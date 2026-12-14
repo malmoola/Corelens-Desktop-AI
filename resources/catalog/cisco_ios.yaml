@@ -103,6 +103,22 @@ caps_probe:
       fhrp: ^ standby|^ vrrp|^ glbp
       dmvpn: ^interface Tunnel
     timeout: 30
+  # A switch with 802.1X or MAB configured: only such a switch has
+  # sessions to list, and its device sensor is what feeds a RADIUS server.
+  - id: show_running_config_include_dot1x_port_control_mab
+    cmd: show running-config | include ^dot1x system-auth-control|^ authentication port-control|^ access-session port-control|^ mab
+    gate: cap.switching
+    flags:
+      dot1x: ^dot1x system-auth-control|^ authentication port-control|^ access-session port-control|^ mab
+    timeout: 30
+  # A switch whose ports give power prints its budget in watts; one
+  # without PoE refuses the command, and the flag stays off.
+  - id: show_power_inline_include_watts
+    cmd: show power inline | include Watts
+    gate: cap.switching
+    flags:
+      poe: Watts
+    timeout: 30
 commands:
   - id: show_version
     cmd: show version
@@ -474,7 +490,7 @@ commands:
     evidence: Corelens reader, from the IOS-XE SISF guide's layout
   - id: show_power_inline
     cmd: show power inline
-    gate: cap.switching
+    gate: cap.switching && cap.poe
     # The power each port gives, and the device the switch names on it.
     parser: textfsm:cisco_ios_show_power_inline
     feeds:
@@ -485,7 +501,7 @@ commands:
     evidence: ntc-templates tests (7 captures)
   - id: show_access_session
     cmd: show access-session
-    gate: cap.switching
+    gate: cap.switching && cap.dot1x
     # Each 802.1X or MAB session: port, MAC, method, data or voice domain, state.
     parser: textfsm:cisco_ios_show_access-session
     feeds:
@@ -496,7 +512,7 @@ commands:
     evidence: ntc-templates tests (6 captures)
   - id: show_authentication_sessions
     cmd: show authentication sessions
-    gate: cap.switching
+    gate: cap.switching && cap.dot1x
     parser: textfsm:cisco_ios_show_authentication_sessions
     feeds:
       - port_auth
@@ -507,7 +523,7 @@ commands:
     note: the older (IBNS 1.0) form of the same list
   - id: show_device_sensor_cache_all
     cmd: show device-sensor cache all
-    gate: cap.switching
+    gate: cap.switching && cap.dot1x
     # What each device said about itself: DHCP host name and vendor class,
     # CDP/LLDP platform and description, as the switch's device sensor heard.
     parser: reader:ios_device_sensor

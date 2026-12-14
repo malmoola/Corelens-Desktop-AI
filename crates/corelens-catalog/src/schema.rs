@@ -475,4 +475,8 @@ pub const FLAGS: &[&str] = &[
     "l2vpn",
     "fw_zone",
     "proxmox",
+    // A switch whose ports give power, and one with 802.1X or MAB
+    // configured: only these have sessions or power to list.
+    "poe",
+    "dot1x",
 ];
