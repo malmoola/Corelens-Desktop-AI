@@ -197,6 +197,38 @@ pub fn trial_frame(
     }
 }
 
+/// The IOS XR command a line's first word stands for, where it is one that
+/// runs a command, leaves configuration mode, commits, discards, loads or
+/// writes rather than configures. XR takes any prefix only one command
+/// begins with (`commi` for commit, `ab` for abort), so any prefix counts.
+pub fn xr_action(first: &str) -> Option<&'static str> {
+    const ACTS: [&str; 18] = [
+        "do",
+        "run",
+        "exit",
+        "end",
+        "abort",
+        "commit",
+        "root",
+        "quit",
+        "admin",
+        "clear",
+        "load",
+        "rollback",
+        "configure",
+        "save",
+        "delete",
+        "copy",
+        "reload",
+        "terminal",
+    ];
+    let first = first.trim().to_ascii_lowercase();
+    if first.is_empty() {
+        return None;
+    }
+    ACTS.into_iter().find(|act| act.starts_with(first.as_str()))
+}
+
 /// Why `line` is not typed before approval, where it is not: on Junos
 /// only the statements that edit the candidate, and on IOS XR nothing that
 /// runs a command, leaves configuration mode, commits or discards.
@@ -223,21 +255,10 @@ pub fn not_for_trial(platform: Platform, line: &str) -> Option<String> {
                     || (first == "up" && words.len() == 2 && words[1].parse::<u8>().is_ok()));
             !(EDITS.contains(&first) || moves)
         }
-        Platform::CiscoIosXr => matches!(
-            first,
-            "do" | "run"
-                | "exit"
-                | "end"
-                | "abort"
-                | "commit"
-                | "root"
-                | "quit"
-                | "admin"
-                | "clear"
-                | "load"
-                | "rollback"
-                | "configure"
-        ),
+        // IOS XR takes any prefix only one command begins with (`commi`
+        // for commit, `ab` for abort), so a first word that begins any of
+        // these is refused, however short.
+        Platform::CiscoIosXr => xr_action(first).is_some() || "show".starts_with(first),
         _ => true,
     };
     refused.then(|| format!("`{}` is not typed before approval", line.trim()))
@@ -436,6 +457,19 @@ mod tests {
             "clear",
             "load disk0:x.cfg",
             "rollback configuration last 1",
+            "commi",
+            "commi best-effort",
+            "comm",
+            "ab",
+            "abo",
+            "ex",
+            "en",
+            "ru ls",
+            "confi",
+            "sav configuration disk0:/x",
+            "del /noprompt disk0:x",
+            "rol configuration last 1",
+            "d",
         ] {
             assert!(not_for_trial(Platform::CiscoIosXr, l).is_some(), "{l}");
         }
@@ -444,6 +478,9 @@ mod tests {
             " description uplink",
             "router ospf 1",
             "domain name example.net",
+            "end-policy",
+            "community-set LAB",
+            "logging 192.0.2.10",
         ] {
             assert!(not_for_trial(Platform::CiscoIosXr, l).is_none(), "{l}");
         }

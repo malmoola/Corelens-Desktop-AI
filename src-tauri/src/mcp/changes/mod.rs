@@ -899,6 +899,44 @@ mod tests {
         assert!(normalise(Platform::CiscoIos, &["  do   reload".into()]).is_err());
     }
 
+    /// IOS XR takes a command by any prefix only it begins with, so an
+    /// abbreviated commit, abort, run or rollback is refused at proposal
+    /// and never typed; configuration words that merely begin alike are not.
+    #[test]
+    fn an_abbreviated_ios_xr_command_that_is_no_configuration_is_refused() {
+        for line in [
+            "commi",
+            "commi best-effort",
+            "ab",
+            "abo",
+            "ru ls",
+            "confi",
+            "rol configuration last 1",
+            "sav configuration disk0:/x",
+            "del /noprompt disk0:x",
+            "relo",
+        ] {
+            let e = normalise(
+                Platform::CiscoIosXr,
+                &["interface Gi0/0/0/1".into(), line.to_string()],
+            )
+            .unwrap_err();
+            assert!(e.contains("not a configuration line"), "{line}: {e}");
+        }
+        for line in [
+            "end-policy",
+            "community-set LAB",
+            "router ospf 1",
+            "logging 192.0.2.10",
+            "domain name example.net",
+        ] {
+            assert!(
+                normalise(Platform::CiscoIosXr, &[line.to_string()]).is_ok(),
+                "{line}"
+            );
+        }
+    }
+
     // A device types each line through its line editor: a carriage return
     // inside a line ends it there, Ctrl-U clears what came before it, a
     // backspace takes back a letter. The checks and the dialog judged the

@@ -113,6 +113,15 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             {
                 return Err(format!("`{}` is not a configuration line: on PAN-OS a change proposes only the lines typed into the candidate (set, delete, and the like); loading, reverting, saving and committing the candidate are Corelens's own procedure, and operational commands are none of a change's.", line.trim()));
             }
+            if platform == Platform::CiscoIosXr {
+                if let Some(act) = l
+                    .split_whitespace()
+                    .next()
+                    .and_then(platform::typed::xr_action)
+                {
+                    return Err(format!("`{}` is not a configuration line: on IOS XR it stands for `{act}`, which Corelens's own procedure types where it is needed. Propose only configuration lines, each command written out in full.", show::shown(line.trim())));
+                }
+            }
             if let Some(verb) = exec_verb(platform, &l) {
                 return Err(format!("`{}` is not a configuration line: {verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config).", show::shown(line.trim())));
             }
