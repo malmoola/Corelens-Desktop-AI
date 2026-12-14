@@ -1657,7 +1657,7 @@ fn reseal_with(
             // it is left as it is rather than stopping the others.
             let (secret, extra) = match (
                 reseal(&stored.secret),
-                stored.extra.as_ref().map(&reseal).transpose(),
+                stored.extra.as_ref().map(reseal).transpose(),
             ) {
                 (Ok(secret), Ok(extra)) => (secret, extra),
                 _ => {

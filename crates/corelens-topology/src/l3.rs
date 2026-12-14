@@ -269,7 +269,7 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             .iter()
             .map(|(n, (_, ip))| {
                 let o = owners.get(&(vrf.clone(), ip.clone()));
-                if o.is_some_and(&ha_shared) {
+                if o.is_some_and(ha_shared) {
                     format!("ha:{ip}")
                 } else {
                     (*n).clone()

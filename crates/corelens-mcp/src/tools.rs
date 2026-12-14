@@ -448,6 +448,47 @@ fn intents() -> Value {
     })
 }
 
+fn connected() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "switches": { "type": "array", "items": { "type": "string" }, "description": "names or addresses; none: all" },
+            "vlans": { "type": "array", "items": { "type": "string" } },
+            "kinds": { "type": "array", "items": { "type": "string" }, "description": "e.g. printer, ip_phone, camera, unknown" },
+            "text": { "type": "string", "description": "words each row must hold" },
+            "needs_review": { "type": "boolean" },
+            "include_gone": { "type": "boolean" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn propose_discovery() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "engine": { "type": "string", "enum": ["collect", "crawl", "sweep"] },
+            "targets": { "type": "array", "items": { "type": "string" }, "description": "addresses or ranges up to /20; sweep: subnets up to /16; crawl: one seed" },
+            "credential": { "type": "string", "description": "a saved SSH login's label; not for sweep" },
+            "max_hops": { "type": "integer", "minimum": 0, "maximum": 6 },
+            "max_devices": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "within": { "type": "array", "items": { "type": "string" }, "description": "subnets a follow stays inside" },
+            "why": { "type": "string" }
+        },
+        "required": ["engine", "targets", "why"],
+        "additionalProperties": false
+    })
+}
+
+fn discovery_status() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "run": { "type": "string", "description": "a collection run id; none: the newest" } },
+        "additionalProperties": false
+    })
+}
+
 /// Every tool, in the order `tools/list` returns them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -730,6 +771,46 @@ pub const TOOLS: &[Tool] = &[
         records: false,
         schema: intents,
     },
+    Tool {
+        name: "list_connected_devices",
+        title: "Connected devices",
+        description: "What is plugged into the switches of the newest collection run: name and its source, address, MAC, maker, kind with confidence and why, switch, port, VLAN, PoE, 802.1X/MAB state, new/moved/gone. Narrow by switches, vlans, kinds, text, needs_review. Profiled by rules, not proven; say so. Only when the engineer allowed it in Settings.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: connected,
+    },
+    Tool {
+        name: "export_connected_devices",
+        title: "Export connected devices",
+        description: "Writes the connected-devices Excel workbook (summary, all devices, a sheet per VLAN, port map, 802.1X and MAB readiness, needs review, changes) into the project's reports folder, narrowed as list_connected_devices. Never holds 802.1X usernames. Only when the engineer allowed it in Settings.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: true,
+        schema: connected,
+    },
+    Tool {
+        name: "propose_discovery",
+        title: "Propose a discovery run",
+        description: "Asks the engineer to approve one read-only discovery run, then waits: collect (reads each device's tables), crawl (follows CDP/LLDP from one seed) or sweep (pings subnets; no port scan). Ask the engineer for targets, scope and which saved login first; never guess them or ask for a password. Only when the engineer allowed it in Settings.",
+        open_world: true,
+        changes: false,
+        long_running: true,
+        records: false,
+        schema: propose_discovery,
+    },
+    Tool {
+        name: "get_discovery_status",
+        title: "Discovery status",
+        description: "What discovery is running, and the newest (or named) collection run: devices reached with OS and role, each failure (unreachable, login refused, unsupported) and what was not followed. Report failures with a next step.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: discovery_status,
+    },
 ];
 
 /// The keys of an arguments object, sorted, for an argument error or the
@@ -893,7 +974,8 @@ mod tests {
         let changing = ["propose_config_change", "propose_save_config"];
         for t in list().as_array().unwrap() {
             let changes = changing.contains(&t["name"].as_str().unwrap());
-            let records = ["record_step", "write_report"].contains(&t["name"].as_str().unwrap());
+            let records = ["record_step", "write_report", "export_connected_devices"]
+                .contains(&t["name"].as_str().unwrap());
             assert_eq!(
                 t["annotations"]["readOnlyHint"],
                 !changes && !records,
@@ -920,7 +1002,7 @@ mod tests {
                 .filter(|t| t.records)
                 .map(|t| t.name)
                 .collect::<Vec<_>>(),
-            ["record_step", "write_report"]
+            ["record_step", "write_report", "export_connected_devices"]
         );
         assert_eq!(
             TOOLS
@@ -932,7 +1014,9 @@ mod tests {
                 "run_show_command",
                 "propose_config_change",
                 "propose_save_config",
-                "run_diagnostic"
+                "run_diagnostic",
+                // It reaches devices, once the engineer approves the run.
+                "propose_discovery"
             ]
         );
         assert_eq!(
@@ -946,7 +1030,9 @@ mod tests {
                 "propose_config_change",
                 "propose_save_config",
                 "get_change_status",
-                "run_diagnostic"
+                "run_diagnostic",
+                // It waits for the engineer's approval, as the proposals do.
+                "propose_discovery"
             ]
         );
     }
@@ -1004,13 +1090,16 @@ mod tests {
             false
         );
         // Appended after the tools before it; intents came after it.
-        assert_eq!(TOOLS.iter().rev().nth(1).map(|t| t.name), Some("what_if"));
+        let at = |n: &str| TOOLS.iter().position(|t| t.name == n).unwrap();
+        assert_eq!(at("intents"), at("what_if") + 1);
     }
 
     /// What the list weighed before the evidence tool, plus 8 KiB for every
     /// tool added after it: a client sends the whole list with each request.
     // +1_236: what_if and intents together, after the descriptions were tightened without losing any safety or refusal wording.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236;
+    // +3_900: the two connected-devices tools and the two discovery tools,
+    // each refused unless the engineer allowed it in Settings.
+    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900;
 
     #[test]
     fn the_list_stays_within_its_budget() {

@@ -91,6 +91,7 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-topology/Cargo.toml',
       'crates/corelens-mcp/Cargo.toml',
       'crates/corelens-diagnose/Cargo.toml',
+      'crates/corelens-endpoints/Cargo.toml',
       'crates/corelens-macos/Cargo.toml',
       'crates/corelens-impact/Cargo.toml',
       'crates/corelens-query/Cargo.toml',

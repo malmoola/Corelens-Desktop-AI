@@ -127,6 +127,8 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<crate::applog::ClientError>("client_error");
     contract::<crate::baselines::BaselineInput>("baseline_input");
     contract::<corelens_discover::baseline::DeviceKeys>("device_keys");
+    contract::<crate::connected::ConnectedScope>("connected_scope");
+    contract::<crate::connected::DeviceNote>("device_note");
 }
 
 /// Arbitrary JSON, a few levels deep.

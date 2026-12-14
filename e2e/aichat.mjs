@@ -41,6 +41,8 @@ const settings = (enabled, agreed = enabled) => ({
   openaiBaseUrl: "https://api.openai.com/v1",
   openaiStyle: "responses",
   ollamaBaseUrl: "http://localhost:11434",
+  // Rust's default for the local AI server when none is set.
+  localBaseUrl: "http://localhost:1234/v1",
   maxToolCalls: 15,
   toolOutputChars: 12000,
   chatRetentionDays: 90,
@@ -599,7 +601,7 @@ check("the providers show one at a time, the chat's first", JSON.stringify(await
   check("and the field says where to find one", /platform\.claude\.com\/settings\/workspaces/.test(await ai.locator('[data-provider="anthropic"]').innerText()));
 }
 check("each one in the dropdown says whether a key is kept",
-  JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()) === JSON.stringify(["Anthropic · key kept", "OpenAI · no key yet", "Ollama · on this computer", "Snowflake Cortex · no key yet"]),
+  JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()) === JSON.stringify(["Anthropic · key kept", "OpenAI · no key yet", "Ollama · on this computer", "Snowflake Cortex · no key yet", "Local AI server (OpenAI-compatible) · on this computer"]),
   JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()));
 await ai.locator('[data-field="ai-provider-shown"]').selectOption("snowflake");
 await settle(page);

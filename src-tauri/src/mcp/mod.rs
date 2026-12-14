@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod discovery;
 #[cfg(test)]
 pub mod fake_device;
 pub mod forward;
@@ -660,6 +661,10 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "ask_network" => Raw { result: crate::query::ask_tool(state, host.app.as_ref(), p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "what_if" => Raw { result: crate::whatif::what_if_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
+        Some(p) if tool == "list_connected_devices" => Raw { result: crate::connected::list_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
+        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
         Some(p) => run_read(state, p, tool, &arguments),
     };
     // Another project opened, the project moved, local only turned on or

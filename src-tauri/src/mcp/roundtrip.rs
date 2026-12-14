@@ -359,6 +359,7 @@ fn sample(key: &str, schema: &Value) -> Value {
             "reason" => "a round-trip test",
             "change_id" => "00000000",
             "investigation_id" => super::investigations::TEST_ID,
+            "why" => "a round-trip test",
             _ => "SW1",
         }),
         Some("array") => match schema["items"]["type"].as_str() {
@@ -370,6 +371,7 @@ fn sample(key: &str, schema: &Value) -> Value {
             Some("object") => json!([arguments(&schema["items"], false)]),
             other => panic!("{key}: an array of {other:?} needs a sample here"),
         },
+        Some("boolean") => json!(false),
         other => panic!("{key}: a property of type {other:?} needs a sample here"),
     }
 }

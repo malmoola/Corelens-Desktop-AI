@@ -408,6 +408,17 @@ commands:
     timeout: 120
     verified: docs
     evidence: a configuration; no parser to verify
+  - id: show_port_access_client_status
+    cmd: show aaa authentication port-access interface all client-status
+    gate: cap.switching
+    # Each client the ports let in: MAC, name, port, role.
+    parser: textfsm:aruba_aoscx_show_aaa_authentication_port-access_interface_all_client-status
+    feeds:
+      - port_auth
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: ntc-templates tests (1 captures)
   - id: show_mac_address_table
     cmd: show mac-address-table
     gate: cap.switching

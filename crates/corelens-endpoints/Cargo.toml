@@ -1,0 +1,13 @@
+[package]
+name = "corelens-endpoints"
+version = "2.13.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "Connected devices: what is plugged into each switch port, its name, what kind of device it most likely is and the evidence for that, and the workbook for a refresh or an 802.1X/MAB rollout. Pure: no SQLite, no Tauri, no network."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

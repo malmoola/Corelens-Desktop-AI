@@ -158,6 +158,12 @@ fn kept_history(
     Ok((h, known))
 }
 
+/// The history of the project's newest runs, as the endpoint history
+/// reads it by default: the connected-devices list's new, moved and gone.
+pub(crate) fn tracks(db: &Mutex<Connection>, project: &str) -> CmdResult<Arc<History>> {
+    kept_history(db, project, DEFAULT_RUNS).map(|(h, _)| h)
+}
+
 fn history_of(loaded: &[(cdb::RunSummary, Vec<corelens_topology::DeviceIn>)]) -> History {
     let runs: Vec<HistoryRun> = loaded
         .iter()

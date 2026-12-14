@@ -2417,7 +2417,9 @@ pub fn all_settings(
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 32] = [
+pub const PROJECT_KEYS: [&str; 33] = [
+    // The engineer's word about each connected device, by MAC.
+    "connectedDeviceNotes",
     // Shadow mode — both parsers on every collection in this project.
     "collectorShadow",
     // Where this customer's work is written.

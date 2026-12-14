@@ -1,0 +1,169 @@
+/**
+ * A discovery run the AI proposed, waiting for the engineer: what it would
+ * run, where, with which saved login, how far, and why. Approving starts it
+ * here, as Discover would start it, with the session engine chosen in
+ * Settings; the run, or why it could not start, goes back to the AI. Every
+ * engine only reads, and a sweep pings and names, never scans ports.
+ */
+import { useEffect, useState } from 'react';
+
+import { t, type MessageKey } from '../i18n';
+import { startDiscoverRun } from '../lib/discoverRun';
+import { INFRASTRUCTURE_CLASSES } from '../lib/deviceRoles';
+import { ipc, type DiscoveryProposal } from '../lib/ipc';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { useStore } from '../state/store';
+import { ChromeIcon } from './chromeIcons';
+
+/** Starts the run a proposal names; its run id where the engine gives one. */
+async function start(p: DiscoveryProposal): Promise<string | undefined> {
+  if (p.engine === 'sweep') {
+    await ipc.startSweep(p.targets, { timeoutMs: 800, concurrency: 64, identify: true, scanPorts: false });
+    return undefined;
+  }
+  const others = [
+    useStore.getState().doc.credentialDefaults?.ssh,
+    ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
+  ].filter((id): id is string => !!id && id !== p.credentialId);
+  if (p.engine === 'crawl') {
+    await ipc.startCrawl(
+      {
+        seed: p.targets[0] ?? '',
+        subnets: p.within,
+        crawlClasses: [...INFRASTRUCTURE_CLASSES],
+        maxHops: p.maxHops,
+        maxDevices: p.maxDevices,
+        secondFactor: false,
+        addressPreference: 'management',
+        port: 22,
+        credentialId: p.credentialId ?? undefined,
+        fallbackCredentialIds: others,
+        projectId: p.projectId,
+      },
+      // The saved login is opened inside Rust; nothing is typed here.
+      { username: '', password: '' },
+    );
+    return undefined;
+  }
+  await startDiscoverRun(
+    {
+      projectId: p.projectId,
+      targets: p.targets.join('\n'),
+      port: 22,
+      planOnly: false,
+      lightOnly: false,
+      credentialId: p.credentialId ?? undefined,
+      keepDiagnostic: false,
+      fallbackCredentialIds: others,
+      follow: p.maxHops > 0 ? { maxHops: p.maxHops, maxDevices: p.maxDevices, subnetLimit: p.within.join(',') || undefined } : undefined,
+    },
+    undefined,
+  );
+  const run = useStore.getState().discoverRun?.runId;
+  return run && run !== 'pending' ? run : undefined;
+}
+
+export function DiscoveryApproval() {
+  const projectId = useStore((s) => s.meta?.id ?? null);
+  const [waiting, setWaiting] = useState<DiscoveryProposal[]>([]);
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void ipc.onDiscoveryProposals(setWaiting).then((s) => {
+      if (gone) s();
+      else stop = s;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, []);
+
+  // What is waiting when the window opens, and on every project opened.
+  useEffect(() => {
+    void ipc.discoveryProposals().then(setWaiting).catch(() => {});
+  }, [projectId]);
+
+  // Only the open project's: another project's proposal waits for it.
+  const mine = waiting.filter((p) => p.projectId === projectId);
+  const shown = mine[0];
+  if (!shown) return null;
+  return <Dialog key={shown.id} proposal={shown} more={mine.length - 1} />;
+}
+
+function Dialog({ proposal: p, more }: { proposal: DiscoveryProposal; more: number }) {
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const decide = async (approve: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    let runId: string | undefined;
+    let failed: string | undefined;
+    if (approve) {
+      try {
+        runId = await start(p);
+      } catch (e) {
+        failed = e instanceof Error ? e.message : String(e);
+      }
+    }
+    try {
+      await ipc.discoveryDecide(p.id, approve, runId ?? null, failed ?? null, note.trim() || null);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+      void ipc.discoveryProposals().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="cv-modal-backdrop" role="presentation">
+      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog cv-investigation-dialog" role="dialog" aria-modal="true" aria-label={t('discoveryAsk.title')} data-region="discovery-approval" data-proposal={p.id}>
+        <div className="cv-change-head">
+          <h2>{t('discoveryAsk.title')}</h2>
+        </div>
+        <dl className="cv-investigation-facts">
+          <dt>{t('discoveryAsk.engine')}</dt>
+          <dd data-field="discovery-engine">{t(`discoveryAsk.engine.${p.engine}` as MessageKey)}</dd>
+          <dt>{t('discoveryAsk.targets')}</dt>
+          <dd>
+            <ul className="cv-investigation-devices" data-field="discovery-targets">
+              {p.targets.map((x) => <li key={x} className="cv-mono">{x}</li>)}
+            </ul>
+          </dd>
+          {p.credentialLabel && (<><dt>{t('discoveryAsk.login')}</dt><dd data-field="discovery-login">{p.credentialLabel}</dd></>)}
+          {p.engine !== 'sweep' && (
+            <>
+              <dt>{t('discoveryAsk.follow')}</dt>
+              <dd data-field="discovery-follow">
+                {p.maxHops > 0 ? t('discoveryAsk.followN', { hops: p.maxHops, devices: p.maxDevices }) : t('discoveryAsk.noFollow', { devices: p.maxDevices })}
+                {p.maxHops > 0 && ' ' + (p.within.length ? t('discoveryAsk.within', { subnets: p.within.join(', ') }) : t('discoveryAsk.anywhere'))}
+              </dd>
+            </>
+          )}
+          <dt>{t('discoveryAsk.why')}</dt>
+          <dd data-field="discovery-why">{p.why}</dd>
+          {p.askedBy && (<><dt>{t('discoveryAsk.askedBy')}</dt><dd>{p.askedBy}</dd></>)}
+        </dl>
+        <p className="cv-help"><ChromeIcon name="lock" size={12} /> {t('discoveryAsk.sessionEngine')}</p>
+        <label className="cv-field">
+          <span>{t('discoveryAsk.note')}</span>
+          <input className="cv-input" data-field="discovery-note" value={note} autoComplete="off" onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {more > 0 && <p className="cv-help">{t('discoveryAsk.more', { count: more })}</p>}
+        {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+        <div className="cv-modal-actions">
+          <button type="button" className="cv-btn is-danger" data-action="discovery-decline" disabled={busy} onClick={() => void decide(false)}>
+            {t('discoveryAsk.decline')}
+          </button>
+          <button type="button" className="cv-btn cv-btn-primary" data-action="discovery-approve" disabled={busy} onClick={() => void decide(true)}>
+            {t('discoveryAsk.approve')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

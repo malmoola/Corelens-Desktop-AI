@@ -272,6 +272,44 @@ pub const TABLES: &[(&str, &[&str])] = &[
         "endpoint",
         &["mac", "ip", "vlan", "switch", "port", "seen_via"],
     ),
+    (
+        "poe",
+        &[
+            "interface",
+            "admin",
+            "oper",
+            "watts",
+            "device",
+            "class",
+            "max",
+        ],
+    ),
+    (
+        "port_auth",
+        &[
+            "interface",
+            "mac",
+            "method",
+            "domain",
+            "status",
+            "session",
+            "user",
+        ],
+    ),
+    (
+        "endpoint_profile",
+        &[
+            "mac",
+            "interface",
+            "host_name",
+            "vendor_class",
+            "platform",
+            "system_name",
+            "system_description",
+            "capabilities",
+            "user_agent",
+        ],
+    ),
 ];
 
 /// The migration: the run, device and command log tables, and one typed

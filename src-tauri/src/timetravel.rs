@@ -1082,7 +1082,14 @@ fn table_weight(table: &str) -> usize {
         "ap",
         "neighbor",
     ];
-    const LEARNED: &[&str] = &["mac_table", "arp", "endpoint"];
+    const LEARNED: &[&str] = &[
+        "mac_table",
+        "arp",
+        "endpoint",
+        "poe",
+        "port_auth",
+        "endpoint_profile",
+    ];
     ORDER
         .iter()
         .position(|t| *t == table)

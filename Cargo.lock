@@ -1148,6 +1148,7 @@ dependencies = [
  "corelens-collect",
  "corelens-diagnose",
  "corelens-discover",
+ "corelens-endpoints",
  "corelens-formats",
  "corelens-impact",
  "corelens-intent",
@@ -1237,6 +1238,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "zeroize",
+]
+
+[[package]]
+name = "corelens-endpoints"
+version = "2.13.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

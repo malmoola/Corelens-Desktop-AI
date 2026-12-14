@@ -1386,6 +1386,44 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("port", &["port", "interface", "intf"]),
             ("seen_via", &["seen_via", "source", "type"]),
         ],
+        "poe" => &[
+            ("interface", &["interface", "port", "intf"]),
+            ("admin", &["admin_status", "admin"]),
+            (
+                "oper",
+                &["operational_status", "oper_status", "oper", "status"],
+            ),
+            ("watts", &["power", "watts", "power_used", "power_drawn"]),
+            ("device", &["device", "pd_description", "device_type"]),
+            ("class", &["class", "power_class"]),
+            ("max", &["max", "max_power"]),
+        ],
+        "port_auth" => &[
+            ("interface", &["interface", "session_port", "port", "intf"]),
+            ("mac", &["mac_address", "mac", "client_mac"]),
+            ("method", &["method", "auth_method"]),
+            ("domain", &["domain"]),
+            ("status", &["status", "state"]),
+            ("session", &["session", "session_id"]),
+            ("user", &["user", "username", "user_name", "client_name"]),
+        ],
+        "endpoint_profile" => &[
+            ("mac", &["mac", "mac_address"]),
+            ("interface", &["interface", "port", "intf"]),
+            ("host_name", &["host_name", "hostname", "dhcp_host_name"]),
+            (
+                "vendor_class",
+                &["vendor_class", "class_identifier", "dhcp_vendor_class"],
+            ),
+            ("platform", &["platform", "platform_type"]),
+            ("system_name", &["system_name", "device_name"]),
+            (
+                "system_description",
+                &["system_description", "software_version"],
+            ),
+            ("capabilities", &["capabilities"]),
+            ("user_agent", &["user_agent"]),
+        ],
         _ => &[],
     }
 }

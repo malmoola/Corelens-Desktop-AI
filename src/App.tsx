@@ -38,6 +38,7 @@ import { AskDialog } from './components/AskDialog';
 import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { InvestigationApproval } from './components/Investigations';
+import { DiscoveryApproval } from './components/DiscoveryApproval';
 import { DiagnosePanel } from './components/DiagnosePanel';
 
 import { DESKTOP_APP_URL } from './components/EmptyState';
@@ -362,6 +363,7 @@ export default function App() {
         <ErrorBoundary what="The AI chat"><AiChat /></ErrorBoundary>
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
+        <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
         <AskDialog />
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
         <StatusLine />

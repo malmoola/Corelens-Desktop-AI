@@ -1562,6 +1562,43 @@ and layer-3 hops (dashed **L3** links) on Logical.
 changed devices ticked, moved and missing ones not. Only what you tick is applied,
 as one undo step.
 
+## What is plugged into the switches
+
+**Inventory** → **Connected devices** lists every device the newest
+collection run found on a switch port: its name, address, MAC and maker,
+what kind of device it looks like and how sure that is, the switch, port and
+VLAN, the power it draws, its 802.1X or MAB state, and whether it is new,
+moved or gone since the run before. Run a collection from Discover first;
+the list is read from what that run collected, and asks no device.
+
+- **Names** come from, in order, the device's own DHCP host name, what it
+  says of itself over CDP or LLDP, reverse DNS, and NetBIOS or mDNS. Reverse
+  DNS is on; NetBIOS and mDNS are off until you tick them. Endpoints are
+  never port-scanned.
+- **Kinds** (IP phone, access point, camera, printer, workstation and the
+  rest) are worked out by rules from what was collected: CDP and LLDP,
+  DHCP options, the voice VLAN and voice domain, PoE, the name and the
+  maker. Each says how sure it is (high, medium, low) and why; pick a row
+  to see the evidence. A kind is a profile, not a proof.
+- On Cisco IOS and IOS-XE switches the run also reads `show power inline`,
+  `show access-session` (or `show authentication sessions`) and, where the
+  device sensor is on, `show device-sensor cache all`, which adds DHCP and
+  LLDP details of each device. On Aruba AOS-CX it reads the port-access
+  clients. On other platforms the list is built from LLDP, the MAC and ARP
+  tables and the running configuration.
+- Narrow the list by switch, VLAN, kind or words, or to **Needs review**:
+  devices whose kind is unknown or of low confidence, a private
+  (randomized) MAC, or no port found.
+- Pick a device to keep your own word about it: what it is, its owner,
+  where it is, a note. Your word overrides the profile and is kept with the
+  project.
+
+**Export Excel** writes a workbook with a summary, every device, a sheet per
+VLAN, the port map with the free ports, 802.1X and MAB readiness (what each
+port does now and what each device suggests), the devices that need review,
+and what changed. 802.1X usernames are left out unless you tick **Include
+802.1X usernames** for that export; the tick is not remembered.
+
 ## More checks, and their history
 
 **Kinds of check.** Besides ping, TCP, DNS and HTTP(S), a probe can be a **UDP
@@ -2435,6 +2472,26 @@ ends, the investigations it started end with it.
 state, how many commands each used, and what the chat's answers in it cost
 where the price is known. Your own work in the window, such as a crawl, a
 backup or Diagnose, needs none of this.
+
+## Connected devices and discovery from the chat
+
+Two ticks in **Settings** → **AI**, both off until you tick them:
+
+- **Let the AI use connected devices**: the chat, or an assistant
+  connected through MCP, may read the connected-devices list and write its
+  workbook into the project's reports folder. 802.1X usernames are never
+  given to it.
+- **Let the AI run discovery (you approve every run)**: it may propose a
+  collection, a crawl or a ping sweep. It asks you first for what it does
+  not know (where to start, how far to follow, which saved login) and never
+  asks for a password. Corelens then shows **The AI asks to run
+  discovery**: the engine, the addresses, the saved login by its name, how
+  far it may follow and inside which subnets, and why. **Approve and start**
+  runs it as Discover would, read-only, with the session engine chosen in
+  **Settings** → **Session engines**; **Decline** starts nothing. A sweep
+  only pings and asks names; it scans no ports. A proposal not answered
+  within 15 minutes is dropped. The chat then follows the run and tells you
+  what it reached and what failed, with a next step for each failure.
 
 ## AI providers, models and what an answer costs
 

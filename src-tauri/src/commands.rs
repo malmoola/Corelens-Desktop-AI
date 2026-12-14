@@ -1529,7 +1529,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 48] = [
+pub(crate) const SETTABLE: [&str; 50] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1636,6 +1636,10 @@ pub(crate) const SETTABLE: [&str; 48] = [
     // page and, for a copy installed before them, by the schema's step.
     db::WELCOME_SEEN_KEY,
     db::LAST_SEEN_VERSION_KEY,
+    // Connected devices: whether names are looked up in DNS (on unless
+    // `0`) and over NetBIOS/mDNS (off unless `1`).
+    crate::connected::DNS_KEY,
+    crate::connected::LOCAL_NAMES_KEY,
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.

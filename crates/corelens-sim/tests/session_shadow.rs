@@ -254,6 +254,29 @@ async fn a_seeded_difference_is_reported_with_its_command_and_device() {
     }
 }
 
+/// A simulated platform's name as the networks write it: `CiscoIos` is
+/// `cisco_ios`.
+fn platform_name(p: corelens_sim::platform::Platform) -> String {
+    let mut out = String::new();
+    for (i, c) in format!("{p:?}").chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// What the shadow found for one OS: devices shadowed, commands compared,
+/// and the differences, so an OS is moved to the Rust engine on its own
+/// count.
+#[derive(Default)]
+struct Tally {
+    devices: usize,
+    compared: usize,
+    differences: usize,
+}
+
 /// Every simulated network, paging on, collected by one engine and
 /// shadowed by the other, both ways round: no device differs anywhere;
 /// every command the first session sent is sent again and compared; each
@@ -266,6 +289,17 @@ async fn every_simulated_network_shadows_with_zero_mismatches() {
     let key = ShadowKey::new([11; 32]);
     let mut differences = Vec::new();
     let mut compared = 0usize;
+    // `SHADOW_OS=cisco_ios` (a comma list) shadows only those platforms'
+    // devices; the whole set is the default and what the nightly job runs.
+    let only: Vec<String> = std::env::var("SHADOW_OS")
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut tally: BTreeMap<String, Tally> = BTreeMap::new();
     let mut networks: Vec<PathBuf> =
         std::fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks"))
             .unwrap()
@@ -286,6 +320,10 @@ async fn every_simulated_network_shadows_with_zero_mismatches() {
             let cancel = CancellationToken::new();
             let mut logins_before: BTreeMap<String, usize> = BTreeMap::new();
             for d in &net.devices {
+                let platform = platform_name(d.spec.platform);
+                if !only.is_empty() && !only.contains(&platform) {
+                    continue;
+                }
                 let t = Target {
                     os_hint: d.spec.os_hint.clone(),
                     ..target(&d.spec.address, sim.port())
@@ -324,6 +362,7 @@ async fn every_simulated_network_shadows_with_zero_mismatches() {
                     ),
                     "{where_}"
                 );
+                let before = differences.len();
                 if let Some(f) = &found.failure {
                     differences.push(format!("{where_}: the second session ended: {f}"));
                 }
@@ -348,6 +387,14 @@ async fn every_simulated_network_shadows_with_zero_mismatches() {
                     ));
                 }
                 compared += found.compared;
+                let os = run
+                    .os
+                    .clone()
+                    .unwrap_or_else(|| format!("{platform} (os not read)"));
+                let t = tally.entry(os).or_default();
+                t.devices += 1;
+                t.compared += found.compared;
+                t.differences += differences.len() - before;
                 assert_eq!(
                     logins(&sim),
                     logins_before[&d.spec.name] + 1,
@@ -370,7 +417,17 @@ async fn every_simulated_network_shadows_with_zero_mismatches() {
             );
         }
     }
-    assert!(compared > 1000, "only {compared} commands compared");
+    eprintln!("session shadow per OS (both engines first, so each device twice):");
+    for (os, t) in &tally {
+        eprintln!(
+            "  {os}: {} devices, {} commands compared, {} differences",
+            t.devices, t.compared, t.differences
+        );
+    }
+    assert!(
+        compared > if only.is_empty() { 1000 } else { 1 },
+        "only {compared} commands compared"
+    );
     assert!(
         differences.is_empty(),
         "{} differences:\n{}",

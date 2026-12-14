@@ -140,6 +140,12 @@ export const backupCheck = (c: object) => pickAll(c, ['id', 'name', 'command', '
 /** `BaselineInput` in `src-tauri/src/baselines.rs`. */
 export const baselineInput = (b: object) => pickAll(b, ['id', 'name', 'groupKind', 'groupValue', 'ignore', 'text']);
 
+/** `ConnectedScope` in `src-tauri/src/connected.rs`: what a connected-devices list is narrowed to. */
+export const connectedScope = (s: object) => pickAll(s, ['switches', 'vlans', 'kinds', 'text', 'needsReview', 'includeGone']);
+
+/** `DeviceNote` in `src-tauri/src/connected.rs`: the engineer's word about one connected device. */
+export const deviceNote = (n: object) => pickAll(n, ['kind', 'owner', 'location', 'notes']);
+
 /** `DeviceKeys` in `corelens-discover/src/baseline.rs`: what the diagram says of one device. */
 export const deviceKeys = (k: object) => pickAll(k, ['site', 'role', 'vendor', 'tags']);
 

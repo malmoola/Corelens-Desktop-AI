@@ -1281,6 +1281,147 @@ pub fn ios_device_tracking(raw: &str) -> Vec<Value> {
     rows
 }
 
+/// IOS `show device-sensor cache all`: what each device on a port said
+/// about itself, as the switch's device sensor heard it: the DHCP host name
+/// and vendor class (options 12 and 60), CDP's and LLDP's names, platform,
+/// description and capabilities, and an HTTP user agent. Each value is
+/// printed as hex bytes, header first, and a long one wraps onto lines of
+/// bytes alone. Layout from the IOS device sensor configuration guide; no
+/// ntc template, and not yet met on hardware.
+pub fn ios_device_sensor(raw: &str) -> Vec<Value> {
+    struct Entry {
+        mac: String,
+        port: String,
+        fields: Vec<(String, u32, Vec<u8>)>,
+    }
+    let is_byte = |t: &str| t.len() == 2 && t.chars().all(|c| c.is_ascii_hexdigit());
+    let mut entries: Vec<Entry> = Vec::new();
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Device:") {
+            // `Device: 0000.5e00.5301 on port GigabitEthernet1/0/5`
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            if let [mac, "on", "port", port, ..] = w[..] {
+                entries.push(Entry {
+                    mac: mac.to_string(),
+                    port: port.to_string(),
+                    fields: Vec::new(),
+                });
+            }
+            continue;
+        }
+        let Some(entry) = entries.last_mut() else {
+            continue;
+        };
+        let w: Vec<&str> = t.split_whitespace().collect();
+        // `DHCP   12:host-name   17 0C 0F 44 45 ...`
+        if let [proto, type_name, _len, bytes @ ..] = &w[..] {
+            if let Some((num, _)) = type_name.split_once(':') {
+                if let (Ok(num), true) = (
+                    num.parse::<u32>(),
+                    ["DHCP", "CDP", "LLDP", "HTTP", "MDNS", "H323", "SIP"].contains(proto),
+                ) {
+                    let data: Vec<u8> = bytes
+                        .iter()
+                        .filter(|b| is_byte(b))
+                        .filter_map(|b| u8::from_str_radix(b, 16).ok())
+                        .collect();
+                    entry.fields.push((proto.to_string(), num, data));
+                    continue;
+                }
+            }
+        }
+        // A wrapped value: a line of bytes and nothing else.
+        if !w.is_empty() && w.iter().all(|b| is_byte(b)) {
+            if let Some(last) = entry.fields.last_mut() {
+                last.2
+                    .extend(w.iter().filter_map(|b| u8::from_str_radix(b, 16).ok()));
+            }
+        }
+    }
+    // The value without the option's or TLV's own header.
+    fn body(proto: &str, num: u32, data: &[u8]) -> Vec<u8> {
+        let skip = match proto {
+            "DHCP" if data.first() == Some(&(num as u8)) => 2,
+            "CDP" if data.len() >= 4 && u16::from_be_bytes([data[0], data[1]]) as u32 == num => 4,
+            "LLDP" if data.first().map(|b| (*b >> 1) as u32) == Some(num) => 2,
+            _ => 0,
+        };
+        data.get(skip..).unwrap_or_default().to_vec()
+    }
+    fn text(b: &[u8]) -> String {
+        String::from_utf8_lossy(b)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+    fn bits(mask: u32, names: &[(u32, &str)]) -> String {
+        names
+            .iter()
+            .filter(|(bit, _)| mask & bit != 0)
+            .map(|(_, n)| *n)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    const CDP_CAPS: &[(u32, &str)] = &[
+        (0x01, "Router"),
+        (0x02, "Trans-Bridge"),
+        (0x04, "Source-Route-Bridge"),
+        (0x08, "Switch"),
+        (0x10, "Host"),
+        (0x20, "IGMP"),
+        (0x40, "Repeater"),
+        (0x80, "Phone"),
+    ];
+    const LLDP_CAPS: &[(u32, &str)] = &[
+        (0x01, "Other"),
+        (0x02, "Repeater"),
+        (0x04, "Bridge"),
+        (0x08, "WLAN Access Point"),
+        (0x10, "Router"),
+        (0x20, "Telephone"),
+        (0x40, "DOCSIS"),
+        (0x80, "Station Only"),
+    ];
+    let mut rows = Vec::new();
+    for e in entries {
+        let mut row = serde_json::Map::new();
+        row.insert("mac".into(), json!(e.mac));
+        row.insert("interface".into(), json!(e.port));
+        let mut put = |k: &str, v: String| {
+            if !v.is_empty() && !row.contains_key(k) {
+                row.insert(k.into(), json!(v));
+            }
+        };
+        for (proto, num, data) in &e.fields {
+            let b = body(proto, *num, data);
+            match (proto.as_str(), *num) {
+                ("DHCP", 12) => put("host_name", text(&b)),
+                ("DHCP", 60) => put("vendor_class", text(&b)),
+                ("CDP", 1) | ("LLDP", 5) => put("system_name", text(&b)),
+                ("CDP", 6) => put("platform", text(&b)),
+                ("CDP", 5) | ("LLDP", 6) => put("system_description", text(&b)),
+                ("CDP", 4) if b.len() >= 4 => put(
+                    "capabilities",
+                    bits(u32::from_be_bytes([b[0], b[1], b[2], b[3]]), CDP_CAPS),
+                ),
+                ("LLDP", 7) if b.len() >= 4 => put(
+                    "capabilities",
+                    bits(u16::from_be_bytes([b[2], b[3]]) as u32, LLDP_CAPS),
+                ),
+                ("HTTP", _) => put("user_agent", text(&b)),
+                _ => {}
+            }
+        }
+        if row.len() > 2 {
+            rows.push(Value::Object(row));
+        }
+    }
+    rows
+}
+
 /// A Catalyst 9800's `show ap lldp neighbors`: each AP and the switch port
 /// it is plugged into, as the AP's own LLDP saw it. Fields carry no spaces.
 /// Layout as the simulated controller prints it, from the 9800 command
@@ -1309,6 +1450,34 @@ pub fn iosxe_ap_lldp_neighbors(raw: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tracking_tests {
     use super::*;
+
+    /// Reconstructed from the device sensor configuration guide's layout,
+    /// not captured from a switch: names, MACs and values are made up.
+    #[test]
+    fn the_device_sensor_cache_gives_each_device_s_own_words() {
+        let hex = |s: &str| {
+            s.bytes()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let host = format!("0C 0F {}", hex("DESKTOP-TEST001"));
+        let class = format!("3C 08 {}", hex("MSFT 5.0"));
+        let platform = format!("00 06 00 17 {}", hex("Cisco IP Phone 8845"));
+        let raw = format!(
+            "Device: 0000.5e00.5301 on port GigabitEthernet1/0/5\n--------------------------------------------------\nProto Type:Name                          Len Value\nDHCP   12:host-name                      17 {}\n          {}\nDHCP   60:class-identifier               10 {class}\nDHCP   55:parameter-request-list          5 37 03 01 03 06\n\nDevice: 0000.5e00.5302 on port GigabitEthernet1/0/6\n--------------------------------------------------\nProto Type:Name                          Len Value\nCDP     6:platform-type                  23 {platform}\nCDP     4:capabilities-type               8 00 04 00 08 00 00 04 90\nDevice: 0000.5e00.5303 on port GigabitEthernet1/0/7\nProto Type:Name                          Len Value\nDHCP   55:parameter-request-list          5 37 03 01 03 06\n",
+            &host[..30],
+            host[30..].trim()
+        );
+        let rows = ios_device_sensor(&raw);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0]["mac"], "0000.5e00.5301");
+        assert_eq!(rows[0]["interface"], "GigabitEthernet1/0/5");
+        assert_eq!(rows[0]["host_name"], "DESKTOP-TEST001");
+        assert_eq!(rows[0]["vendor_class"], "MSFT 5.0");
+        assert_eq!(rows[1]["platform"], "Cisco IP Phone 8845");
+        assert_eq!(rows[1]["capabilities"], "Host, Phone");
+    }
 
     #[test]
     fn each_binding_is_an_address_on_a_port() {
