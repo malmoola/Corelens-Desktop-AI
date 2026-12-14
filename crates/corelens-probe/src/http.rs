@@ -599,16 +599,15 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_refused_not_down_with_no_reason() {
-        // Bind and drop to get a port nothing is listening on. A short
-        // timeout here was flaky on Windows CI: freeing a loopback port
-        // does not deliver the OS-level refusal as fast there as it does
-        // on Linux, so a tight budget saw Timeout instead of Refused —
-        // 3s is comfortably past that without slowing the common (fast)
-        // case, since only the failure path ever waits that long.
-        use tokio::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        // Bound and never listening: the port stays this test's while it
+        // runs, so no other program can be handed it, and a connection to
+        // it is refused. A port bound and then freed could be handed to
+        // another program before the probe connects, which Windows does.
+        // 3s is past the slower refusal Windows gives a loopback port,
+        // and only the failure path ever waits that long.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = held.local_addr().unwrap();
         let result = probe_http(
             "p1",
             &addr.ip().to_string(),
@@ -619,6 +618,12 @@ mod tests {
             0,
         )
         .await;
-        assert_eq!(result.outcome, Outcome::Refused);
+        assert_eq!(
+            result.outcome,
+            Outcome::Refused,
+            "{:?}",
+            result.error_message
+        );
+        drop(held);
     }
 }
