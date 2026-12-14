@@ -2231,7 +2231,12 @@ pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Norma
     let mut out = Vec::new();
     // An inventory names each item it lists (`Chassis`, `Switch 1`, `module
     // 0/RSP0/CPU0`), never the device itself.
-    let inventory = step.cmd.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w == ["show", "inventory"]);
+    let inventory = step
+        .cmd
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|w| w == ["show", "inventory"]);
     for mut n in normalise_all(&step.feeds, rows) {
         if inventory && n.table == "device" {
             n.columns.remove("hostname");
@@ -3874,7 +3879,11 @@ mod tests {
     /// inventory` the device takes its serial and model, and no host name.
     #[test]
     fn an_inventory_item_s_name_is_never_the_device_s_host_name() {
-        for cmd in ["show inventory", "admin show inventory", "show inventory all"] {
+        for cmd in [
+            "show inventory",
+            "admin show inventory",
+            "show inventory all",
+        ] {
             let step = corelens_catalog::Step {
                 id: "show_inventory".into(),
                 cmd: cmd.into(),
@@ -3888,7 +3897,9 @@ mod tests {
                 context: None,
                 scope: None,
             };
-            let rows = vec![serde_json::json!({"name": "module 0/RSP0/CPU0", "descr": "Route Switch Processor", "pid": "A9K-RSP440-SE", "vid": "V05", "sn": "FAKE0RSP001"})];
+            let rows = vec![
+                serde_json::json!({"name": "module 0/RSP0/CPU0", "descr": "Route Switch Processor", "pid": "A9K-RSP440-SE", "vid": "V05", "sn": "FAKE0RSP001"}),
+            ];
             let got = rows_for_step(&step, &rows);
             assert!(!got.is_empty(), "{cmd}");
             assert!(

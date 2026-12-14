@@ -2553,7 +2553,11 @@ fn arp_on_a_routed_port_is_a_cable_only_where_it_names_one_box() {
         )
     };
     let far = |id: &str, serial: &str, port: &str, mac: &str| {
-        device(id, "cisco_iosxr", vec![named(id, serial), ("interface", vec![iface(port, mac)])])
+        device(
+            id,
+            "cisco_iosxr",
+            vec![named(id, serial), ("interface", vec![iface(port, mac)])],
+        )
     };
     let b = far("r-b", "FAKEB1", "MgmtEth0/RSP0/CPU0/0", "02:00:00:00:00:b1");
     let c = far("r-c", "FAKEC1", "mgmt", "02:00:00:00:00:c1");
@@ -2571,11 +2575,16 @@ fn arp_on_a_routed_port_is_a_cable_only_where_it_names_one_box() {
     let from_a = |g: &Graph| {
         g.links
             .iter()
-            .filter(|l| l.kind == LinkKind::InferredMac && (l.a.node == "n-r-a" || l.b.node == "n-r-a"))
+            .filter(|l| {
+                l.kind == LinkKind::InferredMac && (l.a.node == "n-r-a" || l.b.node == "n-r-a")
+            })
             .count()
     };
     let shared = build(&[
-        mine(&[("192.0.2.11", "02:00:00:00:00:b1"), ("192.0.2.12", "02:00:00:00:00:c1")]),
+        mine(&[
+            ("192.0.2.11", "02:00:00:00:00:b1"),
+            ("192.0.2.12", "02:00:00:00:00:c1"),
+        ]),
         b.clone(),
         c.clone(),
     ]);
