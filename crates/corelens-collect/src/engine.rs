@@ -9,7 +9,7 @@
 //! compare the two engines on a run; `rust` does that too and puts every
 //! OS on the Rust engine (for testing it against the sidecar). With the
 //! switch off neither a choice made in Settings nor a comparison takes
-//! effect. A catalog's `session_engine: rust` (Cisco IOS's, as shipped)
+//! effect. A catalog's `session_engine: rust` (every OS's, as shipped)
 //! moves its OS whatever the switch says; a person's choice, where the
 //! switch allows one, wins over the catalog. A fingerprint pass, which
 //! does not know the OS yet, goes through the sidecar unless every OS is
@@ -169,8 +169,11 @@ impl Choice {
                 rust.extend(c.session.variants.iter().map(|v| v.os.clone()));
             }
         }
+        // With every OS on the Rust engine, the fingerprint pass, which
+        // does not know the OS yet, goes through it too.
+        let every_os = !catalogs.is_empty() && catalogs.iter().all(|c| rust.contains(&c.os));
         Choice {
-            every: every_rust,
+            every: every_rust || every_os,
             rust,
         }
     }
@@ -688,7 +691,7 @@ mod tests {
             (Switch::Choose, Switch::Rust)
         );
         assert!(!Switch::Off.is_on() && Switch::Choose.is_on() && Switch::Rust.is_on());
-        let catalogs = catalogs();
+        let catalogs = mixed();
         let chosen: BTreeMap<String, String> =
             [("cisco_asa".to_string(), "rust".to_string())].into();
         let off = Switch::Off.choice(&catalogs, &chosen);
@@ -728,6 +731,19 @@ mod tests {
         .unwrap()
     }
 
+    /// The shipped catalogs with every OS but Cisco IOS put back on the
+    /// sidecar: a mix of the two engines, for the tests of how a choice
+    /// combines with each catalog's own.
+    fn mixed() -> Vec<Catalog> {
+        let mut mixed = catalogs();
+        for c in &mut mixed {
+            if c.os != "cisco_ios" {
+                c.session_engine = Some("sidecar".into());
+            }
+        }
+        mixed
+    }
+
     /// A session behind a jump server goes through the Rust engine, whatever
     /// its OS's engine, the fingerprint pass's too: the sidecar opens no
     /// tunnel. Any other session keeps its OS's engine, one through devices
@@ -748,7 +764,7 @@ mod tests {
             hop_command: "ssh -l reader 192.0.2.7".into(),
             jump_login: None,
         };
-        let choice = Choice::of(&catalogs(), &BTreeMap::new(), false);
+        let choice = Choice::of(&mixed(), &BTreeMap::new(), false);
         for os in ["generic", "cisco_nxos", "fortios"] {
             assert_eq!(
                 choice.for_session(os, std::slice::from_ref(&jump)),
@@ -769,35 +785,44 @@ mod tests {
         }
     }
 
-    /// As shipped, each OS's sessions go through the engine its catalog
-    /// names, its session variants' too: Cisco IOS through the Rust
-    /// engine, the rest through the sidecar. The fingerprint pass stays on
-    /// the sidecar.
+    /// As shipped, every OS's sessions go through the Rust engine, its
+    /// session variants' too, and so does the fingerprint pass; a mix of
+    /// the two engines leaves the fingerprint pass on the sidecar.
     #[test]
-    fn each_shipped_os_is_on_its_catalogs_engine() {
+    fn every_shipped_os_is_on_the_rust_engine() {
         let catalogs = catalogs();
         let choice = Choice::of(&catalogs, &BTreeMap::new(), false);
-        let kind = |c: &Catalog| {
-            if c.session_engine() == "rust" {
-                Kind::Rust
-            } else {
-                Kind::Sidecar
-            }
-        };
         for c in &catalogs {
-            assert_eq!(choice.for_os(&c.os), kind(c), "{}", c.os);
+            assert_eq!(c.session_engine(), "rust", "{}", c.os);
+            assert_eq!(choice.for_os(&c.os), Kind::Rust, "{}", c.os);
             for v in &c.session.variants {
-                assert_eq!(choice.for_os(&v.os), kind(c), "{}", v.os);
+                assert_eq!(choice.for_os(&v.os), Kind::Rust, "{}", v.os);
             }
         }
+        assert!(choice.every() && choice.for_os("generic") == Kind::Rust);
+        let mixed = Choice::of(&mixed(), &BTreeMap::new(), false);
         assert_eq!(
             (
-                choice.for_os("cisco_ios"),
-                choice.for_os("cisco_nxos"),
-                choice.for_os("generic"),
-                choice.every()
+                mixed.for_os("cisco_ios"),
+                mixed.for_os("cisco_nxos"),
+                mixed.for_os("generic"),
+                mixed.every()
             ),
             (Kind::Rust, Kind::Sidecar, Kind::Sidecar, false)
+        );
+        // One OS chosen back to the sidecar: the rest stay on the Rust
+        // engine, and the fingerprint pass goes back to the sidecar.
+        let one_back: BTreeMap<String, String> =
+            [("fortios".to_string(), "sidecar".to_string())].into();
+        let back = Choice::of(&catalogs, &one_back, false);
+        assert_eq!(
+            (
+                back.for_os("fortios"),
+                back.for_os("cisco_ios"),
+                back.for_os("generic"),
+                back.every()
+            ),
+            (Kind::Sidecar, Kind::Rust, Kind::Sidecar, false)
         );
     }
 
@@ -806,7 +831,7 @@ mod tests {
     /// that is not an engine changes nothing; the environment moves every OS.
     #[test]
     fn a_choice_moves_its_own_os_and_no_other() {
-        let catalogs = catalogs();
+        let catalogs = mixed();
         let chosen: BTreeMap<String, String> = [
             ("cisco_asa", "rust"),
             ("cisco_nxos", "Rust"),
@@ -864,7 +889,7 @@ mod tests {
         };
         let chosen: BTreeMap<String, String> =
             [("cisco_asa".to_string(), "rust".to_string())].into();
-        let some = EngineLocation::with_choice(sidecar, Choice::of(&catalogs(), &chosen, false));
+        let some = EngineLocation::with_choice(sidecar, Choice::of(&mixed(), &chosen, false));
         assert!(!some.is_rust() && some.choice().any_rust());
         assert!(some.start().await.is_err(), "no such interpreter");
     }

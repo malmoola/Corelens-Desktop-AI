@@ -639,6 +639,36 @@ mod tests {
         .unwrap()
     }
 
+    /// The shipped catalogs with every OS but Cisco IOS put back on the
+    /// sidecar: a mix of the two engines, for the tests of how a choice
+    /// combines with each catalog's own.
+    fn mixed() -> Vec<Catalog> {
+        let mut mixed = catalogs();
+        for c in &mut mixed {
+            if c.os != "cisco_ios" {
+                c.session_engine = Some("sidecar".into());
+            }
+        }
+        mixed
+    }
+
+    /// As shipped, every OS is listed on the Rust engine, its catalog's,
+    /// with the switch off or on, and its Rust session unverified.
+    #[test]
+    fn every_shipped_os_is_listed_on_the_rust_engine() {
+        let catalogs = catalogs();
+        for switch in [Switch::Off, Switch::Choose] {
+            let listed = engines(&catalogs, &BTreeMap::new(), switch);
+            assert!(listed.len() >= 29, "{}", listed.len());
+            assert!(
+                listed.iter().all(|e| e.engine == "rust"
+                    && e.catalog == "rust"
+                    && e.rust_session == "unverified"),
+                "{switch:?}"
+            );
+        }
+    }
+
     fn found(
         host: &str,
         os: &str,
@@ -898,7 +928,7 @@ mod tests {
     #[test]
     fn an_engine_is_chosen_per_os_and_the_default_is_the_catalogs() {
         let c = db();
-        let catalogs = catalogs();
+        let catalogs = mixed();
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert!(listed.len() >= 29, "{}", listed.len());
         assert!(listed.iter().all(|e| e.engine == e.catalog
@@ -971,7 +1001,7 @@ mod tests {
     #[test]
     fn with_the_switch_off_no_choice_or_comparison_takes_effect() {
         let c = db();
-        let catalogs = catalogs();
+        let catalogs = mixed();
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         let listed = engines(&catalogs, &chosen(&c), Switch::Off);
         assert!(
@@ -1043,7 +1073,7 @@ mod tests {
     #[test]
     fn turning_the_switch_off_keeps_the_choices() {
         let c = db();
-        let catalogs = catalogs();
+        let catalogs = mixed();
         set_switch(&c, true).unwrap();
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         let rust_for = |c: &Connection| {
@@ -1071,7 +1101,7 @@ mod tests {
     #[test]
     fn several_oses_are_chosen_at_once_or_none_is() {
         let c = db();
-        let catalogs = catalogs();
+        let catalogs = mixed();
         let two = ["cisco_asa".to_string(), "fortios".to_string()];
         set_engines(&c, &catalogs, &two, Some("rust")).unwrap();
         assert_eq!(
@@ -1118,7 +1148,7 @@ mod tests {
     #[test]
     fn a_run_override_needs_the_switch() {
         let c = db();
-        let catalogs = catalogs();
+        let catalogs = mixed();
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         for over in [Kind::Rust, Kind::Sidecar] {
             let refused = run_choice(Switch::Off, &catalogs, &chosen(&c), Some(over)).unwrap_err();
@@ -1142,7 +1172,7 @@ mod tests {
     #[test]
     fn a_run_override_puts_every_os_on_one_engine() {
         let c = db();
-        let catalogs = catalogs();
+        let catalogs = mixed();
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         let settings = run_choice(Switch::Choose, &catalogs, &chosen(&c), None).unwrap();
         assert_eq!(
