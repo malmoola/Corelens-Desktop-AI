@@ -1261,6 +1261,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-flood", 5, 1, 1, 0, 2, 0),
         ("office-mixed", 6, 5, 5, 0, 0, 0),
         ("multivendor-campus", 7, 7, 7, 0, 0, 6),
+        ("datacenter-rack", 6, 6, 6, 0, 0, 0),
+        ("edge-and-rack", 7, 6, 6, 0, 0, 0),
+        ("firewall-contexts", 3, 0, 0, 0, 0, 0),
+        ("site-ftd-eos", 2, 1, 1, 0, 0, 0),
     ];
     let mut report = Vec::new();
     for n in [
@@ -1276,6 +1280,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         "campus-flood",
         "office-mixed",
         "multivendor-campus",
+        "datacenter-rack",
+        "edge-and-rack",
+        "firewall-contexts",
+        "site-ftd-eos",
     ] {
         let d = discovered(n);
         report.push(format!(

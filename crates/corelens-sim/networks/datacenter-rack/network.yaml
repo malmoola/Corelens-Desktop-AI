@@ -1,5 +1,5 @@
 name: datacenter-rack
-description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with the servers below it. A test bed for the sessions of these operating systems, each simulated from its vendor's public documentation; it has no answer key.
+description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with the servers below it. A test bed for the sessions of these operating systems, each simulated from its vendor's public documentation.
 # Every reply is written from vendor documentation (named in each
 # platform's module under crates/corelens-sim/src/platform/), never taken
 # from a device: invented names, serials and MACs, RFC 1918 and

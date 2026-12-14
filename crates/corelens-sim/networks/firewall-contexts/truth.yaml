@@ -1,0 +1,8 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name; a bundle is its member cables.
+# Cables to what is not simulated are not listed.
+# These three firewalls are not cabled to each other: discovery is scored on
+# finding each as one device and no link between them.
+cables: []

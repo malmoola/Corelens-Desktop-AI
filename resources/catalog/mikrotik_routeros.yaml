@@ -61,13 +61,14 @@ commands:
   - id: interface_print
     cmd: /interface print
     gate: always
-    parser: none
+    parser: reader:routeros_interfaces
     feeds:
       - interface
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens routers reader; RouterOS manual, Interface
+    corelens_reader: true
   - id: ip_address_print
     cmd: /ip address print
     gate: always
@@ -82,13 +83,14 @@ commands:
   - id: ip_neighbor_print
     cmd: /ip neighbor print
     gate: always
-    parser: none
+    parser: reader:routeros_neighbors
     feeds:
-      - arp
+      - neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens routers reader; RouterOS manual, IP > Neighbor discovery
+    corelens_reader: true
   - id: ip_arp_print
     cmd: /ip arp print
     gate: always

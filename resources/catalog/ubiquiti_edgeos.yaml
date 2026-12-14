@@ -126,13 +126,14 @@ commands:
   - id: show_lldp_neighbors_detail
     cmd: show lldp neighbors detail
     gate: cap.lldp
-    parser: none
+    parser: reader:lldpd_detail
     feeds:
       - neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens routers reader; the lldpcli manual page, which this OS runs
+    corelens_reader: true
   - id: show_configuration_commands
     cmd: show configuration commands
     gate: always

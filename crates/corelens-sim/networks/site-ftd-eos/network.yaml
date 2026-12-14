@@ -1,5 +1,5 @@
 name: site-ftd-eos
-description: The site-asa branch with its firewall a Firepower 1120 running FTD 7.4 and its core an Arista 7050SX3 running EOS 4.30 - FTD's own command line behind its bare `>` prompt, and EOS answering each command's `| json` - with the access switch and HQ not simulated. A test bed for these two platforms' sessions; it has no answer key.
+description: The site-asa branch with its firewall a Firepower 1120 running FTD 7.4 and its core an Arista 7050SX3 running EOS 4.30 - FTD's own command line behind its bare `>` prompt, and EOS answering each command's `| json` - with the access switch and HQ not simulated. A test bed for these two platforms' sessions.
 # The FTD's replies are site-asa's FW-1 with its names, model and interface
 # names changed (an FTD's LINA answers the ASA's show commands); its `show
 # version` is FTD's, a header naming the model above LINA's own. The EOS
