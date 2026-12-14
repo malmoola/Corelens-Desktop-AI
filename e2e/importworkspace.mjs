@@ -91,7 +91,7 @@ const calls = (cmd) => st((c) => window.__calls.filter((x) => x.cmd === c).map((
 const question = page.locator('[data-region="import-workspace"]');
 const importFile = async (workspace) => {
   await st((f) => { window.__file = f; window.__calls = []; }, file(workspace));
-  await page.locator("button", { hasText: /^Import project$/ }).click();
+  await page.locator("button", { hasText: /^Import projects$/ }).click();
   await settle(page);
 };
 const notes = async () => question.locator("[data-note]").evaluateAll((els) => els.map((e) => e.dataset.note));

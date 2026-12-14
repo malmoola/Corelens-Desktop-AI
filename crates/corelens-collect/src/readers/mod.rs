@@ -27,6 +27,7 @@ use serde_json::Value;
 pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
     match name {
         "ios_interfaces_trunk" => Ok(cisco::ios_interfaces_trunk(raw)),
+        "config_hostname" => Ok(cisco::config_hostname(raw)),
         "ios_stp_detail" => Ok(cisco::ios_stp_detail(raw)),
         "ios_aaa_servers" => Ok(cisco::ios_aaa_servers(raw)),
         "ios_ipv6_access_lists" => Ok(cisco::ios_ipv6_access_lists(raw)),
@@ -197,6 +198,7 @@ pub fn exists(name: &str) -> bool {
             | "ios_stackwise_virtual"
             | "ios_device_tracking"
             | "ios_device_sensor"
+            | "config_hostname"
             | "iosxe_ap_lldp_neighbors"
             | "ios_lacp_neighbor"
             | "ios_lacp_internal"

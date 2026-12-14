@@ -9,6 +9,19 @@ use serde_json::{json, Value};
 
 use super::text::{cells, starts};
 
+/// The device's host name from its configuration's `hostname <name>` line,
+/// as IOS XR's `show running-config hostname` prints it (its `show version`
+/// has none). One row, or none where no such line is there. Read from the
+/// IOS XR command reference; not yet checked against a capture.
+pub fn config_hostname(raw: &str) -> Vec<Value> {
+    raw.lines()
+        .filter_map(|l| l.trim_end().strip_prefix("hostname "))
+        .map(str::trim)
+        .find(|h| !h.is_empty() && !h.contains(char::is_whitespace))
+        .map(|h| vec![serde_json::json!({ "hostname": h })])
+        .unwrap_or_default()
+}
+
 /// IOS-XR `show cef [vrf <name>] ipv4`: `Prefix  Next Hop  Interface`, an
 /// equal-cost route's further hops on their own lines with the prefix
 /// column empty; `attached`, `receive`, `broadcast` and `drop` in the Next
@@ -103,6 +116,18 @@ pub fn asa_asp_routing(raw: &str) -> Vec<Value> {
 mod tests {
     //! Layouts from the command references, invented addresses.
     use super::*;
+
+    /// IOS XR's `show running-config hostname` (from the command
+    /// reference, not a capture): the time line first, then the one line.
+    #[test]
+    fn a_configuration_s_hostname_line_names_the_device() {
+        assert_eq!(
+            config_hostname("Thu Dec  4 10:15:22.481 UTC\nhostname XR-PE-1\n"),
+            vec![json!({"hostname": "XR-PE-1"})]
+        );
+        assert!(config_hostname("Thu Dec  4 10:15:22.481 UTC\n").is_empty());
+        assert!(config_hostname("% No such configuration item(s)\n").is_empty());
+    }
 
     #[test]
     fn xr_cef_with_ecmp_attached_and_receive() {

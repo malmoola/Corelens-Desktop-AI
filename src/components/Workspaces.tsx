@@ -323,8 +323,10 @@ export function proposedChoice(tree: WorkspaceTree, stamp: WorkspaceStamp | null
  * closed to assistants, where the project came from one that was, and
  * what the chosen workspace then allows is said as a move says it.
  */
-export function ImportWorkspaceDialog({ projectName, stamp, onCancel, bring }: {
+export function ImportWorkspaceDialog({ projectName, title, stamp, onCancel, bring }: {
   projectName: string;
+  /** The question, where it is about several projects rather than one. */
+  title?: string;
   stamp: WorkspaceStamp | null;
   onCancel: () => void;
   /** Brings the project in to the workspace chosen; a failure is shown here. */
@@ -374,7 +376,7 @@ export function ImportWorkspaceDialog({ projectName, stamp, onCancel, bring }: {
     <div className="cv-modal-backdrop" role="presentation">
       <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-modal="true" aria-label={t('workspaces.import.dialog')} data-region="import-workspace"
         onKeyDown={(e) => e.key === 'Escape' && !busy && onCancel()}>
-        <h2>{t('workspaces.import.title', { name: projectName })}</h2>
+        <h2>{title ?? t('workspaces.import.title', { name: projectName })}</h2>
         {stamp && (
           <p data-region="import-workspace-from">
             {stamp.name ? t('workspaces.import.from', { from: stamp.name }) : t('workspaces.import.fromUnassigned')}{' '}

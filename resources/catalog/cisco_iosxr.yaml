@@ -89,6 +89,19 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (6 captures)
+  # IOS XR's `show version` names no host and its inventory names modules,
+  # so the host name comes from the configuration's own line.
+  - id: show_running_config_hostname
+    cmd: show running-config hostname
+    gate: always
+    parser: reader:config_hostname
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens cisco reader; IOS-XR command reference `show running-config`
+    corelens_reader: true
   - id: show_platform
     cmd: show platform
     gate: always

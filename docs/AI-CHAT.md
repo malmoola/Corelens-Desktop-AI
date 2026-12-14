@@ -257,7 +257,7 @@ Markdown or CSV. Saving the configuration is always a separate proposal.
 
 ## 4. What it costs and what is sent
 
-- Each answer can call at most 15 tools; past that it is told to answer
+- Each answer can call at most 40 tools; past that it is told to answer
   with what it has, and the chat says it stopped there. The limit is fixed:
   no setting in Corelens changes it.
 - A tool's output longer than 12 000 characters (also fixed) is cut, the beginning and

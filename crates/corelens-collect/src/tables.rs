@@ -2229,7 +2229,18 @@ pub fn tag_context(kind: &str, name: &str, n: &mut Normalised) {
 /// and the lab harness both store through this.
 pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Normalised> {
     let mut out = Vec::new();
+    // An inventory names each item it lists (`Chassis`, `Switch 1`, `module
+    // 0/RSP0/CPU0`), never the device itself.
+    let inventory = step
+        .cmd
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|w| w == ["show", "inventory"]);
     for mut n in normalise_all(&step.feeds, rows) {
+        if inventory && n.table == "device" {
+            n.columns.remove("hostname");
+        }
         if let Some((kind, name)) = &step.context {
             tag_context(kind, name, &mut n);
         }
@@ -3861,6 +3872,41 @@ mod tests {
                 Some(&json!("deny-rest (ipv4)"))
             )
         );
+    }
+
+    /// An inventory names each item it lists (`module 0/RSP0/CPU0`,
+    /// `Chassis`, `Switch 1`), never the device: from any vendor's `show
+    /// inventory` the device takes its serial and model, and no host name.
+    #[test]
+    fn an_inventory_item_s_name_is_never_the_device_s_host_name() {
+        for cmd in [
+            "show inventory",
+            "admin show inventory",
+            "show inventory all",
+        ] {
+            let step = corelens_catalog::Step {
+                id: "show_inventory".into(),
+                cmd: cmd.into(),
+                gate: "always".into(),
+                because: vec![],
+                parser: "textfsm:cisco_xr_admin_show_inventory".into(),
+                feeds: vec!["device".into()],
+                weight: corelens_catalog::schema::Weight::Light,
+                timeout: 30,
+                verified: corelens_catalog::schema::Verified::Lab,
+                context: None,
+                scope: None,
+            };
+            let rows = vec![
+                serde_json::json!({"name": "module 0/RSP0/CPU0", "descr": "Route Switch Processor", "pid": "A9K-RSP440-SE", "vid": "V05", "sn": "FAKE0RSP001"}),
+            ];
+            let got = rows_for_step(&step, &rows);
+            assert!(!got.is_empty(), "{cmd}");
+            assert!(
+                got.iter().all(|n| !n.columns.contains_key("hostname")),
+                "{cmd}: {got:#?}"
+            );
+        }
     }
 
     /// A chassis with its modules, as `show chassis hardware | display xml`

@@ -3096,6 +3096,11 @@ export const ipc = {
     if (!isDesktop) throw new BackendUnavailable('Choosing a folder');
     return invoke('pick_export_folder', { folder: folder ?? null });
   },
+  /** Writes several projects into the folder behind `token` (from
+   *  `pickExportFolder`), none over another; returns where each went. */
+  saveProjects(token: string, projects: { name: string; json: string; yaml: string | null }[]) {
+    return invoke<string[]>('save_projects', { token, projects: projects.map((p) => ({ name: p.name, json: p.json, yaml: p.yaml })) });
+  },
   saveProjectFolder(token: string, name: string, json: string, yaml: string) {
     return invoke<string>('save_project_folder', { token, name, json, yaml });
   },
@@ -4510,6 +4515,19 @@ export const ipc = {
       filters: [{ name: 'Corelens project', extensions: ['corelens', 'coreview', 'livetopo', 'json'] }],
     });
     return typeof picked === 'string' ? picked : null;
+  },
+
+  /** Native open dialog for one or more project packages. Empty if cancelled. */
+  async pickProjectFiles(): Promise<string[]> {
+    if (!isDesktop) throw new BackendUnavailable('Choosing files');
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const picked = await open({
+      multiple: true,
+      title: 'Import Corelens projects',
+      filters: [{ name: 'Corelens project', extensions: ['corelens', 'coreview', 'livetopo', 'json'] }],
+    });
+    if (Array.isArray(picked)) return picked.filter((p): p is string => typeof p === 'string');
+    return typeof picked === 'string' ? [picked] : [];
   },
 
   /** A device or link list — CSV or Excel — or a NetBox

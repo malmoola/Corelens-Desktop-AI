@@ -41,6 +41,8 @@ import {
 import { FAMILY_TINT_DARK } from '../theme';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { LicenceNotice } from './LicenceSettings';
+import { BulkExport, BulkImport } from './BulkProjects';
+import { readProjectFiles, type ReadFile } from '../lib/bulkProjects';
 export function ProjectScreen() {
   const projects = useStore((s) => s.projects);
   const [showArchived, setShowArchived] = useState(false);
@@ -63,6 +65,9 @@ export function ProjectScreen() {
   // A project from a file, waiting for the person to choose the
   // workspace it joins: nothing joins one before that.
   const [placing, setPlacing] = useState<ProjectPackageFile | null>(null);
+  // Several files chosen at once, and the export of several projects.
+  const [bulkFiles, setBulkFiles] = useState<ReadFile[] | null>(null);
+  const [bulkExport, setBulkExport] = useState(false);
   const [vaultPassphrase, setVaultPassphrase] = useState('');
   const [vaultNote, setVaultNote] = useState<string | null>(null);
 
@@ -287,9 +292,17 @@ export function ProjectScreen() {
   const importFromDialog = async () => {
     setError(null);
     try {
-      const path = await ipc.pickProjectFile();
-      if (!path) return;
-      await readPackage(await ipc.readImport(path));
+      // One file goes through the import of one, which opens it; several
+      // are brought in together, none opened.
+      const paths = await ipc.pickProjectFiles();
+      const [first] = paths;
+      if (first === undefined) return;
+      if (paths.length > 1) {
+        setBulkExport(false);
+        setBulkFiles(await readProjectFiles(paths));
+        return;
+      }
+      await readPackage(await ipc.readImport(first));
     } catch (err) {
       failedImport(err);
     }
@@ -484,6 +497,12 @@ export function ProjectScreen() {
           >
             {t('projectScreen.importProject')}
           </button>
+          {isDesktop && (
+            <button type="button" className="cv-btn" data-action="bulk-export" aria-pressed={bulkExport}
+              onClick={() => { setBulkFiles(null); setBulkExport((v) => !v); }}>
+              {t('projectScreen.exportProjects')}
+            </button>
+          )}
           <label className="cv-check cv-check-inline">
             <input
               type="checkbox"
@@ -496,6 +515,9 @@ export function ProjectScreen() {
         )}
 
         {error && <p className="cv-error">{error}</p>}
+
+        {bulkExport && <BulkExport onClose={() => setBulkExport(false)} />}
+        {bulkFiles && <BulkImport files={bulkFiles} folderId={here} onClose={() => setBulkFiles(null)} />}
 
         {placing != null && (
           <ImportWorkspaceDialog projectName={placing.meta.name} stamp={readStamp(placing.workspace)}

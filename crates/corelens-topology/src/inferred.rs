@@ -289,7 +289,30 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
     }
     // A routed port learns no MACs, but its ARP entry for the far end does:
     // a box's own interface MAC, in the ARP table of another box's physical
-    // port, is a cable between those two ports.
+    // port, is a cable between those two ports. A port whose ARP table
+    // holds two neighbours or more, known boxes or not, is on a shared
+    // segment (a management VLAN through a switch): a cable joins one
+    // neighbour, so none is drawn from it this way.
+    let mut neighbours_on: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for d in devices {
+        let Some(me) = ids.of_device.get(&d.device_id) else {
+            continue;
+        };
+        for r in d.rows("arp") {
+            let (Some(m), Some(iface)) = (r.get("mac").and_then(mac), r.get("interface")) else {
+                continue;
+            };
+            if ids.by_mac(&m) == Some(me) {
+                continue;
+            }
+            let physical = nameif_port(d, iface);
+            let iface = physical.as_deref().unwrap_or(iface);
+            neighbours_on
+                .entry((me.clone(), key(iface)))
+                .or_default()
+                .insert(m);
+        }
+    }
     let mut cabled: BTreeSet<(String, String)> = linked.clone();
     for l in &graph.links {
         for e in [&l.a, &l.b] {
@@ -326,6 +349,9 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
             if far == me
                 || cabled.contains(&(me.clone(), key(iface)))
                 || cabled.contains(&(far.clone(), key(&far_if)))
+                || neighbours_on
+                    .get(&(me.clone(), key(iface)))
+                    .is_some_and(|n| n.len() > 1)
             {
                 continue;
             }
