@@ -2,21 +2,55 @@
 
 Newest first.
 
-## 2.28.1 — 2026-12-14
+## 2.28.2 — 2026-12-14
 
-Every kind of device through Corelens's own session engine.
+Every kind of device through Corelens's own session engine; changes you can
+read line by line before you approve them; projects exported and imported
+in bulk; more accurate discovery.
 
 **Changed**
 - **Every kind of device** now logs in and sends its commands through the
   Rust session engine by default, the first identification of each device
   included; a collection starts no Python process. Both engines read every
-  reply alike on Corelens's simulated networks; the engine has not yet met
-  real devices of most kinds, and Settings → Session engines says so per
-  kind. Dell OS10 has no collection commands yet, so only its login is
-  compared.
+  reply alike on Corelens's simulated networks. Dell OS10 has no collection
+  commands yet, so only its login is compared.
 - With **Let me use the Rust session engine** on, you can still put any kind
   of device on the Python collector, in Settings or for one run under
   **Discover → Advanced**.
+- **Ask AI** investigates a question with one approval and then works on
+  its own: it logs in to each device with that device's saved login or the
+  project's, and never asks you to log in or paste output. A question may
+  use up to 40 tool calls.
+
+**Added**
+- **The approval dialog lists every line that will be typed** on the
+  device, in order: the reads before and after, the mode changes, your
+  configuration lines and the commit. On Junos and IOS XR the change is
+  first tried in a candidate configuration that is discarded, and the
+  device's own diff is shown; a line the device refuses is found before
+  you approve, and nothing is committed.
+- **Export projects** and **Import projects** on the start screen: several
+  projects at once, with saved logins (under one passphrase), without them,
+  or as files for version control.
+- **HA pairs and MLAG peers** found by a crawl are shown in the inspector
+  with their peer.
+- Discovery reads **MikroTik RouterOS** neighbours and interfaces and the
+  **VyOS** and **EdgeOS** LLDP neighbours, and links a **Palo Alto**
+  firewall or an **Arista** switch to its neighbour over an LACP bundle
+  where LLDP is off.
+- **NX-OS** switches are read for each port's spanning-tree designated
+  bridge and port, and **NX-OS** and **IOS** for each port's SNMP ifIndex,
+  so a neighbour that names a port by number is placed on the right port.
+
+**Fixed**
+- A line with a `?` in it, and an abbreviated IOS XR command that would
+  commit, abort or leave configuration mode, is refused before anything is
+  typed.
+- An IOS XR router's inventory no longer renames the device.
+- A firewall cluster's shared MAC is no longer drawn as an unknown host on
+  the switch port that learned it.
+- ARP on a shared management segment no longer draws a cable to each
+  router on it.
 
 ## 2.28.0 — 2026-12-14
 
