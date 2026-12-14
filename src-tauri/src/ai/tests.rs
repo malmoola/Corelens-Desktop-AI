@@ -868,7 +868,7 @@ fn nothing_is_built_while_the_chat_is_off() {
     assert!(super::build(&s, "ollama").is_ok());
     assert_eq!(s.provider, "anthropic");
     assert_eq!(s.models["anthropic"], "claude-opus-5-5");
-    assert_eq!(s.max_tool_calls, 15);
+    assert_eq!(s.max_tool_calls, 40);
 }
 
 /// The tool limits are the code's and no setting's: the page cannot set

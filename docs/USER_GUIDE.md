@@ -2534,7 +2534,7 @@ keychain. Test connection and Refresh models send the key to the
 provider's address and nothing of your project; they are not asked about
 first.
 
-**Limits.** One answer may use at most 15 tools; past that the model is
+**Limits.** One answer may use at most 40 tools; past that the model is
 told to answer with what it has. A tool's output longer than 12,000
 characters is cut before it is sent, its beginning and end kept and the cut
 said. A request a provider turns away as busy or too frequent is tried
