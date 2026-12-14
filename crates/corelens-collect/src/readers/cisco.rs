@@ -691,6 +691,23 @@ pub fn ios_lacp_neighbor(raw: &str) -> Vec<Value> {
     rows
 }
 
+/// IOS and IOS-XE `show snmp mib ifmib ifindex`: one line per interface,
+/// `GigabitEthernet3/0/28: Ifindex = 36`, the SNMP ifIndex an LLDP
+/// neighbour may name the port by. The line's layout is the one Cisco's
+/// genieparser reads for this command; not yet seen on a device here.
+pub fn ios_ifmib_ifindex(raw: &str) -> Vec<Value> {
+    raw.lines()
+        .filter_map(|l| {
+            let (name, rest) = l.trim().rsplit_once(": Ifindex =")?;
+            let index: u32 = rest.trim().parse().ok()?;
+            let name = name.trim();
+            // `unrouted VLAN 1003` and the like are no port.
+            (!name.is_empty() && !name.contains(' '))
+                .then(|| json!({"interface": name, "ifindex": index.to_string()}))
+        })
+        .collect()
+}
+
 /// IOS `show lacp internal`: each member's own LACP port number, which is
 /// what its partner's `show lacp neighbor` names it by. Same source.
 pub fn ios_lacp_internal(raw: &str) -> Vec<Value> {
@@ -727,6 +744,21 @@ pub fn ios_lacp_sys_id(raw: &str) -> Vec<Value> {
 #[cfg(test)]
 mod lacp_tests {
     use super::*;
+
+    #[test]
+    fn each_interface_has_its_ifindex() {
+        let raw = "GigabitEthernet3/0/28: Ifindex = 36\nunrouted VLAN 1003: Ifindex = 7\nVlan10: Ifindex = 52\nTe1/1/1: Ifindex = 61\n";
+        let rows = ios_ifmib_ifindex(raw);
+        assert_eq!(
+            rows,
+            vec![
+                json!({"interface": "GigabitEthernet3/0/28", "ifindex": "36"}),
+                json!({"interface": "Vlan10", "ifindex": "52"}),
+                json!({"interface": "Te1/1/1", "ifindex": "61"}),
+            ]
+        );
+        assert!(ios_ifmib_ifindex("% Invalid input detected at '^' marker.").is_empty());
+    }
 
     /// The examples in Cisco's Catalyst 9300 17.9 command reference.
     #[test]
