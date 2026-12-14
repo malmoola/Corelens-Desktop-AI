@@ -154,13 +154,19 @@ commands:
   - id: show_lacp_aggregate_ethernet_all
     cmd: show lacp aggregate-ethernet all
     gate: always
-    parser: textfsm:paloalto_panos_show_lacp_aggregate-ethernet_all
+    # Each AE group, and each member's LACP partner and own port number,
+    # which name the switch at the far end where LLDP is not enabled.
+    parser: reader:panos_lacp
     feeds:
       - lag
+      - neighbor
+      - interface
+      - device
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (2 captures)
+    evidence: Corelens panos reader, tested on the two ntc-templates captures of real devices
+    corelens_reader: true
   - id: show_lldp_neighbors_all
     cmd: show lldp neighbors all
     gate: always

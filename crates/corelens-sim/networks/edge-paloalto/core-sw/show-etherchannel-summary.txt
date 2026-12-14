@@ -12,8 +12,9 @@ Flags:  D - down        P - bundled in port-channel
         A - formed by Auto LAG
 
 
-Number of channel-groups in use: 0
-Number of aggregators:           0
+Number of channel-groups in use: 1
+Number of aggregators:           1
 
 Group  Port-channel  Protocol    Ports
 ------+-------------+-----------+-----------------------------------------------
+2      Po2(SU)         LACP          Gi1/0/43(P)     Gi1/0/44(P)

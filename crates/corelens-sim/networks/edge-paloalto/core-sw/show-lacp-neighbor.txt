@@ -1,0 +1,24 @@
+Flags: S - Device is sending Slow LACPDUs  F - Device is sending Fast LACPDUs
+       A - Device is in Active mode        P - Device is in Passive mode
+
+Channel group 2 neighbors
+
+Partner’s information:
+
+          Partner                Partner               Partner
+Port      System ID              Port Number   Age     Flags
+Gi1/0/43  32768,021b.1760.0100   0x15           14s     SA
+
+          LACP Partner           Partner       Partner
+          Port Priority          Oper Key      Port State
+          32768                  0x41          0x3D
+
+Partner’s information:
+
+          Partner                Partner               Partner
+Port      System ID              Port Number   Age     Flags
+Gi1/0/44  32768,021b.1760.0100   0x16           14s     SA
+
+          LACP Partner           Partner       Partner
+          Port Priority          Oper Key      Port State
+          32768                  0x41          0x3D

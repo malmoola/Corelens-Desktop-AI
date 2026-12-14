@@ -43,8 +43,8 @@ Gi1/0/39                        disabled     1            auto   auto 10/100/100
 Gi1/0/40                        disabled     1            auto   auto 10/100/1000BaseTX
 Gi1/0/41                        disabled     1            auto   auto 10/100/1000BaseTX
 Gi1/0/42                        disabled     1            auto   auto 10/100/1000BaseTX
-Gi1/0/43                        disabled     1            auto   auto 10/100/1000BaseTX
-Gi1/0/44                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/43     PA-EDGE-1 ae2      connected    trunk      a-full a-1000 10/100/1000BaseTX
+Gi1/0/44     PA-EDGE-1 ae2      connected    trunk      a-full a-1000 10/100/1000BaseTX
 Gi1/0/45                        disabled     1            auto   auto 10/100/1000BaseTX
 Gi1/0/46                        disabled     1            auto   auto 10/100/1000BaseTX
 Gi1/0/47     PA-EDGE-1-MGMT     connected    99         a-full a-1000 10/100/1000BaseTX
