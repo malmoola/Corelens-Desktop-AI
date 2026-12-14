@@ -424,8 +424,10 @@ commands:
     evidence: Corelens reader, from Cisco's command reference layout
   - id: show_snmp_mib_ifmib_ifindex
     cmd: show snmp mib ifmib ifindex
-    gate: always
-    # Each port's SNMP ifIndex, which an LLDP neighbour may name it by.
+    gate: (cap.switching || cap.routing)
+    # Each port's SNMP ifIndex, which an LLDP neighbour may name it by. Not
+    # every IOS platform has the command, so it is never read as a check
+    # on a device no collection has seen answer it.
     parser: reader:ios_ifmib_ifindex
     feeds:
       - interface
