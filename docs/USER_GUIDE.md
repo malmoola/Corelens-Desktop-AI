@@ -1191,6 +1191,11 @@ which technology holds it together — StackWise, VSF, VSX, Virtual Chassis —
 and lists its members with their numbers, roles and serials. It is drawn with
 the **stacked glyph** — its symbol doubled, one box behind the other.
 
+A collection that reads a firewall's HA status (a FortiGate cluster, ASA
+failover, a PAN-OS pair) or a vPC, MLAG or VSX pair draws each box with the
+stacked glyph too, and the inspector names the cluster or pair and the other
+boxes in it.
+
 Discovery cannot see every pair, so the device inspector has an **HA pair or
 cluster** checkbox. Tick it on a firewall pair, a cluster or a stack not yet
 crawled and that device draws stacked too. A re-crawl never unticks it.

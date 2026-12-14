@@ -17,6 +17,7 @@ import type {
   CrawledDevice,
   DeviceClassName,
   Evidence,
+  HaPair,
   Neighbor,
   StackInfo,
 } from './ipc';
@@ -394,6 +395,8 @@ interface Entry {
   osVersion?: string | null;
   /** What holds several boxes together, where this is not one box. */
   stack?: StackInfo | null;
+  /** The HA cluster or vPC/MLAG/VSX pair it is one of. */
+  haPair?: HaPair | null;
   /** Its ports, VLANs, routes and spanning tree. */
   inventory?: DeviceInventory;
   /** Its PTR name. */
@@ -623,6 +626,7 @@ export function buildTopology(
       osVersion: d.version,
       // The members and their serials, so a stack can be looked at.
       stack: d.stack,
+      haPair: d.ha ?? null,
       inventory: inventoryOf(d, opts.collectedAt ?? Date.now()),
       dnsName: d.dnsName,
       location: d.location?.trim() || null,
@@ -970,6 +974,7 @@ export function buildTopology(
         if (e.name && !looksLikeAddress(e.name)) patch.hostname = e.name;
         if (e.osVersion) patch.osVersion = e.osVersion;
         Object.assign(patch, stackFields(e.stack));
+        if (e.haPair) patch.haPair = { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers };
         if (e.inventory) patch.inventory = e.inventory;
         if (e.dnsName) patch.dnsName = e.dnsName;
         // Newer evidence replaces older per field; what this crawl
@@ -1029,6 +1034,7 @@ export function buildTopology(
         ...(e.osVersion ? { osVersion: e.osVersion } : {}),
         ...(e.via ? { discoveredVia: e.via } : {}),
         ...stackFields(e.stack),
+        ...(e.haPair ? { haPair: { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers } } : {}),
         ...(e.inventory ? { inventory: e.inventory } : {}),
         ...(e.dnsName ? { dnsName: e.dnsName } : {}),
         // The name the network gave it, kept apart from a label someone may

@@ -1612,6 +1612,8 @@ export type CrawledDevice = {
     peers: { address: string; state?: string | null; vnis: number[] }[];
     learned: { routeType: number; vni?: number | null; mac?: string | null; address?: string | null; nextHop?: string | null }[];
   };
+  /** The HA cluster or vPC/MLAG/VSX pair this box is one of, from a collection's graph. */
+  ha?: HaPair;
   /** Tunnels this device is one end of, from a collection's graph. */
   tunnels?: { kind: string; name?: string | null; local?: string | null; remote?: string | null; peer?: string | null }[];
   /** OTV on a Nexus 7000 — the VLANs it extends, the far edges, and
@@ -4696,3 +4698,6 @@ export interface DeviceLinks {
   commands: string[];
   unverified: boolean;
 }
+
+/** The pair or cluster a box is one of: an HA cluster, or a vPC, MLAG or VSX pair; the other boxes by name. */
+export type HaPair = { kind: 'ha_cluster' | 'mlag'; name?: string | null; peers: string[] };

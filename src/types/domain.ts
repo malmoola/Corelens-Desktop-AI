@@ -236,6 +236,10 @@ export interface DeviceNodeData extends Record<string, unknown> {
    *  discovery cannot see — a firewall pair, a stack not yet crawled. Draws the
    *  stacked glyph. Discovery never writes it, so a re-crawl never unticks it. */
   ha?: boolean;
+  /** The HA cluster or vPC/MLAG/VSX pair a collection found this box is
+   *  one of, with the other boxes. Written by discovery, apart from `ha`;
+   *  draws the stacked glyph as `ha` does. */
+  haPair?: { kind: 'ha_cluster' | 'mlag'; name?: string | null; peers: string[] };
   /** Show commands this device gets on top of the Backups tab's global list,
    *  one per line. The user's own, stored with the project on
    *  their machine — nothing ships pre-filled. */
