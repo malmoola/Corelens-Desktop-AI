@@ -1966,6 +1966,80 @@ fn a_public_default_next_hop_is_the_way_out() {
     );
 }
 
+/// A way out that appears between two runs is worded as the way out: the
+/// device, the interface it leaves by and the next hop, known by the
+/// default route. It is no cable and is not worded as one with a
+/// confidence.
+#[test]
+fn a_way_out_that_appears_or_goes_is_worded_as_the_way_out() {
+    let with_route = || {
+        firewall(
+            None,
+            vec![(
+                "route",
+                vec![row(
+                    "get_router_info_routing_table_all",
+                    &[
+                        ("prefix", "0.0.0.0/0"),
+                        ("next_hop", "203.0.113.1"),
+                        ("interface", "wan1"),
+                        ("proto", "S"),
+                    ],
+                )],
+            )],
+        )
+    };
+    let (before_devices, after_devices) = (vec![firewall(None, vec![])], vec![with_route()]);
+    let (before, after) = (build(&before_devices), build(&after_devices));
+    let side = |graph, devices| diff::Side { graph, devices };
+    let appeared = diff::diff(side(&before, &before_devices), side(&after, &after_devices));
+    let links: Vec<_> = appeared
+        .changes
+        .iter()
+        .filter(|c| c.kind == "link")
+        .map(|c| {
+            (
+                c.change.as_str(),
+                c.subject.as_str(),
+                c.before.as_str(),
+                c.after.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        links,
+        vec![(
+            "new",
+            "FW-A wan1: the way out by 203.0.113.1",
+            "",
+            "the next hop of its default route"
+        )]
+    );
+    let gone = diff::diff(side(&after, &after_devices), side(&before, &before_devices));
+    let links: Vec<_> = gone
+        .changes
+        .iter()
+        .filter(|c| c.kind == "link")
+        .map(|c| {
+            (
+                c.change.as_str(),
+                c.subject.as_str(),
+                c.before.as_str(),
+                c.after.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        links,
+        vec![(
+            "lost",
+            "FW-A wan1: the way out by 203.0.113.1",
+            "the next hop of its default route",
+            ""
+        )]
+    );
+}
+
 /// A forwarding table that writes a port short (`XGE1/0/1`) means the
 /// port the interface table writes in full: what is learned there on the
 /// way to the next switch is in transit, not a host on the uplink, and a
