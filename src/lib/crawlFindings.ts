@@ -26,12 +26,18 @@
  *
  * Observation only. Nothing here is inferred from names or port numbers; each
  * finding says which devices and ports it is about.
+ *
+ * A device whose reading was cut short gives no finding that rests on
+ * something missing from its tables: a link only the other end reports, a
+ * drawn link not seen, a trunk with no neighbour, an orphan. What it did
+ * report is judged like anything else.
  */
 import { t } from '../i18n';
 import type { CrawledDevice, CrawlResult } from './ipc';
 import { placeOf } from './attached';
+import { readInPart } from './incomplete';
 import { knownMatch, type KnownEntry } from './knownEndpoints';
-import { cabledNeighbours, namedBy } from './neighbourKinds';
+import { cabledNeighbours, isWayOut, namedBy } from './neighbourKinds';
 import { macKey, shortInterface } from './topology';
 
 export type FindingKind =
@@ -163,6 +169,8 @@ export function crawlFindings(
       const other = key(n.shortName || n.deviceId);
       const peer = reached.get(other);
       if (!peer || peer.reachedBy === 'snmp' || d.reachedBy === 'snmp') continue;
+      // A peer read in part may only not have been asked for its neighbours.
+      if (readInPart(peer)) continue;
       if (!reports.has(`${other}>${self}`)) {
         findings.push({
           kind: 'one-way',
@@ -180,6 +188,7 @@ export function crawlFindings(
     const a = reached.get(key(l.a));
     const b = reached.get(key(l.b));
     if (!a || !b || a === b) continue;
+    if (readInPart(a) || readInPart(b)) continue;
     if (!linked.has([key(l.a), key(l.b)].sort().join('|'))) {
       findings.push({
         kind: 'not-seen',
@@ -190,18 +199,31 @@ export function crawlFindings(
     }
   }
 
-  // Up trunks with nothing identified on them.
+  // Up trunks with nothing identified on them: something is plugged in
+  // that did not say what it is. Only a device heard on the port identifies
+  // it. A default route that leaves by the port names an address somewhere
+  // beyond it, so the trunk is still reported, and the finding says so.
   for (const d of reached.values()) {
-    const withNeighbour = new Set(d.neighbors.map((n) => bundleOf(d, port(n.localInterface))));
+    if (readInPart(d)) continue;
+    const withNeighbour = new Set(cabledNeighbours(d).map((n) => bundleOf(d, port(n.localInterface))));
+    const leavesBy = new Map<string, string>();
+    for (const n of d.neighbors) {
+      if (!isWayOut(n) || !n.localInterface) continue;
+      const by = bundleOf(d, port(n.localInterface));
+      if (!leavesBy.has(by)) leavesBy.set(by, n.addresses[0]?.ip || n.shortName || n.deviceId);
+    }
     const modes = new Map((d.portVlans ?? []).map((p) => [port(p.port), p.mode]));
     for (const p of d.ports ?? []) {
       const name = port(p.port);
       if (p.status !== 'connected' || modes.get(name) !== 'trunk') continue;
       if (withNeighbour.has(name) || withNeighbour.has(bundleOf(d, name))) continue;
+      const nextHop = leavesBy.get(name) ?? leavesBy.get(bundleOf(d, name));
       findings.push({
         kind: 'unidentified',
         severity: 'info',
-        message: `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.`,
+        message:
+          `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.` +
+          (nextHop ? ` ${t('crawl.finding.trunkDefaultRoute', { address: nextHop })}` : ''),
         devices: [d.hostname],
       });
     }
@@ -241,7 +263,7 @@ export function crawlFindings(
     for (const name of names) touched.add(name);
   }
   for (const d of reached.values()) {
-    if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0) continue;
+    if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0 || readInPart(d)) continue;
     findings.push({
       kind: 'orphan',
       severity: 'info',

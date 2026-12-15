@@ -10,6 +10,7 @@ import { useKept } from '../../lib/keptState';
 import { InventorySection } from './InventorySection';
 import { whySays } from '../../lib/evidence';
 import { pluggedInto } from '../../lib/pluggedInto';
+import { incompleteNote } from '../../lib/incomplete';
 import { defaultPort, portForKind } from '../../lib/probePort';
 // The catalogue's `t`, aliased: this file already has a `t` of its own.
 import { t as tr } from '../../i18n';
@@ -1822,7 +1823,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
         <CredentialOverride kind="snmp" device={deviceLabel} credentialId={d.snmpCredentialId}
           onChange={(id) => update(nodeId, { snmpCredentialId: id })} />
       </details>
-      {d.inventory && <InventorySection inventory={d.inventory} uptimeWhy={whySays(d.evidence, 'uptime')} />}
+      {d.inventory && <InventorySection inventory={d.inventory} uptimeWhy={whySays(d.evidence, 'uptime')} readInPart={d.readInPart} />}
       {/* Commands this device gets on top of the Backups tab's global
           list. Only commands that read are ever run; anything else is refused
           before a connection opens. Deliberately no placeholder — nothing
@@ -2086,6 +2087,8 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
     // here whether or not a cable between the two is known.
     ...(d.managedBy ? [[tr('inspector.status.managedBy'), d.managedBy, false] as [string, string, boolean]] : []),
     [tr('inspector.status.seenBy'), d.discoveredVia ?? '', false],
+    // The last run that read it was cut short: its tables are partial.
+    ...(d.readInPart ? [[tr('inspector.status.lastRead'), incompleteNote(d.readInPart), false] as [string, string, boolean]] : []),
     [tr('inspector.status.platform'), platform, false],
     [tr('inspector.status.serial'), d.serial ?? '', true],
     [tr('baselines.inspector'), golden, false],

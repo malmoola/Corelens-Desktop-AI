@@ -19,6 +19,7 @@ import type {
   HaPair,
   Neighbor,
   StackInfo,
+  Incomplete,
 } from './ipc';
 import { chooseHandles } from './routeLinks';
 import type { TopoEdge, TopoNode } from '../state/store';
@@ -39,6 +40,7 @@ import {
   type AttachedOn,
   type InferredSwitch,
 } from './attached';
+import { readInPart } from './incomplete';
 import { isWayOut, namedBy } from './neighbourKinds';
 import { t } from '../i18n';
 
@@ -186,6 +188,16 @@ export interface BuiltTopology {
    *  already drawn: free text as typed on the device. Not written to any
    *  node; the review offers it, unticked. */
   locations: { id: string; location: string }[];
+  /** The devices this run read in part, by node id, new or already drawn:
+   *  what their tables lack may only not have been read. */
+  readInPart: string[];
+}
+
+/** Whether a reading has less than an earlier one: a table the earlier
+ *  one filled that this one came back without. */
+function hasLess(now: DeviceInventory | undefined, earlier: DeviceInventory): boolean {
+  const tables = ['ports', 'vlans', 'routes', 'spanningTree'] as const;
+  return tables.some((k) => earlier[k].length > 0 && !(now?.[k].length));
 }
 
 /**
@@ -432,6 +444,11 @@ interface Entry {
    *  table names, which nothing heard and nobody logged in to. False once
    *  anything else reports the same device. */
   wayOut?: boolean;
+  /** Whether this run read the device itself: logged in to it or asked it
+   *  over SNMP. Not so for one a neighbour or a controller merely describes. */
+  read?: boolean;
+  /** Why this run's reading of it was cut short and what was not read. */
+  incomplete?: Incomplete | null;
   reached: boolean;
   depth: number;
 }
@@ -657,6 +674,8 @@ export function buildTopology(
           : d.reachedBy === 'snmp'
             ? 'SNMP'
             : 'Seen by a neighbour',
+      read: d.reachedBy !== 'reported',
+      incomplete: readInPart(d),
       reached: true,
       depth: d.hops,
     });
@@ -1081,6 +1100,8 @@ export function buildTopology(
   const nodes: TopoNode[] = [];
   const edgesFromAttached: TopoEdge[] = [];
   const updated: { id: string; data: Partial<DeviceNodeData> }[] = [];
+  /** Devices this run read in part, by node id. */
+  const partial = new Set<string>();
   const locations: { id: string; location: string }[] = [];
   for (const [depth, row] of [...byDepth.entries()].sort((a, b) => a[0] - b[0])) {
     row.sort((a, b) => a.name.localeCompare(b.name));
@@ -1133,7 +1154,22 @@ export function buildTopology(
         if (e.osVersion) patch.osVersion = e.osVersion;
         Object.assign(patch, stackFields(e.stack));
         if (e.haPair) patch.haPair = { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers };
-        if (e.inventory) patch.inventory = e.inventory;
+        // A reading that was cut short does not replace a fuller one: where
+        // an earlier run read a table this one came back without, the
+        // earlier reading stays whole, with its own date, and the note on
+        // the device says so. One that lost nothing is the newer reading.
+        const earlier = drawnDataById.get(seen)?.inventory;
+        const keptEarlier = Boolean(e.incomplete && earlier && hasLess(e.inventory, earlier));
+        if (e.inventory && !keptEarlier) patch.inventory = e.inventory;
+        if (e.incomplete) {
+          partial.add(seen);
+          const now = { reason: e.incomplete.reason, notRead: e.incomplete.notRead ?? [], ...(keptEarlier ? { keptEarlier: true } : {}) };
+          if (JSON.stringify(drawnDataById.get(seen)?.readInPart ?? null) !== JSON.stringify(now)) patch.readInPart = now;
+        } else if (e.read && drawnDataById.get(seen)?.readInPart) {
+          // Read in full this time: the note goes. An undefined in a patch
+          // removes the field.
+          patch.readInPart = undefined;
+        }
         if (e.dnsName) patch.dnsName = e.dnsName;
         // Newer evidence replaces older per field; what this crawl
         // did not read keeps its earlier source. A route naming an address
@@ -1171,6 +1207,7 @@ export function buildTopology(
       }
       const id = uid();
       nodeFor.set(e.key, id);
+      if (e.incomplete) partial.add(id);
       if (e.location) locations.push({ id, location: e.location });
       // "Ubiquiti device" beats "7456.3c00.0001" on a diagram. The identity
       // key stays the MAC, so two devices from the same maker remain two
@@ -1210,6 +1247,7 @@ export function buildTopology(
         ...stackFields(e.stack),
         ...(e.haPair ? { haPair: { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers } } : {}),
         ...(e.inventory ? { inventory: e.inventory } : {}),
+        ...(e.incomplete ? { readInPart: { reason: e.incomplete.reason, notRead: e.incomplete.notRead ?? [] } } : {}),
         ...(e.dnsName ? { dnsName: e.dnsName } : {}),
         // The name the network gave it, kept apart from a label someone may
         // rename — the same field a re-crawl writes, so finding it
@@ -2127,5 +2165,5 @@ export function buildTopology(
     return { ...e, ...chooseHandles(source, target) };
   });
 
-  return { nodes, edges: routed, updated, danglingLinks, seenLinks, locations };
+  return { nodes, edges: routed, updated, danglingLinks, seenLinks, locations, readInPart: [...partial] };
 }

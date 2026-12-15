@@ -5,7 +5,8 @@ import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
-import { isInfrastructure, roleCounts } from '../lib/deviceRoles';
+import { pickedByRole, roleCounts } from '../lib/deviceRoles';
+import { incompleteNote } from '../lib/incomplete';
 import { useStore } from '../state/store';
 import { startDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
 import {
@@ -721,7 +722,7 @@ export function CrawlPanel({
   const setVisibleByRole = () => {
     const keys = new Set(visible.map((v) => v.key));
     setRows((prev) =>
-      prev.map((r) => (keys.has(r.key) ? { ...r, picked: isInfrastructure(r.klass) } : r)),
+      prev.map((r) => (keys.has(r.key) ? { ...r, picked: pickedByRole(r) } : r)),
     );
   };
   const roleTotals = useMemo(() => roleCounts(visible), [visible]);
@@ -1675,6 +1676,7 @@ export function CrawlPanel({
                           : r.via === 'route'
                             ? t('crawl.via.route')
                             : 'Seen by a neighbour'}
+                    {r.incomplete && <div className="cv-read-in-part" data-hint="read-in-part">{incompleteNote(r.incomplete)}</div>}
                   </td>
                 </tr>
               ))}

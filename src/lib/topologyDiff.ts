@@ -12,6 +12,7 @@
 import type { CrawledDevice, Neighbor } from './ipc';
 import type { DeviceNodeData, LinkData } from '../types/domain';
 import type { TopoEdge, TopoNode } from '../state/store';
+import { readInPart } from './incomplete';
 import { isWayOut, namedBy } from './neighbourKinds';
 import { identity, shortInterface } from './topology';
 import { t } from '../i18n';
@@ -153,11 +154,17 @@ export function diffTopology(
     }
   }
 
+  // A device whose reading was cut short may only not have got to its
+  // neighbours: a drawn link of its is not gone because it did not say so.
+  const partial = new Set(crawl.devices.filter((d) => readInPart(d)).map((d) => identity(d.hostname, d.address)));
+  const cutShort = (n: TopoNode | undefined) => Boolean(n && partial.has(identity((n.data as DeviceNodeData).label ?? '', addressOf(n))));
+
   const linksGone: TopologyChange['linksGone'] = [];
   for (const [key, edge] of drawnLinks) {
     if (crawlLinks.has(key)) continue;
     const a = idOfNode.get(edge.source);
     const b = idOfNode.get(edge.target);
+    if (cutShort(a) || cutShort(b)) continue;
     const data = (edge.data ?? {}) as LinkData;
     linksGone.push({
       id: edge.id,

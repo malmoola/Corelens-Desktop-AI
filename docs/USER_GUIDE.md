@@ -1178,6 +1178,13 @@ line in the look of a management link, and its Status tab says **Managed
 by**. Neither counts as a cable: not in the findings, not when a crawl is
 compared with the diagram, and not under *Plugged into*. Once a cable
 between the two is known, the review offers the Managed line for removal.
+**Infrastructure only** never ticks the way out, though it is classed a
+router: it is a provider's address, not a device to log in to. Tick it by
+hand, or with **Select all**. The collector hands both over the same way,
+and its own view under **Advanced** lists them apart from the links, under
+**Ways out** and **Managed with no port named**, and counts neither as a
+link. Its CSV gives each a row of a kind of its own (`default_route`,
+`managed_fortilink`, `managed_controller`), and its Markdown a section.
 
 **They meet.** A device found both ways is one device: the sweep records the
 MAC it read, the crawl matches the MAC a switch learned on a port, and the
@@ -1373,6 +1380,19 @@ authenticating, waiting for a push approval, collecting, done, or failed and why
 **What is read.** **Also read from each device** chooses ports and VLANs, spanning
 tree and the routing table, and whether to look up names in reverse DNS. What was
 read appears in the device's inspector under **From the last crawl**.
+
+**Read in part.** A device that was being read when you pressed **Stop**, or
+that ran out of the time **Give up after** allows one device, is kept with
+what had been read by then. The list of what was found says so under how the
+device answered: *Read in part: the run was stopped*, or *the time allowed
+for one device ran out*, and what was not read. The review says it again, and
+on the diagram the device's **Status** tab shows it as **Last read**, as
+does **From the last crawl**. Nothing is concluded from what such a device
+did not say: no one-way link, no orphan, no trunk left unidentified, no
+drawn link offered for removal, and no neighbour or route called lost when
+two crawls are compared. Where an earlier run read a table this one came
+back without, the earlier reading is kept and shown with its own date. A
+run that reads the device in full takes the note away.
 
 **Which login where.** The discovery form offers the project's saved login as a
 tick box, named, and **off until you tick it** — a crawl logs into a whole
@@ -1669,7 +1689,9 @@ compared only with a run of those same limits.
 
 **What it found.** **Findings** lists loops nothing blocks, duplicate MACs,
 one-way links, drawn links nobody reported, spanning-tree-blocked links, up trunks
-with nothing identified on them, and devices linked to nothing. Each device gets a
+with nothing identified on them, and devices linked to nothing. A trunk the
+default route leaves by is still listed, and the finding says so: the next
+hop is an address beyond the port, not what the port is plugged into. Each device gets a
 role — core, distribution, access, edge, firewall — with the reasons in its
 **Role** field. On a page with Physical and Logical views, cables go on Physical
 and layer-3 hops (dashed **L3** links) on Logical.

@@ -74,6 +74,41 @@ describe('crawl findings', () => {
     expect(f[1]!.message).toBe('CORE Gi0/9 is an up trunk with no neighbour reporting on it.');
   });
 
+  it('still flags an up trunk whose far end only a default route points through', () => {
+    // The way out is an address beyond the port. It says nothing of what
+    // the trunk is plugged into, which is what the finding is about.
+    const wayOut: Neighbor = { ...nb('203.0.113.1', 'Gi0/9', ''), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute', addresses: [{ ip: '203.0.113.1', interface: null, isManagement: false }] };
+    const core = (neighbors: Neighbor[]) =>
+      dev('CORE', neighbors, {
+        ports: [{ port: 'Gi0/9', description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' }],
+        portVlans: [{ port: 'Gi0/9', mode: 'trunk', vlan: 1, trunkVlans: [] }],
+      });
+    const f = crawlFindings({ devices: [core([wayOut])] });
+    expect(kinds(f)).toEqual(['unidentified']);
+    expect(f[0]!.message).toBe('CORE Gi0/9 is an up trunk with no neighbour reporting on it. Its default route leaves by this port to 203.0.113.1, which is an address beyond it and not what the port is plugged into.');
+    // A device heard on the port identifies it, way out or not.
+    expect(kinds(crawlFindings({ devices: [core([nb('EDGE-SW', 'Gi0/9', 'Gi0/1'), wayOut])] }))).not.toContain('unidentified');
+  });
+
+  it('takes nothing a device read in part did not say as a fault', () => {
+    // The run was stopped before ACC1's neighbours were read: that it names
+    // nobody is no one-way link, no orphan, no trunk left unidentified and
+    // no drawn link gone.
+    const cut = { reason: 'stopped' as const, notRead: ['neighbours'] };
+    const trunk = {
+      ports: [{ port: 'Gi0/9', description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' }],
+      portVlans: [{ port: 'Gi0/9', mode: 'trunk' as const, vlan: 1, trunkVlans: [] }],
+    };
+    const devices = (incomplete?: typeof cut) => [
+      dev('CORE', [nb('ACC1', 'Gi1/0/1', 'Gi0/1')]),
+      dev('ACC1', [], { ...trunk, ...(incomplete ? { incomplete } : {}) }),
+      dev('ACC2', [], incomplete ? { incomplete } : {}),
+    ];
+    const drawn = [{ a: 'ACC1', b: 'ACC2' }];
+    expect(kinds(crawlFindings({ devices: devices() }, drawn)).sort()).toEqual(['not-seen', 'one-way', 'orphan', 'unidentified']);
+    expect(crawlFindings({ devices: devices(cut) }, drawn)).toEqual([]);
+  });
+
   it('flags one address claimed by two different MACs', () => {
     // A static address typed onto a second machine, or a DHCP pool handing out
     // something already reserved. Intermittent, and invisible on a diagram.

@@ -3,9 +3,15 @@
  * builder gave it, CSV one row per link, Markdown for a person: devices,
  * links with how each was seen and its confidence, layer-3 adjacencies,
  * overlays and findings. Names, not the builder's internal ids.
+ *
+ * A way out and a device managed with no port named are no cables: the
+ * CSV gives each a row under a kind of its own (`default_route`,
+ * `managed_fortilink`, `managed_controller`), and the Markdown lists them
+ * in sections of their own, after the links.
  */
 import { csvCell } from './csv';
 import { t } from '../i18n';
+import { cables, managedRelations, nodeKindLabel, waysOut } from './collectionGraph';
 import type { TopologyGraph, TopologyLink } from './ipc';
 
 const nameOf = (g: TopologyGraph) => {
@@ -27,10 +33,16 @@ export function topologyJson(g: TopologyGraph): string {
   return `${JSON.stringify(g, null, 2)}\n`;
 }
 
-/** One row per link. */
+/** One row per link, the ways out among them under their own kind, then
+ *  one per managed device: its controller, the device, and no port, since
+ *  none was named. */
 export function topologyCsv(g: TopologyGraph): string {
   const head = ['a_device', 'a_port', 'b_device', 'b_port', 'kind', 'confidence', 'both_ends', 'bundle', 'members', 'evidence'];
-  return `${[head, ...g.links.map((l) => linkCells(g, l))].map((r) => r.map(csvCell).join(',')).join('\n')}\n`;
+  const managed = managedRelations(g).map((m) => [
+    m.controller, '', m.device, '', `managed_${m.kind}`, '', 'no', '', '',
+    m.evidence.map((e) => `${e.device}: ${e.note}`).join('; '),
+  ]);
+  return `${[head, ...g.links.map((l) => linkCells(g, l)), ...managed].map((r) => r.map(csvCell).join(',')).join('\n')}\n`;
 }
 
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
@@ -42,12 +54,26 @@ export function topologyMarkdown(g: TopologyGraph, run: string): string {
   const out = [`# ${t('collect.export.title', { run })}`, ''];
   out.push(`## ${t('collect.export.devices')}`, '', table(
     [t('collect.export.name'), t('collect.export.kind'), t('collect.export.model'), t('collect.export.address')],
-    g.nodes.map((n) => [n.name, n.kind, n.model ?? n.os ?? '', n.mgmt_ip ?? '']),
+    g.nodes.map((n) => [n.name, nodeKindLabel(n.kind), n.model ?? n.os ?? '', n.mgmt_ip ?? '']),
   ), '');
   out.push(`## ${t('collect.export.links')}`, '', table(
     [t('collect.export.from'), t('collect.export.to'), t('collect.export.seen'), t('collect.export.confidence')],
-    g.links.map((l) => [`${name(l.a.node)} ${l.a.port ?? ''}`.trim(), `${name(l.b.node)} ${l.b.port ?? ''}`.trim(), l.bundle ? `${l.kind}, ${l.bundle.a_name ?? ''} (${l.bundle.members.length})` : l.kind, l.confidence.toFixed(1)]),
+    cables(g).map((l) => [`${name(l.a.node)} ${l.a.port ?? ''}`.trim(), `${name(l.b.node)} ${l.b.port ?? ''}`.trim(), l.bundle ? `${l.kind}, ${l.bundle.a_name ?? ''} (${l.bundle.members.length})` : l.kind, l.confidence.toFixed(1)]),
   ), '');
+  const leaving = waysOut(g);
+  if (leaving.length) {
+    out.push(`## ${t('collect.waysOut')}`, '', t('collect.waysOutNote'), '', table(
+      [t('collect.export.from'), t('collect.wayOutNextHop')],
+      leaving.map((w) => [`${w.device} ${w.port ?? ''}`.trim(), w.address]),
+    ), '');
+  }
+  const managed = managedRelations(g);
+  if (managed.length) {
+    out.push(`## ${t('collect.managed')}`, '', t('collect.managedNote'), '', table(
+      [t('collect.managedController'), t('collect.managedDevice'), t('collect.managedHow'), t('collect.managedVia')],
+      managed.map((m) => [m.controller, m.device, m.how, m.via ?? '']),
+    ), '');
+  }
   if (g.l3.length) {
     out.push(`## ${t('collect.export.l3')}`, '', table(
       [t('collect.export.from'), t('collect.export.to'), t('collect.export.subnet'), t('collect.export.confirmed')],

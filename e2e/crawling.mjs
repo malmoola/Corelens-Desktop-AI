@@ -635,6 +635,8 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
 {
   // The Backups tab lists nothing until the project has somewhere to write.
   await page.evaluate(() => window.__cvStore.getState().setSettings({ backupFolder: "/tmp/corelens-e2e-not-a-real-folder" }));
+  // The next hop of the switch's default route: named by the route, heard by nothing.
+  const wayOut = { deviceId: "203.0.113.1", shortName: "203.0.113.1", addresses: [{ ip: "203.0.113.1", interface: null, isManagement: false }], localInterface: null, remoteInterface: null, platform: null, serial: null, capabilities: [], version: null, class: "router", discoveredBy: "defaultRoute", chassisId: null, vendor: null };
   await panel.locator('[data-field="discover-engine"]').selectOption("classic");
   await panel.locator("label", { hasText: "Seed devices" }).locator("input").first().fill("192.0.2.99");
   await panel.locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
@@ -645,11 +647,27 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
     window.__cvEmit("corelens://crawl", { kind: "started", seed: "192.0.2.99" });
     window.__cvEmit("corelens://crawl-result", r);
     window.__cvEmit("corelens://crawl", { kind: "finished", reached: 1, failed: 0, cancelled: false });
-  }, { ...crawlResult, failures: [], devices: [{
+  }, { ...crawlResult, failures: [], notVisited: [wayOut], devices: [{
     ...crawlResult.devices[0], hostname: "ACCESS-SW9", address: "192.0.2.99", probeTarget: "192.0.2.99", dnsName: null,
-    addresses: [{ ip: "192.0.2.99", interface: null, isManagement: true }], attached: [], neighbors: [],
+    addresses: [{ ip: "192.0.2.99", interface: null, isManagement: true }], attached: [], neighbors: [{ ...wayOut, localInterface: "Gi0/1" }],
+    // Cut by the time allowed for one device, before its MAC table.
+    incomplete: { reason: "time-limit", notRead: ["MAC table"] },
   }] });
   await settle(page);
+  {
+    // A device read in part says so in the list, with what was not read.
+    const cut = panel.locator(".cv-discover-table tbody tr", { hasText: "ACCESS-SW9" }).locator('[data-hint="read-in-part"]');
+    check("a device the run read in part says so in the list, and what was not read",
+      (await cut.count()) === 1 && (await cut.innerText()).trim() === "Read in part: the time allowed for one device ran out. Not read: MAC table.", await cut.innerText().catch(() => "missing"));
+    // The way out is classed a router and is no device to act on: choosing by role leaves it out.
+    const out = panel.locator(".cv-discover-table tbody tr", { hasText: "203.0.113.1" });
+    check("the way out is listed as one, unticked", (await out.count()) === 1 && /The way out/.test(await out.innerText()) && !(await out.locator('input[type="checkbox"]').isChecked()));
+    const byRole = panel.locator("button").filter({ hasText: /^Infrastructure only \(\d+\)$/ }).first();
+    check("Infrastructure only does not count the way out", /Infrastructure only \(1\)/.test(await byRole.innerText()), await byRole.innerText());
+    await byRole.click();
+    await settle(page);
+    check("and does not tick it", !(await out.locator('input[type="checkbox"]').isChecked()) && (await panel.locator(".cv-discover-table tbody tr", { hasText: "ACCESS-SW9" }).locator('input[type="checkbox"]').isChecked()));
+  }
   const send = panel.locator("button").filter({ hasText: /^Back up \d+$/ }).first();
   check("(the review offers to back up the one device the crawl logged into)", /^Back up 1$/.test((await send.innerText()).trim()), await send.innerText());
   await send.click();
@@ -690,6 +708,35 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   await settle(page);
   const overTelnet = await page.evaluate((n) => window.__calls.filter((c) => c.cmd === "start_backup").slice(n).at(-1)?.args, again);
   check("and the run is sent over telnet", overTelnet?.input?.transport === "telnet", JSON.stringify(overTelnet?.input ?? null));
+  await page.evaluate(() => {
+    window.__cvEmit("corelens://backup", { kind: "started", value: { devices: 1 } });
+    window.__cvEmit("corelens://backup", { kind: "finished", value: { saved: 0, failed: 0, cancelled: false } });
+  });
+  await settle(page);
+}
+
+// ------------------------------------- a device read in part, on the diagram
+// The switch above was cut by the time allowed for one device. Drawn, it
+// says so in the review and in the inspector, beside what was read.
+{
+  await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).first().click();
+  await settle(page);
+  await page.locator("button").filter({ hasText: /^Add .* to diagram$/ }).last().click();
+  await settle(page);
+  const review = page.locator(".cv-reconcile");
+  const said = await review.locator("li", { hasText: "ACCESS-SW9" }).first().innerText().catch(() => "");
+  check("the review says the device was read in part", /Read in part: the time allowed for one device ran out\. Not read: MAC table\./.test(said), said);
+  await review.locator("button", { hasText: /^Apply \d+ changes?$/ }).click();
+  await settle(page);
+  const id = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.data.label === "ACCESS-SW9")?.id ?? null);
+  await page.evaluate((n) => window.__cvStore.getState().select(n, null), id);
+  await settle(page);
+  const insp = page.locator(".cv-inspector");
+  const statusTab = insp.locator('.cv-inspector-tabs button[role="tab"]', { hasText: /^Status$/ });
+  if ((await statusTab.count()) === 1) await statusTab.click();
+  await settle(page);
+  const status = (await insp.locator('[data-region="device-status"]').innerText().catch(() => "")).replace(/\s+/g, " ");
+  check("the inspector says so too, on the device's Status tab", !!id && /Last read Read in part: the time allowed for one device ran out\. Not read: MAC table\./.test(status), `${id} | ${status} | ${(await insp.innerText().catch(() => "no inspector")).slice(0, 200)}`);
 }
 
 await browser.close();

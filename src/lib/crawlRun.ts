@@ -15,8 +15,9 @@
  * the project is closed. Nothing typed as a password is kept.
  */
 import { ipc } from './ipc';
-import type { CrawlEvent, CrawlFailure, CrawlResult, CrawledDevice, DeviceClassName, LeftOut, Neighbor } from './ipc';
+import type { CrawlEvent, CrawlFailure, CrawlResult, CrawledDevice, DeviceClassName, Incomplete, LeftOut, Neighbor } from './ipc';
 import { reduceCrawlTable, type CrawlTable } from './crawlTable';
+import { readInPart } from './incomplete';
 import { isWayOut } from './neighbourKinds';
 import { reasonWithoutAddress } from './failures';
 import { kept } from './keptState';
@@ -37,6 +38,9 @@ export type Row = {
    *  `route`: nothing answered and nothing heard it; a default route names
    *  its address as the next hop. `null`: a neighbour reported it. */
   via: 'ssh' | 'snmp' | 'reported' | 'route' | null;
+  /** Why its reading was cut short and what was not read; absent for a
+   *  device read in full. */
+  incomplete?: Incomplete;
   picked: boolean;
 };
 
@@ -100,6 +104,7 @@ export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]
       platform: d.platform,
       reached: true,
       via: d.reachedBy,
+      ...(readInPart(d) ? { incomplete: readInPart(d)! } : {}),
       picked: true,
     }),
   );

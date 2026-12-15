@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, type CollectionDevice, type CollectionInput, type CollectionLogEntry, type CollectionRunDetail, type CollectionRunSummary, type CollectionScope, type CredentialInput, type ShadowLine, type TopologyBuilt } from '../lib/ipc';
+import { ipc, type CollectionDevice, type CollectionInput, type CollectionLogEntry, type CollectionRunDetail, type CollectionRunSummary, type CollectionScope, type CredentialInput, type ShadowLine, type TopologyBuilt, type TopologyEvidence } from '../lib/ipc';
 import { againInput, comparableRun, leavesALimit, previousRunOfSameScope, publicRangesOf, waitsForThePerson, withoutPublicRanges } from '../lib/collectAgain';
 import { withSeeds } from '../lib/leftOut';
 import { UnreachedList } from './UnreachedList';
@@ -30,6 +30,7 @@ import { MigrateSection } from './MigrateDialog';
 import { RunTimeline } from './RunTimeline';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
+import { cables, graphSummaryLine, managedRelations, waysOut } from '../lib/collectionGraph';
 import { useSessionEngineSwitch } from '../lib/sessionEngineSwitch';
 import { olderSshForRun, type OlderSshChoice } from '../lib/olderSsh';
 import { SavedCredentialSelect } from './CredentialPicker';
@@ -41,6 +42,13 @@ const ROLES = ['switch', 'router', 'firewall', 'wlc', 'host'];
 
 /** Nothing named and nothing forbidden: the form used by itself. */
 const NO_OLDER_SSH: OlderSshChoice = { addresses: '', forbidOthers: false };
+
+/** How many rows said so, and each of them one click away: its note and the command it came from. */
+function EvidenceCell({ evidence }: { evidence: TopologyEvidence[] }) {
+  return (
+    <td><details><summary>{evidence.length}</summary><ul>{evidence.map((e, j) => <li key={j} className="cv-mono">{e.note} — {e.command}</li>)}</ul></details></td>
+  );
+}
 
 /** `sessionEngineOverride`: the session engine for this run that Discover's
  *  Advanced step offers, sent with this form's runs too, so one choice
@@ -276,6 +284,9 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
   };
 
   const nameOf = (id: string) => topo?.graph.nodes.find((n) => n.id === id)?.name ?? id;
+  // What the graph holds that is no cable, listed apart from the links.
+  const topoWaysOut = useMemo(() => (topo ? waysOut(topo.graph) : []), [topo]);
+  const topoManaged = useMemo(() => (topo ? managedRelations(topo.graph) : []), [topo]);
 
   const showTable = (name: string) => {
     if (!selected) return;
@@ -547,15 +558,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
             {topo && (
               <>
                 <p className="cv-help" data-region="collect-topology-summary">
-                  {t('collect.topologySummary', {
-                    nodes: topo.graph.nodes.length,
-                    links: topo.graph.links.length,
-                    both: topo.graph.links.filter((l) => l.both_directions).length,
-                    inferred: topo.graph.links.filter((l) => l.kind === 'inferred_mac' || l.kind === 'fdb').length,
-                    l3: topo.graph.l3.length,
-                    overlays: topo.graph.overlays.length,
-                    endpoints: topo.graph.endpoints.length,
-                  })}
+                  {graphSummaryLine(topo.graph)}
                 </p>
                 <UnreachedList key={topo.crawlRunId} place="collect" left={topo.leftOut} onAdd={(addresses) => setTargets((was) => withSeeds(was, addresses))} />
                 {topo.graph.findings.length > 0 && (
@@ -568,17 +571,55 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
                 <table className="cv-tr-table" data-region="collect-topology-links">
                   <thead><tr><th>{t('collect.linkFrom')}</th><th>{t('collect.linkTo')}</th><th>{t('collect.kind')}</th><th>{t('collect.confidence')}</th><th>{t('collect.evidence')}</th></tr></thead>
                   <tbody>
-                    {topo.graph.links.map((l, i) => (
+                    {cables(topo.graph).map((l, i) => (
                       <tr key={i} className={`cv-confidence-${String(l.confidence).replace('.', '')}${l.kind === 'inferred_mac' || l.kind === 'fdb' ? ' is-inferred' : ''}`}>
                         <td>{nameOf(l.a.node)} <span className="cv-mono">{l.a.port ?? ''}</span></td>
                         <td>{nameOf(l.b.node)} <span className="cv-mono">{l.b.port ?? ''}</span>{l.bundle ? ` (${l.bundle.members.length})` : ''}</td>
                         <td data-kind={l.kind}>{l.kind === 'manual' ? t('collect.kindManual') : l.kind === 'description' ? t('collect.kindDescription') : l.kind}{l.both_directions ? ' ⇄' : ''}</td>
                         <td>{l.confidence.toFixed(1)}</td>
-                        <td><details><summary>{l.evidence.length}</summary><ul>{l.evidence.map((e, j) => <li key={j} className="cv-mono">{e.note} — {e.command}</li>)}</ul></details></td>
+                        <EvidenceCell evidence={l.evidence} />
                       </tr>
                     ))}
                   </tbody>
                 </table>
+                {topoWaysOut.length > 0 && (
+                  <details className="cv-crawl-table" data-region="collect-topology-ways-out" open>
+                    <summary>{t('collect.waysOut')} ({topoWaysOut.length})</summary>
+                    <p className="cv-help">{t('collect.waysOutNote')}</p>
+                    <table className="cv-tr-table">
+                      <thead><tr><th>{t('collect.linkFrom')}</th><th>{t('collect.wayOutNextHop')}</th><th>{t('collect.evidence')}</th></tr></thead>
+                      <tbody>
+                        {topoWaysOut.map((w, i) => (
+                          <tr key={i}>
+                            <td>{w.device} <span className="cv-mono">{w.port ?? ''}</span></td>
+                            <td className="cv-mono">{w.address}</td>
+                            <EvidenceCell evidence={w.evidence} />
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </details>
+                )}
+                {topoManaged.length > 0 && (
+                  <details className="cv-crawl-table" data-region="collect-topology-managed" open>
+                    <summary>{t('collect.managed')} ({topoManaged.length})</summary>
+                    <p className="cv-help">{t('collect.managedNote')}</p>
+                    <table className="cv-tr-table">
+                      <thead><tr><th>{t('collect.managedController')}</th><th>{t('collect.managedDevice')}</th><th>{t('collect.managedHow')}</th><th>{t('collect.managedVia')}</th><th>{t('collect.evidence')}</th></tr></thead>
+                      <tbody>
+                        {topoManaged.map((m, i) => (
+                          <tr key={i} data-kind={m.kind}>
+                            <td>{m.controller}</td>
+                            <td>{m.device}</td>
+                            <td>{m.how}</td>
+                            <td className="cv-mono">{m.via ?? ''}</td>
+                            <EvidenceCell evidence={m.evidence} />
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </details>
+                )}
                 {topo.graph.l3.length > 0 && (
                   <details className="cv-crawl-table">
                     <summary>{t('collect.l3')} ({topo.graph.l3.length})</summary>

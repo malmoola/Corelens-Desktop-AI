@@ -1998,6 +1998,8 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-filter-search { flex: 0 1 18.46153846rem; margin-left: auto; }
 .cv-reached { color: var(--healthy); }
 .cv-seen { color: var(--text-faint); }
+/* A device whose reading was cut short: said under how it was reached. */
+.cv-read-in-part { color: var(--warning); }
 .cv-discover-failures { margin-top: 0.92307692rem; font-size: var(--text-md); color: var(--text-dim); }
 .cv-discover-failures summary { cursor: pointer; color: var(--down); }
 .cv-discover-failures ul { margin: 0.61538462rem 0 0; padding-left: 1.38461538rem; }

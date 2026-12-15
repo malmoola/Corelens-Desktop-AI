@@ -33,15 +33,32 @@ export function isInfrastructure(klass: DeviceClassName): boolean {
   return INFRASTRUCTURE_CLASSES.includes(klass);
 }
 
+/** A found device as "Infrastructure only" reads it: its class, and how it
+ *  is known where the list says. */
+export type RoleRow = { klass: DeviceClassName; via?: 'ssh' | 'snmp' | 'reported' | 'route' | null };
+
+/**
+ * Whether "Infrastructure only" ticks a row.
+ *
+ * By its class, with one exception. The way out, the next hop of a default
+ * route, is classed a router because that is what a default route points
+ * at, but it is a provider's address that nothing heard and nobody can log
+ * in to: no device of the network to draw or act on with the rest. It is
+ * ticked by hand, or with everything.
+ */
+export function pickedByRole(row: RoleRow): boolean {
+  return row.via !== 'route' && isInfrastructure(row.klass);
+}
+
 /**
  * How many of a set of rows each choice would tick, so a button can say what
  * it will do before it is pressed rather than after.
  */
-export function roleCounts<T extends { klass: DeviceClassName }>(
+export function roleCounts<T extends RoleRow>(
   rows: readonly T[],
 ): { infrastructure: number; everything: number } {
   return {
-    infrastructure: rows.filter((r) => isInfrastructure(r.klass)).length,
+    infrastructure: rows.filter(pickedByRole).length,
     everything: rows.length,
   };
 }

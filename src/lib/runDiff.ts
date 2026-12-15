@@ -20,6 +20,7 @@
 import { t } from '../i18n';
 import { csvCell } from './csv';
 import type { CollectionDiff, CrawledDevice, FactChange } from './ipc';
+import { incompleteNote, readInPart } from './incomplete';
 import { cabledNeighbours } from './neighbourKinds';
 
 export interface ProbeSummary {
@@ -161,17 +162,31 @@ export function diffCrawls(before: readonly CrawledDevice[], after: readonly Cra
     // What it is cabled to. The next hop of its default route is a route,
     // compared with the routes below.
     const nb = (x: CrawledDevice) => new Map(cabledNeighbours(x).map((n) => [`${key(n.shortName || n.deviceId)}@${n.localInterface ?? ''}`, n]));
+    // A reading that was cut short may only not have got to its neighbours
+    // or its routes: nothing is lost that the later crawl did not read,
+    // and nothing gained that the earlier one did not. The row says which
+    // crawl read the device in part instead.
+    const [cutBefore, cutNow] = [readInPart(was), readInPart(d)];
+    if (cutBefore || cutNow) {
+      rows.push({
+        subject: d.hostname,
+        change: t('crawl.incomplete.diff'),
+        before: cutBefore ? incompleteNote(cutBefore) : '—',
+        after: cutNow ? incompleteNote(cutNow) : '—',
+        tone: 'neutral',
+      });
+    }
     const [na, nbb] = [nb(was), nb(d)];
     for (const [k2, n] of nbb) {
-      if (!na.has(k2)) rows.push({ subject: d.hostname, change: 'Neighbour gained', before: '—', after: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, tone: 'neutral' });
+      if (!na.has(k2) && !cutBefore) rows.push({ subject: d.hostname, change: 'Neighbour gained', before: '—', after: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, tone: 'neutral' });
     }
     for (const [k2, n] of na) {
-      if (!nbb.has(k2)) rows.push({ subject: d.hostname, change: 'Neighbour lost', before: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, after: '—', tone: 'worse' });
+      if (!nbb.has(k2) && !cutNow) rows.push({ subject: d.hostname, change: 'Neighbour lost', before: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, after: '—', tone: 'worse' });
     }
     const route = (x: CrawledDevice) => new Map((x.routes ?? []).map((r) => [`${r.prefix} via ${r.nextHops.join(',') || r.interface || 'connected'}`, r]));
     const [ra, rb] = [route(was), route(d)];
-    for (const k2 of rb.keys()) if (!ra.has(k2)) rows.push({ subject: d.hostname, change: 'Route added', before: '—', after: k2, tone: 'neutral' });
-    for (const k2 of ra.keys()) if (!rb.has(k2)) rows.push({ subject: d.hostname, change: 'Route withdrawn', before: k2, after: '—', tone: 'worse' });
+    for (const k2 of rb.keys()) if (!ra.has(k2) && !cutBefore) rows.push({ subject: d.hostname, change: 'Route added', before: '—', after: k2, tone: 'neutral' });
+    for (const k2 of ra.keys()) if (!rb.has(k2) && !cutNow) rows.push({ subject: d.hostname, change: 'Route withdrawn', before: k2, after: '—', tone: 'worse' });
   }
   return sortRows(rows);
 }
