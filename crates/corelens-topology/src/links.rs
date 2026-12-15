@@ -223,6 +223,17 @@ fn far_port(
         })
     };
     match port_id(raw_id) {
+        // A UniFi switch sends the bare word `Port` as every port's ID and
+        // the port's own name (`Port 2`) as its description: the
+        // description is the port there.
+        PortId::Name(n) if n.eq_ignore_ascii_case("port") && descr.is_some() => {
+            let d = descr.unwrap_or_default();
+            Some(
+                aliases
+                    .and_then(|a| a.named(d).or_else(|| a.described(d)))
+                    .unwrap_or_else(|| canonical_in(dialect, d)),
+            )
+        }
         PortId::Name(n) => Some(
             aliases
                 .and_then(|a| a.named(&n))
@@ -1017,4 +1028,21 @@ fn name_of(graph: &Graph, id: &str) -> String {
         .node(id)
         .map(|n| n.name.clone())
         .unwrap_or_else(|| id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_unifi_switch_s_port_is_its_lldp_description_not_its_id() {
+        assert_eq!(
+            far_port(None, Dialect::Other, "Port", Some("Port 2")).as_deref(),
+            Some(canonical_in(Dialect::Other, "Port 2").as_str())
+        );
+        assert_eq!(
+            far_port(None, Dialect::Other, "Gi0/9", Some("uplink to core")),
+            Some(canonical_in(Dialect::Other, "Gi0/9"))
+        );
+    }
 }

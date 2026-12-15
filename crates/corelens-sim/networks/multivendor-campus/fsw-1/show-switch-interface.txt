@@ -1,0 +1,167 @@
+config switch interface
+    edit "port1"
+        set native-vlan 10
+        set snmp-index 1
+    next
+    edit "port2"
+        set snmp-index 2
+    next
+    edit "port3"
+        set snmp-index 3
+    next
+    edit "port4"
+        set snmp-index 4
+    next
+    edit "port5"
+        set snmp-index 5
+    next
+    edit "port6"
+        set snmp-index 6
+    next
+    edit "port7"
+        set snmp-index 7
+    next
+    edit "port8"
+        set snmp-index 8
+    next
+    edit "port9"
+        set snmp-index 9
+    next
+    edit "port10"
+        set snmp-index 10
+    next
+    edit "port11"
+        set snmp-index 11
+    next
+    edit "port12"
+        set snmp-index 12
+    next
+    edit "port13"
+        set snmp-index 13
+    next
+    edit "port14"
+        set snmp-index 14
+    next
+    edit "port15"
+        set snmp-index 15
+    next
+    edit "port16"
+        set snmp-index 16
+    next
+    edit "port17"
+        set snmp-index 17
+    next
+    edit "port18"
+        set snmp-index 18
+    next
+    edit "port19"
+        set snmp-index 19
+    next
+    edit "port20"
+        set snmp-index 20
+    next
+    edit "port21"
+        set snmp-index 21
+    next
+    edit "port22"
+        set snmp-index 22
+    next
+    edit "port23"
+        set snmp-index 23
+    next
+    edit "port24"
+        set snmp-index 24
+    next
+    edit "port25"
+        set snmp-index 25
+    next
+    edit "port26"
+        set snmp-index 26
+    next
+    edit "port27"
+        set snmp-index 27
+    next
+    edit "port28"
+        set snmp-index 28
+    next
+    edit "port29"
+        set snmp-index 29
+    next
+    edit "port30"
+        set snmp-index 30
+    next
+    edit "port31"
+        set snmp-index 31
+    next
+    edit "port32"
+        set snmp-index 32
+    next
+    edit "port33"
+        set snmp-index 33
+    next
+    edit "port34"
+        set snmp-index 34
+    next
+    edit "port35"
+        set snmp-index 35
+    next
+    edit "port36"
+        set snmp-index 36
+    next
+    edit "port37"
+        set snmp-index 37
+    next
+    edit "port38"
+        set snmp-index 38
+    next
+    edit "port39"
+        set snmp-index 39
+    next
+    edit "port40"
+        set snmp-index 40
+    next
+    edit "port41"
+        set snmp-index 41
+    next
+    edit "port42"
+        set snmp-index 42
+    next
+    edit "port43"
+        set snmp-index 43
+    next
+    edit "port44"
+        set snmp-index 44
+    next
+    edit "port45"
+        set snmp-index 45
+    next
+    edit "port46"
+        set snmp-index 46
+    next
+    edit "port47"
+        set snmp-index 47
+    next
+    edit "port48"
+        set snmp-index 48
+    next
+    edit "port49"
+        set native-vlan 99
+        set allowed-vlans 10,20
+        set stp-state enabled
+        set snmp-index 49
+    next
+    edit "port50"
+        set snmp-index 50
+    next
+    edit "port51"
+        set snmp-index 51
+    next
+    edit "port52"
+        set snmp-index 52
+    next
+    edit "internal"
+        set allowed-vlans 10,99
+        set stp-state disabled
+        set snmp-index 51
+    next
+end

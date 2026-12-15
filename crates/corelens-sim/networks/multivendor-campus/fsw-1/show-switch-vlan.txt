@@ -1,0 +1,11 @@
+config switch vlan
+    edit 10
+        set description "STAFF"
+    next
+    edit 99
+        set description "MGMT"
+    next
+    edit 20
+        set description "VOICE"
+    next
+end

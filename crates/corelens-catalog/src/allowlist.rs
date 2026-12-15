@@ -37,6 +37,7 @@ use regex::Regex;
 const LITERALS: &[&str] = &[
     "execute switch-controller get-conn-status",
     "execute traceroute-options source",
+    "execute dhcp lease-list",
     "packet-tracer input",
     "ip -j ",
     "ip -4 ",
@@ -70,6 +71,13 @@ const LITERALS: &[&str] = &[
     "pveversion",
     "qm list",
     "pct list",
+    // UniFi switches, in their BusyBox shell; system.cfg only for its port and VLAN lines.
+    "mca-cli-op info",
+    "mca-dump",
+    "swctrl mac show",
+    "swctrl lldp show",
+    "swctrl poe show",
+    "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg",
 ];
 
 const FORBIDDEN: &[&str] = &[

@@ -1,0 +1,106 @@
+== [ port1 ]
+name: port1    link-status: up (1000Mbps full-duplex)   status: up    
+== [ port2 ]
+name: port2    link-status: down   status: up    
+== [ port3 ]
+name: port3    link-status: down   status: up    
+== [ port4 ]
+name: port4    link-status: down   status: up    
+== [ port5 ]
+name: port5    link-status: down   status: up    
+== [ port6 ]
+name: port6    link-status: down   status: up    
+== [ port7 ]
+name: port7    link-status: down   status: up    
+== [ port8 ]
+name: port8    link-status: down   status: up    
+== [ port9 ]
+name: port9    link-status: down   status: up    
+== [ port10 ]
+name: port10    link-status: down   status: up    
+== [ port11 ]
+name: port11    link-status: down   status: up    
+== [ port12 ]
+name: port12    link-status: down   status: up    
+== [ port13 ]
+name: port13    link-status: down   status: up    
+== [ port14 ]
+name: port14    link-status: down   status: up    
+== [ port15 ]
+name: port15    link-status: down   status: up    
+== [ port16 ]
+name: port16    link-status: down   status: up    
+== [ port17 ]
+name: port17    link-status: down   status: up    
+== [ port18 ]
+name: port18    link-status: down   status: up    
+== [ port19 ]
+name: port19    link-status: down   status: up    
+== [ port20 ]
+name: port20    link-status: down   status: up    
+== [ port21 ]
+name: port21    link-status: down   status: up    
+== [ port22 ]
+name: port22    link-status: down   status: up    
+== [ port23 ]
+name: port23    link-status: down   status: up    
+== [ port24 ]
+name: port24    link-status: down   status: up    
+== [ port25 ]
+name: port25    link-status: down   status: up    
+== [ port26 ]
+name: port26    link-status: down   status: up    
+== [ port27 ]
+name: port27    link-status: down   status: up    
+== [ port28 ]
+name: port28    link-status: down   status: up    
+== [ port29 ]
+name: port29    link-status: down   status: up    
+== [ port30 ]
+name: port30    link-status: down   status: up    
+== [ port31 ]
+name: port31    link-status: down   status: up    
+== [ port32 ]
+name: port32    link-status: down   status: up    
+== [ port33 ]
+name: port33    link-status: down   status: up    
+== [ port34 ]
+name: port34    link-status: down   status: up    
+== [ port35 ]
+name: port35    link-status: down   status: up    
+== [ port36 ]
+name: port36    link-status: down   status: up    
+== [ port37 ]
+name: port37    link-status: down   status: up    
+== [ port38 ]
+name: port38    link-status: down   status: up    
+== [ port39 ]
+name: port39    link-status: down   status: up    
+== [ port40 ]
+name: port40    link-status: down   status: up    
+== [ port41 ]
+name: port41    link-status: down   status: up    
+== [ port42 ]
+name: port42    link-status: down   status: up    
+== [ port43 ]
+name: port43    link-status: down   status: up    
+== [ port44 ]
+name: port44    link-status: down   status: up    
+== [ port45 ]
+name: port45    link-status: down   status: up    
+== [ port46 ]
+name: port46    link-status: down   status: up    
+== [ port47 ]
+name: port47    link-status: down   status: up    
+== [ port48 ]
+name: port48    link-status: down   status: up    
+== [ port49 ]
+name: port49    link-status: up (10000Mbps full-duplex)   status: up    
+== [ port50 ]
+name: port50    link-status: down   status: up    
+== [ port51 ]
+name: port51    link-status: down   status: up    
+== [ port52 ]
+name: port52    link-status: down   status: up    
+== [ internal ]
+name: internal    link-status: up (1000Mbps full-duplex)   

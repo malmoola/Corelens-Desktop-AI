@@ -124,16 +124,64 @@ commands:
   verified: lab
   evidence: Corelens fortiswitch reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1 in a lab — the management address the summary form lacks
   corelens_reader: true
-- id: diagnose_switch_vlan_list
-  cmd: diagnose switch vlan list
+# 2026-12-15: the switch's own ports, VLANs and spanning tree, read from a
+# FortiSwitch 224E capture. `diagnose switch vlan list` is no longer read:
+# a port allowing 1-4094 puts every VLAN in it, configured or not.
+- id: show_switch_vlan
+  cmd: show switch vlan
   gate: always
-  parser: reader:fortiswitch_vlan_list
+  parser: reader:fortiswitch_vlans
   feeds:
   - vlan
-  weight: heavy
-  timeout: 120
+  weight: light
+  timeout: 60
   verified: lab
-  evidence: Corelens fortiswitch reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1 in a lab
+  evidence: Corelens fortiswitch reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1 — the configured VLANs and their names
+  corelens_reader: true
+- id: show_switch_interface
+  cmd: show switch interface
+  gate: always
+  parser: reader:fortiswitch_switch_interfaces
+  feeds:
+  - interface
+  - trunk
+  weight: light
+  timeout: 60
+  verified: lab
+  evidence: Corelens fortiswitch reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1 — native and allowed VLANs and each port's ifIndex
+  corelens_reader: true
+- id: get_switch_physical_port
+  cmd: get switch physical-port
+  gate: always
+  parser: reader:fortiswitch_physical_ports
+  feeds:
+  - interface
+  weight: light
+  timeout: 60
+  verified: lab
+  evidence: Corelens fortiswitch reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1 — each front-panel port's link, speed and duplex
+  corelens_reader: true
+- id: diagnose_stp_instance_list
+  cmd: diagnose stp instance list
+  gate: always
+  parser: reader:fortiswitch_stp_instances
+  feeds:
+  - stp
+  weight: light
+  timeout: 60
+  verified: lab
+  evidence: Corelens fortiswitch reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1 — each port's role and state and the root it reaches
+  corelens_reader: true
+- id: get_system_performance_status
+  cmd: get system performance status
+  gate: always
+  parser: reader:fortios_performance_status
+  feeds:
+  - device
+  weight: light
+  timeout: 30
+  verified: lab
+  evidence: Corelens fortios reader, met a FortiSwitch 224E on FortiSwitchOS 7.6.1
   corelens_reader: true
 - id: show_system_interface
   cmd: show system interface

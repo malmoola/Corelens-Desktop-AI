@@ -311,7 +311,7 @@ fn fortiswitch_shows_its_prompt_and_object_and_exit_ends_the_session() {
     assert!(typed(&mut c, "end").ends_with("SW-1 # "));
     let out = typed(&mut c, "show version");
     assert!(
-        out.contains("Unknown action 0\r\nCommand fail. Return code -1"),
+        out.contains("command parse error before 'version'\r\nCommand fail. Return code -61"),
         "{out:?}"
     );
     typed(&mut c, "exit");
