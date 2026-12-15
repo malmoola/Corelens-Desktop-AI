@@ -323,6 +323,7 @@ fn lab_cases(catalogs: &[Catalog]) -> (Vec<ReplyCase>, Vec<(PathBuf, String)>) {
         let candidates: &[&str] = match dir.as_str() {
             "fortios76" if stem.ends_with("_fortigate") => &["fortios"],
             "fortios76" => &["fortiswitch"],
+            "fortigate_site" => &["fortios"],
             "cumulus5" => &["cumulus_nvue", "cumulus"],
             "aoscx" => continue,
             other => panic!("{other}: a lab capture folder the suite does not know"),
