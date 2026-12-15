@@ -36,29 +36,11 @@ pub fn normalise_mac(raw: &str) -> Option<String> {
 }
 
 /// Whether a MAC is a virtual router's: the address a group of routers
-/// answers on together, which no one box owns and no maker made.
-///
-/// VRRP's are `00-00-5E-00-01-xx` for IPv4 and `00-00-5E-00-02-xx` for IPv6
-/// (RFC 5798), in the block registered to IANA, which is why a vendor
-/// lookup names the registry for them. HSRP's are `00-00-0C-07-AC-xx`
-/// (version 1) and `00-00-0C-9F-Fx-xx` (version 2), and GLBP's
-/// `00-07-B4-00-xx-xx`, as Cisco documents them.
+/// answers on together, which no one box owns and no maker made. Which
+/// addresses those are is [`crate::oui::virtual_router`]'s to say (VRRP,
+/// HSRP and GLBP).
 pub fn is_virtual_router_mac(mac: &str) -> bool {
-    let hex: String = mac
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    hex.len() == 12
-        && [
-            "00005e0001",
-            "00005e0002",
-            "00000c07ac",
-            "00000c9ff",
-            "0007b400",
-        ]
-        .iter()
-        .any(|prefix| hex.starts_with(prefix))
+    crate::oui::virtual_router(mac).is_some()
 }
 
 /// MAC to address, from `show ip arp`.
