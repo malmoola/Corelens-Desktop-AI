@@ -29,7 +29,9 @@
  */
 import { t } from '../i18n';
 import type { CrawledDevice, CrawlResult } from './ipc';
+import { placeOf } from './attached';
 import { knownMatch, type KnownEntry } from './knownEndpoints';
+import { cabledNeighbours, namedBy } from './neighbourKinds';
 import { macKey, shortInterface } from './topology';
 
 export type FindingKind =
@@ -133,7 +135,9 @@ export function crawlFindings(
   const reports = new Set<string>();
   for (const d of result.devices) {
     const self = key(d.hostname);
-    for (const n of d.neighbors) {
+    // Cables only. The next hop of a default route is no cable: two
+    // firewalls that share a provider are not thereby joined in a loop.
+    for (const n of cabledNeighbours(d)) {
       const other = key(n.shortName || n.deviceId);
       if (!other || other === self) continue;
       reports.add(`${self}>${other}`);
@@ -155,7 +159,7 @@ export function crawlFindings(
   // One-way links.
   for (const d of reached.values()) {
     const self = key(d.hostname);
-    for (const n of d.neighbors) {
+    for (const n of cabledNeighbours(d)) {
       const other = key(n.shortName || n.deviceId);
       const peer = reached.get(other);
       if (!peer || peer.reachedBy === 'snmp' || d.reachedBy === 'snmp') continue;
@@ -227,8 +231,15 @@ export function crawlFindings(
     });
   }
 
-  // Orphans.
+  // Orphans. A device that manages another, is managed by one, or names its
+  // way out is joined to something the crawl found, cable or not.
   const touched = new Set(list.flatMap((l) => [l.a, l.b]));
+  for (const d of result.devices) {
+    const names = namedBy(d).map((n) => key(n.shortName || n.deviceId)).filter(Boolean);
+    if (names.length === 0) continue;
+    touched.add(key(d.hostname));
+    for (const name of names) touched.add(name);
+  }
   for (const d of reached.values()) {
     if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0) continue;
     findings.push({
@@ -244,7 +255,9 @@ export function crawlFindings(
   for (const d of result.devices) {
     for (const a of d.attached ?? []) {
       const mac = macKey(a.mac);
-      if (!mac || a.portPopulation !== 1) continue;
+      // Alone on a switch port. Alone on an interface a firewall or router
+      // lists it on is the same host seen by what routes for it.
+      if (!mac || a.portPopulation !== 1 || placeOf(a, d) !== 'port') continue;
       const where = seenOn.get(mac) ?? [];
       if (!where.some((w) => w.device === d.hostname && port(w.port) === port(a.port))) where.push({ device: d.hostname, port: a.port });
       seenOn.set(mac, where);
@@ -296,7 +309,7 @@ export function crawlFindings(
     for (const d of result.devices) {
       for (const a of d.attached ?? []) {
         const mac = macKey(a.mac);
-        if (!mac || a.portPopulation !== 1 || knownMatch(mac, known)) continue;
+        if (!mac || a.portPopulation !== 1 || placeOf(a, d) !== 'port' || knownMatch(mac, known)) continue;
         const at = `${mac}|${key(d.hostname)}|${port(a.port)}`;
         if (flagged.has(at)) continue;
         flagged.add(at);

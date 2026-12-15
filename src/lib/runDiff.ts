@@ -20,6 +20,7 @@
 import { t } from '../i18n';
 import { csvCell } from './csv';
 import type { CollectionDiff, CrawledDevice, FactChange } from './ipc';
+import { cabledNeighbours } from './neighbourKinds';
 
 export interface ProbeSummary {
   probeId: string;
@@ -157,7 +158,9 @@ export function diffCrawls(before: readonly CrawledDevice[], after: readonly Cra
         rows.push({ subject: `${d.hostname} ${p.port}`, change: p.status === 'connected' ? 'Port came up' : old === 'connected' ? 'Port went down' : 'Port changed', before: old, after: p.status, tone: old === 'connected' ? 'worse' : 'neutral' });
       }
     }
-    const nb = (x: CrawledDevice) => new Map(x.neighbors.map((n) => [`${key(n.shortName || n.deviceId)}@${n.localInterface ?? ''}`, n]));
+    // What it is cabled to. The next hop of its default route is a route,
+    // compared with the routes below.
+    const nb = (x: CrawledDevice) => new Map(cabledNeighbours(x).map((n) => [`${key(n.shortName || n.deviceId)}@${n.localInterface ?? ''}`, n]));
     const [na, nbb] = [nb(was), nb(d)];
     for (const [k2, n] of nbb) {
       if (!na.has(k2)) rows.push({ subject: d.hostname, change: 'Neighbour gained', before: '—', after: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, tone: 'neutral' });

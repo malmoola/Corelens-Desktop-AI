@@ -70,3 +70,16 @@ describe('a classic crawl with no panel on the screen', () => {
     expect(classicRunning.get()).toBe(false);
   });
 });
+
+describe('the rows of a result', () => {
+  it('say of the way out that a default route names it, not that a neighbour saw it', () => {
+    const heard = { deviceId: 'ACC-EXAMPLE', shortName: 'ACC-EXAMPLE', addresses: [{ ip: '192.0.2.2', interface: null, isManagement: true }], class: 'switch', platform: null, discoveredBy: 'lldp' };
+    const wayOut = { deviceId: '203.0.113.1', shortName: '203.0.113.1', addresses: [{ ip: '203.0.113.1', interface: null, isManagement: false }], class: 'router', platform: null, discoveredBy: 'defaultRoute' };
+    const rows = resultRows({ devices: [device('CORE-EXAMPLE', '192.0.2.1')], notVisited: [heard, wayOut] as never }, new Set());
+    expect(rows.map((r) => [r.name, r.via, r.picked])).toEqual([
+      ['CORE-EXAMPLE', 'ssh', true],
+      ['ACC-EXAMPLE', null, false],
+      ['203.0.113.1', 'route', false],
+    ]);
+  });
+});

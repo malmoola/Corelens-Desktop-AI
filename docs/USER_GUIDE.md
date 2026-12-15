@@ -1083,8 +1083,18 @@ any other device's. A few limits come from the devices themselves:
 - A FortiSwitch's SNMP MAC table isn't in the standard format, so it gives
   neighbours but no attached hosts over SNMP.
 - A switch that advertises no LLDP, such as a UniFi, can't have its uplink
-  told apart from an access port. Tick **single port only** when choosing
-  attached devices to leave out crowded ports like that.
+  told apart from an access port. Tick **Only ports with one device on
+  them** when choosing attached devices to leave out crowded ports like
+  that.
+
+**Only ports with one device on them** is about switch ports. What a
+firewall or a router lists on an interface, and the clients of a wireless
+network, are on no switch port: they are listed whether it is ticked or not,
+and no unmanaged switch is ever inferred from them. Each one drawn says what
+it was seen as: *Seen on a switch port*, *Seen on a firewall interface*,
+*Seen on a routed interface*, *A client of a wireless network* or *A client
+of an access point*. A wireless client whose controller names its access
+point hangs off that access point when the diagram has it.
 
 A host two switches both learned is drawn once, on the switch nearest where
 the crawl started.
@@ -1095,6 +1105,17 @@ so without this the device at the top of the diagram would be the one never
 tried. The gateway is tried like everything else: SSH first, then each SNMP
 credential in turn. It is skipped if it falls outside the subnets you
 allowed, is in an excluded subnet, or is beyond the hop limit.
+
+**Two things it draws are not cables.** The next hop of a device's default
+route that nothing could log in to is its **way out**: it is listed unticked
+as *The way out*, and when you tick it, it is drawn as a cloud above the
+device with an arrow pointing at it and a carrier-circuit line. A switch or
+an access point a firewall or a controller administers over the network,
+where neither named a port, is joined to it by a thin dashed **Managed**
+line in the look of a management link, and its Status tab says **Managed
+by**. Neither counts as a cable: not in the findings, not when a crawl is
+compared with the diagram, and not under *Plugged into*. Once a cable
+between the two is known, the review offers the Managed line for removal.
 
 **They meet.** A device found both ways is one device: the sweep records the
 MAC it read, the crawl matches the MAC a switch learned on a port, and the

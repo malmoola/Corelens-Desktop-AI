@@ -1664,7 +1664,9 @@ export function CrawlPanel({
                         ? 'SNMP only'
                         : r.via === 'reported'
                           ? 'Described by its controller'
-                          : 'Seen by a neighbour'}
+                          : r.via === 'route'
+                            ? t('crawl.via.route')
+                            : 'Seen by a neighbour'}
                   </td>
                 </tr>
               ))}
@@ -1720,12 +1722,12 @@ export function CrawlPanel({
           <label className="cv-check cv-check-inline">
             <input type="checkbox" checked={singlePortOnly}
               onChange={(e) => setSinglePortOnly(e.target.checked)} />
-            Only ports with one device on them
+            {t('crawl.attached.singlePortOnly')}
           </label>
           <p className="cv-help">
             A port carrying several addresses leads to another switch. Ticked, only what is on a
             port of its own is drawn. Unticked, a crowded port is drawn as the switch it must be
-            — see below.
+            — see below. {t('crawl.attached.singlePortOnlyNotPorts')}
           </p>
 
           <label className="cv-check" data-field="add-attached">

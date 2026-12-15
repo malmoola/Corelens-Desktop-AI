@@ -75,6 +75,16 @@ describe('where is this', () => {
     expect(shared.portPopulation).toBe(9);
   });
 
+  it('calls a port shared only where it is a switch port', () => {
+    // A firewall's interface carries a network, however one engine counts it.
+    const fw = device({
+      hostname: 'FW1', class: 'firewall',
+      attached: [attached({ mac: '0000.5e00.5350', port: 'internal', portKind: 'l3_interface', portPopulation: 30 }), attached({ mac: '0000.5e00.5351', port: 'guest', portKind: 'ssid', portPopulation: 12 })],
+    });
+    expect(whereIs('0000.5e00.5350', [fw])[0]).toMatchObject({ port: 'internal', sharedPort: false });
+    expect(whereIs('0000.5e00.5351', [fw])[0]).toMatchObject({ port: 'guest', sharedPort: false });
+  });
+
   it('answers a wireless client with the SSID it is on', () => {
     const hits = whereIs('handset-7', estate);
     expect(hits).toHaveLength(1);

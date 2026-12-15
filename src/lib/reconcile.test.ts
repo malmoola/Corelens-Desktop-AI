@@ -139,3 +139,48 @@ describe('the location a device reports', () => {
     expect(offered.map((c) => c.id)).toEqual([`location:${page.nodes[0]!.id}`]);
   });
 });
+
+describe('what a link added by a crawl is said to be', () => {
+  const managed: Neighbor = { ...nb('FSW-1', '', '', '192.0.2.8'), localInterface: null, remoteInterface: null, discoveredBy: 'fortiLink' };
+  const wayOut: Neighbor = { ...nb('203.0.113.1', 'wan1', '', '203.0.113.1'), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute' };
+
+  it('a cable only where it is one', () => {
+    // Every device is on the page already, so each link is offered by itself.
+    const bare = [dev('FW1', '192.0.2.1', [], { class: 'firewall' }), dev('FSW-1', '192.0.2.8'), dev('SW1', '192.0.2.7'), dev('203.0.113.1', '203.0.113.1')];
+    const page = first(bare);
+    const devices = [
+      dev('FW1', '192.0.2.1', [nb('SW1', 'internal1', 'Gi0/1', '192.0.2.7'), wayOut], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', '192.0.2.8', [], { hops: 1 }),
+      dev('SW1', '192.0.2.7', [], { hops: 1 }),
+    ];
+    const links = run(page, devices).filter((c) => c.subject === 'link');
+    expect(links.map((c) => [c.title, c.details])).toEqual([
+      ['FW1 internal1 – SW1 Gi0/1', ['A cable']],
+      ['FW1 wan1 – 203.0.113.1', ['The way out: the next hop of a default route, not a cable a protocol showed']],
+      ['FW1 – FSW-1', ['Managed over the network; no cable between the two is known']],
+    ]);
+  });
+
+  it('says who manages a device already drawn', () => {
+    const page = first([dev('FW1', '192.0.2.1', [], { class: 'firewall' }), dev('FSW-1', '192.0.2.8')]);
+    const changes = run(page, [dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })]);
+    const fsw = changes.find((c) => c.kind === 'changed' && c.title === 'FSW-1');
+    expect(fsw?.details).toContain('Managed by: FW1');
+  });
+
+  it('offers a management line for removal once a cable between the two is known, and never a managed device as not found', () => {
+    const page = first([dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })]);
+    expect(page.edges.map((e) => (e.data as { relation?: string }).relation)).toEqual(['managed']);
+    // The switch now says which of its ports the firewall is on.
+    const cabled = [
+      dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', '192.0.2.8', [nb('FW1', 'port24', 'internal5', '192.0.2.1')], { hops: 1 }),
+    ];
+    const changes = run(page, cabled);
+    const removal = changes.filter((c) => c.kind === 'removed');
+    expect(removal.map((c) => [c.subject, c.title, c.accept, c.removeEdgeIds])).toEqual([['link', 'FW1 – FSW-1', false, [page.edges[0]!.id]]]);
+    expect(removal[0]!.details).toEqual(['A cable between the two is known now; the management line says nothing a cable does not']);
+    // Unchanged, nothing is offered.
+    expect(run(page, [dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })])).toEqual([]);
+  });
+});

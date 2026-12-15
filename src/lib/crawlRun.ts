@@ -17,6 +17,7 @@
 import { ipc } from './ipc';
 import type { CrawlEvent, CrawlFailure, CrawlResult, CrawledDevice, DeviceClassName, LeftOut, Neighbor } from './ipc';
 import { reduceCrawlTable, type CrawlTable } from './crawlTable';
+import { isWayOut } from './neighbourKinds';
 import { reasonWithoutAddress } from './failures';
 import { kept } from './keptState';
 import type { Change } from './reconcile';
@@ -32,8 +33,10 @@ export type Row = {
   klass: DeviceClassName;
   platform: string | null;
   reached: boolean;
-  /** How the device answered, so the table never overstates what is known. */
-  via: 'ssh' | 'snmp' | 'reported' | null;
+  /** How the device answered, so the table never overstates what is known.
+   *  `route`: nothing answered and nothing heard it; a default route names
+   *  its address as the next hop. `null`: a neighbour reported it. */
+  via: 'ssh' | 'snmp' | 'reported' | 'route' | null;
   picked: boolean;
 };
 
@@ -109,7 +112,7 @@ export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]
       klass: n.class,
       platform: n.platform,
       reached: false,
-      via: null,
+      via: isWayOut(n) ? 'route' : null,
       // Only what we logged into is ticked to begin with. Everything
       // else is a claim from a neighbour, not something confirmed.
       picked: false,

@@ -144,3 +144,42 @@ describe('crawl findings', () => {
     expect(kinds(crawlFindings(result))).toEqual([]);
   });
 });
+
+describe('findings count cables, and ports that are sockets', () => {
+  const wayOut = (address: string, local: string): Neighbor => ({ ...nb(address, local, ''), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute' });
+
+  it('sees no loop in two firewalls that share a way out', () => {
+    // Both on one switch, both with a default route to the same provider address.
+    const f = crawlFindings({ devices: [
+      dev('FW-A', [nb('SW1', 'internal1', 'Gi0/1'), wayOut('203.0.113.1', 'wan1')], { class: 'firewall' }),
+      dev('FW-B', [nb('SW1', 'internal1', 'Gi0/2'), wayOut('203.0.113.1', 'wan1')], { class: 'firewall' }),
+      dev('SW1', [nb('FW-A', 'Gi0/1', 'internal1'), nb('FW-B', 'Gi0/2', 'internal1')]),
+    ] });
+    expect(kinds(f)).toEqual([]);
+  });
+
+  it('does not call a device an orphan that manages another, or is managed by one, or has a way out', () => {
+    const managed: Neighbor = { ...nb('FSW-1', '', ''), localInterface: null, remoteInterface: null, discoveredBy: 'fortiLink' };
+    const f = crawlFindings({ devices: [
+      dev('FW1', [wayOut('203.0.113.1', 'wan1')], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', []),
+    ] });
+    expect(kinds(f)).toEqual([]);
+  });
+
+  it('reads one MAC alone on two places as a duplicate only where both are switch ports', () => {
+    const seen = (port: string, portKind: 'switch_port' | 'l3_interface') => ({ mac: '0000.5e00.5340', port, address: null, vendor: null, hostname: null, class: null, portPopulation: 1, portKind });
+    const known = [{ value: '00005e0053ff', note: 'something else' }];
+    // A host a firewall lists alone on an interface, and the switch port it is plugged into.
+    const one = crawlFindings({ devices: [
+      dev('FW1', [], { class: 'unknown', attached: [seen('dmz', 'l3_interface')] }),
+      dev('SW1', [], { attached: [seen('Gi0/7', 'switch_port')] }),
+    ] }, [], known);
+    expect(one.map((x) => [x.kind, x.devices])).toEqual([['unknown-endpoint', ['SW1']]]);
+    const two = crawlFindings({ devices: [
+      dev('SW2', [], { attached: [seen('Gi0/9', 'switch_port')] }),
+      dev('SW1', [], { attached: [seen('Gi0/7', 'switch_port')] }),
+    ] });
+    expect(kinds(two)).toEqual(['duplicate-mac']);
+  });
+});

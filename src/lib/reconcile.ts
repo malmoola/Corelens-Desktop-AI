@@ -24,6 +24,7 @@
 import { t } from '../i18n';
 import { edgeSignature, identitiesOfNode, identity, type BuiltTopology } from './topology';
 import type { CrawledDevice } from './ipc';
+import { namedBy } from './neighbourKinds';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
 
@@ -68,6 +69,20 @@ const FIELDS: [keyof DeviceNodeData, string][] = [
   ['vendor', 'Vendor'],
 ];
 
+/** What a link a crawl adds is, in the words the review shows: a cable only
+ *  where it is one. */
+function linkWhat(l: Partial<LinkData>): string {
+  if (l.layer3) return t('reconcile.link.layer3');
+  if (l.overlay) return t('reconcile.link.tunnel');
+  if (l.relation === 'managed') return t('reconcile.link.managed');
+  if (l.relation === 'wayOut') return t('reconcile.link.wayOut');
+  return t('reconcile.link.cable');
+}
+
+/** Whether a link is a cable: not a routed hop, a tunnel, a note's leader,
+ *  or a line that only says who manages whom or which way is out. */
+const isCable = (l: Partial<LinkData> | undefined): boolean => !l?.layer3 && !l?.overlay && !l?.relation && l?.kind !== 'leader';
+
 const labelOf = (n: TopoNode | undefined) => String((n?.data as DeviceNodeData | undefined)?.label ?? 'a device');
 
 function addressText(data: Partial<DeviceNodeData>): string {
@@ -87,7 +102,7 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
     const now = u.data.switchPort;
     if (!node || !was || !now || was === now) continue;
     const oldCables = page.edges.filter(
-      (e) => (e.source === u.id || e.target === u.id) && !(e.data as LinkData | undefined)?.layer3,
+      (e) => (e.source === u.id || e.target === u.id) && !(e.data as LinkData | undefined)?.layer3 && !(e.data as LinkData | undefined)?.relation,
     );
     const newCables = topo.edges.filter((e) => e.source === u.id || e.target === u.id);
     newCables.forEach((e) => edgesClaimed.add(e.id));
@@ -139,7 +154,7 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
       kind: 'added',
       subject: 'link',
       title: `${labelOf(a)}${l.sourcePortLabel ? ` ${l.sourcePortLabel}` : ''} – ${labelOf(b)}${l.targetPortLabel ? ` ${l.targetPortLabel}` : ''}`,
-      details: [l.layer3 ? 'A layer-3 hop, on the Logical view' : 'A cable'],
+      details: [linkWhat(l)],
       accept: true,
       addEdges: [e],
     });
@@ -156,6 +171,9 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
       const next = u.data[field];
       if (next === undefined || next === had[field]) continue;
       details.push(had[field] ? `${label}: ${String(had[field])} → ${String(next)}` : `${label}: ${String(next)}`);
+    }
+    if (u.data.managedBy !== undefined && u.data.managedBy !== had.managedBy) {
+      details.push(had.managedBy ? `${t('reconcile.field.managedBy')}: ${had.managedBy} → ${u.data.managedBy}` : `${t('reconcile.field.managedBy')}: ${u.data.managedBy}`);
     }
     if (u.data.addresses && addressText(u.data) !== addressText(had)) {
       details.push(`Address: ${addressText(had) || 'none'} → ${addressText(u.data)}`);
@@ -206,7 +224,7 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
     for (const d of devices) {
       found.add(identity(d.hostname, ''));
       for (const a of [d.address, ...d.addresses.map((x) => x.ip)]) if (a) found.add(`a:${a}`);
-      for (const nb of d.neighbors) {
+      for (const nb of namedBy(d)) {
         found.add(identity(nb.shortName || nb.deviceId, ''));
         for (const a of nb.addresses) if (a.ip) found.add(`a:${a.ip}`);
       }
@@ -256,6 +274,26 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
         subject: 'link',
         title: `${labelOf(byId.get(e.source))} ${l?.sourcePortLabel ?? ''} – ${labelOf(byId.get(e.target))} ${l?.targetPortLabel ?? ''}`.replace(/\s+/g, ' ').trim(),
         details: ['Both ends were logged into and neither reported this link'],
+        accept: false,
+        removeEdgeIds: [e.id],
+      });
+    }
+  }
+
+  // A line that says one device manages another, where a cable between the
+  // two is known now: on the page, or added by this crawl. The cable says
+  // more, and both together would join the pair twice. Offered, unticked.
+  {
+    const pairOf = (e: TopoEdge) => [e.source, e.target].sort().join('|');
+    const cabled = new Set([...page.edges, ...topo.edges].filter((e) => isCable(e.data as LinkData | undefined)).map(pairOf));
+    for (const e of page.edges) {
+      if ((e.data as LinkData | undefined)?.relation !== 'managed' || !cabled.has(pairOf(e))) continue;
+      changes.push({
+        id: `remove-link:${e.id}`,
+        kind: 'removed',
+        subject: 'link',
+        title: `${labelOf(byId.get(e.source))} – ${labelOf(byId.get(e.target))}`,
+        details: [t('reconcile.link.managedSuperseded')],
         accept: false,
         removeEdgeIds: [e.id],
       });
