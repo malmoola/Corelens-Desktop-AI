@@ -219,3 +219,45 @@ describe('a layout asked for again', () => {
     void mesh;
   });
 });
+
+describe('a cable written into the page many times', () => {
+  const places = () => Object.fromEntries(useStore.getState().doc.pages[0]!.nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }]));
+  const clearMark = () =>
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, canvas: { ...p.canvas, sheetRect: undefined, arranged: undefined } } : p)) } }));
+  afterEach(clearMark);
+
+  /** A firewall, two switches under it and six hosts on each, every link
+   *  naming its ports and written `copies` times. */
+  const network = (copies: number) => {
+    const nodes = [dev('fw', 900, 40, 'firewall')];
+    const edges: unknown[] = [];
+    const cable = (id: string, source: string, target: string, sourcePortLabel: string, targetPortLabel: string) => {
+      for (let k = 0; k < copies; k++) edges.push({ id: k === 0 ? id : `${id}~${k}`, source, target, type: 'live', data: { sourcePortLabel, targetPortLabel } });
+    };
+    for (let s = 0; s < 2; s++) {
+      nodes.push(dev(`sw${s}`, 300 + s * 1400, 700 - s * 260));
+      cable(`up${s}`, 'fw', `sw${s}`, `internal${s + 1}`, 'Port 24');
+      for (let h = 0; h < 6; h++) {
+        nodes.push(dev(`h${s}${h}`, 2400 - h * 310 - s * 90, 1300 + ((h * 7 + s) % 4) * 240, 'workstation'));
+        cable(`a${s}${h}`, `sw${s}`, `h${s}${h}`, `Port ${h + 1}`, '');
+      }
+    }
+    page(nodes, edges);
+  };
+
+  for (const [name, run] of [
+    ['the mesh layout', () => useStore.getState().autoLayout('force')],
+    ['Arrange by layer', () => useStore.getState().flowLayout()],
+    ['the radial layout', () => useStore.getState().autoLayout('radial')],
+  ] as const) {
+    it(`is one link to ${name}: twenty copies arrange as one does`, () => {
+      network(1);
+      run();
+      const once = places();
+      clearMark();
+      network(20);
+      run();
+      expect(places()).toEqual(once);
+    });
+  }
+});

@@ -49,6 +49,7 @@ import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayer
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
 import { arrangementMark, forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
+import { distinctLinks } from '../lib/sameLinks';
 import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
 import { ElkStopped, runElk } from '../lib/elkRunner';
 import type { CredentialRule } from '../lib/credentialBindings';
@@ -4612,7 +4613,8 @@ export const useStore = create<Store>((set, get) => ({
       // Locked, or moved by hand since the last arrangement: either stays.
       locked: Boolean((n.data as DeviceNodeData).locked) || (n.data as DeviceNodeData).placedBy === 'hand',
     }));
-    const links = page.edges.map((e) => ({ source: e.source, target: e.target }));
+    // A cable written into the page several times is one link to a layout.
+    const links = distinctLinks(page.edges).map((e) => ({ source: e.source, target: e.target }));
     const locked = chosen.filter((n) => (n.data as DeviceNodeData).locked).length;
     const pinned = chosen.filter((n) => !(n.data as DeviceNodeData).locked && (n.data as DeviceNodeData).placedBy === 'hand').length;
     // Force-directed makes hundreds of passes over the devices: past this
@@ -4691,7 +4693,8 @@ export const useStore = create<Store>((set, get) => ({
       // proof — and unlike a drawn arrow it is not something anyone wants on
       // every access port.
       [
-        ...page.edges.map((e) => ({
+        // Each cable once, however many times the page holds it.
+        ...distinctLinks(page.edges).map((e) => ({
           source: e.source,
           target: e.target,
           direction: (e.data as LinkData | undefined)?.direction,
@@ -4762,7 +4765,8 @@ export const useStore = create<Store>((set, get) => ({
         return { id: n.id, deviceType: d.deviceType, ...size(n), x: n.position.x, y: n.position.y, locked: d.locked, pinned: d.placedBy === 'hand', site: d.site };
       }),
       links: [
-        ...page.edges
+        // Each cable once, however many times the page holds it.
+        ...distinctLinks(page.edges)
           // A leader points a note at something; it is not a cable.
           .filter((e) => chosen.has(e.source) && chosen.has(e.target) && (e.data as LinkData | undefined)?.kind !== 'leader')
           .map((e) => {
