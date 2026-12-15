@@ -20,18 +20,24 @@ use russh::{Channel, ChannelId, MethodKind, MethodSet};
 pub struct FakeSwitch {
     pending: String,
     tap: Tap,
+    /// Which connection this is, from 1.
+    connection: usize,
+    /// The switch some minutes on: a longer uptime and one more ARP entry.
+    moved_on: bool,
 }
 
 /// What one fake switch saw: how many times a password was offered to it
 /// (by the password method or as the answer to a keyboard-interactive
 /// prompt), how many connections it took, the terminal each session asked
-/// for, and every line typed to it, in order.
+/// for, every line typed to it, in order, and which connection each
+/// thing happened on.
 #[derive(Clone, Default)]
 pub struct Tap {
     pub offered: Arc<AtomicUsize>,
     pub connections: Arc<AtomicUsize>,
     pub terminals: Arc<Mutex<Vec<(String, u32, u32)>>>,
     pub typed: Arc<Mutex<Vec<String>>>,
+    pub order: Arc<Mutex<Vec<usize>>>,
 }
 
 impl Tap {
@@ -50,6 +56,14 @@ impl Tap {
 
     pub fn typed(&self) -> Vec<String> {
         self.typed.lock().unwrap().clone()
+    }
+
+    /// The connection, from 1, of each thing the switch saw, in the order
+    /// it saw them: a connection taken, then every line typed on it. One
+    /// session at a time is a list that never goes back to an earlier
+    /// connection.
+    pub fn order(&self) -> Vec<usize> {
+        self.order.lock().unwrap().clone()
     }
 }
 
@@ -145,6 +159,7 @@ impl server::Handler for FakeSwitch {
         self.pending = self.pending.trim_start_matches(['\r', '\n']).to_string();
         let command = line.trim();
         self.tap.typed.lock().unwrap().push(command.to_string());
+        self.tap.order.lock().unwrap().push(self.connection);
         if command == SLOW_COMMAND {
             // The echo at once, as a console gives it; then nothing at all
             // for a while, then the whole answer.
@@ -215,8 +230,25 @@ impl server::Handler for FakeSwitch {
             "show running-config" => "Building configuration...\r\n\r\nhostname SW1\r\nenable secret 5 $1$FAKE$notarealhash\r\nsnmp-server community FAKE-COMMUNITY RO\r\nend\r\n".into(),
             _ => "% Invalid input detected at '^' marker.\r\n".into(),
         };
+        let body = if self.moved_on {
+            moved_on(command, body)
+        } else {
+            body
+        };
         session.data(channel, format!("{body}SW1#").into_bytes())?;
         Ok(())
+    }
+}
+
+/// A reply as the switch gives it some minutes later: the uptime has
+/// grown, and the ARP table has one more entry.
+fn moved_on(command: &str, body: String) -> String {
+    match command {
+        "show version" => body.replace("4 hours, 12 minutes", "4 hours, 19 minutes"),
+        "show ip arp" => {
+            format!("{body}Internet  192.0.2.77              5   0000.0000.0077  ARPA   Vlan10\r\n")
+        }
+        _ => body,
     }
 }
 
@@ -257,8 +289,19 @@ pub async fn start_old() -> (u16, Tap) {
     start_offering(old).await
 }
 
+/// A fake switch whose answers move on after its first `after`
+/// connections: every later one sees a longer uptime and one more ARP
+/// entry, as two sessions some minutes apart do.
+pub async fn start_moving_on(after: usize) -> (u16, Tap) {
+    start_as(russh::Preferred::DEFAULT, Some(after)).await
+}
+
 /// A fake switch offering `preferred`, and what it sees.
 pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
+    start_as(preferred, None).await
+}
+
+async fn start_as(preferred: russh::Preferred, moves_on_after: Option<usize>) -> (u16, Tap) {
     let tap = Tap::default();
     let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
         .expect("host key");
@@ -276,7 +319,8 @@ pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
     let seen = tap.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            seen.connections.fetch_add(1, Ordering::SeqCst);
+            let connection = seen.connections.fetch_add(1, Ordering::SeqCst) + 1;
+            seen.order.lock().unwrap().push(connection);
             let config = Arc::clone(&config);
             let seen = seen.clone();
             tokio::spawn(async move {
@@ -286,6 +330,8 @@ pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
                     FakeSwitch {
                         pending: String::new(),
                         tap: seen.clone(),
+                        connection,
+                        moved_on: moves_on_after.is_some_and(|after| connection > after),
                     },
                 )
                 .await;

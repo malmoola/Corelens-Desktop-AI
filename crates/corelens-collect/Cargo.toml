@@ -47,3 +47,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc
 base64 = "0.22"
 # A folder of its own for each test process's fake sidecars.
 tempfile = "3"
+
+# The lab harness that compares the two session engines on one device.
+# Its own tests (how replies are compared, what is never sent twice) run
+# with the crate's.
+[[example]]
+name = "compare_engines"
+test = true
