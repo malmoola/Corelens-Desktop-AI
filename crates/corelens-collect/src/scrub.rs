@@ -313,9 +313,13 @@ snmp-agent community read FAKEHUAWEICOMM
     /// which is the folder an engineer is asked to hand over.
     #[test]
     fn a_unifi_switch_s_guest_token_is_removed() {
-        let out = scrub("        \"guest_kicks\": 0,\n        \"guest_token\": \"0000FAKETOKEN0000\",\n");
+        let out =
+            scrub("        \"guest_kicks\": 0,\n        \"guest_token\": \"0000FAKETOKEN0000\",\n");
         assert!(!out.contains("FAKETOKEN"), "{out}");
-        assert!(out.contains("\"guest_token\": \"<removed-by-corelens>\""), "{out}");
+        assert!(
+            out.contains("\"guest_token\": \"<removed-by-corelens>\""),
+            "{out}"
+        );
     }
 
     #[test]

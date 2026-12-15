@@ -41,10 +41,7 @@ pub fn physical_ports(raw: &str) -> Vec<Value> {
                 "link-status" => {
                     let state = v.split_whitespace().next().unwrap_or("");
                     m.insert("oper_status".into(), json!(state));
-                    if let Some(inner) = v
-                        .split_once('(')
-                        .and_then(|(_, r)| r.split(')').next())
-                    {
+                    if let Some(inner) = v.split_once('(').and_then(|(_, r)| r.split(')').next()) {
                         let mut w = inner.split_whitespace();
                         if let Some(speed) = w.next() {
                             m.insert("speed".into(), json!(speed.trim_end_matches("Mbps")));

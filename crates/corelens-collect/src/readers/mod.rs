@@ -8,6 +8,7 @@ pub mod acl;
 pub mod asa;
 pub mod cisco;
 pub mod cumulus;
+pub mod fortigate;
 pub mod fortinet;
 pub mod fortios_cli;
 pub mod fortiswitch;
@@ -23,7 +24,6 @@ pub mod routers;
 pub mod sonic;
 pub(crate) mod text;
 pub mod unifi;
-pub mod fortigate;
 
 use serde_json::Value;
 

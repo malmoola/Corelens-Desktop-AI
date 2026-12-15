@@ -122,8 +122,12 @@ mod tests {
         let at = |x: &str| p.iter().position(|q| q == x).unwrap();
         assert!(at("mca-cli-op info") < at("ip -j link"));
         assert_eq!(
-            identify(&c, "mca-cli-op info", "\nModel:       USW-Lite-8-PoE\nVersion:     7.6.11.17272\n")
-                .map(|i| i.os),
+            identify(
+                &c,
+                "mca-cli-op info",
+                "\nModel:       USW-Lite-8-PoE\nVersion:     7.6.11.17272\n"
+            )
+            .map(|i| i.os),
             Some("unifi".into())
         );
     }

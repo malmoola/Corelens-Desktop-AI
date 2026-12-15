@@ -1453,7 +1453,9 @@ Uptime: 15 days,  9 hours,  47 minutes
 ";
         assert_eq!(
             performance_status(raw),
-            vec![json!({"cpu_idle": "87", "memory_used_pct": "45", "uptime": "15 days, 9 hours, 47 minutes"})]
+            vec![
+                json!({"cpu_idle": "87", "memory_used_pct": "45", "uptime": "15 days, 9 hours, 47 minutes"})
+            ]
         );
     }
 }

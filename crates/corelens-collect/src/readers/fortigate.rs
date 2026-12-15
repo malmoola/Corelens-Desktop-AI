@@ -54,9 +54,13 @@ pub fn dhcp_lease_list(raw: &str) -> Vec<Value> {
                 .map(|(_, at)| *at)
                 .unwrap_or(tail.len())
                 .min(tail.len());
-            tail.get(from..to.max(from)).unwrap_or("").trim().to_string()
+            tail.get(from..to.max(from))
+                .unwrap_or("")
+                .trim()
+                .to_string()
         };
-        let mut lease = json!({"_table": "endpoint", "mac": mac, "ip": ip.trim(), "seen_via": "dhcp"});
+        let mut lease =
+            json!({"_table": "endpoint", "mac": mac, "ip": ip.trim(), "seen_via": "dhcp"});
         if let Some(i) = &interface {
             lease["port"] = json!(i);
         }
@@ -162,7 +166,8 @@ pub fn user_device_list(raw: &str) -> Vec<Value> {
                 "host",
             ] {
                 if let Some((v, src)) = attribute(t, key) {
-                    d.attrs.push((key.to_string(), v.to_string(), src.to_string()));
+                    d.attrs
+                        .push((key.to_string(), v.to_string(), src.to_string()));
                     break;
                 }
             }
@@ -384,7 +389,9 @@ end
 ";
         assert_eq!(
             crate::readers::read("fortios_system_interface_config", raw).unwrap(),
-            vec![json!({"name": "Staff_WLAN", "vdom": "root", "ip": "10.63.1.1", "netmask": "255.255.255.0", "parent": "lan", "vlan": "210"})]
+            vec![
+                json!({"name": "Staff_WLAN", "vdom": "root", "ip": "10.63.1.1", "netmask": "255.255.255.0", "parent": "lan", "vlan": "210"})
+            ]
         );
     }
 
@@ -400,13 +407,16 @@ S224EFAKE0000001                      N/A               Authorized/Down 2       
 \t Managed-Switches: 1 (UP: 0 DOWN: 1 MAX: 24)
 ";
         assert!(switch_conn_status(down).is_empty());
-        let up = down
-            .replace("N/A               Authorized/Down 2                    N/A                ",
-                     "S224EN-v7.6.1     Authorized/Up   2     10.255.1.2           Mon Dec 14 10:00:00 2026");
+        let up = down.replace(
+            "N/A               Authorized/Down 2                    N/A                ",
+            "S224EN-v7.6.1     Authorized/Up   2     10.255.1.2           Mon Dec 14 10:00:00 2026",
+        );
         assert_eq!(
             switch_conn_status(&up),
-            vec![json!({"neighbor_name": "S224EFAKE0000001", "proto": "fortilink", "local_interface": "flink",
-                        "management_ip": "10.255.1.2", "serial": "S224EFAKE0000001"})]
+            vec![
+                json!({"neighbor_name": "S224EFAKE0000001", "proto": "fortilink", "local_interface": "flink",
+                        "management_ip": "10.255.1.2", "serial": "S224EFAKE0000001"})
+            ]
         );
     }
 }

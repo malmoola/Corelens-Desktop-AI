@@ -141,7 +141,10 @@ pub fn mca_dump(raw: &str) -> Vec<Value> {
         out.push(row);
     }
 
-    let root = doc.get("root_switch").and_then(str_of).map(|r| mac_lower(&r));
+    let root = doc
+        .get("root_switch")
+        .and_then(str_of)
+        .map(|r| mac_lower(&r));
     for p in doc["port_table"].as_array().into_iter().flatten() {
         let Some(idx) = p["port_idx"].as_u64() else {
             continue;
@@ -254,12 +257,19 @@ pub fn lldp(raw: &str) -> Vec<Value> {
         if t.is_empty() || t.starts_with('-') {
             continue;
         }
-        let Some(local) = t.split_whitespace().next().filter(|w| w.chars().all(|c| c.is_ascii_digit())) else {
+        let Some(local) = t
+            .split_whitespace()
+            .next()
+            .filter(|w| w.chars().all(|c| c.is_ascii_digit()))
+        else {
             continue;
         };
         let cell = |from: usize, to: Option<usize>| -> String {
             let end = to.unwrap_or(line.len()).min(line.len());
-            line.get(from.min(end)..end).unwrap_or("").trim().to_string()
+            line.get(from.min(end)..end)
+                .unwrap_or("")
+                .trim()
+                .to_string()
         };
         let (chassis, port, name) = if line.len() > n
             && line.as_bytes().get(n - 1) == Some(&b' ')
@@ -476,9 +486,11 @@ Status:      Connected (http://unifi.example.net:8080/inform)
 ";
         assert_eq!(
             info(raw),
-            vec![json!({"model": "USW-Lite-8-PoE", "version": "7.6.11.17272", "base_mac": "02:5e:10:00:00:a8",
+            vec![
+                json!({"model": "USW-Lite-8-PoE", "version": "7.6.11.17272", "base_mac": "02:5e:10:00:00:a8",
                         "mgmt_ip": "10.40.0.12", "hostname": "ACC-SW-3", "uptime": "1802054",
-                        "controller_status": "Connected", "vendor": "Ubiquiti"})]
+                        "controller_status": "Connected", "vendor": "Ubiquiti"})
+            ]
         );
         assert!(info("-sh: mca-cli-op: not found").is_empty());
     }
@@ -575,14 +587,18 @@ Status:      Connected (http://unifi.example.net:8080/inform)
         let of = |t: &str| -> Vec<&Value> { rows.iter().filter(|r| r["_table"] == t).collect() };
         assert_eq!(
             of("device"),
-            vec![&json!({"_table": "device", "vendor": "Ubiquiti", "hostname": "ACC-SW-3", "model": "USW-Lite-8-PoE",
+            vec![
+                &json!({"_table": "device", "vendor": "Ubiquiti", "hostname": "ACC-SW-3", "model": "USW-Lite-8-PoE",
                          "version": "7.6.11.17272", "serial": "025E100000A8", "base_mac": "02:5e:10:00:00:a8",
                          "mgmt_ip": "10.40.0.12", "uptime": "1802068", "stp_root": "02:5e:10:00:00:a8",
-                         "stp_priority": "32768", "gateway": "10.40.0.1"})]
+                         "stp_priority": "32768", "gateway": "10.40.0.1"})
+            ]
         );
         assert_eq!(
             of("ip_address"),
-            vec![&json!({"_table": "ip_address", "interface": "eth0", "ip": "10.40.0.12", "netmask": "255.255.255.0"})]
+            vec![
+                &json!({"_table": "ip_address", "interface": "eth0", "ip": "10.40.0.12", "netmask": "255.255.255.0"})
+            ]
         );
         assert_eq!(
             of("interface"),
