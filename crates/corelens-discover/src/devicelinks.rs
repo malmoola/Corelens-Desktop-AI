@@ -99,19 +99,12 @@ pub fn questions(version: &str) -> Vec<String> {
 /// error: a device with no CDP has still answered for LLDP.
 pub async fn read(device: &mut Device) -> DeviceLinks {
     let hostname = device.hostname().to_string();
-    let mut commands = Vec::new();
-    let mut version = String::new();
-    for command in crate::dialect::VERSION_COMMANDS {
-        commands.push(command.to_string());
-        let out = device.run(command).await.unwrap_or_default();
-        if version.is_empty() {
-            version = out.clone();
-        }
-        if crate::dialect::identifies(&out) {
-            version = out;
-            break;
-        }
+    let mut probe = crate::dialect::VersionProbe::new();
+    while let Some(command) = probe.next_command() {
+        probe.answered(device.run(command).await.unwrap_or_default());
     }
+    let mut commands: Vec<String> = probe.asked().iter().map(|c| c.to_string()).collect();
+    let version = probe.into_banner();
     let dialect = dialect_for(&version);
     let mut tables: Vec<Vec<Neighbor>> = Vec::new();
     for readings in [dialect.cdp_readings(), dialect.lldp_readings()] {

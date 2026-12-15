@@ -1458,14 +1458,11 @@ async fn capture_show(
     // A spelling the device refuses is not filed: the next one is tried, and
     // a table it has no command for is simply not there.
     if options.tables {
-        let mut version = String::new();
-        for command in crate::dialect::VERSION_COMMANDS {
-            let out = device.run(command).await.unwrap_or_default();
-            if crate::dialect::identifies(&out) {
-                version = out;
-                break;
-            }
+        let mut probe = crate::dialect::VersionProbe::new();
+        while let Some(command) = probe.next_command() {
+            probe.answered(device.run(command).await.unwrap_or_default());
         }
+        let version = probe.into_banner();
         for table in table_questions(&version) {
             for command in &table.spellings {
                 // One the list below asks anyway is asked once, there.

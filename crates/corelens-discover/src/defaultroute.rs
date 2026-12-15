@@ -47,6 +47,10 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
     } else if p.contains("aireos") || p.contains("aruba controller") {
         // No parser for the table yet, so nothing is asked.
         &[]
+    } else if p.contains("unifi") {
+        // Its gateway is in what it reports to its controller, which the
+        // crawl has already read.
+        &[]
     } else if p.contains("cisco asa") || p.contains("gaia") {
         &["show route"]
     } else if p.contains("aruba") || p.contains("aos-cx") {

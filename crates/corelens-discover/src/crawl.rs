@@ -2009,7 +2009,7 @@ async fn visit(
     // better to find out now than at backup time.
     let _ = device.enable(credentials.enable_password.as_ref()).await;
 
-    let hostname = device.hostname().to_string();
+    let prompt_name = device.hostname().to_string();
 
     // The banner first, because the dialect it names decides how
     // every table below is asked. It used to be read after the neighbours,
@@ -2018,18 +2018,15 @@ async fn visit(
     // `show version` is one spelling. The others are tried only when
     // it was refused, and FortiOS — known from its refusal alone — stops the
     // list at once, so nothing a Cisco, Aruba, Dell or Fortinet device is
-    // asked has changed.
-    let mut version = String::new();
-    for command in crate::dialect::VERSION_COMMANDS {
-        let out = device.run(command).await.unwrap_or_default();
-        if version.is_empty() {
-            version = out.clone();
-        }
-        if crate::dialect::identifies(&out) {
-            version = out;
-            break;
-        }
+    // asked has changed. A shell that has no such program is asked only
+    // the spellings a shell runs. When every spelling was refused the
+    // banner is empty: a refusal is not what the device is.
+    let mut probe = crate::dialect::VersionProbe::new();
+    while let Some(command) = probe.next_command() {
+        probe.answered(device.run(command).await.unwrap_or_default());
     }
+    let version_via = probe.command();
+    let version = probe.into_banner();
     // One reading of the banner decides every command.
     let dialect = crate::dialect::dialect_for(&version);
     // Paging, the platform's own way, once the platform is known.
@@ -2050,6 +2047,26 @@ async fn visit(
         identity_answers.push(device.run(command).await.unwrap_or_default());
     }
     let identity = dialect.identity(&version, &identity_answers);
+    // The device's own name where it states one apart from its prompt.
+    let hostname = identity.hostname.clone().unwrap_or(prompt_name);
+    // A UniFi switch, read with its own commands: what it reports to its
+    // controller is already in hand from the identity, and it is asked
+    // only for its neighbours' names and its MAC table besides. A
+    // neighbour's name is in one reply and its address in the other.
+    let unifi = if dialect.family() == crate::dialect::Family::Unifi {
+        let dump = identity_answers.first().map(String::as_str).unwrap_or("");
+        let names = device.run(crate::unifi::LLDP).await.unwrap_or_default();
+        let macs = device.run(crate::unifi::MACS).await.unwrap_or_default();
+        Some(UnifiFacts {
+            identity: crate::unifi::identity(&version, dump),
+            addresses: crate::unifi::addresses(&version, dump, address),
+            neighbors: crate::unifi::neighbours(dump, &names),
+            learned: crate::unifi::mac_entries(&macs),
+            bindings: crate::unifi::bindings(&macs),
+        })
+    } else {
+        None
+    };
     // Cumulus 5's `nv show system` opens with a table header, not a
     // version; its release is in `nv show system version`.
     let nvue_banner = (dialect.family() == crate::dialect::Family::Cumulus
@@ -2072,7 +2089,11 @@ async fn visit(
     // first, and the other spellings only when it produced nothing
     // — the sequence is written down in `dialect.rs`, not here.
     let (cdp_found, cdp_via) = read_first(&mut device, dialect.cdp_readings()).await;
-    let (lldp_found, lldp_via) = read_first(&mut device, dialect.lldp_readings()).await;
+    let (mut lldp_found, mut lldp_via) = read_first(&mut device, dialect.lldp_readings()).await;
+    if let Some(u) = &unifi {
+        lldp_found = u.neighbors.clone();
+        lldp_via = Some(crate::unifi::LLDP);
+    }
     // On a wireless controller, the access points it manages, as
     // neighbours it reported. Nothing on anything else.
     let (access_points, _) = read_first(&mut device, dialect.ap_readings()).await;
@@ -2333,6 +2354,25 @@ async fn visit(
     device.close().await;
     drop(pump);
 
+    if let Some(u) = &unifi {
+        // The address the switch saw each MAC use is what an ARP table is
+        // on a device that routes: of several for one MAC, the same choice
+        // as from any ARP table.
+        for (mac, ips) in &u.bindings {
+            if let Some((chosen, _)) = crate::arp::choose_address(ips, near, inside) {
+                arp.insert(mac.clone(), chosen.to_string());
+            }
+            arp_all.insert(mac.clone(), ips.clone());
+        }
+        learned.extend(u.learned.iter().cloned());
+        // It routes nothing; its gateway is where it sends the rest.
+        if default_next_hop.is_none() {
+            default_next_hop = u.identity.gateway.clone();
+        }
+        if details.uptime_seconds.is_none() {
+            details.uptime_seconds = u.identity.uptime_seconds;
+        }
+    }
     if let Some(f) = &forti {
         arp.extend(f.arp.iter().map(|(k, v)| (k.clone(), v.clone())));
         for (mac, ip) in &f.arp {
@@ -2359,6 +2399,11 @@ async fn visit(
     if let Some(f) = &forti {
         if addresses.is_empty() {
             addresses = f.addresses.clone();
+        }
+    }
+    if let Some(u) = &unifi {
+        if addresses.is_empty() {
+            addresses = u.addresses.clone();
         }
     }
     if addresses.is_empty() {
@@ -2454,6 +2499,11 @@ async fn visit(
         .map(|a| a.ip.clone())
         .unwrap_or_else(|| address.to_string());
 
+    // What the version text says of the device. FortiOS is known by how it
+    // refuses `show version`, and a refusal names no model, no software
+    // and no serial: where `get system status` did not either, there is
+    // none.
+    let said = crate::dialect::describes(&version);
     // "FortiSwitch-224E" classifies where an IOS version banner would.
     let forti_status = forti.as_ref().map(|f| &f.status);
     let platform = match forti_status {
@@ -2471,12 +2521,14 @@ async fn visit(
         }
         // The platform's own reading of its model, where it has one.
         _ if identity.model.is_some() => identity.model.clone(),
-        _ => platform_from_version(&version),
+        _ => platform_from_version(said),
     };
     let version_line = match forti_status {
         Some(s) if s.version.is_some() => s.version.as_deref(),
         _ if nvue_banner.is_some() => nvue_banner.as_deref(),
-        _ => first_line(&version),
+        // The platform's own reading of its release, where it has one.
+        _ if identity.software.is_some() => identity.software.as_deref(),
+        _ => first_line(said),
     };
     let class = match crate::classify::classify(platform.as_deref(), &[], version_line) {
         // A family that is only ever a switch says so when its
@@ -2542,26 +2594,38 @@ async fn visit(
     // version banner said what it is and what it runs; the interface table
     // gave its addresses; `show version` (or the FortiOS status) its uptime.
     let mut evidence = crate::types::EvidenceMap::new();
-    evidence.insert("hostname".into(), Evidence::now("prompt").saying(&hostname));
+    // The command that said what it is: the version spelling that
+    // answered, `show version` where none did.
+    let version_source = format!("ssh:{}", version_via.unwrap_or("show version"));
+    evidence.insert(
+        "hostname".into(),
+        if identity.hostname.is_some() {
+            Evidence::now(&version_source).saying(&hostname)
+        } else {
+            Evidence::now("prompt").saying(&hostname)
+        },
+    );
     evidence.insert(
         "class".into(),
-        Evidence::now("ssh:show version").saying(version_line.unwrap_or("")),
+        Evidence::now(&version_source).saying(version_line.unwrap_or("")),
     );
     if platform.is_some() {
         evidence.insert(
             "platform".into(),
-            Evidence::now("ssh:show version").saying(version_line.unwrap_or("")),
+            Evidence::now(&version_source).saying(version_line.unwrap_or("")),
         );
     }
     evidence.insert(
         "addresses".into(),
         Evidence::now(&format!(
             "ssh:{}",
-            interfaces_via.unwrap_or("show ip interface brief")
+            interfaces_via
+                .or(unifi.as_ref().map(|_| crate::unifi::DUMP))
+                .unwrap_or("show ip interface brief")
         )),
     );
     if details.uptime_seconds.is_some() {
-        evidence.insert("uptime".into(), Evidence::now("ssh:show version"));
+        evidence.insert("uptime".into(), Evidence::now(&version_source));
     }
 
     Ok(Visit {
@@ -2583,11 +2647,12 @@ async fn visit(
             } else if !identity.serials.is_empty() {
                 serial_field(&identity.serials)
             } else {
-                serial_field(&serials_in_version(&version))
+                serial_field(&serials_in_version(said))
             },
             version: nvue_banner
                 .clone()
-                .or_else(|| first_line(&version).map(str::to_string)),
+                .or_else(|| identity.software.clone())
+                .or_else(|| first_line(said).map(str::to_string)),
             neighbors: neighbors.clone(),
             hops,
             reached_by: ReachedBy::Ssh,
@@ -2812,6 +2877,11 @@ async fn read_details(device: &mut Session, version: &str, wanted: DetailOptions
         read_arubacx_details(device, wanted, &mut details).await;
         return details;
     }
+    // A UniFi switch's shell has none of the commands below, in any
+    // spelling: what `crawl::visit` reads of it is all it is asked.
+    if platform.family() == crate::dialect::Family::Unifi {
+        return details;
+    }
     if wanted.routes {
         for command in platform.route_commands() {
             let out = device.run(command).await.unwrap_or_default();
@@ -2969,6 +3039,17 @@ async fn read_details(device: &mut Session, version: &str, wanted: DetailOptions
         details.counters = crate::counters::parse_interface_counters(&interfaces);
     }
     details
+}
+
+/// What a UniFi switch's own commands said: the two replies that hold its
+/// neighbours read together, its MAC table, and the address it saw each
+/// MAC use.
+struct UnifiFacts {
+    identity: crate::unifi::Identity,
+    addresses: Vec<DeviceAddress>,
+    neighbors: Vec<Neighbor>,
+    learned: Vec<crate::mac_table::MacEntry>,
+    bindings: Vec<(String, Vec<std::net::Ipv4Addr>)>,
 }
 
 /// Whether this is a FortiSwitch rather than a FortiGate.

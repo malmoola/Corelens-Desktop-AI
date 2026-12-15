@@ -132,19 +132,14 @@ const FORTI_PERFORMANCE: &str = "get system performance status";
 /// device that will not print its stack table has still said its serial.
 pub async fn read(device: &mut Device, reached_on: &str) -> DeviceInfo {
     let hostname = device.hostname().to_string();
-    let mut commands = Vec::new();
-    let mut version = String::new();
-    for command in crate::dialect::VERSION_COMMANDS {
-        commands.push(command.to_string());
-        let out = device.run(command).await.unwrap_or_default();
-        if version.is_empty() {
-            version = out.clone();
-        }
-        if crate::dialect::identifies(&out) {
-            version = out;
-            break;
-        }
+    // Every spelling until one identifies the platform; none of a
+    // device's refusals is kept as what it is.
+    let mut probe = crate::dialect::VersionProbe::new();
+    while let Some(command) = probe.next_command() {
+        probe.answered(device.run(command).await.unwrap_or_default());
     }
+    let mut commands: Vec<String> = probe.asked().iter().map(|c| c.to_string()).collect();
+    let version = probe.into_banner();
     // A FIPS-CC FortiGate holds a banner open and reads the next command as
     // the answer to it; on a box with no banner this sends nothing.
     if crate::fortios::rejected_command(&version) && crate::fortios::fips_banner_pending(&version) {
@@ -225,6 +220,12 @@ pub fn from_answers(
             .to_string()
         });
 
+    // What a UniFi switch reports to its controller, asked as its identity.
+    let unifi_dump = (dialect.family() == Family::Unifi)
+        .then(|| identity_answers.first().map(String::as_str).unwrap_or(""));
+    // A refusal that names the family (FortiOS's) says nothing else of
+    // the box: no model, serial or software is read out of it.
+    let said = crate::dialect::describes(version);
     let model = match &forti {
         Some(s) if s.model.is_some() => s.model.clone(),
         _ if aruba_switch => table.as_ref().and_then(crate::arubasw::model_of),
@@ -232,7 +233,7 @@ pub fn from_answers(
             crate::dell::model_of(version).or_else(|| crate::crawl::platform_from_version(version))
         }
         _ if identity.model.is_some() => identity.model.clone(),
-        _ => crate::crawl::platform_from_version(version),
+        _ => crate::crawl::platform_from_version(said),
     };
     let serials = if aruba_switch {
         aruba.serials.clone()
@@ -241,13 +242,14 @@ pub fn from_answers(
     } else if !identity.serials.is_empty() {
         identity.serials.clone()
     } else {
-        crate::crawl::serials_in_version(version)
+        crate::crawl::serials_in_version(said)
     };
     let software = match &forti {
         Some(s) if s.version.is_some() => s.version.clone(),
         _ if nvue.is_some() => nvue,
         _ if aruba.software_revision.is_some() => aruba.software_revision.clone(),
-        _ => crate::crawl::first_line(version).map(str::to_string),
+        _ if identity.software.is_some() => identity.software.clone(),
+        _ => crate::crawl::first_line(said).map(str::to_string),
     };
     let uptime_seconds = match &forti {
         Some(_) => crate::uptime::parse_uptime(answer(FORTI_PERFORMANCE)),
@@ -258,17 +260,31 @@ pub fn from_answers(
             .as_ref()
             .and_then(|s| s.hostname.clone())
             .filter(|_| hostname.is_empty())
+            // The device's own name where it states one apart from its
+            // prompt.
+            .or_else(|| identity.hostname.clone())
             .unwrap_or_else(|| hostname.to_string()),
         family: dialect.name().to_string(),
         model,
         serials,
         software,
-        mac: aruba.base_mac.clone().or_else(|| base_mac(version)),
+        mac: aruba
+            .base_mac
+            .clone()
+            .or_else(|| base_mac(version))
+            .or_else(|| {
+                unifi_dump
+                    .and_then(|dump| crate::unifi::identity(version, dump).base_mac)
+                    .as_deref()
+                    .and_then(crate::arp::normalise_mac)
+            }),
         uptime_seconds,
         addresses: interface_questions(version)
             .iter()
             .map(|c| interfaces_in(version, c, answer(c), reached_on))
             .find(|found| !found.is_empty())
+            // A UniFi switch's are in the two replies that name it.
+            .or_else(|| unifi_dump.map(|dump| crate::unifi::addresses(version, dump, reached_on)))
             .unwrap_or_default(),
         unverified: !dialect.verified_against_hardware()
             || stack.as_ref().is_some_and(|s| s.unverified),
@@ -309,6 +325,67 @@ Switch 02
 Base Ethernet MAC Address       : 00:11:22:33:44:66
 System Serial Number            : FOC0001TEST
 ";
+
+    /// FortiOS is known by how it refuses `show version`. Where its
+    /// status then names no model or release, the refusal's own words were
+    /// taken for both.
+    #[test]
+    fn a_refusal_is_not_a_model_a_release_or_a_serial() {
+        for refusal in [
+            "Unknown action 0",
+            "FW-EDGE # show version\ncommand parse error before 'version'\nCommand fail. Return code -61",
+        ] {
+            let info = from_answers("FW-EDGE", "192.0.2.1", refusal, &[]);
+            assert_eq!(info.family, "FortiOS", "{refusal}");
+            assert_eq!(info.model, None, "{refusal}");
+            assert_eq!(info.software, None, "{refusal}");
+            assert!(info.serials.is_empty(), "{refusal}");
+        }
+    }
+
+    /// A UniFi switch's prompt is its name, a model code and its firmware;
+    /// its own two replies say who it is.
+    #[test]
+    fn a_unifi_switch_is_named_by_what_it_says_not_by_its_prompt() {
+        let version = "\nModel:       USW-Lite-8-PoE\nVersion:     7.6.11.17272\nMAC Address: 02:5e:00:00:10:a8\nIP Address:  192.0.2.12\nHostname:    LAB-USW\nUptime:      1817665 seconds\n";
+        assert_eq!(
+            questions(version),
+            vec!["mca-dump"],
+            "its serial is in what it reports to its controller, and it has no stack"
+        );
+        assert!(interface_questions(version).is_empty());
+        let dump = r#"{
+        "hostname": "LAB-USW",
+        "if_table": [
+                {
+                        "ip": "192.0.2.12",
+                        "mac": "02:5e:00:00:10:a8",
+                        "name": "eth0",
+                        "netmask": "255.255.255.0"
+                }
+        ],
+        "serial": "025E000010A8"
+}
+"#;
+        let info = from_answers(
+            "LAB-USW-US.7.6.11",
+            "192.0.2.12",
+            version,
+            &[("mca-dump".to_string(), dump.to_string())],
+        );
+        assert_eq!(info.hostname, "LAB-USW");
+        assert_eq!(info.family, "UniFi switch");
+        assert_eq!(info.model.as_deref(), Some("USW-Lite-8-PoE"));
+        assert_eq!(info.software.as_deref(), Some("7.6.11.17272"));
+        assert_eq!(info.serials, vec!["025E000010A8"]);
+        assert_eq!(info.mac.as_deref(), Some("025e000010a8"));
+        assert_eq!(info.uptime_seconds, Some(1_817_665));
+        assert_eq!(
+            info.addresses,
+            vec![crate::types::DeviceAddress::management("192.0.2.12").on("eth0")]
+        );
+        assert!(!info.unverified);
+    }
 
     #[test]
     fn a_version_alone_names_the_box() {

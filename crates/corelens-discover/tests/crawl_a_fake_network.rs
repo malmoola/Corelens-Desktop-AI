@@ -113,6 +113,12 @@ enum Flavour {
     /// A FortiGate 60F on 7.6, answering with the layouts the
     /// collector was proven on in a lab.
     FortiGate76,
+    /// A UniFi switch in its BusyBox shell: its own four commands answered
+    /// in a USW-Lite-8-PoE's layouts, everything else `not found`.
+    Unifi,
+    /// A BusyBox shell with nothing a crawl knows on it: every command is
+    /// `not found`.
+    BusyBox,
 }
 
 #[derive(Clone)]
@@ -247,6 +253,19 @@ impl server::Handler for FakeSwitch {
             session.data(
                 channel,
                 format!("{command}\r\n{body}{} # ", self.hostname).into_bytes(),
+            )?;
+            return Ok(());
+        }
+        if self.flavour == Flavour::Unifi || self.flavour == Flavour::BusyBox {
+            let body = if self.flavour == Flavour::Unifi {
+                unifi_answer(command, &self.hostname_address())
+            } else {
+                busybox_refusal(command)
+            }
+            .replace('\n', "\r\n");
+            session.data(
+                channel,
+                format!("{command}\r\n{body}{}# ", self.hostname).into_bytes(),
             )?;
             return Ok(());
         }
@@ -762,6 +781,155 @@ fn dell_answer(command: &str, address: &str) -> String {
         _ => invalid.into(),
     }
 }
+
+/// What BusyBox's shell answers anything that is not one of its programs:
+/// `-sh: <word>: not found`, each side of a pipe for itself, the right
+/// side first (`show ip route | include 0.0.0.0` is two refusals).
+fn busybox_refusal(command: &str) -> String {
+    let mut words: Vec<&str> = command
+        .split('|')
+        .filter_map(|part| part.split_whitespace().next())
+        .collect();
+    words.reverse();
+    words
+        .iter()
+        .map(|w| format!("-sh: {w}: not found\n"))
+        .collect()
+}
+
+/// A USW-Lite-8-PoE on firmware 7.6.11, in the layouts the switch prints,
+/// every value invented.
+fn unifi_answer(command: &str, address: &str) -> String {
+    match command {
+        "mca-cli-op info" => format!(
+            "\nModel:       USW-Lite-8-PoE\n\
+             Version:     7.6.11.17272\n\
+             MAC Address: 02:5e:00:00:10:a8\n\
+             IP Address:  {address}\n\
+             Hostname:    LAB-USW\n\
+             Uptime:      1817665 seconds\n\
+             NTP:         Synchronized\n\
+             \n\
+             Status:      Connected (http://unifi.example.net:8080/inform)\n"
+        ),
+        "mca-dump" => UNIFI_DUMP.replace("{address}", address),
+        "swctrl lldp show" => "\
+Port  Chassis ID           Remote Port ID     System Name
+----- -------------------- ------------------ ------------------
+   8  02:5E:00:10:00:01    lan2               CORE-FW.lab.example.net
+   4  02:5E:00:20:00:80    Gi0/1              DIST-SW.lab.example.net
+   3  02:5E:00:30:02:68    02:5E:00:30:02:68  AP-LOBBY
+"
+        .into(),
+        "swctrl mac show" => "\
+port vlan mac-address       ip-address      hostname          uptime     age wireless-type
+---- ---- ----------------- --------------- ---------------- ------- ------- -------------
+   3   14 02:5e:00:40:75:37 198.51.100.4                      848074     117
+   1    1 02:5e:00:50:00:0c 192.0.2.50                       1817540     903
+   4    1 02:5e:00:20:00:81                                  1817573     129
+   8   14 02:5e:00:10:00:01 198.51.100.1                     1817570     116
+   8    1 02:5e:00:10:00:01 127.0.0.9                        1817570     110
+   8    1 02:5e:00:10:00:05                                  1817574     125
+Total number of entries: 6
+"
+        .into(),
+        _ => busybox_refusal(command),
+    }
+}
+
+/// `mca-dump`, reduced to the keys a crawl reads and a few it must not.
+const UNIFI_DUMP: &str = r#"{
+        "architecture": "mips",
+        "gateway_ip": "192.0.2.1",
+        "gateway_mac": "02:5e:00:10:00:01",
+        "guest_token": "not-a-real-token",
+        "hostname": "LAB-USW",
+        "if_table": [
+                {
+                        "ip": "{address}",
+                        "mac": "02:5e:00:00:10:a8",
+                        "name": "eth0",
+                        "netmask": "255.0.0.0",
+                        "num_port": 8,
+                        "rx_bytes": 332571218
+                }
+        ],
+        "inform_url": "http://unifi.example.net:8080/inform",
+        "ip": "{address}",
+        "lldp_table": [
+                {
+                        "chassis_id": "02:5E:00:30:02:68",
+                        "is_wired": true,
+                        "local_port_idx": 3,
+                        "local_port_name": "Port 3",
+                        "mgmt_ips": [
+                                "fd00:0192:0000:0002:0000:0000:0000:0002",
+                                "192.0.2.22"
+                        ],
+                        "port_descr": "eth0",
+                        "port_id": "02:5E:00:30:02:68"
+                },
+                {
+                        "chassis_id": "02:5E:00:20:00:80",
+                        "is_wired": true,
+                        "local_port_idx": 4,
+                        "local_port_name": "Port 4",
+                        "mgmt_ips": [
+                                "192.0.2.7"
+                        ],
+                        "port_descr": "UPLINK-LAB-USW-Port4",
+                        "port_id": "Gi0/1"
+                },
+                {
+                        "chassis_id": "02:5E:00:10:00:01",
+                        "is_wired": true,
+                        "local_port_idx": 8,
+                        "local_port_name": "Port 8",
+                        "port_descr": "",
+                        "port_id": "lan2"
+                }
+        ],
+        "mac": "02:5e:00:00:10:a8",
+        "model": "USL8LP",
+        "model_display": "USW-Lite-8-PoE",
+        "netmask": "255.0.0.0",
+        "port_table": [
+                {
+                        "enable": true,
+                        "full_duplex": false,
+                        "is_uplink": false,
+                        "media": "GE",
+                        "port_idx": 1,
+                        "speed": 100,
+                        "stp_pathcost": 200000,
+                        "stp_role": "designated",
+                        "stp_state": "forwarding",
+                        "up": true
+                },
+                {
+                        "enable": true,
+                        "full_duplex": true,
+                        "is_uplink": true,
+                        "media": "GE",
+                        "port_idx": 8,
+                        "speed": 1000,
+                        "stp_bridge_id": "02:5e:00:10:00:00",
+                        "stp_pathcost": 20000,
+                        "stp_role": "designated",
+                        "stp_state": "forwarding",
+                        "up": true
+                }
+        ],
+        "root_switch": "02:5e:00:00:10:a8",
+        "serial": "025E000010A8",
+        "service_mac": "02:5e:00:00:10:a9",
+        "stp_priority": 32768,
+        "uplink": "eth0",
+        "uptime": 1817665,
+        "uptime_str": "21d54m25s",
+        "version": "7.6.11.17272"
+}
+"#;
 
 fn creds() -> Credentials {
     Credentials {
@@ -1924,6 +2092,210 @@ async fn a_cumulus_switch_in_a_bash_shell_is_identified_and_read() {
         asked.contains(&"net show system".to_string()) && asked.contains(&"lldpctl".to_string()),
         "{asked:?}"
     );
+}
+
+/// A UniFi switch answers SSH with a BusyBox shell whose prompt is its
+/// name, its model code and its firmware, and which has none of a network
+/// operating system's commands. It was taken for a Cisco that answered:
+/// its refusal of `show version` became its model and its software, its
+/// prompt its name, and the one device that could say what is on its ports
+/// said nothing. It is known by `mca-cli-op info` and read with its own
+/// four commands, none of which changes anything on it.
+#[tokio::test]
+async fn a_unifi_switch_in_its_busybox_shell_is_identified_and_read() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    let prompt = "LAB-USW-US.7.6.11";
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Unifi,
+            hostname: prompt.into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
+    assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
+    let c = &result.devices[0];
+    assert_eq!(
+        c.hostname, "LAB-USW",
+        "its own name, not its prompt with the model code and firmware"
+    );
+    assert_eq!(c.platform.as_deref(), Some("USW-Lite-8-PoE"));
+    assert_eq!(c.class, DeviceClass::Switch);
+    assert_eq!(c.version.as_deref(), Some("7.6.11.17272"));
+    assert_eq!(c.serial.as_deref(), Some("025E000010A8"));
+    assert_eq!(c.details.uptime_seconds, Some(1_817_665));
+    assert_eq!(c.default_next_hop.as_deref(), Some("192.0.2.1"));
+    assert_eq!(
+        c.addresses
+            .iter()
+            .map(|a| (a.ip.as_str(), a.interface.as_deref(), a.is_management))
+            .collect::<Vec<_>>(),
+        [("127.0.0.2", Some("eth0"), true)]
+    );
+    for said in [&c.platform, &c.version, &c.serial] {
+        assert!(
+            !said.as_deref().unwrap_or("").contains("not found"),
+            "a refusal is not what a device is: {said:?}"
+        );
+    }
+
+    // Each neighbour once: its name from one reply, its port and address
+    // from the other.
+    let neighbour = |name: &str| {
+        let found: Vec<_> = c
+            .neighbors
+            .iter()
+            .filter(|n| n.short_name == name)
+            .collect();
+        assert_eq!(found.len(), 1, "{name}: {:?}", c.neighbors);
+        found[0]
+    };
+    assert_eq!(c.neighbors.len(), 3, "{:?}", c.neighbors);
+    let dist = neighbour("DIST-SW");
+    assert_eq!(dist.local_interface.as_deref(), Some("Port 4"));
+    assert_eq!(
+        dist.remote_interface.as_deref(),
+        Some("Gi0/1"),
+        "its port, not the description somebody gave that port"
+    );
+    assert_eq!(dist.addresses[0].ip, "192.0.2.7");
+    assert_eq!(dist.chassis_id.as_deref(), Some("02:5e:00:20:00:80"));
+    let ap = neighbour("AP-LOBBY");
+    assert_eq!(ap.local_interface.as_deref(), Some("Port 3"));
+    assert_eq!(
+        ap.remote_interface.as_deref(),
+        Some("eth0"),
+        "a port id that is a MAC says less than the port's description"
+    );
+    assert_eq!(ap.addresses[0].ip, "192.0.2.22");
+    // The firewall advertised no address. The switch saw its MAC with one
+    // in each VLAN; the one inside the crawl's limit is where it is.
+    let fw = neighbour("CORE-FW");
+    assert_eq!(fw.local_interface.as_deref(), Some("Port 8"));
+    assert_eq!(fw.remote_interface.as_deref(), Some("lan2"));
+    assert_eq!(fw.addresses[0].ip, "127.0.0.9");
+    assert_eq!(fw.address_source.as_deref(), Some("arp"));
+    assert!(
+        fw.addresses.iter().any(|a| a.ip == "198.51.100.1"),
+        "and the other beside it: {:?}",
+        fw.addresses
+    );
+
+    // What is plugged into a port with no neighbour on it is attached
+    // here; what was learned on an uplink is behind somebody else.
+    assert_eq!(
+        c.attached
+            .iter()
+            .map(|a| (a.mac.as_str(), a.port.as_str(), a.address.as_deref()))
+            .collect::<Vec<_>>(),
+        [("025e0050000c", "Port 1", Some("192.0.2.50"))],
+    );
+
+    // Asked its own questions and nobody else's.
+    let asked = asked_of(port, prompt);
+    for own in [
+        "mca-cli-op info",
+        "mca-dump",
+        "swctrl lldp show",
+        "swctrl mac show",
+    ] {
+        assert_eq!(
+            asked.iter().filter(|a| *a == own).count(),
+            1,
+            "`{own}` once: {asked:?}"
+        );
+    }
+    for other in asked.iter().filter(|a| {
+        ["show ", "display ", "get ", "net ", "nv ", "/"]
+            .iter()
+            .any(|p| a.starts_with(p))
+    }) {
+        assert_eq!(
+            other, "show version",
+            "the one question that found a shell: {asked:?}"
+        );
+    }
+}
+
+/// A device that refuses every version spelling has said nothing about
+/// what it is. The first refusal was kept as its banner, so a box with a
+/// BusyBox shell was a model called `-sh: show: not found` running software
+/// of the same name. It is reached, under the name in its prompt, and what
+/// it is stays unknown.
+#[tokio::test]
+async fn a_device_that_refuses_every_version_command_has_no_model_or_software() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::BusyBox,
+            hostname: "LAB-BOX".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
+    assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
+    let c = &result.devices[0];
+    assert_eq!(c.hostname, "LAB-BOX");
+    assert_eq!(c.platform, None);
+    assert_eq!(c.version, None);
+    assert_eq!(c.serial, None);
+    assert_eq!(c.class, DeviceClass::Unknown);
+    assert!(c.neighbors.is_empty() && c.attached.is_empty());
+    assert_eq!(
+        c.addresses
+            .iter()
+            .map(|a| a.ip.as_str())
+            .collect::<Vec<_>>(),
+        ["127.0.0.2"],
+        "the address that answered is still a fact"
+    );
+    // A shell is asked the version spellings a shell runs, not every
+    // network operating system's.
+    let asked = asked_of(port, "LAB-BOX");
+    for spelling in ["mca-cli-op info", "net show system", "nv show system"] {
+        assert!(asked.contains(&spelling.to_string()), "{asked:?}");
+    }
+    for spelling in ["display version", "show sysinfo", "/system resource print"] {
+        assert!(!asked.contains(&spelling.to_string()), "{asked:?}");
+    }
 }
 
 /// An SN2010 on Cumulus 5. NCLU is gone,

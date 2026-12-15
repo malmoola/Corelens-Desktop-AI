@@ -220,6 +220,7 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
         "aruba controller",
         "cumulus",
         "sonic",
+        "unifi",
     ]
     .iter()
     .any(|h| p.contains(h))
