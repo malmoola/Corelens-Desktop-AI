@@ -1074,7 +1074,7 @@ pub async fn crawl_from(
             // How the address came to be dialled, and whether anything
             // heard says a network device is there: what decides whether an
             // SNMP login may follow a session that could not be opened.
-            let origin = if seeds.iter().any(|s| *s == address) {
+            let origin = if seeds.contains(&address) {
                 Origin::Named
             } else if swept.contains(&address) {
                 Origin::Swept
