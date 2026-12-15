@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ifname::mac;
+use crate::ifname::{mac, Dialect};
 use crate::model::*;
 
 #[derive(Debug, Default)]
@@ -548,7 +548,7 @@ struct Reading {
     serials: BTreeSet<String>,
     base_macs: BTreeSet<String>,
     macs: BTreeSet<String>,
-    addresses: Vec<(String, Option<String>, Option<u8>, bool)>,
+    addresses: Vec<Address>,
     /// Its own addresses that can name it: not a virtual router's address.
     owned: BTreeSet<String>,
 }
@@ -601,22 +601,31 @@ fn reading(d: &DeviceIn) -> Reading {
             macs.insert(m);
         }
     }
+    let dialect = Dialect::of(d.os.as_deref());
     let mut addresses = Vec::new();
     for r in d.rows("ip_address") {
         let Some(ip) = r.get("ip") else { continue };
         let (ip, plen) = split_prefix(ip, r.get("prefixlen"));
-        if ip.parse::<std::net::IpAddr>().is_err() {
+        // An interface with no address prints 0.0.0.0, or a word.
+        if !ip
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| !a.is_unspecified())
+        {
             continue;
         }
-        // IOS's brief table and NX-OS's JSON carry no length; the
-        // connected route over the address says it.
-        let plen = plen.or_else(|| connected_len(d, &ip));
-        addresses.push((
-            ip.clone(),
-            r.get("interface").map(str::to_string),
-            plen,
-            ip == d.host,
-        ));
+        let mgmt = ip == d.host;
+        note_address(
+            &mut addresses,
+            dialect,
+            (ip, r.get("interface").map(str::to_string), plen, mgmt),
+        );
+    }
+    // IOS's brief table and NX-OS's JSON carry no length; where no other
+    // command gave it, the connected route over the address says it.
+    for (ip, _, plen, _) in addresses.iter_mut() {
+        if plen.is_none() {
+            *plen = connected_len(d, ip);
+        }
     }
     let virtual_ips: BTreeSet<String> = d
         .rows("fhrp")
@@ -789,10 +798,9 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 n.device_ids.push(d.device_id.clone());
                 n.serials.extend(r.serials);
                 n.macs.extend(r.macs);
+                let dialect = Dialect::of(d.os.as_deref());
                 for a in r.addresses {
-                    if !n.addresses.contains(&a) {
-                        n.addresses.push(a);
-                    }
+                    note_address(&mut n.addresses, dialect, a);
                 }
                 let clone = n.clone();
                 ids.index(&clone);
@@ -1124,7 +1132,49 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
     out
 }
 
-/// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
+/// One address of a box: the address, its interface, its prefix length,
+/// and whether the collection reached the box on it.
+type Address = (String, Option<String>, Option<u8>, bool);
+
+/// An address a box owns into its list. One that is there already on the
+/// same interface (several commands list a box's addresses, and two
+/// collections of one box each list them all) is the same address: the
+/// line keeps its place and takes the interface and the prefix length the
+/// new row has and it lacked. Interfaces are compared by the OS's own
+/// spellings, and a row that names none is of whichever interface another
+/// names. The same address on another interface (an unnumbered link
+/// borrowing a loopback's) is a line of its own.
+fn note_address(list: &mut Vec<Address>, dialect: Dialect, new: Address) {
+    let key = |iface: &str| crate::ifname::parse(dialect, iface).key();
+    let same_address = |a: &str, b: &str| {
+        a == b
+            || matches!(
+                (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()),
+                (Ok(x), Ok(y)) if x == y
+            )
+    };
+    let (ip, iface, plen, mgmt) = new;
+    let known = list.iter_mut().find(|(a, i, _, _)| {
+        same_address(a, &ip)
+            && match (i.as_deref(), iface.as_deref()) {
+                (Some(x), Some(y)) => key(x) == key(y),
+                _ => true,
+            }
+    });
+    match known {
+        Some(line) => {
+            if line.1.is_none() {
+                line.1 = iface;
+            }
+            if line.2.is_none() {
+                line.2 = plen;
+            }
+            line.3 |= mgmt;
+        }
+        None => list.push((ip, iface, plen, mgmt)),
+    }
+}
+
 /// The length of the connected (directly attached) route that holds `ip`
 /// on this device, from its routing or forwarding table: `C`, `connected`,
 /// `direct`, `attached`. A host route (`L`, /32) says nothing of the subnet.
@@ -1152,6 +1202,7 @@ fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
         })
 }
 
+/// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
     if let Some((a, p)) = ip.split_once('/') {
         return (a.trim().to_string(), p.trim().parse().ok());

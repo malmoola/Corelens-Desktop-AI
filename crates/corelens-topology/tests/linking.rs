@@ -797,6 +797,152 @@ fn a_subnet_with_many_routers_is_a_segment_not_a_mesh() {
     );
 }
 
+/// An address several commands list is one address of the box, with the
+/// interface and the prefix length whichever of them gave, however each
+/// spells the interface; 0.0.0.0 on an interface with no address is none;
+/// and the same address on another interface (an unnumbered link that
+/// borrows a loopback's) stays a line of its own.
+#[test]
+fn an_address_several_commands_list_is_one_address_with_its_length() {
+    let fw = device(
+        "fw1",
+        "fortios",
+        vec![
+            named("fw1", "FAKEFW10000"),
+            (
+                "ip_address",
+                vec![
+                    row(
+                        "get_system_interface_physical",
+                        &[
+                            ("interface", "internal"),
+                            ("ip", "198.51.100.1"),
+                            ("prefixlen", "255.255.255.0"),
+                        ],
+                    ),
+                    row(
+                        "show_system_interface",
+                        &[
+                            ("interface", "internal"),
+                            ("ip", "198.51.100.1"),
+                            ("prefixlen", "255.255.255.0"),
+                        ],
+                    ),
+                    row(
+                        "get_system_interface",
+                        &[
+                            ("interface", "internal"),
+                            ("ip", "198.51.100.1"),
+                            ("prefixlen", "255.255.255.0"),
+                        ],
+                    ),
+                    row(
+                        "get_system_interface",
+                        &[
+                            ("interface", "internal2"),
+                            ("ip", "0.0.0.0"),
+                            ("prefixlen", "0.0.0.0"),
+                        ],
+                    ),
+                    row("get_system_interface", &[("interface", "wan1")]),
+                ],
+            ),
+        ],
+    );
+    let sw = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW10000"),
+            (
+                "ip_address",
+                vec![
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "Vlan1"), ("ip", "198.51.100.7")],
+                    ),
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "GigabitEthernet0/1"), ("ip", "unassigned")],
+                    ),
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("interface", "Vlan1"),
+                            ("ip", "198.51.100.7"),
+                            ("prefixlen", "24"),
+                        ],
+                    ),
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("interface", "GigabitEthernet0/2"),
+                            ("ip", "203.0.113.1"),
+                            ("prefixlen", "30"),
+                        ],
+                    ),
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "Gi0/2"), ("ip", "203.0.113.1")],
+                    ),
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("interface", "Loopback0"),
+                            ("ip", "203.0.113.9"),
+                            ("prefixlen", "32"),
+                        ],
+                    ),
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "Serial0/0/0"), ("ip", "203.0.113.9")],
+                    ),
+                ],
+            ),
+        ],
+    );
+    for devices in [[fw.clone(), sw.clone()], [sw, fw]] {
+        let g = build(&devices);
+        let of = |name: &str| -> Vec<(String, Option<String>, Option<u8>)> {
+            g.nodes
+                .iter()
+                .find(|n| n.name == name)
+                .unwrap()
+                .addresses
+                .iter()
+                .map(|(ip, iface, len, _)| (ip.clone(), iface.clone(), *len))
+                .collect()
+        };
+        assert_eq!(
+            of("FW1"),
+            vec![(
+                "198.51.100.1".to_string(),
+                Some("internal".into()),
+                Some(24)
+            )]
+        );
+        assert_eq!(
+            of("SW1"),
+            vec![
+                ("198.51.100.7".to_string(), Some("Vlan1".into()), Some(24)),
+                (
+                    "203.0.113.1".to_string(),
+                    Some("GigabitEthernet0/2".into()),
+                    Some(30)
+                ),
+                (
+                    "203.0.113.9".to_string(),
+                    Some("Loopback0".into()),
+                    Some(32)
+                ),
+                ("203.0.113.9".to_string(), Some("Serial0/0/0".into()), None),
+            ]
+        );
+        assert_eq!(g.l3.len(), 1, "{:#?}", g.l3);
+        assert_eq!(g.l3[0].subnet, "198.51.100.0/24");
+    }
+}
+
 /// An address two routers both own (an FHRP virtual address, anycast)
 /// joins neither to the other; a tunnel's subnet is an overlay, not a LAN.
 #[test]

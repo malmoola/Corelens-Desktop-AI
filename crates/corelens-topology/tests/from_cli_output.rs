@@ -185,6 +185,99 @@ fn ios_output_through_the_real_templates_builds_one_cable_and_one_bundle() {
     assert!(g.findings.is_empty(), "{:?}", g.findings);
 }
 
+/// A reply to one of the IOS catalog's commands, read and stored as a
+/// collection does it: the catalog's parser and the tables it feeds.
+fn ios_reply(id: &str, raw: &str) -> Vec<(String, Row)> {
+    let catalog = corelens_catalog::load::load_file(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog/cisco_ios.yaml"),
+    )
+    .unwrap();
+    let command = catalog.commands.iter().find(|c| c.id == id).unwrap();
+    let options = corelens_collect::RunOptions {
+        engine: Some(std::sync::Arc::new(engine())),
+        ..Default::default()
+    };
+    let reply = corelens_collect::reply::rows_from_reply(
+        &corelens_collect::reply::step_of(command),
+        raw,
+        &catalog,
+        &options,
+    );
+    assert_eq!(reply.outcome.status, "ok", "{:?}", reply.outcome.error);
+    reply
+        .rows
+        .into_iter()
+        .map(|n| {
+            (
+                n.table.clone(),
+                Row {
+                    command: id.into(),
+                    columns: n.columns,
+                    extra: n.extra,
+                    at: None,
+                },
+            )
+        })
+        .collect()
+}
+
+/// A layer-2 switch's management address has its prefix length only in
+/// `show interfaces` (`Internet address is 192.0.2.7/24`): the brief table
+/// gives the address alone, and a switch that routes nothing has no
+/// connected route to say it. Two such switches on one subnet are a
+/// layer-3 adjacency, each address listed once.
+#[test]
+fn an_ios_switch_takes_its_prefix_length_from_show_interfaces() {
+    let switch = |id: &str, name: &str, ip: &str, mac: &str| {
+        let brief = format!(
+            "Interface              IP-Address      OK? Method Status                Protocol\nVlan1                  {ip:<15} YES NVRAM  up                    up      \nGigabitEthernet0/1     unassigned      YES unset  up                    up      \n"
+        );
+        let interfaces = format!(
+            "Vlan1 is up, line protocol is up \n  Hardware is EtherSVI, address is {mac} (bia {mac})\n  Internet address is {ip}/24\n  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, \n     reliability 255/255, txload 1/255, rxload 1/255\n  Encapsulation ARPA, loopback not set\n  Keepalive not supported \n  ARP type: ARPA, ARP Timeout 04:00:00\n  Last input 00:00:00, output 00:00:00, output hang never\n  Last clearing of \"show interface\" counters never\n  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 0\n  Queueing strategy: fifo\n  Output queue: 0/40 (size/max)\n  5 minute input rate 1000 bits/sec, 2 packets/sec\n  5 minute output rate 0 bits/sec, 0 packets/sec\n     1200 packets input, 96000 bytes, 0 no buffer\n     Received 0 broadcasts (0 IP multicasts)\n     0 runts, 0 giants, 0 throttles \n     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored\n     900 packets output, 72000 bytes, 0 underruns\n     0 output errors, 2 interface resets\n     0 unknown protocol drops\n     0 output buffer failures, 0 output buffers swapped out\nGigabitEthernet0/1 is up, line protocol is up (connected) \n  Hardware is Gigabit Ethernet, address is {mac} (bia {mac})\n  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, \n     reliability 255/255, txload 1/255, rxload 1/255\n  Encapsulation ARPA, loopback not set\n"
+        );
+        let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+        tables.entry("device".into()).or_default().push(Row {
+            command: "show_version".into(),
+            columns: [("hostname".to_string(), name.to_string())]
+                .into_iter()
+                .collect(),
+            extra: Default::default(),
+            at: None,
+        });
+        for (t, r) in ios_reply("show_ip_interface_brief", &brief)
+            .into_iter()
+            .chain(ios_reply("show_interfaces", &interfaces))
+        {
+            tables.entry(t).or_default().push(r);
+        }
+        DeviceIn {
+            device_id: id.into(),
+            host: ip.into(),
+            os: Some("cisco_ios".into()),
+            role: Some("switch".into()),
+            prompt: format!("{name}#"),
+            version_text: String::new(),
+            tables,
+        }
+    };
+    let devices = vec![
+        switch("a", "ACC-A", "192.0.2.7", "0200.5e00.0a01"),
+        switch("b", "ACC-B", "192.0.2.8", "0200.5e00.0b01"),
+    ];
+    let g = build(&devices);
+    for n in &g.nodes {
+        assert_eq!(n.addresses.len(), 1, "{}: {:?}", n.name, n.addresses);
+        assert_eq!(
+            (n.addresses[0].1.as_deref(), n.addresses[0].2),
+            (Some("Vlan1"), Some(24)),
+            "{}",
+            n.name
+        );
+    }
+    assert_eq!(g.l3.len(), 1, "{:#?}", g.l3);
+    assert_eq!(g.l3[0].subnet, "192.0.2.0/24");
+}
+
 /// A Catalyst pair in StackWise Virtual is one switch of two members:
 /// `show switch` gives each member's role and serial, `show
 /// stackwise-virtual` (reconstructed from the configuration guide) the
