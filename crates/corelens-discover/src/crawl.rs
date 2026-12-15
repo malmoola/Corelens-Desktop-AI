@@ -987,6 +987,14 @@ pub async fn crawl_from(
     let mut arp_book: std::collections::BTreeMap<String, Vec<std::net::Ipv4Addr>> =
         std::collections::BTreeMap::new();
     let mut unresolved: Vec<Unresolved> = Vec::new();
+    // What each box is, as the devices read so far have said, and the
+    // neighbours heard at an address by a device that could not say what
+    // they are: each waits for something that does, as the ones above wait
+    // for an address. And what was heard through another switch, with who
+    // heard it, which no device's own list keeps.
+    let mut kinds = crate::knownkind::Kinds::default();
+    let mut unclassified: Vec<Unresolved> = Vec::new();
+    let mut heard_through: Vec<(String, Neighbor)> = Vec::new();
 
     // Serialising authentication is the whole answer to "pause for Duo before
     // moving to the next device". Only the login is serialised, because that
@@ -1321,13 +1329,16 @@ pub async fn crawl_from(
                 // within the same limits.
                 // A device reached only over SNMP cannot be an SSH hop, so
                 // its neighbours are reached directly.
+                kinds.note_device(&device);
                 for neighbor in &device.neighbors {
-                    let key = pending_key(&pending_neighbors, neighbor);
+                    let mut neighbor = neighbor.clone();
+                    settle_kind(&kinds, &mut neighbor, &device.hostname);
+                    let key = pending_key(&pending_neighbors, &neighbor);
                     pending_neighbors
                         .entry(key)
                         .or_insert_with(|| neighbor.clone());
                     if let Some(next) = next_to_follow(
-                        neighbor,
+                        &neighbor,
                         &device.hostname,
                         hops,
                         &options,
@@ -1336,12 +1347,30 @@ pub async fn crawl_from(
                     ) {
                         queue.push_back((next.to_string(), hops + 1, Arc::clone(&empty_chain)));
                     }
+                    if waits_to_be_classed(&neighbor) {
+                        unclassified.push((
+                            neighbor,
+                            device.hostname.clone(),
+                            device.address.clone(),
+                            hops,
+                            Arc::clone(&empty_chain),
+                        ));
+                    }
                 }
+                follow_the_newly_classed(
+                    &mut unclassified,
+                    &kinds,
+                    &mut pending_neighbors,
+                    &mut queue,
+                    &options,
+                    &reached,
+                    &tried_addresses,
+                );
                 let _ = events.send(CrawlEvent::Reached(device.clone())).await;
                 order_of.insert(device.hostname.clone(), index);
                 result.devices.push(*device);
             }
-            Outcome::Visited(visit) => {
+            Outcome::Visited(mut visit) => {
                 // The same device reached by a second address: record nothing
                 // new, and above all do not crawl its neighbours again.
                 // Another device of the same name is not the same device: its
@@ -1404,6 +1433,23 @@ pub async fn crawl_from(
                     Arc::clone(&empty_chain)
                 };
 
+                // What this device is, what it lists and what it heard say
+                // what some neighbour is that its own hearer could not; and
+                // a neighbour this device could not class may be known
+                // already.
+                kinds.note_device(&visit.device);
+                let own = visit.device.neighbors.len() + visit.device.details.managed.len();
+                for through in visit.neighbors.iter().skip(own) {
+                    kinds.note_heard(through, &visit.device.hostname);
+                    heard_through.push((visit.device.hostname.clone(), through.clone()));
+                }
+                let hearer = visit.device.hostname.clone();
+                for neighbor in &mut visit.neighbors {
+                    settle_kind(&kinds, neighbor, &hearer);
+                }
+                for neighbor in &mut visit.device.neighbors {
+                    kinds.settle(neighbor, &hearer);
+                }
                 for neighbor in &visit.neighbors {
                     let key = pending_key(&pending_neighbors, neighbor);
                     pending_neighbors
@@ -1418,6 +1464,15 @@ pub async fn crawl_from(
                         &tried_addresses,
                     ) {
                         queue.push_back((next.to_string(), hops + 1, Arc::clone(&child_chain)));
+                    }
+                    if waits_to_be_classed(neighbor) {
+                        unclassified.push((
+                            neighbor.clone(),
+                            visit.device.hostname.clone(),
+                            visit.device.address.clone(),
+                            hops,
+                            Arc::clone(&child_chain),
+                        ));
                     }
                 }
 
@@ -1502,12 +1557,16 @@ pub async fn crawl_from(
                         neighbor.short_name,
                         neighbor.address().unwrap_or(""),
                     );
+                    settle_kind(&kinds, &mut neighbor, &from);
                     let key = pending_key(&pending_neighbors, &neighbor);
                     pending_neighbors.insert(key, neighbor.clone());
                     if let Some(next) =
                         next_to_follow(&neighbor, &from, at, &options, &reached, &tried_addresses)
                     {
-                        queue.push_back((next.to_string(), at + 1, chain));
+                        queue.push_back((next.to_string(), at + 1, Arc::clone(&chain)));
+                    }
+                    if waits_to_be_classed(&neighbor) {
+                        unclassified.push((neighbor, from, from_address, at, chain));
                     }
                 }
                 unresolved = waiting;
@@ -1537,6 +1596,7 @@ pub async fn crawl_from(
                         reported.hostname,
                         reported.class,
                     );
+                    kinds.note_device(&reported);
                     for neighbor in &reported.neighbors {
                         let key = pending_key(&pending_neighbors, neighbor);
                         pending_neighbors
@@ -1549,6 +1609,17 @@ pub async fn crawl_from(
                     order_of.insert(reported.hostname.clone(), index);
                     result.devices.push(reported);
                 }
+                // Whoever waited for something to say what it is may have
+                // been told by this device, or by one it described.
+                follow_the_newly_classed(
+                    &mut unclassified,
+                    &kinds,
+                    &mut pending_neighbors,
+                    &mut queue,
+                    &options,
+                    &reached,
+                    &tried_addresses,
+                );
             }
         }
     }
@@ -1588,6 +1659,26 @@ pub async fn crawl_from(
         pending_neighbors.entry(key).or_insert(way_out);
     }
     forget_failures_of_described_devices(&mut result.failures, &result.devices);
+    // What each neighbour is, where the device that heard it could not say
+    // and the rest of the run does: on every device's own list and among
+    // what was seen and not logged in to. Read again from the whole result
+    // in its final order, so one run says what the next does.
+    let mut kinds = crate::knownkind::Kinds::default();
+    for d in &result.devices {
+        kinds.note_device(d);
+    }
+    heard_through.sort_by_key(|(by, _)| order_of.get(by).copied().unwrap_or(usize::MAX));
+    for (by, n) in &heard_through {
+        kinds.note_heard(n, by);
+    }
+    for d in &mut result.devices {
+        for n in &mut d.neighbors {
+            settle_kind(&kinds, n, &d.hostname);
+        }
+    }
+    for n in pending_neighbors.values_mut() {
+        kinds.settle(n, "");
+    }
     let mut pending: Vec<Neighbor> = pending_neighbors.into_values().collect();
     fill_from_arp(
         &mut pending,
@@ -1650,7 +1741,7 @@ pub async fn crawl_from(
 
 /// Every address a reached device is known by: the one it was dialled on,
 /// the one it is managed on, and each of its interfaces'.
-fn own_addresses(device: &CrawledDevice) -> impl Iterator<Item = &str> {
+pub(crate) fn own_addresses(device: &CrawledDevice) -> impl Iterator<Item = &str> {
     [device.address.as_str(), device.probe_target.as_str()]
         .into_iter()
         .chain(device.addresses.iter().map(|a| a.ip.as_str()))
@@ -1715,6 +1806,58 @@ fn next_to_follow<'a>(
         hops + 1
     );
     Some(next)
+}
+
+/// Gives a neighbour the class the rest of the run knows it by, where its
+/// own report had none, and says in the debug log what said so.
+fn settle_kind(kinds: &crate::knownkind::Kinds, neighbor: &mut Neighbor, from: &str) {
+    if let Some(said) = kinds.settle(neighbor, from) {
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{from}: its report of {} does not say what it is; {}",
+            neighbor.short_name,
+            said.describe(),
+        );
+    }
+}
+
+/// Whether a neighbour could be followed if only something said what it
+/// is: it has an address, and nothing has said yet.
+fn waits_to_be_classed(neighbor: &Neighbor) -> bool {
+    neighbor.class == DeviceClass::Unknown && !neighbor.addresses.is_empty()
+}
+
+/// Looks again at the neighbours nothing had classed, in what the devices
+/// read since have said. One that is now known is followed as if the
+/// device that heard it had said what it is, under the same rules as any
+/// neighbour; the rest go on waiting.
+fn follow_the_newly_classed(
+    waiting: &mut Vec<Unresolved>,
+    kinds: &crate::knownkind::Kinds,
+    pending: &mut HashMap<String, Neighbor>,
+    queue: &mut VecDeque<(String, usize, Arc<Vec<HopLink>>)>,
+    options: &CrawlOptions,
+    reached: &crate::reached::Reached,
+    tried_addresses: &HashSet<String>,
+) {
+    for (mut neighbor, from, from_address, at, chain) in std::mem::take(waiting) {
+        let Some(said) = kinds.settle(&mut neighbor, &from) else {
+            waiting.push((neighbor, from, from_address, at, chain));
+            continue;
+        };
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{from}: its report of {} does not say what it is; {}",
+            neighbor.short_name,
+            said.describe(),
+        );
+        let key = pending_key(pending, &neighbor);
+        pending.insert(key, neighbor.clone());
+        if let Some(next) = next_to_follow(&neighbor, &from, at, options, reached, tried_addresses)
+        {
+            queue.push_back((next.to_string(), at + 1, chain));
+        }
+    }
 }
 
 /// What one visit came to.
@@ -3571,7 +3714,7 @@ fn forget_failures_of_described_devices(
 
 /// A reached device's own MACs, as far as it stated them: each
 /// spanning-tree bridge address and each stack member's.
-fn own_macs(d: &CrawledDevice) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn own_macs(d: &CrawledDevice) -> impl Iterator<Item = String> + '_ {
     d.details
         .spanning_tree
         .iter()
@@ -4465,7 +4608,7 @@ pub fn fill_from_arp(
 /// agree where both gave one, their serials where both gave one, and
 /// otherwise their addresses share one where both gave any. Access points
 /// left with one default name are as many boxes as they have MACs.
-fn same_box(a: &Neighbor, b: &Neighbor) -> bool {
+pub(crate) fn same_box(a: &Neighbor, b: &Neighbor) -> bool {
     let mac = |n: &Neighbor| n.chassis_id.as_deref().and_then(crate::arp::normalise_mac);
     if let (Some(x), Some(y)) = (mac(a), mac(b)) {
         return x == y;
@@ -4504,7 +4647,7 @@ fn pending_key(pending: &HashMap<String, Neighbor>, n: &Neighbor) -> String {
 /// link-local, broadcast or multicast one: following it dials nothing, or
 /// this computer, and two neighbours advertising it look like one box. A
 /// loopback address is kept: a test bed answers on one.
-fn can_name_a_box(ip: &str) -> bool {
+pub(crate) fn can_name_a_box(ip: &str) -> bool {
     match ip
         .split('/')
         .next()

@@ -134,8 +134,10 @@ enum Flavour {
     /// table, each in the device's own layout; what a FortiGate has no
     /// such command for is refused the way it refuses.
     FortiGateSite,
-    /// A UniFi switch in its BusyBox shell: its own four commands answered
-    /// in a USW-Lite-8-PoE's layouts, everything else `not found`.
+    /// A UniFi switch in its BusyBox shell: its own commands answered in a
+    /// USW-Lite-8-PoE's layouts, everything else `not found`. Its `lldp`,
+    /// where not empty, is the management address the switch on its port
+    /// 4 advertises, in place of one outside the test network.
     Unifi,
     /// A BusyBox shell with nothing a crawl knows on it: every command is
     /// `not found`.
@@ -298,7 +300,7 @@ impl server::Handler for FakeSwitch {
         }
         if self.flavour == Flavour::Unifi || self.flavour == Flavour::BusyBox {
             let body = if self.flavour == Flavour::Unifi {
-                unifi_answer(command, &self.hostname_address())
+                unifi_answer(command, &self.hostname_address(), &self.lldp)
             } else {
                 busybox_refusal(command)
             }
@@ -896,7 +898,7 @@ fn busybox_refusal(command: &str) -> String {
 
 /// A USW-Lite-8-PoE on firmware 7.6.11, in the layouts the switch prints,
 /// every value invented.
-fn unifi_answer(command: &str, address: &str) -> String {
+fn unifi_answer(command: &str, address: &str, port_4_neighbour: &str) -> String {
     match command {
         "mca-cli-op info" => format!(
             "\nModel:       USW-Lite-8-PoE\n\
@@ -909,7 +911,14 @@ fn unifi_answer(command: &str, address: &str) -> String {
              \n\
              Status:      Connected (http://unifi.example.net:8080/inform)\n"
         ),
-        "mca-dump" => UNIFI_DUMP.replace("{address}", address),
+        "mca-dump" => {
+            let dump = UNIFI_DUMP.replace("{address}", address);
+            if port_4_neighbour.is_empty() {
+                dump
+            } else {
+                dump.replace("192.0.2.7", port_4_neighbour)
+            }
+        }
         "swctrl lldp show" => "\
 Port  Chassis ID           Remote Port ID     System Name
 ----- -------------------- ------------------ ------------------
@@ -2755,6 +2764,121 @@ async fn a_unifi_switch_says_who_is_on_its_ports_when_a_drawn_link_is_checked() 
         !asked.iter().any(|a| a.starts_with("show interface")),
         "{asked:?}"
     );
+}
+
+/// A UniFi switch's replies name a neighbour, its port and its address
+/// and nothing of what it is, so a neighbour only it gave an address for
+/// was a plain box nobody logged in to, even where another switch had
+/// heard the same chassis say it is a switch and had no address for it.
+/// The two reports are of one box: it is what the one says, at the
+/// address the other gives, whichever device was read first. What nothing
+/// else describes stays unknown, whatever it is called.
+#[tokio::test]
+async fn a_neighbour_a_unifi_switch_cannot_class_is_what_another_report_says_it_is() {
+    for unifi_first in [true, false] {
+        let net = Network::on(&["127.0.0.2", "127.0.0.43", "127.0.0.44"], &[]).await;
+        let port = net.port;
+        net.start(
+            "127.0.0.2",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Unifi,
+                hostname: "LAB-USW-US.7.6.11".into(),
+                cdp: String::new(),
+                lldp: "127.0.0.44".into(),
+                loopback: String::new(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        // It hears the same chassis, which says what it is and advertises
+        // no address; no ARP table has its MAC.
+        net.start(
+            "127.0.0.43",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Cisco,
+                hostname: "ARP-HEARER".into(),
+                cdp: String::new(),
+                lldp: format!(
+                    "{}Total entries displayed: 1\r\n",
+                    lldp_without_address("Gi1/0/9", "DIST-SW", "025e.0020.0080", "025e.0020.0082"),
+                ),
+                loopback: "10.255.0.43".into(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        net.start(
+            "127.0.0.44",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Cisco,
+                hostname: "ARP-DIST".into(),
+                cdp: String::new(),
+                lldp: String::new(),
+                loopback: "10.255.0.44".into(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        let seeds = if unifi_first {
+            ["127.0.0.2".to_string(), "127.0.0.43".to_string()]
+        } else {
+            ["127.0.0.43".to_string(), "127.0.0.2".to_string()]
+        };
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let (tx, _rx) = mpsc::channel(4096);
+        let result = corelens_discover::crawl::crawl_from(
+            &seeds,
+            creds(),
+            CrawlOptions {
+                // One at a time, so the order read is the order given.
+                concurrency: 1,
+                ..options(port)
+            },
+            store,
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
+        let order = if unifi_first {
+            "the UniFi switch read first"
+        } else {
+            "the UniFi switch read last"
+        };
+
+        let hearer = device(&result, "ARP-HEARER");
+        let said = hearer.neighbors[0].class;
+        assert!(said.is_infrastructure(), "{said:?}");
+        let unifi = device(&result, "LAB-USW");
+        let class_of = |name: &str| {
+            unifi
+                .neighbors
+                .iter()
+                .find(|n| n.short_name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", unifi.neighbors))
+                .class
+        };
+        assert_eq!(class_of("DIST-SW"), said, "{order}");
+        assert!(
+            result.devices.iter().any(|d| d.address == "127.0.0.44"),
+            "{order}: logged in to at the address the UniFi switch gave: {:?} {:?}",
+            result
+                .devices
+                .iter()
+                .map(|d| &d.address)
+                .collect::<Vec<_>>(),
+            result.failures,
+        );
+        // Nothing else describes these two, and a name is no description.
+        assert_eq!(class_of("AP-LOBBY"), DeviceClass::Unknown, "{order}");
+        assert_eq!(class_of("CORE-FW"), DeviceClass::Unknown, "{order}");
+        assert!(result.failures.is_empty(), "{order}: {:?}", result.failures);
+    }
 }
 
 /// A device that refuses every version spelling has said nothing about
