@@ -1583,6 +1583,17 @@ are each device's catalog's, known only once the device is recognised; its
 sends nothing else, and keeps the plan as a run under Advanced. **Profile** saves the whole form
 under a name (never a password) to use again.
 
+**Collect again.** Under Advanced, choose an earlier collection run and
+press **Collect again**: what that run was pointed at (its devices, limits,
+subnets and saved logins) is sent once more, and when the new run ends the
+two are compared. With a saved login and private subnets only, one press
+does it. Where the run's login was typed at the time, or its subnets
+include a public range, nothing is sent yet: the form holds what the run
+was pointed at, names the range and says that devices there are logged in
+to only because it is listed. **Start collection** then collects it as it
+was; **Leave it out** drops the public range first, and the run is then
+compared only with a run of those same limits.
+
 **What it found.** **Findings** lists loops nothing blocks, duplicate MACs,
 one-way links, drawn links nobody reported, spanning-tree-blocked links, up trunks
 with nothing identified on them, and devices linked to nothing. Each device gets a

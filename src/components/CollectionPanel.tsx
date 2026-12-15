@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, type CollectionDevice, type CollectionInput, type CollectionLogEntry, type CollectionRunDetail, type CollectionRunSummary, type CollectionScope, type CredentialInput, type ShadowLine, type TopologyBuilt } from '../lib/ipc';
-import { againInput, comparableRun, previousRunOfSameScope } from '../lib/collectAgain';
+import { againInput, comparableRun, leavesALimit, previousRunOfSameScope, publicRangesOf, waitsForThePerson, withoutPublicRanges } from '../lib/collectAgain';
 import { withSeeds } from '../lib/leftOut';
 import { UnreachedList } from './UnreachedList';
 import { useStore } from '../state/store';
@@ -208,15 +208,32 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
     setApiCredentialId(s.apiCredentialId);
     setFmcHost(s.fmcHost ?? '');
     setSnmpCredentialId(s.snmpCredentialId);
-    if (!s.credentialId) {
+    // Nothing is sent in one press where the login has to be typed again,
+    // or where the run was let into a public range: the form then holds
+    // the scope, says which ranges, and waits for Start collection.
+    const waits = waitsForThePerson(s);
+    if (waits) {
       setAgainScope({ run: run.id, scope: s });
       setProblem(null);
-      setAgainNote(t('collect.again.typeLogin', { run: run.id }));
+      setAgainNote(
+        waits.typeLogin
+          ? t('collect.again.typeLogin', { run: run.id }) + (waits.publicRanges.length ? ` ${t('collect.again.alsoPublic')}` : '')
+          : t('collect.again.heldForPublic', { run: run.id }),
+      );
       return;
     }
     setAgainScope(null);
     setAgainNote(null);
     launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
+  };
+
+  /** The public ranges the scope waiting for Start collection would let the run into. */
+  const againPublic = useMemo(() => (againScope ? publicRangesOf(againScope.scope) : []), [againScope]);
+  /** The waiting scope without them: the run then stays inside its other subnets. */
+  const leavePublicOut = () => {
+    if (!againScope) return;
+    setAgainScope({ run: againScope.run, scope: withoutPublicRanges(againScope.scope) });
+    setAgainNote(t('collect.again.publicLeft', { ranges: againPublic.join(', '), run: againScope.run }));
   };
 
   const doImport = () => {
@@ -339,6 +356,14 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
           <p className="cv-help" data-hint="collect-again-pending">
             {t('collect.again.pending', { run: againScope.run })}{' '}
             <button type="button" className="cv-btn cv-btn-small" data-action="again-forget" onClick={() => { setAgainScope(null); setAgainNote(null); }}>{t('collect.again.forget')}</button>
+          </p>
+        )}
+        {againScope && againPublic.length > 0 && (
+          <p className="cv-help" data-hint="collect-again-public">
+            {t('collect.again.public', { count: againPublic.length, ranges: againPublic.join(', '), run: againScope.run })}{' '}
+            {leavesALimit(againScope.scope) && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="again-leave-public" onClick={leavePublicOut}>{t('collect.again.leavePublic', { count: againPublic.length })}</button>
+            )}
           </p>
         )}
       </div>

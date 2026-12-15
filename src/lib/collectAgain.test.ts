@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { againInput, previousRunOfSameScope, scopeKey } from './collectAgain';
+import { againInput, leavesALimit, previousRunOfSameScope, publicRangesOf, scopeKey, waitsForThePerson, withoutPublicRanges } from './collectAgain';
 import type { CollectionRunSummary, CollectionScope } from './ipc';
 
 const scope = (over: Partial<CollectionScope> = {}): CollectionScope => ({
@@ -103,5 +103,64 @@ describe('the input that collects a scope again', () => {
     expect(input).toMatchObject({ projectId: 'p1', planOnly: false, keepDiagnostic: true, askAgain: false, targets: s.targets, credentialId: 'cred-ssh', follow: s.follow, bindings: s.bindings });
     expect(input).not.toHaveProperty('sessionShadow');
     expect(input).not.toHaveProperty('sessionEngineOverride');
+  });
+});
+
+// A run collected again was sent its subnets as they were, a public range
+// among them included, in one press and with nothing said: the note a
+// listed public range carries on the discovery form was never seen.
+describe('the public ranges an earlier run was let into', () => {
+  const follow = { maxHops: 2, maxDevices: 50 };
+
+  it('are those among its subnet limit and its scanned subnets, each once', () => {
+    const s = scope({ follow: { ...follow, subnetLimit: '10.20.0.0/16, 198.51.100.0/22 203.0.113.0/24' }, scanSubnets: ['203.0.113.0/24', '10.20.4.0/24', '192.0.2.64/26'] });
+    expect(publicRangesOf(s)).toEqual(['198.51.100.0/22', '203.0.113.0/24', '192.0.2.64/26']);
+  });
+
+  it('are none where every range is private, or never followed, or the run named no subnet', () => {
+    expect(publicRangesOf(scope({ follow: { ...follow, subnetLimit: '10.20.0.0/16, 172.16.8.0/21, 100.64.0.0/10, 169.254.0.0/16' }, scanSubnets: ['192.168.50.0/24'] }))).toEqual([]);
+    expect(publicRangesOf(scope({ follow }))).toEqual([]);
+    expect(publicRangesOf(scope())).toEqual([]);
+  });
+
+  it('can be left out, and everything else the run was pointed at stays', () => {
+    const s = scope({ follow: { ...follow, subnetLimit: '10.20.0.0/16, 198.51.100.0/22', followAnywhere: true }, scanSubnets: ['198.51.100.0/22', '10.20.4.0/24'], legacySshHosts: ['10.20.0.9'] });
+    const left = withoutPublicRanges(s);
+    expect(left).toEqual({ ...s, follow: { ...follow, subnetLimit: '10.20.0.0/16', followAnywhere: true }, scanSubnets: ['10.20.4.0/24'] });
+    expect(publicRangesOf(left)).toEqual([]);
+    // The earlier run's own scope is not changed by it.
+    expect(s.follow?.subnetLimit).toBe('10.20.0.0/16, 198.51.100.0/22');
+    // It is then another scope, so it is not compared as the same estate.
+    expect(scopeKey(left)).not.toBe(scopeKey(s));
+    // The targets are what the person named, and are never touched.
+    expect(withoutPublicRanges(scope({ targets: '203.0.113.9', follow: { ...follow, subnetLimit: '10.20.0.0/16, 203.0.113.0/24' } })).targets).toBe('203.0.113.9');
+  });
+
+  it('are not offered for leaving out where that would leave the run no limit at all', () => {
+    // Only public ranges held it: without them it would follow every private neighbour anywhere.
+    expect(leavesALimit(scope({ follow: { ...follow, subnetLimit: '198.51.100.0/22' } }))).toBe(false);
+    expect(leavesALimit(scope({ follow: { ...follow, subnetLimit: '198.51.100.0/22, 10.20.0.0/16' } }))).toBe(true);
+    // A run that follows nothing has no limit to lose: only its scan shrinks.
+    expect(leavesALimit(scope({ scanSubnets: ['198.51.100.0/22'] }))).toBe(true);
+  });
+
+  it('keep one press from sending anything, as a login that must be typed does', () => {
+    const open = { follow: { ...follow, subnetLimit: '10.20.0.0/16, 198.51.100.0/22' } };
+    // A saved login and private ranges only: one press collects again.
+    expect(waitsForThePerson(scope({ follow: { ...follow, subnetLimit: '10.20.0.0/16' } }))).toBeNull();
+    expect(waitsForThePerson(scope())).toBeNull();
+    // A public range among the limits, or among the scanned subnets: the person is shown it first.
+    expect(waitsForThePerson(scope(open))).toEqual({ typeLogin: false, publicRanges: ['198.51.100.0/22'] });
+    expect(waitsForThePerson(scope({ scanSubnets: ['203.0.113.0/24'] }))).toEqual({ typeLogin: false, publicRanges: ['203.0.113.0/24'] });
+    // A login typed at the time waits as before, with or without one.
+    expect(waitsForThePerson(scope({ credentialId: undefined }))).toEqual({ typeLogin: true, publicRanges: [] });
+    expect(waitsForThePerson(scope({ ...open, credentialId: undefined }))).toEqual({ typeLogin: true, publicRanges: ['198.51.100.0/22'] });
+  });
+
+  it('are sent again as they were when the scope is collected as it was', () => {
+    const s = scope({ follow: { ...follow, subnetLimit: '10.20.0.0/16, 198.51.100.0/22' }, scanSubnets: ['198.51.100.0/22'] });
+    const input = againInput(s, 'p1', { keepDiagnostic: false, askAgain: false });
+    expect(input.follow?.subnetLimit).toBe('10.20.0.0/16, 198.51.100.0/22');
+    expect(input.scanSubnets).toEqual(['198.51.100.0/22']);
   });
 });
