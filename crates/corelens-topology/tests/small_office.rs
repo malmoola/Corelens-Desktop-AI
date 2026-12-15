@@ -1638,8 +1638,9 @@ fn a_switch_a_firewall_manages_with_no_port_named_is_a_relation_and_no_cable() {
     assert_eq!(port_towards(&g, "FW-A", "FSW-D").as_deref(), Some("lan2"));
     assert_eq!(g.managed.len(), 1);
     assert_eq!(g.managed[0].node, node(&g, "FSW-D").id);
-    // An access point only its controller knows is a relation too; one
-    // whose own LLDP names a switch port is drawn by that cable.
+    // An access point is a relation too, whether only its controller
+    // knows it or its own LLDP names the switch port its cable is on: the
+    // cable is the switch's, and the controller lists both.
     let ap = |name: &str, ip: &str, mac: &str, uplink: Option<&str>| {
         let mut cols = vec![("ap_name", name), ("ap_ip", ip), ("ap_mac", mac)];
         if let Some(sw) = uplink {
@@ -1668,8 +1669,12 @@ fn a_switch_a_firewall_manages_with_no_port_named_is_a_relation_and_no_cable() {
             .iter()
             .map(|n| (n.device_id.as_str(), n.discovered_by))
             .collect::<Vec<_>>(),
-        vec![("AP-EAST", Protocol::Controller)]
+        vec![
+            ("AP-EAST", Protocol::Controller),
+            ("AP-WEST", Protocol::Controller)
+        ]
     );
+    assert!(link(&g, "SW-C", "AP-WEST").is_some_and(|l| l.kind.is_cable()));
 }
 
 /// A CDP neighbour on a port where LLDP names a different bridge is

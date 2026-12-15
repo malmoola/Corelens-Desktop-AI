@@ -417,13 +417,6 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     }
     let hops = hops_from_seeds(graph, &opts.seeds);
     let from_table = |id: &str| graph.arp_addresses.get(id).map(|a| a.source);
-    // The nodes a cable reaches, whoever said so.
-    let cabled: BTreeSet<&str> = graph
-        .links
-        .iter()
-        .filter(|l| l.kind.is_cable())
-        .flat_map(|l| [l.a.node.as_str(), l.b.node.as_str()])
-        .collect();
     // A device nobody logged into but whose cable to another
     // uncollected device the graph holds — a controller's AP and the switch
     // it reports hanging off — is drawn as a device of its own,
@@ -607,10 +600,10 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             });
         }
         // What this device administers and names no port of: a relation,
-        // kept apart from its cables. A switch managed over FortiLink is
-        // listed whatever else hears it; an access point is listed where
-        // nothing but its controller knows it, and drawn by its own cable
-        // where one is known.
+        // kept apart from its cables. A managed switch or access point is
+        // listed whatever else hears it and whether or not a cable to it
+        // is known: the cable is drawn from whoever reports it, and the
+        // relation is never one.
         let managed: Vec<Neighbor> = graph
             .managed
             .iter()
@@ -618,9 +611,6 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             .filter_map(|m| {
                 let other = by_id.get(m.node.as_str())?;
                 if !opts.placeholders && other.kind != NodeKind::Collected {
-                    return None;
-                }
-                if m.kind != "fortilink" && cabled.contains(other.id.as_str()) {
                     return None;
                 }
                 let mut n =
