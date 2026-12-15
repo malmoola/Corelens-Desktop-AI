@@ -45,8 +45,15 @@ export interface Folded {
 /** The fields a draw writes on an inferred switch. Anything else on one
  *  was put there afterwards. */
 const WRITTEN = new Set(['label', 'switchPort', 'deviceType', 'tags', 'addresses', 'locked', 'maintenance', 'discoveredVia', 'notes']);
-/** The note a draw writes on it, whose count differs from draw to draw. */
-const WRITTEN_NOTE = /^\d+ addresses are learned on /;
+/** The note a draw writes on it, whole, whose count differs from draw to
+ *  draw. A note with anything added or changed is a person's. */
+const writtenNote = (notes: string, where: string): boolean => {
+  const tail =
+    ' and nothing on that port answered LLDP or CDP. Something is bridging them — a switch, ' +
+    'a hub or a virtual bridge. What it is was not discovered; that it is there was.';
+  const m = /^(\d+) addresses are learned on /.exec(notes);
+  return m !== null && notes === `${m[1]} addresses are learned on ${where}${tail}`;
+};
 
 const empty = (v: unknown): boolean =>
   v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && Object.keys(v as object).length === 0);
@@ -74,7 +81,7 @@ function untouched(n: TopoNode, copies: readonly TopoNode[], checked: ReadonlySe
   if (tags.length !== 2 || !tags.includes('inferred') || !tags.includes('attached')) return false;
   if ((d.addresses ?? []).length > 0) return false;
   if (d.discoveredVia !== 'Inferred from the MAC table') return false;
-  if (d.notes !== undefined && d.notes !== '' && !WRITTEN_NOTE.test(d.notes)) return false;
+  if (d.notes !== undefined && d.notes !== '' && !writtenNote(d.notes, d.switchPort ?? '')) return false;
   for (const [k, v] of Object.entries(d)) {
     if (WRITTEN.has(k) || empty(v)) continue;
     // Something the application itself gave every copy is no person's change.

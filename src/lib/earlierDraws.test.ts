@@ -84,6 +84,13 @@ describe('a page an earlier import drew three times', () => {
     expect(g.edges.filter((e) => e.source === 'inferred-3' || e.target === 'inferred-3')).toHaveLength(4);
   });
 
+  it('keeps a copy whose written note a person added to', () => {
+    const page = threeDraws();
+    const added = { ...page, nodes: page.nodes.map((n) => (n.id === 'inferred-2' ? ({ ...n, data: { ...n.data, notes: `${(n.data as { notes: string }).notes} The hub under desk 4.` } } as TopoNode) : n)) };
+    const f = foldEarlierDraws(added);
+    expect(ids(f.nodes)).toContain('inferred-2');
+  });
+
   it('never removes a device or a link with a check on it', () => {
     const page = threeDraws();
     const f = foldEarlierDraws(page, new Set(['inferred-3', 'cable-2']));
