@@ -144,3 +144,78 @@ describe('the sheet after a layout', () => {
     });
   }
 });
+
+describe('a layout asked for again', () => {
+  const places = () => Object.fromEntries(useStore.getState().doc.pages[0]!.nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }]));
+  const clearMark = () =>
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, canvas: { ...p.canvas, sheetRect: undefined, arranged: undefined } } : p)) } }));
+  afterEach(clearMark);
+
+  /** Three switches in a ring, each with `hosts` devices on it, and two
+   *  devices linked to nothing, strewn as a discovery leaves them. */
+  const campus = (hosts: number) => {
+    const nodes = [dev('alone1', -3000, 900), dev('alone2', 5200, -700)];
+    const edges: unknown[] = [];
+    for (let s = 0; s < 3; s++) {
+      nodes.push(dev(`sw${s}`, s * 2600, 300 + s * 500, 'distribution-switch'));
+      edges.push(link(`ring${s}`, `sw${s}`, `sw${(s + 1) % 3}`));
+      for (let h = 0; h < hosts; h++) {
+        nodes.push(dev(`h${s}-${h}`, ((h * 37 + s * 11) % 60) * 190 - 2000, 1500 + ((h * 13) % 40) * 170, 'workstation'));
+        edges.push(link(`a${s}-${h}`, `sw${s}`, `h${s}-${h}`));
+      }
+    }
+    page(nodes, edges);
+  };
+
+  for (const hosts of [8, 60, 250]) {
+    it(`leaves a mesh of ${3 * hosts + 5} devices exactly where the first asking put it`, () => {
+      campus(hosts);
+      expect(useStore.getState().autoLayout('force').moved).toBeGreaterThan(0);
+      const first = places();
+      const again = useStore.getState().autoLayout('force');
+      expect(again.moved).toBe(0);
+      expect(again.already).toBe(true);
+      expect(places()).toEqual(first);
+      // Nor a third time.
+      expect(useStore.getState().autoLayout('force').moved).toBe(0);
+      expect(places()).toEqual(first);
+    });
+  }
+
+  it('and likewise the radial and the grid layout', () => {
+    for (const kind of ['radial', 'orthogonal'] as const) {
+      campus(60);
+      clearMark();
+      expect(useStore.getState().autoLayout(kind).moved).toBeGreaterThan(0);
+      const first = places();
+      expect(useStore.getState().autoLayout(kind)).toMatchObject({ moved: 0, already: true });
+      expect(places()).toEqual(first);
+    }
+  });
+
+  it('lays the page out afresh once something on it has changed', () => {
+    campus(60);
+    useStore.getState().autoLayout('force');
+    const first = places();
+    // A device dragged away by hand: it stays where it was put, and the
+    // rest are settled about it.
+    useStore.getState().onNodesChange([{ type: 'position', id: 'h1-7', position: { x: first['h1-7']!.x + 900, y: first['h1-7']!.y - 600 }, dragging: false }] as never);
+    expect(useStore.getState().autoLayout('force').already).toBeUndefined();
+    // Another layout in between: the mesh is not the page's arrangement any more.
+    campus(60);
+    clearMark();
+    useStore.getState().autoLayout('force');
+    const mesh = places();
+    useStore.getState().autoLayout('radial');
+    expect(useStore.getState().autoLayout('force').already).toBeUndefined();
+    // And an undo of the layout takes its mark back with it.
+    campus(8);
+    clearMark();
+    const before = places();
+    useStore.getState().autoLayout('force');
+    useStore.getState().undo();
+    expect(places()).toEqual(before);
+    expect(useStore.getState().autoLayout('force').moved).toBeGreaterThan(0);
+    void mesh;
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { forceLayout, orthogonalLayout, radialLayout, type LayoutEdge, type LayoutNode, type Positions } from './autoLayout';
+import { arrangementMark, forceLayout, orthogonalLayout, radialLayout, type LayoutEdge, type LayoutNode, type Positions } from './autoLayout';
 
 const node = (id: string, x = 0, y = 0, locked = false): LayoutNode => ({ id, x, y, width: 76, height: 76, locked });
 const link = (source: string, target: string): LayoutEdge => ({ source, target });
@@ -137,6 +137,23 @@ describe('radial layout of a crowded level', () => {
   });
 });
 
+describe('the mark of an arrangement', () => {
+  it('is the same for the same devices, places and links, however the links are written', () => {
+    const { nodes, edges } = star();
+    const turned = [...edges].reverse().map((e) => link(e.target, e.source));
+    expect(arrangementMark(nodes, edges)).toBe(arrangementMark(nodes, turned));
+  });
+
+  it('changes when a device moves, is locked, is added or loses a link', () => {
+    const { nodes, edges } = star();
+    const mark = arrangementMark(nodes, edges);
+    expect(arrangementMark(nodes.map((n) => (n.id === 'host3' ? { ...n, x: n.x + 1 } : n)), edges)).not.toBe(mark);
+    expect(arrangementMark(nodes.map((n) => (n.id === 'host3' ? { ...n, locked: true } : n)), edges)).not.toBe(mark);
+    expect(arrangementMark([...nodes, node('new', 5, 5)], edges)).not.toBe(mark);
+    expect(arrangementMark(nodes, edges.slice(1))).not.toBe(mark);
+    expect(arrangementMark(nodes, [...edges, link('host0', 'host1')])).not.toBe(mark);
+  });
+});
 
 describe('the centre of a layout', () => {
   it('is the core even when an access switch has as many links', () => {

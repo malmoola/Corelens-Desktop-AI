@@ -30,6 +30,38 @@ export interface LayoutEdge {
 
 export type Positions = Map<string, { x: number; y: number }>;
 
+/**
+ * A mark of an arrangement: the same for the same devices in the same
+ * places, of the same sizes, held or free as they were, with the same links
+ * between them, and different (as good as always) once any of that changes.
+ * Whoever lays a page out keeps the mark of what the layout left, and asked
+ * for that layout again knows a page nothing has touched since.
+ */
+export function arrangementMark(nodes: readonly LayoutNode[], edges: readonly LayoutEdge[]): string {
+  const ids = new Set(nodes.map((n) => n.id));
+  const links = edges
+    .filter((e) => ids.has(e.source) && ids.has(e.target))
+    .map((e) => (e.source < e.target ? `${e.source}\u0001${e.target}` : `${e.target}\u0001${e.source}`))
+    .sort();
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  const take = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 0x01000193);
+      b = Math.imul(b + c, 0x5bd1e995) ^ (b >>> 13);
+    }
+    a = Math.imul(a ^ 0xff, 0x01000193);
+    b = Math.imul(b + 0xff, 0x5bd1e995) ^ (b >>> 13);
+  };
+  take(String(nodes.length));
+  for (const n of nodes) {
+    take(n.id);
+    take(`${Math.round(n.x)},${Math.round(n.y)},${Math.round(n.width)},${Math.round(n.height)},${n.locked ? 1 : 0}`);
+  }
+  for (const l of links) take(l);
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
 
 function neighbours(nodes: readonly LayoutNode[], edges: readonly LayoutEdge[]): Map<string, string[]> {
   const ids = new Set(nodes.map((n) => n.id));

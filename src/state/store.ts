@@ -48,7 +48,7 @@ import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
 import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayers, type Layer } from '../lib/layers';
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
-import { forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
+import { arrangementMark, forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
 import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
 import { ElkStopped, runElk } from '../lib/elkRunner';
 import type { CredentialRule } from '../lib/credentialBindings';
@@ -148,6 +148,10 @@ export interface ProjectPage {
      *  "Fit page to content" — a sheet that snaps smaller mid-drag makes the
      *  whole layout jump. */
     sheetRect?: { x: number; y: number; w: number; h: number };
+    /** The radial, mesh or grid layout the page was last given, and a mark
+     *  of the page as that layout left it (`arrangementMark`). Asked for
+     *  the same layout while the page still has that mark, nothing moves. */
+    arranged?: { kind: 'radial' | 'force' | 'orthogonal'; mark: string };
     /** The views this page is drawn in. A network is documented more than
      *  once — physical, logical, the change on Saturday — and three files that
      *  disagree within a fortnight is what this exists to avoid. */
@@ -762,7 +766,7 @@ interface Store {
   unpinMoved: () => number;
   /** Radial, force-directed or orthogonal — on the selection when
    *  two or more devices are selected, otherwise the page. One undo step. */
-  autoLayout: (kind: 'radial' | 'force' | 'orthogonal') => { moved: number; scope: 'selection' | 'page'; locked: number; pinned: number; tooMany?: number };
+  autoLayout: (kind: 'radial' | 'force' | 'orthogonal') => { moved: number; scope: 'selection' | 'page'; locked: number; pinned: number; tooMany?: number; already?: boolean };
   routeLinks: () => number;
   addLayer: (name: string) => void;
   removeLayer: (id: string) => void;
@@ -4616,7 +4620,17 @@ export const useStore = create<Store>((set, get) => ({
     if (kind === 'force' && input.length > FORCE_LAYOUT_LIMIT) {
       return { moved: 0, scope, locked: 0, pinned: 0, tooMany: FORCE_LAYOUT_LIMIT };
     }
+    // The page as this same layout left it, with nothing moved, added or
+    // taken away since: it stays as it is. A mesh is settled from where its
+    // devices stand, for as many passes as there is time for, and one of
+    // hundreds of devices is not at rest when they run out; asked again it
+    // went on from there, and every press moved the diagram a little more.
+    const was = page.canvas.arranged;
+    if (was?.kind === kind && was.mark === arrangementMark(input, links)) {
+      return { moved: 0, scope, locked: 0, pinned: 0, already: true };
+    }
     const moved = kind === 'radial' ? radialLayout(input, links) : kind === 'force' ? forceLayout(input, links) : orthogonalLayout(input, links);
+    const arranged = { kind, mark: arrangementMark(input.map((n) => ({ ...n, ...(moved.get(n.id) ?? {}) })), links) };
     const changed = [...moved].filter(([id, at]) => {
       const n = chosen.find((c) => c.id === id)!;
       return n.position.x !== at.x || n.position.y !== at.y;
@@ -4633,7 +4647,7 @@ export const useStore = create<Store>((set, get) => ({
       // The sheet follows, as after Arrange by layer: left alone it only
       // ever grows, and stays the size of the widest arrangement tried,
       // which is then what Fit view shows and what is printed.
-      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
+      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes), arranged } });
     });
     return { moved: changed.length, scope, locked, pinned };
   },
