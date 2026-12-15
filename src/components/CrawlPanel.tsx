@@ -1046,12 +1046,7 @@ export function CrawlPanel({
         </select>
       </label>
       {transport !== 'ssh' && (
-        <p className="cv-help cv-transport-warning">
-          Telnet sends the username, the password and everything the device replies in clear
-          text, readable by anything on the path. Corelens will not fall back to it after a
-          password is <em>rejected</em> — the account exists and the credentials are wrong, and
-          sending them again unprotected would be worse than failing.
-        </p>
+        <p className="cv-help cv-transport-warning">{t('discover.telnetWarning')}</p>
       )}
 
       {/* Hop from one device to the next instead of connecting to
