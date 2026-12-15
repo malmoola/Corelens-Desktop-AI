@@ -4365,6 +4365,51 @@ async fn an_access_points_uplink_is_the_switchs_port_by_name_at_its_address() {
     );
 }
 
+/// What an LLDP neighbour runs is given apart from the description that
+/// said it, as its model is: the version where the description has one,
+/// nothing where it has none. On the device that heard it and among what
+/// was seen and not logged in to.
+#[tokio::test]
+async fn an_lldp_neighbours_version_is_what_it_runs_and_not_its_whole_description() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let switch = device(&result, "ARP-SW-A");
+    let heard = |name: &str| {
+        switch
+            .neighbors
+            .iter()
+            .find(|n| n.short_name == name)
+            .unwrap_or_else(|| panic!("{name}: {:?}", switch.neighbors))
+    };
+    let managed = heard("S000FAKESWITCH01");
+    assert_eq!(managed.platform.as_deref(), Some("FortiSwitch-224E"));
+    assert_eq!(
+        managed.version.as_deref(),
+        Some("v7.6.1,build1047,241217 (GA)")
+    );
+    // A description that is a model and nothing else names no version.
+    let edge = heard("EDGE-SW");
+    assert_eq!(edge.platform.as_deref(), Some("UBNT-USL8L"));
+    assert_eq!(edge.version, None);
+    // And it is still classed by what the description said.
+    assert_eq!(managed.class, corelens_discover::types::DeviceClass::Switch);
+    for n in &result.not_visited {
+        if n.discovered_by == corelens_discover::types::Protocol::Lldp {
+            assert!(
+                n.version
+                    .as_deref()
+                    .is_none_or(|v| !v.contains("FortiSwitch") && !v.contains("UBNT")),
+                "{}: {:?}",
+                n.short_name,
+                n.version
+            );
+        }
+    }
+    // An access point's own wired neighbour, relayed by its controller with
+    // a description cut off inside the word `Version`, has none either.
+    let lobby = device(&result, "LAB-AP-LOBBY");
+    assert_eq!(lobby.neighbors[0].version, None);
+}
+
 /// An access point its controller describes offers no login of its own.
 /// Dialled as well, and answering nothing there, it is one device the crawl
 /// knows and not also a device it failed to reach.

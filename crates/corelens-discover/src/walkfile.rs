@@ -785,6 +785,9 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
     } else {
         let mut d = crate::crawl::device_from_snmp(&address, 0, identity, topology, &arp, None);
         if let Some(d) = d.as_mut() {
+            d.neighbors
+                .iter_mut()
+                .for_each(crate::crawl::give_the_version_apart);
             if !addresses.is_empty() {
                 if !addresses.iter().any(|a| a.ip == address) {
                     addresses.insert(

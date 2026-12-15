@@ -1856,6 +1856,17 @@ pub async fn crawl_from(
         kinds.settle(n, "");
     }
     let mut pending: Vec<Neighbor> = pending_neighbors.into_values().collect();
+    // What a neighbour runs, apart from the description that said it. Done
+    // last: until here the description is what a neighbour was classed and
+    // its login chosen by.
+    for d in &mut result.devices {
+        d.neighbors.iter_mut().for_each(give_the_version_apart);
+        d.details
+            .managed
+            .iter_mut()
+            .for_each(give_the_version_apart);
+    }
+    pending.iter_mut().for_each(give_the_version_apart);
     fill_from_arp(
         &mut pending,
         |m| {
@@ -5044,6 +5055,21 @@ pub fn fill_from_arp(
         filled += 1;
     }
     filled
+}
+
+/// Leaves in a neighbour's `version` what it runs, where LLDP gave a
+/// whole system description there: the version
+/// [`crate::lldp::model_and_version`] reads in it, and nothing where the
+/// description names none. Its platform is already the model the same
+/// reading gave. Only what LLDP heard: a CDP neighbour's version is the
+/// banner CDP carries, and a controller's word for a version is one.
+pub(crate) fn give_the_version_apart(n: &mut Neighbor) {
+    if n.discovered_by != crate::types::Protocol::Lldp {
+        return;
+    }
+    if let Some(description) = n.version.take() {
+        n.version = crate::lldp::model_and_version(&description).1;
+    }
 }
 
 /// Whether two reports of one name can be one box: their chassis MACs
