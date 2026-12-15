@@ -535,7 +535,7 @@ async fn open_over_ssh<S: CollectorSession>(
     run.log.push(format!(
         "{first} agreed on none of the newer SSH algorithms{offers}; connecting again with the older ones offered after them"
     ));
-    let again = gated(
+    let mut again = gated(
         &options.login_gate,
         conn.open(
             session,
@@ -552,6 +552,13 @@ async fn open_over_ssh<S: CollectorSession>(
         ),
     )
     .await?;
+    // The first connection showed an SSH server there. A second one that
+    // failed before its own key exchange does not make it a device without
+    // SSH, and its login is never sent to telnet for it.
+    again
+        .extra
+        .entry("ssh_answered".to_string())
+        .or_insert(Value::Bool(true));
     note_algorithms(&again, first, run);
     // What it took to get past the algorithms is known for the device's
     // other sessions, of this run and of the next.
