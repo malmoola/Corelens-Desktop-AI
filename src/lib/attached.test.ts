@@ -364,6 +364,19 @@ describe('a crowd is a switch only on a switch port', () => {
     expect(chosen.every((c) => c.host === 'SW1')).toBe(true);
   });
 
+  it('puts nothing behind the next hop of a default route', () => {
+    // A layer-3 switch whose default route leaves by the port its LAN is
+    // also learned on: what is on that port is not behind the provider.
+    const wayOut = {
+      deviceId: '203.0.113.1', shortName: '203.0.113.1', addresses: [{ ip: '203.0.113.1', interface: null, isManagement: false }], localInterface: 'Gi0/24', remoteInterface: null,
+      platform: null, serial: null, capabilities: [], version: null, class: 'router', discoveredBy: 'defaultRoute', chassisId: null, vendor: null,
+    };
+    const devices = [{ ...host('SW1', some(4, 'Gi0/24')), neighbors: [wayOut] } as CrawledDevice];
+    const chosen = selectAttached(devices, {});
+    expect(chosen.map((c) => c.behind)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(inferredSwitches(chosen).map((s) => `${s.host} ${s.port}`)).toEqual(['SW1 Gi0/24']);
+  });
+
   it('lists no device the crawl knows, the firewall itself included, and nothing a firewall saw on no interface', () => {
     const devices = [
       firewall([
@@ -390,5 +403,102 @@ describe('a virtual-router address', () => {
     expect(virtualRouterOf('02:5e:00:00:00:01')).toBeNull();
     // The documentation block is the registry's too, and no protocol's.
     expect(virtualRouterOf('00:00:5e:00:53:01')).toBeNull();
+  });
+});
+
+describe('the place of a sighting is what the engine said it is', () => {
+  let next = 0;
+  const some = (n: number, port: string, over: Partial<AttachedDevice> = {}) =>
+    Array.from({ length: n }, () => {
+      next += 1;
+      return thing({ mac: `02:5e:00:00:30:${next.toString(16).padStart(2, '0')}`, port, portPopulation: n, address: `198.51.100.${next}`, ...over });
+    });
+  const managed = (name: string, ip: string, mac: string) => ({
+    deviceId: name, shortName: name, addresses: [{ ip, interface: null, isManagement: true }], localInterface: null, remoteInterface: null,
+    platform: null, serial: null, capabilities: [], version: null, class: 'access-point' as const, discoveredBy: 'controller' as const, chassisId: mac, vendor: null,
+  });
+
+  it('makes no switch of a crowd on an interface or a wireless network, whatever the device is taken for', () => {
+    // A firewall the classifier had no word for, and a count where the other engine sends none.
+    const devices = [
+      { ...host('EDGE-1', [...some(5, 'internal', { portKind: 'l3_interface' }), ...some(4, 'guest', { portKind: 'ssid' })]), class: 'unknown' } as CrawledDevice,
+    ];
+    const chosen = selectAttached(devices, {});
+    expect(chosen).toHaveLength(9);
+    expect(inferredSwitches(chosen)).toEqual([]);
+  });
+
+  it('makes one of a crowd a MAC table has on a port, on a firewall too', () => {
+    const devices = [{ ...host('FW9', some(4, 'port9', { portKind: 'switch_port' })), class: 'firewall' } as CrawledDevice];
+    expect(inferredSwitches(selectAttached(devices, {})).map((s) => `${s.host} ${s.port}`)).toEqual(['FW9 port9']);
+  });
+
+  it('still reads a switch port that is a VLAN interface or carries an address as no socket', () => {
+    const devices = [{
+      ...host('L3-SW', [...some(4, 'Vlan30', { portKind: 'switch_port' }), ...some(3, 'Te1/1/2', { portKind: 'switch_port' })]),
+      addresses: [{ ip: '192.0.2.3', interface: null, isManagement: true }, { ip: '192.0.2.226', interface: 'TenGigabitEthernet1/1/2', isManagement: false }],
+    } as CrawledDevice];
+    expect(inferredSwitches(selectAttached(devices, {}))).toEqual([]);
+  });
+
+  it('believes a switch port over an interface that has the same host alone', () => {
+    const mac = '02:5e:00:00:31:01';
+    const devices = [
+      { ...host('EDGE-1', [thing({ mac, port: 'internal', portKind: 'l3_interface', portPopulation: 1, hostname: 'till-3' })]), class: 'unknown' } as CrawledDevice,
+      host('SW1', [thing({ mac, port: 'Gi0/4', portKind: 'switch_port', portPopulation: 2, address: null })]),
+    ];
+    const [chosen] = selectAttached(devices, {});
+    expect(chosen!.host).toBe('SW1');
+    expect(chosen!.device).toMatchObject({ port: 'Gi0/4', hostname: 'till-3' });
+  });
+
+  it('puts a wireless client on the access point its controller names, not on the switch port it is heard through', () => {
+    const clients = some(4, 'staff', { portKind: 'ssid', portPopulation: 0, accessPoint: 'AP-YARD' });
+    const devices = [
+      { ...host('FW1', clients), address: '192.0.2.1', class: 'firewall', managed: [managed('AP-YARD', '192.0.2.31', '02:5e:00:00:32:01')] } as CrawledDevice,
+      // The switch learns the same clients on the port the access point is on, and heard no access point there.
+      { ...host('SW1', clients.map((c) => thing({ mac: c.mac, port: 'Gi0/2', portKind: 'switch_port', portPopulation: 4, address: null }))), address: '192.0.2.7' } as CrawledDevice,
+    ];
+    const chosen = selectAttached(devices, {});
+    expect(chosen).toHaveLength(4);
+    expect(chosen.map((c) => [c.host, c.device.port, c.behind?.host, c.place])).toEqual(Array(4).fill(['FW1', 'staff', 'AP-YARD', 'radio']));
+    expect(inferredSwitches(chosen)).toEqual([]);
+  });
+
+  it('leaves a client where it was seen when the name is no one access point of the run', () => {
+    const client = thing({ mac: '02:5e:00:00:33:01', port: 'staff', portKind: 'ssid', portPopulation: 0, accessPoint: 'AP' });
+    // Nobody of that name; and two boxes of that name.
+    const nobody = [{ ...host('FW1', [client]), class: 'firewall' } as CrawledDevice];
+    expect(selectAttached(nobody, {})[0]).toMatchObject({ host: 'FW1', place: 'interface' });
+    expect(selectAttached(nobody, {})[0]!.behind).toBeUndefined();
+    const two = [{ ...host('FW1', [client]), class: 'firewall', managed: [managed('AP', '192.0.2.31', '02:5e:00:00:32:01'), managed('AP', '192.0.2.32', '02:5e:00:00:32:02')] } as CrawledDevice];
+    expect(selectAttached(two, {})[0]!.behind).toBeUndefined();
+    // What it is a client of is kept for the page to place it by.
+    expect(selectAttached(two, {})[0]!.device.accessPoint).toBe('AP');
+  });
+});
+
+describe('only ports with one device on them', () => {
+  const onLan = (n: number, counted: boolean) =>
+    Array.from({ length: n }, (_, i) => thing({ mac: `02:5e:00:00:4${counted ? 1 : 0}:${(i + 1).toString(16).padStart(2, '0')}`, port: 'lan', portKind: 'l3_interface', portPopulation: counted ? n : 0, address: `198.51.100.${i + 1}` }));
+  const firewall = (name: string, attached: AttachedDevice[]) => ({ ...host(name, attached), class: 'firewall' }) as CrawledDevice;
+
+  it('means the same for an interface whichever engine listed what is on it', () => {
+    // One engine sends no count for an interface, the other the size of the network on it.
+    const classic = selectAttached([firewall('FW1', onLan(3, false))], { maxPerPort: 1 });
+    const collected = selectAttached([firewall('FW1', onLan(3, true))], { maxPerPort: 1 });
+    expect(classic).toHaveLength(3);
+    expect(collected).toHaveLength(3);
+  });
+
+  it('judges a switch port by its count, and nothing else by one', () => {
+    expect(matchesFilter(thing({ portKind: 'switch_port', portPopulation: 6 }), { maxPerPort: 1 })).toBe(false);
+    expect(matchesFilter(thing({ portKind: 'l3_interface', portPopulation: 30 }), { maxPerPort: 1 })).toBe(true);
+    expect(matchesFilter(thing({ portKind: 'ssid', portPopulation: 12 }), { maxPerPort: 1 })).toBe(true);
+    // A result kept from before the engines said: the page's own reading of the place decides.
+    expect(matchesFilter(thing({ portPopulation: 30 }), { maxPerPort: 1 }, 'interface')).toBe(true);
+    expect(matchesFilter(thing({ portPopulation: 30 }), { maxPerPort: 1 }, 'port')).toBe(false);
+    const sw = host('SW1', Array.from({ length: 3 }, (_, i) => thing({ mac: `02:5e:00:00:42:0${i}`, port: 'Gi0/9', portPopulation: 3 })));
+    expect(selectAttached([sw], { maxPerPort: 1 })).toEqual([]);
   });
 });
