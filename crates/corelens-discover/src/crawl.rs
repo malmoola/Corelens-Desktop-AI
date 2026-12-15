@@ -1201,15 +1201,20 @@ pub async fn crawl_from(
         }
 
         let joined = tokio::select! {
+            // Stop is looked at first: a run that was stopped as a visit
+            // ended takes the one way out of here every time.
+            biased;
             _ = cancel.cancelled() => {
                 // Stop now, not after the slowest device: nothing half-read
                 // from a login that was cut off is reported. What a visit
-                // had already settled is kept: a login that had failed is a
-                // failure, and a device SNMP had identified is that device,
-                // with the tables read by then.
+                // had already settled is kept: a device whose reading had
+                // finished is that device, whole; a login that had failed
+                // is a failure; and a device SNMP had identified is that
+                // device, with the tables read by then.
                 running.abort_all();
                 let mut kept: Vec<(usize, Option<CrawledDevice>, Option<CrawlFailure>)> =
                     Vec::new();
+                let mut read: Vec<(usize, Box<Visit>)> = Vec::new();
                 // The visits end at their next step; one that had finished
                 // hands over what it finished with.
                 let _ = tokio::time::timeout(Duration::from_secs(1), async {
@@ -1223,11 +1228,76 @@ pub async fn crawl_from(
                             Outcome::Snmp { device, failure } => {
                                 kept.push((index, Some(*device), Some(failure)))
                             }
-                            Outcome::Visited(_) => {}
+                            Outcome::Visited(visit) => read.push((index, visit)),
                         }
                     }
                 })
                 .await;
+                // A device read to the end before the visits were ended:
+                // on the result as it would have been a moment earlier,
+                // with the devices it described and what it heard. Nothing
+                // it names is followed.
+                read.sort_by_key(|(index, _)| *index);
+                for (index, visit) in read {
+                    let visit = *visit;
+                    if !reached.insert(
+                        &visit.device.hostname,
+                        visit.device.serial.as_deref(),
+                        own_addresses(&visit.device),
+                    ) {
+                        continue;
+                    }
+                    crate::say!(
+                        crate::debuglog::Area::Crawl,
+                        "{}: the run was stopped as its reading finished; kept as {}, {} neighbour(s)",
+                        visit.device.address,
+                        visit.device.hostname,
+                        visit.neighbors.len(),
+                    );
+                    let own = visit.device.neighbors.len() + visit.device.details.managed.len();
+                    for through in visit.neighbors.iter().skip(own) {
+                        heard_through.push((visit.device.hostname.clone(), through.clone()));
+                    }
+                    for neighbor in &visit.neighbors {
+                        let key = pending_key(&pending_neighbors, neighbor);
+                        pending_neighbors
+                            .entry(key)
+                            .or_insert_with(|| neighbor.clone());
+                    }
+                    for (mac, ips) in &visit.arp {
+                        let known = arp_book.entry(mac.clone()).or_default();
+                        for ip in ips {
+                            if !known.contains(ip) {
+                                known.push(*ip);
+                            }
+                        }
+                    }
+                    let _ = events
+                        .send(CrawlEvent::Reached(Box::new(visit.device.clone())))
+                        .await;
+                    order_of.insert(visit.device.hostname.clone(), index);
+                    result.devices.push(visit.device);
+                    for reported in visit.reported {
+                        if !reached.insert(
+                            &reported.hostname,
+                            reported.serial.as_deref(),
+                            own_addresses(&reported),
+                        ) {
+                            continue;
+                        }
+                        for neighbor in &reported.neighbors {
+                            let key = pending_key(&pending_neighbors, neighbor);
+                            pending_neighbors
+                                .entry(key)
+                                .or_insert_with(|| neighbor.clone());
+                        }
+                        let _ = events
+                            .send(CrawlEvent::Reached(Box::new(reported.clone())))
+                            .await;
+                        order_of.insert(reported.hostname.clone(), index);
+                        result.devices.push(reported);
+                    }
+                }
                 for (index, visit) in in_flight.drain() {
                     let held = visit
                         .held

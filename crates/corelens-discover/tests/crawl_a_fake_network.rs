@@ -2159,6 +2159,85 @@ async fn cancelling_stops_visits_in_progress() {
     );
 }
 
+/// A device read to the end as the run is stopped is on the result: Stop
+/// ends the visits still under way, and a visit that had finished by then
+/// is not one of them.
+///
+/// The run is held where it announces the second address, by an event
+/// channel nothing is taking from, until the first device has been read;
+/// then it is stopped and let go, so the stop and the finished visit are
+/// both waiting when it looks.
+#[tokio::test]
+async fn a_device_read_to_the_end_as_the_run_is_stopped_is_kept() {
+    let net = Network::on(&["127.0.0.2"], &["127.0.0.9"]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "READ-AS-STOPPED".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: "10.255.0.7".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut o = options(port);
+    o.concurrency = 2;
+    o.retries = 0;
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let seeds = ["127.0.0.2".to_string(), "127.0.0.9".to_string()];
+    let run = corelens_discover::crawl::crawl_from(&seeds, creds(), o, store, tx, cancel);
+    let hold_and_stop = async move {
+        // Taken up to the second address being announced as waiting. The
+        // first is then dispatched, and the run waits to say it is
+        // visiting the second.
+        loop {
+            match rx
+                .recv()
+                .await
+                .expect("the run ended before both were queued")
+            {
+                CrawlEvent::Queued { address, .. } if address == "127.0.0.9" => break,
+                _ => {}
+            }
+        }
+        // Read to the end: it has been asked something, and nothing more
+        // for a second.
+        let mut asked = 0;
+        let mut quiet = 0;
+        while asked == 0 || quiet < 20 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let now = asked_of(port, "READ-AS-STOPPED").len();
+            quiet = if now == asked { quiet + 1 } else { 0 };
+            asked = now;
+        }
+        stop.cancel();
+        while rx.recv().await.is_some() {}
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(run, hold_and_stop)
+    })
+    .await
+    .expect("the run did not end");
+    assert!(result.cancelled);
+    assert_eq!(
+        result
+            .devices
+            .iter()
+            .map(|d| d.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["READ-AS-STOPPED"],
+        "the device that had been read to the end"
+    );
+}
+
 /// The debug log has to answer the question a crawl that "missed"
 /// something always raises: did it not see the device, or see it and decline?
 /// The first real log could not say — one device, then a ninety-second gap.
