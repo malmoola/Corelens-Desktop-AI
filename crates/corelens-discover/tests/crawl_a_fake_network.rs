@@ -4147,6 +4147,77 @@ async fn a_wireless_client_of_a_fortigate_names_its_access_point() {
     assert!(sent("025e00000031").get("accessPoint").is_none());
 }
 
+/// Everything a FortiGate manages is listed as managed by it: its switch
+/// and each of its access points, the one whose wired port names a switch
+/// this run logged in to and the one whose does not. None of them is a
+/// cable from the FortiGate; each access point keeps the cable its own
+/// port reported, and none is offered a login because it is on the list.
+#[tokio::test]
+async fn everything_a_fortigate_manages_is_listed_as_managed_with_a_cable_known_or_not() {
+    use corelens_discover::types::{DeviceClass, Protocol};
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let managed = &fgt.details.managed;
+    assert_eq!(
+        managed
+            .iter()
+            .map(|m| (m.short_name.as_str(), m.discovered_by, m.class))
+            .collect::<Vec<_>>(),
+        [
+            ("S000FAKESWITCH01", Protocol::FortiLink, DeviceClass::Switch),
+            (
+                "LAB-AP-LOBBY",
+                Protocol::Controller,
+                DeviceClass::AccessPoint
+            ),
+            (
+                "LAB-AP-YARD",
+                Protocol::Controller,
+                DeviceClass::AccessPoint
+            ),
+        ],
+        "{managed:?}"
+    );
+    for m in managed {
+        assert_eq!(
+            (m.local_interface.as_deref(), m.remote_interface.as_deref()),
+            (None, None),
+            "{}: a relation names no port",
+            m.short_name
+        );
+        assert!(
+            !fgt.neighbors.iter().any(|n| n.short_name == m.short_name),
+            "{} is no cable of the firewall's: {:?}",
+            m.short_name,
+            fgt.neighbors
+        );
+    }
+    // The controller's own word for each access point.
+    let lobby = &managed[1];
+    assert_eq!(lobby.addresses[0].ip, "192.0.2.41");
+    assert_eq!(lobby.chassis_id.as_deref(), Some("02:5e:00:00:00:41"));
+    assert_eq!(lobby.serial.as_deref(), Some("FP231FFAKE00001"));
+    assert_eq!(lobby.platform.as_deref(), Some("FP231F"));
+    // Each keeps the cable its own wired port reported.
+    assert_eq!(
+        device(&result, "LAB-AP-LOBBY").neighbors[0].short_name,
+        "ARP-SW-A"
+    );
+    assert_eq!(
+        device(&result, "LAB-AP-YARD").neighbors[0].short_name,
+        "EDGE-SW"
+    );
+    // A device the run knows is not also one it only saw.
+    assert!(
+        !result
+            .not_visited
+            .iter()
+            .any(|n| n.short_name.starts_with("LAB-AP-")),
+        "{:?}",
+        result.not_visited
+    );
+}
+
 /// A FortiGate manages its switch over the network, whatever the switch is
 /// plugged into. It says so; it is not a cable. The cable is the one the
 /// switch that hears it reports, with both ports.
@@ -4166,7 +4237,13 @@ async fn a_switch_a_fortigate_manages_is_managed_by_it_and_not_cabled_to_it() {
         .as_array()
         .map(|m| m.iter().filter_map(|n| n["shortName"].as_str()).collect())
         .unwrap_or_default();
-    assert_eq!(managed, ["S000FAKESWITCH01"], "{}", said["managed"]);
+    // The switch first, then the access points it manages as well.
+    assert_eq!(
+        managed,
+        ["S000FAKESWITCH01", "LAB-AP-LOBBY", "LAB-AP-YARD"],
+        "{}",
+        said["managed"]
+    );
     assert_eq!(said["managed"][0]["discoveredBy"], "fortiLink");
     // The one cable to it.
     let cables: Vec<(&str, Option<&str>, Option<&str>)> = result

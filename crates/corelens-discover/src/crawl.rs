@@ -296,11 +296,12 @@ pub struct DeviceDetails {
     /// it is. Filled from a collection's P2 graph; a crawl leaves it empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ha: Option<HaMembership>,
-    /// Devices this one administers over the network — a FortiGate's
-    /// FortiLink switches, a wireless controller's access points — where
-    /// nothing it said names a port at either end. A relation, not a
-    /// cable: the device may be plugged in anywhere. One whose ports are
-    /// known is among `neighbors` instead.
+    /// Devices this one administers over the network: a FortiGate's
+    /// FortiLink switches and access points, a wireless controller's
+    /// access points. Every one it manages is listed, whether or not a
+    /// cable to it is known as well. A relation, not a cable: the device
+    /// may be plugged in anywhere, and where it is plugged in is said by
+    /// a neighbour entry, its own or another device's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub managed: Vec<Neighbor>,
     /// Every next hop of the default route, each with the interface the
@@ -882,7 +883,7 @@ fn gateway_decision<'a>(
 
 /// Whether a default route's next hop is a provider's router: a public
 /// address that was not given as a seed.
-fn is_the_providers(hop: &str, seeds: &[String]) -> bool {
+pub fn is_the_providers(hop: &str, seeds: &[String]) -> bool {
     crate::filter::is_public_ip(hop) && !seeds.iter().any(|s| s.trim() == hop)
 }
 
@@ -1542,6 +1543,17 @@ pub async fn crawl_from(
                     pending_neighbors
                         .entry(key)
                         .or_insert_with(|| neighbor.clone());
+                    // What this device described in full is on the result
+                    // already, as its controller's word: it takes no login
+                    // of its own, and its place in the controller's list is
+                    // no reason to offer it one.
+                    if visit
+                        .reported
+                        .iter()
+                        .any(|described| described.hostname == neighbor.short_name)
+                    {
+                        continue;
+                    }
                     if let Some(next) = next_to_follow(
                         neighbor,
                         &visit.device.hostname,
@@ -3139,13 +3151,8 @@ async fn visit(
                 .unwrap_or_default(),
         );
         merge_endpoint_lists(&mut endpoints, leases);
-        let mut forti_neighbors =
+        let forti_neighbors =
             crate::fortios::merge_lldp(crate::fortios::parse_lldp_summary(&neighbours), detail);
-        for m in managed {
-            if !forti_neighbors.iter().any(|n| n.device_id == m.device_id) {
-                forti_neighbors.push(m);
-            }
-        }
         // A FortiSwitch's own ports and VLANs. Until this it arrived
         // on the diagram with neither, because `read_details` skips FortiOS
         // entirely and these two commands are not in its vocabulary. Asked
@@ -3180,6 +3187,7 @@ async fn visit(
         Some(FortiFacts {
             addresses: crate::fortios::parse_system_interface(&ifaces),
             neighbors: forti_neighbors,
+            managed,
             arp: forti_arp,
             arp_all: crate::arp::parse_arp_table_all(&arp_text),
             endpoints,
@@ -3497,10 +3505,24 @@ async fn visit(
                 .is_some_and(|name| same_first_label(name, &hostname)))
     });
 
-    // A device this one administers with no port named at either end is a
-    // relation, kept apart from the cables.
-    let (managed, neighbors): (Vec<Neighbor>, Vec<Neighbor>) =
+    // A device this one administers is a relation, kept apart from the
+    // cables and listed whatever else is known of it: a wireless
+    // controller's access points, and a FortiGate's managed switches and
+    // access points, with a cable of their own known or without.
+    let (mut managed, neighbors): (Vec<Neighbor>, Vec<Neighbor>) =
         neighbors.into_iter().partition(is_managed_without_a_port);
+    if let Some(f) = &forti {
+        for m in f
+            .managed
+            .iter()
+            .cloned()
+            .chain(managed_access_points(&f.access_points))
+        {
+            if !managed.iter().any(|known| known.device_id == m.device_id) {
+                managed.push(m);
+            }
+        }
+    }
     details.managed = managed.clone();
 
     let reported = forti
@@ -3690,7 +3712,7 @@ fn same_first_label(a: &str, b: &str) -> bool {
 /// end: a FortiGate's managed switch, a wireless controller's access
 /// point. That it exists and whose it is are certain; nothing says what it
 /// is plugged into, so it is not a cable from the controller.
-fn is_managed_without_a_port(n: &Neighbor) -> bool {
+pub fn is_managed_without_a_port(n: &Neighbor) -> bool {
     matches!(
         n.discovered_by,
         crate::types::Protocol::FortiLink | crate::types::Protocol::Controller
@@ -4352,6 +4374,8 @@ fn is_fortiswitch(status: &crate::fortios::SystemStatus) -> bool {
 
 /// What a FortiOS device answered, once it has been asked in its own language.
 struct FortiFacts {
+    /// The switches it manages over FortiLink, from its configuration.
+    managed: Vec<Neighbor>,
     status: crate::fortios::SystemStatus,
     addresses: Vec<DeviceAddress>,
     neighbors: Vec<Neighbor>,
@@ -4495,6 +4519,56 @@ fn reported_access_points(
                     ),
                 ]),
             })
+        })
+        .collect()
+}
+
+/// A MAC of twelve hexadecimal digits as six pairs with colons, the form
+/// a chassis id is written in.
+fn mac_with_colons(hex: &str) -> String {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| String::from_utf8_lossy(pair).into_owned())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// The access points a FortiGate manages, as the relation each is: named
+/// by its controller, with no port at either end. Every one the controller
+/// lists, whether or not its own wired port names what it is plugged into
+/// and whether or not it gave an address: the cable is the access point's
+/// own neighbour, and the relation is the controller's to state.
+fn managed_access_points(aps: &[crate::fortios::AccessPoint]) -> Vec<Neighbor> {
+    aps.iter()
+        .map(|ap| Neighbor {
+            device_id: ap.name.clone(),
+            short_name: ap.name.clone(),
+            addresses: ap
+                .address
+                .as_deref()
+                .map(DeviceAddress::management)
+                .into_iter()
+                .collect(),
+            local_interface: None,
+            remote_interface: None,
+            platform: ap
+                .software_version
+                .as_deref()
+                .and_then(|v| v.split('-').next())
+                .map(str::to_string),
+            capabilities: Vec::new(),
+            version: ap.software_version.clone(),
+            class: DeviceClass::AccessPoint,
+            discovered_by: crate::types::Protocol::Controller,
+            serial: ap.serial.clone(),
+            chassis_id: ap.mac.as_deref().map(mac_with_colons),
+            peer_mac: None,
+            address_source: None,
+            vendor: ap
+                .mac
+                .as_deref()
+                .and_then(crate::oui::vendor)
+                .map(str::to_string),
         })
         .collect()
 }
@@ -5640,6 +5714,54 @@ mod tests {
         let mut same = bridge("EDGE-SW", "Gi0/1", "0200.5e10.0001");
         same.addresses = vec![DeviceAddress::management("192.0.2.9")];
         assert!(sort_heard(vec![named], vec![same]).beyond.is_empty());
+    }
+
+    /// Every access point a FortiGate lists is one it manages: the one
+    /// whose wired port names nothing and the one that gave no address as
+    /// much as the rest. A relation with no port at either end.
+    #[test]
+    fn every_access_point_a_controller_lists_is_managed_by_it() {
+        let listed = crate::fortios::parse_wtp_status(
+            "WTP: LAB-AP-YARD  0-192.0.2.43:5246\n    wtp-id           : FP231FFAKE00003\n    software-version : FP231F-v7.4.6-build0771\n    local-ip-addr   : 192.0.2.43\n    board-mac        : 02:5e:00:00:00:43\n    connection-state : Connected\n  LLDP               : enabled (total 0)\n  SNMP               : disabled\nWTP: LAB-AP-SPARE  0-0.0.0.0:0\n    wtp-id           : FP231FFAKE00004\n    software-version : \n    local-ip-addr   : \n    board-mac        : 02:5e:00:00:00:45\n    connection-state : Disconnected\n",
+        );
+        assert!(listed.iter().all(|ap| ap.uplink.is_none()));
+        let managed = managed_access_points(&listed);
+        assert_eq!(
+            managed
+                .iter()
+                .map(|m| (
+                    m.short_name.as_str(),
+                    m.address(),
+                    m.chassis_id.as_deref(),
+                    m.serial.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "LAB-AP-YARD",
+                    Some("192.0.2.43"),
+                    Some("02:5e:00:00:00:43"),
+                    Some("FP231FFAKE00003")
+                ),
+                (
+                    "LAB-AP-SPARE",
+                    None,
+                    Some("02:5e:00:00:00:45"),
+                    Some("FP231FFAKE00004")
+                ),
+            ]
+        );
+        for m in &managed {
+            assert!(is_managed_without_a_port(m), "{m:?}");
+            assert_eq!(m.class, DeviceClass::AccessPoint);
+            assert_eq!(m.discovered_by, Protocol::Controller);
+            // Its MAC is one an ARP table can be searched by.
+            assert!(m
+                .chassis_id
+                .as_deref()
+                .and_then(crate::arp::normalise_mac)
+                .is_some());
+        }
     }
 
     /// A relation a controller states with no port at either end is not a
