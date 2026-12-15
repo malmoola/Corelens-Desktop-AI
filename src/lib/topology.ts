@@ -41,6 +41,7 @@ import {
   type InferredSwitch,
 } from './attached';
 import { readInPart } from './incomplete';
+import { devicesWithACable } from './managedLine';
 import { defaultNextHops, isWayOut, namedBy } from './neighbourKinds';
 import { t } from '../i18n';
 
@@ -1897,26 +1898,26 @@ export function buildTopology(
   }
 
   // Who administers whom, as a line of its own kind: thin and dashed, in the
-  // look a management link has, with no port at either end. Not drawn where
-  // a cable between the two is known, on the page or in this crawl; the
-  // device still says who manages it.
+  // look a management link has, with no port at either end. A controller
+  // lists every device it manages, cabled or not, so the line is drawn only
+  // to a managed device no cable reaches, on the page or in this crawl;
+  // the device says who manages it either way.
   {
-    const cabled = new Set<string>();
     const drawnRelations = new Set<string>();
     for (const e of opts.existingEdges ?? []) {
-      const d = (e.data ?? {}) as LinkData;
-      if (d.relation === 'managed') drawnRelations.add(pairOf(e.source, e.target));
-      else if (!d.layer3 && !d.overlay && !d.relation && d.kind !== 'leader') cabled.add(pairOf(e.source, e.target));
+      if (((e.data ?? {}) as LinkData).relation === 'managed') drawnRelations.add(pairOf(e.source, e.target));
     }
-    for (const e of [...edges, ...edgesFromAttached]) {
-      if (!(e.data as Partial<LinkData>).relation) cabled.add(pairOf(e.source, e.target));
-    }
+    const newById = new Map(nodes.map((n) => [n.id, n]));
+    const cabled = devicesWithACable(
+      [...(opts.existingEdges ?? []), ...edges, ...edgesFromAttached],
+      (id) => tagsOf(newById.get(id) ?? existingById.get(id)).includes('attached'),
+    );
     for (const r of relations.values()) {
       const source = endpointFor(r.by, '');
       const target = endpointFor(r.of, '');
       if (!source || !target || source === target) continue;
       const pair = pairOf(source, target);
-      if (cabled.has(pair)) continue;
+      if (cabled.has(target)) continue;
       seenLinks.add([`${source}/`, `${target}/`].sort().join('::'));
       if (drawnRelations.has(pair)) continue;
       drawnRelations.add(pair);

@@ -1172,12 +1172,16 @@ seed: see *The way out is not logged in to* above.
 route that nothing could log in to is its **way out**: it is listed unticked
 as *The way out*, and when you tick it, it is drawn as a cloud above the
 device with an arrow pointing at it and a carrier-circuit line. A switch or
-an access point a firewall or a controller administers over the network,
-where neither named a port, is joined to it by a thin dashed **Managed**
-line in the look of a management link, and its Status tab says **Managed
-by**. Neither counts as a cable: not in the findings, not when a crawl is
-compared with the diagram, and not under *Plugged into*. Once a cable
-between the two is known, the review offers the Managed line for removal.
+an access point a firewall or a controller administers over the network
+always says so on its Status tab, under **Managed by**, under either
+engine and whether or not a cable to it is known. Where no cable reaches
+it from anything on the page, it is also joined to its controller by a thin
+dashed **Managed** line in the look of a management link, so it does not
+stand alone; hosts hanging off it are not such a cable. Neither counts as a
+cable: not in the findings, not when a crawl is compared with the diagram,
+and not under *Plugged into*. Once a cable to the managed device is known,
+from its controller or from any other device, the review offers the Managed
+line for removal.
 **Infrastructure only** never ticks the way out, though it is classed a
 router: it is a provider's address, not a device to log in to. Tick it by
 hand, or with **Select all**. The collector hands both over the same way,

@@ -748,7 +748,7 @@ export const en = {
   'reconcile.link.tunnel': 'A tunnel, not a cable',
   'reconcile.link.managed': 'Managed over the network; no cable between the two is known',
   'reconcile.link.wayOut': 'The way out: the next hop of a default route, not a cable a protocol showed',
-  'reconcile.link.managedSuperseded': 'A cable between the two is known now; the management line says nothing a cable does not',
+  'reconcile.link.managedSuperseded': 'A cable to the managed device is known now, so the page shows how it joins the network; who manages it stays on its Status tab',
   'reconcile.field.managedBy': 'Managed by',
   'reconcile.readInFull': 'Read in full this time',
   'reconcile.locationTitle': '{name}: its location as its rack',

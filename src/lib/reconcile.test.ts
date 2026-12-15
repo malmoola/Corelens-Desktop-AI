@@ -217,8 +217,23 @@ describe('what a link added by a crawl is said to be', () => {
     const changes = run(page, cabled);
     const removal = changes.filter((c) => c.kind === 'removed');
     expect(removal.map((c) => [c.subject, c.title, c.accept, c.removeEdgeIds])).toEqual([['link', 'FW1 – FSW-1', false, [page.edges[0]!.id]]]);
-    expect(removal[0]!.details).toEqual(['A cable between the two is known now; the management line says nothing a cable does not']);
+    expect(removal[0]!.details).toEqual(['A cable to the managed device is known now, so the page shows how it joins the network; who manages it stays on its Status tab']);
     // Unchanged, nothing is offered.
     expect(run(page, [dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })])).toEqual([]);
+  });
+
+  it('offers a management line for removal once the managed device has a cable to anything', () => {
+    const page = first([dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 }), dev('SW1', '192.0.2.7', [], { hops: 1 })]);
+    expect(page.edges.map((e) => (e.data as { relation?: string }).relation)).toEqual(['managed']);
+    // Another switch now hears the managed one on a port: the firewall still
+    // names no port for it, and the page shows how it joins the network.
+    const changes = run(page, [
+      dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', '192.0.2.8', [], { hops: 1 }),
+      dev('SW1', '192.0.2.7', [nb('FSW-1', 'Gi0/3', 'port23', '192.0.2.8')], { hops: 1 }),
+    ]);
+    const removal = changes.filter((c) => c.kind === 'removed');
+    expect(removal.map((c) => [c.subject, c.title, c.accept, c.removeEdgeIds])).toEqual([['link', 'FW1 – FSW-1', false, [page.edges[0]!.id]]]);
+    expect(removal[0]!.details).toEqual(['A cable to the managed device is known now, so the page shows how it joins the network; who manages it stays on its Status tab']);
   });
 });
