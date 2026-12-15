@@ -47,6 +47,7 @@ import {
   jumpPointsOf,
   rankOf,
   registerPath,
+  subscribeJumps,
   subscribePaths,
 } from './pathRegistry';
 import { setTraced, tracedEdge } from './traced';
@@ -832,7 +833,8 @@ function LiveEdgeInner(props: EdgeProps) {
   const hopRadius = Math.max(5, (data.width ?? 2) * 2.6);
   // This link's own crossings, as of the settled register: it re-renders when
   // they change, not whenever some other link's path does.
-  const hops = useSyncExternalStore(hopping ? subscribePaths : noSubscribe, () => (hopping ? jumpPointsOf(id, hopRadius * 2) : NO_HOPS));
+  const hopsChanged = useCallback((told: () => void) => subscribeJumps(id, told), [id]);
+  const hops = useSyncExternalStore(hopping ? hopsChanged : noSubscribe, () => (hopping ? jumpPointsOf(id, hopRadius * 2) : NO_HOPS));
   const drawnPath = useMemo(() => {
     if (wps.length > 0 || wpDrag) return livePath;
     if (hops.length === 0) return edgePath;
