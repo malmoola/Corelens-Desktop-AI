@@ -1176,32 +1176,35 @@ impl Device {
 
         // Turn paging off. Failure is not fatal — some accounts cannot set it —
         // because strip_paging can still clean up after it.
-        //
-        // Two spellings, because this runs before anything has said
-        // what the platform is. `terminal length 0` is rejected by
-        // ArubaOS-Switch, which wants `no page`, and a debug log
-        // showed the cost: every long capture on that switch was paged and
-        // answered a screen at a time. Sending the second only when the first
-        // was refused keeps a Cisco from being asked twice.
-        let paging = device.run("terminal length 0").await;
-        let refused =
-            crate::cli::command_was_rejected(paging.as_deref().unwrap_or_default()).is_some();
-        device.sent_at_login.push((
-            "terminal length 0".into(),
-            paging.map_err(|e| e.to_string()),
-        ));
-        if refused {
-            crate::say!(
-                crate::debuglog::Area::Ssh,
-                "{host}: `terminal length 0` was refused; trying `no page`",
-            );
-            let no_page = device.run("no page").await;
-            device
-                .sent_at_login
-                .push(("no page".into(), no_page.map_err(|e| e.to_string())));
-        }
+        device.sent_at_login = device.turn_paging_off().await;
 
         Ok(device)
+    }
+
+    /// Sends what turns paging off, one command at a time for as long as
+    /// [`next_paging_command`] names one, and gives back each with its
+    /// reply or why there was none.
+    async fn turn_paging_off(&mut self) -> Vec<(String, Result<String, String>)> {
+        let mut sent: Vec<(String, Result<String, String>)> = Vec::new();
+        while let Some(command) = next_paging_command(&self.prompt, &sent) {
+            if let Some((refused, _)) = sent.last() {
+                crate::say!(
+                    crate::debuglog::Area::Ssh,
+                    "{}: `{refused}` was refused; trying `{command}`",
+                    self.host,
+                );
+            }
+            let reply = self.run(command).await;
+            sent.push((command.to_string(), reply.map_err(|e| e.to_string())));
+        }
+        if sent.is_empty() {
+            crate::say!(
+                crate::debuglog::Area::Ssh,
+                "{}: the prompt is FortiOS's, which has no command to turn paging off; each page is answered instead",
+                self.host,
+            );
+        }
+        sent
     }
 
     /// What the login sent on its own once logged in (paging turned off),
@@ -1754,11 +1757,8 @@ impl Device {
     ) -> Result<(), SshError> {
         self.hop_into(dialect, user, address, password, progress)
             .await?;
-        // Paging off on the device we landed on, both spellings.
-        let paging = self.run("terminal length 0").await.unwrap_or_default();
-        if crate::cli::command_was_rejected(&paging).is_some() {
-            let _ = self.run("no page").await;
-        }
+        // Paging off on the device we landed on, as a login does it.
+        self.turn_paging_off().await;
         Ok(())
     }
 
@@ -1897,15 +1897,16 @@ impl Device {
 
     /// What the device says it is: the first answer to one of the version
     /// commands that identifies a platform, or nothing when none does.
+    ///
+    /// The spellings are asked as [`crate::dialect::VersionProbe`] orders
+    /// them, so a Unix shell that has said it has no such program is asked
+    /// only the ones a shell runs.
     pub async fn banner(&mut self) -> Option<String> {
-        for command in crate::dialect::VERSION_COMMANDS {
-            if let Ok(output) = self.run(command).await {
-                if crate::dialect::identifies(&output) {
-                    return Some(output);
-                }
-            }
+        let mut probe = crate::dialect::VersionProbe::new();
+        while let Some(command) = probe.next_command() {
+            probe.answered(self.run(command).await.unwrap_or_default());
         }
-        None
+        Some(probe.into_banner()).filter(|banner| !banner.is_empty())
     }
 
     /// This session, handed over as it stands to somebody at a keyboard:
@@ -2993,8 +2994,90 @@ pub async fn open_shell_first_accepted(
     }))
 }
 
+/// The next command to send at login to turn paging off, or `None` when
+/// there is nothing (more) to send. `prompt` is the one the device drew,
+/// `sent` what has been sent for this so far, each with its reply.
+///
+/// This runs before anything has said what the platform is, so there are
+/// two spellings: `terminal length 0`, and `no page` when that was refused,
+/// which is what ArubaOS-Switch wants. Without it every long capture on
+/// that switch was paged and answered a screen at a time. Sending the
+/// second only when the first was refused keeps a Cisco from being asked
+/// twice.
+///
+/// Two kinds of device have neither and are not sent them, since each is
+/// a refused command in the device's own log on every login:
+/// - FortiOS, known by its prompt before anything is sent. Its paging is
+///   a saved setting a reading session leaves alone; each page is answered.
+/// - A Unix shell, known once it answers the first that it has no such
+///   program. It does not page, and has no `no page` either.
+fn next_paging_command(
+    prompt: &crate::cli::Prompt,
+    sent: &[(String, Result<String, String>)],
+) -> Option<&'static str> {
+    if crate::cli::is_fortios_prompt(prompt) {
+        return None;
+    }
+    match sent {
+        [] => Some("terminal length 0"),
+        [(_, Ok(reply))]
+            if crate::cli::command_was_rejected(reply).is_some()
+                && crate::cli::shell_without_the_program(reply).is_none() =>
+        {
+            Some("no page")
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// What turns paging off is sent where a device may have it: never to
+    /// a FortiOS prompt, the second spelling only after the first was
+    /// refused, and not to a Unix shell that said it has no such program.
+    #[test]
+    fn paging_commands_are_sent_only_where_a_device_may_have_them() {
+        let prompt = |text: &str| crate::cli::Prompt {
+            text: text.to_string(),
+            hostname: text.trim_end_matches(['#', '>', '$', ' ']).to_string(),
+            enabled: true,
+        };
+        let sent = |reply: &str| vec![("terminal length 0".to_string(), Ok(reply.to_string()))];
+        let next = super::next_paging_command;
+        // A FortiGate and a FortiSwitch, with and without a VDOM in the prompt.
+        for forti in ["FGT-LAB # ", "FGT-LAB (root) # ", "FSW-LAB $ "] {
+            assert_eq!(next(&prompt(forti), &[]), None, "{forti}");
+        }
+        let ios = prompt("SW-LAB#");
+        assert_eq!(next(&ios, &[]), Some("terminal length 0"));
+        // Accepted: nothing more.
+        assert_eq!(next(&ios, &sent("")), None);
+        // Refused by a switch that spells it the other way.
+        let refused = "% Invalid input detected at '^' marker.";
+        assert_eq!(next(&ios, &sent(refused)), Some("no page"));
+        // A shell with no such program has no `no page` either.
+        for shell in [
+            "-ash: terminal: not found",
+            "-sh: terminal: not found",
+            "bash: terminal: command not found",
+        ] {
+            assert!(crate::cli::command_was_rejected(shell).is_some(), "{shell}");
+            assert_eq!(next(&prompt("SW-LAB#"), &sent(shell)), None, "{shell}");
+        }
+        // The first could not be sent at all: the second is not tried.
+        let failed = vec![(
+            "terminal length 0".to_string(),
+            Err("timed out".to_string()),
+        )];
+        assert_eq!(next(&ios, &failed), None);
+        // Both sent: nothing more, whatever the second said.
+        let both = vec![
+            ("terminal length 0".to_string(), Ok(refused.to_string())),
+            ("no page".to_string(), Ok(refused.to_string())),
+        ];
+        assert_eq!(next(&ios, &both), None);
+    }
+
     /// The login a host accepted last time goes ahead of the others, behind
     /// the logins named for that device itself; one that is not among those
     /// offered is not added; the rest keep their order.

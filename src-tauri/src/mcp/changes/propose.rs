@@ -336,14 +336,13 @@ pub(super) async fn open_session_as<'h>(
         secrets: rec.secrets.clone(),
     };
     let mut dev = Wire::new(dev, device.label(), &address, trail);
-    let mut version = String::new();
-    for spelling in corelens_discover::dialect::VERSION_COMMANDS {
-        let out = dev.run(spelling).await.unwrap_or_default();
-        if corelens_discover::dialect::identifies(&out) {
-            version = out;
-            break;
-        }
+    // One spelling at a time, and only those worth asking of what has
+    // answered so far.
+    let mut probe = corelens_discover::dialect::VersionProbe::new();
+    while let Some(spelling) = probe.next_command() {
+        probe.answered(dev.run(spelling).await.unwrap_or_default());
     }
+    let mut version = probe.into_banner();
     let family = corelens_discover::dialect::family_of(&version);
     // FortiOS is known from its refusal of `show version`; its own status
     // read names the product, and only a FortiGate takes FortiOS's

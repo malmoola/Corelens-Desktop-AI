@@ -1348,17 +1348,14 @@ pub struct TracertProgress {
 async fn identify(
     session: &mut corelens_discover::ssh::Device,
 ) -> (String, Box<dyn corelens_discover::dialect::Dialect>) {
-    let mut version = String::new();
-    for command in corelens_discover::dialect::VERSION_COMMANDS {
-        let out = session.run(command).await.unwrap_or_default();
-        if version.is_empty() {
-            version = out.clone();
-        }
-        if corelens_discover::dialect::identifies(&out) {
-            version = out;
-            break;
-        }
+    // One spelling at a time, and only those worth asking of what has
+    // answered so far. Where none identified the platform the version is
+    // empty: what a device said in refusing a command is not its version.
+    let mut probe = corelens_discover::dialect::VersionProbe::new();
+    while let Some(command) = probe.next_command() {
+        probe.answered(session.run(command).await.unwrap_or_default());
     }
+    let version = probe.into_banner();
     let dialect = corelens_discover::dialect::dialect_for(&version);
     (version, dialect)
 }
@@ -2500,6 +2497,52 @@ pub(crate) async fn crawl_with_three_logins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A root shell that refuses `show version` is asked only the version
+    /// spellings a shell runs, and what it said in refusing is not kept as
+    /// its version.
+    #[tokio::test]
+    async fn a_shell_is_identified_without_a_network_os_s_other_spellings() {
+        use crate::mcp::fake_device::{FakeDevice, FakeKind, PASSWORD};
+        let dev = FakeDevice::start_as(FakeKind::OpenWrt).await;
+        let login = Credentials {
+            username: "reader".into(),
+            password: corelens_discover::ssh::Secret::new(PASSWORD),
+            enable_password: None,
+        };
+        let mut session = corelens_discover::ssh::Device::connect(
+            "127.0.0.1",
+            &login,
+            SshOptions {
+                port: dev.port,
+                ..SshOptions::default()
+            },
+            Arc::new(std::sync::Mutex::new(HostKeyStore::default())),
+            None,
+        )
+        .await
+        .expect("a session to the fake");
+        let (version, dialect) = identify(&mut session).await;
+        session.close().await;
+        assert_eq!(version, "", "a refusal is not a version");
+        assert_eq!(
+            dialect.family(),
+            corelens_discover::dialect::Family::Generic
+        );
+        let asked = dev.asked();
+        assert_eq!(asked.first().map(String::as_str), Some("show version"));
+        for spelling in [
+            "display version",
+            "show system info",
+            "show sysinfo",
+            "/system resource print",
+        ] {
+            assert!(
+                !asked.iter().any(|a| a == spelling),
+                "`{spelling}` was typed into a shell: {asked:?}"
+            );
+        }
+    }
 
     /// A backup goes over telnet only where the word for it was sent.
     #[test]
