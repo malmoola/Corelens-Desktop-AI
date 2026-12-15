@@ -279,6 +279,38 @@ pub struct Finding {
     pub nodes: Vec<String>,
 }
 
+/// The kind of table that gave a neighbour an address it did not
+/// advertise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressSource {
+    /// An ARP table.
+    Arp,
+    /// A forwarding table that prints the address it saw each MAC use.
+    MacTable,
+}
+
+impl AddressSource {
+    /// The word the crawl result carries for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AddressSource::Arp => "arp",
+            AddressSource::MacTable => "mac_table",
+        }
+    }
+}
+
+/// The table row that gave a neighbour its address: the device whose
+/// table it was, the command whose rows they were, what it said, and
+/// which kind of table that is.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TableAddress {
+    pub device: String,
+    pub command: String,
+    pub note: String,
+    pub source: AddressSource,
+}
+
 /// A device another one administers, as the controller's own list says
 /// it: a firewall's managed switch, a controller's access point. That it
 /// exists and whose it is are certain; where it is plugged in is not
@@ -360,9 +392,10 @@ pub struct Graph {
     /// What each controller administers with no port named at either end.
     pub managed: Vec<Managed>,
     pub findings: Vec<Finding>,
-    /// Neighbours that advertised no address and were given one from an
-    /// ARP table, by node id: which device's table and which MAC said so.
-    pub arp_addresses: BTreeMap<String, Evidence>,
+    /// Neighbours that advertised no address and were given one from a
+    /// table, by node id: which device's table, which kind of table and
+    /// which MAC said so.
+    pub arp_addresses: BTreeMap<String, TableAddress>,
 }
 
 impl Graph {

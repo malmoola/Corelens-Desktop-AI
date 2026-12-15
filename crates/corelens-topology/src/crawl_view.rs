@@ -191,21 +191,22 @@ fn protocol_of(kind: LinkKind) -> Protocol {
     }
 }
 
-/// `from_arp`: the node advertised no address and an ARP table gave its
-/// addresses; the first is the one chosen, the rest are kept beside it.
+/// `from_table`: the node advertised no address and a table of that kind
+/// gave its addresses; the first is the one chosen, the rest are kept
+/// beside it.
 fn neighbor_record(
     other: &Node,
     local: Option<String>,
     remote: Option<String>,
     kind: LinkKind,
-    from_arp: bool,
+    from_table: Option<AddressSource>,
 ) -> Neighbor {
     Neighbor {
         device_id: other.name.clone(),
         short_name: other.name.clone(),
         addresses: addresses_of(other)
             .into_iter()
-            .take(if from_arp { usize::MAX } else { 1 })
+            .take(if from_table.is_some() { usize::MAX } else { 1 })
             .collect(),
         local_interface: local,
         remote_interface: remote,
@@ -219,7 +220,7 @@ fn neighbor_record(
         serial: other.serials.iter().next().cloned(),
         chassis_id: other.macs.iter().next().cloned(),
         peer_mac: None,
-        address_source: from_arp.then(|| "arp".to_string()),
+        address_source: from_table.map(|t| t.as_str().to_string()),
         // The way out is known by an address and the MAC ARP has for it:
         // the maker that MAC's prefix is registered to is all else there is.
         vendor: (other.kind == NodeKind::WayOut)
@@ -396,7 +397,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             .or_default() += 1;
     }
     let hops = hops_from_seeds(graph, &opts.seeds);
-    let by_arp = |id: &str| graph.arp_addresses.contains_key(id);
+    let from_table = |id: &str| graph.arp_addresses.get(id).map(|a| a.source);
     // The nodes a cable reaches, whoever said so.
     let cabled: BTreeSet<&str> = graph
         .links
@@ -486,7 +487,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                             Some(short(mp)).filter(|s| !s.is_empty()),
                             Some(short(op)).filter(|s| !s.is_empty()),
                             l.kind,
-                            by_arp(&other_node.id),
+                            from_table(&other_node.id),
                         ));
                     }
                     if let (Some(n), true) = (name, opts.collapse_bundles) {
@@ -502,7 +503,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     me.port.as_deref().map(short),
                     other.port.as_deref().map(short),
                     l.kind,
-                    by_arp(&other_node.id),
+                    from_table(&other_node.id),
                 )),
             }
         }
@@ -535,7 +536,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 mine.as_deref().map(short),
                 theirs.as_deref().map(short),
                 LinkKind::Lldp,
-                by_arp(&other_node.id),
+                from_table(&other_node.id),
             );
             n.discovered_by = Protocol::Subnet;
             neighbors.push(n);
@@ -596,7 +597,8 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 if m.kind != "fortilink" && cabled.contains(other.id.as_str()) {
                     return None;
                 }
-                let mut n = neighbor_record(other, None, None, LinkKind::Api, by_arp(&other.id));
+                let mut n =
+                    neighbor_record(other, None, None, LinkKind::Api, from_table(&other.id));
                 n.discovered_by = relation_protocol(m);
                 Some(n)
             })
@@ -667,8 +669,13 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 .iter()
                 .find(|l| l.a.node == n.id || l.b.node == n.id)
                 .map(|l| l.kind);
-            let mut seen =
-                neighbor_record(n, None, None, link.unwrap_or(LinkKind::Lldp), by_arp(&n.id));
+            let mut seen = neighbor_record(
+                n,
+                None,
+                None,
+                link.unwrap_or(LinkKind::Lldp),
+                from_table(&n.id),
+            );
             // Known by no cable: by the controller that manages it.
             if link.is_none() {
                 if let Some(m) = graph.managed.iter().find(|m| m.node == n.id) {

@@ -2077,6 +2077,88 @@ fn a_banner_cut_before_its_version_still_gives_its_model() {
     assert_eq!(described(nexus), (nexus.to_string(), None));
 }
 
+/// A neighbour that advertised no address says which kind of table gave
+/// it one: an ARP table, or a forwarding table that lists the address
+/// each MAC used.
+#[test]
+fn the_view_says_which_kind_of_table_gave_a_neighbour_its_address() {
+    let silent = |port: &str, chassis: &str, name: &str| {
+        row(
+            "swctrl_lldp_show",
+            &[
+                ("local_if", port),
+                ("proto", "lldp"),
+                ("rem_chassis_id", chassis),
+                ("rem_port_id", "port8"),
+                ("rem_sysname", name),
+            ],
+        )
+    };
+    // One reply that is both the switch's forwarding table and the
+    // addresses it saw.
+    let listed = row(
+        "swctrl_mac_show",
+        &[
+            ("interface", "Port 5"),
+            ("ip", "192.0.2.203"),
+            ("mac", "02:00:00:00:d0:4b"),
+        ],
+    );
+    let fw = firewall(
+        Some("02:00:00:00:a0:48"),
+        vec![(
+            "arp",
+            vec![row(
+                "get_system_arp",
+                &[
+                    ("ip", "192.0.2.204"),
+                    ("mac", "02:00:00:00:d0:4c"),
+                    ("interface", "lan"),
+                ],
+            )],
+        )],
+    );
+    let g = build_in_every_order(vec![
+        fw,
+        switch(
+            vec![
+                silent("Port 5", "02:00:00:00:d0:4b", "FSW-D"),
+                silent("Port 6", "02:00:00:00:d0:4c", "FSW-E"),
+            ],
+            vec![("mac_table", vec![listed.clone()]), ("arp", vec![listed])],
+        ),
+    ]);
+    assert_eq!(
+        g.arp_addresses[&node(&g, "FSW-D").id].source,
+        AddressSource::MacTable
+    );
+    assert_eq!(
+        g.arp_addresses[&node(&g, "FSW-E").id].source,
+        AddressSource::Arp
+    );
+    let v = crawl_view::view(&g);
+    let said = |name: &str| {
+        let seen: Vec<_> = v
+            .not_visited
+            .iter()
+            .chain(v.devices.iter().flat_map(|d| d.neighbors.iter()))
+            .filter(|n| n.short_name == name)
+            .map(|n| (n.addresses[0].ip.clone(), n.address_source.clone()))
+            .collect();
+        assert!(!seen.is_empty(), "{name} is not in the view");
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+        seen[0].clone()
+    };
+    assert_eq!(
+        said("FSW-D"),
+        ("192.0.2.203".to_string(), Some("mac_table".to_string()))
+    );
+    assert_eq!(
+        said("FSW-E"),
+        ("192.0.2.204".to_string(), Some("arp".to_string()))
+    );
+}
+
 /// The way out a default route names is no cable, so it holds no port: a
 /// link entered by hand on the interface the route leaves by, and one
 /// read from another such interface's description, are drawn beside it,
