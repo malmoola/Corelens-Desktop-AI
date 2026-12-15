@@ -127,6 +127,8 @@ struct Shared {
     asked: Vec<String>,
     /// The user of every login it was offered, accepted or not, in order.
     logins: Vec<String>,
+    /// How many connections it has taken, whatever became of each.
+    connections: usize,
     /// Answers set by a test, by command (lower case): a fixed text, or one
     /// made from the running configuration as it is now.
     shows: HashMap<String, Answer>,
@@ -1069,6 +1071,29 @@ impl FakeDevice {
     /// One on its own loopback address and a given port, so several share
     /// the port a test's sessions dial (`127.0.0.2:p`, `127.0.0.3:p`, …).
     pub async fn start_on(kind: FakeKind, ip: &str, port: u16) -> FakeDevice {
+        FakeDevice::start_offering(kind, ip, port, russh::Preferred::DEFAULT).await
+    }
+
+    /// A Cisco IOS switch that agrees only on what an old one does: a
+    /// SHA-1 key exchange, a CBC cipher and a SHA-1 MAC.
+    pub async fn start_old() -> FakeDevice {
+        use russh::{cipher, kex, mac};
+        let old = russh::Preferred {
+            kex: std::borrow::Cow::Borrowed(&[kex::DH_G14_SHA1]),
+            cipher: std::borrow::Cow::Borrowed(&[cipher::AES_128_CBC]),
+            mac: std::borrow::Cow::Borrowed(&[mac::HMAC_SHA1]),
+            ..russh::Preferred::DEFAULT
+        };
+        FakeDevice::start_offering(FakeKind::Ios, "127.0.0.1", 0, old).await
+    }
+
+    /// One offering `preferred` as its SSH algorithms.
+    async fn start_offering(
+        kind: FakeKind,
+        ip: &str,
+        port: u16,
+        preferred: russh::Preferred,
+    ) -> FakeDevice {
         let key =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
                 .expect("host key");
@@ -1080,6 +1105,7 @@ impl FakeDevice {
             inactivity_timeout: Some(Duration::from_secs(600)),
             auth_rejection_time: Duration::from_millis(1),
             keys: vec![key],
+            preferred,
             ..Default::default()
         });
         let listener = tokio::net::TcpListener::bind((ip, port))
@@ -1118,6 +1144,7 @@ impl FakeDevice {
             asks_to_erase_flash: false,
             asked: Vec::new(),
             logins: Vec::new(),
+            connections: 0,
             shows: HashMap::new(),
             drop_after: None,
             drop_on: None,
@@ -1143,6 +1170,7 @@ impl FakeDevice {
                 };
                 let config = Arc::clone(&config);
                 sessions += 1;
+                for_server.lock().unwrap().connections += 1;
                 let gone = Arc::new(Gone {
                     session: sessions,
                     shared: Arc::clone(&for_server),
@@ -1185,6 +1213,12 @@ impl FakeDevice {
     /// accepted it or not: one entry for each password sent to it.
     pub fn logins_offered(&self) -> Vec<String> {
         self.shared.lock().unwrap().logins.clone()
+    }
+
+    /// How many connections it has taken so far, those that agreed on no
+    /// algorithm and went no further among them.
+    pub fn connections(&self) -> usize {
+        self.shared.lock().unwrap().connections
     }
 
     /// Every line it was asked to run, in order, the login's own set-up

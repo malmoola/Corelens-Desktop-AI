@@ -1191,15 +1191,19 @@ fn path_devices(o: &corelens_path::Outcome) -> (Vec<String>, Vec<String>) {
     (out, endings)
 }
 
-/// The devices one link from `on`, by the links each run wrote.
+/// The devices one cable from `on`, by the links each run wrote. The way
+/// out is left out: its far end is where a default route leaves the
+/// network, a provider's address and no device beside the path.
 fn linked_to(conn: &Connection, runs: &[&str], on: &[String]) -> Result<Vec<String>, String> {
     let mut out = BTreeSet::new();
     for run in runs {
         let mut st = conn
-            .prepare("SELECT a_dev, b_dev FROM d_link WHERE run_id = ?1")
+            .prepare("SELECT a_dev, b_dev FROM d_link WHERE run_id = ?1 AND kind != ?2")
             .map_err(|e| e.to_string())?;
         let rows: Vec<(String, String)> = st
-            .query_map(params![run], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map(params![run, crate::cite::WAY_OUT_KIND], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .and_then(|rows| rows.collect())
             .map_err(|e| e.to_string())?;
         for (a, b) in rows {
@@ -1950,6 +1954,27 @@ mod tests {
             .iter()
             .filter(|f| f.device == device && f.table == table)
             .collect()
+    }
+
+    /// What is next to a path is a device a cable reaches. Where the
+    /// default route of a device on the path leaves the network is no
+    /// device beside it.
+    #[test]
+    fn the_way_out_is_not_a_device_next_to_a_path() {
+        let d = db("wayout");
+        let c = &d.conn;
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        for (far, kind) in [("SW-B", "cdp"), ("203.0.113.1", "default_route")] {
+            c.execute(
+                "INSERT INTO d_link (run_id, a_dev, a_if, b_dev, b_if, kind, confidence, both_directions) VALUES ('col-1', 'SW-A', 'Gi1/0/1', ?1, NULL, ?2, 1.0, 0)",
+                params![far, kind],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            linked_to(c, &["col-1"], &["SW-A".to_string()]).unwrap(),
+            ["SW-B"]
+        );
     }
 
     /// A trunk whose allowed VLANs changed is cited to the command on

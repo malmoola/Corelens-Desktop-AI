@@ -15,6 +15,7 @@ import base64
 import hashlib
 import os
 import re
+import threading
 import time
 from typing import Any, Optional
 
@@ -108,7 +109,10 @@ def _bounded_wait_for_event(self):
 
 
 from paramiko.channel import Channel as _ParamikoChannel  # noqa: E402
+from paramiko.auth_handler import AuthHandler as _ParamikoAuthHandler  # noqa: E402
+from paramiko.message import Message as _ParamikoMessage  # noqa: E402
 from paramiko.ssh_exception import AuthenticationException as _paramiko_auth_exception  # noqa: E402
+from paramiko.ssh_exception import BadAuthenticationType as _paramiko_bad_auth_type  # noqa: E402
 from paramiko.ssh_exception import IncompatiblePeer as _paramiko_incompatible_peer  # noqa: E402
 from paramiko.ssh_exception import SSHException as _paramiko_ssh_exception  # noqa: E402
 
@@ -413,13 +417,74 @@ class Session:
         """The password, offered once. One the device refuses leaves the
         session unauthenticated, which the transport then reports; one it
         does not answer within the login wait is a timeout, not a refusal:
-        the next saved login is not sent after it."""
+        the next saved login is not sent after it.
+
+        Keyboard-interactive follows only where the device's answer no
+        longer lists the password method and lists that one, which is how
+        a server says the password method is not the one it takes, as the
+        Rust session engine reads it. It is asked for inside the
+        authentication service already open (`_keyboard_interactive`)."""
         t = self.conn.transport
+        user, password = t.plugin_transport_args.auth_username, t.plugin_transport_args.auth_password
         try:
-            t.session.auth_password(username=t.plugin_transport_args.auth_username, password=t.plugin_transport_args.auth_password)
+            # paramiko's own fallback is not used: see `_keyboard_interactive`.
+            t.session.auth_password(username=user, password=password, fallback=False)
+            return
+        except _paramiko_bad_auth_type as e:
+            if "keyboard-interactive" not in (e.allowed_types or []):
+                return
         except _paramiko_auth_exception as e:
-            if "timeout" in str(e).lower():
-                raise SessionError("timeout", f"authentication to {self._at} was not completed within {self._auth_s:.0f}s — if this was a Duo push, it was not approved in time") from None
+            self._not_a_refusal(e)
+            return
+        try:
+            self._keyboard_interactive(user, password)
+        except _paramiko_auth_exception as e:
+            self._not_a_refusal(e)
+        except _paramiko_ssh_exception:
+            # Asked for more than the one password: refused, as paramiko's own fallback leaves it.
+            pass
+
+    def _not_a_refusal(self, e: BaseException) -> None:
+        """A login the device did not answer within the login wait is said
+        as that; anything else it answered is a refusal, which the
+        transport reports."""
+        if "timeout" in str(e).lower():
+            raise SessionError("timeout", f"authentication to {self._at} was not completed within {self._auth_s:.0f}s — if this was a Duo push, it was not approved in time") from None
+
+    def _keyboard_interactive(self, user: str, password: str) -> None:
+        """The password, as the answer to a keyboard-interactive prompt.
+
+        paramiko's own (`auth_password`'s fallback, `auth_interactive`)
+        asks the device for the authentication service a second time
+        before it sends this request. A device need not answer a service
+        it has already granted, and one that does not left the session
+        waiting out the whole login wait, to then be reported as a login
+        refused: twenty seconds for every saved login such a device does
+        not take. The request is sent in the service already open, as the
+        Rust session engine sends it, so a refusal is known as soon as the
+        device refuses."""
+        session = self.conn.transport.session
+
+        def answer(title, instructions, fields):
+            if len(fields) > 1:
+                raise _paramiko_ssh_exception("more than the password was asked for")
+            # A request with nothing asked is the device talking, not asking.
+            return [password] if fields else []
+
+        handler, done = _ParamikoAuthHandler(session), threading.Event()
+        with session.lock:
+            session.auth_handler = handler
+            handler.auth_event = done
+            handler.auth_method = "keyboard-interactive"
+            handler.username = user
+            handler.interactive_handler = answer
+            handler.submethods = ""
+            granted = _ParamikoMessage()
+            granted.add_string("ssh-userauth")
+            granted.rewind()
+            # What the device's grant of the service leads to: the request itself.
+            handler._parse_service_accept(granted)
+        handler.wait_for_response(done)
 
     def _open_channel(self) -> None:
         """The session channel, a terminal of the size the Rust session

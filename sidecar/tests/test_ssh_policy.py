@@ -125,6 +125,87 @@ def test_a_refused_password_is_offered_once_and_said_as_the_rust_engine_says_it(
     assert device.keyboard_interactive_started == 0, "the refused password was offered again as keyboard-interactive"
 
 
+class _DropsThePasswordMethod(_Device):
+    """A device that, once it has refused a password, no longer lists the
+    password method among those that can go on."""
+
+    def get_allowed_auths(self, username):
+        return "keyboard-interactive" if self.passwords_offered else "password,keyboard-interactive"
+
+
+def test_a_refusal_that_no_longer_lists_the_password_method_is_reported_when_the_device_refuses(monkeypatch):
+    """Such a refusal used to be followed by a second request for the
+    authentication service, which a device that has granted it need not
+    answer: the session then waited out the whole login wait before it
+    said the login was refused. The device here answers the service once
+    for each connection, as such a device does."""
+    from paramiko.auth_handler import AuthHandler
+
+    answered = set()
+    answer = AuthHandler._parse_service_request
+
+    def once_for_each_connection(self, m):
+        if id(self.transport) not in answered:
+            answered.add(id(self.transport))
+            answer(self, m)
+
+    monkeypatch.setattr(AuthHandler, "_parse_service_request", once_for_each_connection)
+    device = _DropsThePasswordMethod()
+    port, _ = _serve(device)
+    started = time.monotonic()
+    with pytest.raises(SessionError) as e:
+        _session(port, auth_ms=8000).open()
+    waited = time.monotonic() - started
+    assert e.value.status == "auth", str(e.value)
+    assert str(e.value) == "127.0.0.1 rejected the credentials"
+    assert waited < 4, f"the refusal was reported after {waited:.1f}s of a login wait of 8s"
+    assert device.passwords_offered == 1
+    # The password method is no longer one the device takes, so
+    # keyboard-interactive follows, as on the Rust session engine.
+    assert device.keyboard_interactive_started == 1
+
+
+class _TakesThePasswordOnlyWhenAsked(_DropsThePasswordMethod):
+    """A device whose password method takes nothing, and which asks for
+    the password itself under keyboard-interactive."""
+
+    def __init__(self):
+        super().__init__()
+        self.answers = []
+
+    def check_auth_interactive(self, username, submethods):
+        self.keyboard_interactive_started += 1
+        return paramiko.InteractiveQuery("", "", ("Password: ", False))
+
+    def check_auth_interactive_response(self, responses):
+        self.answers.append(list(responses))
+        return paramiko.AUTH_SUCCESSFUL if responses == [AUTH["password"]] else paramiko.AUTH_FAILED
+
+
+def test_a_device_that_asks_for_the_password_itself_is_logged_in_to_in_the_service_already_open(monkeypatch):
+    """The same device, answering the service once: the password is given
+    when it asks, and the login is not what fails. This device grants no
+    channel, which is where the open stops."""
+    from paramiko.auth_handler import AuthHandler
+
+    answered = set()
+    answer = AuthHandler._parse_service_request
+
+    def once_for_each_connection(self, m):
+        if id(self.transport) not in answered:
+            answered.add(id(self.transport))
+            answer(self, m)
+
+    monkeypatch.setattr(AuthHandler, "_parse_service_request", once_for_each_connection)
+    device = _TakesThePasswordOnlyWhenAsked()
+    port, taken = _serve(device)
+    with pytest.raises(SessionError) as e:
+        _session(port).open()
+    assert e.value.status != "auth", str(e.value)
+    assert device.answers == [[AUTH["password"]]]
+    assert taken[0].is_authenticated()
+
+
 def test_a_login_never_answered_is_a_timeout_within_the_login_wait_not_a_refusal():
     device = _Device(answers_logins=False)
     port, _ = _serve(device)

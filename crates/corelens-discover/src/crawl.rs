@@ -2684,7 +2684,9 @@ async fn visit(
         } else {
             Vec::new()
         };
-        for cred in try_direct {
+        let offered = try_direct.len();
+        for (place, cred) in try_direct.into_iter().enumerate() {
+            crate::ssh::say_login_offered(address, place + 1, offered);
             let attempt = match options.transport {
                 Transport::Telnet => telnet_session(address, cred, options).await,
                 Transport::Ssh | Transport::SshThenTelnet => {

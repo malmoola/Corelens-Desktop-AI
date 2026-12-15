@@ -337,6 +337,7 @@ pub struct RunScope {
     pub fallback_credential_ids: Vec<String>,
     pub scan_subnets: Vec<String>,
     pub legacy_ssh_hosts: Vec<String>,
+    pub forbid_older_ssh: bool,
     pub bindings: Vec<crate::discovery::BindingInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump_server: Option<JumpServerInput>,
@@ -363,6 +364,7 @@ impl RunScope {
             fallback_credential_ids: input.fallback_credential_ids.clone(),
             scan_subnets: input.scan_subnets.clone(),
             legacy_ssh_hosts: input.legacy_ssh_hosts.clone(),
+            forbid_older_ssh: input.forbid_older_ssh,
             bindings: input.bindings.clone(),
             jump_server: input.jump_server.clone(),
         }
@@ -1033,13 +1035,9 @@ fn rust_engine_note(met: bool, completed: bool) -> String {
 /// secret; the application's own sentences are not, because they use those
 /// words to say what to check ("check the community or v3 user").
 fn own_words(text: &str, secrets: &[String]) -> String {
-    let mut out = corelens_collect::scrub::scrub(text);
-    for s in secrets {
-        if !s.is_empty() {
-            out = out.replace(s.as_str(), "[redacted]");
-        }
-    }
-    out.trim_end().to_string()
+    corelens_discover::support::own_words(&corelens_collect::scrub::scrub(text), secrets)
+        .trim_end()
+        .to_string()
 }
 
 /// The SNMP tables appended to the device's run as steps, stored and
@@ -1639,21 +1637,18 @@ fn persist_device_in(
             duration_ms: r.outcome.duration_ms as i64,
             rows: rows.len() as i64,
             raw_ref,
-            // A parse error quotes the line it stopped on, and the shadow detail a value.
-            error: r.outcome.error.as_deref().map(|e| {
-                corelens_discover::support::redact(&corelens_collect::scrub::scrub(e), secrets)
-                    .trim_end()
-                    .to_string()
-            }),
+            // A parse error quotes the line it stopped on, and the shadow
+            // detail a value: configuration secrets are scrubbed and every
+            // known secret replaced. The sentence itself is the
+            // application's, and keeps its words.
+            error: r.outcome.error.as_deref().map(|e| own_words(e, secrets)),
             verified: Some(format!("{:?}", r.step.verified).to_lowercase()),
             shadow: r.outcome.shadow.as_ref().map(|s| s.verdict.clone()),
-            shadow_detail: r.outcome.shadow.as_ref().and_then(|s| {
-                s.detail.as_deref().map(|d| {
-                    corelens_discover::support::redact(&corelens_collect::scrub::scrub(d), secrets)
-                        .trim_end()
-                        .to_string()
-                })
-            }),
+            shadow_detail: r
+                .outcome
+                .shadow
+                .as_ref()
+                .and_then(|s| s.detail.as_deref().map(|d| own_words(d, secrets))),
             engine: r.outcome.engine.clone(),
             ran_at: (r.outcome.finished_ms > 0).then_some(r.outcome.finished_ms as i64),
         };
@@ -2502,6 +2497,15 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // Which saved login each host of the project accepted last time,
     // whichever job found it; this run notes what each accepts now.
     let accepted = crate::vault_commands::AcceptedLogins::load(state, &project_id2);
+    // And which of them agreed on none of the newer SSH algorithms: each
+    // is offered the older ones on its first connection, and a device this
+    // run finds to need them is not refused again for its next session.
+    let options = RunOptions {
+        older_ssh_needed: corelens_collect::run::OlderSshNeeded::from_earlier_runs(
+            accepted.older_ssh_hosts(),
+        ),
+        ..options
+    };
     // The ranges among the targets, checked again as `start_collection`
     // checked them; a run that cannot use them dials nothing.
     let ranges = match target_ranges(&targets) {
@@ -2849,6 +2853,12 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     );
                 }
                 Remember::Keep => {}
+            }
+            // What this device's sessions learned of its SSH, kept beside
+            // the login it accepted: after that login is noted, since a
+            // device with no login noted has nothing kept of it.
+            if let Some(needed) = options.older_ssh_needed.take_change(host) {
+                login_memory.note_older_ssh(state, host, needed);
             }
             if slot.lost() {
                 return (
@@ -3447,6 +3457,8 @@ pub async fn start_collection(
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
         forbid_older_ssh: input.forbid_older_ssh,
+        // Filled from what earlier runs noted when the run starts.
+        older_ssh_needed: Default::default(),
         // A push factor: one login waits on a person at a time.
         login_gate: input
             .second_factor
@@ -4565,6 +4577,22 @@ mod tests {
         port: u16,
         run_id: &str,
     ) -> Vec<String> {
+        let devices =
+            collect_three_logins_with(state, location, engines, port, run_id, |_| {}).await;
+        assert_eq!(devices[0].failure, None, "{:?}", devices[0].log);
+        devices[0].log.clone()
+    }
+
+    /// `collect_with_three_logins`, with the run changed by `change`
+    /// before it starts, and the device as the run kept it.
+    async fn collect_three_logins_with(
+        state: &AppState,
+        location: SidecarLocation,
+        engines: corelens_collect::engine::Choice,
+        port: u16,
+        run_id: &str,
+        change: impl FnOnce(&mut RunPlan),
+    ) -> Vec<cdb::DeviceSummary> {
         use std::sync::Mutex;
         cdb::open_run(
             &state.db.lock().unwrap(),
@@ -4601,9 +4629,6 @@ mod tests {
         // Logged in to, recognised and planned: the logins are what is
         // looked at here, not what the switch is then asked.
         plan.options.plan_only = true;
-        // The sidecar waits this long on a refusal of this fake switch's,
-        // which names no other way to log in.
-        plan.options.auth_ms = 5_000;
         plan.engines = engines;
         plan.saved = vec![
             ("cred-a".into(), first.clone()),
@@ -4612,13 +4637,229 @@ mod tests {
         ];
         plan.auth = first;
         plan.more_logins = vec![second, third];
+        change(&mut plan);
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
         run_collection(plan, state, &send).await;
         let devices = cdb::list_devices(&state.db.lock().unwrap(), run_id).unwrap();
         assert_eq!(devices.len(), 1, "{devices:?}");
-        assert_eq!(devices[0].failure, None, "{:?}", devices[0].log);
-        devices[0].log.clone()
+        devices
+    }
+
+    /// A live check offers each device on the path the login picked for
+    /// the check, then the one that device accepted last time: a device
+    /// that takes the fourth of four logins is sent two, not four. Once a
+    /// device on the path has refused the picked login and taken another,
+    /// the devices after it are not sent the picked one first again.
+    #[test]
+    fn a_live_check_offers_a_device_its_remembered_login_before_the_other_fallbacks() {
+        use super::live_login_order as order;
+        // Nothing remembered: the list's own order.
+        assert_eq!(order(4, 0, None), [0, 1, 2, 3]);
+        // The device accepted the fourth last time.
+        let offered = order(4, 0, Some(3));
+        assert_eq!(offered, [0, 3, 1, 2]);
+        assert_eq!(offered.iter().position(|i| *i == 3), Some(1));
+        // The picked login is the remembered one: offered once.
+        assert_eq!(order(3, 0, Some(0)), [0, 1, 2]);
+        // An earlier device refused the picked login and took the second:
+        // this device's own remembered login leads, then that one.
+        assert_eq!(order(4, 1, Some(3)), [3, 1, 0, 2]);
+        assert_eq!(order(4, 1, None), [1, 0, 2, 3]);
+        // A remembered login that is not among those offered changes nothing.
+        assert_eq!(order(2, 0, Some(5)), [0, 1]);
+        assert!(order(0, 0, None).is_empty());
+    }
+
+    /// A step's error is the application's own sentence: it keeps its
+    /// words where they name a password or a community, loses every known
+    /// secret, the longer of two that overlap first, and a configuration
+    /// line it quotes is scrubbed.
+    #[test]
+    fn a_step_s_error_keeps_its_words_and_loses_every_secret() {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-1",
+            "p1",
+            "192.0.2.1",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let step = corelens_catalog::Step {
+            id: "show_version".into(),
+            cmd: "show version".into(),
+            gate: "always".into(),
+            because: vec![],
+            parser: "raw".into(),
+            feeds: vec![],
+            weight: corelens_catalog::Weight::Light,
+            timeout: 60,
+            verified: corelens_catalog::Verified::Docs,
+            context: None,
+            scope: None,
+        };
+        let run = corelens_collect::run::DeviceRun {
+            host: "192.0.2.1".into(),
+            results: vec![corelens_collect::run::StepResult {
+                step,
+                outcome: corelens_collect::run::CommandOutcome {
+                    status: "error".into(),
+                    error: Some(
+                        "no prompt after the enable password was sent (fixture-secret-long)\nsnmp-server community fake-community-string RO"
+                            .into(),
+                    ),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let secrets = [
+            "fixture-secret".to_string(),
+            "fixture-secret-long".to_string(),
+        ];
+        super::persist_device(&state, "run-1", &run, None, &secrets).unwrap();
+        let log = cdb::list_log(&state.db.lock().unwrap(), "run-1", None).unwrap();
+        let error = log[0].error.clone().expect("the step's error is kept");
+        assert!(
+            error.starts_with("no prompt after the enable password was sent ([redacted])"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("fake-community-string") && !error.contains("fixture-secret"),
+            "{error}"
+        );
+        assert_eq!(
+            super::own_words("login fixture-secret-long refused", &secrets),
+            "login [redacted] refused"
+        );
+    }
+
+    /// A switch that agrees on none of the newer SSH algorithms is refused
+    /// once in a run, not once for every session and every login tried on
+    /// it; and what the run learned is kept beside the login the switch
+    /// accepted, so the next run is not refused at all. A run that forbids
+    /// the older algorithms connects with the newer ones alone, and the
+    /// switch is no longer remembered as needing the older. Through each
+    /// session engine; the sidecar's half is skipped where the development
+    /// sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_that_needed_the_older_ssh_algorithms_is_remembered_with_its_login() {
+        use corelens_collect::engine::Choice;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let no_sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: repo.join("resources/templates/ntc"),
+        };
+        let mut engines = vec![("rust", no_sidecar, Choice::every_os_rust())];
+        match dev_sidecar() {
+            Some(location) => engines.push(("sidecar", location, Choice::sidecar())),
+            None => eprintln!(
+                "the sidecar's half is skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)"
+            ),
+        }
+        for (engine, location, choice) in engines {
+            let device = crate::mcp::fake_device::FakeDevice::start_old().await;
+            let state = crate::mcp::roundtrip::app_state_as("unused", true);
+            crate::discovery::save_two_refused_logins(&state);
+            let noted =
+                || crate::db::hosts_needing_older_ssh(&state.db.lock().unwrap(), "p1").unwrap();
+            let refusals = |log: &[String]| {
+                log.iter()
+                    .filter(|l| l.contains("agreed on none of the newer SSH algorithms"))
+                    .count()
+            };
+
+            // Two logins it refuses and one it takes, then two sessions
+            // with that one: refused for its algorithms once, on the
+            // first connection of them all.
+            let devices = collect_three_logins_with(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-1",
+                |_| {},
+            )
+            .await;
+            assert_eq!(devices[0].failure, None, "{engine}: {:?}", devices[0].log);
+            assert_eq!(
+                device
+                    .logins_offered()
+                    .iter()
+                    .filter(|u| *u == "alpha")
+                    .count(),
+                1,
+                "{engine}"
+            );
+            assert_eq!(
+                device.connections(),
+                5,
+                "{engine}: one refused for its algorithms, one for each refused login, \
+                 the session that identified it and the catalog's own: {:?}",
+                devices[0].log
+            );
+            assert_eq!(noted(), ["127.0.0.1"], "{engine}");
+
+            // The next run: the login it took, and the older algorithms,
+            // from its first connection.
+            let seen = device.connections();
+            let devices = collect_three_logins_with(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-2",
+                |_| {},
+            )
+            .await;
+            let log = &devices[0].log;
+            assert_eq!(devices[0].failure, None, "{engine}: {log:?}");
+            assert_eq!(refusals(log), 0, "{engine}: {log:?}");
+            assert!(
+                log.iter().any(|l| l
+                    == "older SSH algorithms offered to 127.0.0.1 at once: it agreed on none of the newer ones on an earlier run"),
+                "{engine}: {log:?}"
+            );
+            assert_eq!(
+                device.connections() - seen,
+                2,
+                "{engine}: a connection for each session and none refused: {log:?}"
+            );
+
+            // Forbidden: the newer ones alone, and nothing noted after.
+            let seen = device.connections();
+            let devices =
+                collect_three_logins_with(&state, location, choice, device.port, "run-3", |plan| {
+                    plan.options.forbid_older_ssh = true
+                })
+                .await;
+            let log = &devices[0].log;
+            assert_eq!(
+                devices[0].failure.as_deref(),
+                Some("error"),
+                "{engine}: {log:?}"
+            );
+            assert_eq!(device.connections() - seen, 1, "{engine}: {log:?}");
+            assert!(
+                log.iter().any(|l| l.contains(
+                    "needed the older SSH algorithms on an earlier run; they are not allowed in this run"
+                )),
+                "{engine}: {log:?}"
+            );
+            assert!(noted().is_empty(), "{engine}: {:?}", noted());
+            assert_eq!(
+                crate::db::accepted_logins(&state.db.lock().unwrap(), "p1")
+                    .unwrap()
+                    .get("127.0.0.1")
+                    .map(String::as_str),
+                Some("cred-1"),
+                "{engine}: the login it accepted is still remembered"
+            );
+        }
     }
 
     /// A device is offered the login it accepted last time before any
@@ -4666,6 +4907,7 @@ mod tests {
             };
 
             // Nothing is remembered yet: the usual order, two refusals.
+            let started = std::time::Instant::now();
             let log = collect_with_three_logins(
                 &state,
                 location.clone(),
@@ -4675,6 +4917,16 @@ mod tests {
             )
             .await;
             assert_eq!(offered_since(0), ["alpha", "beta", "reader"], "{engine}");
+            // Each refusal is known when the switch refuses, whichever
+            // engine asked: this switch's refusal no longer lists the
+            // password method, and a session that then waited out the
+            // login wait took two of them here.
+            let login_wait = std::time::Duration::from_millis(RunOptions::default().auth_ms);
+            assert!(
+                started.elapsed() < login_wait,
+                "{engine}: two refused logins took {:?}, with a login wait of {login_wait:?}",
+                started.elapsed()
+            );
             assert!(!said_first(&log), "{engine}: {log:?}");
             let kept = remembered();
             assert_eq!(
@@ -6796,6 +7048,7 @@ mod tests {
             "follow": {"maxHops": 2, "maxDevices": 50, "subnetLimit": "192.0.2.0/24"},
             "fallbackCredentialIds": ["cred-ssh-2"],
             "scanSubnets": ["198.51.100.0/24"],
+            "forbidOlderSsh": true,
             "bindings": [{"scope": "subnet", "value": "192.0.2.0/24", "credentialId": "cred-branch"}],
             "sessionShadow": true,
             "sessionEngineOverride": "rust"
@@ -6811,6 +7064,10 @@ mod tests {
         assert_eq!(scope["bindings"][0]["credentialId"], "cred-branch");
         assert_eq!(scope["credentialId"], "cred-ssh");
         assert_eq!(scope["lightOnly"], true);
+        assert_eq!(
+            scope["forbidOlderSsh"], true,
+            "collected again, the older SSH algorithms stay forbidden: {scope}"
+        );
         for one_press in [
             "projectId",
             "planOnly",
@@ -8013,8 +8270,10 @@ pub async fn collection_live(
             .ok_or("A login is needed: pick a saved one or type one.")?,
     };
     // Then every other SSH login the project keeps, for a device that
-    // refuses the first.
+    // refuses the first. Each with the saved login it is, where it is one,
+    // so the login a device accepts can be noted by reference.
     let mut logins = vec![first];
+    let mut login_ids: Vec<Option<String>> = vec![chosen.map(str::to_string)];
     for id in &crate::vault_commands::project_login_order(&state, &[], chosen) {
         if !crate::vault_commands::credential_exists(&state, id) {
             continue;
@@ -8032,6 +8291,7 @@ pub async fn collection_live(
                 ),
             );
             logins.push(c);
+            login_ids.push(Some(id.clone()));
         }
     }
     let secrets: Vec<String> = logins.iter().flat_map(|c| c.secrets()).collect();
@@ -8080,8 +8340,18 @@ pub async fn collection_live(
         }),
         &secrets,
     )?;
+    // Which saved login each device accepted last time, in any job, and
+    // where this check notes the one each accepts now.
+    let memory =
+        crate::vault_commands::AcceptedLogins::load(&state, project.as_deref().unwrap_or_default());
+    let offered = LiveLogins {
+        auths: &auths,
+        ids: &login_ids,
+        memory: &memory,
+        state: &state,
+    };
     let report = live_hops(
-        &app, &net, &path, &input, &contexts, &catalogs, &location, &host_keys, &options, &auths,
+        &app, &net, &path, &input, &contexts, &catalogs, &location, &host_keys, &options, &offered,
         &secrets,
     )
     .await;
@@ -8106,6 +8376,45 @@ pub async fn collection_live(
     })
 }
 
+/// The logins a live check offers each device on the path, and what is
+/// remembered of which one each device accepts.
+struct LiveLogins<'a> {
+    auths: &'a [Auth],
+    /// The saved login each of `auths` is, by id; none for one typed.
+    ids: &'a [Option<String>],
+    /// Which saved login each device accepted last time, and where the
+    /// one each accepts now is noted.
+    memory: &'a crate::vault_commands::AcceptedLogins,
+    state: &'a AppState,
+}
+
+/// The order one device on the path is offered the check's logins in, by
+/// their place in the list. The first is the one picked for the check and
+/// stays first, with the login this device accepted last time, in any job,
+/// next. Once a device on the path has refused the picked login and taken
+/// another (`preferred`), the picked one is not sent first to the devices
+/// after it: this device's remembered login leads, then the one the last
+/// device took. The others follow in their own order, each login once.
+fn live_login_order(logins: usize, preferred: usize, remembered: Option<usize>) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(logins);
+    let mut offer = |i: usize| {
+        if i < logins && !order.contains(&i) {
+            order.push(i);
+        }
+    };
+    if preferred == 0 {
+        offer(0);
+    }
+    if let Some(r) = remembered {
+        offer(r);
+    }
+    offer(preferred);
+    for i in 0..logins {
+        offer(i);
+    }
+    order
+}
+
 /// Each device on the path asked in turn, through one sidecar.
 #[allow(clippy::too_many_arguments)]
 async fn live_hops(
@@ -8118,9 +8427,10 @@ async fn live_hops(
     location: &SidecarLocation,
     host_keys: &std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
     options: &RunOptions,
-    auths: &[Auth],
+    offered: &LiveLogins<'_>,
     secrets: &[String],
 ) -> CmdResult<Vec<LiveHop>> {
+    let auths = offered.auths;
     // The login the last device took is tried first on the next.
     let mut preferred = 0usize;
     let mut sidecar = Sidecar::spawn(location).await.map_err(|e| e.to_string())?;
@@ -8162,9 +8472,16 @@ async fn live_hops(
             vars.insert("vrf".into(), "default".into());
             vars.insert("vr".into(), "default".into());
         }
-        let order: Vec<usize> = std::iter::once(preferred)
-            .chain((0..auths.len()).filter(|i| *i != preferred))
-            .collect();
+        let remembered_at = offered
+            .memory
+            .of(&host_s, Some(hop.device.as_str()))
+            .and_then(|last| {
+                offered
+                    .ids
+                    .iter()
+                    .position(|id| id.as_deref() == Some(last.as_str()))
+            });
+        let order = live_login_order(auths.len(), preferred, remembered_at);
         let mut run = corelens_collect::live::ask(
             &mut sidecar,
             catalog,
@@ -8195,6 +8512,29 @@ async fn live_hops(
         }
         if run.failure.is_none() {
             preferred = taken;
+        }
+        // The saved login it took is the first the next job offers it; one
+        // that refused the login it took last time is no longer remembered
+        // as taking it. A device that did not answer changes nothing.
+        let refused_all = run.failure.as_deref() == Some("auth");
+        let tried = order.iter().position(|i| *i == taken).unwrap_or(0);
+        match offered.ids.get(taken).and_then(|id| id.as_deref()) {
+            Some(id) if run.failure.is_none() => {
+                offered
+                    .memory
+                    .note(offered.state, &host_s, Some(hop.device.as_str()), Some(id))
+            }
+            _ => {
+                let refused = if refused_all { tried + 1 } else { tried };
+                if remembered_at
+                    .and_then(|r| order.iter().position(|i| *i == r))
+                    .is_some_and(|at| at < refused)
+                {
+                    offered
+                        .memory
+                        .note(offered.state, &host_s, Some(hop.device.as_str()), None);
+                }
+            }
         }
         if let (true, Some(key)) = (run.host_key_first_seen, run.host_key.clone()) {
             if let Ok(mut k) = host_keys.lock() {

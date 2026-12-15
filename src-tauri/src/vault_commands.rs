@@ -470,6 +470,8 @@ fn delete(state: &AppState, open: Option<String>, id: &str) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
     let owner = db::may_use_credential(&conn, open.as_deref(), id)?;
     db::delete_credential_of(&conn, &owner, id).map_err(db_err)?;
+    // No host is remembered as accepting a login that is gone.
+    db::forget_accepted_logins_of(&conn, &owner, id).map_err(db_err)?;
     Ok(())
 }
 
@@ -1398,6 +1400,75 @@ pub fn ssh_login_chain(state: &AppState, first: &str) -> CmdResult<Vec<(String, 
     Ok(chain)
 }
 
+/// The logins one host is about to be offered, in order, each with its
+/// id, and where what comes of the offer is noted.
+pub struct LoginChain {
+    pub logins: Vec<(String, Credentials)>,
+    /// Where in `logins` the login this host accepted last time is, when
+    /// it is one of them.
+    pub remembered_at: Option<usize>,
+    memory: AcceptedLogins,
+    host: String,
+}
+
+impl LoginChain {
+    /// The logins alone, in the order they are offered.
+    pub fn credentials(&self) -> Vec<Credentials> {
+        self.logins.iter().map(|(_, c)| c.clone()).collect()
+    }
+
+    /// Notes that the host, calling itself `name`, accepted the login at
+    /// `taken`, for the next job to offer it first.
+    pub fn accepted(&self, state: &AppState, taken: usize, name: Option<&str>) {
+        if let Some((id, _)) = self.logins.get(taken) {
+            self.memory.note(state, &self.host, name, Some(id));
+        }
+    }
+
+    /// Notes that the host refused every login offered: where the one it
+    /// accepted last time was among them, that no longer holds.
+    pub fn refused_all(&self, state: &AppState) {
+        if self.remembered_at.is_some() {
+            self.memory.note(state, &self.host, None, None);
+        }
+    }
+}
+
+/// `ssh_login_chain` for the device at `host`, with the login it accepted
+/// last time, in any job, ahead of the project's others. `picked`: `first`
+/// is the device's own login or one a person chose for this job, and stays
+/// first; otherwise it only happens to lead the project's list, and the
+/// remembered login goes ahead of it. Nothing is added: a login the
+/// project no longer keeps is not offered for having been accepted once.
+/// `project`: the one the logins are noted against; the open one when none
+/// is named.
+pub fn ssh_login_chain_for(
+    state: &AppState,
+    project: Option<&str>,
+    first: &str,
+    picked: bool,
+    host: &str,
+) -> CmdResult<LoginChain> {
+    let mut logins = ssh_login_chain(state, first)?;
+    let project = project
+        .map(str::to_string)
+        .or_else(|| crate::commands::open_project(state))
+        .unwrap_or_default();
+    let memory = AcceptedLogins::load(state, &project);
+    let kept = usize::from(picked);
+    let remembered_at = memory.of(host, None).and_then(|last| {
+        corelens_discover::ssh::remembered_login_first(&mut logins, kept, |(id, _)| *id == last)
+            .then(|| logins.iter().position(|(id, _)| *id == last))
+            .flatten()
+    });
+    Ok(LoginChain {
+        logins,
+        remembered_at,
+        memory,
+        host: host.to_string(),
+    })
+}
+
 /// Which saved login each host of one project accepted last time: what a
 /// job reads before it offers a host its logins, and where it notes the one
 /// the host accepts. One memory for every job that logs in to devices, so a
@@ -1409,22 +1480,43 @@ pub fn ssh_login_chain(state: &AppState, first: &str) -> CmdResult<Vec<(String, 
 pub struct AcceptedLogins {
     project: String,
     by_host: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The hosts noted, beside their login, as agreeing on none of the
+    /// newer SSH algorithms.
+    older_ssh: Vec<String>,
 }
 
 impl AcceptedLogins {
     /// What `project` has noted so far. Nothing when it cannot be read: the
     /// memory only reorders, and a job goes on in its usual order without it.
     pub fn load(state: &AppState, project: &str) -> AcceptedLogins {
-        let by_host = state
-            .db
-            .lock()
-            .ok()
-            .and_then(|conn| db::accepted_logins(&conn, project).ok())
-            .unwrap_or_default();
+        let (by_host, older_ssh) = match state.db.lock() {
+            Ok(conn) => (
+                db::accepted_logins(&conn, project).unwrap_or_default(),
+                db::hosts_needing_older_ssh(&conn, project).unwrap_or_default(),
+            ),
+            Err(_) => Default::default(),
+        };
         AcceptedLogins {
             project: project.to_string(),
             by_host: std::sync::Mutex::new(by_host),
+            older_ssh,
         }
+    }
+
+    /// The hosts an earlier job found to agree on none of the newer SSH
+    /// algorithms, as they were noted when this was loaded: a job offers
+    /// each the older ones on its first connection.
+    pub fn older_ssh_hosts(&self) -> Vec<String> {
+        self.older_ssh.clone()
+    }
+
+    /// Notes, beside the login the device at `address` accepted, whether
+    /// it needed the older SSH algorithms. Nothing is kept for a device
+    /// with no login noted. Best effort, as `note` is.
+    pub fn note_older_ssh(&self, state: &AppState, address: &str, needed: bool) {
+        let host = corelens_discover::ssh::login_memory_key(address);
+        let Ok(conn) = state.db.lock() else { return };
+        let _ = db::note_older_ssh(&conn, &self.project, &host, needed);
     }
 
     /// The id of the saved login the device at `address` accepted last
@@ -1492,6 +1584,12 @@ impl AcceptedLogins {
             };
         }
     }
+}
+
+/// Deletes the login `id` as the command does with `project` open.
+#[cfg(test)]
+pub(crate) fn delete_for_tests(state: &AppState, project: &str, id: &str) {
+    delete(state, Some(project.to_string()), id).unwrap();
 }
 
 /// Saves an SSH login of `project` under `id`, sealed with the vault's key,

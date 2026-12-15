@@ -268,6 +268,7 @@ async fn main() {
                 second_factor: false,
                 file_pattern: None,
                 fallback_credentials: Vec::new(),
+                remembered_logins: Default::default(),
                 tables: false,
                 snmp_copy: None,
                 transport: Default::default(),

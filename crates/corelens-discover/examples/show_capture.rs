@@ -90,6 +90,7 @@ async fn main() {
         // E.g. CV_PATTERN='{site}_{device}_{stamp}_{kind}'.
         file_pattern: std::env::var("CV_PATTERN").ok(),
         fallback_credentials: Vec::new(),
+        remembered_logins: Default::default(),
         tables: false,
         snmp_copy: None,
         transport: Default::default(),

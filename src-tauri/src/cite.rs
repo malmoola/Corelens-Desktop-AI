@@ -221,7 +221,22 @@ pub fn row_cite(
     })
 }
 
-/// Every derived link or adjacency of a run, each with its handle and the row.
+/// What `d_link.kind` holds for the way out: the one kind of link that
+/// is no cable (`corelens_topology::LinkKind::is_cable`). A reader that
+/// wants cables leaves these rows out.
+pub(crate) const WAY_OUT_KIND: &str = "default_route";
+
+/// Whether a derived link's row is the way out: where a device's default
+/// route leaves the network, which is no cable and whose far end is no
+/// neighbour.
+pub fn is_way_out(row: &Value) -> bool {
+    row.get("kind").and_then(Value::as_str) == Some(WAY_OUT_KIND)
+}
+
+/// Every derived link or adjacency of a run, each with its handle and the
+/// row. The way out is among the links: what it rests on (the default
+/// route, the ARP entry) is cited like any link's, and its row says which
+/// it is (`is_way_out`).
 pub fn derived_rows(
     conn: &Connection,
     run: &str,
@@ -826,6 +841,58 @@ mod tests {
             } => (*cite, row, raw, derived_from),
             other => panic!("not found: {other:?}"),
         }
+    }
+
+    /// The way out keeps a handle, since what it rests on can be cited
+    /// like any link's, and whoever reads the evidence is told what it
+    /// is: where a default route leaves, no cable and no neighbour.
+    #[test]
+    fn the_way_out_is_cited_as_the_way_out_and_a_cable_as_a_link() {
+        let d = db("wayout");
+        let c = &d.conn;
+        a_run(c, "col-1", "p1", "live", 1_796_000_000_000);
+        write_row(
+            c,
+            "col-1",
+            "dev-a",
+            Source {
+                step_id: "show_ip_route",
+                seq: 4,
+                ran_at: Some(1_796_000_000_004),
+            },
+            &normalise(
+                "route",
+                &json!({"protocol": "S", "network": "0.0.0.0", "prefix_length": "0", "nexthop_ip": "203.0.113.1"}),
+            ),
+        )
+        .unwrap();
+        let graph = corelens_topology::build(&cdb::topology_input(c, "col-1").unwrap());
+        cdb::write_topology(c, "col-1", &graph).unwrap();
+        let links = derived_rows(c, "col-1", Derived::Link).unwrap();
+        assert_eq!(links.len(), 2, "{links:#?}");
+        let (mut ways_out, mut cables) = (0, 0);
+        for (handle, _) in &links {
+            let (cite, row, _, derived_from) = found(resolve(c, "p1", handle).unwrap());
+            assert!(!derived_from.is_empty(), "{row}");
+            let said = crate::ai::grounding::origin_line(&cite, &row);
+            if row["kind"] == "default_route" {
+                ways_out += 1;
+                assert!(is_way_out(&row));
+                assert!(
+                    said.contains("the way out") && said.contains("not a cable"),
+                    "{said}"
+                );
+            } else {
+                cables += 1;
+                assert!(!is_way_out(&row));
+                assert!(said.ends_with("table link"), "{said}");
+            }
+        }
+        assert_eq!((ways_out, cables), (1, 1));
+        assert_eq!(
+            serde_json::to_value(corelens_topology::LinkKind::DefaultRoute).unwrap(),
+            WAY_OUT_KIND
+        );
     }
 
     #[test]

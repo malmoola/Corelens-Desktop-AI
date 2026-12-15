@@ -498,7 +498,7 @@ async fn open_over_ssh<S: CollectorSession>(
     first: &str,
     run: &mut DeviceRun,
 ) -> Result<Reply, SidecarError> {
-    let word = ssh_word(first, options, run);
+    let word = ssh_word(first, target.port, options, run);
     let opened = gated(
         &options.login_gate,
         conn.open(
@@ -553,21 +553,174 @@ async fn open_over_ssh<S: CollectorSession>(
     )
     .await?;
     note_algorithms(&again, first, run);
+    // What it took to get past the algorithms is known for the device's
+    // other sessions, of this run and of the next.
+    if !agreed_on_nothing(&again) {
+        options.older_ssh_needed.learned(first, target.port);
+    }
     Ok(again)
 }
 
 /// The SSH a session to `host` opens with first: `ssh_legacy`, with the
 /// older algorithms offered after the newer ones, where the person named
-/// this device for them (`RunOptions::legacy_ssh`), and the log says so;
-/// `ssh`, the newer ones alone, everywhere else.
-fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
+/// this device for them (`RunOptions::legacy_ssh`) or where it is known to
+/// agree on none of the newer ones (`RunOptions::older_ssh_needed`), and
+/// the log says which; `ssh`, the newer ones alone, everywhere else. A
+/// run that forbids the older algorithms opens with the newer ones
+/// whatever is known of the device, and what was known is dropped.
+fn ssh_word(host: &str, port: u16, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
     if options.legacy_ssh.contains(host) {
         run.log.push(format!(
             "older SSH algorithms offered to {host} at once: its address is listed for them"
         ));
-        "ssh_legacy"
-    } else {
-        "ssh"
+        return "ssh_legacy";
+    }
+    if options.forbid_older_ssh {
+        if options.older_ssh_needed.forget(host, port) {
+            run.log.push(format!(
+                "{host} needed the older SSH algorithms on an earlier run; they are not allowed in this run, so it is connected to with the newer ones alone and that is no longer remembered"
+            ));
+        }
+        return "ssh";
+    }
+    match options.older_ssh_needed.of(host, port) {
+        Some(found) => {
+            run.log.push(format!(
+                "older SSH algorithms offered to {host} at once: it agreed on none of the newer ones {}",
+                match found {
+                    OlderSshFound::ThisRun => "earlier in this run",
+                    OlderSshFound::EarlierRun => "on an earlier run",
+                }
+            ));
+            "ssh_legacy"
+        }
+        None => "ssh",
+    }
+}
+
+/// When a device was found to agree on none of the newer SSH algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderSshFound {
+    /// By a session of this run.
+    ThisRun,
+    /// By a run before this one, which the caller kept.
+    EarlierRun,
+}
+
+/// Since when each device, by address and port, is known to need them.
+type OlderSshHosts = BTreeMap<(String, Option<u16>), OlderSshFound>;
+
+/// The devices, by address, known to agree on none of the newer SSH
+/// algorithms: each was refused once, connected to again with the older
+/// ones offered after the newer, and got further. One for a whole run, so
+/// that a device is refused once and not once for each of its sessions
+/// (the session that identifies it, the catalog's own, one for each login
+/// tried); and filled from what earlier runs learned, so that the next
+/// run is not refused at all. The older algorithms still come after the
+/// newer ones: a device that has since learned newer ones agrees on those.
+///
+/// What a run learns and what it drops is the caller's to keep
+/// (`take_change`). Names of hosts only.
+#[derive(Clone, Default)]
+pub struct OlderSshNeeded {
+    /// By address and port. What an earlier run learned has no port: it
+    /// was kept by address alone, and holds for the device at any.
+    hosts: Arc<std::sync::Mutex<OlderSshHosts>>,
+    /// What this run changed: a host, and whether it needs them (learned)
+    /// or is no longer known to (dropped by a run that forbids them).
+    changed: Arc<std::sync::Mutex<BTreeMap<String, bool>>>,
+}
+
+impl std::fmt::Debug for OlderSshNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let known = self.hosts.lock().map(|h| h.len()).unwrap_or(0);
+        write!(f, "OlderSshNeeded({known} hosts)")
+    }
+}
+
+impl OlderSshNeeded {
+    /// What earlier runs learned, by address.
+    pub fn from_earlier_runs(hosts: impl IntoIterator<Item = String>) -> Self {
+        let known = OlderSshNeeded::default();
+        if let Ok(mut h) = known.hosts.lock() {
+            h.extend(
+                hosts
+                    .into_iter()
+                    .map(|host| ((Self::key(&host), None), OlderSshFound::EarlierRun)),
+            );
+        }
+        known
+    }
+
+    /// A host as it is kept: without regard to case, as the login a host
+    /// accepted is.
+    fn key(host: &str) -> String {
+        corelens_discover::ssh::login_memory_key(host)
+    }
+
+    /// Whether the device at `host` and `port` is known to need the older
+    /// algorithms, and since when. Another port of the same address is
+    /// another SSH server, and what this run learned of one says nothing
+    /// of the other.
+    pub fn of(&self, host: &str, port: u16) -> Option<OlderSshFound> {
+        let hosts = self.hosts.lock().ok()?;
+        let host = Self::key(host);
+        hosts
+            .get(&(host.clone(), Some(port)))
+            .or_else(|| hosts.get(&(host, None)))
+            .copied()
+    }
+
+    /// The device at `host` and `port` agreed on none of the newer
+    /// algorithms and got further with the older ones offered.
+    fn learned(&self, host: &str, port: u16) {
+        let host = Self::key(host);
+        let new = self
+            .hosts
+            .lock()
+            .map(|mut h| {
+                let kept = h.contains_key(&(host.clone(), None));
+                h.insert((host.clone(), Some(port)), OlderSshFound::ThisRun)
+                    .is_none()
+                    && !kept
+            })
+            .unwrap_or(false);
+        if new {
+            if let Ok(mut c) = self.changed.lock() {
+                c.insert(host, true);
+            }
+        }
+    }
+
+    /// Drops what is known of the device at `host` and `port`: it is to be
+    /// connected to with the newer algorithms alone. True when something
+    /// was known.
+    fn forget(&self, host: &str, port: u16) -> bool {
+        let host = Self::key(host);
+        let known = self
+            .hosts
+            .lock()
+            .map(|mut h| {
+                let here = h.remove(&(host.clone(), Some(port))).is_some();
+                let kept = h.remove(&(host.clone(), None)).is_some();
+                here || kept
+            })
+            .unwrap_or(false);
+        if known {
+            if let Ok(mut c) = self.changed.lock() {
+                c.insert(host, false);
+            }
+        }
+        known
+    }
+
+    /// What the run has changed of `host` since this was last asked, for
+    /// the caller to keep: `true` where it was found to need the older
+    /// algorithms, `false` where that is no longer to be remembered. Given
+    /// once; asked host by host, so that a run with several devices under
+    /// way keeps each one's with that device.
+    pub fn take_change(&self, host: &str) -> Option<bool> {
+        self.changed.lock().ok()?.remove(&Self::key(host))
     }
 }
 
@@ -626,6 +779,11 @@ pub struct RunOptions {
     /// reached, and the log says why. Off, such a device is connected to
     /// once more with the older ones offered after the newer.
     pub forbid_older_ssh: bool,
+    /// The devices known to agree on none of the newer SSH algorithms,
+    /// from earlier runs and from this one's sessions so far: each opens
+    /// with the older ones offered after the newer at once, unless
+    /// `forbid_older_ssh`. Shared by every device of a run.
+    pub older_ssh_needed: OlderSshNeeded,
     /// Shared by every device of a run whose logins wait on a person (a
     /// push factor such as Duo): each session's login holds it from the
     /// moment it dials until the session is open or refused, so only one
@@ -704,6 +862,7 @@ impl Default for RunOptions {
             api: BTreeSet::new(),
             legacy_ssh: BTreeSet::new(),
             forbid_older_ssh: false,
+            older_ssh_needed: OlderSshNeeded::default(),
             login_gate: None,
             device_budget: None,
             retries: 0,

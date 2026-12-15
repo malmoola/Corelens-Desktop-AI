@@ -838,11 +838,12 @@ impl Device {
             }
         };
 
+        // Never the login's user name: which login it is, where the job
+        // knows, is said by its place and kind (`say_login_offered`).
         crate::say!(
             crate::debuglog::Area::Ssh,
-            "{host}:{} connecting as {}",
+            "{host}:{} connecting",
             options.port,
-            credentials.username,
         );
         say(SshProgress::Connecting {
             host: host.to_string(),
@@ -2205,9 +2206,8 @@ async fn open_tunnel(
     };
     crate::say!(
         crate::debuglog::Area::Ssh,
-        "{host}: through the jump server {via}:{}, connecting as {}",
+        "{host}: through the jump server {via}:{}, connecting with the jump server's own login",
         bastion.port,
-        bastion.credentials.username,
     );
     let rejection = Arc::new(std::sync::Mutex::new(None));
     let verifier = Verifier {
@@ -2925,6 +2925,32 @@ pub fn same_login(a: &Credentials, b: &Credentials) -> bool {
     a.username == b.username && a.password.expose() == b.password.expose()
 }
 
+/// Says in the debug log which of a job's logins a host is about to be
+/// offered: its place among them, and nothing of the login itself. A user
+/// name is not a secret, but it is half of a login, and the log is a file
+/// made to be sent to somebody.
+pub fn say_login_offered(host: &str, place: usize, of: usize) {
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}: login {place} of {of} offered"
+    );
+}
+
+/// What kind of login a job runs with, for the debug log: `saved` for one
+/// kept in the vault, otherwise one typed by hand for this job. `others`:
+/// how many more saved logins it falls back to.
+pub fn say_login_kind(job: &str, saved: bool, others: usize) {
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{job}: its login is {}; {others} other saved login(s) to fall back to",
+        if saved {
+            "a saved login"
+        } else {
+            "a login typed by hand"
+        }
+    );
+}
+
 /// Logs in with the first of `logins` the device accepts, and says which.
 ///
 /// Only a rejected login moves on to the next. A device that cannot be
@@ -2941,6 +2967,7 @@ pub async fn connect_first_accepted(
 ) -> Result<(Device, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
         match Device::connect(
             host,
             login,
@@ -2973,6 +3000,7 @@ pub async fn open_shell_first_accepted(
 ) -> Result<(Shell, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
         match Shell::open(
             host,
             login,
@@ -3005,12 +3033,15 @@ pub async fn open_shell_first_accepted(
 /// second only when the first was refused keeps a Cisco from being asked
 /// twice.
 ///
-/// Two kinds of device have neither and are not sent them, since each is
+/// Some kinds of device have neither and are not sent them, since each is
 /// a refused command in the device's own log on every login:
 /// - FortiOS, known by its prompt before anything is sent. Its paging is
 ///   a saved setting a reading session leaves alone; each page is answered.
 /// - A Unix shell, known once it answers the first that it has no such
 ///   program. It does not page, and has no `no page` either.
+/// - A family that refuses the first in words of its own
+///   ([`refusal_is_another_family_s`]): the second spelling is no command
+///   of theirs either.
 fn next_paging_command(
     prompt: &crate::cli::Prompt,
     sent: &[(String, Result<String, String>)],
@@ -3022,12 +3053,44 @@ fn next_paging_command(
         [] => Some("terminal length 0"),
         [(_, Ok(reply))]
             if crate::cli::command_was_rejected(reply).is_some()
-                && crate::cli::shell_without_the_program(reply).is_none() =>
+                && crate::cli::shell_without_the_program(reply).is_none()
+                && !refusal_is_another_family_s(reply) =>
         {
             Some("no page")
         }
         _ => None,
     }
+}
+
+/// Whether a refusal is worded as a family words it that has no `no page`:
+/// PAN-OS and Junos ("Unknown command", "Invalid syntax", "syntax error"),
+/// Huawei, Comware and the small-business Cisco switches ("Unrecognized
+/// command"), Gaia (`CLINFR…`), RouterOS ("bad command name"), a wireless
+/// controller ("Incorrect usage"), FortiOS where its prompt did not say so
+/// ("command parse error", "Unknown action", "Command fail. Return code"),
+/// and an ASA, whose refusals begin `ERROR: %`.
+///
+/// These are the forms `cli::command_was_rejected` reads, by the family
+/// each belongs to. How an ArubaOS-Switch words its refusal of `terminal
+/// length 0` has not been captured from one, so the rule is not keyed on
+/// that: every refusal that is none of these is still followed by
+/// `no page`, as it was.
+fn refusal_is_another_family_s(reply: &str) -> bool {
+    reply.lines().take(5).any(|line| {
+        let l = line.trim().to_ascii_lowercase();
+        l.contains("unknown command")
+            || l.contains("invalid syntax")
+            || l.starts_with("syntax error")
+            || l.contains("unrecognized command")
+            || l.starts_with("clinfr")
+            || l.contains("bad command name")
+            || l.contains("incorrect usage")
+            || l.starts_with("command parse error")
+            || l.starts_with("unknown action")
+            || l.starts_with("command fail. return code")
+            || l.starts_with("ambiguous command")
+            || l.starts_with("error: %")
+    })
 }
 
 #[cfg(test)]
@@ -3076,6 +3139,66 @@ mod tests {
             ("no page".to_string(), Ok(refused.to_string())),
         ];
         assert_eq!(next(&ios, &both), None);
+    }
+
+    /// `no page` follows a refused `terminal length 0` only where the
+    /// refusal does not name a family that has no `no page` either. Each
+    /// of these used to be sent it: a second refused command in the
+    /// device's own log on every login. The refusals are the forms
+    /// `cli::command_was_rejected` reads, as each family's documentation
+    /// and the simulated devices word them; none is a capture.
+    #[test]
+    fn the_second_paging_spelling_is_not_sent_to_a_family_that_has_neither() {
+        let prompt = crate::cli::Prompt {
+            text: "FW-LAB>".to_string(),
+            hostname: "FW-LAB".to_string(),
+            enabled: true,
+        };
+        let after = |reply: &str| {
+            assert!(
+                crate::cli::command_was_rejected(reply).is_some(),
+                "{reply:?} is a refusal"
+            );
+            super::next_paging_command(
+                &prompt,
+                &[("terminal length 0".to_string(), Ok(reply.to_string()))],
+            )
+        };
+        for (family, refusal) in [
+            ("PAN-OS", "Unknown command: terminal\r\nInvalid syntax."),
+            ("Junos", "         ^\r\nunknown command.\r\n"),
+            ("Junos", "syntax error, expecting <command>."),
+            ("Comware", "% Unrecognized command found at '^' position."),
+            (
+                "Huawei",
+                "Error: Unrecognized command found at '^' position.",
+            ),
+            ("Gaia", "CLINFR0329  Invalid command:'terminal length 0'."),
+            ("RouterOS", "bad command name terminal (line 1 column 1)"),
+            (
+                "a wireless controller",
+                "Incorrect usage.  Use the '?' or <TAB> key to list commands.",
+            ),
+            (
+                "FortiOS",
+                "command parse error before 'length'\nCommand fail. Return code -61",
+            ),
+            ("FortiOS", "Unknown action 0"),
+            (
+                "ASA",
+                "          ^\nERROR: % Invalid input detected at '^' marker.",
+            ),
+        ] {
+            assert_eq!(after(refusal), None, "{family}: {refusal:?}");
+        }
+        // Refusals that name no such family are still followed by it.
+        for refusal in [
+            "% Invalid input detected at '^' marker.",
+            "% Incomplete command.",
+            "Command authorization failed.\r\n% Authorization failed.",
+        ] {
+            assert_eq!(after(refusal), Some("no page"), "{refusal:?}");
+        }
     }
 
     /// The login a host accepted last time goes ahead of the others, behind
