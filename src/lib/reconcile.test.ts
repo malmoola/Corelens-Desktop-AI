@@ -46,6 +46,44 @@ describe('reconciling a crawl with the diagram', () => {
     expect(run(page, [dev('CORE', '192.0.2.1', [], { platform: 'C9300-24T' })])).toEqual([]);
   });
 
+  it('says of a device read in part that it was, and keeps what an earlier run read where this one came back with less', () => {
+    const port = (p: string) => ({ port: p, description: '', status: 'connected', vlan: '1', duplex: '', speed: '', media: '' });
+    const cut = { reason: 'stopped' as const, notRead: ['ports', 'VLANs'] };
+    // New to the page: listed with the note.
+    const fresh = run({ nodes: [], edges: [] }, [dev('CORE', '192.0.2.1', [], { incomplete: cut })]);
+    expect(fresh.map((c) => [c.kind, c.title])).toEqual([['added', 'CORE']]);
+    expect(fresh[0]!.details).toContain('Read in part: the run was stopped. Not read: ports, VLANs.');
+    // Drawn with its ports by an earlier run, cut before its ports this time.
+    const page = first([dev('CORE', '192.0.2.1', [], { ports: [port('Gi0/1'), port('Gi0/2')], uptimeSeconds: 60 })]);
+    const changes = run(page, [dev('CORE', '192.0.2.1', [], { incomplete: cut, uptimeSeconds: 90 })]);
+    expect(changes.map((c) => [c.kind, c.title])).toEqual([['changed', 'CORE']]);
+    expect(changes[0]!.details).toEqual(['Read in part: the run was stopped. Not read: ports, VLANs. What an earlier run read from it is kept and shown.']);
+    const after = applyChanges(page, changes);
+    const data = after.nodes[0]!.data as DeviceNodeData;
+    expect(data.inventory?.ports.map((p) => p.port)).toEqual(['Gi0/1', 'Gi0/2']);
+    expect(data.readInPart).toEqual({ ...cut, keptEarlier: true });
+    // Asked again with nothing new to say: nothing to review.
+    expect(run(after, [dev('CORE', '192.0.2.1', [], { incomplete: cut, uptimeSeconds: 90 })])).toEqual([]);
+    // Read in full again: the note goes, and the review says why.
+    const whole = run(after, [dev('CORE', '192.0.2.1', [], { ports: [port('Gi0/1')], uptimeSeconds: 120 })]);
+    expect(whole[0]!.details).toEqual(['Ports, VLANs, routes and spanning tree read again', 'Read in full this time']);
+    expect((applyChanges(after, whole).nodes[0]!.data as DeviceNodeData).readInPart).toBeUndefined();
+  });
+
+  it('does not offer to remove a link because a device read in part did not report it', () => {
+    const devices = (over: Partial<CrawledDevice> = {}) => [
+      dev('CORE', '192.0.2.1', [nb('ACC', 'Gi1/0/1', 'Gi0/1', '192.0.2.2')], { uptimeSeconds: 60, ...over }),
+      dev('ACC', '192.0.2.2', [nb('CORE', 'Gi0/1', 'Gi1/0/1', '192.0.2.1')], { hops: 1, uptimeSeconds: 60 }),
+    ];
+    const page = first(devices());
+    const silent = (over: Partial<CrawledDevice>) => [
+      dev('CORE', '192.0.2.1', [], { uptimeSeconds: 61, ...over }),
+      dev('ACC', '192.0.2.2', [], { hops: 1, uptimeSeconds: 61 }),
+    ];
+    expect(run(page, silent({})).filter((c) => c.kind === 'removed' && c.subject === 'link')).toHaveLength(1);
+    expect(run(page, silent({ incomplete: { reason: 'time-limit', notRead: ['neighbours'] } })).filter((c) => c.kind === 'removed')).toEqual([]);
+  });
+
   it('proposes, unticked, removing a crawled device inside the run’s subnets that was not found', () => {
     const page = first([dev('CORE', '192.0.2.1'), dev('GONE', '192.0.2.9'), dev('FAR', '198.51.100.9')]);
     const changes = run(page, [dev('CORE', '192.0.2.1')]);

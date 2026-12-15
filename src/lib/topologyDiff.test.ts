@@ -185,3 +185,16 @@ describe('what is no cable is not compared as one', () => {
     expect(change.linksGone).toEqual([]);
   });
 });
+
+describe('a device the crawl read in part', () => {
+  it('has lost no drawn link it did not get to report', () => {
+    const nodes = [node('n1', 'CORE', '192.0.2.1'), node('n2', 'ACC', '192.0.2.2')];
+    const edges = [edge('e1', 'n1', 'n2', 'Gi0/1', 'Gi0/24')];
+    const whole = { devices: [device('CORE', '192.0.2.1'), device('ACC', '192.0.2.2')], notVisited: [] };
+    expect(diffTopology(nodes, edges, whole).linksGone).toHaveLength(1);
+    // The run was stopped before CORE's neighbours were read.
+    const cut = { devices: [{ ...device('CORE', '192.0.2.1'), incomplete: { reason: 'stopped' as const, notRead: ['neighbours'] } }, device('ACC', '192.0.2.2')], notVisited: [] };
+    expect(diffTopology(nodes, edges, cut).linksGone).toEqual([]);
+  });
+});
+

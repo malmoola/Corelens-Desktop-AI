@@ -22,6 +22,7 @@
  * turns the accepted ones into the page's new nodes and links.
  */
 import { t } from '../i18n';
+import { incompleteNote } from './incomplete';
 import { edgeSignature, identitiesOfNode, identity, type BuiltTopology } from './topology';
 import type { CrawledDevice } from './ipc';
 import { namedBy } from './neighbourKinds';
@@ -136,6 +137,7 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
       details: [
         [d.model, addressText(d)].filter(Boolean).join(' · '),
         mine.length ? `with ${mine.length} link${mine.length === 1 ? '' : 's'}` : '',
+        d.readInPart ? incompleteNote(d.readInPart) : '',
       ].filter(Boolean),
       accept: true,
       addNodes: [n],
@@ -179,6 +181,10 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
       details.push(`Address: ${addressText(had) || 'none'} → ${addressText(u.data)}`);
     }
     if (u.data.inventory) details.push('Ports, VLANs, routes and spanning tree read again');
+    // Cut short this time, with what was not read; or, after such a
+    // reading, read in full again.
+    if (u.data.readInPart) details.push(incompleteNote(u.data.readInPart));
+    else if ('readInPart' in u.data) details.push(t('reconcile.readInFull'));
     if (details.length === 0) continue;
     changes.push({
       id: `change:${u.id}`,
@@ -256,11 +262,15 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
       });
     }
 
-    // Discovered links between two devices this run logged into, not reported.
+    // Discovered links between two devices this run logged into, not
+    // reported. A device read in part may only not have been asked for its
+    // neighbours: its silence removes nothing.
+    const partial = new Set(topo.readInPart);
     const reachedNodes = new Set(
       topo.updated
         .filter((u) => u.data.discoveredVia === 'Logged in' || u.data.inventory)
-        .map((u) => u.id),
+        .map((u) => u.id)
+        .filter((id) => !partial.has(id)),
     );
     for (const e of page.edges) {
       const l = e.data as LinkData | undefined;

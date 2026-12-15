@@ -1368,6 +1368,41 @@ describe('direction comes from the default route', () => {
   });
 });
 
+describe('a device a run read in part', () => {
+  const cut = { reason: 'time-limit' as const, notRead: ['routes', 'MAC table'] };
+  const port = (p: string) => ({ port: p, description: '', status: 'connected', vlan: '1', duplex: '', speed: '', media: '' });
+
+  it('is drawn with what cut it short and what was not read', () => {
+    const t = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { incomplete: cut }), device('SW2', '192.0.2.8', [])], notVisited: [] }, 'p');
+    const data = (label: string) => t.nodes.find((n) => (n.data as DeviceNodeData).label === label)!.data as DeviceNodeData;
+    expect(data('SW1').readInPart).toEqual(cut);
+    expect(data('SW2').readInPart).toBeUndefined();
+    expect(t.readInPart).toEqual([t.nodes.find((n) => (n.data as DeviceNodeData).label === 'SW1')!.id]);
+  });
+
+  it('does not put a cut reading over a fuller one an earlier run made, and takes one that lost nothing', () => {
+    const first = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1')], vlans: [{ id: 10, name: 'users' }] as never })], notVisited: [] }, 'p');
+    // Cut before the VLANs: the earlier reading stays whole.
+    const less = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1'), port('Gi0/2')], incomplete: cut })], notVisited: [] }, 'p', { existingNodes: first.nodes });
+    expect(less.updated[0]!.data.inventory).toBeUndefined();
+    expect(less.updated[0]!.data.readInPart).toEqual({ ...cut, keptEarlier: true });
+    // Cut after everything the earlier run had: this reading is the newer one.
+    const same = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1'), port('Gi0/2')], vlans: [{ id: 10, name: 'users' }] as never, incomplete: cut })], notVisited: [] }, 'p', { existingNodes: first.nodes });
+    expect(same.updated[0]!.data.inventory?.ports).toHaveLength(2);
+    expect(same.updated[0]!.data.readInPart).toEqual(cut);
+  });
+
+  it('loses the note when a later run reads it in full, and not because a neighbour merely names it', () => {
+    const first = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { incomplete: cut })], notVisited: [] }, 'p');
+    const heard = buildTopology({ devices: [device('SW2', '192.0.2.8', [neighbor('SW1', 'Gi0/1', 'Gi0/2', { addresses: [{ ip: '192.0.2.7', interface: null, isManagement: true }] })])], notVisited: [] }, 'p', { existingNodes: first.nodes });
+    expect(heard.updated.some((u) => 'readInPart' in u.data)).toBe(false);
+    const whole = buildTopology({ devices: [device('SW1', '192.0.2.7', [])], notVisited: [] }, 'p', { existingNodes: first.nodes });
+    const patch = whole.updated.find((u) => u.id === first.nodes[0]!.id)!.data;
+    expect('readInPart' in patch && patch.readInPart === undefined).toBe(true);
+    expect(whole.readInPart).toEqual([]);
+  });
+});
+
 describe('the way out a default route names', () => {
   const wayOut = (address: string, local: string | null, over: Partial<Neighbor> = {}) =>
     neighbor(address, local, null, { shortName: address, class: 'router', discoveredBy: 'defaultRoute', addresses: [{ ip: address, interface: null, isManagement: false }], ...over });

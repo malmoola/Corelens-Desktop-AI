@@ -90,6 +90,25 @@ describe('crawl findings', () => {
     expect(kinds(crawlFindings({ devices: [core([nb('EDGE-SW', 'Gi0/9', 'Gi0/1'), wayOut])] }))).not.toContain('unidentified');
   });
 
+  it('takes nothing a device read in part did not say as a fault', () => {
+    // The run was stopped before ACC1's neighbours were read: that it names
+    // nobody is no one-way link, no orphan, no trunk left unidentified and
+    // no drawn link gone.
+    const cut = { reason: 'stopped' as const, notRead: ['neighbours'] };
+    const trunk = {
+      ports: [{ port: 'Gi0/9', description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' }],
+      portVlans: [{ port: 'Gi0/9', mode: 'trunk' as const, vlan: 1, trunkVlans: [] }],
+    };
+    const devices = (incomplete?: typeof cut) => [
+      dev('CORE', [nb('ACC1', 'Gi1/0/1', 'Gi0/1')]),
+      dev('ACC1', [], { ...trunk, ...(incomplete ? { incomplete } : {}) }),
+      dev('ACC2', [], incomplete ? { incomplete } : {}),
+    ];
+    const drawn = [{ a: 'ACC1', b: 'ACC2' }];
+    expect(kinds(crawlFindings({ devices: devices() }, drawn)).sort()).toEqual(['not-seen', 'one-way', 'orphan', 'unidentified']);
+    expect(crawlFindings({ devices: devices(cut) }, drawn)).toEqual([]);
+  });
+
   it('flags one address claimed by two different MACs', () => {
     // A static address typed onto a second machine, or a DHCP pool handing out
     // something already reserved. Intermittent, and invisible on a diagram.

@@ -1589,6 +1589,16 @@ export type DeviceInfo = {
   unverified: boolean;
 };
 
+/**
+ * Why a device's reading was cut short, and what was not read.
+ *
+ * `stopped`: the run was stopped while the device was being read.
+ * `time-limit`: the time allowed for one device ran out. `notRead` names
+ * what was not read in the crawler's own words for its tables (ports,
+ * VLANs, routes, MAC table, neighbours and so on).
+ */
+export type Incomplete = { reason: 'stopped' | 'time-limit'; notRead: string[] };
+
 export type CrawledDevice = {
   hostname: string;
   address: string;
@@ -1605,6 +1615,10 @@ export type CrawledDevice = {
   /** How the device answered. SSH gives neighbours and interfaces; SNMP gives
    *  a name and nothing about what it connects to. */
   reachedBy: 'ssh' | 'snmp' | 'reported';
+  /** Set where the reading was cut short: the device's tables are partial,
+   *  and one that is empty may only not have been read. Absent for a device
+   *  read in full. */
+  incomplete?: Incomplete | null;
   attached: AttachedDevice[];
   /** Devices this one administers over the network (a firewall's managed
    *  switches, a controller's access points) where nothing names a port at

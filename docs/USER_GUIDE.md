@@ -1381,6 +1381,19 @@ authenticating, waiting for a push approval, collecting, done, or failed and why
 tree and the routing table, and whether to look up names in reverse DNS. What was
 read appears in the device's inspector under **From the last crawl**.
 
+**Read in part.** A device that was being read when you pressed **Stop**, or
+that ran out of the time **Give up after** allows one device, is kept with
+what had been read by then. The list of what was found says so under how the
+device answered: *Read in part: the run was stopped*, or *the time allowed
+for one device ran out*, and what was not read. The review says it again, and
+on the diagram the device's **Status** tab shows it as **Last read**, as
+does **From the last crawl**. Nothing is concluded from what such a device
+did not say: no one-way link, no orphan, no trunk left unidentified, no
+drawn link offered for removal, and no neighbour or route called lost when
+two crawls are compared. Where an earlier run read a table this one came
+back without, the earlier reading is kept and shown with its own date. A
+run that reads the device in full takes the note away.
+
 **Which login where.** The discovery form offers the project's saved login as a
 tick box, named, and **off until you tick it** — a crawl logs into a whole
 estate, so it does not start doing that on its own. Ticked, it is tried first;

@@ -82,4 +82,13 @@ describe('the rows of a result', () => {
       ['203.0.113.1', 'route', false],
     ]);
   });
+
+  it('carry what a device read in part was cut by, and none for one read in full', () => {
+    const cut = { ...(device('ACC-EXAMPLE', '192.0.2.2') as object), incomplete: { reason: 'time-limit', notRead: ['MAC table', 'neighbours'] } };
+    const rows = resultRows({ devices: [device('CORE-EXAMPLE', '192.0.2.1'), cut] as never, notVisited: [] }, new Set());
+    expect(rows.map((r) => [r.name, r.incomplete ?? null])).toEqual([
+      ['CORE-EXAMPLE', null],
+      ['ACC-EXAMPLE', { reason: 'time-limit', notRead: ['MAC table', 'neighbours'] }],
+    ]);
+  });
 });

@@ -219,6 +219,11 @@ export interface DeviceNodeData extends Record<string, unknown> {
    *  firewall its managed switch, a controller its access point), by name.
    *  A relation a crawl found, whether or not a cable between them is known. */
   managedBy?: string;
+  /** Set where the last run that read this device was cut short: why
+   *  (`stopped`, `time-limit`), what was not read, in the run's own words,
+   *  and whether the tables shown are an earlier run's because this reading
+   *  came back with less. Gone once a run reads the device in full. */
+  readInPart?: { reason: string; notRead: string[]; keptEarlier?: boolean };
   /** What holds several boxes together, where this is not one box:
    *  `StackWise`, `VSF`, `VSX`, `Virtual Chassis` and so on. Empty for an
    *  ordinary switch, which is most of them. */

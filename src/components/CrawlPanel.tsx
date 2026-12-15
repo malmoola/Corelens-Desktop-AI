@@ -6,6 +6,7 @@ import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { pickedByRole, roleCounts } from '../lib/deviceRoles';
+import { incompleteNote } from '../lib/incomplete';
 import { useStore } from '../state/store';
 import { startDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
 import {
@@ -1675,6 +1676,7 @@ export function CrawlPanel({
                           : r.via === 'route'
                             ? t('crawl.via.route')
                             : 'Seen by a neighbour'}
+                    {r.incomplete && <div className="cv-read-in-part" data-hint="read-in-part">{incompleteNote(r.incomplete)}</div>}
                   </td>
                 </tr>
               ))}
