@@ -320,9 +320,17 @@ after that is pinned: the next Arrange by layer leaves it where you put it and
 gathers what hangs off it underneath; **Unpin moved devices** on the Arrange
 menu releases them. **Lay out radially**, on the Arrange menu, puts the device
 fewest links from everything — usually the core — in the middle with the rest
-in rings. Right-click the canvas for **Lay out as a mesh**, which lets links
+in rings. A level of more than 64 devices fills several rings, one outside
+the next, with what hangs off one device kept near it, so a crowded level
+does not become one very wide circle round an empty middle; a level of 64
+or fewer is one ring. Right-click the canvas for **Lay out as a mesh**, which lets links
 pull and devices push, and **Lay out on a grid**, which puts each device's
-hosts in a block under it, for an MDF or IDF drawing. **Layered (ELK)**, on
+hosts in a block under it, for an MDF or IDF drawing. Each of these three
+refits the sheet to the drawing. Asked for again on a page nothing has
+touched since, the same layout leaves every device where it is and the
+status line says the page is already laid out that way; move, add, remove,
+lock or relink a device and the next press lays the page out afresh.
+**Layered (ELK)**, on
 the Arrange menu and the canvas's right-click menu, keeps the same tiers but
 lets the Eclipse Layout Kernel order each tier so that fewer links cross: it
 suits a meshed estate, dual-homed access switches and core and distribution
@@ -770,6 +778,26 @@ shortly after a layout, an undo or a re-route rather than with it: the
 crossings are found once for all the links and the links redrawn a few
 dozen at a time, each keeping the hops it had until its new ones are known.
 
+**How many hops are drawn.** A link is drawn with at most 200 hops; past
+that its remaining crossings are plain. A page is drawn with at most 24,000:
+over that, whole links give up their hops, the ones with the most crossings
+first, so a link has all its hops or none, and the status line says once for
+the page: *This page has more crossings than are drawn with hops: the links
+with the most cross the others plainly.* Exports hold to the same limit. A
+page with more than 1,200 links drawn has no hops at all, and says so.
+Lines that run along one another do not hop over each other.
+
+**A cable written several times.** A port holds one cable, so two or more
+links of the same kind and path type between the same two devices that name
+the same port at each end are one cable written into the page more than
+once. They are drawn as one line
+with a chip that reads **N links**, in the colour of the worst of them, on
+the canvas and in exports, and every layout counts them once. Each link is
+still in the project: clicking the line selects the first, and deleting it
+leaves the line standing for one fewer. Links that name no port at either
+end are never merged this way, and nor is one whose end or route you placed
+by hand.
+
 Select a link and a handle appears at each end, on the ring. Drag one and the
 end slides round the ring under the pointer — easing onto the top, the sides
 and the diagonals when it is within a few degrees of one — and stays where
@@ -1028,7 +1056,9 @@ its password was rejected, its login ran out of time or the two agreed on
 no algorithm, and its log says so. Where a device refuses the login, every
 other login saved in this project is tried in turn, then the **second
 login** typed for the run. A refused password is submitted once, and the
-login a device accepted is the first one it is offered on the next run.
+saved login a device accepted is offered to it first on the next run, after
+a login saved for the device itself; a login typed for one run is never
+remembered (see *Every saved login is tried*).
 **At once**, **Give up after** and **Retries** apply to both engines;
 **Also read from each device** is the classic crawler's, and with the
 collector a line says so.
