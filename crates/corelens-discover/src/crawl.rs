@@ -2073,12 +2073,20 @@ impl VisitJob {
 
 /// What a crawl knows about a device before dialling it, for matching bound
 /// credentials.
+///
+/// A neighbour heard over LLDP has for a platform the model its description
+/// names, and a model alone need not name its maker: `C2960CX` says nothing
+/// to a rule for `cisco`. Where the platform was cut from the description,
+/// the description is what a maker's rule is matched against.
 fn target_of<'a>(address: &'a str, known: Option<&'a Neighbor>) -> crate::bindings::Target<'a> {
     crate::bindings::Target {
         address,
         hostname: known.map(|n| n.short_name.as_str()),
-        platform: known.and_then(|n| n.platform.as_deref().or(n.vendor.as_deref())),
-        described: known.and_then(|n| n.version.as_deref()),
+        platform: known.and_then(|n| match (n.platform.as_deref(), n.version.as_deref()) {
+            (Some(model), Some(described)) if described.contains(model) => Some(described),
+            (Some(platform), _) => Some(platform),
+            (None, _) => n.vendor.as_deref(),
+        }),
     }
 }
 
@@ -4868,6 +4876,50 @@ mod tests {
                 AfterSsh::Fail
             );
         }
+    }
+
+    /// A login bound to a maker still finds a neighbour whose platform is
+    /// the model its description names: the rule is matched against the
+    /// description the model was cut from. A platform a neighbour stated
+    /// outright is matched as it is, and a maker from a MAC where there is
+    /// neither.
+    #[test]
+    fn a_makers_login_finds_a_neighbour_known_by_its_model() {
+        let description = "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V";
+        let mut heard = Neighbor {
+            device_id: "EDGE-SW".into(),
+            short_name: "EDGE-SW".into(),
+            addresses: Vec::new(),
+            local_interface: None,
+            remote_interface: None,
+            platform: crate::lldp::platform_from_description(Some(description)),
+            capabilities: Vec::new(),
+            version: Some(description.into()),
+            class: DeviceClass::Switch,
+            discovered_by: crate::types::Protocol::Lldp,
+            serial: None,
+            chassis_id: None,
+            peer_mac: None,
+            address_source: None,
+            vendor: Some("Invented Maker".into()),
+        };
+        assert_eq!(heard.platform.as_deref(), Some("C2960CX"));
+        let cisco = crate::bindings::Scope::Vendor("cisco".into());
+        let matched =
+            |n: &Neighbor| crate::bindings::scope_matches(&cisco, &target_of("192.0.2.6", Some(n)));
+        assert!(matched(&heard));
+        // Stated outright, as CDP does, beside a banner that does not hold it.
+        heard.platform = Some("cisco WS-C2960X-48FPD-L".into());
+        heard.version = Some("Invented banner, Version 15.2(7)E4".into());
+        assert_eq!(
+            target_of("192.0.2.6", Some(&heard)).platform,
+            Some("cisco WS-C2960X-48FPD-L")
+        );
+        heard.platform = None;
+        assert_eq!(
+            target_of("192.0.2.6", Some(&heard)).platform,
+            Some("Invented Maker")
+        );
     }
 
     /// An SNMP login goes where the person pointed, and to a private
