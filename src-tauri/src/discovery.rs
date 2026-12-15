@@ -214,10 +214,11 @@ impl OfferedCredentials {
     }
 }
 
-fn resolve_bindings(
+/// Each binding's login, opened, with the id it is saved under.
+fn resolve_bindings_by_id(
     state: &AppState,
     inputs: &[BindingInput],
-) -> CmdResult<Vec<corelens_discover::bindings::Binding>> {
+) -> CmdResult<Vec<(String, corelens_discover::bindings::Binding)>> {
     use corelens_discover::bindings::{Binding, Scope};
     let mut out = Vec::new();
     for b in inputs {
@@ -235,7 +236,7 @@ fn resolve_bindings(
             continue;
         }
         let kind = crate::vault_commands::credential_kind(state, &b.credential_id)?;
-        out.push(match kind.as_str() {
+        let binding = match kind.as_str() {
             "snmp" => Binding {
                 scope,
                 ssh: None,
@@ -252,9 +253,53 @@ fn resolve_bindings(
                 )?),
                 snmp: None,
             },
-        });
+        };
+        out.push((b.credential_id.clone(), binding));
     }
     Ok(out)
+}
+
+/// The logins hosts accepted last time, opened for a crawl to offer each
+/// its own first: those of `memory` that are among `saved`, the saved
+/// logins this crawl offers at all. A login the project no longer keeps, or
+/// that this run was not given, is left out, so nothing is offered for
+/// having been accepted once.
+fn remembered_for_crawl(
+    memory: &crate::vault_commands::AcceptedLogins,
+    saved: &[(String, Credentials)],
+) -> (
+    corelens_discover::ssh::RememberedLogins,
+    tokio::sync::mpsc::UnboundedReceiver<corelens_discover::ssh::LoginOutcome>,
+) {
+    corelens_discover::ssh::RememberedLogins::new(memory.all().into_iter().filter_map(
+        |(host, id)| {
+            saved
+                .iter()
+                .find(|(saved_id, _)| *saved_id == id)
+                .map(|(_, login)| (host, login.clone()))
+        },
+    ))
+}
+
+/// Notes what a crawl heard of one host's logins: the saved login it
+/// accepted, by reference, in place of what was noted; nothing of a login
+/// typed for the run, which has no reference; and what was noted forgotten
+/// when the host was offered it and took another that is not saved, or none.
+fn keep_login_outcome(
+    state: &AppState,
+    memory: &crate::vault_commands::AcceptedLogins,
+    saved: &[(String, Credentials)],
+    outcome: &corelens_discover::ssh::LoginOutcome,
+) {
+    let id = outcome.accepted.as_ref().and_then(|login| {
+        saved
+            .iter()
+            .find(|(_, s)| corelens_discover::ssh::same_login(s, login))
+            .map(|(id, _)| id.as_str())
+    });
+    if id.is_some() || outcome.remembered_refused {
+        memory.note(state, &outcome.address, outcome.name.as_deref(), id);
+    }
 }
 
 /// SNMP credentials as the interface sends them.
@@ -325,6 +370,11 @@ fn resolve_ssh(
 /// refuses it, with every other SSH login the open project keeps, in
 /// `project_login_order`'s order. Each login sent is noted against its own
 /// id; only a refusal moves on to the next.
+///
+/// The chosen login stays first: it is the device's own, or the one a
+/// person picked for this job. Among the others, the one this device
+/// accepted last time, in any job, is tried before the rest; and the one
+/// it accepts now is noted for the next.
 pub async fn connect_with_project_logins(
     state: &AppState,
     device: &str,
@@ -333,10 +383,17 @@ pub async fn connect_with_project_logins(
     store: Arc<std::sync::Mutex<HostKeyStore>>,
     purpose: &str,
 ) -> CmdResult<corelens_discover::ssh::Device> {
-    let chain = crate::vault_commands::ssh_login_chain(state, credential_id)?;
+    let mut chain = crate::vault_commands::ssh_login_chain(state, credential_id)?;
     // The project the logins are noted against: the one open when the
     // device is dialled, not whichever is open once it answers.
     let project = crate::commands::open_project(state);
+    let memory =
+        crate::vault_commands::AcceptedLogins::load(state, project.as_deref().unwrap_or_default());
+    let remembered_at = memory.of(device, None).and_then(|last| {
+        corelens_discover::ssh::remembered_login_first(&mut chain, 1, |(id, _)| *id == last)
+            .then(|| chain.iter().position(|(id, _)| *id == last))
+            .flatten()
+    });
     // In the ledger before the device is dialled.
     crate::device_ledger::device_action(state, purpose, device, Some(credential_id))?;
     let logins: Vec<Credentials> = chain.iter().map(|(_, c)| c.clone()).collect();
@@ -347,6 +404,19 @@ pub async fn connect_with_project_logins(
         Err(corelens_discover::ssh::SshError::AuthFailed { .. }) => chain.len(),
         Err(_) => 1,
     };
+    match &outcome {
+        Ok((session, taken)) => memory.note(
+            state,
+            device,
+            Some(session.hostname()),
+            Some(chain[*taken].0.as_str()),
+        ),
+        // Every login refused, the remembered one among them.
+        Err(corelens_discover::ssh::SshError::AuthFailed { .. }) if remembered_at.is_some() => {
+            memory.note(state, device, None, None)
+        }
+        Err(_) => {}
+    }
     for (i, (id, _)) in chain.iter().take(sent).enumerate() {
         let what = if i == 0 {
             purpose.to_string()
@@ -559,6 +629,20 @@ pub async fn start_crawl(
         })
         .flatten()
         .collect();
+    // The saved SSH logins this crawl offers, by id: what a host accepts
+    // is matched against them, to be remembered for it by reference.
+    let mut saved_logins: Vec<(String, Credentials)> = Vec::new();
+    if let Some(id) = input
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if let Ok(login) = crate::vault_commands::ssh_credentials(&state, id) {
+            saved_logins.push((id.to_string(), login));
+        }
+    }
+    let bound = resolve_bindings_by_id(&state, &input.bindings)?;
     let mut options = CrawlOptions {
         filter: DiscoveryFilter {
             subnets,
@@ -622,7 +706,9 @@ pub async fn start_crawl(
                 if !crate::vault_commands::credential_exists(&state, id) {
                     continue;
                 }
-                all.push(crate::vault_commands::ssh_credentials(&state, id)?);
+                let login = crate::vault_commands::ssh_credentials(&state, id)?;
+                saved_logins.push((id.clone(), login.clone()));
+                all.push(login);
                 crate::vault_commands::note_use(
                     &state,
                     None,
@@ -662,7 +748,14 @@ pub async fn start_crawl(
             all
         },
         details: input.details,
-        bindings: resolve_bindings(&state, &input.bindings)?,
+        bindings: {
+            saved_logins.extend(
+                bound
+                    .iter()
+                    .filter_map(|(id, b)| b.ssh.clone().map(|login| (id.clone(), login))),
+            );
+            bound.into_iter().map(|(_, binding)| binding).collect()
+        },
         // Hop through the device that found each one, when asked.
         reach: input
             .reach
@@ -718,11 +811,36 @@ pub async fn start_crawl(
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .or_else(|| crate::commands::open_project(&state));
+    // Which saved login each host of the project accepted last time,
+    // whichever job found it: each is offered its own first, and what
+    // each accepts now is noted as the crawl goes.
+    let login_memory = crate::vault_commands::AcceptedLogins::load(
+        &state,
+        crawl_project.as_deref().unwrap_or_default(),
+    );
+    let (remembered, mut heard) = remembered_for_crawl(&login_memory, &saved_logins);
+    options.remembered_logins = remembered;
     let pump = tauri::async_runtime::spawn(async move {
         // A crawl finds its own size as it goes, so `done` counts
         // devices settled — reached or failed — and there is no total.
         let mut settled: u64 = 0;
-        while let Some(event) = rx.recv().await {
+        loop {
+            let event = tokio::select! {
+                event = rx.recv() => match event {
+                    Some(event) => event,
+                    None => break,
+                },
+                Some(outcome) = heard.recv() => {
+                    use tauri::Manager;
+                    keep_login_outcome(
+                        &emitter.state::<AppState>(),
+                        &login_memory,
+                        &saved_logins,
+                        &outcome,
+                    );
+                    continue;
+                }
+            };
             match &event {
                 CrawlEvent::Visiting { address, .. } => {
                     progress.set(format!("Visiting {address}"), settled, None)
@@ -764,6 +882,16 @@ pub async fn start_crawl(
                 }
             }
             crate::commands::emit_in(&emitter, epoch, "corelens://crawl", &event);
+        }
+        // What the last devices accepted, said as the crawl ended.
+        while let Ok(outcome) = heard.try_recv() {
+            use tauri::Manager;
+            keep_login_outcome(
+                &emitter.state::<AppState>(),
+                &login_memory,
+                &saved_logins,
+                &outcome,
+            );
         }
     });
 
@@ -2286,6 +2414,89 @@ pub fn forget_host_key(state: State<'_, AppState>, host: String, port: u16) -> C
     Ok(removed > 0)
 }
 
+/// Two saved logins a fake device refuses, `cred-a` and `cred-b`, kept for
+/// project `p1` beside the `cred-1` it accepts.
+#[cfg(test)]
+pub(crate) fn save_two_refused_logins(state: &AppState) {
+    for (id, login) in two_refused_logins() {
+        crate::vault_commands::save_login_for_tests(
+            state,
+            "p1",
+            &id,
+            &login.username,
+            &login.secrets()[0],
+        );
+    }
+}
+
+#[cfg(test)]
+fn two_refused_logins() -> Vec<(String, Credentials)> {
+    [
+        ("cred-a", "alpha", "not-a-real-password-a"),
+        ("cred-b", "beta", "not-a-real-password-b"),
+    ]
+    .into_iter()
+    .map(|(id, user, password)| {
+        (
+            id.to_string(),
+            Credentials {
+                username: user.into(),
+                password: corelens_discover::ssh::Secret::new(password),
+                enable_password: None,
+            },
+        )
+    })
+    .collect()
+}
+
+/// One crawl of the fake device at `127.0.0.1:port` with the project's
+/// three saved logins in their usual order, two it refuses and then the
+/// one it accepts, the memory of accepted logins read and kept as
+/// `start_crawl` reads and keeps it.
+#[cfg(test)]
+pub(crate) async fn crawl_with_three_logins(
+    state: &AppState,
+    port: u16,
+) -> corelens_discover::CrawlResult {
+    let mut saved = two_refused_logins();
+    saved.push((
+        "cred-1".to_string(),
+        Credentials {
+            username: "reader".into(),
+            password: corelens_discover::ssh::Secret::new(crate::mcp::fake_device::PASSWORD),
+            enable_password: None,
+        },
+    ));
+    let memory = crate::vault_commands::AcceptedLogins::load(state, "p1");
+    let (remembered, mut heard) = remembered_for_crawl(&memory, &saved);
+    let options = CrawlOptions {
+        max_hops: 0,
+        ssh: SshOptions {
+            port,
+            ..SshOptions::default()
+        },
+        fallback_credentials: saved[1..].iter().map(|(_, c)| c.clone()).collect(),
+        remembered_logins: remembered,
+        ..CrawlOptions::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let result = crawl_from(
+        &["127.0.0.1".to_string()],
+        saved[0].1.clone(),
+        options,
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        tx,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    drain.await.unwrap();
+    while let Ok(outcome) = heard.try_recv() {
+        keep_login_outcome(state, &memory, &saved, &outcome);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2831,5 +3042,202 @@ mod ledger_tests {
                 crate::mcp::fake_device::PASSWORD,
             ],
         );
+    }
+}
+
+/// The login a device accepted, remembered and offered first: by a crawl
+/// and by a question to one device, on a fake device that counts the
+/// logins it is offered.
+#[cfg(test)]
+mod remembered_login_tests {
+    use super::*;
+
+    /// A crawl offers a device the login it accepted last time before any
+    /// other. Every crawl used to offer the saved logins in one order, so a
+    /// device that takes the third was sent the two it refuses each time.
+    /// The debug log says the remembered login was offered first, and
+    /// names no login; one the device refuses now falls back to the others
+    /// in their usual order, and what is remembered moves to the one it
+    /// takes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_crawl_offers_a_device_the_login_it_accepted_last_time_first() {
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        save_two_refused_logins(&state);
+        let remembered = || db::accepted_logins(&state.db.lock().unwrap(), "p1").unwrap();
+        let offered_since = |from: usize| device.logins_offered()[from..].to_vec();
+
+        // Nothing is remembered yet: the usual order, two refusals.
+        let result = crawl_with_three_logins(&state, device.port).await;
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        assert_eq!(offered_since(0), ["alpha", "beta", "reader"]);
+        let kept = remembered();
+        assert_eq!(kept.get("127.0.0.1").map(String::as_str), Some("cred-1"));
+        assert_eq!(
+            kept.get("sw1").map(String::as_str),
+            Some("cred-1"),
+            "by the name on its prompt too"
+        );
+
+        // The next crawl offers it that login and no other, and says so.
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("crawl.log");
+        corelens_discover::debuglog::start(&log, "Corelens test").unwrap();
+        let seen = device.logins_offered().len();
+        let result = crawl_with_three_logins(&state, device.port).await;
+        corelens_discover::debuglog::stop();
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        assert_eq!(offered_since(seen), ["reader"]);
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            said.contains("127.0.0.1: the login it accepted last time is offered first"),
+            "{said}"
+        );
+        for word in ["reader", crate::mcp::fake_device::PASSWORD] {
+            let line = said
+                .lines()
+                .find(|l| l.contains("accepted last time"))
+                .unwrap();
+            assert!(!line.contains(word), "{line}");
+        }
+
+        // What is remembered is a login the switch refuses now: offered
+        // first, then the others in their usual order, and the one it takes
+        // is remembered in its place.
+        for host in ["127.0.0.1", "sw1"] {
+            db::remember_accepted_login(&state.db.lock().unwrap(), "p1", host, "cred-b", 5)
+                .unwrap();
+        }
+        let seen = device.logins_offered().len();
+        let result = crawl_with_three_logins(&state, device.port).await;
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        assert_eq!(offered_since(seen), ["beta", "alpha", "reader"]);
+        assert_eq!(
+            remembered().get("127.0.0.1").map(String::as_str),
+            Some("cred-1"),
+            "the memory moved to the login it took"
+        );
+
+        // A login the project no longer keeps is not offered for having
+        // been accepted once: the usual order.
+        db::remember_accepted_login(&state.db.lock().unwrap(), "p1", "127.0.0.1", "cred-gone", 6)
+            .unwrap();
+        db::forget_accepted_login(&state.db.lock().unwrap(), "p1", "sw1").unwrap();
+        let seen = device.logins_offered().len();
+        crawl_with_three_logins(&state, device.port).await;
+        assert_eq!(offered_since(seen), ["alpha", "beta", "reader"]);
+    }
+
+    /// A device that refuses every login it is offered, the one it accepted
+    /// last time among them, is no longer remembered as accepting it; one
+    /// that did not answer leaves what is remembered alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_login_a_device_stops_accepting_is_forgotten() {
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        save_two_refused_logins(&state);
+        let remembered = || db::accepted_logins(&state.db.lock().unwrap(), "p1").unwrap();
+        let remember = |host: &str, id: &str| {
+            db::remember_accepted_login(&state.db.lock().unwrap(), "p1", host, id, 5).unwrap()
+        };
+        let saved = two_refused_logins();
+        let crawl = |port: u16| {
+            let (state, saved) = (&state, saved.clone());
+            async move {
+                let memory = crate::vault_commands::AcceptedLogins::load(state, "p1");
+                let (logins, mut heard) = remembered_for_crawl(&memory, &saved);
+                let options = CrawlOptions {
+                    max_hops: 0,
+                    retries: 0,
+                    ssh: SshOptions {
+                        port,
+                        connect_timeout: std::time::Duration::from_secs(2),
+                        ..SshOptions::default()
+                    },
+                    fallback_credentials: vec![saved[1].1.clone()],
+                    remembered_logins: logins,
+                    ..CrawlOptions::default()
+                };
+                let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let result = crawl_from(
+                    &["127.0.0.1".to_string()],
+                    saved[0].1.clone(),
+                    options,
+                    Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+                    tx,
+                    tokio_util::sync::CancellationToken::new(),
+                )
+                .await;
+                drain.await.unwrap();
+                while let Ok(outcome) = heard.try_recv() {
+                    keep_login_outcome(state, &memory, &saved, &outcome);
+                }
+                result
+            }
+        };
+
+        // Nothing listens there: no login was refused, nothing changes.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        remember("127.0.0.1", "cred-b");
+        let result = crawl(held.local_addr().unwrap().port()).await;
+        assert!(result.devices.is_empty());
+        assert_eq!(
+            remembered().get("127.0.0.1").map(String::as_str),
+            Some("cred-b")
+        );
+
+        // The switch refuses both, the remembered one first.
+        let result = crawl(device.port).await;
+        assert!(result.devices.is_empty());
+        assert_eq!(device.logins_offered(), ["beta", "alpha"]);
+        assert!(remembered().is_empty(), "{:?}", remembered());
+    }
+
+    /// One device asked a question: the login picked for it stays first,
+    /// and of the project's others the one the device accepted last time
+    /// is tried before the rest. What it accepts is remembered, for a crawl
+    /// or a collection as much as for the next question.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_to_one_device_tries_its_remembered_login_before_the_other_fallbacks() {
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        save_two_refused_logins(&state);
+        let ask = || async {
+            let session = connect_with_project_logins(
+                &state,
+                "127.0.0.1",
+                "cred-a",
+                SshOptions {
+                    port: device.port,
+                    ..SshOptions::default()
+                },
+                Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+                "Get device info",
+            )
+            .await
+            .unwrap();
+            session.close().await;
+        };
+        ask().await;
+        assert_eq!(device.logins_offered(), ["alpha", "beta", "reader"]);
+        assert_eq!(
+            db::accepted_logins(&state.db.lock().unwrap(), "p1")
+                .unwrap()
+                .get("127.0.0.1")
+                .map(String::as_str),
+            Some("cred-1")
+        );
+        ask().await;
+        assert_eq!(
+            device.logins_offered()[3..],
+            ["alpha", "reader"],
+            "the picked login, then the remembered one"
+        );
+        // And a crawl offers the login the question found, first.
+        let seen = device.logins_offered().len();
+        crawl_with_three_logins(&state, device.port).await;
+        assert_eq!(device.logins_offered()[seen..], ["reader"]);
     }
 }

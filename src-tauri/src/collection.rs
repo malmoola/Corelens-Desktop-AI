@@ -742,6 +742,12 @@ pub(crate) use corelens_collect::follow::{Origin, Said};
 /// from when a rule put it there.
 pub(crate) struct Offered {
     pub rule: Option<String>,
+    /// The saved login it is, when it is one: the rule's, or one of the
+    /// run's own. A login typed for the run has none.
+    pub saved: Option<String>,
+    /// A rule that names this very device put it here: it stays ahead of
+    /// the login the device accepted last time.
+    pub own: bool,
     pub auth: Auth,
 }
 
@@ -835,23 +841,128 @@ pub(crate) fn logins_for(
 ) -> Vec<Offered> {
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();
-    let mut offer = |rule: Option<String>, auth: Auth| {
+    let mut offer = |rule: Option<String>, own: bool, auth: Auth| {
         let key = (auth.username.clone(), auth.password.clone());
         if !seen.contains(&key) {
             seen.push(key);
-            out.push(Offered { rule, auth });
+            out.push(Offered {
+                saved: rule.clone(),
+                rule,
+                own,
+                auth,
+            });
         }
     };
     for rule in rules_for(rules, said, address) {
         if let Some(login) = &rule.binding.ssh {
-            offer(Some(rule.credential_id.clone()), auth_of(login));
+            let own = matches!(
+                rule.binding.scope,
+                corelens_discover::bindings::Scope::Device(_)
+            );
+            offer(Some(rule.credential_id.clone()), own, auth_of(login));
         }
     }
-    offer(None, first.clone());
+    offer(None, false, first.clone());
     for login in more {
-        offer(None, login.clone());
+        offer(None, false, login.clone());
     }
     out
+}
+
+fn same_login(a: &Auth, b: &Auth) -> bool {
+    a.username == b.username && a.password == b.password
+}
+
+/// `logins_for`, with the login this device accepted last time ahead of the
+/// others, and where in the list it is.
+///
+/// `saved` is the run's own logins that are saved ones, by id, so each
+/// login offered is named by the saved login it is and the one a device
+/// accepts can be noted by reference. `remembered` is the id of the saved
+/// login the device accepted last time. It goes behind the logins a rule
+/// gives this very device, which a person put first, and ahead of every
+/// other; a login that is no longer one of those the run would offer this
+/// device (deleted, or bound elsewhere now) is not offered because of it.
+pub(crate) fn logins_remembering(
+    rules: &[Rule],
+    said: &Said,
+    address: &str,
+    first: &Auth,
+    more: &[Auth],
+    saved: &[(String, Auth)],
+    remembered: Option<&str>,
+) -> (Vec<Offered>, Option<usize>) {
+    let mut logins = logins_for(rules, said, address, first, more);
+    for login in logins.iter_mut().filter(|l| l.saved.is_none()) {
+        login.saved = saved
+            .iter()
+            .find(|(_, a)| same_login(a, &login.auth))
+            .map(|(id, _)| id.clone());
+    }
+    // By what the remembered login is, not by its id alone: the same
+    // account may be saved twice, once for a rule and once for the run.
+    let last: Option<Auth> = remembered.and_then(|id| {
+        saved
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, a)| a.clone())
+            .or_else(|| {
+                rules
+                    .iter()
+                    .filter(|r| r.credential_id == id)
+                    .find_map(|r| r.binding.ssh.as_ref().map(auth_of))
+            })
+    });
+    let own = logins.iter().take_while(|l| l.own).count();
+    let at = last.and_then(|last| {
+        corelens_discover::ssh::remembered_login_first(&mut logins, own, |l| {
+            same_login(&l.auth, &last)
+        })
+        .then(|| {
+            logins
+                .iter()
+                .position(|l| same_login(&l.auth, &last))
+                .unwrap_or(own)
+        })
+    });
+    (logins, at)
+}
+
+/// What a device's logins, offered in turn, say of the login it accepted
+/// last time: the saved login to note in its place, or that it no longer
+/// holds, or nothing to change.
+///
+/// `used` is the place of the last login offered and `remembered_at` that
+/// of the remembered one. A device that took a saved login has that one
+/// noted. One that refused the remembered login and took none, or one typed
+/// for the run, has what was noted forgotten. A device that did not answer,
+/// or was never offered the remembered login, leaves it as it was.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Remember<'a> {
+    Login(&'a str),
+    Forget,
+    Keep,
+}
+
+pub(crate) fn what_to_remember<'a>(
+    logins: &'a [Offered],
+    used: usize,
+    remembered_at: Option<usize>,
+    run: &DeviceRun,
+) -> Remember<'a> {
+    let refused_all = !run.logged_in && run.failure.as_deref() == Some("auth");
+    if run.logged_in {
+        if let Some(id) = logins.get(used).and_then(|l| l.saved.as_deref()) {
+            return Remember::Login(id);
+        }
+    }
+    // Every login before the last was refused; the last too, unless it is
+    // the one accepted or the device stopped answering.
+    let refused = if refused_all { used + 1 } else { used };
+    match remembered_at {
+        Some(at) if at < refused => Remember::Forget,
+        _ => Remember::Keep,
+    }
 }
 
 /// Whether a device's SNMP fallback and its own API may be tried straight
@@ -1778,6 +1889,9 @@ struct CollectJob {
     device_id: String,
     target: Target,
     logins: Vec<Offered>,
+    /// Where among `logins` the one this device accepted last time is,
+    /// when it is one of them.
+    remembered_at: Option<usize>,
     known: Said,
     /// How it came into the queue: named, swept or followed.
     origin: Origin,
@@ -1824,6 +1938,10 @@ struct Collecting<'a> {
     rules: &'a [Rule],
     auth: &'a Auth,
     more_logins: &'a [Auth],
+    /// The run's own logins that are saved ones, by id.
+    saved: &'a [(String, Auth)],
+    /// Which saved login each host accepted last time.
+    accepted: &'a crate::vault_commands::AcceptedLogins,
     host_keys: &'a std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
     /// The jump server the devices it reaches are collected through.
     jump: Option<&'a JumpServer>,
@@ -1905,9 +2023,21 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         // The logins this device is offered, in order: those its
         // saved-login rules name, the most specific first, then the
         // run's. A rule keeps a login that would be refused off a device
-        // that locks an account for it.
+        // that locks an account for it. The login the device accepted
+        // last time goes ahead of all but the device's own: the ones it
+        // refused then are not sent to it again before the one it takes.
+        // Decided here, above the session engines, so both get one order.
         let known = self.said.get(&host).cloned().unwrap_or_default();
-        let logins = logins_for(self.rules, &known, &host, self.auth, self.more_logins);
+        let remembered = self.accepted.of(&host, known.name.as_deref());
+        let (logins, remembered_at) = logins_remembering(
+            self.rules,
+            &known,
+            &host,
+            self.auth,
+            self.more_logins,
+            self.saved,
+            remembered.as_deref(),
+        );
         let Some(first_login) = logins.first() else {
             return Next::Stop;
         };
@@ -1989,6 +2119,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             device_id,
             target,
             logins,
+            remembered_at,
             known,
             origin,
             identified,
@@ -2221,6 +2352,9 @@ struct RunPlan {
     rules: Vec<Rule>,
     auth: Auth,
     more_logins: Vec<Auth>,
+    /// The run's own logins that are saved ones, by id: the first when it
+    /// was picked and not typed, and the project's others.
+    saved: Vec<(String, Auth)>,
     api_login: Option<corelens_collect::api::ApiLogin>,
     fmc_host: Option<String>,
     snmp_auth: Option<corelens_discover::snmp::SnmpAuth>,
@@ -2339,6 +2473,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         rules,
         auth,
         more_logins,
+        saved,
         api_login,
         fmc_host,
         snmp_auth,
@@ -2363,6 +2498,9 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // Settings (with the switch on), CORELENS_SESSION_ENGINE=rust or the
     // run's own engine for every device moved it.
     let location = corelens_collect::engine::EngineLocation::with_choice(location, engines);
+    // Which saved login each host of the project accepted last time,
+    // whichever job found it; this run notes what each accepts now.
+    let accepted = crate::vault_commands::AcceptedLogins::load(state, &project_id2);
     // The ranges among the targets, checked again as `start_collection`
     // checked them; a run that cannot use them dials nothing.
     let ranges = match target_ranges(&targets) {
@@ -2477,6 +2615,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         rules: &rules,
         auth: &auth,
         more_logins: &more_logins,
+        saved: &saved,
+        accepted: &accepted,
         host_keys: &host_keys,
         jump: jump.as_ref(),
         hop_through,
@@ -2520,6 +2660,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             fmc_host,
             host_keys,
             session_shadow,
+            login_memory,
         ) = (
             &catalogs,
             &options,
@@ -2531,6 +2672,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             &fmc_host,
             &host_keys,
             &session_shadow,
+            &accepted,
         );
         async move {
             let host = job.host.clone();
@@ -2661,14 +2803,48 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         0,
                         format!("the previous login was refused; this is login {}", nth + 2),
                     );
-                    let accepted = again.failure.as_deref() != Some("auth");
+                    let taken = again.failure.as_deref() != Some("auth");
                     carry_jump_key(&run, &mut again);
                     run = again;
                     used = nth + 1;
-                    if accepted {
+                    if taken {
                         break;
                     }
                 }
+            }
+            // The login it accepted is noted by reference, for the next job
+            // to offer this device first; one it has stopped accepting is
+            // forgotten. By its address and by the name on its prompt, so
+            // the device is known on another of its addresses too.
+            if job.remembered_at.is_some() {
+                run.log.insert(
+                    0,
+                    "the login this device accepted last time was offered first".into(),
+                );
+            }
+            let own_name = crate::mcp::project::hostname_from_prompt(&run.prompt);
+            match what_to_remember(&job.logins, used, job.remembered_at, &run) {
+                Remember::Login(id) => login_memory.note(
+                    state,
+                    host,
+                    Some(own_name.as_str()).filter(|n| !n.is_empty()),
+                    Some(id),
+                ),
+                Remember::Forget => {
+                    run.log.push(
+                        "the login this device accepted last time is no longer remembered for it"
+                            .into(),
+                    );
+                    login_memory.note(
+                        state,
+                        host,
+                        Some(own_name.as_str())
+                            .filter(|n| !n.is_empty())
+                            .or(job.known.name.as_deref()),
+                        None,
+                    );
+                }
+                Remember::Keep => {}
             }
             if slot.lost() {
                 return (
@@ -3028,6 +3204,16 @@ pub async fn start_collection(
         enable: secrets.get(1).cloned(),
         private_key: None,
     };
+    // The run's own logins that are saved ones, by id: the one a device
+    // accepts is remembered for it by that reference.
+    let mut saved: Vec<(String, Auth)> = input
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| (id.to_string(), auth.clone()))
+        .into_iter()
+        .collect();
     // How devices are reached; The logins to try after
     // the first is refused — the project's other saved SSH logins, in order,
     // then the typed second login, each distinct one once (never the same
@@ -3071,6 +3257,7 @@ pub async fn start_collection(
             &input.targets,
         );
         secrets.extend(c.secrets());
+        saved.push((id.clone(), auth_of(&c)));
         more_logins.push(auth_of(&c));
     }
     if let Some(b) = backup.filter(|b| !b.username.trim().is_empty()) {
@@ -3332,6 +3519,7 @@ pub async fn start_collection(
         rules,
         auth,
         more_logins,
+        saved,
         api_login,
         fmc_host,
         snmp_auth,
@@ -3983,6 +4171,7 @@ mod tests {
                 private_key: None,
             },
             more_logins: Vec::new(),
+            saved: Vec::new(),
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
@@ -4102,6 +4291,7 @@ mod tests {
                 private_key: None,
             },
             more_logins: Vec::new(),
+            saved: Vec::new(),
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
@@ -4312,6 +4502,7 @@ mod tests {
                 private_key: None,
             },
             more_logins: Vec::new(),
+            saved: Vec::new(),
             api_login: None,
             fmc_host: None,
             snmp_auth: None,
@@ -4337,6 +4528,381 @@ mod tests {
             progress: ticket.progress(),
             login: crate::device_ledger::login(state, Some("p1"), Some("cred-1")),
         }
+    }
+
+    /// One fake switch collected as `start_collection` runs it, offered
+    /// the run's three saved logins in their usual order: two it refuses,
+    /// then the one it accepts. The device's log lines, as kept.
+    async fn collect_with_three_logins(
+        state: &AppState,
+        location: SidecarLocation,
+        engines: corelens_collect::engine::Choice,
+        port: u16,
+        run_id: &str,
+    ) -> Vec<String> {
+        use std::sync::Mutex;
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            run_id,
+            "p1",
+            "127.0.0.1",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let login = |user: &str, password: &str| Auth {
+            username: user.into(),
+            password: password.into(),
+            enable: None,
+            private_key: None,
+        };
+        let (first, second, third) = (
+            login("alpha", "not-a-real-password-a"),
+            login("beta", "not-a-real-password-b"),
+            login("reader", crate::mcp::fake_device::PASSWORD),
+        );
+        let mut plan = campus_plan(state, location, port, run_id, Some(1), &ticket);
+        plan.targets = vec!["127.0.0.1".into()];
+        plan.limits = corelens_collect::follow::Limits {
+            max_hops: 0,
+            max_devices: 1,
+            subnets: Vec::new(),
+            follow_anywhere: false,
+            login_classes: Vec::new(),
+        };
+        plan.following = false;
+        // Logged in to, recognised and planned: the logins are what is
+        // looked at here, not what the switch is then asked.
+        plan.options.plan_only = true;
+        // The sidecar waits this long on a refusal of this fake switch's,
+        // which names no other way to log in.
+        plan.options.auth_ms = 5_000;
+        plan.engines = engines;
+        plan.saved = vec![
+            ("cred-a".into(), first.clone()),
+            ("cred-b".into(), second.clone()),
+            ("cred-1".into(), third.clone()),
+        ];
+        plan.auth = first;
+        plan.more_logins = vec![second, third];
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, state, &send).await;
+        let devices = cdb::list_devices(&state.db.lock().unwrap(), run_id).unwrap();
+        assert_eq!(devices.len(), 1, "{devices:?}");
+        assert_eq!(devices[0].failure, None, "{:?}", devices[0].log);
+        devices[0].log.clone()
+    }
+
+    /// A device is offered the login it accepted last time before any
+    /// other. Every run used to offer the saved logins in one order, so a
+    /// device that takes the third was sent the two it refuses on every
+    /// run: two failed logins a run in its own log, and on a device that
+    /// locks an account after a few, a lockout. What is kept is the saved
+    /// login's id by the device's address and name; a remembered login the
+    /// device now refuses falls back to the others in their usual order,
+    /// and what is remembered moves to the one it takes. Through each
+    /// session engine, which get the one order decided above them; the
+    /// sidecar's half is skipped where the development sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_is_offered_the_login_it_accepted_last_time_first() {
+        use corelens_collect::engine::Choice;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let no_sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: repo.join("resources/templates/ntc"),
+        };
+        let mut engines = vec![("rust", no_sidecar, Choice::every_os_rust())];
+        match dev_sidecar() {
+            Some(location) => engines.push(("sidecar", location, Choice::sidecar())),
+            None => eprintln!(
+                "the sidecar's half is skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)"
+            ),
+        }
+        for (engine, location, choice) in engines {
+            let device = crate::mcp::fake_device::FakeDevice::start().await;
+            let state = crate::mcp::roundtrip::app_state_as("unused", true);
+            crate::discovery::save_two_refused_logins(&state);
+            let remembered =
+                || crate::db::accepted_logins(&state.db.lock().unwrap(), "p1").unwrap();
+            // What the switch was offered since `from`, a login repeated
+            // for the same account's next session counted once.
+            let offered_since = |from: usize| {
+                let mut users = device.logins_offered()[from..].to_vec();
+                users.dedup();
+                users
+            };
+            let said_first = |log: &[String]| {
+                log.iter()
+                    .any(|l| l == "the login this device accepted last time was offered first")
+            };
+
+            // Nothing is remembered yet: the usual order, two refusals.
+            let log = collect_with_three_logins(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-1",
+            )
+            .await;
+            assert_eq!(offered_since(0), ["alpha", "beta", "reader"], "{engine}");
+            assert!(!said_first(&log), "{engine}: {log:?}");
+            let kept = remembered();
+            assert_eq!(
+                kept.get("127.0.0.1").map(String::as_str),
+                Some("cred-1"),
+                "{engine}"
+            );
+            assert_eq!(
+                kept.get("sw1").map(String::as_str),
+                Some("cred-1"),
+                "{engine}: by the name on its prompt too"
+            );
+
+            // The next run offers it that login first, and no other.
+            let seen = device.logins_offered().len();
+            let log = collect_with_three_logins(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-2",
+            )
+            .await;
+            assert_eq!(offered_since(seen), ["reader"], "{engine}");
+            assert!(said_first(&log), "{engine}: {log:?}");
+
+            // What is remembered is a login the switch refuses now: it is
+            // offered first, the others follow in their usual order, and
+            // the one it takes is remembered in its place.
+            {
+                let conn = state.db.lock().unwrap();
+                for host in ["127.0.0.1", "sw1"] {
+                    crate::db::remember_accepted_login(&conn, "p1", host, "cred-b", 5).unwrap();
+                }
+            }
+            let seen = device.logins_offered().len();
+            let log = collect_with_three_logins(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-3",
+            )
+            .await;
+            assert_eq!(offered_since(seen), ["beta", "alpha", "reader"], "{engine}");
+            assert!(said_first(&log), "{engine}: {log:?}");
+            assert_eq!(
+                remembered().get("127.0.0.1").map(String::as_str),
+                Some("cred-1"),
+                "{engine}: the memory moved to the login it took"
+            );
+
+            // A login the project no longer keeps is not offered for
+            // having been accepted once: the usual order.
+            {
+                let conn = state.db.lock().unwrap();
+                crate::db::remember_accepted_login(&conn, "p1", "127.0.0.1", "cred-gone", 6)
+                    .unwrap();
+            }
+            let seen = device.logins_offered().len();
+            let log =
+                collect_with_three_logins(&state, location, choice, device.port, "run-4").await;
+            assert_eq!(offered_since(seen), ["alpha", "beta", "reader"], "{engine}");
+            assert!(!said_first(&log), "{engine}: {log:?}");
+            // Nothing kept names an account or holds a secret.
+            let conn = state.db.lock().unwrap();
+            let all: String = conn
+                .query_row(
+                    "SELECT group_concat(host || ' ' || credential_id, ' ') FROM accepted_logins",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            for word in ["reader", "alpha", crate::mcp::fake_device::PASSWORD] {
+                assert!(!all.contains(word), "{engine}: {all}");
+            }
+        }
+    }
+
+    /// A login one engine found is the first the other offers: a
+    /// collection after a crawl, and a crawl after a collection, each
+    /// offer the switch the login it took and no other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_login_one_engine_found_is_the_first_the_other_offers() {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let location = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: repo.join("resources/templates/ntc"),
+        };
+        let rust = corelens_collect::engine::Choice::every_os_rust;
+        let deduped = |mut users: Vec<String>| {
+            users.dedup();
+            users
+        };
+
+        // The crawler first, then the collector.
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        crate::discovery::save_two_refused_logins(&state);
+        let result = crate::discovery::crawl_with_three_logins(&state, device.port).await;
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        assert_eq!(device.logins_offered(), ["alpha", "beta", "reader"]);
+        let seen = device.logins_offered().len();
+        let log =
+            collect_with_three_logins(&state, location.clone(), rust(), device.port, "run-1").await;
+        assert_eq!(
+            deduped(device.logins_offered()[seen..].to_vec()),
+            ["reader"],
+            "{log:?}"
+        );
+
+        // The collector first, then the crawler.
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        crate::discovery::save_two_refused_logins(&state);
+        collect_with_three_logins(&state, location, rust(), device.port, "run-1").await;
+        assert_eq!(
+            deduped(device.logins_offered()),
+            ["alpha", "beta", "reader"]
+        );
+        let seen = device.logins_offered().len();
+        let result = crate::discovery::crawl_with_three_logins(&state, device.port).await;
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        assert_eq!(device.logins_offered()[seen..], ["reader"]);
+    }
+
+    /// The order a device's logins are offered in once one is remembered
+    /// for it: behind the logins a rule gives the device itself, ahead of
+    /// every other, each login still offered once; and what a device's
+    /// answer leaves remembered.
+    #[test]
+    fn the_remembered_login_goes_behind_a_devices_own_and_ahead_of_the_rest() {
+        let rules = vec![
+            rule("subnet", "192.0.2.0/24", "cred-branch", "branch"),
+            rule("device", "192.0.2.20", "cred-own", "own"),
+        ];
+        let first = auth("everyone");
+        let more = vec![auth("spare"), auth("typed")];
+        let saved = vec![
+            ("cred-first".to_string(), auth("everyone")),
+            ("cred-spare".to_string(), auth("spare")),
+        ];
+        let order = |address: &str, remembered: Option<&str>| {
+            let (logins, at) = super::logins_remembering(
+                &rules,
+                &super::Said::default(),
+                address,
+                &first,
+                &more,
+                &saved,
+                remembered,
+            );
+            (
+                logins
+                    .iter()
+                    .map(|l| l.auth.username.clone())
+                    .collect::<Vec<_>>(),
+                at,
+            )
+        };
+        let users = |list: &[&str]| list.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+        // Nothing remembered: the usual order.
+        assert_eq!(
+            order("192.0.2.20", None),
+            (
+                users(&["own", "branch", "everyone", "spare", "typed"]),
+                None
+            )
+        );
+        // The device's own login stays first; the remembered one is next.
+        assert_eq!(
+            order("192.0.2.20", Some("cred-spare")),
+            (
+                users(&["own", "spare", "branch", "everyone", "typed"]),
+                Some(1)
+            )
+        );
+        // No login of its own: the remembered one leads, ahead of the subnet's rule.
+        assert_eq!(
+            order("192.0.2.30", Some("cred-first")),
+            (users(&["everyone", "branch", "spare", "typed"]), Some(0))
+        );
+        // A rule's login remembered where the rule still covers the device.
+        assert_eq!(
+            order("192.0.2.30", Some("cred-branch")),
+            (users(&["branch", "everyone", "spare", "typed"]), Some(0))
+        );
+        // The rule no longer covers this device, or the login is gone: not
+        // offered because it was accepted once.
+        assert_eq!(
+            order("198.51.100.9", Some("cred-branch")),
+            (users(&["everyone", "spare", "typed"]), None)
+        );
+        assert_eq!(
+            order("198.51.100.9", Some("cred-deleted")),
+            (users(&["everyone", "spare", "typed"]), None)
+        );
+
+        // Each login offered is named by the saved login it is; a typed one by none.
+        let (logins, at) = super::logins_remembering(
+            &rules,
+            &super::Said::default(),
+            "192.0.2.30",
+            &first,
+            &more,
+            &saved,
+            Some("cred-first"),
+        );
+        let ids: Vec<Option<&str>> = logins.iter().map(|l| l.saved.as_deref()).collect();
+        assert_eq!(
+            ids,
+            [
+                Some("cred-first"),
+                Some("cred-branch"),
+                Some("cred-spare"),
+                None
+            ]
+        );
+        let ended = |logged_in: bool, failure: Option<&str>| DeviceRun {
+            logged_in,
+            failure: failure.map(str::to_string),
+            ..Default::default()
+        };
+        use super::{what_to_remember, Remember};
+        // It took the remembered login, or another saved one.
+        assert_eq!(
+            what_to_remember(&logins, 0, at, &ended(true, None)),
+            Remember::Login("cred-first")
+        );
+        assert_eq!(
+            what_to_remember(&logins, 2, at, &ended(true, Some("unrecognised"))),
+            Remember::Login("cred-spare")
+        );
+        // It refused the remembered login and took the typed one, or none.
+        assert_eq!(
+            what_to_remember(&logins, 3, at, &ended(true, None)),
+            Remember::Forget
+        );
+        assert_eq!(
+            what_to_remember(&logins, 3, at, &ended(false, Some("auth"))),
+            Remember::Forget
+        );
+        // It did not answer: nothing was refused, nothing changes.
+        assert_eq!(
+            what_to_remember(&logins, 0, at, &ended(false, Some("timeout"))),
+            Remember::Keep
+        );
+        // It was never offered a remembered login and took a typed one.
+        assert_eq!(
+            what_to_remember(&logins, 3, None, &ended(true, None)),
+            Remember::Keep
+        );
     }
 
     /// The most devices in flight at once, from a run's events, and the

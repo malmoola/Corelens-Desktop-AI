@@ -1096,6 +1096,11 @@ pub struct DeviceRun {
     /// it then, under the jump server's own address.
     pub jump_host_key: Option<String>,
     pub jump_host_key_first_seen: bool,
+    /// A session was opened with the login: the device accepted it,
+    /// whatever became of the run afterwards. For the caller that offered
+    /// the login, and no part of what a run is kept as.
+    #[serde(skip)]
+    pub logged_in: bool,
 }
 
 /// Progress, for a screen that watches the run.
@@ -1473,6 +1478,7 @@ async fn collect_device_as<S: CollectorSession>(
         }
         return run;
     }
+    run.logged_in = true;
     note_host_key(&mut run, target, &opened);
     run.prompt = opened
         .extra
@@ -1937,6 +1943,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
         run.log.push(opened.error.unwrap_or_default());
         return Err(opened.status);
     }
+    run.logged_in = true;
     note_host_key(run, target, &opened);
     run.prompt = opened
         .extra

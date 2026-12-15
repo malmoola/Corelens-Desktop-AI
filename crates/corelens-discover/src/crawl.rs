@@ -98,6 +98,9 @@ pub struct CrawlOptions {
     /// the neighbours lead to — after them, so CDP and LLDP keep priority and
     /// a device a neighbour names is still reached through that neighbour.
     pub scan_subnets: Vec<corelens_probe::sweep::Cidr>,
+    /// The login each host accepted on an earlier run, offered to it ahead
+    /// of the others, and where this run says which each accepts now.
+    pub remembered_logins: crate::ssh::RememberedLogins,
 }
 
 /// How a crawl reaches a device beyond a seed.
@@ -165,6 +168,7 @@ impl Default for CrawlOptions {
             retries: 1,
             reach: ReachMode::default(),
             scan_subnets: Vec::new(),
+            remembered_logins: Default::default(),
         }
     }
 }
@@ -2162,7 +2166,23 @@ async fn visit(
     let run: Vec<Credentials> = std::iter::once(credentials.clone())
         .chain(options.fallback_credentials.iter().cloned())
         .collect();
-    let order = crate::bindings::ssh_order(&options.bindings, &target_of(address, known), &run);
+    let target = target_of(address, known);
+    let mut order = crate::bindings::ssh_order(&options.bindings, &target, &run);
+    // The login this device accepted last time goes ahead of the others,
+    // behind the logins bound to the device itself, which lead the list.
+    let own = crate::bindings::matching(&options.bindings, &target)
+        .iter()
+        .filter(|b| matches!(b.scope, crate::bindings::Scope::Device(_)) && b.ssh.is_some())
+        .count();
+    let offer = options
+        .remembered_logins
+        .offer(address, target.hostname, &mut order, own);
+    if offer.remembered_first() {
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{address}: the login it accepted last time is offered first"
+        );
+    }
     let (mut device, credentials) = {
         // Held only across the login. Commands afterwards can overlap freely;
         // it is the push that cannot.
@@ -2263,9 +2283,13 @@ async fn visit(
         }
         match connected {
             Some(pair) => pair,
-            None => return Err(rejected.expect("a failed loop leaves an error")),
+            None => {
+                offer.refused();
+                return Err(rejected.expect("a failed loop leaves an error"));
+            }
         }
     };
+    offer.accepted(device.hostname(), credentials);
 
     // Escalate before asking for anything privileged. From user mode the
     // neighbour commands often work but the configuration does not, and it is
