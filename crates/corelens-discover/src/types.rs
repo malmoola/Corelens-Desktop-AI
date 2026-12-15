@@ -32,6 +32,9 @@ pub enum Protocol {
     Description,
     /// No protocol said so — the user entered the link by hand.
     Manual,
+    /// No protocol said so — the device's default route names it as the
+    /// next hop: the way out of the network, known by its address alone.
+    DefaultRoute,
 }
 
 impl Protocol {
@@ -44,6 +47,7 @@ impl Protocol {
             Protocol::Subnet => "Shared /30 or /31",
             Protocol::Description => "Interface description",
             Protocol::Manual => "Entered by hand",
+            Protocol::DefaultRoute => "Default route",
         }
     }
 }
@@ -280,6 +284,18 @@ impl AddressPreference {
     /// address, and refusing to probe it because the preferred one is absent
     /// would be worse than probing a less stable one and saying so.
     pub fn choose<'a>(&self, addresses: &'a [DeviceAddress]) -> Option<&'a DeviceAddress> {
+        self.choose_of_its_kind(addresses).or(addresses.first())
+    }
+
+    /// The address of the kind preferred — the loopback, the management
+    /// address, the named interface's, each falling back to the next
+    /// stable kind — or `None` where the device has none of them. A caller
+    /// that knows which address the device answered on uses that then,
+    /// where [`AddressPreference::choose`] takes whichever is listed first.
+    pub fn choose_of_its_kind<'a>(
+        &self,
+        addresses: &'a [DeviceAddress],
+    ) -> Option<&'a DeviceAddress> {
         let named = |name: &str| {
             addresses.iter().find(|a| {
                 a.interface
@@ -295,12 +311,11 @@ impl AddressPreference {
         let management = || addresses.iter().find(|a| a.is_management);
 
         match self {
-            AddressPreference::Loopback => loopback().or_else(management).or(addresses.first()),
-            AddressPreference::Management => management().or_else(loopback).or(addresses.first()),
-            AddressPreference::Interface { name } => named(name)
-                .or_else(management)
-                .or_else(loopback)
-                .or(addresses.first()),
+            AddressPreference::Loopback => loopback().or_else(management),
+            AddressPreference::Management => management().or_else(loopback),
+            AddressPreference::Interface { name } => {
+                named(name).or_else(management).or_else(loopback)
+            }
             AddressPreference::First => addresses.first(),
         }
     }
@@ -345,8 +360,10 @@ pub struct Neighbor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_mac: Option<String>,
     /// Where the first address came from when the neighbour did not
-    /// advertise it: `arp` when an ARP table gave it for the neighbour's MAC.
-    /// `None` for an address the neighbour advertised itself.
+    /// advertise it: `arp` when an ARP table gave it for the neighbour's
+    /// MAC, `mac_table` when a forwarding table that lists the address
+    /// each MAC was seen using did. `None` for an address the neighbour
+    /// advertised itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_source: Option<String>,
     /// Who registered the chassis id's MAC prefix, where there is one.

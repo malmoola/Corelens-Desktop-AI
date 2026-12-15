@@ -54,6 +54,9 @@ struct Sink {
     file: Mutex<std::fs::File>,
     started: Instant,
     path: String,
+    /// The secrets of the run being logged, replaced in any line that
+    /// holds one.
+    secrets: RwLock<Vec<String>>,
 }
 
 fn sink() -> &'static RwLock<Option<Sink>> {
@@ -75,8 +78,9 @@ pub fn start(path: &std::path::Path, header: &str) -> std::io::Result<String> {
         "Times are milliseconds since this log started.\n\
          \n\
          This file names what Corelens did, not what any device said. It holds\n\
-         no password, no SNMP community and no command output — only command\n\
-         names, counts, timings and errors. It is safe to send on.\n"
+         no password, no SNMP community and no command output: command names,\n\
+         counts, timings and errors. It does hold the addresses, names and\n\
+         prompts of the devices, so read it before sending it on.\n"
     )?;
     file.flush()?;
     let shown = path.to_string_lossy().into_owned();
@@ -84,6 +88,7 @@ pub fn start(path: &std::path::Path, header: &str) -> std::io::Result<String> {
         file: Mutex::new(file),
         started: Instant::now(),
         path: shown.clone(),
+        secrets: RwLock::new(Vec::new()),
     });
     ENABLED.store(true, Ordering::Release);
     Ok(shown)
@@ -103,6 +108,23 @@ pub fn stop() -> Option<String> {
     Some(taken.path)
 }
 
+/// Names the secrets of the run being logged: its passwords, communities
+/// and passphrases. No line is meant to hold one, and one that does, in an
+/// error a library worded or a name a device gave, is written with it
+/// replaced. The sentence around it stays whole. Kept until the log stops.
+pub fn keep_out(secrets: impl IntoIterator<Item = String>) {
+    let guard = sink().read().expect("debug log");
+    if let Some(active) = guard.as_ref() {
+        if let Ok(mut known) = active.secrets.write() {
+            for secret in secrets {
+                if !secret.is_empty() && !known.contains(&secret) {
+                    known.push(secret);
+                }
+            }
+        }
+    }
+}
+
 /// Whether anything is listening. Use [`say!`] rather than calling this.
 pub fn is_on() -> bool {
     ENABLED.load(Ordering::Acquire)
@@ -114,6 +136,10 @@ pub fn write_line(area: Area, message: &str) {
     let guard = sink().read().expect("debug log");
     if let Some(active) = guard.as_ref() {
         let ms = active.started.elapsed().as_millis();
+        let message = match active.secrets.read() {
+            Ok(known) if !known.is_empty() => crate::support::own_words(message, &known),
+            _ => message.to_string(),
+        };
         if let Ok(mut f) = active.file.lock() {
             // A failure here is not worth interrupting a crawl for. The log
             // is a diagnostic; the crawl is the work.
@@ -196,6 +222,69 @@ mod tests {
         stop();
         say!(Area::Ssh, "after the end");
         assert!(!read(&path).contains("after the end"));
+    }
+
+    /// A secret of the run that reaches a line is replaced, and a sentence
+    /// that only names a community or a password is written whole.
+    #[test]
+    fn a_known_secret_is_replaced_and_the_sentence_around_it_stays_whole() {
+        let _serialised = one_at_a_time();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("kept-out.log");
+        start(&path, "Corelens test").expect("start");
+        keep_out([
+            "not-a-real-community".to_string(),
+            "not-a-real-password".to_string(),
+        ]);
+        say!(
+            Area::Snmp,
+            "192.0.2.1 did not answer SNMP within 2s — check the community or v3 user"
+        );
+        say!(
+            Area::Ssh,
+            "192.0.2.1: the server said: no user not-a-real-password here"
+        );
+        stop();
+        let text = read(&path);
+        assert!(
+            text.contains(
+                "192.0.2.1 did not answer SNMP within 2s — check the community or v3 user"
+            ),
+            "a sentence about a community is whole:\n{text}"
+        );
+        assert!(
+            text.contains("192.0.2.1: the server said: no user [redacted] here"),
+            "{text}"
+        );
+        assert!(!text.contains("not-a-real-password"), "{text}");
+        // The next log starts knowing nothing.
+        let path = dir.path().join("next.log");
+        start(&path, "Corelens test").expect("start");
+        say!(
+            Area::Ssh,
+            "a word such as not-a-real-community is only a word"
+        );
+        stop();
+        assert!(read(&path).contains("not-a-real-community"));
+    }
+
+    /// The file says what it holds, and does not call itself safe to send
+    /// while it names devices and logins.
+    #[test]
+    fn the_header_says_what_the_file_holds() {
+        let _serialised = one_at_a_time();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("header.log");
+        start(&path, "Corelens test").expect("start");
+        stop();
+        let text = read(&path);
+        assert!(!text.contains("safe to send"), "{text}");
+        assert!(!text.contains("user name"), "{text}");
+        assert!(
+            text.contains("addresses, names and\nprompts of the devices"),
+            "{text}"
+        );
+        assert!(text.contains("no password, no SNMP community"), "{text}");
     }
 
     /// Enforced. A debug log is the most natural place in a program for

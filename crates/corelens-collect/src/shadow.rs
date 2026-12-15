@@ -32,8 +32,8 @@ use sha2::Sha256;
 use corelens_catalog::Catalog;
 
 use crate::run::{
-    is_server_kind, open_by_policy, session_went, settle, sidecar_parser, CommandOutcome,
-    DeviceRun, RunOptions, Target,
+    is_item_kind, open_by_policy, session_went, settle, sidecar_parser, CommandOutcome, DeviceRun,
+    RunOptions, Target,
 };
 use crate::rust_session::{prompt_pattern, text, Patterns};
 use crate::scrub::scrub;
@@ -273,7 +273,7 @@ pub async fn replay<S: CollectorSession>(
     for result in primary.results.iter().filter(|r| was_sent(&r.outcome)) {
         let step = &result.step;
         let wanted: Option<String> = match (&step.context, &step.scope) {
-            (Some((k, name)), _) if k != "vrf" && k != "instance" && !is_server_kind(k) => {
+            (Some((k, name)), _) if k != "vrf" && k != "instance" && !is_item_kind(k) => {
                 Some(name.clone())
             }
             (_, Some(scope)) if scope == "global" && has_contexts => Some("global".into()),

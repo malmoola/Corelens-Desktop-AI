@@ -185,6 +185,230 @@ fn ios_output_through_the_real_templates_builds_one_cable_and_one_bundle() {
     assert!(g.findings.is_empty(), "{:?}", g.findings);
 }
 
+/// A reply to one of the IOS catalog's commands, read and stored as a
+/// collection does it: the catalog's parser and the tables it feeds.
+fn ios_reply(id: &str, raw: &str) -> Vec<(String, Row)> {
+    catalog_reply("cisco_ios", id, raw)
+}
+
+/// The same for any system's catalog.
+fn catalog_reply(os: &str, id: &str, raw: &str) -> Vec<(String, Row)> {
+    let catalog = corelens_catalog::load::load_file(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/catalog")
+            .join(format!("{os}.yaml")),
+    )
+    .unwrap();
+    let command = catalog.commands.iter().find(|c| c.id == id).unwrap();
+    let options = corelens_collect::RunOptions {
+        engine: Some(std::sync::Arc::new(engine())),
+        ..Default::default()
+    };
+    let reply = corelens_collect::reply::rows_from_reply(
+        &corelens_collect::reply::step_of(command),
+        raw,
+        &catalog,
+        &options,
+    );
+    assert_eq!(reply.outcome.status, "ok", "{:?}", reply.outcome.error);
+    reply
+        .rows
+        .into_iter()
+        .map(|n| {
+            (
+                n.table.clone(),
+                Row {
+                    command: id.into(),
+                    columns: n.columns,
+                    extra: n.extra,
+                    at: None,
+                },
+            )
+        })
+        .collect()
+}
+
+/// A layer-2 switch's management address has its prefix length only in
+/// `show interfaces` (`Internet address is 192.0.2.7/24`): the brief table
+/// gives the address alone, and a switch that routes nothing has no
+/// connected route to say it. Two such switches on one subnet are a
+/// layer-3 adjacency, each address listed once.
+#[test]
+fn an_ios_switch_takes_its_prefix_length_from_show_interfaces() {
+    let switch = |id: &str, name: &str, ip: &str, mac: &str| {
+        let brief = format!(
+            "Interface              IP-Address      OK? Method Status                Protocol\nVlan1                  {ip:<15} YES NVRAM  up                    up      \nGigabitEthernet0/1     unassigned      YES unset  up                    up      \n"
+        );
+        let interfaces = format!(
+            "Vlan1 is up, line protocol is up \n  Hardware is EtherSVI, address is {mac} (bia {mac})\n  Internet address is {ip}/24\n  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, \n     reliability 255/255, txload 1/255, rxload 1/255\n  Encapsulation ARPA, loopback not set\n  Keepalive not supported \n  ARP type: ARPA, ARP Timeout 04:00:00\n  Last input 00:00:00, output 00:00:00, output hang never\n  Last clearing of \"show interface\" counters never\n  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 0\n  Queueing strategy: fifo\n  Output queue: 0/40 (size/max)\n  5 minute input rate 1000 bits/sec, 2 packets/sec\n  5 minute output rate 0 bits/sec, 0 packets/sec\n     1200 packets input, 96000 bytes, 0 no buffer\n     Received 0 broadcasts (0 IP multicasts)\n     0 runts, 0 giants, 0 throttles \n     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored\n     900 packets output, 72000 bytes, 0 underruns\n     0 output errors, 2 interface resets\n     0 unknown protocol drops\n     0 output buffer failures, 0 output buffers swapped out\nGigabitEthernet0/1 is up, line protocol is up (connected) \n  Hardware is Gigabit Ethernet, address is {mac} (bia {mac})\n  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec, \n     reliability 255/255, txload 1/255, rxload 1/255\n  Encapsulation ARPA, loopback not set\n"
+        );
+        let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+        tables.entry("device".into()).or_default().push(Row {
+            command: "show_version".into(),
+            columns: [("hostname".to_string(), name.to_string())]
+                .into_iter()
+                .collect(),
+            extra: Default::default(),
+            at: None,
+        });
+        for (t, r) in ios_reply("show_ip_interface_brief", &brief)
+            .into_iter()
+            .chain(ios_reply("show_interfaces", &interfaces))
+        {
+            tables.entry(t).or_default().push(r);
+        }
+        DeviceIn {
+            device_id: id.into(),
+            host: ip.into(),
+            os: Some("cisco_ios".into()),
+            role: Some("switch".into()),
+            prompt: format!("{name}#"),
+            version_text: String::new(),
+            tables,
+        }
+    };
+    let devices = vec![
+        switch("a", "ACC-A", "192.0.2.7", "0200.5e00.0a01"),
+        switch("b", "ACC-B", "192.0.2.8", "0200.5e00.0b01"),
+    ];
+    let g = build(&devices);
+    for n in &g.nodes {
+        assert_eq!(n.addresses.len(), 1, "{}: {:?}", n.name, n.addresses);
+        assert_eq!(
+            (n.addresses[0].1.as_deref(), n.addresses[0].2),
+            (Some("Vlan1"), Some(24)),
+            "{}",
+            n.name
+        );
+    }
+    assert_eq!(g.l3.len(), 1, "{:#?}", g.l3);
+    assert_eq!(g.l3[0].subnet, "192.0.2.0/24");
+}
+
+/// The addresses one device has after answering some of its catalog's
+/// commands with the captures vendored beside their templates.
+fn addresses_from_captures(os: &str, replies: &[(&str, &str)]) -> Vec<(String, Option<u8>)> {
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    tables.entry("device".into()).or_default().push(Row {
+        command: "show_version".into(),
+        columns: [("hostname".to_string(), "EDGE-A".to_string())]
+            .into_iter()
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    });
+    for (id, capture) in replies {
+        let raw = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../resources/templates/tests")
+                .join(capture),
+        )
+        .unwrap();
+        for (t, r) in catalog_reply(os, id, &raw) {
+            tables.entry(t).or_default().push(r);
+        }
+    }
+    let g = build(&[DeviceIn {
+        device_id: "a".into(),
+        host: "192.0.2.200".into(),
+        os: Some(os.into()),
+        role: None,
+        prompt: "EDGE-A#".into(),
+        version_text: String::new(),
+        tables,
+    }]);
+    g.nodes[0]
+        .addresses
+        .iter()
+        .inspect(|(ip, iface, _, _)| assert!(iface.is_some(), "{ip} is on no interface"))
+        .map(|(ip, _, plen, _)| (ip.clone(), *plen))
+        .collect()
+}
+
+/// What a capture itself says its addresses are, read without a template:
+/// the word after `marker` on each line that has it, where that word is an
+/// address, with the length written after it if one is.
+fn addresses_written(capture: &str, marker: &str) -> Vec<(String, Option<u8>)> {
+    let raw = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/templates/tests")
+            .join(capture),
+    )
+    .unwrap();
+    let found: Vec<(String, Option<u8>)> = raw
+        .lines()
+        .filter_map(|line| {
+            let word = match marker {
+                // A table: the second column.
+                "" => line.split_whitespace().nth(1)?,
+                m => line.split_once(m)?.1.split_whitespace().next()?,
+            };
+            let (ip, len) = match word.split_once('/') {
+                Some((ip, len)) => (ip, Some(len.parse::<u8>().ok()?)),
+                None => (word, None),
+            };
+            let address = ip.parse::<std::net::Ipv4Addr>().ok()?;
+            (!address.is_loopback()).then(|| (ip.to_string(), len))
+        })
+        .collect();
+    assert!(!found.is_empty(), "{capture} names no address");
+    found
+}
+
+/// A template that reads an interface's address gives it to the address
+/// table, not to the interface table alone: every IPv4 address a capture
+/// names is one of the device's addresses, on an interface, with its
+/// length where the reply has one. On IOS XR and, over the command line,
+/// on AOS-CX nothing else reads an address at all; an ASA's brief table
+/// is what is left when one unknown line makes the template of `show
+/// interface` give up its whole reply. An address in the loopback range,
+/// the same on every box, is none of them.
+#[test]
+fn an_address_a_template_reads_reaches_the_address_table() {
+    for (os, id, capture, marker) in [
+        (
+            "cisco_iosxr",
+            "show_ipv4_interface_brief",
+            "cisco_xr/show_ip_interface_brief/cisco_xr_show_ip_interface_brief.raw",
+            "",
+        ),
+        (
+            "cisco_iosxr",
+            "show_interfaces",
+            "cisco_xr/show_interfaces/cisco_xr_show_interfaces.raw",
+            "Internet address is ",
+        ),
+        (
+            "aoscx",
+            "show_interface",
+            "aruba_aoscx/show_interface/show_interface4.raw",
+            "IPv4 address ",
+        ),
+        (
+            "cisco_asa",
+            "show_interface_ip_brief",
+            "cisco_asa/show_interface_ip_brief/cisco_asa_show_interface_ip_brief.raw",
+            "",
+        ),
+    ] {
+        let have = addresses_from_captures(os, &[(id, capture)]);
+        for (ip, len) in addresses_written(capture, marker) {
+            let known = have.iter().find(|(a, _)| *a == ip);
+            assert!(
+                known.is_some(),
+                "{os} {id}: {ip} is not an address of the device: {have:?}"
+            );
+            if len.is_some() {
+                assert_eq!(known.unwrap().1, len, "{os} {id}: the length of {ip}");
+            }
+        }
+        assert!(
+            have.iter().all(|(a, _)| !a.starts_with("127.")),
+            "{os} {id}: {have:?}"
+        );
+    }
+}
+
 /// A Catalyst pair in StackWise Virtual is one switch of two members:
 /// `show switch` gives each member's role and serial, `show
 /// stackwise-virtual` (reconstructed from the configuration guide) the
@@ -268,4 +492,212 @@ fn a_stackwise_virtual_pair_is_one_switch_of_two_members() {
         );
         assert!(n.serials.contains("FAKESVL0002"));
     }
+}
+
+/// A controller with one device row and the rows `replies` gave it.
+fn controller(os: &str, role: &str, name: &str, replies: Vec<(String, Row)>) -> DeviceIn {
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    tables.entry("device".into()).or_default().push(Row {
+        command: "identity".into(),
+        columns: [("hostname".to_string(), name.to_string())]
+            .into_iter()
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    });
+    for (t, r) in replies {
+        tables.entry(t).or_default().push(r);
+    }
+    DeviceIn {
+        device_id: "ctl".into(),
+        host: "192.0.2.2".into(),
+        os: Some(os.into()),
+        role: Some(role.into()),
+        prompt: format!("{name} #"),
+        version_text: String::new(),
+        tables,
+    }
+}
+
+/// An access point that only its controller knows, read from the replies
+/// the classic crawl's own readers are tested on and handed over as that
+/// crawl hands a wireless controller's over: among what the controller
+/// manages, found by the controller, with no port at either end, and no
+/// cable drawn to it from anywhere. One whose own LLDP names a switch port
+/// is drawn by that cable, port and all, and is listed as managed all the
+/// same: the relation holds whether or not a cable is known, and it is
+/// never a cable of the controller's.
+///
+/// A firewall's list of the access points it runs is the reply of the
+/// crawl's test site, with the second access point's LLDP block taken out;
+/// a wireless controller's table is in the layout the crawl's reader was
+/// built from (the vendor's documentation, not a capture), invented names
+/// and documentation addresses.
+#[test]
+fn an_access_point_is_managed_by_its_controller_with_or_without_a_known_cable() {
+    use corelens_discover::types::{DeviceClass, Protocol};
+    let site = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../corelens-discover/fixtures/fortigate_site/get_wireless_controller_wtp_status.txt",
+    ))
+    .unwrap();
+    // One access point's block of the reply, whatever else the reply lists.
+    let block = |name: &str| {
+        let from = site
+            .find(&format!("WTP: {name} "))
+            .unwrap_or_else(|| panic!("{name} is in the site's reply"));
+        let len = site[from + 4..]
+            .find("\nWTP: ")
+            .map(|at| at + 5)
+            .unwrap_or(site.len() - from);
+        site[from..from + len].to_string()
+    };
+    let yard = block("LAB-AP-YARD");
+    let lldp = yard.find("  LLDP").expect("its LLDP block");
+    let after = lldp + yard[lldp..].find("  SNMP").expect("the block's end");
+    let site = format!(
+        "{}{}{}",
+        block("LAB-AP-LOBBY"),
+        &yard[..lldp],
+        &yard[after..]
+    );
+    // What the crawl's reader makes of it: two, the second with no uplink.
+    let read = corelens_discover::fortios::parse_wtp_status(&site);
+    assert_eq!(
+        read.iter()
+            .map(|ap| (ap.name.as_str(), ap.uplink.is_some()))
+            .collect::<Vec<_>>(),
+        vec![("LAB-AP-LOBBY", true), ("LAB-AP-YARD", false)]
+    );
+    let fw = controller(
+        "fortios",
+        "firewall",
+        "LAB-FGT-HQ",
+        catalog_reply("fortios", "get_wireless_controller_wtp_status", &site),
+    );
+    let g = build(&[fw]);
+    let id = |name: &str| {
+        g.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("no {name}: {:#?}", g.nodes))
+            .id
+            .clone()
+    };
+    let (fgt, lobby, yard) = (id("LAB-FGT-HQ"), id("LAB-AP-LOBBY"), id("LAB-AP-YARD"));
+    // Both are the firewall's to manage; neither is cabled to it.
+    let mut managed: Vec<(&str, &str, &str)> = g
+        .managed
+        .iter()
+        .map(|m| (m.controller.as_str(), m.node.as_str(), m.kind.as_str()))
+        .collect();
+    managed.sort();
+    let mut expected = vec![
+        (fgt.as_str(), lobby.as_str(), "controller"),
+        (fgt.as_str(), yard.as_str(), "controller"),
+    ];
+    expected.sort();
+    assert_eq!(managed, expected);
+    // The one cable is the one an access point's own LLDP names, with the
+    // switch's port; nothing is drawn to the access point nobody else knows.
+    assert_eq!(g.links.len(), 1, "{:#?}", g.links);
+    let cable = &g.links[0];
+    assert!(cable.kind.is_cable());
+    let ends = [
+        (&cable.a.node, &cable.a.port),
+        (&cable.b.node, &cable.b.port),
+    ];
+    assert!(
+        ends.iter()
+            .any(|(n, p)| **n == lobby && p.as_deref() == Some("eth1")),
+        "{cable:#?}"
+    );
+    assert!(
+        ends.iter()
+            .any(|(n, p)| **n != lobby && **n != fgt && p.is_some()),
+        "{cable:#?}"
+    );
+    let v = crawl_view::view(&g);
+    let firewall = v
+        .devices
+        .iter()
+        .find(|d| d.hostname == "LAB-FGT-HQ")
+        .unwrap();
+    assert!(firewall.neighbors.is_empty(), "{:#?}", firewall.neighbors);
+    let mut listed: Vec<_> = firewall
+        .details
+        .managed
+        .iter()
+        .map(|m| {
+            (
+                m.short_name.as_str(),
+                m.discovered_by,
+                m.class,
+                m.local_interface.as_deref(),
+                m.remote_interface.as_deref(),
+                m.addresses[0].ip.as_str(),
+            )
+        })
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(b.0));
+    let ap = |name: &'static str, ip: &'static str| {
+        (
+            name,
+            Protocol::Controller,
+            DeviceClass::AccessPoint,
+            None,
+            None,
+            ip,
+        )
+    };
+    assert_eq!(
+        listed,
+        vec![
+            ap("LAB-AP-LOBBY", "192.0.2.41"),
+            ap("LAB-AP-YARD", "192.0.2.43")
+        ]
+    );
+    let listed = v
+        .not_visited
+        .iter()
+        .find(|n| n.short_name == "LAB-AP-YARD")
+        .expect("listed among what was not logged in to");
+    assert_eq!(listed.discovered_by, Protocol::Controller);
+
+    // A wireless controller's table: the crawl's reader gives each access
+    // point as a neighbour found by the controller with no port, which the
+    // crawl keeps as managed; the collection's reading builds the same.
+    let table = "Number of APs.................................... 2\n\nAP Name             Slots  AP Model              Ethernet MAC       Location          Country  IP Address       Clients   DSE Location\n------------------  -----  --------------------  -----------------  ----------------  -------  ---------------  --------  ------------\nAP-LOBBY            2      AIR-AP2802I-E-K9      02:5e:00:00:0a:01  Lobby             GB       192.0.2.11       3         [0 ,0 ,0 ]\nAP-STAIRS           2      AIR-AP1852I-E-K9      02:5e:00:00:0a:02  Stairs            GB       192.0.2.12       0         [0 ,0 ,0 ]\n";
+    let crawled = corelens_discover::wlc::parse_ap_table(table);
+    assert_eq!(crawled.len(), 2);
+    assert!(crawled.iter().all(|n| {
+        n.discovered_by == Protocol::Controller
+            && n.local_interface.is_none()
+            && n.remote_interface.is_none()
+    }));
+    let wlc = controller(
+        "cisco_wlc_aireos",
+        "wlc",
+        "LAB-WLC",
+        catalog_reply("cisco_wlc_aireos", "show_ap_summary", table),
+    );
+    let g = build(&[wlc]);
+    assert!(g.links.is_empty(), "{:#?}", g.links);
+    let v = crawl_view::view(&g);
+    let wlc = v.devices.iter().find(|d| d.hostname == "LAB-WLC").unwrap();
+    assert!(wlc.neighbors.is_empty(), "{:#?}", wlc.neighbors);
+    let handed = |n: &corelens_discover::types::Neighbor| {
+        (
+            n.short_name.clone(),
+            n.addresses.first().map(|a| a.ip.clone()),
+            n.class,
+            n.discovered_by,
+            n.local_interface.clone(),
+            n.remote_interface.clone(),
+        )
+    };
+    let mut built: Vec<_> = wlc.details.managed.iter().map(handed).collect();
+    built.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut by_crawl: Vec<_> = crawled.iter().map(handed).collect();
+    by_crawl.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(built, by_crawl);
 }

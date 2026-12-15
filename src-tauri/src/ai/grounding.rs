@@ -758,15 +758,7 @@ pub fn evidence_tool(state: &AppState, project: &str, arguments: &Value) -> Resu
     };
     // The handle alone on the first line is what issues it (`issued_handles`).
     let mut out = vec![cite.handle.clone()];
-    let source = if cite.run_source == "import" {
-        "imported from files"
-    } else {
-        "collected live"
-    };
-    out.push(format!(
-        "Run {} ({source}) · device {} · table {}",
-        cite.run, cite.device, cite.table
-    ));
+    out.push(origin_line(&cite, &row));
     let when = |at: Option<i64>| match (at, cite.at_kind) {
         (Some(ms), cite::AtKind::Import) => format!(
             "when the files were imported, {}",
@@ -831,6 +823,26 @@ pub fn evidence_tool(state: &AppState, project: &str, arguments: &Value) -> Resu
         cite::RawReply::None => {}
     }
     Ok(out.join("\n"))
+}
+
+/// Where a cited row is from: its run, device and table. The way out is
+/// said to be one, so that nobody reading the evidence takes a default
+/// route's next hop for a cable or for a neighbour.
+pub(crate) fn origin_line(cite: &cite::Cite, row: &Value) -> String {
+    let source = if cite.run_source == "import" {
+        "imported from files"
+    } else {
+        "collected live"
+    };
+    let what = if cite::is_way_out(row) {
+        " (the way out: where this device's default route leaves the network; not a cable, and its far end is not a neighbour)"
+    } else {
+        ""
+    };
+    format!(
+        "Run {} ({source}) · device {} · table {}{what}",
+        cite.run, cite.device, cite.table
+    )
 }
 
 /// What the evidence tool's answer may run to: a tool result less the room

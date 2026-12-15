@@ -239,7 +239,7 @@ fn lldp_block(block: &str) -> Option<Neighbor> {
         local_interface: local,
         remote_interface,
         class: crate::classify::classify(
-            platform.as_deref(),
+            crate::lldp::classing_words(description.as_deref()).as_deref(),
             &capabilities,
             description.as_deref(),
         ),

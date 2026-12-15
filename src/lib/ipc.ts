@@ -1477,23 +1477,45 @@ export type Neighbor = {
   capabilities: string[];
   version: string | null;
   class: DeviceClassName;
-  /** `subnet` — no protocol said so; the two share a /30 or /31. */
-  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual';
+  /** `subnet` — no protocol said so; the two share a /30 or /31.
+   *  `defaultRoute`: no protocol said so either; the device's default
+   *  route names this address as its next hop. The way out of the network,
+   *  known by its address alone and never logged in to; not a cable anything
+   *  heard. */
+  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual' | 'defaultRoute';
   chassisId: string | null;
   /** The MAC its LLDP frames came from, where the switch printed it. */
   peerMac?: string | null;
-  /** `arp` when the neighbour advertised no address and an ARP table gave
-   *  the first one for its MAC (the rest are that MAC's other addresses). */
-  addressSource?: 'arp' | null;
+  /** Where the first address came from when the neighbour advertised none:
+   *  `arp`, an ARP table gave it for its MAC (the rest are that MAC's other
+   *  addresses); `mac_table`, a forwarding table that prints the address it
+   *  saw each MAC use. */
+  addressSource?: 'arp' | 'mac_table' | null;
   /** Who registered the chassis id's MAC prefix. The maker only — a vendor
    *  does not say what a device is. */
   vendor: string | null;
 };
 
+/**
+ * What kind of place a sighting names.
+ *
+ * A switch's MAC table places a MAC on a socket. A firewall or a router
+ * knows a host by the interface whose network it is in, and a wireless
+ * controller by the wireless network it joined: both say that the host
+ * exists and neither says what it is plugged into.
+ */
+export type PortKind = 'switch_port' | 'l3_interface' | 'ssid';
+
 /** Something seen on a switch port that announced nothing about itself. */
 export type AttachedDevice = {
   mac: string;
   port: string;
+  /** What kind of place `port` names. Absent in a result kept from before
+   *  the engines said, where the page works it out for itself. */
+  portKind?: PortKind;
+  /** For a wireless client, the access point it is associated with, named
+   *  exactly as its controller names that access point. */
+  accessPoint?: string | null;
   address: string | null;
   vendor: string | null;
   /** What the device calls itself, when something on the path knew. A MAC and
@@ -1504,8 +1526,11 @@ export type AttachedDevice = {
   /** The VLAN the switch learned it on, when the MAC table said so. */
   vlan?: string | null;
   /** Distinct addresses sharing that port. One means something is plugged in;
-   *  many means the port leads to another switch. Zero means the count says
-   *  nothing — a firewall interface carries a whole network. */
+   *  many means the port leads to another switch. A count only on a switch
+   *  port: for a sighting on an interface or a wireless network both
+   *  engines send zero. A result kept from before they agreed may carry
+   *  the size of the network there instead, which says nothing about
+   *  cabling. */
   portPopulation: number;
 };
 
@@ -1565,6 +1590,16 @@ export type DeviceInfo = {
   unverified: boolean;
 };
 
+/**
+ * Why a device's reading was cut short, and what was not read.
+ *
+ * `stopped`: the run was stopped while the device was being read.
+ * `time-limit`: the time allowed for one device ran out. `notRead` names
+ * what was not read in the crawler's own words for its tables (ports,
+ * VLANs, routes, MAC table, neighbours and so on).
+ */
+export type Incomplete = { reason: 'stopped' | 'time-limit'; notRead: string[] };
+
 export type CrawledDevice = {
   hostname: string;
   address: string;
@@ -1581,12 +1616,29 @@ export type CrawledDevice = {
   /** How the device answered. SSH gives neighbours and interfaces; SNMP gives
    *  a name and nothing about what it connects to. */
   reachedBy: 'ssh' | 'snmp' | 'reported';
+  /** Set where the reading was cut short: the device's tables are partial,
+   *  and one that is empty may only not have been read. Absent for a device
+   *  read in full. */
+  incomplete?: Incomplete | null;
+  /** The device's own interface MACs where it lists them (a FortiGate's
+   *  NICs): a sighting of one of them is this device, never a host. */
+  ownMacs?: { port: string; mac: string }[];
   attached: AttachedDevice[];
+  /** Devices this one administers over the network (a firewall's managed
+   *  switches, a controller's access points) where nothing names a port at
+   *  either end. A relation, not a cable: one whose ports are known is among
+   *  `neighbors` instead. */
+  managed?: Neighbor[];
   /** Where this device sends traffic it has no other route for —
    *  its default route's next hop. Resolved to a device by the topology
    *  builder, which is what turns it into a direction on a link. Null where
    *  it has no default route or nothing answered: never a guess. */
   defaultNextHop?: string | null;
+  /** Every next hop of the default route, each with the interface the
+   *  device says it leaves by: two providers at equal cost are two ways
+   *  out. The first is `defaultNextHop`. Absent where the device has no
+   *  default route, and in a result kept from before a run listed them. */
+  defaultNextHops?: { address: string; interface: string | null }[];
   /** Whether this is one switch or several. Null means nothing
    *  reported a stack, which for most devices is the truth. */
   stack?: StackInfo | null;
@@ -1734,9 +1786,13 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
-  /** The devices, by address, the older SSH algorithms are allowed for.
-   *  Only the Rust session engine tells them apart. */
+  /** The devices, by address, offered the older SSH algorithms, after the
+   *  newer ones, at the first connection. Both session engines read it. */
   legacySshHosts?: string[];
+  /** Never connect a second time, with the older SSH algorithms, to a
+   *  device that agreed on none of the newer ones; absent or false, such a
+   *  device is connected to once more with them and its log says so. */
+  forbidOlderSsh?: boolean;
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
   bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
@@ -1802,25 +1858,60 @@ export type CollectionLogEntry = {
 
 /** The topology builder's graph, as `corelens-topology` serialises it. */
 export type TopologyEnd = { node: string; port: string | null };
+/** Which collected device's table said so, by which command, in words. */
+export type TopologyEvidence = { device: string; command: string; note: string };
 export type TopologyLink = {
-  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb' | 'description' | 'manual'; confidence: number; both_directions: boolean;
+  a: TopologyEnd; b: TopologyEnd;
+  /** `default_route`: no cable anything heard. `b` is the next hop of `a`'s
+   *  default route, the way out, on the port `a`'s own tables place it at. */
+  kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb' | 'description' | 'manual' | 'default_route';
+  confidence: number; both_directions: boolean;
   bundle: { a_name: string | null; b_name: string | null; members: [string, string][] } | null;
-  evidence: { device: string; command: string; note: string }[];
+  evidence: TopologyEvidence[];
 };
-export type TopologyNode = { id: string; name: string; kind: 'collected' | 'neighbor' | 'unknown_switch'; os: string | null; role: string | null; model: string | null; stack_kind: string | null; members: { id: string }[]; pair: [string, string] | null; mgmt_ip: string | null };
+/** `way_out`: the next hop of a default route at a public address, a
+ *  provider's router known by its address alone and never collected. */
+export type TopologyNode = { id: string; name: string; kind: 'collected' | 'neighbor' | 'unknown_switch' | 'way_out'; os: string | null; role: string | null; model: string | null; stack_kind: string | null; members: { id: string }[]; pair: [string, string] | null; mgmt_ip: string | null };
+/** A device another one administers, as the controller's own list says it,
+ *  with no port named at either end: a relation, never a cable. `via` is
+ *  the controller's logical interface the management runs over, where it
+ *  names one. */
+export type TopologyManaged = { controller: string; node: string; kind: 'fortilink' | 'controller'; via: string | null; evidence: TopologyEvidence[] };
+/** How a host was placed where it is listed: by a forwarding table, by an
+ *  ARP table, as a wireless client by a controller's or an access point's
+ *  own list, or from a firewall's list of the devices it knows. */
+export type EndpointSource = 'mac_table' | 'arp' | 'wireless' | 'device_list';
+/** A host the graph places on a device. `port` is a switch port for a
+ *  forwarding table's sighting, the interface for an ARP table's, and for
+ *  a wireless client the interface or the wireless network's name; empty
+ *  where the host is behind a neighbour nobody collected. `source` is
+ *  absent in a graph kept from before it was said, which reads as a
+ *  forwarding table; a word this version does not know is kept as it came
+ *  and read through `endpointSource`. */
+export type TopologyEndpoint = {
+  switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean;
+  source?: EndpointSource | (string & {});
+};
+/** Where a neighbour that advertised no address got one: which device's
+ *  table, by which command, in words, and which kind of table it was. */
+export type TopologyTableAddress = TopologyEvidence & { source: 'arp' | 'mac_table' };
 export type TopologyGraph = {
   nodes: TopologyNode[];
   links: TopologyLink[];
+  /** What each controller administers with no port named. */
+  managed?: TopologyManaged[];
   l3: { a: string; a_if: string | null; b: string; b_if: string | null; subnet: string; confirmed_by: string[]; confidence: number }[];
   /** A subnet with three or more routers on it: one segment they all join. */
   l3_segments?: { vrf: string | null; subnet: string; members: { node: string; iface: string | null; ip: string }[] }[];
   overlays: { a: string; b: string | null; kind: string; name: string | null; local_ip: string | null; remote_ip: string | null }[];
-  endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean }[];
+  endpoints: TopologyEndpoint[];
   /** MACs learned only where one switch leads to another: not placed. */
   unplaced?: { mac: string; ip: string | null; seen_on: [string, string][] }[];
   /** Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind. */
   groups?: { kind: 'stack' | 'ha_cluster' | 'mlag'; name: string | null; nodes: string[]; members: string[] }[];
   findings: { kind: string; note: string; nodes: string[] }[];
+  /** Neighbours given an address from a table, by node id. */
+  arp_addresses?: Record<string, TopologyTableAddress>;
 };
 /** A cable entered by hand: each end a device by its name and a port. */
 export type ManualLink = { a: string; aPort: string; b: string; bPort: string };
@@ -2959,6 +3050,9 @@ export type StoredSettings = Partial<{
   scanTransport: string;
   scanHopThrough: string;
   scanSecondFactor: string;
+  /** "true" when a device that agrees on none of the newer SSH algorithms
+   *  is not to be connected to a second time with the older ones. */
+  scanForbidOlderSsh: string;
   /** The SNMP credentials' *shape* as JSON: version, v3 user name,
    *  algorithms and any saved-credential id. Never a community string and
    *  never a passphrase — those are secrets and live in the vault. */
@@ -3060,6 +3154,21 @@ export async function setCurrentProject(id: string | null): Promise<void> {
 
 export function currentProject(): string | null {
   return currentProjectId;
+}
+
+/**
+ * Which project the backend has open, asked by a page as it starts.
+ *
+ * The application starts with none, so a page that is told of one is a page
+ * started again in a window already at work: its web content process ended
+ * and the page was loaded afresh. Anything but the backend's own answer (a
+ * browser, which has no backend; an answer of another shape) is none.
+ */
+export async function projectOpenInBackend(): Promise<string | null> {
+  if (!isDesktop) return null;
+  const answer = await invoke<unknown>('get_open_project');
+  const id = (answer as { project?: unknown } | null)?.project;
+  return typeof id === 'string' && id.trim() ? id : null;
 }
 
 /** The project a call belongs to, or an empty string so the backend gives the
@@ -3532,9 +3641,11 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  /** `sessionEngine`: which engine carries a collection's sessions;
-   *  `sessionEngines`: whether the switch lets the Rust session engine be
-   *  chosen or compared at all. */
+  /** `sessionEngine`: `rust` only where the start-up variable puts every
+   *  OS on the Rust session engine; the engine each OS's sessions go
+   *  through is what `sessionEngines()` lists.
+   *  `sessionEngines`: whether the start-up variable turns on the switch
+   *  that lets the session engine be chosen or compared. */
   async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };

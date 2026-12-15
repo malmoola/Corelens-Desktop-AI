@@ -65,3 +65,24 @@ def test_a_telnet_session_is_built_on_the_telnet_transport_with_no_host_key_chec
     assert type(ssh.conn.transport).__name__ != "TelnetTransport"
     with pytest.raises(s_mod.SessionError):
         s_mod.Session("t3", "127.0.0.1", 22, "cisco_ios", AUTH, {}, {}, lambda *a, **k: None, transport="carrier-pigeon")
+
+
+def test_a_handshake_that_fails_without_words_is_named_by_its_type():
+    """An exception with no text of its own left the reason empty: "the
+    SSH handshake failed: " and nothing after it."""
+    from scrapli.exceptions import ScrapliConnectionNotOpened
+
+    AUTH = {"username": "reader", "password": "not-a-real-password"}
+    session = s_mod.Session("t", "127.0.0.1", 22, "cisco_ios", AUTH, {}, {}, lambda *a, **k: None)
+
+    def refuse():
+        try:
+            raise EOFError()
+        except EOFError as exc:
+            raise ScrapliConnectionNotOpened from exc
+
+    session.conn.open = refuse
+    with pytest.raises(s_mod.SessionError) as e:
+        session.open()
+    assert e.value.status == "error"
+    assert str(e.value) == "the SSH handshake failed: EOFError"

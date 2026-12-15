@@ -797,6 +797,152 @@ fn a_subnet_with_many_routers_is_a_segment_not_a_mesh() {
     );
 }
 
+/// An address several commands list is one address of the box, with the
+/// interface and the prefix length whichever of them gave, however each
+/// spells the interface; 0.0.0.0 on an interface with no address is none;
+/// and the same address on another interface (an unnumbered link that
+/// borrows a loopback's) stays a line of its own.
+#[test]
+fn an_address_several_commands_list_is_one_address_with_its_length() {
+    let fw = device(
+        "fw1",
+        "fortios",
+        vec![
+            named("fw1", "FAKEFW10000"),
+            (
+                "ip_address",
+                vec![
+                    row(
+                        "get_system_interface_physical",
+                        &[
+                            ("interface", "internal"),
+                            ("ip", "198.51.100.1"),
+                            ("prefixlen", "255.255.255.0"),
+                        ],
+                    ),
+                    row(
+                        "show_system_interface",
+                        &[
+                            ("interface", "internal"),
+                            ("ip", "198.51.100.1"),
+                            ("prefixlen", "255.255.255.0"),
+                        ],
+                    ),
+                    row(
+                        "get_system_interface",
+                        &[
+                            ("interface", "internal"),
+                            ("ip", "198.51.100.1"),
+                            ("prefixlen", "255.255.255.0"),
+                        ],
+                    ),
+                    row(
+                        "get_system_interface",
+                        &[
+                            ("interface", "internal2"),
+                            ("ip", "0.0.0.0"),
+                            ("prefixlen", "0.0.0.0"),
+                        ],
+                    ),
+                    row("get_system_interface", &[("interface", "wan1")]),
+                ],
+            ),
+        ],
+    );
+    let sw = device(
+        "sw1",
+        "cisco_ios",
+        vec![
+            named("sw1", "FAKESW10000"),
+            (
+                "ip_address",
+                vec![
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "Vlan1"), ("ip", "198.51.100.7")],
+                    ),
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "GigabitEthernet0/1"), ("ip", "unassigned")],
+                    ),
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("interface", "Vlan1"),
+                            ("ip", "198.51.100.7"),
+                            ("prefixlen", "24"),
+                        ],
+                    ),
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("interface", "GigabitEthernet0/2"),
+                            ("ip", "203.0.113.1"),
+                            ("prefixlen", "30"),
+                        ],
+                    ),
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "Gi0/2"), ("ip", "203.0.113.1")],
+                    ),
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("interface", "Loopback0"),
+                            ("ip", "203.0.113.9"),
+                            ("prefixlen", "32"),
+                        ],
+                    ),
+                    row(
+                        "show_ip_interface_brief",
+                        &[("interface", "Serial0/0/0"), ("ip", "203.0.113.9")],
+                    ),
+                ],
+            ),
+        ],
+    );
+    for devices in [[fw.clone(), sw.clone()], [sw, fw]] {
+        let g = build(&devices);
+        let of = |name: &str| -> Vec<(String, Option<String>, Option<u8>)> {
+            g.nodes
+                .iter()
+                .find(|n| n.name == name)
+                .unwrap()
+                .addresses
+                .iter()
+                .map(|(ip, iface, len, _)| (ip.clone(), iface.clone(), *len))
+                .collect()
+        };
+        assert_eq!(
+            of("FW1"),
+            vec![(
+                "198.51.100.1".to_string(),
+                Some("internal".into()),
+                Some(24)
+            )]
+        );
+        assert_eq!(
+            of("SW1"),
+            vec![
+                ("198.51.100.7".to_string(), Some("Vlan1".into()), Some(24)),
+                (
+                    "203.0.113.1".to_string(),
+                    Some("GigabitEthernet0/2".into()),
+                    Some(30)
+                ),
+                (
+                    "203.0.113.9".to_string(),
+                    Some("Loopback0".into()),
+                    Some(32)
+                ),
+                ("203.0.113.9".to_string(), Some("Serial0/0/0".into()), None),
+            ]
+        );
+        assert_eq!(g.l3.len(), 1, "{:#?}", g.l3);
+        assert_eq!(g.l3[0].subnet, "198.51.100.0/24");
+    }
+}
+
 /// An address two routers both own (an FHRP virtual address, anycast)
 /// joins neither to the other; a tunnel's subnet is an overlay, not a LAN.
 #[test]
@@ -2727,5 +2873,129 @@ fn a_port_named_by_its_ifindex_is_found_on_nx_os_and_ios() {
             })
             .collect();
         assert_eq!(ends, vec![Some(port.to_string())], "{os}: {:#?}", g.links);
+    }
+}
+
+// ------------------------------------------------------ the order given
+
+/// The graph is the same whatever order the devices are given in: which
+/// end of a cable two switches both report is written first, the order of
+/// a link's evidence, and which of two tables is credited with a
+/// neighbour's address do not follow which device was read first.
+#[test]
+fn the_graph_does_not_depend_on_the_order_the_devices_come_in() {
+    let fw = device(
+        "fw1",
+        "fortios",
+        vec![
+            named("fw1", "FAKEFW10001"),
+            (
+                "ip_address",
+                vec![row(
+                    "get_system_interface",
+                    &[
+                        ("interface", "internal"),
+                        ("ip", "198.51.100.1"),
+                        ("prefixlen", "255.255.255.0"),
+                    ],
+                )],
+            ),
+            (
+                "arp",
+                vec![row(
+                    "get_system_arp",
+                    &[
+                        ("ip", "198.51.100.50"),
+                        ("mac", "02:5e:00:00:05:00"),
+                        ("interface", "internal"),
+                    ],
+                )],
+            ),
+        ],
+    );
+    let neighbour = |local: &str, chassis: &str, name: &str, port: &str| {
+        row(
+            "show_lldp_neighbors_detail",
+            &[
+                ("local_if", local),
+                ("rem_chassis_id", chassis),
+                ("rem_sysname", name),
+                ("rem_port_id", port),
+                ("proto", "lldp"),
+            ],
+        )
+    };
+    let swa = device(
+        "swa",
+        "cisco_ios",
+        vec![
+            base("swa", "FAKESWA0001", "02:5e:00:00:0a:00"),
+            ifaces(&["GigabitEthernet0/1", "GigabitEthernet0/8"]),
+            (
+                "neighbor",
+                vec![
+                    neighbour("Gi0/1", "02:5e:00:00:0b:00", "SWB", "Gi0/1"),
+                    neighbour("Gi0/8", "02:5e:00:00:0f:00", "FW1", "internal2"),
+                ],
+            ),
+            // A forwarding table that lists an address beside each MAC.
+            (
+                "mac_table",
+                vec![row(
+                    "show_mac_address_table",
+                    &[
+                        ("vlan", "1"),
+                        ("mac", "02:5e:00:00:05:00"),
+                        ("interface", "Gi0/1"),
+                        ("type", "DYNAMIC"),
+                    ],
+                )],
+            ),
+            (
+                "arp",
+                vec![row(
+                    "show_mac_address_table",
+                    &[("ip", "198.51.100.50"), ("mac", "02:5e:00:00:05:00")],
+                )],
+            ),
+        ],
+    );
+    let swb = device(
+        "swb",
+        "cisco_ios",
+        vec![
+            base("swb", "FAKESWB0001", "02:5e:00:00:0b:00"),
+            ifaces(&["GigabitEthernet0/1", "GigabitEthernet0/9"]),
+            (
+                "neighbor",
+                vec![
+                    neighbour("Gi0/1", "02:5e:00:00:0a:00", "SWA", "Gi0/1"),
+                    // Advertises no address: an ARP table gives it one.
+                    neighbour("Gi0/9", "02:5e:00:00:05:00", "EDGE-SW", "port8"),
+                ],
+            ),
+        ],
+    );
+    let first = build(&[fw.clone(), swa.clone(), swb.clone()]);
+    assert_eq!(first.links.len(), 3, "{:#?}", first.links);
+    assert_eq!(
+        first
+            .arp_addresses
+            .values()
+            .map(|e| e.command.as_str())
+            .collect::<Vec<_>>(),
+        vec!["get_system_arp"],
+        "an ARP table is credited before a forwarding table that lists addresses"
+    );
+    for order in [
+        [&fw, &swb, &swa],
+        [&swa, &fw, &swb],
+        [&swa, &swb, &fw],
+        [&swb, &fw, &swa],
+        [&swb, &swa, &fw],
+    ] {
+        let names: Vec<&str> = order.iter().map(|d| d.device_id.as_str()).collect();
+        let again = build(&order.map(|d| d.clone()));
+        assert_eq!(again, first, "given as {names:?}");
     }
 }

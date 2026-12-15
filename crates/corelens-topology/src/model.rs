@@ -28,6 +28,12 @@ impl Row {
     pub fn list(&self, column: &str) -> Vec<String> {
         self.get(column).map(split_list).unwrap_or_default()
     }
+    /// The first item of a column that may hold a list: a port a table
+    /// names with others beside it, whole where its name has a space in it
+    /// (`Port 3`).
+    pub fn first(&self, column: &str) -> Option<String> {
+        self.list(column).into_iter().next()
+    }
 }
 
 /// A joined list's items. Commas separate; a bare space separates only
@@ -81,6 +87,10 @@ pub enum NodeKind {
     Neighbor,
     /// A port with many MACs and no neighbour: something unmanaged is there.
     UnknownSwitch,
+    /// The next hop of a default route at a public address: the provider's
+    /// router, the way out of the network. Known by its address alone,
+    /// never collected, and no neighbour any protocol heard.
+    WayOut,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -154,6 +164,34 @@ pub enum LinkKind {
     Description,
     /// Entered by hand. It replaces whatever discovery drew on its ports.
     Manual,
+    /// A device's default route names the far end as its next hop: the way
+    /// out, on the interface the device's own ARP table has it on.
+    DefaultRoute,
+}
+
+impl LinkKind {
+    /// Whether a link of this kind is a cable between its two ends: a
+    /// thing plugged into a port, however it was learned. A default
+    /// route's way out is not: it says where traffic leaves and by which
+    /// interface, and nothing about what that interface is plugged into,
+    /// so it takes no port, hides nothing learned on one, and is no hop of
+    /// a layer-2 path. What a controller manages with no port named is not
+    /// a link at all (`Graph::managed`).
+    pub fn is_cable(self) -> bool {
+        match self {
+            LinkKind::Cdp
+            | LinkKind::Lldp
+            | LinkKind::Api
+            | LinkKind::InferredMac
+            | LinkKind::Stp
+            | LinkKind::Lacp
+            | LinkKind::Heartbeat
+            | LinkKind::Fdb
+            | LinkKind::Description
+            | LinkKind::Manual => true,
+            LinkKind::DefaultRoute => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -241,7 +279,82 @@ pub struct Finding {
     pub nodes: Vec<String>,
 }
 
-/// An endpoint on an access port: one MAC, no neighbour.
+/// The kind of table that gave a neighbour an address it did not
+/// advertise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressSource {
+    /// An ARP table.
+    Arp,
+    /// A forwarding table that prints the address it saw each MAC use.
+    MacTable,
+}
+
+impl AddressSource {
+    /// The word the crawl result carries for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AddressSource::Arp => "arp",
+            AddressSource::MacTable => "mac_table",
+        }
+    }
+}
+
+/// The table row that gave a neighbour its address: the device whose
+/// table it was, the command whose rows they were, what it said, and
+/// which kind of table that is.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TableAddress {
+    pub device: String,
+    pub command: String,
+    pub note: String,
+    pub source: AddressSource,
+}
+
+/// A device another one administers, as the controller's own list says
+/// it: a firewall's managed switch, a controller's access point. That it
+/// exists and whose it is are certain; where it is plugged in is not
+/// said, so it is a relation and no cable.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Managed {
+    pub controller: String,
+    pub node: String,
+    /// `fortilink` for a switch a FortiGate manages, `controller` otherwise.
+    pub kind: String,
+    /// The controller's interface the management runs over, where it says
+    /// one: a logical interface, not the port a cable is on.
+    pub via: Option<String>,
+    pub evidence: Vec<Evidence>,
+}
+
+/// How a host came to be placed where it is, which says what kind of
+/// place its `port` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Sighting {
+    /// By a forwarding table: a switch port, a socket something is plugged
+    /// into. Also a host behind a neighbour nobody collected, which the
+    /// forwarding tables on the way there learned and whose port is not
+    /// known.
+    #[default]
+    MacTable,
+    /// By an ARP table: the interface whose network the host is in (a
+    /// routed port, a VLAN interface, a firewall's zone interface), which
+    /// says that the host exists and nothing about what it is plugged into.
+    Arp,
+    /// As a wireless client, by a controller's or an access point's own
+    /// list: on the access point it is associated with, on the interface
+    /// its network is behind, or behind a neighbour nobody collected. The
+    /// port is the wireless network or that interface, never a socket.
+    Wireless,
+    /// By a firewall's or router's own list of the hosts it serves (its
+    /// leases, the devices it has identified) and by no table: on the
+    /// interface the list has the host on. The list says the host was
+    /// there, not that it answers now.
+    DeviceList,
+}
+
+/// A host that announced nothing about itself, at the place it was seen.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Endpoint {
     pub switch: String,
@@ -255,6 +368,15 @@ pub struct Endpoint {
     /// is: placed where it is seen, but it says nothing about which device
     /// it is, and the next run may see another.
     pub randomized: bool,
+    /// How it was placed here. A graph serialised before this was
+    /// recorded leaves it out, which a reader takes as a forwarding table.
+    pub source: Sighting,
+    /// The access point a wireless client is on, by its node, where a row
+    /// says which: a controller's list that names it, or a lease that
+    /// gives its serial. None for a client placed on the access point
+    /// itself, and where nothing says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_point: Option<String>,
 }
 
 /// A MAC a switch learned only on ports that lead to other collected
@@ -303,10 +425,13 @@ pub struct Graph {
     pub endpoints: Vec<Endpoint>,
     pub unplaced: Vec<Unplaced>,
     pub groups: Vec<Group>,
+    /// What each controller administers with no port named at either end.
+    pub managed: Vec<Managed>,
     pub findings: Vec<Finding>,
-    /// Neighbours that advertised no address and were given one from an
-    /// ARP table, by node id: which device's table and which MAC said so.
-    pub arp_addresses: BTreeMap<String, Evidence>,
+    /// Neighbours that advertised no address and were given one from a
+    /// table, by node id: which device's table, which kind of table and
+    /// which MAC said so.
+    pub arp_addresses: BTreeMap<String, TableAddress>,
 }
 
 impl Graph {
@@ -317,7 +442,31 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
-    use super::Row;
+    use super::{LinkKind, Row};
+
+    /// Every kind of link is a cable except the way out a default route
+    /// names; the kinds serialise under the names the store and the page
+    /// know them by.
+    #[test]
+    fn every_link_kind_is_a_cable_but_the_way_out() {
+        let kinds = [
+            (LinkKind::Cdp, "cdp", true),
+            (LinkKind::Lldp, "lldp", true),
+            (LinkKind::Api, "api", true),
+            (LinkKind::InferredMac, "inferred_mac", true),
+            (LinkKind::Stp, "stp", true),
+            (LinkKind::Lacp, "lacp", true),
+            (LinkKind::Heartbeat, "heartbeat", true),
+            (LinkKind::Fdb, "fdb", true),
+            (LinkKind::Description, "description", true),
+            (LinkKind::Manual, "manual", true),
+            (LinkKind::DefaultRoute, "default_route", false),
+        ];
+        for (kind, name, cable) in kinds {
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            assert_eq!(kind.is_cable(), cable, "{name}");
+        }
+    }
 
     fn row(v: &str) -> Row {
         let mut r = Row::default();
@@ -346,5 +495,21 @@ mod tests {
             vec!["ge-0/0/0.0", "ge-0/0/1.0"]
         );
         assert!(row("  ").list("x").is_empty());
+    }
+
+    /// A port named with a space is one port, and the first of several
+    /// ports is the first whole name.
+    #[test]
+    fn the_first_item_of_a_list_is_a_whole_name() {
+        assert_eq!(row("Port 3").first("x").as_deref(), Some("Port 3"));
+        assert_eq!(
+            row("Gi1/0/1 Gi1/0/2").first("x").as_deref(),
+            Some("Gi1/0/1")
+        );
+        assert_eq!(
+            row("Gi1/0/1,Gi1/0/2").first("x").as_deref(),
+            Some("Gi1/0/1")
+        );
+        assert_eq!(row(" ").first("x"), None);
     }
 }

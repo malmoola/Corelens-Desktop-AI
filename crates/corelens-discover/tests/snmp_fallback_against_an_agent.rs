@@ -12,6 +12,8 @@ use corelens_discover::snmp::SnmpAuth;
 use corelens_discover::snmp_collect::read_for_collection;
 use snmp2::{MessageType, Pdu, Value};
 
+mod support;
+
 #[derive(Clone)]
 enum V {
     Int(i64),
@@ -533,4 +535,267 @@ async fn a_device_read_over_snmp_keeps_its_own_location() {
     // It travels to the interface under its own name.
     let json = serde_json::to_value(&device).unwrap();
     assert_eq!(json["location"], "lab rack 1");
+    // Read in full, it says nothing of a reading cut short.
+    assert!(json.get("incomplete").is_none(), "{json}");
+}
+
+/// A TCP port on the loopback that refuses every connection for as long as
+/// the socket is held: bound, never listening.
+fn refusing_port() -> (u16, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    (socket.local_addr().unwrap().port(), socket)
+}
+
+/// A crawl of one address that refuses a login and answers SNMP on
+/// `snmp_port`, with one device's time set to `per_host`.
+async fn crawl_refused_at_login(
+    ssh_port: u16,
+    snmp_port: u16,
+    per_host: Duration,
+    cancel: tokio_util::sync::CancellationToken,
+) -> corelens_discover::crawl::CrawlResult {
+    use corelens_discover::crawl::{crawl, CrawlOptions};
+    use corelens_discover::ssh::{Credentials, Secret, SshOptions};
+    let options = CrawlOptions {
+        ssh: SshOptions {
+            port: ssh_port,
+            connect_timeout: Duration::from_secs(2),
+            ..SshOptions::default()
+        },
+        snmp: vec![SnmpAuth::V2c {
+            community: "not-a-real-community".into(),
+        }],
+        snmp_port,
+        snmp_timeout: Duration::from_secs(1),
+        per_host_timeout: per_host,
+        max_hops: 0,
+        ..Default::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    crawl(
+        "127.0.0.1",
+        Credentials {
+            username: "admin".into(),
+            password: Secret::new("not-a-real-password"),
+            enable_password: None,
+        },
+        options,
+        Arc::new(std::sync::Mutex::new(
+            corelens_discover::hostkeys::HostKeyStore::new(),
+        )),
+        tx,
+        cancel,
+    )
+    .await
+}
+
+/// An address that only a scan found, which takes a connection and no
+/// login and which nothing describes as a network device, is not sent the
+/// run's SNMP login: the agent there is never asked. The address the person
+/// named is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scan_answer_nothing_describes_is_not_sent_the_snmp_login() {
+    use corelens_discover::crawl::{crawl, CrawlOptions};
+    use corelens_discover::ssh::{Credentials, Secret, SshOptions};
+    // Something on 127.0.0.1 that takes a connection on the login port and
+    // says nothing an SSH client can use: a host, not a device.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let asked: Asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let snmp_port = agent_with(
+        BTreeMap::from([("not-a-real-community".to_string(), table())]),
+        Arc::clone(&asked),
+    )
+    .await;
+    let options = CrawlOptions {
+        ssh: SshOptions {
+            port: ssh_port,
+            connect_timeout: Duration::from_secs(2),
+            ..SshOptions::default()
+        },
+        snmp: vec![SnmpAuth::V2c {
+            community: "not-a-real-community".into(),
+        }],
+        snmp_port,
+        snmp_timeout: Duration::from_secs(1),
+        per_host_timeout: Duration::from_secs(20),
+        retries: 0,
+        max_hops: 0,
+        scan_subnets: corelens_discover::subnetscan::parse_scan_subnets(&["127.0.0.0/30".into()])
+            .unwrap(),
+        ..Default::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    // The seed is another address, where nothing listens at all.
+    let result = crawl(
+        "127.0.0.2",
+        Credentials {
+            username: "admin".into(),
+            password: Secret::new("not-a-real-password"),
+            enable_password: None,
+        },
+        options,
+        Arc::new(std::sync::Mutex::new(
+            corelens_discover::hostkeys::HostKeyStore::new(),
+        )),
+        tx,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        result.failures.iter().any(|f| f.address == "127.0.0.1"),
+        "the scan's answer was dialled: {:?}",
+        result.failures
+    );
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "the agent was asked: {:?}",
+        asked.lock().unwrap()
+    );
+    assert!(result.devices.is_empty(), "{:?}", result.devices);
+}
+
+/// An agent that names itself and then answers every table a row at a time
+/// without end holds its device no longer than one device may take: it is
+/// reached over SNMP with what was read by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_never_finishes_its_tables_is_given_one_devices_time() {
+    let (ssh_port, _held) = refusing_port();
+    let snmp_port = support::endless_entity_agent(
+        "not-a-real-community",
+        "ENDLESS-SW",
+        Duration::from_millis(20),
+    )
+    .await;
+    let began = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(40),
+        crawl_refused_at_login(
+            ssh_port,
+            snmp_port,
+            Duration::from_secs(3),
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("the tables were read without a limit");
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        result
+            .devices
+            .iter()
+            .map(|d| d.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["ENDLESS-SW"],
+        "{:?}",
+        result.failures
+    );
+    assert!(result.failures.is_empty(), "{:?}", result.failures);
+    // It says its reading was cut by the time one device may take, and
+    // what was not read by then: its inventory never ended, and its tables
+    // were not asked for after it.
+    let said = serde_json::to_value(&result.devices[0]).unwrap();
+    assert_eq!(
+        said["incomplete"],
+        serde_json::json!({
+            "reason": "time-limit",
+            "notRead": ["model and serial", "MAC table", "neighbours"]
+        })
+    );
+}
+
+/// A run stopped while a device's tables are still being read over SNMP
+/// keeps the device: it was identified, and is not in neither list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_identified_over_snmp_survives_the_run_being_stopped() {
+    let (ssh_port, _held) = refusing_port();
+    let snmp_port = support::endless_entity_agent(
+        "not-a-real-community",
+        "STOPPED-SW",
+        Duration::from_millis(20),
+    )
+    .await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let stopper = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        stopper.cancel();
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(40),
+        crawl_refused_at_login(ssh_port, snmp_port, Duration::from_secs(300), cancel),
+    )
+    .await
+    .expect("Stop ended the run");
+    assert!(result.cancelled);
+    let reached: Vec<&str> = result.devices.iter().map(|d| d.hostname.as_str()).collect();
+    let failed: Vec<&str> = result.failures.iter().map(|f| f.address.as_str()).collect();
+    assert_eq!(
+        (reached, failed),
+        (vec!["STOPPED-SW"], vec![]),
+        "identified before the stop, so reached"
+    );
+    // And it says the stop cut its reading, and what was not read by then.
+    let said = serde_json::to_value(&result.devices[0]).unwrap();
+    assert_eq!(
+        said["incomplete"],
+        serde_json::json!({
+            "reason": "stopped",
+            "notRead": ["model and serial", "MAC table", "neighbours"]
+        })
+    );
+}
+
+/// An agent that names itself and then answers nothing is not asked table
+/// after table, each for the whole time a request may take: after two in a
+/// row met with silence the rest are left, and the device is what it said
+/// it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_goes_silent_is_not_asked_for_every_table() {
+    let (ssh_port, _held) = refusing_port();
+    let snmp_port = support::naming_then_silent_agent("not-a-real-community", "QUIET-SW").await;
+    let began = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(40),
+        crawl_refused_at_login(
+            ssh_port,
+            snmp_port,
+            Duration::from_secs(300),
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("the run ended");
+    assert_eq!(
+        result
+            .devices
+            .iter()
+            .map(|d| d.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["QUIET-SW"],
+        "{:?}",
+        result.failures
+    );
+    // Its time had not run out and nobody stopped the run: an agent that
+    // stops answering is not a reading cut short by either.
+    assert!(result.devices[0].details.incomplete.is_none());
+    // One wait for each of the three inventory walks and two for its
+    // tables, of a second each; every table would be twenty more.
+    assert!(
+        began.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        began.elapsed()
+    );
 }

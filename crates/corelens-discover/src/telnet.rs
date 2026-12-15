@@ -203,7 +203,7 @@ impl TelnetDevice {
         let mut device = Self::dial(
             host,
             port,
-            credentials.username.as_str(),
+            "a saved login",
             connect_timeout,
             command_timeout,
         )
@@ -227,14 +227,8 @@ impl TelnetDevice {
         connect_timeout: Duration,
         login_timeout: Duration,
     ) -> Result<Self, SshError> {
-        let mut device = Self::dial(
-            host,
-            port,
-            credentials.username.as_str(),
-            connect_timeout,
-            login_timeout,
-        )
-        .await?;
+        let mut device =
+            Self::dial(host, port, "a saved login", connect_timeout, login_timeout).await?;
         device.log_in(credentials).await?;
         Ok(device)
     }
@@ -274,13 +268,14 @@ impl TelnetDevice {
     async fn dial(
         host: &str,
         port: u16,
-        username: &str,
+        login: &str,
         connect_timeout: Duration,
         command_timeout: Duration,
     ) -> Result<Self, SshError> {
+        // Which login is said in words. Its user name is not written down.
         crate::say!(
             crate::debuglog::Area::Telnet,
-            "{host}:{port} connecting as {username} — in clear text, which is what telnet is",
+            "{host}:{port} connecting with {login} — in clear text, which is what telnet is",
         );
         let stream = tokio::time::timeout(connect_timeout, TcpStream::connect((host, port)))
             .await
@@ -671,11 +666,9 @@ impl TelnetShell {
         cols: u32,
         rows: u32,
     ) -> Result<Self, SshError> {
-        let username = credentials
-            .map(|c| c.username.as_str())
-            .unwrap_or("(typed by hand)");
+        let login = credentials.map_or("a login typed by hand", |_| "a saved login");
         let mut device =
-            TelnetDevice::dial(host, port, username, connect_timeout, login_timeout).await?;
+            TelnetDevice::dial(host, port, login, connect_timeout, login_timeout).await?;
         device.window = Some(fitted(cols, rows));
         let greeting = match credentials {
             Some(c) => {

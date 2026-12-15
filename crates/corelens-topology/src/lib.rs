@@ -14,7 +14,10 @@
 //! crowd behind it and nobody announcing is an unknown switch, or a
 //! hypervisor where its MACs are virtual machines'; a host is placed once, at
 //! its edge port, and one learned only on the way to another switch is left
-//! unplaced (`inferred`). Links read from interface descriptions by the
+//! unplaced; a host only a firewall's own lists know (its leases, the
+//! devices it has identified) is on the interface the list has it on, and
+//! a wireless client says which access point it is on where a row does
+//! (`inferred`). Links read from interface descriptions by the
 //! user's pattern and links entered by hand come last, each marked
 //! (`lastresort`).
 //! With no neighbour protocol and no spanning tree, the forwarding tables
@@ -27,7 +30,11 @@
 //! by each OS's own rules (`ifname`).
 //! Shared subnets are layer-3 adjacencies, a larger subnet with three or
 //! more routers one segment, confirmed by a routing neighbour or ARP
-//! (`l3`); tunnels and VXLAN peers are overlays (`overlay`). `crawl_view`
+//! (`l3`); tunnels and VXLAN peers are overlays (`overlay`). A default
+//! route's public next hop is the provider's router, a node of its own kind
+//! linked on the interface the route leaves by (`wayout`); what a
+//! controller administers with no port named is a relation and no cable
+//! (`Graph::managed`). `crawl_view`
 //! turns the graph into the crawl result the review screen and the diagram
 //! already draw.
 
@@ -46,6 +53,7 @@ pub mod links;
 pub mod model;
 pub mod stp;
 pub mod unreached;
+pub mod wayout;
 
 pub use model::*;
 
@@ -76,7 +84,16 @@ pub fn build(devices: &[DeviceIn]) -> Graph {
 /// Build the graph for one run's devices, with what the user added: links
 /// read from descriptions only where nothing else cabled the ports, links
 /// entered by hand over whatever discovery drew.
+///
+/// The graph does not depend on the order the devices are given in: they
+/// are read in the order of their ids, so which of two devices that report
+/// one cable is its first end, the order of a link's evidence, and which
+/// of two rows that disagree is believed are the same for the same run
+/// however it is listed.
 pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
+    let mut ordered: Vec<&DeviceIn> = devices.iter().collect();
+    ordered.sort_by(|a, b| (&a.device_id, &a.host).cmp(&(&b.device_id, &b.host)));
+    let devices = &ordered[..];
     let mut graph = Graph::default();
     let mut ids = identity::Identities::default();
     identity::collected_nodes(devices, &mut graph, &mut ids);
@@ -89,6 +106,7 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     aps::access_points(devices, &mut graph, &mut ids);
     identity::addresses_from_arp(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
+    wayout::ways_out(devices, &mut graph, &mut ids);
     lastresort::manual_links(devices, &mut graph, &ids, &options.manual_links);
     inferred::mac_placements(devices, &mut graph, &mut ids);
     // After the forwarding tables have placed what they can: a description

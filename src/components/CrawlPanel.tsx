@@ -5,7 +5,8 @@ import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
-import { isInfrastructure, roleCounts } from '../lib/deviceRoles';
+import { pickedByRole, roleCounts } from '../lib/deviceRoles';
+import { incompleteNote } from '../lib/incomplete';
 import { useStore } from '../state/store';
 import { startDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
 import {
@@ -31,7 +32,7 @@ import {
 import { useKept } from '../lib/keptState';
 import { uid } from '../lib/id';
 import { seedsFromCsv } from '../lib/seeds';
-import { discoverySuggestions } from '../lib/discoverySuggestions';
+import { discoverySuggestions, fillSummary } from '../lib/discoverySuggestions';
 import { dryRun, inCidr, ipToInt, parseCidr, type DryRunPlan } from '../lib/dryRun';
 import { reconcile, type Change } from '../lib/reconcile';
 import { keptIdentities, reviewable } from '../lib/reviewFilter';
@@ -42,8 +43,11 @@ import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComple
 import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
+import { publicRangeNote } from '../lib/subnetReach';
+import { forbidOlderSshFromSetting, forbidOlderSshToSetting, olderSshForRun } from '../lib/olderSsh';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
+import { foldedMessage } from '../lib/earlierDraws';
 import { buildTopology } from '../lib/topology';
 import { ChangeReport } from './ChangeReport';
 import { inferredSwitches, selectAttached, vendorCounts, attachedRows, sortAttachedRows, type AttachedColumn } from '../lib/attached';
@@ -52,7 +56,7 @@ import { activePage } from '../lib/pages';
 import { loginKindsFromSetting, loginKindsToSetting, oneOf } from '../lib/scanMemory';
 
 import { ChromeIcon } from './chromeIcons';
-import { useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
+import { useEnginesInUse, useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
 const CLASS_LABEL: Record<DeviceClassName, string> = {
   router: 'Router',
   switch: 'Switch',
@@ -307,35 +311,40 @@ export function CrawlPanel({
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
-  // The devices the older SSH algorithms are allowed for, by address. Only
-  // the Rust session engine tells them apart, so the field is offered
-  // wherever an OS can be on it: the start-up variable, or the switch in
-  // Settings (an OS chosen there, or this run's own engine). Which OS is
-  // on which engine is read when the run starts, so the list is sent
-  // whenever the field is offered; the sidecar ignores it.
+  // The older SSH algorithms, which both session engines treat alike: a
+  // device that agrees on none of the newer ones is connected to once
+  // more with the older ones offered after them. The addresses named here
+  // are offered them at the first connection, and the tick forbids the
+  // second connection for every device not named. Offered with the
+  // collector, whichever engine carries a session; the classic crawler
+  // reads neither.
   const [legacySsh, setLegacySsh] = useState('');
-  const [rustSessions, setRustSessions] = useState(false);
-  useEffect(() => {
-    void ipc.appInfo().then((i) => setRustSessions(i.sessionEngine === 'rust')).catch(() => setRustSessions(false));
-  }, []);
+  const [forbidOlderSsh, setForbidOlderSsh] = useState(false);
+  const olderSsh = useMemo(() => ({ addresses: legacySsh, forbidOthers: forbidOlderSsh }), [legacySsh, forbidOlderSsh]);
   const engineSwitch = useSessionEngineSwitchState();
   const enginesOn = engineSwitch.on;
+  const engines = useEnginesInUse(enginesOn);
   // One session engine for every device on this run, or as Settings has
   // each OS. Never saved: a run that tests the Rust engine is not the
   // next run's default.
   const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
   const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
-  const legacyOffered = collectorChosen && (rustSessions || enginesOn);
+  // Whether every session of this run goes through the Rust engine: the
+  // run's own engine where one is chosen, otherwise each OS's.
+  const everyRust = sessionEngineOverride === 'rust' || (sessionEngineOverride !== 'sidecar' && engines.everyRust);
+  const legacyOffered = collectorChosen;
   // A jump server the devices are reached through, by an SSH tunnel it
-  // opens. Only the Rust session engine opens one, so it is offered where
-  // the older-algorithms field is. Its login is a saved one of its own,
-  // never the devices' and never offered to a device in turn.
+  // opens. A run is refused one unless the switch that lets the Rust
+  // session engine be chosen is on, so it is offered only then. Its login
+  // is a saved one of its own, never the devices' and never offered to a
+  // device in turn.
+  const jumpOffered = collectorChosen && enginesOn;
   const [jumpOn, setJumpOn] = useState(false);
   const [jumpHost, setJumpHost] = useState('');
   const [jumpPort, setJumpPort] = useState(22);
   const [jumpCredentialId, setJumpCredentialId] = useState<string | undefined>(undefined);
   const [jumpReach, setJumpReach] = useState('');
-  const jumpServer = legacyOffered && jumpOn
+  const jumpServer = jumpOffered && jumpOn
     ? { host: jumpHost.trim(), port: jumpPort, credentialId: jumpCredentialId ?? '', reach: jumpReach.trim() }
     : undefined;
   // A jump server ticked without its address or its own login cannot be
@@ -412,6 +421,7 @@ export function CrawlPanel({
         if (keptTransport) setTransport(keptTransport);
         if (st.scanHopThrough) setHopThrough(st.scanHopThrough === 'true');
         if (st.scanSecondFactor) setSecondFactor(st.scanSecondFactor === 'true');
+        if (forbidOlderSshFromSetting(st.scanForbidOlderSsh)) setForbidOlderSsh(true);
 
         if (st.scanSnmpRows) {
           const restored = restoreSnmpRows(st.scanSnmpRows);
@@ -448,9 +458,10 @@ export function CrawlPanel({
       ['scanTransport', transport === 'ssh' ? null : transport],
       ['scanHopThrough', hopThrough ? 'true' : null],
       ['scanSecondFactor', secondFactor ? 'true' : null],
+      ['scanForbidOlderSsh', forbidOlderSshToSetting(forbidOlderSsh)],
     ];
     for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
-  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor]);
+  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh]);
 
   // Whether the form could start a run, for the first-crawl tour: the
   // same two conditions the Discover button is enabled on.
@@ -554,7 +565,9 @@ export function CrawlPanel({
             loginClasses,
             transport,
             hopThrough,
-            legacySshHosts: legacyOffered ? legacySsh.split(/[\s,]+/).filter(Boolean) : undefined,
+            // The addresses offered the older SSH algorithms at once, and
+            // whether any other device may be connected to again with them.
+            ...olderSshForRun(olderSsh),
             sessionEngineOverride,
             apiCredentialId: apiCredentialId || undefined,
             snmpCredentialId: snmpSaved || undefined,
@@ -704,7 +717,7 @@ export function CrawlPanel({
   const setVisibleByRole = () => {
     const keys = new Set(visible.map((v) => v.key));
     setRows((prev) =>
-      prev.map((r) => (keys.has(r.key) ? { ...r, picked: isInfrastructure(r.klass) } : r)),
+      prev.map((r) => (keys.has(r.key) ? { ...r, picked: pickedByRole(r) } : r)),
     );
   };
   const roleTotals = useMemo(() => roleCounts(visible), [visible]);
@@ -729,7 +742,7 @@ export function CrawlPanel({
     [attachedVendor, attachedSubnet, attachedPort, singlePortOnly],
   );
   const chosenAttached = useMemo(
-    () => (result ? selectAttached(result.devices, attachedFilter) : []),
+    () => (result ? selectAttached(result.devices, attachedFilter, result.notVisited) : []),
     [result, attachedFilter],
   );
   // Crowded ports with nothing announcing itself on them. Computed
@@ -739,9 +752,9 @@ export function CrawlPanel({
   // The same rows as a table, sortable by any column.
   const [attachedSort, setAttachedSort] = useState<{ key: AttachedColumn; dir: 1 | -1 }>({ key: 'address', dir: 1 });
   const sortedAttached = useMemo(() => sortAttachedRows(attachedRows(chosenAttached), attachedSort.key, attachedSort.dir), [chosenAttached, attachedSort]);
-  const makers = useMemo(() => (result ? vendorCounts(result.devices) : []), [result]);
+  const makers = useMemo(() => (result ? vendorCounts(result.devices, result.notVisited) : []), [result]);
   const attachedTotal = useMemo(
-    () => (result ? selectAttached(result.devices, {}).length : 0),
+    () => (result ? selectAttached(result.devices, {}, result.notVisited).length : 0),
     [result],
   );
 
@@ -799,7 +812,7 @@ export function CrawlPanel({
   const applyReview = () => {
     if (!review || !meta) return;
     const accepted = review.changes.filter((c) => review.ticked.has(c.id));
-    const added = useStore.getState().applyCrawlChanges(accepted);
+    const { added, tidied } = useStore.getState().applyCrawlChanges(accepted);
     for (const node of added) {
       const address = (node.data as DeviceNodeData).addresses?.[0]?.address;
       // Ticking the row was the decision: everything placed with an
@@ -810,6 +823,9 @@ export function CrawlPanel({
     const parts = [`Applied ${accepted.length} of ${t('plural.change', { count: review.changes.length })}:`,
       `${count('added')} added, ${count('changed')} updated, ${count('moved')} moved, ${count('removed')} removed.`];
     if (review.dangling) parts.push(`${review.dangling} link ends were not on the diagram.`);
+    // What earlier draws left on the page went in the same undo step.
+    const folded = foldedMessage(tidied);
+    if (folded) parts.push(folded);
     useStore.getState().setStatusMessage(parts.join(' '));
     setReview(null);
     setAllVisible(false);
@@ -891,24 +907,20 @@ export function CrawlPanel({
             a scan reaches out to real equipment and stays something the
             user starts. */}
         <button type="button" className="cv-btn cv-btn-small cv-fill-from-project" disabled={running}
-          title="Put this project's switches and routers in the seeds, and its subnets in the limits"
+          title={t('discover.fillTitle')}
           onClick={() => {
+            // Only the project's private ranges go into the limits: a
+            // public one there is leave to log in to whatever answers in
+            // it. Those are named in the status line instead, and one
+            // typed by hand stays.
             const found = discoverySuggestions(useStore.getState().doc);
-            if (!found.seeds.length && !found.subnets.length) {
-              useStore.getState().setStatusMessage(
-                'Nothing to fill in yet: this project has no addressed switches or routers, and no subnets in the register.',
-              );
-              return;
-            }
             if (found.seeds.length) {
               setSeed((was) => [...new Set([...was.split(/[\s,;]+/).filter(Boolean), ...found.seeds])].join(', '));
             }
             if (found.subnets.length) setSubnets((was) => [...new Set([...was, ...found.subnets])]);
-            useStore.getState().setStatusMessage(
-              `Filled in ${t('plural.seed', { count: found.seeds.length })} and ${t('plural.subnet', { count: found.subnets.length })} from this project. Change anything before you scan.`,
-            );
+            useStore.getState().setStatusMessage(fillSummary(found, subnets));
           }}>
-          Fill from this project
+          {t('discover.fill')}
         </button>
       </div>
       <div className="cv-discover-form">
@@ -934,7 +946,8 @@ export function CrawlPanel({
         </label>
       </div>
       <SubnetList label="Stay inside these subnets" subnets={subnets} onChange={setSubnets}
-        disabled={running} placeholder="10.1.0.0/16" scanned={sweep} onScannedChange={setSweep} />
+        disabled={running} placeholder="10.1.0.0/16" scanned={sweep} onScannedChange={setSweep}
+        noteFor={(subnet) => publicRangeNote(subnet, engine)} />
       {/* Off, the subnets are a boundary: a neighbour outside them is drawn
           and never dialled, so a survey of one site stays on that site. On,
           the chips below are the only gate and the crawl maps the estate. */}
@@ -1032,12 +1045,7 @@ export function CrawlPanel({
         </select>
       </label>
       {transport !== 'ssh' && (
-        <p className="cv-help cv-transport-warning">
-          Telnet sends the username, the password and everything the device replies in clear
-          text, readable by anything on the path. Corelens will not fall back to it after a
-          password is <em>rejected</em> — the account exists and the credentials are wrong, and
-          sending them again unprotected would be worse than failing.
-        </p>
+        <p className="cv-help cv-transport-warning">{t('discover.telnetWarning')}</p>
       )}
 
       {/* Hop from one device to the next instead of connecting to
@@ -1067,11 +1075,16 @@ export function CrawlPanel({
             onChange={(e) => setLegacySsh(e.target.value)}
           />
           <span className="cv-help">{t('discover.legacySshHelp')}</span>
-          {!rustSessions && <span className="cv-help" data-hint="legacy-ssh-switch">{t('discover.legacySshSwitchHint')}</span>}
+        </label>
+      )}
+      {legacyOffered && (
+        <label className="cv-check" data-region="forbid-older-ssh" title={t('discover.forbidOlderSshTitle')}>
+          <input type="checkbox" checked={forbidOlderSsh} disabled={running} onChange={(e) => setForbidOlderSsh(e.target.checked)} />
+          {t('discover.forbidOlderSsh')}
         </label>
       )}
 
-      {legacyOffered && (
+      {jumpOffered && (
         <div data-region="jump-server">
           <label className="cv-check">
             <input type="checkbox" checked={jumpOn} disabled={running} onChange={(e) => setJumpOn(e.target.checked)} />
@@ -1321,8 +1334,8 @@ export function CrawlPanel({
           </select>
         </label>
       </div>
-      {/* The collector's sidecar is a process per device: the run is held to its limit, and says so. */}
-      {collectorChosen && concurrency > COLLECTOR_SIDECAR_AT_ONCE && !(sessionEngineOverride === 'rust' || (rustSessions && sessionEngineOverride !== 'sidecar')) && (
+      {/* The collector's sidecar is a process per device: while any OS of this run goes through it, the run is held to its limit, and says so. */}
+      {collectorChosen && concurrency > COLLECTOR_SIDECAR_AT_ONCE && !everyRust && (
         <p className="cv-help" data-region="at-once-cap">{t('discover.atOnceCap', { most: COLLECTOR_SIDECAR_AT_ONCE })}</p>
       )}
       <fieldset className="cv-crawl-details" disabled={running || collectorChosen}>
@@ -1437,6 +1450,8 @@ export function CrawlPanel({
                   moreLogins,
                   hopThrough,
                   snmpSaved: snmpOpen && Boolean(snmp.savedIds[0] ?? defaults?.snmp?.[0]),
+                  // Whether the sidecar's limit on how many at once applies.
+                  everyRust,
                 }, label, runLogin));
               });
             }}>
@@ -1521,7 +1536,7 @@ export function CrawlPanel({
         </div>
         <p className="cv-engine-uses-foot">{t('discover.uses.why')}</p>
       </div>
-        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} />}
+        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} olderSsh={olderSsh} />}
       </details>
 
 <div className="cv-discover-run">
@@ -1656,7 +1671,10 @@ export function CrawlPanel({
                         ? 'SNMP only'
                         : r.via === 'reported'
                           ? 'Described by its controller'
-                          : 'Seen by a neighbour'}
+                          : r.via === 'route'
+                            ? t('crawl.via.route')
+                            : 'Seen by a neighbour'}
+                    {r.incomplete && <div className="cv-read-in-part" data-hint="read-in-part">{incompleteNote(r.incomplete)}</div>}
                   </td>
                 </tr>
               ))}
@@ -1712,12 +1730,12 @@ export function CrawlPanel({
           <label className="cv-check cv-check-inline">
             <input type="checkbox" checked={singlePortOnly}
               onChange={(e) => setSinglePortOnly(e.target.checked)} />
-            Only ports with one device on them
+            {t('crawl.attached.singlePortOnly')}
           </label>
           <p className="cv-help">
             A port carrying several addresses leads to another switch. Ticked, only what is on a
             port of its own is drawn. Unticked, a crowded port is drawn as the switch it must be
-            — see below.
+            — see below. {t('crawl.attached.singlePortOnlyNotPorts')}
           </p>
 
           <label className="cv-check" data-field="add-attached">
@@ -2003,12 +2021,19 @@ function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
           </li>
         ))}
       </ul>
+      <p className="cv-help" data-region="dry-run-logins-note">{plan.loginsNote}</p>
       <h4>Limits</h4>
       <ul>{plan.limits.map((l) => <li key={l}>{l}</li>)}</ul>
       <h4>Asked of each device</h4>
       {plan.commandsNote
         ? <p className="cv-help" data-region="dry-run-commands-note">{plan.commandsNote}</p>
         : <p className="cv-mono cv-dry-run-commands">{plan.commands.join(' · ')}</p>}
+      {plan.unifiCommands && (
+        <>
+          <p className="cv-help">{t('dryRun.unifiCommands')}</p>
+          <p className="cv-mono cv-dry-run-commands" data-region="dry-run-unifi-commands">{plan.unifiCommands.join(' · ')}</p>
+        </>
+      )}
       <p className="cv-help">{plan.snmp}. Neighbours found along the way are dialled within the same limits; who they are is only known once the run starts.</p>
       {onPreview && (
         <p className="cv-dry-run-preview">

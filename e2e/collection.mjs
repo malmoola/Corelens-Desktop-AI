@@ -20,7 +20,7 @@ const project = {
   document: { nodes: [], edges: [], probes: [], canvas: {} },
 };
 // What a live run was pointed at, kept with it: logins by vault id only.
-const scope = { targets: "192.0.2.10", port: 22, lightOnly: false, credentialId: "cred-ssh", loginClasses: [], hopThrough: false, follow: { maxHops: 2, maxDevices: 50, subnetLimit: "192.0.2.0/24" }, fallbackCredentialIds: [], scanSubnets: [], legacySshHosts: [], bindings: [{ scope: "subnet", value: "192.0.2.0/24", credentialId: "cred-ssh" }] };
+const scope = { targets: "192.0.2.10", port: 22, lightOnly: false, credentialId: "cred-ssh", loginClasses: [], hopThrough: false, follow: { maxHops: 2, maxDevices: 50, subnetLimit: "10.20.0.0/24" }, fallbackCredentialIds: [], scanSubnets: [], legacySshHosts: [], bindings: [{ scope: "subnet", value: "192.0.2.0/24", credentialId: "cred-ssh" }] };
 const runs = [
   { id: "col-1", projectId: "collect", seed: "192.0.2.10", startedMs: NOW, finishedMs: NOW + 9000, status: "finished", planOnly: false, diagnosticDir: "/tmp/diag", source: "live", devices: 1, scope },
   // An earlier run to compare with.
@@ -64,7 +64,9 @@ const shadowLines = [
   { os: "cisco_ios", cmd: "show version", parser: "textfsm:cisco_ios_show_version", compared: 3, mismatches: 1, errors: 0, lastDetail: "row 0 field uptime: \"3 weeks\" vs \"3 weeks, 2 days\"" },
 ];
 // What collection_topology answers — two switches, one cable seen
-// from both ends, the firewall placed by MAC, one finding.
+// from both ends, the firewall placed by MAC, one finding; and two things
+// that are no cables: the firewall's way out, the next hop of its default
+// route, and a switch it manages with no port named.
 const topology = {
   crawlRunId: "topo-col-1",
   // What the run's tables named and nothing followed.
@@ -76,18 +78,26 @@ const topology = {
   devices: [
     { hostname: "SW-A", address: "192.0.2.10", addresses: [{ ip: "192.0.2.10", interface: null, isManagement: true }], probeTarget: "192.0.2.10", class: "switch", platform: "WS-C2960X-24TS-L", serial: "FAKE0000001", version: "15.2(4)E7", neighbors: [{ deviceId: "SW-B", shortName: "SW-B", addresses: [{ ip: "192.0.2.11", interface: null, isManagement: true }], localInterface: "Gi1/0/1", remoteInterface: "Gi1/0/2", platform: null, capabilities: [], version: null, class: "switch", discoveredBy: "cdp", serial: null, chassisId: null, vendor: null }], hops: 0, reachedBy: "ssh", attached: [{ mac: "000000000301", port: "Gi1/0/5", address: "192.0.2.254", vendor: null, hostname: "FW-1", class: "firewall", portPopulation: 1, vlan: null }], portChannels: [], defaultNextHop: null, stack: null, routes: [], dnsName: null, evidence: {} },
     { hostname: "SW-B", address: "192.0.2.11", addresses: [{ ip: "192.0.2.11", interface: null, isManagement: true }], probeTarget: "192.0.2.11", class: "switch", platform: null, serial: null, version: null, neighbors: [{ deviceId: "SW-A", shortName: "SW-A", addresses: [{ ip: "192.0.2.10", interface: null, isManagement: true }], localInterface: "Gi1/0/2", remoteInterface: "Gi1/0/1", platform: null, capabilities: [], version: null, class: "switch", discoveredBy: "cdp", serial: null, chassisId: null, vendor: null }], hops: 0, reachedBy: "ssh", attached: [], portChannels: [], defaultNextHop: null, stack: null, routes: [], dnsName: null, evidence: {} },
+    { hostname: "FW-1", address: "192.0.2.254", addresses: [{ ip: "192.0.2.254", interface: null, isManagement: true }], probeTarget: "192.0.2.254", class: "firewall", platform: null, serial: null, version: null, neighbors: [{ deviceId: "203.0.113.1", shortName: "203.0.113.1", addresses: [{ ip: "203.0.113.1", interface: null, isManagement: true }], localInterface: "wan1", remoteInterface: null, platform: null, capabilities: [], version: null, class: "router", discoveredBy: "defaultRoute", serial: null, chassisId: "025e00009901", vendor: null }], managed: [{ deviceId: "FSWFAKE0000001", shortName: "FSWFAKE0000001", addresses: [{ ip: "192.0.2.203", interface: null, isManagement: true }], localInterface: null, remoteInterface: null, platform: null, capabilities: [], version: null, class: "switch", discoveredBy: "fortiLink", serial: null, chassisId: null, vendor: null }], hops: 1, reachedBy: "ssh", attached: [], portChannels: [], defaultNextHop: "203.0.113.1", stack: null, routes: [], dnsName: null, evidence: {} },
   ],
-  notVisited: [],
+  notVisited: [
+    { deviceId: "FSWFAKE0000001", shortName: "FSWFAKE0000001", addresses: [{ ip: "192.0.2.203", interface: null, isManagement: true }], localInterface: null, remoteInterface: null, platform: null, capabilities: [], version: null, class: "switch", discoveredBy: "fortiLink", serial: null, chassisId: null, vendor: null },
+    { deviceId: "203.0.113.1", shortName: "203.0.113.1", addresses: [{ ip: "203.0.113.1", interface: null, isManagement: true }], localInterface: null, remoteInterface: null, platform: null, capabilities: [], version: null, class: "router", discoveredBy: "defaultRoute", serial: null, chassisId: "025e00009901", vendor: null },
+  ],
   graph: {
     nodes: [
       { id: "n-a", name: "SW-A", kind: "collected", os: "cisco_ios", role: "switch", model: null, stack_kind: null, members: [], pair: null, mgmt_ip: "192.0.2.10" },
       { id: "n-b", name: "SW-B", kind: "collected", os: "cisco_ios", role: "switch", model: null, stack_kind: null, members: [], pair: null, mgmt_ip: "192.0.2.11" },
       { id: "n-fw", name: "FW-1", kind: "collected", os: "cisco_asa", role: "firewall", model: null, stack_kind: null, members: [], pair: null, mgmt_ip: "192.0.2.254" },
+      { id: "p-192.0.2.203", name: "FSWFAKE0000001", kind: "neighbor", os: null, role: "switch", model: null, stack_kind: null, members: [], pair: null, mgmt_ip: "192.0.2.203" },
+      { id: "w-203.0.113.1", name: "203.0.113.1", kind: "way_out", os: null, role: "router", model: null, stack_kind: null, members: [], pair: null, mgmt_ip: "203.0.113.1" },
     ],
     links: [
       { a: { node: "n-a", port: "GigabitEthernet1/0/1" }, b: { node: "n-b", port: "GigabitEthernet1/0/2" }, kind: "cdp", confidence: 1.0, both_directions: true, bundle: null, evidence: [{ device: "dev-a", command: "show_cdp_neighbors_detail", note: "CDP says SW-B on Gi1/0/1 is Gi1/0/2" }, { device: "dev-b", command: "show_cdp_neighbors_detail", note: "CDP says SW-A on Gi1/0/2 is Gi1/0/1" }] },
       { a: { node: "n-a", port: "GigabitEthernet1/0/5" }, b: { node: "n-fw", port: null }, kind: "inferred_mac", confidence: 0.6, both_directions: false, bundle: null, evidence: [{ device: "dev-a", command: "show_mac_address_table", note: "MAC 000000000301 of FW-1 learned on GigabitEthernet1/0/5 (1 MAC on that port); no CDP/LLDP neighbour there" }] },
+      { a: { node: "n-fw", port: "wan1" }, b: { node: "w-203.0.113.1", port: null }, kind: "default_route", confidence: 0.7, both_directions: false, bundle: null, evidence: [{ device: "dev-fw", command: "get_router_info_routing_table_all", note: "The default route of FW-1 leaves by 203.0.113.1 on wan1, a public address: the provider's router, drawn as the way out and not collected" }] },
     ],
+    managed: [{ controller: "n-fw", node: "p-192.0.2.203", kind: "fortilink", via: "fortilink", evidence: [{ device: "dev-fw", command: "execute_switch_controller_get_conn_status", note: "FW-1 lists FSWFAKE0000001 as a device it manages over fortilink; it names no port, so this is not a cable" }] }],
     l3: [{ a: "n-a", a_if: "Vlan10", b: "n-fw", b_if: "inside", subnet: "192.0.2.0/24", confirmed_by: [], confidence: 0.4 }],
     overlays: [],
     endpoints: [],
@@ -270,7 +280,18 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"links"'], ["Export
   check("the comparison exports as markdown", body.includes("# Collection runs compared") && body.includes("SW-A Gi1/0/1"), body.slice(0, 120));
 }
 check("Build topology sends the run and the toggles", !!built && built.args.runId === "col-1" && built.args.options.collapseStacks === false && built.args.options.minConfidence === 0.7 && built.args.options.collapseBundles === true);
-check("the summary counts devices, links, both-ended and MAC-placed", (await region.locator('[data-region="collect-topology-summary"]').textContent()).includes("3 devices, 2 links (1 seen from both ends, 1 placed from MAC or forwarding tables)"));
+{
+  // A way out is no device and no link, and a managed device no link: each is counted apart.
+  const summary = (await region.locator('[data-region="collect-topology-summary"]').textContent()) ?? "";
+  check("the summary counts devices, links, both-ended and MAC-placed", summary.includes("4 devices, 2 links (1 seen from both ends, 1 placed from MAC or forwarding tables)"), summary);
+  check("and the way out and the managed device apart from the links", summary.includes("1 way out named by a default route") && summary.includes("1 device managed with no port named"), summary);
+  const out = region.locator('[data-region="collect-topology-ways-out"]');
+  const outText = (await out.locator("tbody tr").first().textContent()) ?? "";
+  check("the way out is listed as one: the device, the port its default route leaves by and the next hop", (await out.locator("tbody tr").count()) === 1 && outText.includes("FW-1") && outText.includes("wan1") && outText.includes("203.0.113.1") && ((await out.locator("summary").first().textContent()) ?? "").includes("Ways out (1)"), outText);
+  const managed = region.locator('[data-region="collect-topology-managed"]');
+  const managedText = (await managed.locator("tbody tr").first().textContent()) ?? "";
+  check("a managed device is listed under its controller, with how it is managed", (await managed.locator("tbody tr").count()) === 1 && managedText.includes("FW-1") && managedText.includes("FSWFAKE0000001") && managedText.includes("FortiLink"), managedText);
+}
 check("a finding is shown", (await region.locator('[data-region="collect-topology-findings"]').textContent()).includes("Port-channel1"));
 // What the run saw and nothing followed: each candidate with what said so,
 // addresses one tick from the seeds, a network to be swept first.
@@ -291,7 +312,7 @@ check("a finding is shown", (await region.locator('[data-region="collect-topolog
   check("and says so", ((await unreached.locator('[data-hint="seeds-added"]').textContent()) ?? "").includes("2 addresses added to the seeds"));
 }
 const linkRows = region.locator('[data-region="collect-topology-links"] tbody tr');
-check("each link shows its ends, how it was seen and its confidence", (await linkRows.count()) === 2 && (await linkRows.nth(0).textContent()).includes("SW-B") && (await linkRows.nth(0).textContent()).includes("1.0"));
+check("each link shows its ends, how it was seen and its confidence, and only cables are links", (await linkRows.count()) === 2 && !((await region.locator('[data-region="collect-topology-links"]').textContent()) ?? "").includes("203.0.113.1") && (await linkRows.nth(0).textContent()).includes("SW-B") && (await linkRows.nth(0).textContent()).includes("1.0"));
 check("a MAC-placed link is marked inferred", ((await linkRows.nth(1).getAttribute("class")) ?? "").includes("is-inferred"));
 await linkRows.nth(1).locator("summary").click();
 check("its evidence is one click away", (await linkRows.nth(1).textContent()).includes("no CDP/LLDP neighbour there"));
@@ -328,7 +349,17 @@ check("its evidence is one click away", (await linkRows.nth(1).textContent()).in
 await topoRegion.getByRole("button", { name: "Review and draw" }).click();
 await settle(page);
 const crawlPanelText = (await page.locator(".cv-panel").textContent()) ?? "";
-check("Review and draw opens Discover devices with the built devices", crawlPanelText.includes("Topology from collection run col-1: 2 devices") && crawlPanelText.includes("SW-A") && crawlPanelText.includes("SW-B"));
+check("Review and draw opens Discover devices with the built devices", crawlPanelText.includes("Topology from collection run col-1: 3 devices") && crawlPanelText.includes("SW-A") && crawlPanelText.includes("SW-B"));
+{
+  // Handed over as a crawl hands them over: the way out a row of its own,
+  // named by a default route and unticked, and nothing chosen by role ticks it.
+  const rows = page.locator(".cv-panel .cv-discover-table tbody tr");
+  const out = rows.filter({ hasText: "203.0.113.1" });
+  check("the review lists the way out as one, unticked", (await out.count()) === 1 && /The way out: named by a default route/.test(await out.innerText()) && !(await out.locator('input[type="checkbox"]').isChecked()), await out.innerText().catch(() => "missing"));
+  check("and the managed switch as a device seen and not logged in to", (await rows.filter({ hasText: "FSWFAKE0000001" }).count()) === 1);
+  const byRole = page.locator(".cv-panel button").filter({ hasText: /^Infrastructure only \(\d+\)$/ }).first();
+  check("Infrastructure only counts the devices and not the way out", /Infrastructure only \(4\)/.test(await byRole.innerText()), await byRole.innerText());
+}
 {
   // The review lists them too, and adds a ticked one to Discover's seeds.
   const unreached = page.locator('.cv-panel [data-region="unreached"][data-place="review"]');
@@ -450,7 +481,7 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   await againButton.click();
   await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, before);
   const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
-  check("Collect again sends the run's own scope: devices, limits, subnets and saved logins by id", sent?.input.targets === "192.0.2.10" && sent.input.follow?.maxHops === 2 && sent.input.follow?.subnetLimit === "192.0.2.0/24" && sent.input.bindings?.[0]?.credentialId === "cred-ssh" && sent.input.credentialId === "cred-ssh" && sent.input.planOnly === false && sent.input.projectId === "collect", JSON.stringify(sent?.input));
+  check("Collect again sends the run's own scope: devices, limits, subnets and saved logins by id", sent?.input.targets === "192.0.2.10" && sent.input.follow?.maxHops === 2 && sent.input.follow?.subnetLimit === "10.20.0.0/24" && sent.input.bindings?.[0]?.credentialId === "cred-ssh" && sent.input.credentialId === "cred-ssh" && sent.input.planOnly === false && sent.input.projectId === "collect", JSON.stringify(sent?.input));
   check("with a saved login nothing typed travels", sent?.credentials === undefined);
   check("the form shows what was collected", (await region.locator('textarea[data-field="collect-targets"]').inputValue()) === "192.0.2.10");
   // The run ends; it is now the newest of that scope, and an import with no scope sits between.
@@ -477,7 +508,7 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
 
   // A run that used a typed login: the form is filled, the login is typed, Start sends the whole scope.
   await page.evaluate(({ now, scope }) => {
-    const typed = { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] };
+    const typed = { ...scope, targets: "192.0.2.20", scanSubnets: ["10.20.1.0/24"] };
     delete typed.credentialId;
     window.__runs = [{ id: "col-t", projectId: "collect", seed: "192.0.2.20", startedMs: now + 7200000, finishedMs: now + 7209000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: typed }, ...window.__runs];
   }, { now: NOW, scope });
@@ -493,18 +524,58 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   await region.getByRole("button", { name: "Start collection" }).click();
   await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsBefore);
   const typedRun = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
-  check("Start sends the earlier scope with the login typed now", typedRun?.input.targets === "192.0.2.20" && typedRun.input.scanSubnets?.[0] === "198.51.100.0/24" && typedRun.input.follow?.maxHops === 2 && typedRun.input.credentialId === undefined && typedRun.credentials?.username === "reader", JSON.stringify(typedRun));
+  check("Start sends the earlier scope with the login typed now", typedRun?.input.targets === "192.0.2.20" && typedRun.input.scanSubnets?.[0] === "10.20.1.0/24" && typedRun.input.follow?.maxHops === 2 && typedRun.input.credentialId === undefined && typedRun.credentials?.username === "reader", JSON.stringify(typedRun));
   check("and the form no longer carries it", (await region.locator('[data-hint="collect-again-pending"]').count()) === 0);
 
   // That run is stopped: what it did not reach would read as gone, so nothing is compared.
   const diffsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length);
   await page.evaluate(({ now, scope }) => {
-    window.__runs = [{ id: "col-2", projectId: "collect", seed: "192.0.2.20", startedMs: now + 9000000, finishedMs: now + 9001000, status: "cancelled", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] } }, ...window.__runs.filter((r) => r.id !== "col-2")];
+    window.__runs = [{ id: "col-2", projectId: "collect", seed: "192.0.2.20", startedMs: now + 9000000, finishedMs: now + 9001000, status: "cancelled", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: { ...scope, targets: "192.0.2.20", scanSubnets: ["10.20.1.0/24"] } }, ...window.__runs.filter((r) => r.id !== "col-2")];
   }, { now: NOW, scope });
   await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: true }));
   await page.waitForFunction(() => (document.querySelector('[data-hint="collect-again"]')?.textContent ?? "").includes("was stopped"));
   await settle(page);
   check("a stopped run collected again is not compared, and says why", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length)) === diffsBefore);
+
+  // A run that was let into a public range, with a saved login: one press
+  // sends nothing; the form names the range, which is kept or left out.
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false }));
+  await page.evaluate(({ now, scope }) => {
+    const open = { ...scope, targets: "192.0.2.30", follow: { ...scope.follow, subnetLimit: "10.20.0.0/24, 198.51.100.0/24" }, scanSubnets: ["198.51.100.0/24", "10.20.0.0/24"] };
+    window.__runs = [{ id: "col-p", projectId: "collect", seed: "192.0.2.30", startedMs: now + 10800000, finishedMs: now + 10809000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: open }, ...window.__runs];
+  }, { now: NOW, scope });
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-p", devices: 1, failed: 0, cancelled: false }));
+  await page.waitForFunction(() => document.querySelector('[data-region="collect-runs"] select')?.value === "col-p");
+  const startsHeld = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await againButton.click();
+  await settle(page);
+  const publicNote = region.locator('[data-hint="collect-again-public"]');
+  check("a run let into a public range is not collected again in one press",
+    (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsHeld && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("public range"));
+  check("the form names the range and says a neighbour there is logged in to only because it is listed, a scan's answer not",
+    (await publicNote.count()) === 1 && /198\.51\.100\.0\/24, a public range/.test((await publicNote.textContent()) ?? "") && /a neighbour there is logged in to only because it is listed, and an address that only answered a scan of it is not/.test((await publicNote.textContent()) ?? ""), (await publicNote.textContent().catch(() => "")) ?? "");
+  await region.getByRole("button", { name: "Start collection" }).click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsHeld);
+  const kept = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
+  check("Start collection then sends the scope as it was, the public range included",
+    kept?.input.targets === "192.0.2.30" && kept.input.follow?.subnetLimit === "10.20.0.0/24, 198.51.100.0/24" && JSON.stringify(kept.input.scanSubnets) === JSON.stringify(["198.51.100.0/24", "10.20.0.0/24"]) && kept.input.credentialId === "cred-ssh", JSON.stringify(kept?.input));
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false, again: null }));
+  await settle(page);
+  await runsSelect.selectOption("col-p");
+  await settle(page);
+  const startsLeft = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await againButton.click();
+  await settle(page);
+  await region.locator('[data-action="again-leave-public"]').click();
+  await settle(page);
+  check("left out, the note goes and the form says what was left out",
+    (await publicNote.count()) === 0 && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("Left out 198.51.100.0/24") && (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsLeft);
+  await region.getByRole("button", { name: "Start collection" }).click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsLeft);
+  const left = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
+  check("and Start collection sends the run's other subnets only",
+    left?.input.follow?.subnetLimit === "10.20.0.0/24" && JSON.stringify(left.input.scanSubnets) === JSON.stringify(["10.20.0.0/24"]) && left.input.follow?.maxHops === 2, JSON.stringify(left?.input));
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false, again: null }));
 }
 
 await browser.close();

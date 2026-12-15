@@ -18,9 +18,11 @@ use crate::model::*;
 /// Below a MAC-table inference (0.6): a description is what someone typed.
 pub const DESCRIPTION_CONFIDENCE: f32 = 0.3;
 
+/// The ports a cable already holds. The way out a default route names is
+/// no cable and holds none.
 fn taken(graph: &Graph) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
-    for l in &graph.links {
+    for l in graph.links.iter().filter(|l| l.kind.is_cable()) {
         for e in [&l.a, &l.b] {
             if let Some(p) = &e.port {
                 out.insert((e.node.clone(), key(p)));
@@ -62,7 +64,12 @@ fn name_of(graph: &Graph, id: &str) -> String {
 
 /// Links read from interface descriptions by `pattern`, whose named groups
 /// `device` and `port` say the far end.
-pub fn description_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities, pattern: &str) {
+pub fn description_links(
+    devices: &[&DeviceIn],
+    graph: &mut Graph,
+    ids: &Identities,
+    pattern: &str,
+) {
     let re = match Regex::new(pattern) {
         Ok(re)
             if re.capture_names().flatten().any(|n| n == "device")
@@ -130,7 +137,7 @@ pub fn description_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identiti
 /// drew there; one naming a device the run did not collect, or a port its
 /// interface table does not have, is reported and not drawn.
 pub fn manual_links(
-    devices: &[DeviceIn],
+    devices: &[&DeviceIn],
     graph: &mut Graph,
     ids: &Identities,
     manual: &[crate::ManualLink],
@@ -155,15 +162,18 @@ pub fn manual_links(
                 .as_deref()
                 .is_some_and(|p| ends.contains(&(e.node.clone(), key(p))))
         };
+        // Only cables give way: what a default route says of the port
+        // is true whatever is plugged into it.
         graph.links.retain(|l| {
-            !on_end(&l.a)
-                && !on_end(&l.b)
-                && !l.bundle.as_ref().is_some_and(|bd| {
-                    bd.members.iter().any(|(x, y)| {
-                        ends.contains(&(l.a.node.clone(), key(x)))
-                            || ends.contains(&(l.b.node.clone(), key(y)))
+            !l.kind.is_cable()
+                || !on_end(&l.a)
+                    && !on_end(&l.b)
+                    && !l.bundle.as_ref().is_some_and(|bd| {
+                        bd.members.iter().any(|(x, y)| {
+                            ends.contains(&(l.a.node.clone(), key(x)))
+                                || ends.contains(&(l.b.node.clone(), key(y)))
+                        })
                     })
-                })
         });
         graph.links.push(Link {
             a: End {
@@ -187,8 +197,8 @@ pub fn manual_links(
     }
 }
 
-/// After the rest of discovery: nothing else stays on a port a link entered
-/// by hand holds.
+/// After the rest of discovery: no other cable stays on a port a link
+/// entered by hand holds.
 pub fn keep_manual(graph: &mut Graph) {
     let ends: BTreeSet<(String, String)> = graph
         .links
@@ -199,6 +209,7 @@ pub fn keep_manual(graph: &mut Graph) {
         .collect();
     graph.links.retain(|l| {
         l.kind == LinkKind::Manual
+            || !l.kind.is_cable()
             || ![&l.a, &l.b].iter().any(|e| {
                 e.port
                     .as_deref()

@@ -30,8 +30,11 @@ export function arrangeByLayerMessage(r: Kept & { moved: number; tiers: number }
   ].join(' ');
 }
 
-export function layoutMessage(r: Kept & { moved: number; scope: 'selection' | 'page'; tooMany?: number }): string {
+export function layoutMessage(r: Kept & { moved: number; scope: 'selection' | 'page'; tooMany?: number; already?: boolean }): string {
   if (r.tooMany) return t('canvasTools.meshLimit', { limit: r.tooMany.toLocaleString() });
+  // The same layout asked for again with nothing touched since: there was
+  // plenty to lay out, and it stands as that layout left it.
+  if (r.already) return t(r.scope === 'selection' ? 'canvasTools.laidOutAlreadySelection' : 'canvasTools.laidOutAlready');
   if (r.moved === 0) return r.pinned > 0 ? t('canvasTools.arrangedAllPinned') : t('canvasTools.laidOutNothing');
   return [
     t('canvasTools.laidOut', {

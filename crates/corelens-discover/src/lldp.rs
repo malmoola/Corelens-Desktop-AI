@@ -11,7 +11,7 @@
 //! platform.
 
 use crate::classify::classify;
-use crate::types::{DeviceAddress, Neighbor, Protocol};
+use crate::types::{DeviceAddress, DeviceClass, Neighbor, Protocol};
 
 /// Splits `show lldp neighbors detail` into entries and parses each.
 ///
@@ -69,6 +69,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let mut description: Option<String> = None;
     let mut capabilities: Vec<String> = Vec::new();
     let mut addresses: Vec<DeviceAddress> = Vec::new();
+    let mut med_device_type: Option<String> = None;
     let mut in_description = false;
 
     for line in block.lines() {
@@ -113,6 +114,9 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             field(line, "Enabled Capabilities").or_else(|| field(line, "System Capabilities"))
         {
             capabilities = split_capabilities(v);
+        } else if let Some(v) = field(line, "Device type") {
+            // Under `MED Information`: what an LLDP-MED device says it is.
+            med_device_type = non_empty(v);
         } else if let Some(ip) = management_address(line) {
             // LLDP's management address is exactly that, so it is marked as
             // such and an AddressPreference::Management can find it.
@@ -127,7 +131,27 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let short_name = crate::cdp::short_name(&device_id);
 
     let platform = platform_from_description(description.as_deref());
-    let class = classify(platform.as_deref(), &capabilities, description.as_deref());
+    // A device that advertises no capabilities and no description can
+    // still have said what it is, in LLDP-MED.
+    let class = match classify(
+        classing_words(description.as_deref()).as_deref(),
+        &capabilities,
+        description.as_deref(),
+    ) {
+        DeviceClass::Unknown => med_device_type
+            .as_deref()
+            .and_then(class_from_med_device_type)
+            .unwrap_or(DeviceClass::Unknown),
+        known => known,
+    };
+    // A port ID that is a bare MAC is the port's address, not its name: on
+    // a link's end it reads as a port called `025e.0000.0007`. With no
+    // description to prefer, the neighbour's port has no name; the MAC is
+    // kept as one an ARP table may know the neighbour by.
+    if port_description.is_none() && remote_interface.as_deref().is_some_and(is_bare_mac) {
+        let mac = remote_interface.take();
+        peer_mac = peer_mac.or(mac);
+    }
 
     Some(Neighbor {
         // FortiOS and LLDP do not advertise one.
@@ -152,6 +176,31 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         peer_mac,
         address_source: None,
     })
+}
+
+/// The class an LLDP-MED device type names. `Endpoint Class I` is from a
+/// Catalyst's captured output for a workstation. The rest follows
+/// ANSI/TIA-1057's definitions, not a capture: class II is a media
+/// endpoint, class III a communication device, which is a phone, and
+/// `Network Connectivity` a switch, an access point or a bridge, which the
+/// type alone does not tell apart.
+fn class_from_med_device_type(device_type: &str) -> Option<DeviceClass> {
+    let t = device_type.trim().to_ascii_lowercase();
+    let class = t.strip_prefix("endpoint class")?.trim();
+    match class {
+        "iii" | "3" => Some(DeviceClass::Phone),
+        "i" | "ii" | "1" | "2" => Some(DeviceClass::Endpoint),
+        _ => None,
+    }
+}
+
+/// Whether a port ID is a MAC address and nothing else, in any of the
+/// ways one is written.
+fn is_bare_mac(port_id: &str) -> bool {
+    port_id
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '-'))
+        && crate::arp::normalise_mac(port_id).is_some()
 }
 
 fn non_empty(v: &str) -> Option<String> {
@@ -207,22 +256,163 @@ pub(crate) fn management_address(line: &str) -> Option<String> {
         .map(|v| v.to_string())
 }
 
-/// LLDP has no platform field. The system description usually starts with
-/// something identifying, so the first comma-delimited chunk is used as a
-/// stand-in for the classifier.
+/// LLDP has no platform field: the platform is the model its system
+/// description names, without the version that stands beside it. See
+/// [`model_and_version`].
 pub(crate) fn platform_from_description(desc: Option<&str>) -> Option<String> {
-    let d = desc?.trim();
-    if d.is_empty() {
-        return None;
-    }
-    let head = d.split(',').next().unwrap_or(d).trim();
+    let (model, _) = model_and_version(desc?);
+    (!model.is_empty()).then_some(model)
+}
+
+/// The start of a system description, up to its first comma, which is what
+/// the classifier is given as a platform. Kept apart from the model: a
+/// class was always decided from these words and still is.
+pub(crate) fn classing_words(desc: Option<&str>) -> Option<String> {
+    let head = desc?.split(',').next()?.trim();
     (!head.is_empty()).then(|| head.to_string())
+}
+
+/// A system description as a model and, where it says one, a version.
+///
+/// `FortiSwitch-124F v7.4.3,build0830,240305 (GA)` is one word and a
+/// version: a `FortiSwitch-124F` on `v7.4.3,build0830,240305 (GA)`. An IOS
+/// banner, `Cisco IOS Software, C3560CX Software (...), Version 15.2(7)E4,
+/// RELEASE SOFTWARE (fc2)`, gives its version in a clause of its own, and
+/// what stands before that clause is what it is; a description cut off
+/// inside the word (`..., V`, as a controller that keeps a fixed length
+/// relays it) ends before that clause too, with no version. Such a banner
+/// names its model in a clause of its own, the word before `Software
+/// (<image>)`: `C3560CX`, and that word is the model, with the version
+/// clause or without it. Anything else is left whole.
+///
+/// Every engine that reads a description reads it this way, so the same
+/// description is the same model whichever engine heard it.
+pub fn model_and_version(description: &str) -> (String, Option<String>) {
+    let (text, version) = described(description);
+    (model_in_banner(&text).unwrap_or(text), version)
+}
+
+/// The model a software banner names: in `Cisco IOS Software, C2960CX
+/// Software (C2960CX-UNIVERSALK9-M)`, the word that stands alone before
+/// `Software` in a clause of its own. A model has a number in it and is
+/// longer than three characters, which is what tells it from the
+/// software's name (`IOS-XE Software`, `Catalyst L3 Switch Software`): the
+/// rule a `show version` banner is read by. A text with no such clause
+/// names none.
+fn model_in_banner(text: &str) -> Option<String> {
+    text.split(',').map(str::trim).find_map(|clause| {
+        let (word, rest) = clause.split_once(' ')?;
+        let rest = rest.trim_start();
+        let is_software = rest == "Software" || rest.starts_with("Software (");
+        (is_software && word.len() > 3 && word.chars().any(|c| c.is_ascii_digit()))
+            .then(|| word.to_string())
+    })
+}
+
+/// A description's text and, where it says one, its version: see
+/// [`model_and_version`].
+fn described(description: &str) -> (String, Option<String>) {
+    let t = description.trim();
+    if let Some((word, rest)) = t.split_once(char::is_whitespace) {
+        let rest = rest.trim();
+        let number = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+        let first = number.split([' ', ',']).next().unwrap_or("");
+        if first.starts_with(|c: char| c.is_ascii_digit()) && first.contains('.') {
+            return (
+                word.trim_end_matches([',', ';']).to_string(),
+                Some(rest.to_string()),
+            );
+        }
+    }
+    let clauses: Vec<&str> = t.split(',').collect();
+    for (i, clause) in clauses.iter().enumerate().skip(1) {
+        let version = clause
+            .trim()
+            .strip_prefix("Version ")
+            .map(|v| v.split_whitespace().next().unwrap_or(""))
+            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+        if let Some(v) = version {
+            return (
+                clauses[..i].join(",").trim().to_string(),
+                Some(v.to_string()),
+            );
+        }
+        let cut_off = i + 1 == clauses.len()
+            && !clause.trim().is_empty()
+            && "Version".starts_with(clause.trim());
+        if cut_off {
+            return (clauses[..i].join(",").trim().to_string(), None);
+        }
+    }
+    (t.to_string(), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::DeviceClass;
+
+    /// A description gives its model and its version apart, and the
+    /// platform is the model alone: a word and a version, a banner with
+    /// its version in a clause, and a banner cut off before it, whose
+    /// model is the one the text names.
+    #[test]
+    fn a_description_gives_its_model_apart_from_its_version() {
+        let both = |d: &str| {
+            let (model, version) = model_and_version(d);
+            (model, version.unwrap_or_default())
+        };
+        assert_eq!(
+            both("InventedSwitch-224E v7.6.1,build1047,241217 (GA)"),
+            (
+                "InventedSwitch-224E".into(),
+                "v7.6.1,build1047,241217 (GA)".into()
+            )
+        );
+        assert_eq!(
+            both("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)"),
+            ("C2960CX".into(), "15.2(7)E4".into())
+        );
+        // Cut off inside the word, as a controller that keeps a fixed
+        // length relays it.
+        assert_eq!(
+            both("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V"),
+            ("C2960CX".into(), String::new())
+        );
+        // A banner whose software has a name and no model in it.
+        assert_eq!(
+            both("Cisco IOS Software, IOS-XE Software, Version 17.9.4, RELEASE SOFTWARE"),
+            (
+                "Cisco IOS Software, IOS-XE Software".into(),
+                "17.9.4".into()
+            )
+        );
+        // One word, and words with no version among them, are left whole.
+        assert_eq!(both("UBNT-USL8L"), ("UBNT-USL8L".into(), String::new()));
+        assert_eq!(
+            both("Invented Networks, Inc. ex2300-48t Ethernet Switch, kernel 18.1R3.3"),
+            (
+                "Invented Networks, Inc. ex2300-48t Ethernet Switch, kernel 18.1R3.3".into(),
+                String::new()
+            )
+        );
+        for (description, platform) in [
+            (
+                "InventedSwitch-224E v7.6.1,build1047,241217 (GA)",
+                "InventedSwitch-224E",
+            ),
+            (
+                "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V",
+                "C2960CX",
+            ),
+        ] {
+            assert_eq!(
+                platform_from_description(Some(description)).as_deref(),
+                Some(platform)
+            );
+        }
+        assert_eq!(platform_from_description(Some("  ")), None);
+        assert_eq!(platform_from_description(None), None);
+    }
 
     /// Cisco IOS `show lldp neighbors detail`.
     const IOS: &str = r#"
@@ -398,6 +588,61 @@ Total entries displayed: 1
         assert_eq!(n.peer_mac.as_deref(), Some("0200.5e00.53f7"));
         assert_eq!(n.local_interface.as_deref(), Some("Te1/0/9"));
         assert_eq!(n.remote_interface.as_deref(), Some("xe-0/1/0"));
+    }
+
+    /// A Catalyst's entry for a workstation that speaks LLDP-MED and
+    /// advertises next to nothing else: no system name, no capabilities, no
+    /// port description, and its own MAC as its port ID.
+    const MED_ENDPOINT: &str = "\
+------------------------------------------------
+Local Intf: Gi0/7
+Chassis id: DESK-PC-07
+Port id: 025e.0000.0007
+Port Description - not advertised
+System Name - not advertised
+System Description - not advertised
+
+Time remaining: 3253 seconds
+System Capabilities - not advertised
+Enabled Capabilities - not advertised
+Management Addresses - not advertised
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+
+MED Information:
+
+    MED Codes:
+          (NP) Network Policy, (LI) Location Identification
+          (PS) Power Source Entity, (PD) Power Device
+          (IN) Inventory
+
+    Inventory information - not advertised
+    Capabilities: 
+    Device type: Endpoint Class I
+    Network Policies - not advertised
+    Power requirements - not advertised
+    Location - not advertised
+
+Total entries displayed: 1
+";
+
+    #[test]
+    fn an_lldp_med_endpoint_is_an_endpoint_and_its_mac_is_not_a_port_name() {
+        let all = parse_lldp_detail(MED_ENDPOINT);
+        assert_eq!(all.len(), 1, "{all:?}");
+        let n = &all[0];
+        assert_eq!(n.short_name, "DESK-PC-07");
+        assert_eq!(n.class, DeviceClass::Endpoint, "it said what it is");
+        assert_eq!(n.remote_interface, None, "a MAC is not a port's name");
+        assert_eq!(
+            n.peer_mac.as_deref(),
+            Some("025e.0000.0007"),
+            "kept, as what an ARP table knows it by"
+        );
+        assert!(n.capabilities.is_empty(), "{:?}", n.capabilities);
     }
 
     #[test]

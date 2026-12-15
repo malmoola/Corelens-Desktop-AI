@@ -33,6 +33,53 @@ async fn connect(dev: &FakeDevice) -> Device {
 
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// A FortiGate has no command that turns paging off, and a login does not
+/// send it the ones other platforms have: each would be a refused command
+/// in its log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fortigate_is_sent_nothing_to_turn_paging_off() {
+    let dev = FakeDevice::start_as(FakeKind::FortiOs).await;
+    let mut s = connect(&dev).await;
+    assert!(s.sent_at_login().is_empty(), "{:?}", s.sent_at_login());
+    assert!(s.run("get system status").await.is_ok());
+    s.close().await;
+    let asked: Vec<String> = dev
+        .asked_all()
+        .into_iter()
+        .filter(|c| !c.trim().is_empty())
+        .collect();
+    assert_eq!(asked, ["get system status"]);
+}
+
+/// A root shell says it has no `terminal`; it has no `no page` either, and
+/// is not sent it. Asked what it is, it is asked only the version
+/// spellings a shell runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_is_sent_one_paging_command_and_only_a_shell_s_version_spellings() {
+    let dev = FakeDevice::start_as(FakeKind::OpenWrt).await;
+    let mut s = connect(&dev).await;
+    let sent: Vec<&str> = s.sent_at_login().iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(sent, ["terminal length 0"]);
+    assert_eq!(s.banner().await, None);
+    s.close().await;
+    let asked: Vec<String> = dev
+        .asked_all()
+        .into_iter()
+        .filter(|c| !c.trim().is_empty())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "terminal length 0",
+            "show version",
+            "mca-cli-op info",
+            "net show system",
+            "nv show system",
+        ],
+        "{asked:?}"
+    );
+}
+
 #[test]
 fn a_timer_is_given_the_minutes_or_seconds_typed() {
     assert_eq!(typed_duration(&["5"], 10), 5 * MINUTE);

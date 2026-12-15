@@ -47,6 +47,10 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
     } else if p.contains("aireos") || p.contains("aruba controller") {
         // No parser for the table yet, so nothing is asked.
         &[]
+    } else if p.contains("unifi") {
+        // Its gateway is in what it reports to its controller, which the
+        // crawl has already read.
+        &[]
     } else if p.contains("cisco asa") || p.contains("gaia") {
         &["show route"]
     } else if p.contains("aruba") || p.contains("aos-cx") {
@@ -95,6 +99,16 @@ pub fn parse_default_route(output: &str) -> Option<Ipv4Addr> {
             }
         }
 
+        // IOS on a switch that does not route: "Default gateway is
+        // 192.0.2.1", where a router prints its table. One with none
+        // set says "Default gateway is not set".
+        if let Some(rest) = low.strip_prefix("default gateway is ") {
+            if let Some(ip) = first_usable_address(rest) {
+                return Some(ip);
+            }
+            continue;
+        }
+
         // IOS: "S*    0.0.0.0/0 [1/0] via 192.168.77.1"
         // FortiOS: "S*   0.0.0.0/0 [10/0] via 192.168.77.1, wan1"
         // AOS-CX and others word it the same way.
@@ -134,6 +148,137 @@ pub fn parse_default_route(output: &str) -> Option<Ipv4Addr> {
     None
 }
 
+/// One next hop of a device's default route, and the interface the device
+/// says traffic for it leaves by, where it says.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultNextHop {
+    pub address: String,
+    pub interface: Option<String>,
+}
+
+/// Adds a next hop to a list that holds each once. One already there
+/// keeps its place, and takes the interface where it had none.
+fn keep(hops: &mut Vec<DefaultNextHop>, address: &str, interface: Option<String>) {
+    let address = address.trim();
+    if address.is_empty() {
+        return;
+    }
+    match hops.iter_mut().find(|h| h.address == address) {
+        Some(known) => {
+            if known.interface.is_none() {
+                known.interface = interface;
+            }
+        }
+        None => hops.push(DefaultNextHop {
+            address: address.to_string(),
+            interface,
+        }),
+    }
+}
+
+/// The paths under `Routing entry for 0.0.0.0/0`, each a starred line.
+///
+/// A FortiGate with two providers answers `get router info routing-table
+/// details 0.0.0.0` (captured on FortiOS 7.6, the addresses here invented):
+///
+/// ```text
+/// Routing entry for 0.0.0.0/0
+///   Known via "static", distance 1, metric 0, best
+///   * vrf 0 203.0.113.1, via wan1, origin 2
+///   * vrf 0 198.51.100.1, via wan2, origin 2
+/// ```
+///
+/// IOS stars its path the same way under `Routing Descriptor Blocks:`,
+/// with no interface on the line captured from it.
+fn entry_legs(output: &str) -> Vec<(String, Option<String>)> {
+    let mut legs = Vec::new();
+    let mut inside = false;
+    for line in output.lines() {
+        let l = line.trim();
+        if let Some(entry) = l.strip_prefix("Routing entry for ") {
+            inside = entry.starts_with("0.0.0.0/0");
+            continue;
+        }
+        let Some(path) = l.strip_prefix('*').filter(|_| inside) else {
+            continue;
+        };
+        let Some(hop) = first_usable_address(path) else {
+            continue;
+        };
+        let interface = path
+            .split_once(", via ")
+            .and_then(|(_, after)| after.split([',', ' ']).next())
+            .filter(|w| !w.is_empty() && w.parse::<std::net::IpAddr>().is_err())
+            .map(str::to_string);
+        legs.push((hop.to_string(), interface));
+    }
+    legs
+}
+
+/// Every next hop of the default route in a reply to one of
+/// [`commands_for`], each with its own interface where its line names
+/// one. The first is the one [`parse_default_route`] gives, so a device's
+/// one default next hop is what it always was; two providers at equal cost
+/// are two entries. Empty where there is no default route.
+pub fn parse_default_routes(output: &str) -> Vec<DefaultNextHop> {
+    let Some(first) = parse_default_route(output) else {
+        return Vec::new();
+    };
+    let mut hops = Vec::new();
+    keep(&mut hops, &first.to_string(), None);
+    for (address, interface) in entry_legs(output)
+        .into_iter()
+        .chain(crate::routes::default_route_legs(output))
+    {
+        keep(&mut hops, &address, interface);
+    }
+    hops
+}
+
+/// Every next hop of a device's default route, from all that was read of
+/// it: the one next hop the device is known by first, then what the reply
+/// to the default-route question listed, then the routing table's own
+/// paths, and last the next hops of the table's default route as its rows
+/// were kept, which have the route's interface only where the route has
+/// that one next hop. Each address once.
+pub fn all_next_hops(
+    first: Option<&str>,
+    said: Vec<DefaultNextHop>,
+    table: Vec<DefaultNextHop>,
+    routes: &[crate::routes::Route],
+) -> Vec<DefaultNextHop> {
+    let mut hops = Vec::new();
+    if let Some(first) = first {
+        keep(&mut hops, first, None);
+    }
+    for hop in said.into_iter().chain(table) {
+        keep(&mut hops, &hop.address, hop.interface);
+    }
+    for route in routes.iter().filter(|r| r.prefix == "0.0.0.0/0") {
+        for hop in &route.next_hops {
+            keep(
+                &mut hops,
+                hop,
+                route
+                    .interface
+                    .clone()
+                    .filter(|_| route.next_hops.len() == 1),
+            );
+        }
+    }
+    hops
+}
+
+/// What a routing table's text says of the default route's paths, as
+/// entries of the list above.
+pub fn table_next_hops(output: &str) -> Vec<DefaultNextHop> {
+    crate::routes::default_route_legs(output)
+        .into_iter()
+        .map(|(address, interface)| DefaultNextHop { address, interface })
+        .collect()
+}
+
 /// The first address in a fragment that could be a next hop.
 ///
 /// Excludes the unspecified address — which appears in every one of these
@@ -159,6 +304,109 @@ fn first_usable_address(text: &str) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hop(address: &str, interface: Option<&str>) -> DefaultNextHop {
+        DefaultNextHop {
+            address: address.into(),
+            interface: interface.map(str::to_string),
+        }
+    }
+
+    /// A FortiGate with two providers at equal cost, in the layout FortiOS
+    /// 7.6 printed both replies in; the addresses are invented.
+    #[test]
+    fn an_equal_cost_default_route_gives_every_next_hop_its_own_interface() {
+        let entry = "\
+Routing table for VRF=0
+Routing entry for 0.0.0.0/0
+  Known via \"static\", distance 1, metric 0, best
+  * vrf 0 203.0.113.1, via wan1, origin 2
+  * vrf 0 198.51.100.1, via wan2, origin 2
+";
+        assert_eq!(
+            parse_default_routes(entry),
+            [
+                hop("203.0.113.1", Some("wan1")),
+                hop("198.51.100.1", Some("wan2"))
+            ]
+        );
+        assert_eq!(
+            parse_default_route(entry).map(|h| h.to_string()).as_deref(),
+            Some("203.0.113.1"),
+            "the one next hop a device is known by is the first"
+        );
+
+        let table = "\
+Routing table for VRF=0
+S*      0.0.0.0/0 [1/0] via 203.0.113.1, wan1, [1/0]
+                  [1/0] via 198.51.100.1, wan2, [1/0]
+C       192.0.2.0/24 is directly connected, internal
+S       172.16.1.0/24 [10/0] via 192.0.2.22, internal, [1/0]
+                      [10/0] via 192.0.2.23, internal, [1/0]
+";
+        assert_eq!(
+            parse_default_routes(table),
+            [
+                hop("203.0.113.1", Some("wan1")),
+                hop("198.51.100.1", Some("wan2"))
+            ],
+            "the second path of another route is not one of the default's"
+        );
+
+        // An entry for another prefix has no path of the default route.
+        let other = "\
+Routing entry for 192.0.2.0/24
+  Known via \"static\", distance 10, metric 0, best
+  * vrf 0 192.0.2.22, via internal, origin 2
+";
+        assert!(entry_legs(other).is_empty());
+
+        // One next hop is a list of one, and no default route is none.
+        assert_eq!(
+            parse_default_routes("S*    0.0.0.0/0 [1/0] via 192.0.2.1\n"),
+            [hop("192.0.2.1", None)]
+        );
+        assert!(parse_default_routes("Default gateway is not set\n").is_empty());
+
+        // What the kept rows add: a next hop no reply's text listed, with
+        // the route's interface only where the route has that one hop.
+        let rows = crate::routes::parse_routes(table);
+        assert_eq!(
+            all_next_hops(Some("203.0.113.1"), Vec::new(), Vec::new(), &rows),
+            [hop("203.0.113.1", None), hop("198.51.100.1", None)]
+        );
+        assert_eq!(
+            all_next_hops(
+                Some("203.0.113.1"),
+                Vec::new(),
+                table_next_hops(table),
+                &rows
+            ),
+            [
+                hop("203.0.113.1", Some("wan1")),
+                hop("198.51.100.1", Some("wan2"))
+            ]
+        );
+    }
+
+    /// A switch that does not route has no routing table to print: `show
+    /// ip route 0.0.0.0` on a WS-C2960CX without `ip routing` answers with
+    /// its default gateway and its redirect cache.
+    #[test]
+    fn a_switch_that_does_not_route_names_its_default_gateway() {
+        let real = "\
+Default gateway is 192.0.2.1
+
+Host               Gateway           Last Use    Total Uses  Interface
+ICMP redirect cache is empty
+";
+        assert_eq!(parse_default_route(real), Some(Ipv4Addr::new(192, 0, 2, 1)));
+        // One with no gateway set says so, and has none.
+        assert_eq!(
+            parse_default_route("Default gateway is not set\n\nHost               Gateway           Last Use    Total Uses  Interface\nICMP redirect cache is empty\n"),
+            None
+        );
+    }
 
     /// Captured from LAB-CORE-SW1 (WS-C2960CX, IOS 15.2(7)E) on 2026-09-12,
     /// byte for byte as `show ip route 0.0.0.0` printed it.

@@ -158,6 +158,8 @@ export function labelSpots(
     if (!data.label && !data.cableType) continue;
     const lay = layout.get(e.id);
     if (!lay) continue;
+    // A link drawn as another of the same cable has no label on the page.
+    if (lay.under) continue;
     const under = nameBottom(e.source, lay);
     const kept = cache?.get(lay);
     if (kept && kept.data === e.data && kept.nameBottom === under) {

@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -627,6 +627,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::session_shadow::tables(conn)?;
     crate::sweep_store::tables(conn)?;
     crate::baselines::tables(conn)?;
+    accepted_logins_table(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -681,6 +682,7 @@ const MIGRATIONS: &[Migration] = &[
     (35, crate::session_shadow::tables),
     (36, crate::sweep_store::tables),
     (37, crate::baselines::tables),
+    (38, accepted_logins_table),
 ];
 
 /// The setting that says the welcome has been seen on this computer.
@@ -1257,8 +1259,8 @@ pub fn load_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<Proj
 /// project to be rid of. `deleting_a_project_takes_its_history_with_it` pins
 /// it, because a dropped pragma would break it silently.
 ///
-/// Its saved logins, its remembered host keys and its lines of the use log go
-/// as well. Those tables have no foreign key — a login's project is part of
+/// Its saved logins, its remembered host keys, which login each of its
+/// devices accepted and its lines of the use log go as well. Those tables have no foreign key — a login's project is part of
 /// its key — so they are removed here by name, and
 /// `deleting_a_project_takes_its_logins_and_host_keys` pins it.
 pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
@@ -1298,6 +1300,10 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         )?;
         conn.execute("DELETE FROM credentials WHERE project_id = ?1", params![id])?;
         conn.execute("DELETE FROM host_keys WHERE project_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM accepted_logins WHERE project_id = ?1",
+            params![id],
+        )?;
         conn.execute(
             "DELETE FROM credential_use WHERE project_id = ?1",
             params![id],
@@ -1350,6 +1356,10 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     )?;
     removed += tx.execute(
         "DELETE FROM project_settings WHERE project_id NOT IN (SELECT id FROM projects)",
+        [],
+    )?;
+    removed += tx.execute(
+        "DELETE FROM accepted_logins WHERE project_id NOT IN (SELECT id FROM projects)",
         [],
     )?;
     removed += crate::mcp::forward::purge_orphans(&tx)?;
@@ -2417,7 +2427,7 @@ pub fn all_settings(
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 33] = [
+pub const PROJECT_KEYS: [&str; 34] = [
     // The engineer's word about each connected device, by MAC.
     "connectedDeviceNotes",
     // Shadow mode — both parsers on every collection in this project.
@@ -2459,6 +2469,7 @@ pub const PROJECT_KEYS: [&str; 33] = [
     "scanTransport",
     "scanHopThrough",
     "scanSecondFactor",
+    "scanForbidOlderSsh",
     "addressPreference",
     // The SFTP server devices send their configuration to under a backup
     // over SNMP. A customer's server, so it stays with the customer's
@@ -2595,6 +2606,140 @@ pub fn forget_host_key(conn: &Connection, project: &str, host_id: &str) -> rusql
     )
 }
 
+/// Schema 38: which saved login each host last accepted, per project.
+///
+/// A reference and nothing of the login itself: the saved login's id, never
+/// a username or a secret. The next job that would offer a host several
+/// logins offers it that one first, so the ones it refused are not sent to
+/// it again on every run, which is slow and, on a device that locks an
+/// account after a few failures, harmful. Each project's own, like its host
+/// keys and for the same reason: two customers may both have a 10.1.1.1.
+/// A host is the address a device was reached on or the name it gave
+/// itself, in lower case. The use log could not hold this: it says where a
+/// login was offered, not whether it was accepted, it is rolled up and
+/// pruned, and a person may clear it.
+///
+/// With the login, whether the host agreed on none of the newer SSH
+/// algorithms and was reached with the older ones offered after them
+/// (`older_ssh`): the next job then offers them on its first connection
+/// instead of being refused once more. A table made before that column
+/// was thought of gains it here, which is why this step checks for it.
+fn accepted_logins_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS accepted_logins (
+            project_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            credential_id TEXT NOT NULL,
+            accepted_ms INTEGER NOT NULL,
+            older_ssh INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (project_id, host)
+        );",
+    )?;
+    if !columns_of(conn, "accepted_logins")?
+        .iter()
+        .any(|(name, _)| name == "older_ssh")
+    {
+        conn.execute_batch(
+            "ALTER TABLE accepted_logins ADD COLUMN older_ssh INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// The saved login each host of one project accepted last time, by host.
+pub fn accepted_logins(
+    conn: &Connection,
+    project: &str,
+) -> rusqlite::Result<std::collections::HashMap<String, String>> {
+    let mut stmt =
+        conn.prepare("SELECT host, credential_id FROM accepted_logins WHERE project_id = ?1")?;
+    let rows = stmt.query_map(params![project], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    rows.collect()
+}
+
+/// Notes the saved login a host accepted, in place of the one noted before.
+pub fn remember_accepted_login(
+    conn: &Connection,
+    project: &str,
+    host: &str,
+    credential_id: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO accepted_logins (project_id, host, credential_id, accepted_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(project_id, host) DO UPDATE SET credential_id = excluded.credential_id, accepted_ms = excluded.accepted_ms",
+        params![project, host, credential_id, now_ms],
+    )?;
+    Ok(())
+}
+
+/// Forgets which login a host accepted: it refused it, or accepted one
+/// that is not a saved login.
+pub fn forget_accepted_login(
+    conn: &Connection,
+    project: &str,
+    host: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM accepted_logins WHERE project_id = ?1 AND host = ?2",
+        params![project, host],
+    )
+}
+
+/// The hosts of one project noted as agreeing on none of the newer SSH
+/// algorithms: each is offered the older ones on its first connection.
+pub fn hosts_needing_older_ssh(conn: &Connection, project: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT host FROM accepted_logins WHERE project_id = ?1 AND older_ssh = 1 ORDER BY host",
+    )?;
+    let rows = stmt.query_map(params![project], |r| r.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// Notes, beside the login a host accepted, whether it needed the older
+/// SSH algorithms. Kept with that login and nowhere else: a host with no
+/// login noted has nothing noted of its SSH either, and forgetting the
+/// login forgets this with it. How many hosts it was noted for.
+pub fn note_older_ssh(
+    conn: &Connection,
+    project: &str,
+    host: &str,
+    needed: bool,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE accepted_logins SET older_ssh = ?3 WHERE project_id = ?1 AND host = ?2",
+        params![project, host, needed as i64],
+    )
+}
+
+/// Forgets every host's note of a saved login that is being deleted: its
+/// owner's projects have nothing left to offer those hosts first. A
+/// project's own login of the same id as its workspace's is another login,
+/// and what is noted of it stays.
+pub fn forget_accepted_logins_of(
+    conn: &Connection,
+    owner: &LoginOwner,
+    id: &str,
+) -> rusqlite::Result<usize> {
+    match owner {
+        LoginOwner::Project(project) => conn.execute(
+            "DELETE FROM accepted_logins WHERE project_id = ?1 AND credential_id = ?2",
+            params![project, id],
+        ),
+        LoginOwner::Workspace(workspace) => conn.execute(
+            "DELETE FROM accepted_logins
+              WHERE credential_id = ?2
+                AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?1)
+                AND NOT EXISTS (SELECT 1 FROM credentials c
+                                 WHERE c.project_id = accepted_logins.project_id
+                                   AND c.workspace_id = '' AND c.id = ?2)",
+            params![workspace, id],
+        ),
+    }
+}
+
 // ------------------------------------------------------------------- vault
 
 pub struct StoredCredential {
@@ -2642,6 +2787,8 @@ pub fn create_vault(
 /// only be keeping rubbish.
 pub fn destroy_vault(conn: &Connection) -> rusqlite::Result<usize> {
     let removed = conn.execute("DELETE FROM credentials", [])?;
+    // Every login is gone: no host is remembered as accepting one.
+    conn.execute("DELETE FROM accepted_logins", [])?;
     // Wrapped by the key that is going: a new vault could not unwrap them.
     conn.execute("DELETE FROM workspace_keys", [])?;
     conn.execute("DELETE FROM vault_header", [])?;
@@ -4010,11 +4157,14 @@ mod tests {
             )
             .unwrap();
             remember_host_key(&c, p, "192.0.2.1:22", "SHA256:k", 1).unwrap();
+            remember_accepted_login(&c, p, "192.0.2.1", "x", 1).unwrap();
             record_credential_use(&c, p, "x", "Backup", "192.0.2.1", 1_000).unwrap();
         }
         delete_project(&c, "pa").unwrap();
         assert!(list_credentials(&c, "pa").unwrap().is_empty());
         assert!(all_host_keys(&c, "pa").unwrap().is_empty());
+        assert!(accepted_logins(&c, "pa").unwrap().is_empty());
+        assert_eq!(accepted_logins(&c, "pb").unwrap().len(), 1);
         assert!(list_credential_use(&c, "pa", None, 10).unwrap().is_empty());
         assert_eq!(list_credentials(&c, "pb").unwrap().len(), 1);
         assert_eq!(all_host_keys(&c, "pb").unwrap().len(), 1);
@@ -5670,7 +5820,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 37);
+        assert_eq!(SCHEMA_VERSION, 38);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -5787,14 +5937,16 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 37 with 33's to 37's shapes, and the
-    /// migrations are listed in order, 33, 34, 35, 36, 37.
+    /// A fresh database is made at 38 with 33's to 38's shapes, and the
+    /// migrations are listed in order, 33 to 38.
     #[test]
-    fn a_fresh_database_is_at_37_with_the_use_workspace_forwarding_shadows_sweeps_and_baselines() {
+    fn a_fresh_database_is_at_38_with_the_use_workspace_forwarding_shadows_sweeps_baselines_and_accepted_logins(
+    ) {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 37);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 38);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'accepted_logins'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sweep_runs', 'sweep_hosts')"), 2);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'config_baselines'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'"), 1);
@@ -5805,7 +5957,7 @@ mod upgrading_from_the_version_before {
             versions.windows(2).all(|w| w[0] < w[1]),
             "in order: {versions:?}"
         );
-        assert_eq!(&versions[versions.len() - 5..], &[33, 34, 35, 36, 37]);
+        assert_eq!(&versions[versions.len() - 6..], &[33, 34, 35, 36, 37, 38]);
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
 
@@ -5852,6 +6004,187 @@ mod upgrading_from_the_version_before {
             })
             .unwrap();
         assert_eq!(left, "b2", "only the open project's is left");
+    }
+
+    /// A database at schema 37 gains the table of accepted logins, once.
+    /// What it keeps is each project's own and a reference: the login a
+    /// host accepted replaces the one noted before, a project reads only
+    /// its own, and a project that goes, or is found gone, takes its own.
+    #[test]
+    fn a_schema_37_database_gains_the_accepted_logins() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE accepted_logins; UPDATE schema_info SET version = 37;")
+            .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has =
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'accepted_logins'";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+        let columns: Vec<String> = columns_of(&c, "accepted_logins")
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                "project_id",
+                "host",
+                "credential_id",
+                "accepted_ms",
+                "older_ssh"
+            ],
+            "a reference to the login, and nothing of the login"
+        );
+
+        c.execute_batch(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P1', 0, 0), ('p2', 'P2', 0, 0);",
+        )
+        .unwrap();
+        remember_accepted_login(&c, "p1", "192.0.2.10", "cred-a", 1).unwrap();
+        remember_accepted_login(&c, "p1", "192.0.2.10", "cred-b", 2).unwrap();
+        remember_accepted_login(&c, "p1", "edge-fw-01", "cred-b", 2).unwrap();
+        remember_accepted_login(&c, "p2", "192.0.2.10", "cred-z", 3).unwrap();
+        remember_accepted_login(&c, "gone", "192.0.2.10", "cred-q", 4).unwrap();
+        let p1 = accepted_logins(&c, "p1").unwrap();
+        assert_eq!(p1.len(), 2);
+        assert_eq!(p1["192.0.2.10"], "cred-b", "the later one replaces");
+        assert_eq!(p1["edge-fw-01"], "cred-b");
+        assert_eq!(forget_accepted_login(&c, "p1", "edge-fw-01").unwrap(), 1);
+        assert_eq!(accepted_logins(&c, "p1").unwrap().len(), 1);
+        assert_eq!(
+            accepted_logins(&c, "p2").unwrap()["192.0.2.10"],
+            "cred-z",
+            "another project's host of the same address is its own"
+        );
+        purge_orphans(&c).unwrap();
+        assert!(accepted_logins(&c, "gone").unwrap().is_empty());
+        delete_project(&c, "p1").unwrap();
+        assert!(accepted_logins(&c, "p1").unwrap().is_empty());
+        assert_eq!(accepted_logins(&c, "p2").unwrap().len(), 1);
+    }
+
+    /// Whether a host needed the older SSH algorithms is noted beside the
+    /// login it accepted, each project's own, and goes when that login is
+    /// forgotten. A table made without the column gains it when the
+    /// database is next opened, at the same schema version.
+    #[test]
+    fn the_older_ssh_a_host_needed_is_kept_with_the_login_it_accepted() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "DROP TABLE accepted_logins;
+             CREATE TABLE accepted_logins (
+                project_id TEXT NOT NULL, host TEXT NOT NULL, credential_id TEXT NOT NULL,
+                accepted_ms INTEGER NOT NULL, PRIMARY KEY (project_id, host));
+             INSERT INTO accepted_logins VALUES ('p1', '192.0.2.10', 'cred-a', 1);",
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        let version: i64 = c
+            .query_row("SELECT version FROM schema_info", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(hosts_needing_older_ssh(&c, "p1").unwrap().is_empty());
+        assert_eq!(accepted_logins(&c, "p1").unwrap()["192.0.2.10"], "cred-a");
+
+        remember_accepted_login(&c, "p2", "192.0.2.10", "cred-z", 2).unwrap();
+        assert_eq!(note_older_ssh(&c, "p1", "192.0.2.10", true).unwrap(), 1);
+        assert_eq!(
+            note_older_ssh(&c, "p1", "192.0.2.99", true).unwrap(),
+            0,
+            "a host with no login noted has nothing noted of its SSH"
+        );
+        assert_eq!(hosts_needing_older_ssh(&c, "p1").unwrap(), ["192.0.2.10"]);
+        assert!(
+            hosts_needing_older_ssh(&c, "p2").unwrap().is_empty(),
+            "another project's host of the same address is its own"
+        );
+        // Another login accepted later: still the same device.
+        remember_accepted_login(&c, "p1", "192.0.2.10", "cred-b", 3).unwrap();
+        assert_eq!(hosts_needing_older_ssh(&c, "p1").unwrap(), ["192.0.2.10"]);
+        assert_eq!(note_older_ssh(&c, "p1", "192.0.2.10", false).unwrap(), 1);
+        assert!(hosts_needing_older_ssh(&c, "p1").unwrap().is_empty());
+        note_older_ssh(&c, "p1", "192.0.2.10", true).unwrap();
+        forget_accepted_login(&c, "p1", "192.0.2.10").unwrap();
+        assert!(hosts_needing_older_ssh(&c, "p1").unwrap().is_empty());
+    }
+
+    /// Deleting a saved login takes what was noted of it: a project's own
+    /// from that project, a workspace's from each of its projects, and
+    /// never another login that happens to carry the same id.
+    #[test]
+    fn a_deleted_login_is_no_longer_noted_for_any_host() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "INSERT INTO workspaces (id, name, created_ms) VALUES ('w1', 'W1', 0);
+             INSERT INTO projects (id, name, created_at, updated_at, workspace_id) VALUES
+                ('p1', 'P1', 0, 0, 'w1'), ('p2', 'P2', 0, 0, 'w1'), ('p3', 'P3', 0, 0, 'unassigned');",
+        )
+        .unwrap();
+        let login = |id: &str| StoredCredential {
+            id: id.into(),
+            label: "fixture".into(),
+            kind: "ssh".into(),
+            username: "reader".into(),
+            secret: (vec![0], vec![0]),
+            extra: None,
+            detail: String::new(),
+            workspace_key: None,
+        };
+        // p2 keeps a login of its own under the id its workspace also uses.
+        save_credential(&c, "p2", &login("cred-w"), 0).unwrap();
+        for (project, host, id) in [
+            ("p1", "192.0.2.10", "cred-own"),
+            ("p1", "192.0.2.11", "cred-w"),
+            ("p1", "192.0.2.12", "cred-other"),
+            ("p2", "192.0.2.10", "cred-w"),
+            ("p3", "192.0.2.10", "cred-own"),
+            ("p3", "192.0.2.11", "cred-w"),
+        ] {
+            remember_accepted_login(&c, project, host, id, 1).unwrap();
+        }
+        let noted = |c: &Connection| -> Vec<String> {
+            let mut st = c
+                .prepare("SELECT project_id || ' ' || host FROM accepted_logins ORDER BY 1")
+                .unwrap();
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(
+            forget_accepted_logins_of(&c, &LoginOwner::Project("p1".into()), "cred-own").unwrap(),
+            1
+        );
+        assert_eq!(
+            noted(&c),
+            [
+                "p1 192.0.2.11",
+                "p1 192.0.2.12",
+                "p2 192.0.2.10",
+                "p3 192.0.2.10",
+                "p3 192.0.2.11"
+            ]
+        );
+        assert_eq!(
+            forget_accepted_logins_of(&c, &LoginOwner::Workspace("w1".into()), "cred-w").unwrap(),
+            1,
+            "the workspace's projects, less the one whose own login has that id"
+        );
+        assert_eq!(
+            noted(&c),
+            [
+                "p1 192.0.2.12",
+                "p2 192.0.2.10",
+                "p3 192.0.2.10",
+                "p3 192.0.2.11"
+            ]
+        );
     }
 
     /// A database at schema 34 gains the session shadow tables, once, and
@@ -5907,7 +6240,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 2, "a fresh database has them");
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
-        assert_eq!(&versions[versions.len() - 3..], &[35, 36, 37]);
+        assert_eq!(&versions[versions.len() - 4..], &[35, 36, 37, 38]);
         c.execute_batch(
             "DROP TABLE sweep_hosts; DROP TABLE sweep_runs; UPDATE schema_info SET version = 35;",
         )

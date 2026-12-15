@@ -318,6 +318,46 @@ impl SshError {
             }
         )
     }
+
+    /// Where the key exchange found no algorithm both sides offer: what
+    /// could not be agreed (`key exchange`, `host key`, `cipher`, `MAC`
+    /// or `compression`) and the names the device offers for it. Names
+    /// only, as the device sent them in clear.
+    pub fn device_offers(&self) -> Option<(&'static str, Vec<String>)> {
+        let SshError::Protocol {
+            source: russh::Error::NoCommonAlgo { kind, theirs, .. },
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let what = match kind {
+            russh::AlgorithmKind::Kex => "key exchange",
+            russh::AlgorithmKind::Key => "host key",
+            russh::AlgorithmKind::Cipher => "cipher",
+            russh::AlgorithmKind::Mac => "MAC",
+            russh::AlgorithmKind::Compression => "compression",
+        };
+        // The markers a newer server adds to its key exchange list are not
+        // algorithms it offers.
+        let names = theirs
+            .iter()
+            .filter(|n| !n.starts_with("ext-info-") && !n.starts_with("kex-strict-"))
+            .cloned()
+            .collect();
+        Some((what, names))
+    }
+}
+
+/// An engine's session that did not open ([`Device::open_for_engine`]).
+#[derive(Debug)]
+pub struct NotOpened {
+    pub error: SshError,
+    /// The device's own SSH server answered: the two exchanged keys, or
+    /// got as far as finding no algorithm in common or a host key that is
+    /// not the one remembered. Whatever stopped the session after that, the
+    /// device speaks SSH, and its login is not one to send any other way.
+    pub ssh_answered: bool,
 }
 
 /// Decides whether to trust the key a device presented, and records the answer.
@@ -653,6 +693,7 @@ impl Device {
             Login::Capture,
             None,
             None,
+            None,
         )
         .await
     }
@@ -677,6 +718,7 @@ impl Device {
             Login::Bare,
             None,
             None,
+            None,
         )
         .await
     }
@@ -695,6 +737,25 @@ impl Device {
         store: Arc<std::sync::Mutex<HostKeyStore>>,
         handshake: &Handshake,
     ) -> Result<Self, SshError> {
+        Self::open_for_engine(host, credentials, options, store, handshake, None)
+            .await
+            .map_err(|refused| refused.error)
+    }
+
+    /// [`Device::connect_engine`], or through the jump server `bastion`
+    /// as [`Device::connect_engine_through`], saying of a session that did
+    /// not open whether the device's own SSH server had answered
+    /// ([`NotOpened::ssh_answered`]). A jump server that answered is not
+    /// the device answering.
+    pub async fn open_for_engine(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+        handshake: &Handshake,
+        bastion: Option<&Bastion>,
+    ) -> Result<Self, Box<NotOpened>> {
+        let answered = std::sync::atomic::AtomicBool::new(false);
         Self::connect_as(
             host,
             credentials,
@@ -703,9 +764,16 @@ impl Device {
             None,
             Login::Bare,
             Some(handshake),
-            None,
+            bastion,
+            Some(&answered),
         )
         .await
+        .map_err(|error| {
+            Box::new(NotOpened {
+                error,
+                ssh_answered: answered.load(std::sync::atomic::Ordering::SeqCst),
+            })
+        })
     }
 
     /// [`Device::connect_engine`] to a device this machine does not reach
@@ -729,17 +797,9 @@ impl Device {
         handshake: &Handshake,
         bastion: &Bastion,
     ) -> Result<Self, SshError> {
-        Self::connect_as(
-            host,
-            credentials,
-            options,
-            store,
-            None,
-            Login::Bare,
-            Some(handshake),
-            Some(bastion),
-        )
-        .await
+        Self::open_for_engine(host, credentials, options, store, handshake, Some(bastion))
+            .await
+            .map_err(|refused| refused.error)
     }
 
     /// The algorithms the key exchange agreed on.
@@ -762,19 +822,28 @@ impl Device {
         login: Login,
         handshake: Option<&Handshake>,
         through: Option<&Bastion>,
+        answered: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Self, SshError> {
         let for_person = login == Login::Person;
+        // The device's own SSH server answered: said once, and true of
+        // everything that goes wrong after it.
+        let ssh_answered = || {
+            if let Some(a) = answered {
+                a.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
         let say = |p: SshProgress| {
             if let Some(tx) = &progress {
                 let _ = tx.try_send(p);
             }
         };
 
+        // Never the login's user name: which login it is, where the job
+        // knows, is said by its place and kind (`say_login_offered`).
         crate::say!(
             crate::debuglog::Area::Ssh,
-            "{host}:{} connecting as {}",
+            "{host}:{} connecting",
             options.port,
-            credentials.username,
         );
         say(SshProgress::Connecting {
             host: host.to_string(),
@@ -906,12 +975,18 @@ impl Device {
                 // failure, so the specific reason is carried out of the
                 // verifier rather than lost.
                 if let Some(why) = rejection.lock().unwrap().take() {
+                    ssh_answered();
                     return Err(SshError::HostKeyChanged(why));
                 }
-                return Err(not_connected(host, options.port, e));
+                let e = not_connected(host, options.port, e);
+                if e.no_common_algorithm() {
+                    ssh_answered();
+                }
+                return Err(e);
             }
             Ok(Ok(h)) => h,
         };
+        ssh_answered();
 
         crate::say!(crate::debuglog::Area::Ssh, "{host}: host key accepted");
         say(SshProgress::Authenticating {
@@ -1102,32 +1177,35 @@ impl Device {
 
         // Turn paging off. Failure is not fatal — some accounts cannot set it —
         // because strip_paging can still clean up after it.
-        //
-        // Two spellings, because this runs before anything has said
-        // what the platform is. `terminal length 0` is rejected by
-        // ArubaOS-Switch, which wants `no page`, and a debug log
-        // showed the cost: every long capture on that switch was paged and
-        // answered a screen at a time. Sending the second only when the first
-        // was refused keeps a Cisco from being asked twice.
-        let paging = device.run("terminal length 0").await;
-        let refused =
-            crate::cli::command_was_rejected(paging.as_deref().unwrap_or_default()).is_some();
-        device.sent_at_login.push((
-            "terminal length 0".into(),
-            paging.map_err(|e| e.to_string()),
-        ));
-        if refused {
-            crate::say!(
-                crate::debuglog::Area::Ssh,
-                "{host}: `terminal length 0` was refused; trying `no page`",
-            );
-            let no_page = device.run("no page").await;
-            device
-                .sent_at_login
-                .push(("no page".into(), no_page.map_err(|e| e.to_string())));
-        }
+        device.sent_at_login = device.turn_paging_off().await;
 
         Ok(device)
+    }
+
+    /// Sends what turns paging off, one command at a time for as long as
+    /// [`next_paging_command`] names one, and gives back each with its
+    /// reply or why there was none.
+    async fn turn_paging_off(&mut self) -> Vec<(String, Result<String, String>)> {
+        let mut sent: Vec<(String, Result<String, String>)> = Vec::new();
+        while let Some(command) = next_paging_command(&self.prompt, &sent) {
+            if let Some((refused, _)) = sent.last() {
+                crate::say!(
+                    crate::debuglog::Area::Ssh,
+                    "{}: `{refused}` was refused; trying `{command}`",
+                    self.host,
+                );
+            }
+            let reply = self.run(command).await;
+            sent.push((command.to_string(), reply.map_err(|e| e.to_string())));
+        }
+        if sent.is_empty() {
+            crate::say!(
+                crate::debuglog::Area::Ssh,
+                "{}: the prompt is FortiOS's, which has no command to turn paging off; each page is answered instead",
+                self.host,
+            );
+        }
+        sent
     }
 
     /// What the login sent on its own once logged in (paging turned off),
@@ -1512,9 +1590,10 @@ impl Device {
                     }
                     crate::say!(
                         crate::debuglog::Area::Ssh,
-                        "{}: holding on {:?}; answered {reply:?}",
+                        "{}: holding on {:?}; answered {}",
                         self.host,
                         crate::cli::visible_text(buffer.lines().last().unwrap_or("")),
+                        keys_in_words(reply),
                     );
                     let _ = self.put(reply, self.host.clone()).await;
                     answered_line = Some(line_start);
@@ -1679,11 +1758,8 @@ impl Device {
     ) -> Result<(), SshError> {
         self.hop_into(dialect, user, address, password, progress)
             .await?;
-        // Paging off on the device we landed on, both spellings.
-        let paging = self.run("terminal length 0").await.unwrap_or_default();
-        if crate::cli::command_was_rejected(&paging).is_some() {
-            let _ = self.run("no page").await;
-        }
+        // Paging off on the device we landed on, as a login does it.
+        self.turn_paging_off().await;
         Ok(())
     }
 
@@ -1822,15 +1898,16 @@ impl Device {
 
     /// What the device says it is: the first answer to one of the version
     /// commands that identifies a platform, or nothing when none does.
+    ///
+    /// The spellings are asked as [`crate::dialect::VersionProbe`] orders
+    /// them, so a Unix shell that has said it has no such program is asked
+    /// only the ones a shell runs.
     pub async fn banner(&mut self) -> Option<String> {
-        for command in crate::dialect::VERSION_COMMANDS {
-            if let Ok(output) = self.run(command).await {
-                if crate::dialect::identifies(&output) {
-                    return Some(output);
-                }
-            }
+        let mut probe = crate::dialect::VersionProbe::new();
+        while let Some(command) = probe.next_command() {
+            probe.answered(self.run(command).await.unwrap_or_default());
         }
-        None
+        Some(probe.into_banner()).filter(|banner| !banner.is_empty())
     }
 
     /// This session, handed over as it stands to somebody at a keyboard:
@@ -2129,9 +2206,8 @@ async fn open_tunnel(
     };
     crate::say!(
         crate::debuglog::Area::Ssh,
-        "{host}: through the jump server {via}:{}, connecting as {}",
+        "{host}: through the jump server {via}:{}, connecting with the jump server's own login",
         bastion.port,
-        bastion.credentials.username,
     );
     let rejection = Arc::new(std::sync::Mutex::new(None));
     let verifier = Verifier {
@@ -2270,6 +2346,49 @@ fn not_connected(host: &str, port: u16, e: russh::Error) -> SshError {
     }
 }
 
+/// The keys of a reply as a person would say them, for a log line: `y`
+/// and Enter, a space, Enter. A byte that is no printable character is
+/// written as its number.
+fn keys_in_words(keys: &[u8]) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut typed = String::new();
+    let flush = |typed: &mut String, words: &mut Vec<String>| {
+        if !typed.is_empty() {
+            words.push(format!("`{typed}`"));
+            typed.clear();
+        }
+    };
+    let mut i = 0;
+    while i < keys.len() {
+        let key = keys[i];
+        let word = match key {
+            b'\r' | b'\n' => {
+                // A carriage return and its line feed are one key.
+                if key == b'\r' && keys.get(i + 1) == Some(&b'\n') {
+                    i += 1;
+                }
+                Some("Enter".to_string())
+            }
+            b' ' if typed.is_empty() => Some("a space".to_string()),
+            0x20..=0x7e => {
+                typed.push(key as char);
+                None
+            }
+            other => Some(format!("byte {other}")),
+        };
+        if let Some(word) = word {
+            flush(&mut typed, &mut words);
+            words.push(word);
+        }
+        i += 1;
+    }
+    flush(&mut typed, &mut words);
+    if words.is_empty() {
+        return "nothing".to_string();
+    }
+    words.join(" and ")
+}
+
 /// A PTY size a device will accept.
 ///
 /// A terminal that has not been laid out yet reports zero columns, and a
@@ -2294,10 +2413,27 @@ fn password_first(advertised: &russh::MethodSet) -> bool {
     advertised.contains(&russh::MethodKind::Password)
 }
 
+/// Whether keyboard-interactive is still to be tried once the server has
+/// answered the password method with a failure: `remaining` is what it
+/// says can go on, `partial` that it took the password and wants more.
+///
+/// A password the server refused is not given to it a second time under
+/// another method's name: each submission is a failed login on the
+/// account, and an account that locks after a few is locked twice as
+/// fast. So keyboard-interactive follows only where the password was not
+/// what was refused: the server took it and asks for a second factor
+/// (`partial`), or it no longer lists the password method at all, which
+/// is how a server says that method is not the one it takes.
+fn keyboard_interactive_follows(remaining: &russh::MethodSet, partial: bool) -> bool {
+    remaining.contains(&russh::MethodKind::KeyboardInteractive)
+        && (partial || !remaining.contains(&russh::MethodKind::Password))
+}
+
 /// Ask, then answer: a `none` query learns the advertised methods, then
 /// password and keyboard-interactive are tried in the order the server can
 /// survive. Both exist because devices differ about which one they offer for
-/// the same credentials, and Duo lives on keyboard-interactive.
+/// the same credentials, and Duo lives on keyboard-interactive. A password
+/// the server refused is submitted once ([`keyboard_interactive_follows`]).
 pub(crate) async fn authenticate(
     handle: &mut client::Handle<Verifier>,
     host: &str,
@@ -2321,12 +2457,22 @@ pub(crate) async fn authenticate(
     };
 
     if password_first(&advertised) {
-        let ok = handle
+        match handle
             .authenticate_password(&credentials.username, credentials.password.expose())
             .await
-            .map_err(protocol)?;
-        if ok.success() {
-            return Ok(());
+            .map_err(protocol)?
+        {
+            russh::client::AuthResult::Success => return Ok(()),
+            russh::client::AuthResult::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                if !keyboard_interactive_follows(&remaining_methods, partial_success) {
+                    return Err(SshError::AuthFailed {
+                        host: host.to_string(),
+                    });
+                }
+            }
         }
     }
 
@@ -2539,6 +2685,7 @@ pub async fn open_shell_through(
             Login::Person,
             None,
             None,
+            None,
         )
         .await
         {
@@ -2601,6 +2748,209 @@ pub async fn open_shell_through(
     Ok((shell, landed, taken))
 }
 
+/// Puts the login a host accepted last time ahead of the others it is to be
+/// offered, behind the first `kept`: the logins named for that very device,
+/// which stay where a person put them.
+///
+/// Offering every login to every device in one order sends each device the
+/// ones it refuses before the one it takes, on every run: slow, a line in
+/// the device's own log each time, and on a device that locks an account
+/// after a few failures a lockout. Nothing is added here: a login that is
+/// not in `order` (deleted since, or no longer allowed on that host) is not
+/// offered because it was accepted once. True when the remembered login is
+/// one of those offered.
+pub fn remembered_login_first<T>(
+    order: &mut Vec<T>,
+    kept: usize,
+    remembered: impl Fn(&T) -> bool,
+) -> bool {
+    let Some(at) = order.iter().position(remembered) else {
+        return false;
+    };
+    if at > kept {
+        let login = order.remove(at);
+        order.insert(kept, login);
+    }
+    true
+}
+
+/// How a host is named where the login it accepted is kept: its address
+/// or its name, without regard to case.
+pub fn login_memory_key(host: &str) -> String {
+    host.trim().to_ascii_lowercase()
+}
+
+/// What came of offering one host its logins.
+#[derive(Clone, Debug)]
+pub struct LoginOutcome {
+    /// The address it was reached on.
+    pub address: String,
+    /// The name it gave itself once logged in to; for one that refused
+    /// every login, the name a neighbour gave it.
+    pub name: Option<String>,
+    /// The login it accepted. `None`: it refused every one offered.
+    pub accepted: Option<Credentials>,
+    /// The login it accepted last time was offered and it took another, or
+    /// none: what was remembered of it no longer holds.
+    pub remembered_refused: bool,
+}
+
+/// The logins hosts accepted on an earlier run, for a run to offer each its
+/// own first, and where the run says which login each host accepts now.
+///
+/// Holds opened logins only for the length of a run, as the run's other
+/// logins are held; what is kept between runs is a reference, and is the
+/// caller's to keep.
+#[derive(Clone, Default)]
+pub struct RememberedLogins {
+    by_host: Arc<std::collections::HashMap<String, Credentials>>,
+    heard: Option<mpsc::UnboundedSender<LoginOutcome>>,
+}
+
+impl std::fmt::Debug for RememberedLogins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RememberedLogins({} hosts)", self.by_host.len())
+    }
+}
+
+impl RememberedLogins {
+    /// `by_host`: the login each address or name accepted last time. What
+    /// each host accepts on this run is sent to the receiver.
+    pub fn new(
+        by_host: impl IntoIterator<Item = (String, Credentials)>,
+    ) -> (RememberedLogins, mpsc::UnboundedReceiver<LoginOutcome>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let by_host = by_host
+            .into_iter()
+            .map(|(host, login)| (login_memory_key(&host), login))
+            .collect();
+        (
+            RememberedLogins {
+                by_host: Arc::new(by_host),
+                heard: Some(tx),
+            },
+            rx,
+        )
+    }
+
+    /// The login the device at `address` accepted last time; failing that,
+    /// the one the device a neighbour calls `name` accepted, which is the
+    /// same device reached on another of its addresses.
+    pub fn of(&self, address: &str, name: Option<&str>) -> Option<&Credentials> {
+        self.by_host.get(&login_memory_key(address)).or_else(|| {
+            name.filter(|n| !n.trim().is_empty())
+                .and_then(|n| self.by_host.get(&login_memory_key(n)))
+        })
+    }
+
+    /// One host's turn: `order`, the logins it is about to be offered,
+    /// with the one it accepted last time moved ahead of the others, behind
+    /// the first `kept`. What comes of the offer is said on what is returned.
+    pub fn offer(
+        &self,
+        address: &str,
+        name: Option<&str>,
+        order: &mut Vec<&Credentials>,
+        kept: usize,
+    ) -> LoginOffer {
+        let remembered = self
+            .of(address, name)
+            .filter(|last| remembered_login_first(order, kept, |c| same_login(c, last)))
+            .cloned();
+        LoginOffer {
+            address: address.to_string(),
+            name: tidy_name(name),
+            remembered,
+            heard: self.heard.clone(),
+        }
+    }
+}
+
+fn tidy_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+}
+
+/// One host being offered its logins: whether the one it accepted last
+/// time leads them, and where the one it accepts now is said.
+pub struct LoginOffer {
+    address: String,
+    name: Option<String>,
+    /// The login it accepted last time, when it is one of those offered.
+    remembered: Option<Credentials>,
+    heard: Option<mpsc::UnboundedSender<LoginOutcome>>,
+}
+
+impl LoginOffer {
+    /// Whether the login this host accepted last time is offered ahead of
+    /// the others.
+    pub fn remembered_first(&self) -> bool {
+        self.remembered.is_some()
+    }
+
+    /// Says that the host, which calls itself `name`, accepted `login`.
+    pub fn accepted(&self, name: &str, login: &Credentials) {
+        self.say(LoginOutcome {
+            address: self.address.clone(),
+            name: tidy_name(Some(name)),
+            accepted: Some(login.clone()),
+            remembered_refused: self
+                .remembered
+                .as_ref()
+                .is_some_and(|last| !same_login(last, login)),
+        });
+    }
+
+    /// Says that the host refused every login it was offered.
+    pub fn refused(&self) {
+        self.say(LoginOutcome {
+            address: self.address.clone(),
+            name: self.name.clone(),
+            accepted: None,
+            remembered_refused: self.remembered.is_some(),
+        });
+    }
+
+    fn say(&self, outcome: LoginOutcome) {
+        if let Some(heard) = &self.heard {
+            let _ = heard.send(outcome);
+        }
+    }
+}
+
+/// Whether two logins are the same account with the same password, which
+/// is what a device is never sent twice.
+pub fn same_login(a: &Credentials, b: &Credentials) -> bool {
+    a.username == b.username && a.password.expose() == b.password.expose()
+}
+
+/// Says in the debug log which of a job's logins a host is about to be
+/// offered: its place among them, and nothing of the login itself. A user
+/// name is not a secret, but it is half of a login, and the log is a file
+/// made to be sent to somebody.
+pub fn say_login_offered(host: &str, place: usize, of: usize) {
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}: login {place} of {of} offered"
+    );
+}
+
+/// What kind of login a job runs with, for the debug log: `saved` for one
+/// kept in the vault, otherwise one typed by hand for this job. `others`:
+/// how many more saved logins it falls back to.
+pub fn say_login_kind(job: &str, saved: bool, others: usize) {
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{job}: its login is {}; {others} other saved login(s) to fall back to",
+        if saved {
+            "a saved login"
+        } else {
+            "a login typed by hand"
+        }
+    );
+}
+
 /// Logs in with the first of `logins` the device accepts, and says which.
 ///
 /// Only a rejected login moves on to the next. A device that cannot be
@@ -2617,6 +2967,7 @@ pub async fn connect_first_accepted(
 ) -> Result<(Device, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
         match Device::connect(
             host,
             login,
@@ -2649,6 +3000,7 @@ pub async fn open_shell_first_accepted(
 ) -> Result<(Shell, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
         match Shell::open(
             host,
             login,
@@ -2670,8 +3022,290 @@ pub async fn open_shell_first_accepted(
     }))
 }
 
+/// The next command to send at login to turn paging off, or `None` when
+/// there is nothing (more) to send. `prompt` is the one the device drew,
+/// `sent` what has been sent for this so far, each with its reply.
+///
+/// This runs before anything has said what the platform is, so there are
+/// two spellings: `terminal length 0`, and `no page` when that was refused,
+/// which is what ArubaOS-Switch wants. Without it every long capture on
+/// that switch was paged and answered a screen at a time. Sending the
+/// second only when the first was refused keeps a Cisco from being asked
+/// twice.
+///
+/// Some kinds of device have neither and are not sent them, since each is
+/// a refused command in the device's own log on every login:
+/// - FortiOS, known by its prompt before anything is sent. Its paging is
+///   a saved setting a reading session leaves alone; each page is answered.
+/// - A Unix shell, known once it answers the first that it has no such
+///   program. It does not page, and has no `no page` either.
+/// - A family that refuses the first in words of its own
+///   ([`refusal_is_another_family_s`]): the second spelling is no command
+///   of theirs either.
+fn next_paging_command(
+    prompt: &crate::cli::Prompt,
+    sent: &[(String, Result<String, String>)],
+) -> Option<&'static str> {
+    if crate::cli::is_fortios_prompt(prompt) {
+        return None;
+    }
+    match sent {
+        [] => Some("terminal length 0"),
+        [(_, Ok(reply))]
+            if crate::cli::command_was_rejected(reply).is_some()
+                && crate::cli::shell_without_the_program(reply).is_none()
+                && !refusal_is_another_family_s(reply) =>
+        {
+            Some("no page")
+        }
+        _ => None,
+    }
+}
+
+/// Whether a refusal is worded as a family words it that has no `no page`:
+/// PAN-OS and Junos ("Unknown command", "Invalid syntax", "syntax error"),
+/// Huawei, Comware and the small-business Cisco switches ("Unrecognized
+/// command"), Gaia (`CLINFR…`), RouterOS ("bad command name"), a wireless
+/// controller ("Incorrect usage"), FortiOS where its prompt did not say so
+/// ("command parse error", "Unknown action", "Command fail. Return code"),
+/// and an ASA, whose refusals begin `ERROR: %`.
+///
+/// These are the forms `cli::command_was_rejected` reads, by the family
+/// each belongs to. How an ArubaOS-Switch words its refusal of `terminal
+/// length 0` has not been captured from one, so the rule is not keyed on
+/// that: every refusal that is none of these is still followed by
+/// `no page`, as it was.
+fn refusal_is_another_family_s(reply: &str) -> bool {
+    reply.lines().take(5).any(|line| {
+        let l = line.trim().to_ascii_lowercase();
+        l.contains("unknown command")
+            || l.contains("invalid syntax")
+            || l.starts_with("syntax error")
+            || l.contains("unrecognized command")
+            || l.starts_with("clinfr")
+            || l.contains("bad command name")
+            || l.contains("incorrect usage")
+            || l.starts_with("command parse error")
+            || l.starts_with("unknown action")
+            || l.starts_with("command fail. return code")
+            || l.starts_with("ambiguous command")
+            || l.starts_with("error: %")
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    /// What turns paging off is sent where a device may have it: never to
+    /// a FortiOS prompt, the second spelling only after the first was
+    /// refused, and not to a Unix shell that said it has no such program.
+    #[test]
+    fn paging_commands_are_sent_only_where_a_device_may_have_them() {
+        let prompt = |text: &str| crate::cli::Prompt {
+            text: text.to_string(),
+            hostname: text.trim_end_matches(['#', '>', '$', ' ']).to_string(),
+            enabled: true,
+        };
+        let sent = |reply: &str| vec![("terminal length 0".to_string(), Ok(reply.to_string()))];
+        let next = super::next_paging_command;
+        // A FortiGate and a FortiSwitch, with and without a VDOM in the prompt.
+        for forti in ["FGT-LAB # ", "FGT-LAB (root) # ", "FSW-LAB $ "] {
+            assert_eq!(next(&prompt(forti), &[]), None, "{forti}");
+        }
+        let ios = prompt("SW-LAB#");
+        assert_eq!(next(&ios, &[]), Some("terminal length 0"));
+        // Accepted: nothing more.
+        assert_eq!(next(&ios, &sent("")), None);
+        // Refused by a switch that spells it the other way.
+        let refused = "% Invalid input detected at '^' marker.";
+        assert_eq!(next(&ios, &sent(refused)), Some("no page"));
+        // A shell with no such program has no `no page` either.
+        for shell in [
+            "-ash: terminal: not found",
+            "-sh: terminal: not found",
+            "bash: terminal: command not found",
+        ] {
+            assert!(crate::cli::command_was_rejected(shell).is_some(), "{shell}");
+            assert_eq!(next(&prompt("SW-LAB#"), &sent(shell)), None, "{shell}");
+        }
+        // The first could not be sent at all: the second is not tried.
+        let failed = vec![(
+            "terminal length 0".to_string(),
+            Err("timed out".to_string()),
+        )];
+        assert_eq!(next(&ios, &failed), None);
+        // Both sent: nothing more, whatever the second said.
+        let both = vec![
+            ("terminal length 0".to_string(), Ok(refused.to_string())),
+            ("no page".to_string(), Ok(refused.to_string())),
+        ];
+        assert_eq!(next(&ios, &both), None);
+    }
+
+    /// `no page` follows a refused `terminal length 0` only where the
+    /// refusal does not name a family that has no `no page` either. Each
+    /// of these used to be sent it: a second refused command in the
+    /// device's own log on every login. The refusals are the forms
+    /// `cli::command_was_rejected` reads, as each family's documentation
+    /// and the simulated devices word them; none is a capture.
+    #[test]
+    fn the_second_paging_spelling_is_not_sent_to_a_family_that_has_neither() {
+        let prompt = crate::cli::Prompt {
+            text: "FW-LAB>".to_string(),
+            hostname: "FW-LAB".to_string(),
+            enabled: true,
+        };
+        let after = |reply: &str| {
+            assert!(
+                crate::cli::command_was_rejected(reply).is_some(),
+                "{reply:?} is a refusal"
+            );
+            super::next_paging_command(
+                &prompt,
+                &[("terminal length 0".to_string(), Ok(reply.to_string()))],
+            )
+        };
+        for (family, refusal) in [
+            ("PAN-OS", "Unknown command: terminal\r\nInvalid syntax."),
+            ("Junos", "         ^\r\nunknown command.\r\n"),
+            ("Junos", "syntax error, expecting <command>."),
+            ("Comware", "% Unrecognized command found at '^' position."),
+            (
+                "Huawei",
+                "Error: Unrecognized command found at '^' position.",
+            ),
+            ("Gaia", "CLINFR0329  Invalid command:'terminal length 0'."),
+            ("RouterOS", "bad command name terminal (line 1 column 1)"),
+            (
+                "a wireless controller",
+                "Incorrect usage.  Use the '?' or <TAB> key to list commands.",
+            ),
+            (
+                "FortiOS",
+                "command parse error before 'length'\nCommand fail. Return code -61",
+            ),
+            ("FortiOS", "Unknown action 0"),
+            (
+                "ASA",
+                "          ^\nERROR: % Invalid input detected at '^' marker.",
+            ),
+        ] {
+            assert_eq!(after(refusal), None, "{family}: {refusal:?}");
+        }
+        // Refusals that name no such family are still followed by it.
+        for refusal in [
+            "% Invalid input detected at '^' marker.",
+            "% Incomplete command.",
+            "Command authorization failed.\r\n% Authorization failed.",
+        ] {
+            assert_eq!(after(refusal), Some("no page"), "{refusal:?}");
+        }
+    }
+
+    /// The login a host accepted last time goes ahead of the others, behind
+    /// the logins named for that device itself; one that is not among those
+    /// offered is not added; the rest keep their order.
+    #[test]
+    fn the_remembered_login_goes_first_behind_the_devices_own() {
+        let order = |kept: usize, last: &str| {
+            let mut logins = vec!["own", "site", "run", "spare", "old"];
+            let found = super::remembered_login_first(&mut logins, kept, |l| *l == last);
+            (found, logins)
+        };
+        assert_eq!(
+            order(0, "spare"),
+            (true, vec!["spare", "own", "site", "run", "old"])
+        );
+        assert_eq!(
+            order(1, "spare"),
+            (true, vec!["own", "spare", "site", "run", "old"])
+        );
+        // Already ahead: nothing moves, and it is still the one offered first.
+        assert_eq!(
+            order(1, "own"),
+            (true, vec!["own", "site", "run", "spare", "old"])
+        );
+        assert_eq!(
+            order(1, "site"),
+            (true, vec!["own", "site", "run", "spare", "old"])
+        );
+        // Not one of those offered: the order is the usual one.
+        assert_eq!(
+            order(0, "deleted"),
+            (false, vec!["own", "site", "run", "spare", "old"])
+        );
+    }
+
+    /// A host's login is found by the address it is reached on, then by the
+    /// name a neighbour gives it, whatever the case; what a host accepts or
+    /// refuses is heard with its address and its name and nothing else.
+    #[test]
+    fn a_hosts_login_is_remembered_by_address_then_by_name() {
+        use super::{Credentials, RememberedLogins, Secret};
+        let login = |user: &str| Credentials {
+            username: user.into(),
+            password: Secret::new("not-a-real-password"),
+            enable_password: None,
+        };
+        let (memory, mut heard) = RememberedLogins::new([
+            ("192.0.2.10".to_string(), login("by-address")),
+            ("Edge-FW-01".to_string(), login("by-name")),
+        ]);
+        let user = |address: &str, name: Option<&str>| {
+            memory.of(address, name).map(|c| c.username.clone())
+        };
+        assert_eq!(user("192.0.2.10", None).as_deref(), Some("by-address"));
+        assert_eq!(
+            user("192.0.2.10", Some("EDGE-FW-01")).as_deref(),
+            Some("by-address"),
+            "the address first"
+        );
+        assert_eq!(
+            user("192.0.2.77", Some("EDGE-FW-01")).as_deref(),
+            Some("by-name"),
+            "the same device on another of its addresses"
+        );
+        assert_eq!(user("192.0.2.77", Some("")), None);
+        assert_eq!(user("192.0.2.77", None), None);
+
+        let (spare, named) = (login("spare"), login("by-name"));
+        let mut order = vec![&spare, &named];
+        let offer = memory.offer("192.0.2.77", Some("edge-fw-01"), &mut order, 0);
+        assert!(offer.remembered_first());
+        assert_eq!(order[0].username, "by-name");
+        // It took the remembered one; then, another time, the other.
+        offer.accepted("EDGE-FW-01", &named);
+        offer.accepted("EDGE-FW-01", &spare);
+        let mut order = vec![&spare];
+        let unknown = memory.offer("192.0.2.10", None, &mut order, 0);
+        assert!(
+            !unknown.remembered_first(),
+            "a login this run does not offer is not offered for having been accepted"
+        );
+        assert_eq!(order.len(), 1);
+        unknown.refused();
+
+        let mut said = Vec::new();
+        while let Ok(o) = heard.try_recv() {
+            said.push((
+                o.address,
+                o.name,
+                o.accepted.map(|c| c.username),
+                o.remembered_refused,
+            ));
+        }
+        let (some, fw) = (|s: &str| Some(s.to_string()), "192.0.2.77".to_string());
+        assert_eq!(
+            said,
+            vec![
+                (fw.clone(), some("EDGE-FW-01"), some("by-name"), false),
+                (fw, some("EDGE-FW-01"), some("spare"), true),
+                // What was remembered was not offered, so nothing says it was refused.
+                ("192.0.2.10".to_string(), None, None, false),
+            ]
+        );
+        assert!(!format!("{memory:?}").contains("by-address"));
+    }
+
     /// Nothing listening for SSH is a connection that could not be made,
     /// which is what SSH-then-telnet falls back on. It came back as a fault
     /// of the protocol, and a crawl or a backup that asked for telnet where
@@ -2974,6 +3608,69 @@ mod tests {
             rendered.contains("admin"),
             "the username is not secret and is useful"
         );
+    }
+
+    /// The answer given to a session held at a pager or a notice is logged
+    /// as the keys a person would name, not as a list of byte values.
+    #[test]
+    fn the_keys_sent_to_a_held_session_are_logged_in_words() {
+        assert_eq!(keys_in_words(b"y\n"), "`y` and Enter");
+        assert_eq!(keys_in_words(b"a\n"), "`a` and Enter");
+        assert_eq!(keys_in_words(b" "), "a space");
+        assert_eq!(keys_in_words(b"\r"), "Enter");
+        assert_eq!(keys_in_words(b"\r\n"), "Enter");
+        assert_eq!(keys_in_words(&[0x03]), "byte 3");
+        assert_eq!(keys_in_words(b""), "nothing");
+    }
+
+    /// A password the server refused is not offered to it again under
+    /// keyboard-interactive: that follows only a password that was taken
+    /// with more wanted, or a server that no longer lists the password
+    /// method.
+    #[test]
+    fn a_refused_password_is_not_given_again_as_keyboard_interactive() {
+        use russh::{MethodKind, MethodSet};
+        let both = MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..]);
+        let keyboard = MethodSet::from(&[MethodKind::KeyboardInteractive][..]);
+        let password = MethodSet::from(&[MethodKind::Password][..]);
+        assert!(!keyboard_interactive_follows(&both, false));
+        assert!(keyboard_interactive_follows(&both, true));
+        assert!(keyboard_interactive_follows(&keyboard, false));
+        assert!(!keyboard_interactive_follows(&password, false));
+        assert!(!keyboard_interactive_follows(&password, true));
+    }
+
+    /// What a device offers where nothing was agreed is named from the
+    /// failed key exchange, without the markers a newer server adds.
+    #[test]
+    fn a_failed_key_exchange_names_what_the_device_offers() {
+        let e = SshError::Protocol {
+            host: "192.0.2.7".into(),
+            source: russh::Error::NoCommonAlgo {
+                kind: russh::AlgorithmKind::Kex,
+                ours: vec!["curve25519-sha256".into()],
+                theirs: vec![
+                    "diffie-hellman-group-exchange-sha1".into(),
+                    "diffie-hellman-group14-sha1".into(),
+                    "kex-strict-s-v00@openssh.com".into(),
+                ],
+            },
+        };
+        assert!(e.no_common_algorithm());
+        assert_eq!(
+            e.device_offers(),
+            Some((
+                "key exchange",
+                vec![
+                    "diffie-hellman-group-exchange-sha1".to_string(),
+                    "diffie-hellman-group14-sha1".to_string()
+                ]
+            ))
+        );
+        let other = SshError::AuthFailed {
+            host: "192.0.2.7".into(),
+        };
+        assert_eq!(other.device_offers(), None);
     }
 
     #[test]

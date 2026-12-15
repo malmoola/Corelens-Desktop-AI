@@ -6,11 +6,12 @@
  * re-crawl replaces it. Tables start closed, so a 48-port switch does not push
  * the rest of the inspector off the screen.
  */
+import { incompleteNote } from '../../lib/incomplete';
 import { formatUptime } from '../../lib/inventory';
-import type { DeviceInventory } from '../../types/domain';
+import type { DeviceInventory, DeviceNodeData } from '../../types/domain';
 import { t } from '../../i18n';
 
-export function InventorySection({ inventory, uptimeWhy }: { inventory: DeviceInventory; uptimeWhy?: string | null }) {
+export function InventorySection({ inventory, uptimeWhy, readInPart }: { inventory: DeviceInventory; uptimeWhy?: string | null; readInPart?: DeviceNodeData['readInPart'] }) {
   const up = inventory.ports.filter((p) => p.status === 'connected').length;
   const blocked = inventory.spanningTree.filter((i) => i.blocked.length > 0);
   const rootOf = inventory.spanningTree.filter((i) => i.isRoot).length;
@@ -21,6 +22,8 @@ export function InventorySection({ inventory, uptimeWhy }: { inventory: DeviceIn
         Read {new Date(inventory.collectedAt).toLocaleString()}
         {inventory.uptimeSeconds != null && <> · <span title={uptimeWhy ?? undefined}>up {formatUptime(inventory.uptimeSeconds)}</span></>}
       </p>
+      {/* A table missing below may only not have been read. */}
+      {readInPart && <p className="cv-help cv-read-in-part" data-hint="read-in-part">{incompleteNote(readInPart)}</p>}
 
       {inventory.ports.length > 0 && (
         <details>

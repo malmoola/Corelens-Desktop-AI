@@ -5,12 +5,21 @@
 //! is how the page folds a LAG), whose `attached` are the devices and
 //! endpoints placed on its ports by MAC (which is how the page draws what is
 //! inferred, and how it finds a crowd behind a port), and whose `stack` holds
-//! its members. A neighbour nobody collected is in `not_visited`. The types
-//! are the crawl's own, so the stored run is exactly what a crawl stores.
+//! its members. A neighbour nobody collected is in `not_visited`. What a
+//! device administers with no port named is in its `details.managed`, a
+//! relation and not a neighbour, and the provider's router its default
+//! route leaves by is a neighbour found by `DefaultRoute` and listed in
+//! `not_visited`: both as a crawl hands them over, so the page reads the
+//! two alike. Each attached sighting says what kind of place its port
+//! names by the table that placed it (a forwarding table's socket, an ARP
+//! table's interface, a wireless network), and a neighbour given an
+//! address from a table says which kind of table. The types are the
+//! crawl's own, so the stored run is exactly what a crawl stores.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corelens_discover::crawl::{AttachedDevice, CrawledDevice, DeviceDetails, ReachedBy};
+use corelens_discover::crawl::{AttachedDevice, CrawledDevice, DeviceDetails, PortKind, ReachedBy};
+use corelens_discover::defaultroute::DefaultNextHop;
 use corelens_discover::etherchannel::PortChannel;
 use corelens_discover::routes::Route;
 use corelens_discover::stacking::{StackInfo, StackKind, StackMember};
@@ -90,13 +99,22 @@ fn hops_from_seeds(graph: &Graph, seeds: &[String]) -> BTreeMap<String, usize> {
         .map(|n| n.id.as_str())
         .collect();
     if starts.is_empty() {
-        // No seed named: the best-connected collected device is the middle of the picture.
+        // No seed named: the best-connected collected device is the middle
+        // of the picture, by its cables. The way out is not one of them.
+        let cables = |id: &str| {
+            graph
+                .links
+                .iter()
+                .filter(|l| l.kind.is_cable())
+                .filter(|l| l.a.node == id || l.b.node == id)
+                .count()
+        };
         starts.extend(
             graph
                 .nodes
                 .iter()
                 .filter(|n| n.kind == NodeKind::Collected)
-                .max_by_key(|n| adjacent.get(n.id.as_str()).map(Vec::len).unwrap_or(0))
+                .max_by_key(|n| cables(&n.id))
                 .map(|n| n.id.as_str()),
         );
     }
@@ -172,29 +190,52 @@ fn protocol_of(kind: LinkKind) -> Protocol {
         LinkKind::Api => Protocol::Controller,
         LinkKind::Description => Protocol::Description,
         LinkKind::Manual => Protocol::Manual,
+        LinkKind::DefaultRoute => Protocol::DefaultRoute,
         _ => Protocol::Lldp,
     }
 }
 
-/// `from_arp`: the node advertised no address and an ARP table gave its
-/// addresses; the first is the one chosen, the rest are kept beside it.
+/// What kind of place a sighting's port names, from the table that placed it.
+fn port_kind_of(source: Sighting) -> PortKind {
+    match source {
+        Sighting::MacTable => PortKind::SwitchPort,
+        Sighting::Arp => PortKind::L3Interface,
+        Sighting::Wireless => PortKind::Ssid,
+        // A firewall's list has a host on the interface whose network
+        // it is in, as its ARP table would.
+        Sighting::DeviceList => PortKind::L3Interface,
+    }
+}
+
+/// `from_table`: the node advertised no address and a table of that kind
+/// gave its addresses; the first is the one chosen, the rest are kept
+/// beside it.
 fn neighbor_record(
     other: &Node,
     local: Option<String>,
     remote: Option<String>,
     kind: LinkKind,
-    from_arp: bool,
+    from_table: Option<AddressSource>,
 ) -> Neighbor {
     Neighbor {
         device_id: other.name.clone(),
         short_name: other.name.clone(),
         addresses: addresses_of(other)
             .into_iter()
-            .take(if from_arp { usize::MAX } else { 1 })
+            .take(if from_table.is_some() { usize::MAX } else { 1 })
+            // The way out is known by the address a route names, which
+            // nobody reached it on: no management address, as a crawl
+            // hands it over.
+            .map(|a| DeviceAddress {
+                is_management: a.is_management && other.kind != NodeKind::WayOut,
+                ..a
+            })
             .collect(),
         local_interface: local,
         remote_interface: remote,
-        platform: other.platform.clone().or_else(|| other.model.clone()),
+        // The model where one is known: a placeholder's platform is its
+        // whole system description, version text and all.
+        platform: other.model.clone().or_else(|| other.platform.clone()),
         capabilities: other.capabilities.clone(),
         version: other.version.clone(),
         class: class_of(other),
@@ -202,9 +243,65 @@ fn neighbor_record(
         serial: other.serials.iter().next().cloned(),
         chassis_id: other.macs.iter().next().cloned(),
         peer_mac: None,
-        address_source: from_arp.then(|| "arp".to_string()),
-        vendor: None,
+        address_source: from_table.map(|t| t.as_str().to_string()),
+        // The way out is known by an address and the MAC ARP has for it:
+        // the maker that MAC's prefix is registered to is all else there is.
+        vendor: (other.kind == NodeKind::WayOut)
+            .then(|| other.macs.iter().next())
+            .flatten()
+            .and_then(|m| corelens_discover::oui::vendor(m))
+            .map(str::to_string),
     }
+}
+
+/// The protocol a managed relation is handed over under.
+fn relation_protocol(m: &Managed) -> Protocol {
+    if m.kind == "fortilink" {
+        Protocol::FortiLink
+    } else {
+        Protocol::Controller
+    }
+}
+
+/// Which way is out: the next hop of the global table's IPv4 default route,
+/// of several the one with the lowest administrative distance and then the
+/// lowest metric, and of its next hops the first, as a crawl reads it. A
+/// default route out of an interface with no next hop says no address.
+fn default_next_hop(node: &Node) -> Option<String> {
+    node.routes
+        .iter()
+        .filter(|r| r.vrf.is_none() && r.prefix == "0.0.0.0/0" && !r.next_hops.is_empty())
+        .min_by_key(|r| (r.ad.unwrap_or(u32::MAX), r.metric.unwrap_or(u32::MAX)))
+        .and_then(|r| r.next_hops.first().cloned())
+}
+
+/// Every next hop of the global table's IPv4 default route, each with the
+/// interface its route leaves by where the route has that one next hop:
+/// the device's one default next hop first, then the rest in the order of
+/// their routes' administrative distance and metric, each address once.
+/// The list a crawl keeps, made by the crawl's own rule.
+fn default_next_hops(node: &Node) -> Vec<DefaultNextHop> {
+    let mut routes: Vec<&NodeRoute> = node
+        .routes
+        .iter()
+        .filter(|r| r.vrf.is_none() && r.prefix == "0.0.0.0/0")
+        .collect();
+    routes.sort_by_key(|r| (r.ad.unwrap_or(u32::MAX), r.metric.unwrap_or(u32::MAX)));
+    let said = routes
+        .iter()
+        .flat_map(|r| {
+            r.next_hops.iter().map(|hop| DefaultNextHop {
+                address: hop.trim().to_string(),
+                interface: r.interface.clone().filter(|_| r.next_hops.len() == 1),
+            })
+        })
+        .collect();
+    corelens_discover::defaultroute::all_next_hops(
+        default_next_hop(node).as_deref(),
+        said,
+        Vec::new(),
+        &[],
+    )
 }
 
 /// The routing table in the crawl's form; VRF tables apart, as the crawl keeps them.
@@ -344,15 +441,22 @@ pub fn view(graph: &Graph) -> CrawlView {
 
 pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    // How many things each switch port has behind it, for the page's crowd rule.
+    // How many things each switch port has behind it, for the page's crowd
+    // rule. Only what a forwarding table placed: the hosts an ARP table
+    // has on an interface, or a wireless network's clients, are the size
+    // of a network and no sign of a switch behind a port.
     let mut population: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for e in &graph.endpoints {
+    for e in graph
+        .endpoints
+        .iter()
+        .filter(|e| e.source == Sighting::MacTable)
+    {
         *population
             .entry((e.switch.clone(), e.port.clone()))
             .or_default() += 1;
     }
     let hops = hops_from_seeds(graph, &opts.seeds);
-    let by_arp = |id: &str| graph.arp_addresses.contains_key(id);
+    let from_table = |id: &str| graph.arp_addresses.get(id).map(|a| a.source);
     // A device nobody logged into but whose cable to another
     // uncollected device the graph holds — a controller's AP and the switch
     // it reports hanging off — is drawn as a device of its own,
@@ -400,9 +504,15 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 continue;
             }
             if l.kind == LinkKind::InferredMac {
-                // Only the switch side carries it; an unknown switch is drawn
-                // by the page from the crowd of endpoints on that port.
-                if me.port.is_none() || other_node.kind == NodeKind::UnknownSwitch {
+                // Only the side whose table learned the MAC carries it,
+                // which is the link's first end: the box found there does
+                // not list its finder as a host on its own port. An unknown
+                // switch is drawn by the page from the crowd of endpoints
+                // on that port.
+                if l.a.node != node.id
+                    || me.port.is_none()
+                    || other_node.kind == NodeKind::UnknownSwitch
+                {
                     continue;
                 }
                 attached.push(AttachedDevice {
@@ -414,6 +524,10 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     class: Some(class_of(other_node)),
                     port_population: 1,
                     vlan: None,
+                    // One box on the far end of this port: a socket,
+                    // whichever table gave the box away.
+                    port_kind: PortKind::SwitchPort,
+                    access_point: None,
                 });
                 continue;
             }
@@ -434,7 +548,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                             Some(short(mp)).filter(|s| !s.is_empty()),
                             Some(short(op)).filter(|s| !s.is_empty()),
                             l.kind,
-                            by_arp(&other_node.id),
+                            from_table(&other_node.id),
                         ));
                     }
                     if let (Some(n), true) = (name, opts.collapse_bundles) {
@@ -450,7 +564,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     me.port.as_deref().map(short),
                     other.port.as_deref().map(short),
                     l.kind,
-                    by_arp(&other_node.id),
+                    from_table(&other_node.id),
                 )),
             }
         }
@@ -483,18 +597,23 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 mine.as_deref().map(short),
                 theirs.as_deref().map(short),
                 LinkKind::Lldp,
-                by_arp(&other_node.id),
+                from_table(&other_node.id),
             );
             n.discovered_by = Protocol::Subnet;
             neighbors.push(n);
         }
-        let crowd = |e: &Endpoint| {
+        // How many share a sighting's switch port; none where it names an
+        // interface or a wireless network, which is no port to count on.
+        let sharing = |e: &Endpoint| {
+            if e.source != Sighting::MacTable {
+                return 0;
+            }
             population
                 .get(&(e.switch.clone(), e.port.clone()))
                 .copied()
                 .unwrap_or(1)
-                >= crate::inferred::CROWD
         };
+        let crowd = |e: &Endpoint| sharing(e) >= crate::inferred::CROWD;
         for e in graph.endpoints.iter().filter(|e| e.switch == node.id) {
             if opts.min_confidence > 0.6 || (!opts.placeholders && crowd(e)) {
                 continue;
@@ -506,19 +625,51 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             }
             attached.push(AttachedDevice {
                 mac: e.mac.clone(),
-                port: short(&e.port),
+                // A wireless network's name is no interface name to shorten.
+                port: if e.source == Sighting::Wireless {
+                    e.port.clone()
+                } else {
+                    short(&e.port)
+                },
                 address: e.ip.clone(),
                 // The maker, from the MAC's registered prefix, as the classic crawl lists it.
                 vendor: corelens_discover::oui::vendor(&e.mac).map(str::to_string),
                 hostname: None,
                 class: None,
-                port_population: population
-                    .get(&(e.switch.clone(), e.port.clone()))
-                    .copied()
-                    .unwrap_or(1),
+                port_population: sharing(e),
                 vlan: e.vlan.clone(),
+                // By the table that placed it, whatever the device is: a
+                // router's switch port is a socket and a layer-3 switch's
+                // VLAN interface is a network.
+                port_kind: port_kind_of(e.source),
+                // By the name the access point's own node carries.
+                access_point: e
+                    .access_point
+                    .as_deref()
+                    .and_then(|id| by_id.get(id))
+                    .map(|n| n.name.clone()),
             });
         }
+        // What this device administers and names no port of: a relation,
+        // kept apart from its cables. A managed switch or access point is
+        // listed whatever else hears it and whether or not a cable to it
+        // is known: the cable is drawn from whoever reports it, and the
+        // relation is never one.
+        let managed: Vec<Neighbor> = graph
+            .managed
+            .iter()
+            .filter(|m| m.controller == node.id)
+            .filter_map(|m| {
+                let other = by_id.get(m.node.as_str())?;
+                if !opts.placeholders && other.kind != NodeKind::Collected {
+                    return None;
+                }
+                let mut n =
+                    neighbor_record(other, None, None, LinkKind::Api, from_table(&other.id));
+                n.discovered_by = relation_protocol(m);
+                Some(n)
+            })
+            .collect();
         let addresses = addresses_of(node);
         let address = addresses.first().map(|a| a.ip.clone()).unwrap_or_default();
         devices.push(CrawledDevice {
@@ -539,7 +690,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             },
             attached,
             port_channels,
-            default_next_hop: None,
+            default_next_hop: default_next_hop(node),
             stack: if opts.collapse_stacks {
                 stack_of(node)
             } else {
@@ -563,6 +714,8 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     })
                     .collect(),
                 ha: ha_of(graph, node, &by_id),
+                managed,
+                default_next_hops: default_next_hops(node),
                 ..details_of(node, opts.vrf.as_deref())
             },
             dns_name: None,
@@ -574,16 +727,36 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
         .nodes
         .iter()
         .filter(|n| {
-            opts.placeholders && n.kind == NodeKind::Neighbor && !promoted.contains(n.id.as_str())
+            opts.placeholders
+                && ((n.kind == NodeKind::Neighbor && !promoted.contains(n.id.as_str()))
+                    || n.kind == NodeKind::WayOut)
         })
         .map(|n| {
-            let kind = graph
+            let found = graph
                 .links
                 .iter()
-                .find(|l| l.a.node == n.id || l.b.node == n.id)
-                .map(|l| l.kind)
-                .unwrap_or(LinkKind::Lldp);
-            neighbor_record(n, None, None, kind, by_arp(&n.id))
+                .find(|l| l.a.node == n.id || l.b.node == n.id);
+            let link = found.map(|l| l.kind);
+            // The way out is listed as the device whose route names it
+            // has it: on the interface it leaves by, as a crawl lists it.
+            let leaves_by = found
+                .filter(|l| l.kind == LinkKind::DefaultRoute && l.b.node == n.id)
+                .and_then(|l| l.a.port.as_deref())
+                .map(short);
+            let mut seen = neighbor_record(
+                n,
+                leaves_by,
+                None,
+                link.unwrap_or(LinkKind::Lldp),
+                from_table(&n.id),
+            );
+            // Known by no cable: by the controller that manages it.
+            if link.is_none() {
+                if let Some(m) = graph.managed.iter().find(|m| m.node == n.id) {
+                    seen.discovered_by = relation_protocol(m);
+                }
+            }
+            seen
         })
         .collect();
     CrawlView {

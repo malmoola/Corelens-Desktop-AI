@@ -1,0 +1,24 @@
+config switch-controller managed-switch
+    edit "S000FAKESWITCH01"
+        set sn "S000FAKESWITCH01"
+        set fsw-wan1-peer "fortilink"
+        set fsw-wan1-admin enable
+        set poe-detection-type 3
+        set version 1
+        set max-allowed-trunk-members 8
+        config ports
+            edit "port1"
+                set vlan "printers"
+                set allowed-vlans "quarantine"
+                set untagged-vlans "quarantine"
+                set export-to "root"
+            next
+            edit "port2"
+                set vlan "_default"
+                set allowed-vlans "quarantine"
+                set untagged-vlans "quarantine"
+                set export-to "root"
+            next
+        end
+    next
+end

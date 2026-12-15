@@ -15,6 +15,7 @@
  * firewall), and never to tell a core switch from an access one.
  */
 import type { CrawledDevice, DeviceClassName } from './ipc';
+import { cabledNeighbours, defaultNextHops } from './neighbourKinds';
 import type { DeviceType } from '../types/domain';
 
 export type Role = 'core' | 'distribution' | 'access' | 'edge' | 'firewall' | 'load-balancer' | 'wireless';
@@ -71,19 +72,25 @@ export function inferRoles(devices: readonly CrawledDevice[]): Map<string, Infer
       continue;
     }
     if (d.class === 'router') {
-      const outside = d.defaultNextHop && !addresses.has(d.defaultNextHop);
+      // Each way out counts: with two providers the first next hop may be
+      // a crawled device and the second not.
+      const outside = defaultNextHops(d).filter((hop) => !addresses.has(hop));
       out.set(key(d.hostname), {
         role: 'edge',
-        reasons: [outside ? `a router whose default route leaves the crawled network (${d.defaultNextHop})` : 'a router'],
+        reasons: [outside.length ? `a router whose default route leaves the crawled network (${outside.join(', ')})` : 'a router'],
       });
       continue;
     }
     if (d.class !== 'switch') continue;
 
+    // Its cables. The next hop of a default route is an address a routing
+    // table names, not a switch or a router heard on a port.
     const infraNeighbours = new Set(
-      d.neighbors.filter((n) => INFRA.has(n.class) || byName.has(key(n.shortName))).map((n) => key(n.shortName || n.deviceId)),
+      cabledNeighbours(d).filter((n) => INFRA.has(n.class) || byName.has(key(n.shortName))).map((n) => key(n.shortName || n.deviceId)),
     );
-    const hosts = d.attached.filter((a) => a.portPopulation === 1).length;
+    // Alone on a switch port. What an interface lists is a network, however
+    // it is counted.
+    const hosts = d.attached.filter((a) => a.portPopulation === 1 && (a.portKind ?? 'switch_port') === 'switch_port').length;
     const modes = d.portVlans ?? [];
     const up = new Set((d.ports ?? []).filter((p) => p.status === 'connected').map((p) => p.port));
     const upAccess = modes.filter((m) => m.mode === 'access' && up.has(m.port)).length;
@@ -122,10 +129,11 @@ export function inferRoles(devices: readonly CrawledDevice[]): Map<string, Infer
   // off one other switch with nothing else is access.
   for (const d of devices) {
     if (d.class !== 'switch' || out.has(key(d.hostname))) continue;
-    const roles = d.neighbors.map((n) => out.get(key(n.shortName || n.deviceId))?.role);
+    const cabled = cabledNeighbours(d);
+    const roles = cabled.map((n) => out.get(key(n.shortName || n.deviceId))?.role);
     if (roles.includes('core') && roles.includes('access')) {
       out.set(key(d.hostname), { role: 'distribution', reasons: ['links a core switch to access switches'] });
-    } else if (roles.filter((r) => r === 'core' || r === 'distribution').length >= 1 && d.neighbors.length <= 2) {
+    } else if (roles.filter((r) => r === 'core' || r === 'distribution').length >= 1 && cabled.length <= 2) {
       out.set(key(d.hostname), { role: 'access', reasons: ['hangs off a core or distribution switch with nothing below it'] });
     }
   }

@@ -1232,9 +1232,16 @@ async fn a_real_session_writes_a_useful_log_and_leaks_no_password() {
     let log = std::fs::read_to_string(&path).expect("the log is there");
 
     // It says what happened, in order.
+    // That it connected, and nothing of whom as: a user name is half of
+    // a login, and this file is made to be sent on.
     assert!(
-        log.contains("connecting as admin"),
-        "the login is recorded:\n{log}"
+        log.contains(&format!("127.0.0.1:{} connecting", port_of(&addr))),
+        "the connection is recorded:\n{log}"
+    );
+    assert!(
+        !log.lines()
+            .any(|l| l.contains("connecting") && l.contains("admin")),
+        "the login's user name is not:\n{log}"
     );
     assert!(
         log.contains("authenticated"),

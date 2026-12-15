@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { portMap, portMapCsv, portTotals } from './portMap';
+import { neighbourCell, portMap, portMapCsv, portTotals } from './portMap';
 import type { CrawledDevice, PortStatusRow } from './ipc';
 
 const port = (over: Partial<PortStatusRow> & { port: string }): PortStatusRow => ({
@@ -150,3 +150,42 @@ describe('the CSV somebody has to hand over', () => {
     expect(portMapCsv(rows)).toContain('192.168.77.20');
   });
 });
+
+describe('a port a default route leaves by', () => {
+  // The next hop of the default route is an address a routing table names:
+  // nothing announced itself on the port.
+  const wayOut = { deviceId: '203.0.113.1', shortName: '203.0.113.1', localInterface: 'wan1', discoveredBy: 'defaultRoute', addresses: [{ ip: '203.0.113.1', interface: null, isManagement: false }] };
+  const fw = (neighbors: unknown[]) =>
+    sw('FW-A', {
+      class: 'firewall',
+      ports: [port({ port: 'wan1', status: 'up' }), port({ port: 'lan2', status: 'up' })],
+      neighbors: neighbors as never,
+    });
+
+  it('says the default route leaves by it, and names no neighbour', () => {
+    const [wan, lan] = portMap([fw([wayOut])]);
+    expect(wan).toMatchObject({ port: 'wan1', neighbour: null, defaultRouteTo: '203.0.113.1', free: false });
+    expect(neighbourCell(wan!)).toBe('default route to 203.0.113.1');
+    expect(lan).toMatchObject({ neighbour: null, defaultRouteTo: null });
+    expect(neighbourCell(lan!)).toBe('');
+  });
+
+  it('writes it so in the CSV', () => {
+    const line = portMapCsv(portMap([fw([wayOut])])).split('\n')[1]!;
+    expect(line.split(',')[8]).toBe('default route to 203.0.113.1');
+  });
+
+  it('keeps a device that did announce itself there, and says both', () => {
+    const heard = { deviceId: 'ISP-CPE', shortName: 'ISP-CPE', localInterface: 'wan1', discoveredBy: 'lldp', addresses: [] };
+    const [wan] = portMap([fw([wayOut, heard])]);
+    expect(wan).toMatchObject({ neighbour: 'ISP-CPE', defaultRouteTo: '203.0.113.1' });
+    expect(neighbourCell(wan!)).toBe('ISP-CPE; default route to 203.0.113.1');
+  });
+
+  it('does not call a port free that the default route leaves by', () => {
+    // The port's own word can lag; the routing table and ARP are in use over it.
+    const [wan] = portMap([sw('FW-A', { ports: [port({ port: 'wan1', status: 'notconnect' })], neighbors: [wayOut] as never })]);
+    expect(wan!.free).toBe(false);
+  });
+});
+

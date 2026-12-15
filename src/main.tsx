@@ -4,7 +4,8 @@ import './lib/renamedStorage';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import { setLocale } from './i18n';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { setLocale, t } from './i18n';
 import { watchClippedFields } from './lib/clippedTitle';
 import { ipc } from './lib/ipc';
 import { createErrorReporter, setErrorReporter, watchUnhandled } from './lib/unhandled';
@@ -28,8 +29,13 @@ watchClippedFields();
 // otherwise, which today is always.
 setLocale(navigator.language || 'en');
 
+// The last resort: what fails to draw outside every panel's own boundary
+// is caught here, so the window says what failed and how to go on rather
+// than going empty.
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary wholeWindow what={t('errorBoundary.window')}>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>,
 );

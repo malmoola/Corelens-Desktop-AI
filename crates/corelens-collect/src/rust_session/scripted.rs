@@ -1214,6 +1214,44 @@ async fn failed_when_contains_marks_a_refusal() {
     assert!(!failed, "{out}");
 }
 
+/// A FortiOS or FortiSwitchOS refusal whose first line is not one the
+/// catalog lists (`ambiguous command before ...`) is still a refusal: the
+/// `Command fail. Return code` line that ends every one of them is listed.
+/// The same reply recorded as answered was asked again on every run.
+#[tokio::test]
+async fn a_fortios_refusal_is_known_by_the_line_that_ends_every_one() {
+    for os in ["fortios", "fortiswitch"] {
+        let console = Console::new("LAB-FW # ")
+            .reply(
+                "diagnose sys sdwan service",
+                "ambiguous command before 'service'\nCommand fail. Return code -7",
+            )
+            .reply(
+                "show system virtual-wan-link",
+                "command parse error before 'virtual-wan-link'\nCommand fail. Return code -61",
+            )
+            .reply("get system status", "Version: FortiGate-60F v7.4.4");
+        let mut l = live(catalog_session(os), console);
+        let failed_when = l.failed_when();
+        for refused in ["diagnose sys sdwan service", "show system virtual-wan-link"] {
+            let (out, failed) = l
+                .send(&allowed(refused), Duration::from_secs(5), &failed_when)
+                .await
+                .unwrap();
+            assert!(failed, "{os}: `{refused}` was taken as answered: {out}");
+        }
+        let (out, failed) = l
+            .send(
+                &allowed("get system status"),
+                Duration::from_secs(5),
+                &failed_when,
+            )
+            .await
+            .unwrap();
+        assert!(!failed, "{os}: {out}");
+    }
+}
+
 // ----------------------------------------------------------------- on_close
 
 /// `on_close` as a list: its steps typed when the session closes.
@@ -1616,6 +1654,77 @@ async fn no_banner_question_no_answer() {
     let mut l = live(catalog_session("fortios"), console);
     l.prepare().await.unwrap();
     assert_eq!(said(&t), ["get system status"]);
+}
+
+/// A console whose output arrives in two reads where `after` ends a line
+/// of it: the bytes up to there, then the rest.
+struct CutAfter {
+    console: Console,
+    after: &'static str,
+    rest: Option<Vec<u8>>,
+}
+
+impl Link for CutAfter {
+    async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.console.send_bytes(bytes).await
+    }
+
+    async fn next_bytes(&mut self, wait: Duration) -> Received {
+        if let Some(rest) = self.rest.take() {
+            return Received::Data(rest);
+        }
+        match self.console.next_bytes(wait).await {
+            Received::Data(mut d) => {
+                let cut = d
+                    .windows(self.after.len())
+                    .position(|w| w == self.after.as_bytes())
+                    .map(|at| at + self.after.len());
+                if let Some(at) = cut.filter(|at| *at < d.len()) {
+                    self.rest = Some(d.split_off(at));
+                }
+                Received::Data(d)
+            }
+            other => other,
+        }
+    }
+
+    async fn close(self) {}
+}
+
+/// The reply to a command sent while the session opens is read whole when
+/// a read of it ends on a line that is merely shaped like the prompt: the
+/// device's own prompt is known before the first reply is read, so only
+/// that ends a reply at once. Cut there, the virtual domains of a FortiGate
+/// were never found, and every reply after was one command out of step.
+#[tokio::test]
+async fn a_line_shaped_like_the_prompt_does_not_end_a_reply_read_while_opening() {
+    let console = Console::new("LAB-FW # ")
+        .greeting("LAB-FW # ")
+        .reply(
+            "get system status",
+            "Version: FortiGate-60F v7.4.4,build0001,240101 (GA.M)\n\
+             Hostname: LAB-FW\n\
+             Branch point: rack #\n\
+             Virtual domain configuration: multiple\n\
+             Current HA mode: standalone",
+        )
+        .reply(
+            "diagnose sys vd list",
+            "name=root/root index=0\nname=lab/lab index=3",
+        );
+    let t = console.typed();
+    let mut l = live_on(
+        catalog_session("fortios"),
+        CutAfter {
+            console,
+            after: "Branch point: rack #",
+            rest: None,
+        },
+    );
+    l.prepare().await.unwrap();
+    assert!(l.has_contexts, "the virtual domains line was not read");
+    assert_eq!(l.contexts, ["lab", "root"]);
+    assert_eq!(said(&t), ["get system status", "diagnose sys vd list"]);
 }
 
 /// A banner with no answer (ProCurve's "Press any key to continue") gets

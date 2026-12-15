@@ -177,6 +177,9 @@ pub const TABLES: &[(&str, &[&str])] = &[
             "services",
             "action",
             "enabled",
+            // A policy's own source NAT and the address pool it takes from.
+            "nat",
+            "pool",
         ],
     ),
     // Where a policy applies, and the objects rules name.
@@ -251,7 +254,8 @@ pub const TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     // Nbr_ip, nbr_chassis, nbr_platform and local_port, which the
-    // builder read and nothing stored.
+    // builder read and nothing stored; nbr_port_id, the switch port's own
+    // name beside its description.
     (
         "ap",
         &[
@@ -266,6 +270,7 @@ pub const TABLES: &[(&str, &[&str])] = &[
             "nbr_chassis",
             "nbr_platform",
             "local_port",
+            "nbr_port_id",
         ],
     ),
     (
@@ -1699,6 +1704,88 @@ mod tests {
         );
     }
 
+    /// Every column the normaliser can give a row of any table is a column
+    /// the store keeps. `write_row` writes the columns the store lists and
+    /// no others, so one named on one side only is lost between the
+    /// collection and whatever reads the run, with nothing to show for it.
+    #[test]
+    fn every_column_a_row_can_be_given_is_kept() {
+        // A column left out on purpose is named here, with the reason.
+        // There is none: a value with no column travels in `extra`.
+        const NOT_STORED: &[(&str, &str)] = &[];
+        // Tables a command may feed that the normaliser gives no row of:
+        // a configuration is kept as the reply it came in, and a path
+        // probe is read by the live checks, never from the store.
+        const NO_ROWS: &[&str] = &["raw_config", "path_probe"];
+        let mut lost = Vec::new();
+        for table in corelens_catalog::schema::TABLES {
+            let named = corelens_collect::tables::columns(table);
+            if NO_ROWS.contains(table) {
+                assert!(named.is_empty(), "{table} has columns: {named:?}");
+                continue;
+            }
+            assert!(!named.is_empty(), "{table} has no columns");
+            let stored = TABLES
+                .iter()
+                .find(|(t, _)| t == table)
+                .map(|(_, columns)| *columns)
+                .unwrap_or(&[]);
+            for column in named {
+                if !stored.contains(&column) && !NOT_STORED.contains(&(*table, column)) {
+                    lost.push(format!("{table}.{column}"));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "named and not stored: {lost:?}");
+        for (table, column) in NOT_STORED {
+            assert!(
+                corelens_collect::tables::columns(table).contains(column),
+                "{table}.{column} is no column any more"
+            );
+        }
+    }
+
+    /// Every column the normaliser gives an access point's row is stored
+    /// and read back: one it names and the store does not keep is lost
+    /// between the collection and the builder.
+    #[test]
+    fn an_access_point_s_row_is_read_back_whole() {
+        let c = conn();
+        open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        write_device(
+            &c,
+            "run-1",
+            "dev-1",
+            "192.0.2.1",
+            Some("fortios"),
+            Some("firewall"),
+            &[],
+            "FortiOS",
+            "FW-A #",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        let row = normalise(
+            "ap",
+            &json!({"ap_name": "AP-SOUTH", "ap_ip": "192.0.2.53", "nbr_switch": "SW-C.example.net", "nbr_port": "AP-desk-uplink", "nbr_port_id": "Gi0/8", "nbr_ip": "192.0.2.7", "nbr_chassis": "02:00:00:00:c7:80", "local_port": "eth1"}),
+        );
+        assert!(row.extra.is_empty(), "{:?}", row.extra);
+        assert!(write_row(&c, "run-1", "dev-1", "wtp_status", &row).unwrap());
+        let back = read_table(&c, "run-1", "ap", None).unwrap();
+        for (column, value) in &row.columns {
+            assert_eq!(
+                back[0].get(column).and_then(|v| v.as_str()),
+                Some(value.as_str()),
+                "{column} is not read back: {:?}",
+                back[0]
+            );
+        }
+    }
+
     #[test]
     fn every_typed_table_exists_and_takes_a_normalised_row() {
         let c = conn();
@@ -2038,6 +2125,7 @@ mod fresh {
             "nbr_chassis",
             "nbr_platform",
             "local_port",
+            "nbr_port_id",
         ] {
             assert!(
                 cols.iter().any(|x| x == c),
@@ -2384,17 +2472,30 @@ mod topology_tests {
             "show_cdp_neighbors_detail"
         );
         let graph = corelens_topology::build(&input);
-        assert_eq!(graph.links.len(), 1);
-        assert!(graph.links[0].both_directions);
+        // One cable; and each switch's default route leaves by the same
+        // public address, the way out, which is no cable.
+        let cables: Vec<&corelens_topology::Link> =
+            graph.links.iter().filter(|l| l.kind.is_cable()).collect();
+        assert_eq!(cables.len(), 1);
+        assert!(cables[0].both_directions);
+        assert_eq!(graph.links.len(), 3, "{:#?}", graph.links);
         write_topology(&conn, "col-1", &graph).unwrap();
         let (n, conf): (i64, f64) = conn
             .query_row(
-                "SELECT COUNT(*), MAX(confidence) FROM d_link WHERE run_id = 'col-1'",
+                "SELECT COUNT(*), MAX(confidence) FROM d_link WHERE run_id = 'col-1' AND kind != 'default_route'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         assert_eq!((n, conf), (1, 1.0));
+        let ways_out: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM d_link WHERE run_id = 'col-1' AND kind = 'default_route' AND b_dev = '192.0.2.254'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ways_out, 2);
         // Stored as a crawl run the way collection_topology stores it, and read back as the review reads one.
         let view = corelens_topology::crawl_view::view(&graph);
         crate::db::open_crawl_run(&conn, "topo-1", "p1", 1, "collection col-1").unwrap();

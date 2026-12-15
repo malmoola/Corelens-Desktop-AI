@@ -76,7 +76,9 @@ pub struct Target<'a> {
     pub address: &'a str,
     /// The name a neighbour advertised it under.
     pub hostname: Option<&'a str>,
-    /// A neighbour's platform string or the vendor from its MAC.
+    /// A neighbour's platform string or the vendor from its MAC. Where the
+    /// platform is a model cut from a longer description, the description:
+    /// it names the maker, which a model alone may not.
     pub platform: Option<&'a str>,
 }
 

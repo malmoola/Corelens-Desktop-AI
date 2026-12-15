@@ -96,6 +96,9 @@ pub fn is_refusal(answer: &str) -> bool {
         || a.contains("Invalid syntax")
         || a.contains("bad command name")
         || a.contains("Incorrect Usage")
+        // FortiOS and FortiSwitchOS end every refusal with this line,
+        // whatever the line before it says.
+        || a.contains("Command fail. Return code")
         // A BusyBox shell (UniFi switches): `-sh: show: not found`.
         || (a.starts_with("-sh: ") && a.contains(": not found"))
 }
@@ -384,5 +387,12 @@ mod tests {
         assert!(p.contains(&"get system status".to_string()));
         assert!(is_refusal("% Invalid input detected"));
         assert!(!is_refusal("Cisco IOS Software"));
+        // A FortiGate asked for another vendor's version command.
+        assert!(is_refusal(
+            "ambiguous command before 'version'\nCommand fail. Return code -7"
+        ));
+        assert!(is_refusal(
+            "command parse error before 'version'\nCommand fail. Return code -61"
+        ));
     }
 }

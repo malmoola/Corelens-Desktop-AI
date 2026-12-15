@@ -9,11 +9,14 @@
 //! fabric's anycast gateway), never say which box it is.
 //! A neighbour row names its far end by chassis id, management address and
 //! system name, matched in that order — the strongest first; a name used in
-//! two sites names neither unless the row says which site.
+//! two sites names neither unless the row says which site. A row seldom
+//! gives all three, so what one row leaves out is taken from the rows that
+//! agree on it (`Heard`) before any node is chosen: one box heard in two
+//! replies is one node, whichever reply is read first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ifname::mac;
+use crate::ifname::{mac, Dialect};
 use crate::model::*;
 
 #[derive(Debug, Default)]
@@ -39,6 +42,9 @@ pub struct Identities {
     /// The nodes a collection logged into, which a name used by several
     /// boxes still names when only one of them was collected.
     collected: BTreeSet<String>,
+    /// A placeholder's MACs that are one of its ports', not its chassis:
+    /// they find the node, and contradict no chassis a row names it by.
+    port_macs: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Identities {
@@ -46,9 +52,15 @@ impl Identities {
         if node.kind == NodeKind::Collected {
             self.collected.insert(node.id.clone());
         }
+        let ports = self.port_macs.get(&node.id);
         let chassis = self.macs_of.entry(node.id.clone()).or_default();
         if node.kind != NodeKind::Collected {
-            chassis.extend(node.macs.iter().cloned());
+            chassis.extend(
+                node.macs
+                    .iter()
+                    .filter(|m| !ports.is_some_and(|p| p.contains(*m)))
+                    .cloned(),
+            );
         }
         self.ips_of.entry(node.id.clone()).or_default().extend(
             node.addresses
@@ -130,6 +142,39 @@ impl Identities {
             .extend(macs.iter().cloned());
     }
 
+    /// A placeholder takes the name a row gave it, in place of the MAC or
+    /// address it was known by until then.
+    pub fn rename(&mut self, node: &mut Node, name: &str) {
+        if let Some(ids) = self.by_name.get_mut(&name_key(&node.name)) {
+            ids.retain(|i| i != &node.id);
+        }
+        self.site_of.remove(&node.id);
+        node.name = shown_name(name);
+        let renamed = node.clone();
+        self.index(&renamed);
+    }
+
+    /// A placeholder's own port MAC, as its LLDP port ID gave it: the node
+    /// is found by it, and it is not the chassis a later row is held to.
+    /// A MAC another node has, or one shared by design, is not taken.
+    pub fn note_port_mac(&mut self, node: &mut Node, m: &str) {
+        if node.kind != NodeKind::Neighbor
+            || never_identifies(m)
+            || self.by_mac.get(m).is_some_and(|owner| owner != &node.id)
+        {
+            return;
+        }
+        if node.macs.insert(m.to_string()) {
+            self.port_macs
+                .entry(node.id.clone())
+                .or_default()
+                .insert(m.to_string());
+        }
+        self.by_mac
+            .entry(m.to_string())
+            .or_insert_with(|| node.id.clone());
+    }
+
     /// The node a neighbour row points at: chassis id, then management
     /// address, then system name (domain stripped, case folded).
     pub fn find(
@@ -182,6 +227,313 @@ impl Identities {
 
     pub fn by_ip(&self, ip: &str) -> Option<&String> {
         self.by_ip.get(ip)
+    }
+}
+
+/// What a row says of the box at the far end of a port, with what it left
+/// out filled in from the rows that agree on it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Told {
+    /// The chassis MAC, twelve hex digits.
+    pub chassis: Option<String>,
+    pub ip: Option<String>,
+    pub name: Option<String>,
+}
+
+/// What the run's rows say of the boxes they heard, gathered before any
+/// node is chosen. One neighbour row gives a chassis and an address, the
+/// next the chassis and a name, another device's CDP the name and the
+/// address, a controller's access-point list a name for an address: each
+/// row is completed from the others, so every row about one box asks for
+/// the same node. A fact is lent only where every row agrees on it: a
+/// chassis two rows name differently lends no name, an address two chassis
+/// give lends no chassis. An access point's own MAC in its controller's
+/// list is not the chassis its LLDP sends, so it lends its name and is
+/// never lent as a chassis.
+#[derive(Debug, Default)]
+pub struct Heard {
+    /// chassis → name key → the spellings rows gave it
+    names_of_mac: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    names_of_ip: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    ips_of_mac: BTreeMap<String, BTreeSet<String>>,
+    macs_of_ip: BTreeMap<String, BTreeSet<String>>,
+    macs_of_name: BTreeMap<String, BTreeSet<String>>,
+    /// (device, index of its neighbour row) → what that device's rows
+    /// about the one neighbour say between them.
+    on_device: BTreeMap<(String, usize), Told>,
+}
+
+/// One neighbour as one device's rows speak of it. A device often
+/// answers twice about a neighbour (two commands, or CDP and LLDP), and
+/// neither reply need be whole: one gives the chassis and the far port,
+/// the next the name and the far port. They are one neighbour where they
+/// give the same chassis; or, where one of the two gives no chassis, the
+/// same local port and the same name, or, where one gives no name either,
+/// the same port at the far end. Two devices behind one port differ in
+/// chassis or in name. The collection decides which neighbours to follow
+/// by the same rule, so both see one neighbour where there is one.
+struct HeardOnce {
+    local: Option<String>,
+    far_port: Option<String>,
+    told: Told,
+    rows: Vec<usize>,
+}
+
+impl HeardOnce {
+    fn same_as(&self, other: &HeardOnce) -> bool {
+        match (&self.told.chassis, &other.told.chassis) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                self.local.is_some()
+                    && self.local == other.local
+                    && match (&self.told.name, &other.told.name) {
+                        (Some(a), Some(b)) => name_key(a) == name_key(b),
+                        _ => self.far_port.is_some() && self.far_port == other.far_port,
+                    }
+            }
+        }
+    }
+
+    /// Everything `other` adds: what this one has stands.
+    fn take_in(&mut self, other: HeardOnce) {
+        self.local = self.local.take().or(other.local);
+        self.far_port = self.far_port.take().or(other.far_port);
+        self.told.chassis = self.told.chassis.take().or(other.told.chassis);
+        self.told.ip = self.told.ip.take().or(other.told.ip);
+        self.told.name = self.told.name.take().or(other.told.name);
+        self.rows.extend(other.rows);
+    }
+}
+
+impl Heard {
+    pub fn gather(devices: &[&DeviceIn]) -> Heard {
+        let reached = reached_on(devices);
+        let mut h = Heard::default();
+        for d in devices {
+            let dialect = Dialect::of(d.os.as_deref());
+            let mut neighbours: Vec<HeardOnce> = Vec::new();
+            for (i, r) in d.rows("neighbor").iter().enumerate() {
+                if r.get("proto") == Some("lacp") {
+                    continue;
+                }
+                let heard = HeardOnce {
+                    // One port in any of the device's spellings of it.
+                    local: r
+                        .get("local_if")
+                        .map(|p| crate::ifname::parse(dialect, p).key()),
+                    far_port: r.get("rem_port_id").map(|p| p.trim().to_ascii_lowercase()),
+                    told: told_by(r, &reached),
+                    rows: vec![i],
+                };
+                match neighbours.iter_mut().find(|known| known.same_as(&heard)) {
+                    Some(known) => known.take_in(heard),
+                    None => neighbours.push(heard),
+                }
+            }
+            for n in neighbours {
+                let t = &n.told;
+                h.named(t.chassis.as_ref(), t.ip.as_ref(), t.name.as_deref());
+                h.chassis(t.chassis.as_ref(), t.ip.as_ref(), t.name.as_deref());
+                for i in n.rows {
+                    h.on_device.insert((d.device_id.clone(), i), n.told.clone());
+                }
+            }
+            for r in d.rows("ap") {
+                h.named(
+                    r.get("ap_mac").and_then(mac).as_ref(),
+                    r.get("ap_ip")
+                        .and_then(crate::filters::usable_address)
+                        .as_ref(),
+                    r.get("ap_name"),
+                );
+                // The switch as the access point's own LLDP heard it.
+                let (m, ip) = (
+                    r.get("nbr_chassis").and_then(mac),
+                    r.get("nbr_ip").and_then(crate::filters::usable_address),
+                );
+                h.named(m.as_ref(), ip.as_ref(), r.get("nbr_switch"));
+                h.chassis(m.as_ref(), ip.as_ref(), r.get("nbr_switch"));
+            }
+        }
+        h
+    }
+
+    /// A name that can name a box: not a MAC, not empty.
+    fn usable_name(name: Option<&str>) -> Option<&str> {
+        name.map(str::trim)
+            .filter(|n| mac(n).is_none() && !name_key(n).is_empty())
+    }
+
+    /// The name a row gives a MAC and an address.
+    fn named(&mut self, m: Option<&String>, ip: Option<&String>, name: Option<&str>) {
+        let Some(n) = Self::usable_name(name) else {
+            return;
+        };
+        for (known, key) in [(&mut self.names_of_mac, m), (&mut self.names_of_ip, ip)] {
+            if let Some(key) = key {
+                known
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(name_key(n))
+                    .or_default()
+                    .insert(n.to_string());
+            }
+        }
+    }
+
+    /// The chassis a row gives an address and a name.
+    fn chassis(&mut self, m: Option<&String>, ip: Option<&String>, name: Option<&str>) {
+        let Some(m) = m else { return };
+        if let Some(n) = Self::usable_name(name) {
+            self.macs_of_name
+                .entry(name_key(n))
+                .or_default()
+                .insert(m.clone());
+        }
+        if let Some(ip) = ip {
+            self.ips_of_mac
+                .entry(m.clone())
+                .or_default()
+                .insert(ip.clone());
+            self.macs_of_ip
+                .entry(ip.clone())
+                .or_default()
+                .insert(m.clone());
+        }
+    }
+
+    /// The one name the rows give, in its fullest spelling: one name key,
+    /// and no two spellings that place it in different sites.
+    fn one_name(names: Option<&BTreeMap<String, BTreeSet<String>>>) -> Option<String> {
+        let mut keys = names?.values();
+        let (spellings, None) = (keys.next()?, keys.next()) else {
+            return None;
+        };
+        let sites: BTreeSet<String> = spellings.iter().filter_map(|n| site_in_name(n)).collect();
+        if sites.len() > 1 {
+            return None;
+        }
+        spellings
+            .iter()
+            .max_by_key(|n| (n.len(), std::cmp::Reverse(n.as_str())))
+            .cloned()
+    }
+
+    fn only(set: Option<&BTreeSet<String>>) -> Option<&String> {
+        let mut items = set?.iter();
+        match (items.next(), items.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    }
+
+    /// A row's own chassis, address and name, each one it lacks taken from
+    /// the rows that agree on it: the chassis by its address, the address
+    /// by its chassis, the name by its chassis and then by its address.
+    pub fn complete(&self, own: Told) -> Told {
+        let chassis = own.chassis.or_else(|| {
+            let ip = own.ip.as_ref()?;
+            let m = Self::only(self.macs_of_ip.get(ip))?;
+            // The address is that chassis's only one, as it is the address's.
+            Self::only(self.ips_of_mac.get(m)).map(|_| m.clone())
+        });
+        let ip = own.ip.or_else(|| {
+            let m = chassis.as_ref()?;
+            let ip = Self::only(self.ips_of_mac.get(m))?;
+            Self::only(self.macs_of_ip.get(ip)).map(|_| ip.clone())
+        });
+        // The chassis's name where any row names the chassis; names it is
+        // given that disagree are not settled by its address.
+        let name =
+            own.name.or_else(
+                || match chassis.as_ref().and_then(|m| self.names_of_mac.get(m)) {
+                    Some(names) => Self::one_name(Some(names)),
+                    None => ip
+                        .as_ref()
+                        .and_then(|a| Self::one_name(self.names_of_ip.get(a))),
+                },
+            );
+        Told { chassis, ip, name }
+    }
+
+    /// What `device`'s neighbour row `index` says of its far end together
+    /// with that device's other rows about the same neighbour, each fact
+    /// still lacking taken from the rows of the run that agree on it.
+    pub fn told(&self, device: &str, index: usize, own: Told) -> Told {
+        let together = self
+            .on_device
+            .get(&(device.to_string(), index))
+            .cloned()
+            .unwrap_or(own);
+        self.complete(together)
+    }
+
+    /// Whether this name and this chassis are one box's in every row: no
+    /// row gives the name another chassis, none gives the chassis another name.
+    pub fn one_box(&self, name: &str, m: &str) -> bool {
+        Self::only(self.macs_of_name.get(&name_key(name))).is_some_and(|one| one == m)
+            && self
+                .names_of_mac
+                .get(m)
+                .is_some_and(|names| names.len() == 1)
+    }
+}
+
+/// The addresses the collections reached their devices on.
+pub fn reached_on<'a>(devices: &[&'a DeviceIn]) -> BTreeSet<&'a str> {
+    devices.iter().map(|d| d.host.trim()).collect()
+}
+
+/// What a neighbour row itself says of its far end. A system name that is
+/// a MAC is no name; a chassis ID that is a word rather than a MAC (a
+/// host's own name, where it sends no system name) is the name it is known
+/// by. 0.0.0.0, the loopback or a link-local address names nobody, unless a
+/// collection reached a device on it; the first address in the list that
+/// can name one is taken.
+pub fn told_by(r: &Row, reached: &BTreeSet<&str>) -> Told {
+    let chassis = r.get("rem_chassis_id");
+    let word = chassis
+        .map(str::trim)
+        .filter(|c| mac(c).is_none() && c.parse::<std::net::IpAddr>().is_err());
+    Told {
+        chassis: chassis.and_then(mac),
+        ip: r.get("rem_mgmt_ip").and_then(|s| {
+            s.split([',', ' ']).map(str::trim).find_map(|a| {
+                crate::filters::usable_address(a)
+                    .or_else(|| reached.contains(a).then(|| a.to_string()))
+            })
+        }),
+        name: match r.get("rem_sysname") {
+            Some(n) if mac(n).is_some() => None,
+            Some(n) => Some(n.to_string()),
+            None => word.map(str::to_string),
+        },
+    }
+}
+
+/// A name that stands in for one nobody gave: a MAC or an address.
+pub fn stand_in_name(name: &str) -> bool {
+    mac(name).is_some() || name.trim().parse::<std::net::IpAddr>().is_ok() || name == UNNAMED
+}
+
+/// What a neighbour that gave no name, no address and no chassis is called.
+pub const UNNAMED: &str = "unnamed neighbour";
+
+/// A name as a node shows it: without the `(serial)` NX-OS appends.
+pub fn shown_name(name: &str) -> String {
+    name.split('(').next().unwrap_or(name).trim().to_string()
+}
+
+/// A MAC as it is written, `02:00:00:00:a0:48`, from its twelve hex digits.
+pub fn written_mac(m: &str) -> String {
+    match mac(m) {
+        Some(hex) => hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).into_owned())
+            .collect::<Vec<_>>()
+            .join(":"),
+        None => m.to_string(),
     }
 }
 
@@ -273,7 +625,10 @@ struct Reading {
     serials: BTreeSet<String>,
     base_macs: BTreeSet<String>,
     macs: BTreeSet<String>,
-    addresses: Vec<(String, Option<String>, Option<u8>, bool)>,
+    /// MACs of its own that are no interface's in its replies: its own in
+    /// every table, and no key two collections are joined by.
+    other_macs: BTreeSet<String>,
+    addresses: Vec<Address>,
     /// Its own addresses that can name it: not a virtual router's address.
     owned: BTreeSet<String>,
 }
@@ -326,22 +681,44 @@ fn reading(d: &DeviceIn) -> Reading {
             macs.insert(m);
         }
     }
+    // A second MAC the box answers on that its replies give no interface
+    // for (a UniFi switch's `service_mac`, one above its base MAC, which
+    // the switch upstream learns on the port facing it). The collection
+    // keeps it beside the device row's columns. It is the box's own, so a
+    // table that learned it has learned this box; it joins no collections.
+    let other_macs: BTreeSet<String> = dev
+        .iter()
+        .filter_map(|r| r.extra.get("service_mac"))
+        .filter_map(|v| v.as_str())
+        .filter_map(mac)
+        .collect();
+    let dialect = Dialect::of(d.os.as_deref());
     let mut addresses = Vec::new();
     for r in d.rows("ip_address") {
         let Some(ip) = r.get("ip") else { continue };
         let (ip, plen) = split_prefix(ip, r.get("prefixlen"));
-        if ip.parse::<std::net::IpAddr>().is_err() {
+        // An interface with no address prints 0.0.0.0, or a word; and an
+        // address in the loopback range (an ASA's `Virtual0` has
+        // 127.1.0.1) is the same on every box and reaches none.
+        if !ip
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| !a.is_unspecified() && !a.is_loopback())
+        {
             continue;
         }
-        // IOS's brief table and NX-OS's JSON carry no length; the
-        // connected route over the address says it.
-        let plen = plen.or_else(|| connected_len(d, &ip));
-        addresses.push((
-            ip.clone(),
-            r.get("interface").map(str::to_string),
-            plen,
-            ip == d.host,
-        ));
+        let mgmt = ip == d.host;
+        note_address(
+            &mut addresses,
+            dialect,
+            (ip, r.get("interface").map(str::to_string), plen, mgmt),
+        );
+    }
+    // IOS's brief table and NX-OS's JSON carry no length; where no other
+    // command gave it, the connected route over the address says it.
+    for (ip, _, plen, _) in addresses.iter_mut() {
+        if plen.is_none() {
+            *plen = connected_len(d, ip);
+        }
     }
     let virtual_ips: BTreeSet<String> = d
         .rows("fhrp")
@@ -373,6 +750,7 @@ fn reading(d: &DeviceIn) -> Reading {
         serials,
         base_macs,
         macs,
+        other_macs,
         addresses,
         owned,
     }
@@ -452,8 +830,8 @@ impl Sets {
     }
 }
 
-pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
-    let readings: Vec<Reading> = devices.iter().map(reading).collect();
+pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+    let readings: Vec<Reading> = devices.iter().map(|d| reading(d)).collect();
     let mut sets = Sets::new(&readings);
     // The strongest keys first: a serial, then a base MAC, then the address
     // a collection reached the box on, owned by another collection.
@@ -514,10 +892,10 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 n.device_ids.push(d.device_id.clone());
                 n.serials.extend(r.serials);
                 n.macs.extend(r.macs);
+                n.macs.extend(r.other_macs);
+                let dialect = Dialect::of(d.os.as_deref());
                 for a in r.addresses {
-                    if !n.addresses.contains(&a) {
-                        n.addresses.push(a);
-                    }
+                    note_address(&mut n.addresses, dialect, a);
                 }
                 let clone = n.clone();
                 ids.index(&clone);
@@ -543,7 +921,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
             }),
             version: first(dev, "os_version").map(str::to_string),
             serials: r.serials,
-            macs: r.macs,
+            macs: r.macs.into_iter().chain(r.other_macs).collect(),
             addresses: r.addresses,
             mgmt_ip: Some(d.host.clone()).filter(|h| h.parse::<std::net::IpAddr>().is_ok()),
             stack_kind: None,
@@ -566,7 +944,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
 /// interface replies carry none — takes the MAC a neighbour's ARP table
 /// gives for one of its own addresses, so placement can find it.
 /// Only an address no other node claims, and a MAC no other node has.
-pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn macs_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     let mut claims: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for n in &graph.nodes {
         for (ip, _, _, _) in &n.addresses {
@@ -611,15 +989,20 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
 
 /// A neighbour that advertised no management address (a Juniper EX over
 /// LLDP, a FortiSwitch) takes the address an ARP table has for its chassis
-/// MAC: the ARP table of the device that heard it, and where that has none,
-/// every other collected device's. Of several addresses for one MAC (a
-/// switch answering on several VLANs), the one on the hearing device's
-/// management subnet, then one on a subnet any collection was reached on,
-/// then the lowest; the others are kept beside it, not as management. A
-/// node whose chosen address another node already has is left alone. Each
-/// address taken is recorded in `graph.arp_addresses` with the table that
-/// gave it.
-pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+/// MAC, or for the MAC it names its port by (a host that gives a word for
+/// its chassis): the ARP table of the device that heard it, and where that
+/// has none, every other collected device's. Of several addresses for one
+/// MAC (a switch answering on several VLANs), the one on the hearing
+/// device's management subnet, then one on a subnet any collection was
+/// reached on, then the lowest; the others are kept beside it, not as
+/// management. A node whose chosen address another node already has is
+/// left alone. Each address taken is recorded in `graph.arp_addresses` with
+/// the table that gave it: a switch that lists addresses beside its
+/// forwarding table feeds the same rows, and the note says which it was.
+/// Where several tables give the chosen address, an ARP table is the one
+/// recorded before such a forwarding table, and of two alike the device
+/// read first.
+pub fn addresses_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     use std::net::IpAddr;
     // (network, prefix) of every collected node's management address.
     let subnet_of = |n: &Node| -> Vec<(IpAddr, u8)> {
@@ -668,22 +1051,22 @@ pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Ide
             {
                 continue;
             }
-            let Some(m) = r.get("rem_chassis_id").and_then(mac) else {
-                continue;
-            };
-            let Some(id) = ids.by_mac(&m).cloned() else {
-                continue;
-            };
-            let Some(node) = graph.node(&id) else {
-                continue;
-            };
-            if node.kind != NodeKind::Neighbor
-                || node.mgmt_ip.is_some()
-                || !node.addresses.is_empty()
-            {
-                continue;
-            }
-            let Some(all) = seen.get(&m) else {
+            // The chassis first, then the port's own MAC: the first of
+            // them that is a placeholder with no address and is in a table.
+            let known = [r.get("rem_chassis_id"), r.get("rem_port_id")]
+                .into_iter()
+                .flatten()
+                .filter_map(mac)
+                .find_map(|m| {
+                    let id = ids.by_mac(&m)?.clone();
+                    let node = graph.node(&id)?;
+                    (node.kind == NodeKind::Neighbor
+                        && node.mgmt_ip.is_none()
+                        && node.addresses.is_empty())
+                    .then_some(())?;
+                    Some((id, seen.get(&m)?, m))
+                });
+            let Some((id, all, m)) = known else {
                 continue;
             };
             // The hearing device's own table first; the others only where it has none.
@@ -696,14 +1079,21 @@ pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Ide
             } else {
                 own
             };
-            let rank = |ip: &IpAddr| {
+            // Between tables that give the same address, an ARP table
+            // before a forwarding table that lists addresses, and then the
+            // device read first.
+            let rank = |by: &DeviceIn, command: &str, ip: &IpAddr| {
                 (
                     local_subnets.iter().any(|s| within(*ip, *s)),
                     reached_subnets.iter().any(|s| within(*ip, *s)),
                     std::cmp::Reverse(*ip),
+                    table_printed_by(by, command) == AddressSource::Arp,
                 )
             };
-            let Some(&&(by, command, chosen)) = candidates.iter().max_by_key(|(_, _, ip)| rank(ip))
+            let Some(&&(by, command, chosen)) = candidates
+                .iter()
+                .rev()
+                .max_by_key(|(by, command, ip)| rank(by, command, ip))
             else {
                 continue;
             };
@@ -734,9 +1124,12 @@ pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Ide
             for ip in &rest {
                 n.addresses.push((ip.to_string(), None, None, false));
             }
+            let source = table_printed_by(by, command);
             let note = format!(
-                "{} advertised no address; the ARP table of {by_name} has its MAC {m} at {chosen}{}",
+                "{} advertised no address; the {} of {by_name} has its MAC {} at {chosen}{}",
                 n.name,
+                table_name(source),
+                written_mac(&m),
                 if rest.is_empty() {
                     String::new()
                 } else {
@@ -753,13 +1146,33 @@ pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Ide
             ids.index(&clone);
             graph.arp_addresses.insert(
                 id,
-                Evidence {
+                TableAddress {
                     device: by.device_id.clone(),
                     command: command.to_string(),
                     note,
+                    source,
                 },
             );
         }
+    }
+}
+
+/// The kind of table an address-and-MAC pair came from: a reply that is
+/// also the device's forwarding table (a switch that lists addresses
+/// beside the MACs it learned) is its MAC table, not an ARP table.
+fn table_printed_by(by: &DeviceIn, command: &str) -> AddressSource {
+    if by.rows("mac_table").iter().any(|r| r.command == command) {
+        AddressSource::MacTable
+    } else {
+        AddressSource::Arp
+    }
+}
+
+/// What a note calls each kind of table.
+fn table_name(source: AddressSource) -> &'static str {
+    match source {
+        AddressSource::MacTable => "MAC table",
+        AddressSource::Arp => "ARP table",
     }
 }
 
@@ -785,56 +1198,100 @@ fn within(ip: std::net::IpAddr, (net, len): (std::net::IpAddr, u8)) -> bool {
 
 /// The routing table's rows as routes: a prefix in CIDR form, its next hops.
 fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
-    let mut out = Vec::new();
-    for r in d.rows("route") {
-        let Some(p) = r.get("prefix") else { continue };
-        // Iproute2 and esxcli write the default route as `default`.
-        let p = if p.eq_ignore_ascii_case("default") {
-            if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) {
-                "::/0"
-            } else {
-                "0.0.0.0/0"
-            }
-        } else {
-            p
-        };
-        let (net, plen) = split_prefix(p, r.get("mask"));
-        let prefix = match plen {
-            Some(l) => format!("{net}/{l}"),
-            None if p.contains('/') => p.to_string(),
-            // The kernel's route to one host, printed without its length.
-            None if r.command.starts_with("ip_j_route")
-                && net
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|a| !a.is_unspecified()) =>
-            {
-                format!("{net}/{}", if net.contains(':') { 128 } else { 32 })
-            }
-            None => continue,
-        };
-        let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());
-        out.push(NodeRoute {
-            vrf: r.get("vrf").map(str::to_string).filter(|v| v != "default"),
-            prefix,
-            proto: r.get("proto").unwrap_or("").to_string(),
-            next_hops: r
-                .list("next_hop")
-                .into_iter()
-                .filter(|h| {
-                    h.parse::<std::net::IpAddr>()
-                        .map(|a| !a.is_unspecified())
-                        .unwrap_or(false)
-                })
-                .collect(),
-            interface: r.list("interface").into_iter().next(),
-            ad: num("ad"),
-            metric: num("metric"),
-        });
-    }
-    out
+    d.rows("route").iter().filter_map(route_of).collect()
 }
 
-/// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
+/// One routing-table row as a route; `None` for a row that names no
+/// prefix a route can be read from.
+pub(crate) fn route_of(r: &Row) -> Option<NodeRoute> {
+    let p = r.get("prefix")?;
+    // Iproute2 and esxcli write the default route as `default`.
+    let p = if p.eq_ignore_ascii_case("default") {
+        if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) {
+            "::/0"
+        } else {
+            "0.0.0.0/0"
+        }
+    } else {
+        p
+    };
+    let (net, plen) = split_prefix(p, r.get("mask"));
+    let prefix = match plen {
+        Some(l) => format!("{net}/{l}"),
+        None if p.contains('/') => p.to_string(),
+        // The kernel's route to one host, printed without its length.
+        None if r.command.starts_with("ip_j_route")
+            && net
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|a| !a.is_unspecified()) =>
+        {
+            format!("{net}/{}", if net.contains(':') { 128 } else { 32 })
+        }
+        None => return None,
+    };
+    let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());
+    Some(NodeRoute {
+        vrf: r.get("vrf").map(str::to_string).filter(|v| v != "default"),
+        prefix,
+        proto: r.get("proto").unwrap_or("").to_string(),
+        next_hops: r
+            .list("next_hop")
+            .into_iter()
+            .filter(|h| {
+                h.parse::<std::net::IpAddr>()
+                    .map(|a| !a.is_unspecified())
+                    .unwrap_or(false)
+            })
+            .collect(),
+        interface: r.list("interface").into_iter().next(),
+        ad: num("ad"),
+        metric: num("metric"),
+    })
+}
+
+/// One address of a box: the address, its interface, its prefix length,
+/// and whether the collection reached the box on it.
+type Address = (String, Option<String>, Option<u8>, bool);
+
+/// An address a box owns into its list. One that is there already on the
+/// same interface (several commands list a box's addresses, and two
+/// collections of one box each list them all) is the same address: the
+/// line keeps its place and takes the interface and the prefix length the
+/// new row has and it lacked. Interfaces are compared by the OS's own
+/// spellings, and a row that names none is of whichever interface another
+/// names. The same address on another interface (an unnumbered link
+/// borrowing a loopback's) is a line of its own.
+fn note_address(list: &mut Vec<Address>, dialect: Dialect, new: Address) {
+    let key = |iface: &str| crate::ifname::parse(dialect, iface).key();
+    let same_address = |a: &str, b: &str| {
+        a == b
+            || matches!(
+                (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()),
+                (Ok(x), Ok(y)) if x == y
+            )
+    };
+    let (ip, iface, plen, mgmt) = new;
+    let known = list.iter_mut().find(|(a, i, _, _)| {
+        same_address(a, &ip)
+            && match (i.as_deref(), iface.as_deref()) {
+                (Some(x), Some(y)) => key(x) == key(y),
+                _ => true,
+            }
+    });
+    match known {
+        Some(line) => {
+            if line.1.is_none() {
+                line.1 = iface;
+            }
+            if line.2.is_none() {
+                line.2 = plen;
+            }
+            line.3 |= mgmt;
+        }
+        None => list.push((ip, iface, plen, mgmt)),
+    }
+}
+
 /// The length of the connected (directly attached) route that holds `ip`
 /// on this device, from its routing or forwarding table: `C`, `connected`,
 /// `direct`, `attached`. A host route (`L`, /32) says nothing of the subnet.
@@ -862,20 +1319,25 @@ fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
         })
 }
 
+/// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
     if let Some((a, p)) = ip.split_once('/') {
-        return (a.trim().to_string(), p.trim().parse().ok());
+        return (a.trim().to_string(), prefix_len(p));
     }
-    let plen = len.and_then(|l| {
-        let l = l.trim().trim_start_matches('/');
-        l.parse::<u8>().ok().or_else(|| mask_len(l))
-    });
-    (ip.trim().to_string(), plen)
+    (ip.trim().to_string(), len.and_then(prefix_len))
 }
 
-fn mask_len(mask: &str) -> Option<u8> {
-    let m: std::net::Ipv4Addr = mask.parse().ok()?;
-    let bits = u32::from(m);
+/// A prefix length as a table writes it: a number (`24`), a number after
+/// a slash (`/24`), or a dotted IPv4 mask (`255.255.255.0`). A mask with a
+/// hole in it is no length, and neither is a number past an IPv6
+/// address's 128 bits. The one reading of the three forms: the builder,
+/// the path model and the collection's own subnets go through it.
+pub fn prefix_len(text: &str) -> Option<u8> {
+    let t = text.trim().trim_start_matches('/').trim();
+    if let Ok(n) = t.parse::<u8>() {
+        return (n <= 128).then_some(n);
+    }
+    let bits = u32::from(t.parse::<std::net::Ipv4Addr>().ok()?);
     (bits.leading_ones() + bits.trailing_zeros() == 32).then(|| bits.leading_ones() as u8)
 }
 
@@ -897,7 +1359,7 @@ fn stack_kind_of(command: &str) -> Option<&'static str> {
     }
 }
 
-pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn stacks_and_pairs(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     for d in devices {
         let Some(node_id) = ids.of_device.get(&d.device_id) else {
             continue;
@@ -995,7 +1457,7 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
 /// Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind of
 /// group: a stack is one node with its members, a cluster and a pair are
 /// several nodes.
-fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+fn groups(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut out: Vec<Group> = Vec::new();
     for n in &graph.nodes {
         if n.members.len() > 1 {
@@ -1115,6 +1577,44 @@ mod tests {
             split_prefix("192.0.2.1", Some("255.0.255.0")),
             ("192.0.2.1".into(), None)
         );
+    }
+
+    /// An address written with its mask after the slash has that mask's
+    /// length, as one with the length in a column of its own has.
+    #[test]
+    fn an_address_s_length_is_read_in_every_form_it_is_written() {
+        for (ip, len) in [
+            ("192.0.2.1/24", None),
+            ("192.0.2.1/255.255.255.0", None),
+            ("192.0.2.1", Some("24")),
+            ("192.0.2.1", Some("/24")),
+            ("192.0.2.1", Some("255.255.255.0")),
+        ] {
+            assert_eq!(
+                split_prefix(ip, len),
+                ("192.0.2.1".to_string(), Some(24)),
+                "{ip} {len:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prefix_length_is_a_number_a_slash_and_a_number_or_a_mask() {
+        for (text, len) in [
+            ("24", Some(24)),
+            ("/24", Some(24)),
+            (" 255.255.255.0 ", Some(24)),
+            ("0", Some(0)),
+            ("0.0.0.0", Some(0)),
+            ("255.255.255.255", Some(32)),
+            ("128", Some(128)),
+            ("129", None),
+            ("255.0.255.0", None),
+            ("", None),
+            ("up", None),
+        ] {
+            assert_eq!(prefix_len(text), len, "{text:?}");
+        }
     }
 
     #[test]

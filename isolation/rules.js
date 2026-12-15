@@ -137,6 +137,7 @@
     list_icon_library: ["dir"],
     list_projects: [],
     set_open_project: ["projectId"],
+    get_open_project: [],
     delete_unowned_credentials: [],
     list_project_folders: [],
     create_project_folder: ["name", "parentId"],

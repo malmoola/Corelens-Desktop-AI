@@ -16,9 +16,9 @@ cables:
 endpoints:
   - [0262.0a00.0021, CW-ACC-1, GigabitEthernet1/0/1]
   - [0262.1400.0031, CW-ACC-1, GigabitEthernet1/0/25]
-  # Named as VRP's MAC table names it: the scoring compares ports without
-  # the device's dialect, and without it XGE is no one long form.
-  - [0262.c800.0010, HW-AGG-1, XGE0/0/2]
+  # VRP's MAC table writes this port `XGE0/0/2`; a host is placed on the
+  # port by the name the device's own interface table has for it.
+  - [0262.c800.0010, HW-AGG-1, XGigabitEthernet0/0/2]
   # Named as FastIron's MAC table names it, for the same reason.
   - [0262.0a00.0041, ICX-ACC-1, 1/1/1]
   - [0262.0a00.0061, EXOS-ACC-1, "1"]

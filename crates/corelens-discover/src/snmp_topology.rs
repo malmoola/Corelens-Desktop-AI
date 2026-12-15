@@ -123,6 +123,13 @@ pub struct BridgeColumns {
 pub struct SnmpTopology {
     pub neighbors: Vec<Neighbor>,
     pub mac_entries: Vec<MacEntry>,
+    /// Whether the forwarding tables were read to their end, each VLAN's
+    /// own among them where the device keeps them apart. Unset, an empty
+    /// `mac_entries` may only not have been read.
+    pub mac_table_read: bool,
+    /// Whether the LLDP tables were read to their end. Unset, an empty
+    /// `neighbors` may only not have been read.
+    pub neighbors_read: bool,
 }
 
 /// Reads a device's LLDP and bridge tables over one session, with a credential
@@ -144,10 +151,89 @@ pub async fn read_topology_on(
     auth: &SnmpAuth,
     timeout: Duration,
 ) -> Result<SnmpTopology, SnmpError> {
+    read_topology_watched(host, port, auth, timeout, None, &|_| {}).await
+}
+
+/// How many tables in a row an agent may leave unanswered before the rest
+/// are not asked for. A table a device does not have is answered; silence
+/// is an agent that has stopped answering, and each further table would
+/// cost one more wait of the request's whole time limit.
+const SILENT_TABLES_ALLOWED: u32 = 2;
+
+/// The state of one device's read: when it must have ended, and how many
+/// tables in a row its agent has met with silence.
+struct Reader {
+    timeout: Duration,
+    deadline: Option<tokio::time::Instant>,
+    silent: u32,
+    /// The time ran out during a walk, whose rows were let go.
+    late: bool,
+}
+
+impl Reader {
+    /// Why no further table is asked for, when none is.
+    fn stopped(&self) -> Option<&'static str> {
+        if self.late
+            || self
+                .deadline
+                .is_some_and(|at| tokio::time::Instant::now() >= at)
+        {
+            Some("the time one device may take ran out")
+        } else if self.silent >= SILENT_TABLES_ALLOWED {
+            Some("its agent stopped answering")
+        } else {
+            None
+        }
+    }
+
+    /// One column, or nothing once the read has stopped. A walk the time
+    /// runs out on gives nothing: half a column joined to whole ones would
+    /// describe ports and neighbours that are not there.
+    async fn column(&mut self, session: &mut snmp2::AsyncSession, oid: &[u64]) -> Column {
+        if self.stopped().is_some() {
+            return Column::new();
+        }
+        let walk = crate::snmp::walk_noting(session, oid, self.timeout, MAX_ROWS);
+        let (rows, answered) = match self.deadline {
+            Some(at) => match tokio::time::timeout_at(at, walk).await {
+                Ok(read) => read,
+                Err(_) => {
+                    self.late = true;
+                    return Column::new();
+                }
+            },
+            None => walk.await,
+        };
+        self.silent = if answered { 0 } else { self.silent + 1 };
+        rows
+    }
+}
+
+/// [`read_topology_on`] for a caller that bounds and watches it: nothing is
+/// asked after `deadline`, a group of tables the deadline falls in is left
+/// out whole, an agent that stops answering is not asked table after table,
+/// and `progress` hears what has been read after each group, so a caller
+/// stopped part way holds it. Each group is one line in the debug log.
+pub(crate) async fn read_topology_watched(
+    host: &str,
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    deadline: Option<tokio::time::Instant>,
+    progress: &(dyn Fn(&SnmpTopology) + Send + Sync),
+) -> Result<SnmpTopology, SnmpError> {
     let mut session = Box::pin(crate::snmp::open_session(host, port, auth, timeout)).await?;
+    let mut reader = Reader {
+        timeout,
+        deadline,
+        silent: 0,
+        late: false,
+    };
+    let mut read = SnmpTopology::default();
     // The forwarding tables first, so they are read as close as can be to
     // the ARP table the caller read just before.
     let mut bridge = BridgeColumns::default();
+    let asked_for_bridge = reader.stopped().is_none();
     for (slot, oid) in [
         (&mut bridge.if_name, IF_NAME),
         (&mut bridge.base_port_if_index, DOT1D_BASE_PORT_IF_INDEX),
@@ -157,13 +243,24 @@ pub async fn read_topology_on(
         (&mut bridge.qfdb_status, DOT1Q_TP_FDB_STATUS),
         (&mut bridge.vlan_fdb_id, DOT1Q_VLAN_FDB_ID),
     ] {
-        *slot = crate::snmp::walk_limited(&mut session, oid, timeout, MAX_ROWS).await;
+        *slot = reader.column(&mut session, oid).await;
     }
-    let mut mac_entries = fdb_entries(&bridge);
-    let vlans = operational_vlans(
-        &crate::snmp::walk_limited(&mut session, VTP_VLAN_STATE, timeout, MAX_ROWS).await,
-    );
+    if asked_for_bridge && !reader.late {
+        read.mac_entries = fdb_entries(&bridge);
+        crate::say!(
+            crate::debuglog::Area::Snmp,
+            "{host}: forwarding tables read, {} interface name(s), {} address(es) learned",
+            bridge.if_name.len(),
+            read.mac_entries.len(),
+        );
+        progress(&read);
+    }
+    let vlans = operational_vlans(&reader.column(&mut session, VTP_VLAN_STATE).await);
+    let mut contexts = 0usize;
     for vlan in vlans {
+        if reader.stopped().is_some() {
+            break;
+        }
         let Ok(mut s) = Box::pin(crate::snmp::open_vlan_session(
             host, port, auth, timeout, vlan,
         ))
@@ -186,19 +283,40 @@ pub async fn read_topology_on(
             (&mut per.fdb_port, DOT1D_TP_FDB_PORT),
             (&mut per.fdb_status, DOT1D_TP_FDB_STATUS),
         ] {
-            *slot = crate::snmp::walk_limited(&mut s, oid, timeout, MAX_ROWS).await;
+            *slot = reader.column(&mut s, oid).await;
         }
+        if reader.late {
+            break;
+        }
+        contexts += 1;
         for e in fdb_entries_in(&per, Some(&vlan.to_string())) {
             // The same MAC and port read without a VLAN gives way to this
             // VLAN's row; the same row twice is kept once.
-            if !mac_entries
+            if !read
+                .mac_entries
                 .iter()
                 .any(|x| x.mac == e.mac && x.port == e.port && x.vlan == e.vlan)
             {
-                mac_entries.retain(|x| !(x.mac == e.mac && x.port == e.port && x.vlan.is_none()));
-                mac_entries.push(e);
+                read.mac_entries
+                    .retain(|x| !(x.mac == e.mac && x.port == e.port && x.vlan.is_none()));
+                read.mac_entries.push(e);
             }
         }
+    }
+    if contexts > 0 {
+        crate::say!(
+            crate::debuglog::Area::Snmp,
+            "{host}: forwarding tables of {contexts} more VLAN(s) read, {} address(es) learned in all",
+            read.mac_entries.len(),
+        );
+    }
+    // Read to the end only where nothing stopped the read on the way: the
+    // first tables and every VLAN's after them.
+    if asked_for_bridge && reader.stopped().is_none() {
+        read.mac_table_read = true;
+    }
+    if contexts > 0 || read.mac_table_read {
+        progress(&read);
     }
     let rem = |n: u64| {
         let mut oid = LLDP_REM_ENTRY.to_vec();
@@ -209,6 +327,9 @@ pub async fn read_topology_on(
         if_name: bridge.if_name.clone(),
         ..Default::default()
     };
+    // Not asked for at all once the read has stopped: nothing is then said
+    // of the device's neighbours, which is not the same as it having none.
+    let asked_for_lldp = reader.stopped().is_none();
     for (slot, oid) in [
         (&mut lldp.chassis_subtype, rem(4)),
         (&mut lldp.chassis_id, rem(5)),
@@ -228,12 +349,27 @@ pub async fn read_topology_on(
         (&mut lldp.if_descr, IF_DESCR.to_vec()),
         (&mut lldp.if_phys, IF_PHYS_ADDRESS.to_vec()),
     ] {
-        *slot = crate::snmp::walk_limited(&mut session, &oid, timeout, MAX_ROWS).await;
+        *slot = reader.column(&mut session, &oid).await;
     }
-    Ok(SnmpTopology {
-        neighbors: lldp_neighbors(&lldp),
-        mac_entries,
-    })
+    if asked_for_lldp && !reader.late {
+        read.neighbors = lldp_neighbors(&lldp);
+        read.neighbors_read = reader.stopped().is_none();
+        crate::say!(
+            crate::debuglog::Area::Snmp,
+            "{host}: LLDP tables read, {} neighbour(s)",
+            read.neighbors.len(),
+        );
+        progress(&read);
+    }
+    if let Some(why) = reader.stopped() {
+        crate::say!(
+            crate::debuglog::Area::Snmp,
+            "{host}: {why} before all its tables were read — kept {} neighbour(s) and {} learned address(es)",
+            read.neighbors.len(),
+            read.mac_entries.len(),
+        );
+    }
+    Ok(read)
 }
 
 /// The VLANs CISCO-VTP-MIB lists as operational, other than VLAN 1 (whose
@@ -512,8 +648,11 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
             .map(|b| capability_words(b))
             .unwrap_or_default();
         let platform = crate::lldp::platform_from_description(description.as_deref());
-        let class =
-            crate::classify::classify(platform.as_deref(), &capabilities, description.as_deref());
+        let class = crate::classify::classify(
+            crate::lldp::classing_words(description.as_deref()).as_deref(),
+            &capabilities,
+            description.as_deref(),
+        );
         let vendor = match chassis_subtype.get(key) {
             Some(&CHASSIS_MAC) => chassis
                 .as_deref()
@@ -719,6 +858,8 @@ pub fn attached_devices(
                 port: e.port.clone(),
                 hostname: None,
                 vlan: e.vlan.clone(),
+                port_kind: crate::crawl::PortKind::SwitchPort,
+                access_point: None,
             }
         })
         .collect()
@@ -796,7 +937,9 @@ mod tests {
             dist.version.as_deref(),
             Some("Cisco IOS Software, C9300 Software")
         );
-        assert_eq!(dist.platform.as_deref(), Some("Cisco IOS Software"));
+        // Its platform is the model the banner names, not the software's
+        // name that stands first in it.
+        assert_eq!(dist.platform.as_deref(), Some("C9300"));
     }
 
     #[test]

@@ -683,15 +683,64 @@ pub fn command_was_rejected(output: &str) -> Option<String> {
             || lower.contains("bad command name")
             || lower.contains("incorrect usage")
             || lower.starts_with("syntax error")
+            // FortiOS again, as a FortiGate words it: a word that could
+            // be several commands, a command it ran and failed, and a
+            // `diagnose` the account may not run.
+            || lower.starts_with("ambiguous command")
+            || lower.starts_with("command fail. return code")
+            || lower.starts_with("unknown action")
             // A Linux shell — Cumulus, SONiC — asked a
             // command it does not have.
             || lower.contains("command not found")
             || lower.contains("no such file or directory")
+            // And BusyBox's shell, which leaves the word "command" out.
+            || shell_has_no_such_program(t)
         {
             return Some(t.to_string());
         }
     }
     None
+}
+
+/// `-sh: show: not found`: a BusyBox or Debian shell (`sh`, `ash`,
+/// `dash`, with the dash a login shell puts in front of its name) saying
+/// it has no program of that name. The shell's name leads the line and
+/// `not found` ends it, with the word asked for, and on some a line
+/// number, between them.
+fn shell_has_no_such_program(line: &str) -> bool {
+    let Some((shell, rest)) = line.split_once(": ") else {
+        return false;
+    };
+    let shell = shell.strip_prefix('-').unwrap_or(shell);
+    matches!(shell, "sh" | "ash" | "dash" | "busybox")
+        && rest.ends_with(": not found")
+        && rest.len() > ": not found".len()
+}
+
+/// The shell that answered, where a reply is a Unix shell saying it has no
+/// such program: these are computers with a network operating system's
+/// tools on them, and none of them answers a network operating system's
+/// own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// bash, as Cumulus Linux and SONiC run it: `command not found`.
+    Bash,
+    /// BusyBox's `ash`, as a UniFi switch runs it: `not found`.
+    BusyBox,
+}
+
+/// Which shell refused a command for want of a program of that name, if
+/// the reply is that.
+pub fn shell_without_the_program(output: &str) -> Option<Shell> {
+    output.lines().take(5).map(str::trim).find_map(|t| {
+        if shell_has_no_such_program(t) {
+            Some(Shell::BusyBox)
+        } else if t.to_ascii_lowercase().contains(": command not found") {
+            Some(Shell::Bash)
+        } else {
+            None
+        }
+    })
 }
 
 /// Whether a captured configuration actually looks like one.
@@ -1428,6 +1477,51 @@ SW1#";
         assert!(command_was_rejected("% Permission denied").is_some());
         assert!(command_was_rejected("^\n% Incomplete command.").is_some());
         assert!(command_was_rejected("hostname SW1\ninterface Gi0/1").is_none());
+    }
+
+    /// What a FortiGate answers a switch's command, a `y` it was not
+    /// waiting for and a `diagnose` the account may not run, and what a
+    /// BusyBox shell answers any network command: each is a refusal, and
+    /// was read as an answer of three lines.
+    #[test]
+    fn a_fortigate_s_and_a_busybox_shell_s_refusals_are_detected() {
+        for refusal in [
+            "ambiguous command before 'lldp'\nCommand fail. Return code -7",
+            "Command fail. Return code -61",
+            "Unknown action 0",
+            "-sh: show: not found",
+            "-sh: include: not found\n-sh: show: not found",
+            "sh: 1: show: not found",
+            "ash: terminal: not found",
+        ] {
+            assert!(command_was_rejected(refusal).is_some(), "{refusal}");
+        }
+        assert_eq!(
+            shell_without_the_program("-sh: show: not found"),
+            Some(Shell::BusyBox)
+        );
+        assert_eq!(
+            shell_without_the_program("-bash: show: command not found"),
+            Some(Shell::Bash)
+        );
+        assert_eq!(
+            shell_without_the_program("% Invalid input detected at '^' marker."),
+            None
+        );
+        // Lines a device prints that only resemble one.
+        for answer in [
+            "Model:       USW-Lite-8-PoE\nHostname:    LAB-USW",
+            "ssh: connect to host 192.0.2.9 port 22: not found",
+            "Neighbor 192.0.2.4: not found in table",
+            "config system global\n    set hostname \"FW\"\nend",
+        ] {
+            assert!(command_was_rejected(answer).is_none(), "{answer}");
+        }
+        // A FortiOS backup that opens with one of these is still not a
+        // configuration; one that merely holds the words further in is.
+        assert!(looks_like_config("Unknown action 0").is_err());
+        let config = "#config-version=FGT-7.6\nconfig system global\n    set alias \"unknown action\"\nend\nconfig system interface\nend";
+        assert!(looks_like_config(config).is_ok());
     }
 
     #[test]

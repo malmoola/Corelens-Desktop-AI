@@ -49,6 +49,7 @@ pub mod huawei;
 pub mod ifmacs;
 pub mod interfaces;
 pub mod junos;
+mod knownkind;
 pub mod nvue;
 /// Who made a device, from its MAC. The table itself lives in
 /// `corelens-probe`, because the ping sweep names its hits from it too
@@ -91,6 +92,7 @@ pub mod support;
 pub mod telnet;
 pub mod trace;
 pub mod types;
+pub mod unifi;
 pub mod uptime;
 pub mod vault;
 pub mod vlans;

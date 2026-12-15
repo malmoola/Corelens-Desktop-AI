@@ -74,6 +74,81 @@ describe('crawl findings', () => {
     expect(f[1]!.message).toBe('CORE Gi0/9 is an up trunk with no neighbour reporting on it.');
   });
 
+  it('still flags an up trunk whose far end only a default route points through', () => {
+    // The way out is an address beyond the port. It says nothing of what
+    // the trunk is plugged into, which is what the finding is about.
+    const wayOut: Neighbor = { ...nb('203.0.113.1', 'Gi0/9', ''), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute', addresses: [{ ip: '203.0.113.1', interface: null, isManagement: false }] };
+    const core = (neighbors: Neighbor[]) =>
+      dev('CORE', neighbors, {
+        ports: [{ port: 'Gi0/9', description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' }],
+        portVlans: [{ port: 'Gi0/9', mode: 'trunk', vlan: 1, trunkVlans: [] }],
+      });
+    const f = crawlFindings({ devices: [core([wayOut])] });
+    expect(kinds(f)).toEqual(['unidentified']);
+    expect(f[0]!.message).toBe('CORE Gi0/9 is an up trunk with no neighbour reporting on it. Its default route leaves by this port to 203.0.113.1, which is an address beyond it and not what the port is plugged into.');
+    // A device heard on the port identifies it, way out or not.
+    expect(kinds(crawlFindings({ devices: [core([nb('EDGE-SW', 'Gi0/9', 'Gi0/1'), wayOut])] }))).not.toContain('unidentified');
+  });
+
+  it('leaves an up trunk out where one host is on it, and where every port of the switch is a trunk and no crowd is learned there', () => {
+    const up = (name: string) => ({ port: name, description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' });
+    const trunk = (name: string) => ({ port: name, mode: 'trunk' as const, vlan: 1, trunkVlans: [10, 20] });
+    const seen = (name: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      mac: `02:5e:00:00:${name.replace(/\D/g, '').padStart(2, '0')}:0${i + 1}`, port: name, portKind: 'switch_port' as const, address: null, vendor: null, hostname: null, class: null, portPopulation: n,
+    }));
+    // A switch whose default port profile carries every VLAN: each port
+    // reads as a trunk, so the mode says nothing of what is plugged in.
+    const everyPortATrunk = dev('USW-1', [{ ...nb('AP-HALL', 'Port 1', 'eth0'), class: 'access-point', discoveredBy: 'lldp' }], {
+      ports: ['Port 1', 'Port 2', 'Port 3', 'Port 4'].map(up),
+      portVlans: ['Port 1', 'Port 2', 'Port 3', 'Port 4'].map(trunk),
+      // One host on port 2, three addresses on port 3, nothing learned on port 4.
+      attached: [...seen('Port 2', 1), ...seen('Port 3', 3)],
+    });
+    const f = crawlFindings({ devices: [everyPortATrunk] });
+    expect(f.filter((x) => x.kind === 'unidentified').map((x) => x.message)).toEqual([
+      'USW-1 Port 3 is an up trunk with no neighbour reporting on it. 3 addresses are learned on it, so something there is bridging them.',
+    ]);
+
+    // A switch that tells trunks from access ports: a trunk is a statement,
+    // and one with nothing learned on it is still reported. One host alone
+    // on a trunk is a host, on any switch.
+    const mixed = dev('ACC-1', [], {
+      ports: [up('Gi0/9'), up('Gi0/10'), up('Gi0/11'), { ...up('Gi0/2'), vlan: '10' }],
+      portVlans: [trunk('Gi0/9'), trunk('Gi0/10'), trunk('Gi0/11'), { port: 'Gi0/2', mode: 'access', vlan: 10, trunkVlans: [] }],
+      attached: [...seen('GigabitEthernet0/9', 1), ...seen('Gi0/11', 2)],
+    });
+    expect(crawlFindings({ devices: [mixed] }).filter((x) => x.kind === 'unidentified').map((x) => x.message)).toEqual([
+      'ACC-1 Gi0/10 is an up trunk with no neighbour reporting on it.',
+      'ACC-1 Gi0/11 is an up trunk with no neighbour reporting on it. 2 addresses are learned on it, so something there is bridging them.',
+    ]);
+    // What is listed on an interface is a network, not what a port is plugged into.
+    const routed = dev('ACC-2', [], {
+      ports: [up('Gi0/9'), { ...up('Gi0/2'), vlan: '10' }],
+      portVlans: [trunk('Gi0/9'), { port: 'Gi0/2', mode: 'access', vlan: 10, trunkVlans: [] }],
+      attached: seen('Gi0/9', 1).map((a) => ({ ...a, portKind: 'l3_interface' as const, portPopulation: 0 })),
+    });
+    expect(crawlFindings({ devices: [routed] }).filter((x) => x.kind === 'unidentified')).toHaveLength(1);
+  });
+
+  it('takes nothing a device read in part did not say as a fault', () => {
+    // The run was stopped before ACC1's neighbours were read: that it names
+    // nobody is no one-way link, no orphan, no trunk left unidentified and
+    // no drawn link gone.
+    const cut = { reason: 'stopped' as const, notRead: ['neighbours'] };
+    const trunk = {
+      ports: [{ port: 'Gi0/9', description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' }],
+      portVlans: [{ port: 'Gi0/9', mode: 'trunk' as const, vlan: 1, trunkVlans: [] }],
+    };
+    const devices = (incomplete?: typeof cut) => [
+      dev('CORE', [nb('ACC1', 'Gi1/0/1', 'Gi0/1')]),
+      dev('ACC1', [], { ...trunk, ...(incomplete ? { incomplete } : {}) }),
+      dev('ACC2', [], incomplete ? { incomplete } : {}),
+    ];
+    const drawn = [{ a: 'ACC1', b: 'ACC2' }];
+    expect(kinds(crawlFindings({ devices: devices() }, drawn)).sort()).toEqual(['not-seen', 'one-way', 'orphan', 'unidentified']);
+    expect(crawlFindings({ devices: devices(cut) }, drawn)).toEqual([]);
+  });
+
   it('flags one address claimed by two different MACs', () => {
     // A static address typed onto a second machine, or a DHCP pool handing out
     // something already reserved. Intermittent, and invisible on a diagram.
@@ -142,5 +217,44 @@ describe('crawl findings', () => {
     // No list kept: nothing is unknown.
     expect(kinds(crawlFindings(result, [], []))).toEqual([]);
     expect(kinds(crawlFindings(result))).toEqual([]);
+  });
+});
+
+describe('findings count cables, and ports that are sockets', () => {
+  const wayOut = (address: string, local: string): Neighbor => ({ ...nb(address, local, ''), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute' });
+
+  it('sees no loop in two firewalls that share a way out', () => {
+    // Both on one switch, both with a default route to the same provider address.
+    const f = crawlFindings({ devices: [
+      dev('FW-A', [nb('SW1', 'internal1', 'Gi0/1'), wayOut('203.0.113.1', 'wan1')], { class: 'firewall' }),
+      dev('FW-B', [nb('SW1', 'internal1', 'Gi0/2'), wayOut('203.0.113.1', 'wan1')], { class: 'firewall' }),
+      dev('SW1', [nb('FW-A', 'Gi0/1', 'internal1'), nb('FW-B', 'Gi0/2', 'internal1')]),
+    ] });
+    expect(kinds(f)).toEqual([]);
+  });
+
+  it('does not call a device an orphan that manages another, or is managed by one, or has a way out', () => {
+    const managed: Neighbor = { ...nb('FSW-1', '', ''), localInterface: null, remoteInterface: null, discoveredBy: 'fortiLink' };
+    const f = crawlFindings({ devices: [
+      dev('FW1', [wayOut('203.0.113.1', 'wan1')], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', []),
+    ] });
+    expect(kinds(f)).toEqual([]);
+  });
+
+  it('reads one MAC alone on two places as a duplicate only where both are switch ports', () => {
+    const seen = (port: string, portKind: 'switch_port' | 'l3_interface') => ({ mac: '0000.5e00.5340', port, address: null, vendor: null, hostname: null, class: null, portPopulation: 1, portKind });
+    const known = [{ value: '00005e0053ff', note: 'something else' }];
+    // A host a firewall lists alone on an interface, and the switch port it is plugged into.
+    const one = crawlFindings({ devices: [
+      dev('FW1', [], { class: 'unknown', attached: [seen('dmz', 'l3_interface')] }),
+      dev('SW1', [], { attached: [seen('Gi0/7', 'switch_port')] }),
+    ] }, [], known);
+    expect(one.map((x) => [x.kind, x.devices])).toEqual([['unknown-endpoint', ['SW1']]]);
+    const two = crawlFindings({ devices: [
+      dev('SW2', [], { attached: [seen('Gi0/9', 'switch_port')] }),
+      dev('SW1', [], { attached: [seen('Gi0/7', 'switch_port')] }),
+    ] });
+    expect(kinds(two)).toEqual(['duplicate-mac']);
   });
 });

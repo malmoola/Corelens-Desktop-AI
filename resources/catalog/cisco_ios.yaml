@@ -869,9 +869,13 @@ commands:
   - id: show_interfaces
     cmd: show interfaces
     gate: always
+    # Each interface's address with its prefix length (`Internet address is
+    # 192.0.2.7/24`), which the brief table leaves out and a switch that
+    # routes nothing has no connected route to say.
     parser: textfsm:cisco_ios_show_interfaces
     feeds:
       - interface
+      - ip_address
     weight: heavy
     timeout: 120
     verified: lab

@@ -228,6 +228,93 @@ def test_a_paging_fortigate_is_read_page_by_page_and_its_console_is_never_change
     assert not any(c.startswith(("config system", "set output")) for c in conn.sent), conn.sent
 
 
+class _ChunkedChannel(FakeChannel):
+    """A console whose answer to one command arrives in the pieces the
+    script gives, one read each, the prompt after the last."""
+
+    def send_return(self):
+        cmd, self.typed = self.typed, ""
+        self.conn.sent.append(cmd)
+        pieces = self.conn.script.get(cmd, [""])
+        self.out.extend(["\n" + pieces[0], *pieces[1:-1], pieces[-1] + "\n" + self.conn.prompt] if len(pieces) > 1 else ["\n" + pieces[0] + "\n" + self.conn.prompt])
+
+
+def test_a_line_shaped_like_the_prompt_does_not_end_a_paged_reply():
+    # A FortiOS reply is read as it arrives, and what has arrived can end
+    # on a line the prompt's pattern matches: a description holding ` #`.
+    # The reply ends at the prompt the device draws, not there.
+    spec = {"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]", "paging": {"answer_more": True}}
+    conn = FakeConn({"show system interface": [
+        'config system interface\n    edit "port4"\n        set description "Rack #4 uplink"',
+        '\n        set vdom "root"\n    next\nend',
+    ]}, prompt="LAB-FW # ")
+    conn.comms_prompt_pattern = spec["prompt_pattern"]
+    conn.channel = _ChunkedChannel(conn)
+    s = session(spec, os_name="fortios", conn=conn)
+    s.open()
+    status, raw, _ = s.run("show system interface", 5000)
+    assert status == "ok"
+    assert raw.splitlines()[-1] == "end", repr(raw)
+    assert 'set vdom "root"' in raw
+    assert "LAB-FW" not in raw
+
+
+def test_a_line_shaped_like_the_prompt_with_nothing_after_it_ends_the_reply():
+    # A prompt the session has not seen before (a context just entered) is
+    # believed once nothing has followed it for a moment.
+    spec = {"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]", "paging": {"answer_more": True}}
+    conn = FakeConn({"get system status": ["Version: FortiGate-60F v7.4.4", "\nHostname: LAB-FW"]}, prompt="LAB-FW # ")
+    conn.comms_prompt_pattern = spec["prompt_pattern"]
+    conn.channel = _ChunkedChannel(conn)
+    s = session(spec, os_name="fortios", conn=conn)
+    conn.prompt = "LAB-FW (root) # "
+    status, raw, _ = s.run("get system status", 5000)
+    assert status == "ok"
+    assert raw.splitlines() == ["Version: FortiGate-60F v7.4.4", "Hostname: LAB-FW"], repr(raw)
+
+
+class _SilentRead(FakeConn):
+    """A command the device says nothing to for longer than the channel
+    waits: scrapli reports the read that ran out of time as the end of the
+    connection, with the timeout as its cause."""
+
+    def send_command(self, cmd, **kw):
+        self.sent.append(cmd)
+        try:
+            raise TimeoutError("timed out")
+        except TimeoutError as exc:
+            raise ScrapliConnectionError("encountered EOF reading from transport; typically means the device closed the connection") from exc
+
+
+def test_a_command_s_read_that_ran_out_of_time_is_a_timeout_not_a_lost_connection():
+    s = session(conn=_SilentRead())
+    s.os = "cisco_ios"
+    status, _, _ = s.run("show inventory", 100)
+    assert status == "timeout"
+    assert s.conn.closed
+    with pytest.raises(SessionError) as e:
+        s.run("show version", 100)
+    assert "timed out" in str(e.value)
+
+
+def test_the_channel_may_stay_silent_for_as_long_as_a_command_may_take():
+    # The channel's read timeout is the login's wait; a command allowed a
+    # minute that printed nothing for longer than the login wait was lost.
+    conn = FakeConn({"show running-config": "hostname SW1"})
+    waits = []
+
+    class _Transport:
+        def _set_timeout(self, value):
+            waits.append(value)
+
+    conn.transport = _Transport()
+    s = session(conn=conn)
+    s.os = "cisco_ios"
+    status, raw, _ = s.run("show running-config", 60000)
+    assert (status, raw) == ("ok", "hostname SW1")
+    assert waits and waits[-1] >= 60, waits
+
+
 def test_a_context_the_device_did_not_list_is_refused():
     # `config vdom` / `edit <new>` / `end` would make one.
     spec = {"contexts": {"kind": "vdom", "detect": {"cmd": "get system status", "match": "^Virtual domain configuration: multiple"}, "list": {"cmd": "diagnose sys vd list", "match": "^name=(\\S+)/"}, "enter": ["config vdom", "edit {vdom}"], "leave": ["end"]}}

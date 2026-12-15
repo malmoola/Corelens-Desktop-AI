@@ -1,9 +1,9 @@
 /**
- * What the status line says after a layered (ELK) layout.
+ * What the status line says after a layout.
  */
 import { describe, expect, it } from 'vitest';
 
-import { elkLayoutMessage } from './arrangeMessages';
+import { elkLayoutMessage, layoutMessage } from './arrangeMessages';
 
 const done = { outcome: 'done' as const, moved: 12, tiers: 3, locked: 0, pinned: 0, scope: 'page' as const };
 
@@ -24,5 +24,19 @@ describe('the layered (ELK) layout’s message', () => {
 
   it('says why nothing moved when a device would have changed section', () => {
     expect(elkLayoutMessage({ ...done, moved: 0, outcome: 'noRoom' })).toMatch(/^Nothing was moved: .*section/);
+  });
+});
+
+describe('the radial, mesh and grid layouts’ message', () => {
+  const nothing = { moved: 0, locked: 0, pinned: 0, scope: 'page' as const };
+
+  it('says the page is already laid out this way when the same layout is asked for again', () => {
+    const m = layoutMessage({ ...nothing, already: true });
+    expect(m).toBe('This page is already laid out this way. Nothing was moved.');
+    expect(layoutMessage({ ...nothing, scope: 'selection', already: true })).toBe('The selection is already laid out this way. Nothing was moved.');
+  });
+
+  it('still says there is nothing to lay out on a page with nothing on it', () => {
+    expect(layoutMessage(nothing)).toBe('Nothing to lay out.');
   });
 });

@@ -7,7 +7,9 @@
  * - **Links not seen** — drawn on the diagram between two devices this crawl
  *   reached, but neither reported them. Unplugged, or never there.
  * - **Unidentified links** — a trunk port that is up with no neighbour on it:
- *   something is connected that did not say what it is.
+ *   something is connected that did not say what it is. Not a port with one
+ *   host alone on it, and on a switch whose every port is a trunk only a
+ *   port with a crowd learned on it.
  * - **Loops** — links forming a cycle with no port on it blocked by spanning
  *   tree. A cycle that *is* broken by a blocked port is a redundant path, not a
  *   loop, and is reported as a blocked link instead.
@@ -26,10 +28,18 @@
  *
  * Observation only. Nothing here is inferred from names or port numbers; each
  * finding says which devices and ports it is about.
+ *
+ * A device whose reading was cut short gives no finding that rests on
+ * something missing from its tables: a link only the other end reports, a
+ * drawn link not seen, a trunk with no neighbour, an orphan. What it did
+ * report is judged like anything else.
  */
 import { t } from '../i18n';
 import type { CrawledDevice, CrawlResult } from './ipc';
+import { placeOf } from './attached';
+import { readInPart } from './incomplete';
 import { knownMatch, type KnownEntry } from './knownEndpoints';
+import { cabledNeighbours, isWayOut, namedBy } from './neighbourKinds';
 import { macKey, shortInterface } from './topology';
 
 export type FindingKind =
@@ -133,7 +143,9 @@ export function crawlFindings(
   const reports = new Set<string>();
   for (const d of result.devices) {
     const self = key(d.hostname);
-    for (const n of d.neighbors) {
+    // Cables only. The next hop of a default route is no cable: two
+    // firewalls that share a provider are not thereby joined in a loop.
+    for (const n of cabledNeighbours(d)) {
       const other = key(n.shortName || n.deviceId);
       if (!other || other === self) continue;
       reports.add(`${self}>${other}`);
@@ -155,10 +167,12 @@ export function crawlFindings(
   // One-way links.
   for (const d of reached.values()) {
     const self = key(d.hostname);
-    for (const n of d.neighbors) {
+    for (const n of cabledNeighbours(d)) {
       const other = key(n.shortName || n.deviceId);
       const peer = reached.get(other);
       if (!peer || peer.reachedBy === 'snmp' || d.reachedBy === 'snmp') continue;
+      // A peer read in part may only not have been asked for its neighbours.
+      if (readInPart(peer)) continue;
       if (!reports.has(`${other}>${self}`)) {
         findings.push({
           kind: 'one-way',
@@ -176,6 +190,7 @@ export function crawlFindings(
     const a = reached.get(key(l.a));
     const b = reached.get(key(l.b));
     if (!a || !b || a === b) continue;
+    if (readInPart(a) || readInPart(b)) continue;
     if (!linked.has([key(l.a), key(l.b)].sort().join('|'))) {
       findings.push({
         kind: 'not-seen',
@@ -186,18 +201,51 @@ export function crawlFindings(
     }
   }
 
-  // Up trunks with nothing identified on them.
+  // Up trunks with nothing identified on them: something is plugged in
+  // that did not say what it is, most likely a switch nobody logged in to.
+  // Only a device heard on the port identifies it. A default route that
+  // leaves by the port names an address somewhere beyond it, so the trunk
+  // is still reported, and the finding says so.
+  //
+  // The device's own forwarding table is heard too. One address alone on
+  // the port is a host plugged into it: that is what is there, and it is
+  // listed with the device. Several are a crowd something is bridging, and
+  // the finding says how many. And where the device calls every port a
+  // trunk (a switch whose default port profile carries every VLAN does),
+  // the mode says nothing of the far end: such a port is reported only
+  // for a crowd.
   for (const d of reached.values()) {
-    const withNeighbour = new Set(d.neighbors.map((n) => bundleOf(d, port(n.localInterface))));
+    if (readInPart(d)) continue;
+    const withNeighbour = new Set(cabledNeighbours(d).map((n) => bundleOf(d, port(n.localInterface))));
+    const leavesBy = new Map<string, string>();
+    for (const n of d.neighbors) {
+      if (!isWayOut(n) || !n.localInterface) continue;
+      const by = bundleOf(d, port(n.localInterface));
+      if (!leavesBy.has(by)) leavesBy.set(by, n.addresses[0]?.ip || n.shortName || n.deviceId);
+    }
     const modes = new Map((d.portVlans ?? []).map((p) => [port(p.port), p.mode]));
+    const everyPortATrunk = modes.size > 1 && [...modes.values()].every((m) => m === 'trunk');
+    /** How many addresses the forwarding table has on each port. */
+    const learned = new Map<string, number>();
+    for (const a of d.attached ?? []) {
+      if (placeOf(a, d) !== 'port') continue;
+      const on = bundleOf(d, port(a.port));
+      learned.set(on, Math.max(learned.get(on) ?? 0, a.portPopulation));
+    }
     for (const p of d.ports ?? []) {
       const name = port(p.port);
       if (p.status !== 'connected' || modes.get(name) !== 'trunk') continue;
       if (withNeighbour.has(name) || withNeighbour.has(bundleOf(d, name))) continue;
+      const addresses = learned.get(bundleOf(d, name)) ?? 0;
+      if (addresses === 1 || (everyPortATrunk && addresses < 2)) continue;
+      const nextHop = leavesBy.get(name) ?? leavesBy.get(bundleOf(d, name));
       findings.push({
         kind: 'unidentified',
         severity: 'info',
-        message: `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.`,
+        message:
+          `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.` +
+          (addresses > 1 ? ` ${t('crawl.finding.trunkCrowd', { count: addresses })}` : '') +
+          (nextHop ? ` ${t('crawl.finding.trunkDefaultRoute', { address: nextHop })}` : ''),
         devices: [d.hostname],
       });
     }
@@ -227,10 +275,17 @@ export function crawlFindings(
     });
   }
 
-  // Orphans.
+  // Orphans. A device that manages another, is managed by one, or names its
+  // way out is joined to something the crawl found, cable or not.
   const touched = new Set(list.flatMap((l) => [l.a, l.b]));
+  for (const d of result.devices) {
+    const names = namedBy(d).map((n) => key(n.shortName || n.deviceId)).filter(Boolean);
+    if (names.length === 0) continue;
+    touched.add(key(d.hostname));
+    for (const name of names) touched.add(name);
+  }
   for (const d of reached.values()) {
-    if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0) continue;
+    if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0 || readInPart(d)) continue;
     findings.push({
       kind: 'orphan',
       severity: 'info',
@@ -244,7 +299,9 @@ export function crawlFindings(
   for (const d of result.devices) {
     for (const a of d.attached ?? []) {
       const mac = macKey(a.mac);
-      if (!mac || a.portPopulation !== 1) continue;
+      // Alone on a switch port. Alone on an interface a firewall or router
+      // lists it on is the same host seen by what routes for it.
+      if (!mac || a.portPopulation !== 1 || placeOf(a, d) !== 'port') continue;
       const where = seenOn.get(mac) ?? [];
       if (!where.some((w) => w.device === d.hostname && port(w.port) === port(a.port))) where.push({ device: d.hostname, port: a.port });
       seenOn.set(mac, where);
@@ -296,7 +353,7 @@ export function crawlFindings(
     for (const d of result.devices) {
       for (const a of d.attached ?? []) {
         const mac = macKey(a.mac);
-        if (!mac || a.portPopulation !== 1 || knownMatch(mac, known)) continue;
+        if (!mac || a.portPopulation !== 1 || placeOf(a, d) !== 'port' || knownMatch(mac, known)) continue;
         const at = `${mac}|${key(d.hostname)}|${port(a.port)}`;
         if (flagged.has(at)) continue;
         flagged.add(at);

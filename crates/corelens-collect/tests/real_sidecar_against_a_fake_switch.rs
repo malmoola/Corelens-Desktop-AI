@@ -15,7 +15,7 @@ use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 
 mod fake_switch;
-use fake_switch::{start_switch, start_tapped};
+use fake_switch::{start_switch, start_tapped, SLOW_COMMAND, SLOW_FOR};
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -303,4 +303,91 @@ async fn a_live_check_asks_the_device_about_one_destination() {
         .all(|a| a.reason.is_some()));
     assert!(run.host_key_first_seen && run.host_key.is_some());
     sidecar.quit().await;
+}
+
+/// A command the switch says nothing to for longer than the login wait is
+/// read whole, by either engine: its own timeout is what bounds it, and the
+/// session is still in step for the command after it. Both engines ask the
+/// switch for the same terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_silent_for_longer_than_the_login_wait_is_read_by_either_engine() {
+    use corelens_collect::rust_session::RustStart;
+    use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
+
+    async fn slow<S: CollectorSession>(conn: &mut S, engine: &str) -> (String, u32, u32) {
+        let (port, tap) = start_tapped().await;
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let spec = serde_json::to_value(
+            &catalogs
+                .iter()
+                .find(|c| c.os == "cisco_ios")
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+        let auth = Auth {
+            username: "reader".into(),
+            password: "correct-horse-fixture".into(),
+            enable: None,
+            private_key: None,
+        };
+        // A login wait half as long as the command stays silent.
+        let login_ms = (SLOW_FOR.as_millis() / 2) as u64;
+        let opened = conn
+            .open(
+                "s",
+                "127.0.0.1",
+                port,
+                "cisco_ios",
+                &auth,
+                &spec,
+                3000,
+                login_ms,
+                None,
+                "ssh",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(opened.status, "ok", "{engine}: {:?}", opened.error);
+        let answered = guarded_run(conn, "s", SLOW_COMMAND, "none", &[], 30_000)
+            .await
+            .unwrap();
+        assert_eq!(answered.status, "ok", "{engine}: {:?}", answered.error);
+        assert!(
+            answered.raw.contains("System Temperature State: GREEN"),
+            "{engine}: {:?}",
+            answered.raw
+        );
+        let next = guarded_run(conn, "s", "show ip arp", "none", &[], 10_000)
+            .await
+            .unwrap();
+        assert_eq!(next.status, "ok", "{engine}: {:?}", next.error);
+        assert!(
+            next.raw.contains("0000.0000.0010"),
+            "{engine}: {:?}",
+            next.raw
+        );
+        let _ = conn.close("s").await;
+        let terminals = tap.terminals();
+        assert_eq!(terminals.len(), 1, "{engine}: {terminals:?}");
+        terminals[0].clone()
+    }
+
+    let mut rust = RustStart::new(repo().join("resources/templates/ntc"))
+        .start()
+        .await
+        .expect("the Rust engine starts");
+    let rust_terminal = slow(&mut rust, "rust").await;
+    rust.quit().await;
+    let Some(location) = dev_sidecar() else {
+        eprintln!("the sidecar's half skipped: no development sidecar");
+        return;
+    };
+    let mut sidecar = Sidecar::spawn(&location)
+        .await
+        .expect("the sidecar starts from the venv");
+    let sidecar_terminal = slow(&mut sidecar, "sidecar").await;
+    sidecar.quit().await;
+    assert_eq!(sidecar_terminal, rust_terminal);
 }

@@ -35,6 +35,7 @@ import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
+import { anySelected } from '../../lib/sameLinks';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
@@ -43,11 +44,15 @@ import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from 
 import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
 import {
+  MAX_EDGES_FOR_JUMPS,
   forgetPath,
   jumpPointsOf,
   rankOf,
   registerPath,
+  subscribeHopLimit,
+  subscribeJumps,
   subscribePaths,
+  subscribeTooManyForHops,
 } from './pathRegistry';
 import { setTraced, tracedEdge } from './traced';
 import { setDots } from './dotStreams';
@@ -306,12 +311,12 @@ function LiveEdgeInner(props: EdgeProps) {
     targetY: rawTargetY,
     sourcePosition: rawSourcePosition,
     targetPosition: rawTargetPosition,
-    selected,
+    selected: ownSelected,
   } = props;
   const data = (props.data ?? {}) as LinkData;
   // The handles a link is edited by show only for one selected by itself.
   const several = useContext(ManyLinksSelected);
-  const alone = Boolean(selected) && !several;
+  const alone = Boolean(ownSelected) && !several;
   // Live while the curve handle is dragged; the store learns the
   // final value on release.
   const [curveDrag, setCurveDrag] = useState<number | null>(null);
@@ -326,13 +331,22 @@ function LiveEdgeInner(props: EdgeProps) {
   const fold = (props.data as { fold?: { count: number; members: string[] } } | undefined)?.fold;
   const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
   const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
+  // The links that are this same cable written again: drawn as this line.
+  const laid = useLinkLayout(id);
+  const same = fold ? undefined : laid?.same;
+  const sameMembers = useMemo(() => (same ? [id, ...same] : undefined), [id, same]);
+  // Each of them is still listed wherever links are, and can be chosen
+  // there: this line is the only place on the page to show that, so it is
+  // drawn selected when any of them is. Its handles stay this link's own.
+  const standsForSelected = useStore((s) => (sameMembers ? anySelected(activePage(s.doc).edges, sameMembers, s.selectedEdgeId) : false));
+  const selected = Boolean(ownSelected) || standsForSelected;
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
     sourceCrowded, targetCrowded, picked, fills, live,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
-    ...(fold ? { members: fold.members } : {}),
+    ...(fold ? { members: fold.members } : sameMembers ? { members: sameMembers } : {}),
   })));
 
   // Where each end meets its device is the page's decision, not this link's:
@@ -359,7 +373,6 @@ function LiveEdgeInner(props: EdgeProps) {
   // layout, which follows a device mid-drag; reading the drag here as well
   // re-rendered a moving link twice a frame.
 
-  const laid = useLinkLayout(id);
   // While an end is actively being dragged (see dragAnchorEnd below), it
   // follows the cursor — sliding round the ring of the device it is over —
   // and the document learns where it landed once, on release.
@@ -832,7 +845,8 @@ function LiveEdgeInner(props: EdgeProps) {
   const hopRadius = Math.max(5, (data.width ?? 2) * 2.6);
   // This link's own crossings, as of the settled register: it re-renders when
   // they change, not whenever some other link's path does.
-  const hops = useSyncExternalStore(hopping ? subscribePaths : noSubscribe, () => (hopping ? jumpPointsOf(id, hopRadius * 2) : NO_HOPS));
+  const hopsChanged = useCallback((told: () => void) => subscribeJumps(id, told), [id]);
+  const hops = useSyncExternalStore(hopping ? hopsChanged : noSubscribe, () => (hopping ? jumpPointsOf(id, hopRadius * 2) : NO_HOPS));
   const drawnPath = useMemo(() => {
     if (wps.length > 0 || wpDrag) return livePath;
     if (hops.length === 0) return edgePath;
@@ -1052,6 +1066,17 @@ function LiveEdgeInner(props: EdgeProps) {
           >
             {t('link.fold', { count: fold.count })}
           </button>
+        )}
+        {sameMembers && (
+          <span
+            className="cv-link-fold is-same nodrag nopan"
+            data-edge={id}
+            data-status={status}
+            title={t('link.same.hint', { count: sameMembers.length })}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY + (data.label ? 16 : 0)}px)` }}
+          >
+            {t('link.fold', { count: sameMembers.length })}
+          </span>
         )}
         {foldOpen && (
           <button
@@ -1347,4 +1372,30 @@ export function EdgeMarkerDefs() {
   );
 }
 
-export const LiveEdge = memo(LiveEdgeInner);
+/**
+ * A link that is the same cable as an earlier one on the page is not drawn:
+ * that one's line stands for both, with a count beside it. The link itself
+ * is kept as it was, in the project and in every list of links.
+ */
+function LiveEdgeOrSame(props: EdgeProps) {
+  const laid = useLinkLayout(props.id);
+  const fold = (props.data as { fold?: unknown } | undefined)?.fold;
+  if (laid?.under && fold === undefined) return null;
+  return <LiveEdgeInner {...props} />;
+}
+
+export const LiveEdge = memo(LiveEdgeOrSame);
+
+// Said in the status line when a page first has more crossings than are
+// drawn with hops; the register says it once for a page. After what the
+// line already says: it comes a moment after a layout, whose own line says
+// how to undo it.
+function sayAfter(said: string): void {
+  const { statusMessage, setStatusMessage } = useStore.getState();
+  setStatusMessage(statusMessage && !statusMessage.includes(said) ? `${statusMessage} ${said}` : said);
+}
+subscribeHopLimit(() => sayAfter(t('canvas.hopsLimited')));
+// And when a page has more links drawn than hops are found for, so that
+// none has any: once for a page, and again as the answer when hops are
+// switched on for it.
+subscribeTooManyForHops(() => sayAfter(t('canvas.hopsOff', { limit: MAX_EDGES_FOR_JUMPS.toLocaleString() })));

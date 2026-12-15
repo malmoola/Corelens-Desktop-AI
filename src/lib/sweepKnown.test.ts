@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   gatewayGuess, gatewayOffer, KnownIndex, knownOnDiagram, machineSubnets, MAX_SWEEP_HOSTS, seedsFromHits, snmpTargets, sweepPatch,
-  snmpSummary, sweptFacts, withSnmp, type SweptHost,
+  snmpSummary, sweptFacts, sweptMaker, withSnmp, type SweptHost,
 } from './sweepKnown';
 import type { SweepSnmpIdentity } from './ipc';
 
@@ -255,6 +255,26 @@ describe('what a host said over SNMP', () => {
     // A host SNMP could not classify claims no class.
     const linux = withSnmp([host()], [said('192.0.2.7', { class: 'unknown', vendor: null, model: null, serial: null })])[0]!;
     expect(sweptFacts(linux)).toEqual({ name: 'LAB-ACCESS-SW' });
+  });
+
+  it('says a virtual router\'s MAC is one, and names no maker from it', () => {
+    // The sweep sends no maker for a virtual router's MAC: its prefix is the
+    // protocol's, registered to whoever keeps the block.
+    const vrrp = host({ mac: '00:00:5e:00:01:0a', vendor: null });
+    expect(sweptMaker(vrrp)).toEqual({ text: 'Virtual router (VRRP group 10)', from: 'virtual' });
+    expect(sweptFacts(vrrp).vendor).toBeUndefined();
+    // A maker a result still carries for such a MAC is the registry's, not the router's.
+    const stale = host({ mac: '00-00-0C-07-AC-05', vendor: 'Cisco Systems' });
+    expect(sweptMaker(stale)).toEqual({ text: 'Virtual router (HSRP group 5)', from: 'virtual' });
+    expect(sweptFacts(stale).vendor).toBeUndefined();
+    // What the router answering there says of itself over SNMP still holds.
+    const asked = withSnmp([host({ ip: '192.0.2.7', mac: '00:00:5e:00:01:0a', vendor: null })], [said('192.0.2.7')])[0]!;
+    expect(sweptMaker(asked)).toEqual({ text: 'Virtual router (VRRP group 10) · Cisco', from: 'virtual' });
+    expect(sweptFacts(asked).vendor).toBe('Cisco');
+    // Any other MAC: the maker its prefix names, then the one SNMP names, then nothing.
+    expect(sweptMaker(host({ mac: '02:5e:00:00:00:01', vendor: 'Example Maker' }))).toEqual({ text: 'Example Maker', from: 'mac' });
+    expect(sweptMaker(withSnmp([host({ ip: '192.0.2.7', mac: '02:5e:00:00:00:01', vendor: null })], [said('192.0.2.7')])[0]!)).toEqual({ text: 'Cisco', from: 'snmp' });
+    expect(sweptMaker(host({ mac: null, vendor: null }))).toBeNull();
   });
 
   it('fills a drawn device\'s gaps and replaces nothing a crawl wrote', () => {

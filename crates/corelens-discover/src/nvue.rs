@@ -901,8 +901,10 @@ pub fn spanning_tree(stp: &str, stp_port: &str) -> Option<StpInstance> {
             for (port, p) in info {
                 inst.ports.push(StpPort {
                     port: port.clone(),
-                    role: role(&text_at(p, &["role"]).unwrap_or_default()),
-                    state: state(&text_at(p, &["state"]).unwrap_or_default()),
+                    role: crate::stp::role_as_printed(&text_at(p, &["role"]).unwrap_or_default()),
+                    state: crate::stp::state_as_printed(
+                        &text_at(p, &["state"]).unwrap_or_default(),
+                    ),
                     cost: text_at(p, &["port-path-cost"]).and_then(|c| c.parse().ok()),
                 });
             }
@@ -938,8 +940,8 @@ pub fn spanning_tree(stp: &str, stp_port: &str) -> Option<StpInstance> {
             }
             for (k, v) in colon_pairs(t) {
                 match (k.as_str(), &mut port) {
-                    ("role", Some(p)) => p.role = role(&v),
-                    ("state", Some(p)) => p.state = state(&v),
+                    ("role", Some(p)) => p.role = crate::stp::role_as_printed(&v),
+                    ("state", Some(p)) => p.state = crate::stp::state_as_printed(&v),
                     ("port-path-cost", Some(p)) => p.cost = v.parse().ok(),
                     ("mode", None) => inst.protocol = Some(v),
                     ("mac-address", None) if block == "bridge" => {
@@ -1012,33 +1014,6 @@ pub fn stp_ports(raw: &str) -> Vec<(String, bool, bool, Option<String>, bool)> {
         }
     }
     out
-}
-
-/// NVUE's roles and states in the four-letter words the classic crawler's
-/// spanning-tree reader prints, so one blocked-port test reads both.
-fn role(r: &str) -> String {
-    match r.to_ascii_lowercase().as_str() {
-        "root" => "Root",
-        "designated" => "Desg",
-        "alternate" => "Altn",
-        "backup" => "Back",
-        "disabled" => "Disa",
-        "master" => "Mstr",
-        _ => r,
-    }
-    .to_string()
-}
-
-fn state(s: &str) -> String {
-    match s.to_ascii_lowercase().as_str() {
-        "forwarding" => "FWD",
-        "discarding" | "blocking" => "BLK",
-        "learning" => "LRN",
-        "listening" => "LIS",
-        "disabled" => "DIS",
-        _ => s,
-    }
-    .to_string()
 }
 
 // ------------------------------------------------------------ routing

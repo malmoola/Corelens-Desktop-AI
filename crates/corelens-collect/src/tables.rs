@@ -18,6 +18,13 @@ pub struct Normalised {
     pub extra: Map<String, Value>,
 }
 
+/// Every column a row of a table can be given: what a store has to keep
+/// for nothing to be lost between a collection and what reads it. A source
+/// name that is no column's is carried in the row's `extra` instead.
+pub fn columns(table: &str) -> Vec<&'static str> {
+    synonyms(table).iter().map(|(column, _)| *column).collect()
+}
+
 /// Each table's columns and the source names that mean them, in order of preference.
 fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
     match table {
@@ -1337,6 +1344,10 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "neighbor_interface",
                 ],
             ),
+            // The switch port's LLDP port ID, where it is a name of its
+            // own: `nbr_port` is the port description, which is free text
+            // on a switch that lets a port be described.
+            ("nbr_port_id", &["nbr_port_id", "neighbor_port_id"]),
             // What the AP's own CDP/LLDP says of its switch — the
             // address and chassis find a switch whose hostname differs.
             (
@@ -1926,6 +1937,43 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
     }
 }
 
+/// An interface's secondary addresses arrive as a list beside its first
+/// address (AOS-CX `show interface` prints `IPv4 address 192.0.2.5/30
+/// secondary` under the first, each with its own length). An address is a
+/// row, so each is a row of its own on that interface, marked secondary.
+fn with_secondary_addresses(row: &Value) -> Vec<Value> {
+    let Some(o) = row.as_object() else {
+        return vec![row.clone()];
+    };
+    let Some((list_key, list)) = o
+        .iter()
+        .find(|(k, v)| canon(k) == "secondary_ip_address" && v.is_array())
+    else {
+        return vec![row.clone()];
+    };
+    let first_key = o
+        .keys()
+        .find(|k| canon(k) == "ip_address")
+        .cloned()
+        .unwrap_or_else(|| "ip_address".to_string());
+    let mut out = vec![row.clone()];
+    for address in list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        let mut another = o.clone();
+        another.remove(list_key);
+        another.insert(first_key.clone(), json!(address));
+        another.insert("secondary".into(), json!(true));
+        out.push(Value::Object(another));
+    }
+    out
+}
+
 /// IOS `show ip interface` names an interface's inbound and outbound
 /// access lists on one row; a binding is one list in one direction, so each
 /// list that is set is a row of its own, and an interface with neither set
@@ -2139,6 +2187,9 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         let rows = if table == "fw_binding" {
             split = rows.iter().flat_map(interface_acl_bindings).collect();
             &split[..]
+        } else if table == "ip_address" {
+            split = rows.iter().flat_map(with_secondary_addresses).collect();
+            &split[..]
         } else {
             rows
         };
@@ -2202,6 +2253,11 @@ pub fn tag_context(kind: &str, name: &str, n: &mut Normalised) {
                 .entry("proto".into())
                 .or_insert_with(|| proto.to_string());
         }
+        return;
+    }
+    // A step asked about one thing the device listed (a NIC): the name is
+    // a word in the command, no context the rows were read inside.
+    if crate::run::is_item_kind(kind) {
         return;
     }
     let routed = n.table == "route"
@@ -2957,6 +3013,30 @@ mod tests {
         assert_eq!(n.columns.get("seq").map(String::as_str), Some("2"));
     }
 
+    /// What an access point's own LLDP says of its switch port: the port
+    /// ID and the description are two columns, and the address the switch
+    /// advertised is a column too.
+    #[test]
+    fn an_access_point_s_switch_port_id_and_address_are_columns() {
+        let n = normalise(
+            "ap",
+            &json!({"ap_name": "AP-SOUTH", "nbr_switch": "SW-C.example.net", "nbr_port": "AP-desk-uplink", "nbr_port_id": "Gi0/8", "nbr_ip": "192.0.2.7", "nbr_chassis": "02:00:00:00:c7:80"}),
+        );
+        assert_eq!(
+            n.columns.get("nbr_port_id").map(String::as_str),
+            Some("Gi0/8")
+        );
+        assert_eq!(
+            n.columns.get("nbr_port").map(String::as_str),
+            Some("AP-desk-uplink")
+        );
+        assert_eq!(
+            n.columns.get("nbr_ip").map(String::as_str),
+            Some("192.0.2.7")
+        );
+        assert!(n.extra.is_empty(), "{:?}", n.extra);
+    }
+
     /// `cisco_asa_show_route`'s own fixture row.
     #[test]
     fn an_asa_route_keeps_its_next_hop_and_interface() {
@@ -3190,6 +3270,22 @@ mod tests {
         let mut vrf = normalise("route", &json!({"network": "0.0.0.0/0", "vrf": "BLUE"}));
         tag_context("vrf", "RED", &mut vrf);
         assert_eq!(vrf.columns.get("vrf").map(String::as_str), Some("BLUE"));
+    }
+
+    /// A step sent once for each NIC a device listed puts the NIC's name
+    /// into the command and enters nothing: its rows are read at the same
+    /// prompt as any other and say no context.
+    #[test]
+    fn a_row_read_for_one_listed_item_says_no_context() {
+        let mut nic = normalise("interface", &json!({"name": "port1", "speed": "1000"}));
+        tag_context("nic", "port1", &mut nic);
+        assert!(!nic.extra.contains_key("_context"), "{:?}", nic.extra);
+        assert!(!nic.columns.contains_key("vrf"));
+        // An AAA server's rows still take the server they were asked about.
+        let mut server = normalise("aaa_server", &json!({"state": "up"}));
+        tag_context("radius_server", "192.0.2.9", &mut server);
+        assert_eq!(server.columns["address"], "192.0.2.9");
+        assert!(!server.extra.contains_key("_context"));
     }
 
     /// PAN-OS says `disabled: yes` of a rule that is off. Stored as

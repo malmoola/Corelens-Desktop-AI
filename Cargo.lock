@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-desktop-ai"
-version = "2.29.0"
+version = "2.30.0"
 dependencies = [
  "arboard",
  "backtrace",
@@ -1443,9 +1443,13 @@ dependencies = [
  "corelens-catalog",
  "corelens-collect",
  "corelens-discover",
+ "corelens-probe",
+ "corelens-sim",
  "regex",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

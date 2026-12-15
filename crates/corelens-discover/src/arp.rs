@@ -35,6 +35,14 @@ pub fn normalise_mac(raw: &str) -> Option<String> {
     (hex.len() == 12 && raw.chars().any(|c| c == ':' || c == '.' || c == '-')).then_some(hex)
 }
 
+/// Whether a MAC is a virtual router's: the address a group of routers
+/// answers on together, which no one box owns and no maker made. Which
+/// addresses those are is [`crate::oui::virtual_router`]'s to say (VRRP,
+/// HSRP and GLBP).
+pub fn is_virtual_router_mac(mac: &str) -> bool {
+    crate::oui::virtual_router(mac).is_some()
+}
+
 /// MAC to address, from `show ip arp`.
 ///
 /// Column order differs between IOS and NX-OS, so each line is read by finding
@@ -148,6 +156,29 @@ fn every_address(out: &str) -> Vec<(String, Vec<Ipv4Addr>)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_virtual_routers_mac_is_known_by_its_block() {
+        for mac in [
+            "00:00:5e:00:01:6b",
+            "0000.5e00.0201",
+            "00-00-0C-07-AC-0A",
+            "00000c9ff00a",
+            "0007.b400.0102",
+        ] {
+            assert!(super::is_virtual_router_mac(mac), "{mac}");
+        }
+        // The same registry block's documentation range, a real interface's
+        // address and a broken value are not.
+        for mac in [
+            "00:00:5e:00:53:22",
+            "02:5e:00:00:00:01",
+            "00:00:0c:11:22:33",
+            "00005e0001",
+        ] {
+            assert!(!super::is_virtual_router_mac(mac), "{mac}");
+        }
+    }
+
     use super::*;
 
     /// Verbatim from a Catalyst 2960CX, trimmed.

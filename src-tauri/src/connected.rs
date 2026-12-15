@@ -539,6 +539,8 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
 
     let mut devices: Vec<Facts> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    // The MACs placed on a wireless network: on no port of the port map.
+    let mut off_ports: BTreeSet<String> = BTreeSet::new();
     let enrich = |mut f: Facts, node: &str, port_key: &str| -> Facts {
         let key = ifname::mac(&f.mac).unwrap_or_else(|| f.mac.to_ascii_lowercase());
         for df in facts_of(node) {
@@ -603,7 +605,7 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
 
     // What was announced over CDP/LLDP and not collected: a phone, an
     // access point, a switch nobody logged into.
-    for link in &graph.links {
+    for link in graph.links.iter().filter(|l| l.kind.is_cable()) {
         for (here, there) in [(&link.a, &link.b), (&link.b, &link.a)] {
             let (Some(h), Some(t)) = (
                 node_of.get(here.node.as_str()),
@@ -659,10 +661,18 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
         if seen.contains(&key) {
             continue;
         }
+        // A wireless client is on a network, named as the controller
+        // wrote it: no port of the device, so it is spelled as given and
+        // takes nothing from a port that happens to be spelled alike.
+        let on_air = e.source == corelens_topology::Sighting::Wireless;
         let f = Facts {
             switch: n.name.clone(),
             switch_address: address_of(n),
-            port: port_text(&e.port),
+            port: if on_air {
+                e.port.trim().to_string()
+            } else {
+                port_text(&e.port)
+            },
             mac: mac_text(&e.mac),
             ip: e.ip.clone(),
             vlan: e.vlan.clone(),
@@ -670,7 +680,15 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
             status: Status::Unknown,
             ..Facts::default()
         };
-        let f = enrich(f, &n.id, &ifname::key(&e.port));
+        let port_key = if on_air {
+            String::new()
+        } else {
+            ifname::key(&e.port)
+        };
+        let f = enrich(f, &n.id, &port_key);
+        if on_air {
+            off_ports.insert(key.clone());
+        }
         seen.insert(key);
         devices.push(f);
     }
@@ -679,6 +697,15 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
     let mut ports: Vec<PortRow> = Vec::new();
     let mut uplinks: BTreeSet<(String, String)> = BTreeSet::new();
     for link in &graph.links {
+        if !link.kind.is_cable() {
+            // The way out is no cable and its far end no neighbour, but
+            // the port a default route leaves by leads to the provider's
+            // router and not to end devices: it is no access port.
+            if let Some(port) = link.a.port.as_deref().filter(|p| !p.trim().is_empty()) {
+                uplinks.insert((link.a.node.clone(), ifname::key(port)));
+            }
+            continue;
+        }
         for (here, there) in [(&link.a, &link.b), (&link.b, &link.a)] {
             let end_system = node_of.get(there.node.as_str()).is_some_and(|t| {
                 t.kind == corelens_topology::NodeKind::Neighbor
@@ -701,6 +728,10 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
     }
     let mut on_port: HashMap<(String, String), usize> = HashMap::new();
     for d in &devices {
+        let mac = ifname::mac(&d.mac).unwrap_or_default();
+        if off_ports.contains(&mac) {
+            continue;
+        }
         *on_port
             .entry((d.switch.clone(), ifname::key(&d.port)))
             .or_default() += 1;
@@ -1524,6 +1555,91 @@ mod tests {
         // The workbook leaves the gone device out of every sheet but Changes.
         let book = workbook(&r, &ConnectedScope::default(), false);
         assert_eq!(&book[..2], b"PK");
+    }
+
+    /// The way out is no connected device and no neighbour, and the port
+    /// a default route leaves by is no access port. A wireless client is
+    /// on its network, spelled as the controller wrote it, and on no port:
+    /// it takes no port's settings and is not counted on one.
+    #[test]
+    fn the_way_out_and_a_wireless_network_are_not_ports_devices_plug_into() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        crate::db::set_setting(&c, DNS_KEY, Some("0")).unwrap();
+        run(&c, "col-1", 1_000, &[("0000.5e00.5301", "Gi1/0/1", "10")]);
+        put(
+            &c,
+            "col-1",
+            "route",
+            &[
+                ("prefix", "0.0.0.0/0"),
+                ("protocol", "static"),
+                ("next_hop", "203.0.113.1"),
+            ],
+        );
+        put(
+            &c,
+            "col-1",
+            "arp",
+            &[
+                ("ip", "203.0.113.1"),
+                ("mac", "0000.5e00.53fe"),
+                ("interface", "GigabitEthernet1/0/3"),
+            ],
+        );
+        for (mac, network) in [
+            ("0000.5e00.5311", "Loopback Cafe"),
+            ("0000.5e00.5312", "gi1/0/4"),
+        ] {
+            put(
+                &c,
+                "col-1",
+                "endpoint",
+                &[
+                    ("mac", mac),
+                    ("switch", "ACC-1"),
+                    ("port", network),
+                    ("seen_via", "wireless"),
+                ],
+            );
+        }
+        let (r, _) = gather(&c, "p1").unwrap();
+        assert!(
+            r.devices.iter().all(|d| {
+                d.facts.ip.as_deref() != Some("203.0.113.1")
+                    && d.facts
+                        .neighbour
+                        .as_ref()
+                        .is_none_or(|n| n.name != "203.0.113.1")
+            }),
+            "the way out is not a connected device: {:#?}",
+            r.devices
+        );
+        let port = |name: &str| {
+            r.ports
+                .iter()
+                .find(|p| p.port == name)
+                .unwrap_or_else(|| panic!("{name} in {:?}", r.ports))
+        };
+        assert!(port("Gi1/0/3").uplink, "it leads to the provider's router");
+        assert!(!port("Gi1/0/1").uplink);
+        assert_eq!(port("Gi1/0/1").devices, 1);
+
+        let by = |m: &str| {
+            r.devices
+                .iter()
+                .find(|d| d.facts.mac == mac_text(m))
+                .unwrap_or_else(|| panic!("{m} in {:?}", r.devices))
+        };
+        let cafe = by("0000.5e00.5311");
+        assert_eq!(cafe.facts.port, "Loopback Cafe");
+        let alike = by("0000.5e00.5312");
+        assert_eq!(alike.facts.port, "gi1/0/4");
+        assert_eq!(
+            alike.facts.port_config, None,
+            "a network spelled like a port takes none of the port's settings"
+        );
+        assert_eq!(port("Gi1/0/4").devices, 0);
     }
 
     #[test]

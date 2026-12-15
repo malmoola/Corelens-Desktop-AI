@@ -9,6 +9,8 @@ import { baselineSummary, baselineVerdicts, judgeBaselinesNow, verdictsFor } fro
 import { useKept } from '../../lib/keptState';
 import { InventorySection } from './InventorySection';
 import { whySays } from '../../lib/evidence';
+import { pluggedInto } from '../../lib/pluggedInto';
+import { incompleteNote } from '../../lib/incomplete';
 import { defaultPort, portForKind } from '../../lib/probePort';
 // The catalogue's `t`, aliased: this file already has a `t` of its own.
 import { t as tr } from '../../i18n';
@@ -1821,7 +1823,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
         <CredentialOverride kind="snmp" device={deviceLabel} credentialId={d.snmpCredentialId}
           onChange={(id) => update(nodeId, { snmpCredentialId: id })} />
       </details>
-      {d.inventory && <InventorySection inventory={d.inventory} uptimeWhy={whySays(d.evidence, 'uptime')} />}
+      {d.inventory && <InventorySection inventory={d.inventory} uptimeWhy={whySays(d.evidence, 'uptime')} readInPart={d.readInPart} />}
       {/* Commands this device gets on top of the Backups tab's global
           list. Only commands that read are ever run; anything else is refused
           before a connection opens. Deliberately no placeholder — nothing
@@ -2066,16 +2068,9 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
       ? tr('inspector.status.notYet')
       // eslint-disable-next-line react-hooks/purity -- elapsed time as of this render; live results re-render it
       : `${shortDuration(Date.now() - lastMs)} ${tr('inspector.status.ago')}${live?.lastSummary ? ` · ${live.lastSummary}` : ''}`;
-  const plugged: string[] = [];
-  for (const page of pages) {
-    const label = new Map(page.nodes.map((n) => [n.id, (n.data as DeviceNodeData).label ?? '']));
-    for (const e of page.edges) {
-      const ld = (e.data ?? {}) as LinkData;
-      if (ld.kind === 'leader') continue;
-      if (e.source === nodeId) plugged.push(`${label.get(e.target) ?? '?'}${ld.targetPortLabel ? ` ${ld.targetPortLabel}` : ''}`);
-      else if (e.target === nodeId) plugged.push(`${label.get(e.source) ?? '?'}${ld.sourcePortLabel ? ` ${ld.sourcePortLabel}` : ''}`);
-    }
-  }
+  // Its cables only: what it manages or is managed by, and its way out, are
+  // not sockets it is plugged into.
+  const plugged = pluggedInto(nodeId, pages);
   const platform = [d.vendor, d.model, d.osVersion].map((v) => v?.trim()).filter(Boolean).join(' · ');
   // The device against its group's golden configurations, as last judged;
   // judged once here when nothing has judged them yet this session.
@@ -2088,7 +2083,12 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
     [tr('inspector.status.address'), primaryAddress(d), true],
     [tr('inspector.status.lastCheck'), lastCheck, false],
     [tr('inspector.status.pluggedInto'), plugged.slice(0, 6).join(' · ') + (plugged.length > 6 ? ` · +${plugged.length - 6}` : ''), false],
+    // Who administers it over the network, where a crawl was told: said
+    // here whether or not a cable between the two is known.
+    ...(d.managedBy ? [[tr('inspector.status.managedBy'), d.managedBy, false] as [string, string, boolean]] : []),
     [tr('inspector.status.seenBy'), d.discoveredVia ?? '', false],
+    // The last run that read it was cut short: its tables are partial.
+    ...(d.readInPart ? [[tr('inspector.status.lastRead'), incompleteNote(d.readInPart), false] as [string, string, boolean]] : []),
     [tr('inspector.status.platform'), platform, false],
     [tr('inspector.status.serial'), d.serial ?? '', true],
     [tr('baselines.inspector'), golden, false],

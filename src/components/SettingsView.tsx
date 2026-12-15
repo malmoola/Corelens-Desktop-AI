@@ -292,8 +292,8 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <AuditSettings where="app" />
       {/* The switch that lets the Rust session engine be used, which
           engine carries each OS's sessions, and the runs that compared the
-          two. Always shown; off, the default, the sidecar carries every
-          session. */}
+          two. Always shown; off, the default, each OS's sessions go
+          through the engine its catalog names. */}
       <SessionEngineSettings />
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}

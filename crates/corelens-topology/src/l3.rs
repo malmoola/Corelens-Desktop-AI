@@ -87,7 +87,7 @@ fn vrf_word(v: Option<&str>) -> String {
     }
 }
 
-pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn shared_subnets(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let dialect = dialects(devices, ids);
     // (node, address) → VRF, from the rows, so one subnet in two
     // VRFs is two subnets.
@@ -357,7 +357,7 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
 /// the device, the kind and the far end, and become one overlay; the
 /// tunnel's own name is kept over its IKE gateway's or peer's, and an end
 /// one row lacks is taken from another.
-pub fn overlays(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn overlays(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     // Which overlays were named by an IKE row, so a tunnel's own name replaces it.
     let mut ike_named: Vec<bool> = vec![false; graph.overlays.len()];
     for d in devices {

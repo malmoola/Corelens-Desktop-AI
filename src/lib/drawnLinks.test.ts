@@ -672,3 +672,25 @@ describe('what is a cable, and what is not', () => {
     expect(got.edges.some((e) => e.id === 'bgp')).toBe(true);
   });
 });
+
+describe('a link that is no cable anything heard', () => {
+  const FW = node('fw', 'FW1', { deviceType: 'firewall' });
+  const FSW = node('fsw', 'FSW-1');
+  const OUT = node('out', '203.0.113.1', { deviceType: 'internet', addresses: [{ id: 'a', label: 'Learned', address: '203.0.113.1', isPrimary: true }] });
+
+  it('is not marked as a drawn link no device reports', () => {
+    const drawn = [link('m', 'fw', 'fsw', { relation: 'managed', linkKind: 'management' }), link('w', 'fw', 'out', { relation: 'wayOut', sourcePortLabel: 'wan1' })];
+    const got = fillDrawnLinks([FW, FSW, OUT], drawn, [reading('fw', []), reading('fsw', [])], id);
+    expect(got).toMatchObject({ met: 0, unmet: 0, unasked: 0 });
+    expect(dataOf(got.edges, 'm').drawnCheck).toBeUndefined();
+    expect(dataOf(got.edges, 'w').drawnCheck).toBeUndefined();
+  });
+
+  it('and the next hop of a default route is not a neighbour a device reports', () => {
+    const wayOut = says('203.0.113.1', 'wan1', '', { remoteInterface: null, discoveredBy: 'defaultRoute', addresses: [{ ip: '203.0.113.1', interface: null, isManagement: false }] });
+    const stranger = says('198.51.100.9', 'wan2', '', { remoteInterface: null, discoveredBy: 'defaultRoute', addresses: [{ ip: '198.51.100.9', interface: null, isManagement: false }] });
+    const got = fillDrawnLinks([FW, OUT], [], [reading('fw', [wayOut, stranger])], id);
+    expect(got).toMatchObject({ added: 0, strangers: 0, unsure: 0 });
+    expect(got.edges).toEqual([]);
+  });
+});

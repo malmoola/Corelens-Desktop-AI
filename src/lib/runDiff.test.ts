@@ -83,6 +83,39 @@ describe('comparing crawls', () => {
   });
 });
 
+describe('a device one of the two crawls read in part', () => {
+  const nb = (n: string, port: string) => ({ deviceId: n, shortName: n, addresses: [], localInterface: port, remoteInterface: null, platform: null, serial: null, capabilities: [], version: null, class: 'switch' as const, discoveredBy: 'cdp' as const, chassisId: null, vendor: null });
+  const route = (prefix: string, hop: string) => ({ family: 4 as const, prefix, code: 'S', protocol: 'static', nextHops: [hop], interface: null, distance: 1, metric: 0 });
+  const whole = dev('CORE', { neighbors: [nb('ACC1', 'Gi0/1')], routes: [route('0.0.0.0/0', '192.0.2.254')] });
+  const cut = dev('CORE', { incomplete: { reason: 'time-limit', notRead: ['routes', 'neighbours'] } });
+
+  it('has lost nothing the later crawl did not read, and says it was read in part', () => {
+    const rows = diffCrawls([whole], [cut]);
+    expect(rows.map((r) => [r.subject, r.change, r.after])).toEqual([
+      ['CORE', 'Read in part', 'Read in part: the time allowed for one device ran out. Not read: routes, neighbours.'],
+    ]);
+  });
+
+  it('has gained nothing the earlier crawl did not read', () => {
+    const rows = diffCrawls([cut], [whole]);
+    expect(rows.map((r) => [r.subject, r.change, r.before])).toEqual([
+      ['CORE', 'Read in part', 'Read in part: the time allowed for one device ran out. Not read: routes, neighbours.'],
+    ]);
+  });
+});
+
+describe('a default route that changed', () => {
+  it('is a route that changed, not a neighbour lost and another gained', () => {
+    const wayOut = (address: string) => ({ deviceId: address, shortName: address, addresses: [{ ip: address, interface: null, isManagement: false }], localInterface: 'wan1', remoteInterface: null, platform: null, serial: null, capabilities: [], version: null, class: 'router' as const, discoveredBy: 'defaultRoute' as const, chassisId: null, vendor: null });
+    const route = (hop: string) => ({ family: 4 as const, prefix: '0.0.0.0/0', code: 'S', protocol: 'static', nextHops: [hop], interface: 'wan1', distance: 10, metric: 0 });
+    const rows = diffCrawls(
+      [dev('FW1', { neighbors: [wayOut('203.0.113.1')], routes: [route('203.0.113.1')] })],
+      [dev('FW1', { neighbors: [wayOut('203.0.113.5')], routes: [route('203.0.113.5')] })],
+    );
+    expect(rows.map((r) => r.change)).toEqual(['Route withdrawn', 'Route added']);
+  });
+});
+
 describe('writing a comparison out', () => {
   const rows = [{ subject: 'CORE|1', change: 'Port went down', before: 'connected', after: '=notconnect', tone: 'worse' as const }];
   it('as Markdown', () => {

@@ -46,6 +46,44 @@ describe('reconciling a crawl with the diagram', () => {
     expect(run(page, [dev('CORE', '192.0.2.1', [], { platform: 'C9300-24T' })])).toEqual([]);
   });
 
+  it('says of a device read in part that it was, and keeps what an earlier run read where this one came back with less', () => {
+    const port = (p: string) => ({ port: p, description: '', status: 'connected', vlan: '1', duplex: '', speed: '', media: '' });
+    const cut = { reason: 'stopped' as const, notRead: ['ports', 'VLANs'] };
+    // New to the page: listed with the note.
+    const fresh = run({ nodes: [], edges: [] }, [dev('CORE', '192.0.2.1', [], { incomplete: cut })]);
+    expect(fresh.map((c) => [c.kind, c.title])).toEqual([['added', 'CORE']]);
+    expect(fresh[0]!.details).toContain('Read in part: the run was stopped. Not read: ports, VLANs.');
+    // Drawn with its ports by an earlier run, cut before its ports this time.
+    const page = first([dev('CORE', '192.0.2.1', [], { ports: [port('Gi0/1'), port('Gi0/2')], uptimeSeconds: 60 })]);
+    const changes = run(page, [dev('CORE', '192.0.2.1', [], { incomplete: cut, uptimeSeconds: 90 })]);
+    expect(changes.map((c) => [c.kind, c.title])).toEqual([['changed', 'CORE']]);
+    expect(changes[0]!.details).toEqual(['Read in part: the run was stopped. Not read: ports, VLANs. What an earlier run read from it is kept and shown.']);
+    const after = applyChanges(page, changes);
+    const data = after.nodes[0]!.data as DeviceNodeData;
+    expect(data.inventory?.ports.map((p) => p.port)).toEqual(['Gi0/1', 'Gi0/2']);
+    expect(data.readInPart).toEqual({ ...cut, keptEarlier: true });
+    // Asked again with nothing new to say: nothing to review.
+    expect(run(after, [dev('CORE', '192.0.2.1', [], { incomplete: cut, uptimeSeconds: 90 })])).toEqual([]);
+    // Read in full again: the note goes, and the review says why.
+    const whole = run(after, [dev('CORE', '192.0.2.1', [], { ports: [port('Gi0/1')], uptimeSeconds: 120 })]);
+    expect(whole[0]!.details).toEqual(['Ports, VLANs, routes and spanning tree read again', 'Read in full this time']);
+    expect((applyChanges(after, whole).nodes[0]!.data as DeviceNodeData).readInPart).toBeUndefined();
+  });
+
+  it('does not offer to remove a link because a device read in part did not report it', () => {
+    const devices = (over: Partial<CrawledDevice> = {}) => [
+      dev('CORE', '192.0.2.1', [nb('ACC', 'Gi1/0/1', 'Gi0/1', '192.0.2.2')], { uptimeSeconds: 60, ...over }),
+      dev('ACC', '192.0.2.2', [nb('CORE', 'Gi0/1', 'Gi1/0/1', '192.0.2.1')], { hops: 1, uptimeSeconds: 60 }),
+    ];
+    const page = first(devices());
+    const silent = (over: Partial<CrawledDevice>) => [
+      dev('CORE', '192.0.2.1', [], { uptimeSeconds: 61, ...over }),
+      dev('ACC', '192.0.2.2', [], { hops: 1, uptimeSeconds: 61 }),
+    ];
+    expect(run(page, silent({})).filter((c) => c.kind === 'removed' && c.subject === 'link')).toHaveLength(1);
+    expect(run(page, silent({ incomplete: { reason: 'time-limit', notRead: ['neighbours'] } })).filter((c) => c.kind === 'removed')).toEqual([]);
+  });
+
   it('proposes, unticked, removing a crawled device inside the run’s subnets that was not found', () => {
     const page = first([dev('CORE', '192.0.2.1'), dev('GONE', '192.0.2.9'), dev('FAR', '198.51.100.9')]);
     const changes = run(page, [dev('CORE', '192.0.2.1')]);
@@ -137,5 +175,65 @@ describe('the location a device reports', () => {
     const twice = { ...topo, locations: [...topo.locations, ...topo.locations] };
     const offered = reconcile({ page, topo: twice, devices, inScope: inside }).filter((c) => c.id.startsWith('location:'));
     expect(offered.map((c) => c.id)).toEqual([`location:${page.nodes[0]!.id}`]);
+  });
+});
+
+describe('what a link added by a crawl is said to be', () => {
+  const managed: Neighbor = { ...nb('FSW-1', '', '', '192.0.2.8'), localInterface: null, remoteInterface: null, discoveredBy: 'fortiLink' };
+  const wayOut: Neighbor = { ...nb('203.0.113.1', 'wan1', '', '203.0.113.1'), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute' };
+
+  it('a cable only where it is one', () => {
+    // Every device is on the page already, so each link is offered by itself.
+    const bare = [dev('FW1', '192.0.2.1', [], { class: 'firewall' }), dev('FSW-1', '192.0.2.8'), dev('SW1', '192.0.2.7'), dev('203.0.113.1', '203.0.113.1')];
+    const page = first(bare);
+    const devices = [
+      dev('FW1', '192.0.2.1', [nb('SW1', 'internal1', 'Gi0/1', '192.0.2.7'), wayOut], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', '192.0.2.8', [], { hops: 1 }),
+      dev('SW1', '192.0.2.7', [], { hops: 1 }),
+    ];
+    const links = run(page, devices).filter((c) => c.subject === 'link');
+    expect(links.map((c) => [c.title, c.details])).toEqual([
+      ['FW1 internal1 – SW1 Gi0/1', ['A cable']],
+      ['FW1 wan1 – 203.0.113.1', ['The way out: the next hop of a default route, not a cable a protocol showed']],
+      ['FW1 – FSW-1', ['Managed over the network; no cable between the two is known']],
+    ]);
+  });
+
+  it('says who manages a device already drawn', () => {
+    const page = first([dev('FW1', '192.0.2.1', [], { class: 'firewall' }), dev('FSW-1', '192.0.2.8')]);
+    const changes = run(page, [dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })]);
+    const fsw = changes.find((c) => c.kind === 'changed' && c.title === 'FSW-1');
+    expect(fsw?.details).toContain('Managed by: FW1');
+  });
+
+  it('offers a management line for removal once a cable between the two is known, and never a managed device as not found', () => {
+    const page = first([dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })]);
+    expect(page.edges.map((e) => (e.data as { relation?: string }).relation)).toEqual(['managed']);
+    // The switch now says which of its ports the firewall is on.
+    const cabled = [
+      dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', '192.0.2.8', [nb('FW1', 'port24', 'internal5', '192.0.2.1')], { hops: 1 }),
+    ];
+    const changes = run(page, cabled);
+    const removal = changes.filter((c) => c.kind === 'removed');
+    expect(removal.map((c) => [c.subject, c.title, c.accept, c.removeEdgeIds])).toEqual([['link', 'FW1 – FSW-1', false, [page.edges[0]!.id]]]);
+    expect(removal[0]!.details).toEqual(['A cable to the managed device is known now, so the page shows how it joins the network; who manages it stays on its Status tab']);
+    // Unchanged, nothing is offered.
+    expect(run(page, [dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 })])).toEqual([]);
+  });
+
+  it('offers a management line for removal once the managed device has a cable to anything', () => {
+    const page = first([dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }), dev('FSW-1', '192.0.2.8', [], { hops: 1 }), dev('SW1', '192.0.2.7', [], { hops: 1 })]);
+    expect(page.edges.map((e) => (e.data as { relation?: string }).relation)).toEqual(['managed']);
+    // Another switch now hears the managed one on a port: the firewall still
+    // names no port for it, and the page shows how it joins the network.
+    const changes = run(page, [
+      dev('FW1', '192.0.2.1', [], { class: 'firewall', managed: [managed] }),
+      dev('FSW-1', '192.0.2.8', [], { hops: 1 }),
+      dev('SW1', '192.0.2.7', [nb('FSW-1', 'Gi0/3', 'port23', '192.0.2.8')], { hops: 1 }),
+    ]);
+    const removal = changes.filter((c) => c.kind === 'removed');
+    expect(removal.map((c) => [c.subject, c.title, c.accept, c.removeEdgeIds])).toEqual([['link', 'FW1 – FSW-1', false, [page.edges[0]!.id]]]);
+    expect(removal[0]!.details).toEqual(['A cable to the managed device is known now, so the page shows how it joins the network; who manages it stays on its Status tab']);
   });
 });

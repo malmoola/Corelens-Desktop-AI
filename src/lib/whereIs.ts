@@ -28,6 +28,7 @@
  */
 import { t } from '../i18n';
 import type { CollectionRunSummary, CrawledDevice, DeviceClassName } from './ipc';
+import { placeOf } from './attached';
 import { macKey } from './topology';
 
 /** Which field a hit matched on, so the result can say why it is there. */
@@ -149,7 +150,9 @@ export function whereIs(query: string, devices: CrawledDevice[]): WhereHit[] {
           port: a.port,
           vlan: a.vlan ?? null,
           portPopulation: a.portPopulation,
-          sharedPort: a.portPopulation > 1,
+          // Only a switch port leads to another switch. An interface or a
+          // wireless network carries a network, however it is counted.
+          sharedPort: a.portPopulation > 1 && placeOf(a, device) === 'port',
           isDevice: false,
           matchedOn: field,
         },

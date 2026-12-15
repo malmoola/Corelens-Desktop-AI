@@ -203,8 +203,11 @@ describe('renderDiagramSvg', () => {
   });
 
   it('gives two links between the same pair their own points and keeps them apart', () => {
-    const twin = (id: string): TopoEdge => ({ ...link, id, data: { ...link.data, pathType: 'straight' } }) as TopoEdge;
-    const svg = render([device('n1', 0, 0), device('n2', 0, 400)], [twin('a'), twin('b')]);
+    // Two cables, each on ports of its own: the same ports twice would be
+    // one cable written twice, which is drawn as one line.
+    const twin = (id: string, port: number): TopoEdge =>
+      ({ ...link, id, data: { ...link.data, pathType: 'straight', sourcePortLabel: `Gi1/0/${port}`, targetPortLabel: `Gi0/${port}` } }) as TopoEdge;
+    const svg = render([device('n1', 0, 0), device('n2', 0, 400)], [twin('a', 1), twin('b', 2)]);
     // Side by side on the facing sides, six either way of the middle — and
     // parallel, so they never touch.
     expect(svg).toContain('M82,96L82,400');
@@ -1114,6 +1117,74 @@ describe('parallel links folded in a picture export', () => {
     const svg = drawWith({ diagnosis }, onPage, on);
     expect(svg).toMatch(/class="cv-diag-linkmark" data-edge="e1"/);
     expect(svg).not.toContain('3 links');
+  });
+});
+
+describe('a cable written into the page several times, in a picture export', () => {
+  const nodes = [device('n1', 0, 0), device('n2', 400, 0)];
+  // The same two ports of the same two devices, five times; one of them
+  // written from the other end.
+  const copy = (id: string): TopoEdge => ({ ...link, id } as TopoEdge);
+  const turned = { ...link, id: 'e4', source: 'n2', target: 'n1', sourceHandle: 'l', targetHandle: 'r', data: { ...link.data!, sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' } } as TopoEdge;
+  const many = [copy('e1'), copy('e2'), copy('e3'), turned, copy('e5')];
+  const draw = (edges: TopoEdge[], over: Record<string, unknown> = {}) =>
+    renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: false, legend: false, nodeStyle: 'card', now: new Date(0), ...over });
+  const lines = (svg: string) => (svg.match(/<path[^>]*stroke-width="2"[^>]*fill="none"|<path[^>]*fill="none"[^>]*stroke-width="2"/g) ?? []).length;
+  const written = (svg: string, text: string) => svg.split(`>${text}<`).length - 1;
+
+  it('draws the one line, with what is written on it once and the count of its links', () => {
+    const once = draw([copy('e1')]);
+    const svg = draw(many);
+    expect(lines(once)).toBe(1);
+    expect(lines(svg)).toBe(1);
+    expect(written(svg, 'Gi1/0/1')).toBe(1);
+    expect(written(svg, 'Gi0/1')).toBe(1);
+    expect(written(svg, 'Uplink')).toBe(1);
+    expect(written(svg, '5 links')).toBe(1);
+    expect(once).not.toContain(' links<');
+  });
+
+  it('writes the count under the link\'s own label, and at its place on a link with none', () => {
+    const at = (svg: string, text: string) =>
+      [...svg.matchAll(/<text[^>]*x="([\d.-]+)"[^>]*y="([\d.-]+)"[^>]*>([^<]*)</g)].find((m) => m[3] === text)?.slice(1, 3).map(Number);
+    const svg = draw(many);
+    const [labelX, labelY] = at(svg, 'Uplink')!;
+    const [countX, countY] = at(svg, '5 links')!;
+    expect(Math.abs(countX! - labelX!)).toBeLessThan(8);
+    expect(countY! - labelY!).toBeGreaterThan(10);
+    expect(countY! - labelY!).toBeLessThan(24);
+    const bare = (e: TopoEdge) => ({ ...e, data: { ...e.data!, label: '' } } as TopoEdge);
+    const [x, y] = at(draw(many.map(bare)), '5 links')!;
+    expect(x).toBeCloseTo(countX!, 0);
+    expect(y!).toBeLessThan(countY!);
+  });
+
+  it('colours the line by the worst of the links it stands for', () => {
+    const svg = draw(many, { linkStatus: (id: string) => (id === 'e3' ? 'down' : 'healthy') });
+    expect(/<path[^>]*stroke="([^"]+)"[^>]*stroke-width="2"/.exec(svg)?.[1]).toBe(STATUS_COLOR_DARK.down);
+  });
+
+  it('lets a link crossing it hop once, and counts its hops once toward the page', () => {
+    const cross = { ...link, id: 'x', source: 'n3', target: 'n4', sourceHandle: 'b', targetHandle: 't', data: { ...link.data!, pathType: 'straight', label: '', sourcePortLabel: '', targetPortLabel: '' } } as TopoEdge;
+    const on = [...nodes, device('n3', 200, -300), device('n4', 200, 300)];
+    const hopped = (svg: string) => (svg.match(/<path d="[^"]*A\d[^"]*"/g) ?? []).length;
+    const one = renderDiagramSvg({ meta, nodes: on, edges: [copy('e1'), cross], nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: false, nodeStyle: 'card', now: new Date(0) });
+    const five = renderDiagramSvg({ meta, nodes: on, edges: [...many, cross], nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: false, nodeStyle: 'card', now: new Date(0) });
+    expect(hopped(one)).toBe(1);
+    expect(hopped(five)).toBe(1);
+  });
+
+  it('draws each of two links between the same devices that name no port', () => {
+    const bare = (id: string) => ({ ...link, id, data: { ...link.data!, sourcePortLabel: '', targetPortLabel: '', label: '' } } as TopoEdge);
+    const svg = draw([bare('e1'), bare('e2')]);
+    expect(lines(svg)).toBe(2);
+    expect(svg).not.toContain(' links<');
+  });
+
+  it('draws the fold when the page folds parallel links, with every link counted', () => {
+    const svg = draw(many, { foldParallel: true });
+    expect(lines(svg)).toBe(1);
+    expect(written(svg, '5 links')).toBe(1);
   });
 });
 

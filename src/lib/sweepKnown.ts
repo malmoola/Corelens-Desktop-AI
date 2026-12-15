@@ -16,6 +16,7 @@
 import type { DeviceNodeData } from '../types/domain';
 import type { DeviceClassName, SweepSnmpIdentity, SweepSnmpResult } from './ipc';
 import { t } from '../i18n';
+import { virtualRouterOf } from './attached';
 import { findDrawnNode } from './topology';
 
 type DrawnNodes = Parameters<typeof findDrawnNode>[0];
@@ -49,7 +50,8 @@ export function sweptFacts(host: SweptHost): {
 } {
   const s = host.snmp ?? null;
   const name = text(host.hostname) ?? text(s?.name);
-  const vendor = text(host.vendor) ?? text(s?.vendor);
+  // A virtual router's MAC names no maker: its prefix is the protocol's.
+  const vendor = (virtualRouterOf(host.mac) ? undefined : text(host.vendor)) ?? text(s?.vendor);
   const serial = text(host.serial) ?? text(s?.serial);
   const model = text(s?.model);
   const klass = s?.class && s.class !== 'unknown' ? s.class : undefined;
@@ -60,6 +62,26 @@ export function sweptFacts(host: SweptHost): {
     ...(model ? { model } : {}),
     ...(klass ? { klass } : {}),
   };
+}
+
+/**
+ * What the sweep's table says of who made a host, and where that is from:
+ * the maker its MAC's prefix is registered to, else the one its SNMP
+ * `sysObjectID` names. A virtual router's MAC is said to be one, with its
+ * protocol and group, as the crawl's results say it: the prefix belongs to
+ * the protocol and to no maker. What the router answering there said of
+ * itself over SNMP is added after it.
+ */
+export function sweptMaker(host: Pick<SweptHost, 'mac' | 'vendor' | 'snmp'>): { text: string; from: 'virtual' | 'mac' | 'snmp' } | null {
+  const said = text(host.snmp?.vendor);
+  const virtual = virtualRouterOf(host.mac);
+  if (virtual) {
+    const what = t('topology.attached.virtualRouter', virtual);
+    return { text: said ? `${what} · ${said}` : what, from: 'virtual' };
+  }
+  const registered = text(host.vendor);
+  if (registered) return { text: registered, from: 'mac' };
+  return said ? { text: said, from: 'snmp' } : null;
 }
 
 /** The ticked rows' addresses, each once, in the table's order: the hosts

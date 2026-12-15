@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 
-import { ipc, type SessionEngineSwitch } from './ipc';
+import { ipc, type OsEngine, type SessionEngineSwitch } from './ipc';
 
 /**
- * The switch that lets the Rust session engine be chosen per OS and
- * compared on a run: "Let me use the Rust session engine" in Settings →
- * Session engines, or the start-up variable CORELENS_SESSION_ENGINE. Off,
- * the default, the Python sidecar carries every session and the Collect
- * form offers no comparison. Every view that shows something of it hears
- * a change made in Settings at once.
+ * The switch that lets the session engine be chosen per OS and the two
+ * engines compared on a run: "Let me use the Rust session engine" in
+ * Settings → Session engines, or the start-up variable
+ * CORELENS_SESSION_ENGINE. Off, the default, each OS's sessions go through
+ * the engine its catalog names (the Rust session engine for every OS as
+ * shipped), a choice made in Settings is not applied and the Collect form
+ * offers no comparison. Every view that shows something of it hears a
+ * change made in Settings at once.
  */
 const OFF: SessionEngineSwitch = { on: false, setting: false, variable: null };
 let current: SessionEngineSwitch = OFF;
@@ -34,4 +36,46 @@ export function useSessionEngineSwitchState(): SessionEngineSwitch {
 /** Whether the switch is on, in Settings or by the start-up variable. */
 export function useSessionEngineSwitch(): boolean {
   return useSessionEngineSwitchState().on;
+}
+
+/** Which engines a collection's sessions go through, over every OS. */
+export type EnginesInUse = {
+  /** At least one OS is on the Rust session engine. */
+  anyRust: boolean;
+  /** Every OS is, so nothing goes through the Python sidecar. */
+  everyRust: boolean;
+};
+
+const NO_ENGINES: EnginesInUse = { anyRust: false, everyRust: false };
+let inUse: EnginesInUse = NO_ENGINES;
+
+/** What the backend's list of each OS and its engine comes to. An empty
+ *  list is no answer and says nothing is on the Rust engine. */
+export function enginesInUse(rows: readonly Pick<OsEngine, 'engine'>[]): EnginesInUse {
+  return {
+    anyRust: rows.some((r) => r.engine === 'rust'),
+    everyRust: rows.length > 0 && rows.every((r) => r.engine === 'rust'),
+  };
+}
+
+/**
+ * The engines in use as the backend has each OS now: its catalog's, or a
+ * person's choice where the switch applies one. Asked when a view shows it
+ * and again when the switch (`switchOn`) changes, since that decides
+ * whether Settings' choices count. Until the backend has answered, and if
+ * it cannot, the last answer stands.
+ */
+export function useEnginesInUse(switchOn: boolean): EnginesInUse {
+  const [state, setState] = useState<EnginesInUse>(inUse);
+  useEffect(() => {
+    let gone = false;
+    void ipc.sessionEngines()
+      .then((rows) => {
+        inUse = enginesInUse(rows);
+        if (!gone) setState(inUse);
+      })
+      .catch(() => {});
+    return () => { gone = true; };
+  }, [switchOn]);
+  return state;
 }

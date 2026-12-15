@@ -1,0 +1,4 @@
+The following NICs are available:
+	a
+	internal1
+	wan1

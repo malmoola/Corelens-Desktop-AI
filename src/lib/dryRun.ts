@@ -8,7 +8,9 @@
  * saved credentials each address would be tried with and in what order, the
  * limits, and the commands a device would be asked. What only the network can
  * answer — which names resolve, which addresses in a range listen, who the
- * neighbours are — it says it does not know.
+ * neighbours are — it says it does not know. Nor does it know which login a
+ * device accepted on an earlier run, which a run offers first: the order it
+ * lists is the one for a device met for the first time, and it says so.
  *
  * Under the collector it says what the collector would do: a range swept
  * whole for the login port, each seed's logins in the order the collector
@@ -17,6 +19,7 @@
  */
 import type { BindingInput } from './credentialBindings';
 import type { CrawlInput } from './ipc';
+import { isPublicRange } from './subnetReach';
 import { t } from '../i18n';
 
 export type DrySeed =
@@ -29,8 +32,13 @@ export interface DryRunPlan {
   seeds: DrySeed[];
   limits: string[];
   commands: string[];
+  /** What a UniFi switch is asked instead, which has none of `commands`.
+   *  The classic crawler's own list; absent under the collector. */
+  unifiCommands?: string[];
   /** Said in place of the commands when they are not known before the run. */
   commandsNote?: string;
+  /** What the logins listed per seed cannot know. */
+  loginsNote: string;
   /** Worked out for the collector rather than the classic crawler. */
   collector?: true;
   snmp: string;
@@ -150,6 +158,10 @@ export function dryRun(
     hopThrough?: boolean;
     /** The collector has one saved SNMP login for a device that refuses SSH. */
     snmpSaved?: boolean;
+    /** Every session of a collector run goes through the Rust session
+     *  engine, so the sidecar's limit on how many at once does not apply.
+     *  Left out, which engines are in use is not known. */
+    everyRust?: boolean;
   },
   label: (id: string) => string,
   runLogin: string,
@@ -159,6 +171,21 @@ export function dryRun(
   const bindings = input.bindings ?? [];
   const collector = input.engine === 'collector';
   const more = input.moreLogins ?? [];
+  // A public range among the limits is permission to log in to neighbours
+  // there, and even then not to the provider's router a default route
+  // names: said in so many words, since the list otherwise reads as a
+  // boundary like any other.
+  // What only answered a scan of such a range is another matter: the
+  // collector lists it and logs in to nothing there, the classic crawler
+  // logs in to whatever answers its scan.
+  const open = input.subnets.filter(isPublicRange);
+  const publicRanges = open.length
+    ? [
+        t('dryRun.publicRanges', { count: open.length, ranges: open.join(', ') }),
+        t(collector ? 'dryRun.collectorPublicScan' : 'dryRun.classicPublicScan', { count: open.length, ranges: open.join(', ') }),
+      ]
+    : [];
+  const loginsNote = t('dryRun.rememberedLogin');
   const seeds: DrySeed[] = [];
   for (const raw of input.seed.split(/[\s,;]+/)) {
     const seed = raw.trim();
@@ -232,7 +259,9 @@ export function dryRun(
       input.subnets.length
         ? t(input.followAnywhere ? 'dryRun.collectorInsideAnywhere' : 'dryRun.collectorInside', { subnets: subnetList })
         : t('dryRun.collectorNoLimit'),
-      atOnce > COLLECTOR_AT_ONCE_SIDECAR ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
+      ...publicRanges,
+      // The sidecar's limit holds only while a session goes through it.
+      atOnce > COLLECTOR_AT_ONCE_SIDECAR && !input.everyRust ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
       ...(input.secondFactor ? [t('dryRun.collectorPush')] : []),
       t('dryRun.collectorGiveUp', { minutes: Math.round(secs / 60), count: retries }),
       input.transport === 'telnet'
@@ -244,7 +273,7 @@ export function dryRun(
       t('dryRun.collectorRemembered'),
     ];
     const snmp = t(input.snmpSaved ? 'dryRun.collectorSnmp' : 'dryRun.collectorNoSnmp');
-    return { seeds, limits, commands: [], commandsNote: t('dryRun.collectorCommands'), snmp, collector: true };
+    return { seeds, limits, commands: [], commandsNote: t('dryRun.collectorCommands'), loginsNote, snmp, collector: true };
   }
 
   const limits = [
@@ -253,9 +282,10 @@ export function dryRun(
       ? input.followAnywhere
         ? `Inside ${input.subnets.join(', ')}, and any neighbour of a ticked kind on a private address beyond them — Discover everything is on`
         : `Only inside ${input.subnets.join(', ')} — a neighbour outside is drawn from what its neighbour said and never logged in to`
-      : 'No subnet limit — a crawl can follow a link out of the estate',
+      : t('dryRun.classicNoLimit'),
+    ...publicRanges,
     `${input.concurrency ?? 4} at once${input.secondFactor ? ', logging in one at a time for the push factor' : ''}`,
-    `Give up on a device after ${Math.round((input.perHostTimeoutSecs ?? 300) / 60)} min; retry one that does not answer ${input.retries ?? 1} time${(input.retries ?? 1) === 1 ? '' : 's'}`,
+    t('dryRun.classicGiveUp', { minutes: Math.round((input.perHostTimeoutSecs ?? 300) / 60), count: input.retries ?? 1 }),
     `${input.transport === 'telnet' ? 'Telnet' : input.transport === 'sshThenTelnet' ? 'SSH, then telnet' : 'SSH'} on port ${input.port}`,
   ];
 
@@ -275,9 +305,21 @@ export function dryRun(
     ...(d.vlans ? ['show vlan brief', 'show interfaces trunk', 'show interfaces status'] : []),
   ];
 
+  // A UniFi switch answers none of those. It is recognised by the first of
+  // these and asked the rest; its ports and VLANs are one more command, sent
+  // with the VLANs as on every other family. The crawler's own constants,
+  // which a test holds this list to.
+  const unifiCommands = [
+    'mca-cli-op info',
+    'mca-dump',
+    'swctrl lldp show',
+    'swctrl mac show',
+    ...(d.vlans ? ['grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg'] : []),
+  ];
+
   const snmp = input.snmpCount
-    ? `SNMP, ${input.snmpCount} credential${input.snmpCount === 1 ? '' : 's'}, for a device that refuses SSH`
+    ? t('dryRun.classicSnmp', { count: input.snmpCount })
     : 'No SNMP: a device that refuses SSH is reported as failed';
 
-  return { seeds, limits, commands, snmp };
+  return { seeds, limits, commands, unifiCommands, loginsNote, snmp };
 }

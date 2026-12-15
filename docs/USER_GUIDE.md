@@ -320,9 +320,17 @@ after that is pinned: the next Arrange by layer leaves it where you put it and
 gathers what hangs off it underneath; **Unpin moved devices** on the Arrange
 menu releases them. **Lay out radially**, on the Arrange menu, puts the device
 fewest links from everything — usually the core — in the middle with the rest
-in rings. Right-click the canvas for **Lay out as a mesh**, which lets links
+in rings. A level of more than 64 devices fills several rings, one outside
+the next, with what hangs off one device kept near it, so a crowded level
+does not become one very wide circle round an empty middle; a level of 64
+or fewer is one ring. Right-click the canvas for **Lay out as a mesh**, which lets links
 pull and devices push, and **Lay out on a grid**, which puts each device's
-hosts in a block under it, for an MDF or IDF drawing. **Layered (ELK)**, on
+hosts in a block under it, for an MDF or IDF drawing. Each of these three
+refits the sheet to the drawing. Asked for again on a page nothing has
+touched since, the same layout leaves every device where it is and the
+status line says the page is already laid out that way; move, add, remove,
+lock or relink a device and the next press lays the page out afresh.
+**Layered (ELK)**, on
 the Arrange menu and the canvas's right-click menu, keeps the same tiers but
 lets the Eclipse Layout Kernel order each tier so that fewer links cross: it
 suits a meshed estate, dual-homed access switches and core and distribution
@@ -765,7 +773,30 @@ not change the line itself: the line's style is kept for status.
 
 Where two links cross, one hops over the other so you can tell which cable goes
 where — whatever path type either uses (smooth step, step, straight or bezier),
-on the canvas and in exports alike.
+on the canvas and in exports alike. On a large diagram the hops are drawn
+shortly after a layout, an undo or a re-route rather than with it: the
+crossings are found once for all the links and the links redrawn a few
+dozen at a time, each keeping the hops it had until its new ones are known.
+
+**How many hops are drawn.** A link is drawn with at most 200 hops; past
+that its remaining crossings are plain. A page is drawn with at most 24,000:
+over that, whole links give up their hops, the ones with the most crossings
+first, so a link has all its hops or none, and the status line says once for
+the page: *This page has more crossings than are drawn with hops: the links
+with the most cross the others plainly.* Exports hold to the same limit. A
+page with more than 1,200 links drawn has no hops at all, and says so.
+Lines that run along one another do not hop over each other.
+
+**A cable written several times.** A port holds one cable, so two or more
+links of the same kind and path type between the same two devices that name
+the same port at each end are one cable written into the page more than
+once. They are drawn as one line
+with a chip that reads **N links**, in the colour of the worst of them, on
+the canvas and in exports, and every layout counts them once. Each link is
+still in the project: clicking the line selects the first, and deleting it
+leaves the line standing for one fewer. Links that name no port at either
+end are never merged this way, and nor is one whose end or route you placed
+by hand.
 
 Select a link and a handle appears at each end, on the ring. Drag one and the
 end slides round the ring under the pointer — easing onto the top, the sides
@@ -1000,14 +1031,37 @@ everything** to map an estate instead: every neighbour of a kind ticked
 under Log in to is then followed wherever its private address is, and the
 subnets you list only add public ranges the crawl may enter. With no
 subnets listed the crawl has no boundary either way, and the dry run says
-so. With either engine the **Log in to** chips decide what is logged into —
+so. A public address is never logged in to unless a subnet you list names
+it or it is one of the seeds, so a public range in the list is permission
+rather than a boundary; its row says so, and so does the dry run. The
+permission is for a neighbour there. Under the collector, an address there
+that only answered a scan of the range (its **Scan** box) is listed as not
+visited and is not logged in to: name it as a seed, singly or inside a
+range, to collect it. The classic crawler logs in to whatever answers its
+scan, on a public range as on a private one. (With no
+subnets listed at all, the classic crawler alone still follows a CDP or
+LLDP neighbour of a ticked kind onto a public address: list the estate's
+subnets, or use the collector, where that matters.) Even inside a listed
+public range, the next hop of a default route on a public address is not
+followed. It is the provider's router: drawn as the way out, and logged in
+to only when it is itself a seed. **Fill from this project** therefore puts
+only the project's private subnets in the list and names the public ranges
+it left out; type one in if the crawl should go there. With either engine
+the **Log in to** chips decide what is logged into —
 a neighbour of a kind not ticked is drawn from what its neighbour said
-and never connected to — **Reach devices over** can fall back to telnet
-when SSH does not answer (never after a rejected password), and where a
-device refuses the login, every other login saved in this project is tried
-in turn, then the **second login** typed for the run. **At once**, **Give
-up after**, **Retries** and **Also read from each device** are the classic
-crawler's; with the collector a line says so.
+and never connected to — and **Reach devices over** can fall back to
+telnet only where nothing answered on the SSH port. Once a device's SSH
+server has answered, no login of that run goes to it over telnet, whether
+its password was rejected, its login ran out of time or the two agreed on
+no algorithm, and its log says so. Where a device refuses the login, every
+other login saved in this project is tried in turn, then the **second
+login** typed for the run. A refused password is submitted once, and the
+saved login a device accepted is offered to it first on the next run, after
+a login saved for the device itself; a login typed for one run is never
+remembered (see *Every saved login is tried*).
+**At once**, **Give up after** and **Retries** apply to both engines;
+**Also read from each device** is the classic crawler's, and with the
+collector a line says so.
 
 **Discover devices has two engines.** The default, **Corelens collector**,
 recognises each device, sends it only its own OS's read-only commands from the
@@ -1022,15 +1076,61 @@ XML API only read-only show commands, and only those its SSH session gave
 nothing for; its key travels in a request header, never in the address. Its
 result fills the same table and review
 below. **Classic crawler** is the older engine, kept while the collector meets
-the rest of your estate; the rest of this section describes it. The controls
-it alone reads — At once, Give up after, Retries, Also read from each device —
-carry a *Classic crawler* tag when the collector is chosen; Telnet, the second
-login and the device classes work with either engine. Under **Advanced**, three
-short lists say what both engines use, what only the collector uses and what
-only the classic crawler uses, the engine chosen marked. The collector works on
-four devices at once, so its push-factor tick stays off: for devices behind Duo
-or another push factor, choose the classic crawler, which logs in one at a
-time when that is ticked.
+the rest of your estate; the rest of this section describes it. The control
+it alone reads, Also read from each device, carries a *Classic crawler* tag
+when the collector is chosen; Telnet, the second login, the device classes,
+At once, Give up after, Retries and the push-factor tick work with either
+engine. Under **Advanced**, three short lists say what both engines use,
+what only the collector uses and what only the classic crawler uses, the
+engine chosen marked. For devices behind Duo or another push factor, tick
+the push-factor box: either engine then logs in to one device at a time.
+
+**Where a login is sent, and where it is not.** A crawl dials nothing it
+has no reason to. Both engines hold to the rules below; where one is the
+collector's alone, it says so:
+
+- **One session per device.** The collector takes two addresses that one
+  MAC answers for (in a collected device's ARP table, or in this computer's
+  own for a scan's answers) as one device. It logs in on one of them; the
+  other waits while that session is open and is then dropped, with a line
+  among the addresses not visited (*another address of* that device) where
+  only the MAC said so. The shared MAC of a VRRP, HSRP or GLBP group ties
+  nothing together. If the first address never answered, the other is
+  still tried.
+- **A scan's answers are judged before they are dialled.** Under the
+  collector, an address that answered a range among the seeds or a
+  subnet's **Scan** box, and that a collected device says is its own, or
+  describes as a kind not ticked under **Log in to** (an access point its
+  controller manages, a computer or a printer in a firewall's device
+  list), is listed as not visited and left alone. A seed named singly is
+  always logged in to.
+- **A scan of a public range names nobody.** Under the collector, a public
+  address that only answered the scan of a listed subnet is listed as not
+  visited, with that reason, and no login is offered to it. A login goes to
+  a public address only where you named it as a seed, singly or inside a
+  range, or where a collected device names it as its neighbour inside a
+  public range you listed. Private answers are collected as before. The
+  classic crawler makes no such difference: it logs in to every address
+  that answers its scan.
+- **A followed neighbour is tried once.** A neighbour the collector follows
+  for the first time gets one connection attempt, however many
+  **Retries** the run has: it may be an address that was never there to
+  answer. Seeds, a scan's answers and devices an earlier collection
+  reached keep the retries. The classic crawler does the same for an
+  address only a route named.
+- **The way out is not logged in to.** The next hop of a default route on
+  a public address is the provider's router. It is drawn as the way out,
+  never followed and never offered a login, whatever the subnets say,
+  unless you name it as a seed.
+- **The SNMP login stays inside.** A community travels in clear text, so
+  the SNMP login is never sent to a public address the run only followed
+  or scanned, nor to a scan's answer that nothing read says is a network
+  device. A seed is always tried. The run's log says whether SNMP was
+  tried and, if not, why.
+- **Telnet never follows an SSH server that answered**, as above, and **a
+  refused password is submitted once**: it is not sent a second time as
+  the answer to a keyboard prompt unless the device asks for one after
+  the password.
 
 **Reach devices by hopping through the ones that found them.** Tick this on
 the Discover form and either engine, instead of opening an SSH session
@@ -1060,6 +1160,13 @@ NVUE's own views instead. An Aruba CX on AOS-CX 10.16 or later, whose
 routes in every VRF, its addresses and LAGs from `show interface`, its
 VLANs and its ARP table across VRFs.
 
+**A UniFi switch.** Both engines read a UniFi switch over SSH in its own
+words, all read-only: `mca-cli-op info` and `mca-dump` for its name, model,
+firmware, serial, address and gateway, `swctrl lldp show` for its
+neighbours by port, and `swctrl mac show` for the devices on ports with no
+neighbour. Neither sends it the commands written for another maker's CLI.
+The collector also reads its PoE and its port and VLAN settings.
+
 **Discover devices** logs into switches and routers and reads what they know:
 CDP and LLDP neighbours, MAC address tables, port channels, whether the box is
 a stack or a chassis pair, and where it sends traffic it has no other route
@@ -1078,8 +1185,18 @@ any other device's. A few limits come from the devices themselves:
 - A FortiSwitch's SNMP MAC table isn't in the standard format, so it gives
   neighbours but no attached hosts over SNMP.
 - A switch that advertises no LLDP, such as a UniFi, can't have its uplink
-  told apart from an access port. Tick **single port only** when choosing
-  attached devices to leave out crowded ports like that.
+  told apart from an access port. Tick **Only ports with one device on
+  them** when choosing attached devices to leave out crowded ports like
+  that.
+
+**Only ports with one device on them** is about switch ports. What a
+firewall or a router lists on an interface, and the clients of a wireless
+network, are on no switch port: they are listed whether it is ticked or not,
+and no unmanaged switch is ever inferred from them. Each one drawn says what
+it was seen as: *Seen on a switch port*, *Seen on a firewall interface*,
+*Seen on a routed interface*, *A client of a wireless network* or *A client
+of an access point*. A wireless client whose controller names its access
+point hangs off that access point when the diagram has it.
 
 A host two switches both learned is drawn once, on the switch nearest where
 the crawl started.
@@ -1087,9 +1204,34 @@ the crawl started.
 It also visits each device's **default gateway**, even when no switch lists
 it as a neighbour. A firewall at the edge usually doesn't speak CDP or LLDP,
 so without this the device at the top of the diagram would be the one never
-tried. The gateway is tried like everything else: SSH first, then each SNMP
-credential in turn. It is skipped if it falls outside the subnets you
-allowed, is in an excluded subnet, or is beyond the hop limit.
+tried. A gateway on a private address is tried once: one connection
+attempt and, where nothing answers at all, one SNMP login rather than each
+in turn. It is skipped if it falls outside the subnets you allowed, is in
+an excluded subnet, or is beyond the hop limit. A gateway on a public
+address is the provider's router and is not tried at all unless it is a
+seed: see *The way out is not logged in to* above.
+
+**Two things it draws are not cables.** The next hop of a device's default
+route that nothing could log in to is its **way out**: it is listed unticked
+as *The way out*, and when you tick it, it is drawn as a cloud above the
+device with an arrow pointing at it and a carrier-circuit line. A switch or
+an access point a firewall or a controller administers over the network
+always says so on its Status tab, under **Managed by**, under either
+engine and whether or not a cable to it is known. Where no cable reaches
+it from anything on the page, it is also joined to its controller by a thin
+dashed **Managed** line in the look of a management link, so it does not
+stand alone; hosts hanging off it are not such a cable. Neither counts as a
+cable: not in the findings, not when a crawl is compared with the diagram,
+and not under *Plugged into*. Once a cable to the managed device is known,
+from its controller or from any other device, the review offers the Managed
+line for removal.
+**Infrastructure only** never ticks the way out, though it is classed a
+router: it is a provider's address, not a device to log in to. Tick it by
+hand, or with **Select all**. The collector hands both over the same way,
+and its own view under **Advanced** lists them apart from the links, under
+**Ways out** and **Managed with no port named**, and counts neither as a
+link. Its CSV gives each a row of a kind of its own (`default_route`,
+`managed_fortilink`, `managed_controller`), and its Markdown a section.
 
 **They meet.** A device found both ways is one device: the sweep records the
 MAC it read, the crawl matches the MAC a switch learned on a port, and the
@@ -1251,7 +1393,20 @@ checks from a device — a device that refuses the chosen login is offered
 every other SSH login saved in this project, in turn, before it is given up
 on. Only a refused login moves on to the next: a device that does not answer,
 or whose host key has changed, is reported at once rather than tried once per
-login. Each login offered is listed under **Where they were used**.
+login. A refused password is submitted once. The saved login a device
+accepted is remembered for this project, by its vault reference and never
+its username or password, under the device's address and the name it gave
+itself. The next time, under either engine, that device is offered it
+first, after a login saved for the device itself (a saved-login rule that
+names the device) and ahead of the subnet and vendor rules and the run's
+own logins, so a device is not shown a run of wrong passwords on every
+crawl. Where one device is asked by itself (**Get device info** and the
+like) the login chosen for the job is tried first and the remembered one
+next. If the device refuses the remembered login,
+the usual order follows, and the login it accepts instead is the one
+remembered from then on. A login typed for one run has no vault reference
+and is never remembered. Each login offered is listed under **Where they
+were used**.
 
 **Starting too often.** A crawl, sweep, backup or validation started many times
 within a minute is refused with how long to wait. A person never meets this; it
@@ -1263,22 +1418,37 @@ stops a fault from scanning a network in a loop.
 ranges up to a /20, separated by commas. Both engines first check a range on
 the login port and log in only to the addresses that answer. The collector
 checks every address of a range you named, whatever the subnet limit says,
-and collects what answers in the range's place; a larger range refuses the run,
-so split it or tick its subnet's **Scan** box instead. The collector works on
-as many devices at once as **At once** says. **From CSV…** adds the address
-column of a spreadsheet.
+and collects what answers after the seeds you named singly and what they
+lead to, so that what those devices own and describe is known first; a
+larger range refuses the run, so split it or tick its subnet's **Scan** box
+instead. The collector works on as many devices at once as **At once**
+says. **From CSV…** adds the address column of a spreadsheet.
 
-**How it runs** — the classic crawler's controls; with the collector only the
-hop limit, the subnets and the logins named above apply, and the header counts
-the devices as it goes, naming the last command each answered. **At once** sets how many devices are worked on together,
+**How it runs.** Both engines take these; under the collector the header
+counts the devices as it goes, naming the last command each answered. **At once** sets how many devices are worked on together,
 **Give up after** how long one device may take, and **Retries** how often a device
-that did not answer is tried again — a refused login is never retried. **Stop**
+that did not answer is tried again — a refused login is never retried, and a
+neighbour the collector follows for the first time, like an address only a
+route named under the classic crawler, is tried once. **Stop**
 stops at once. **Devices this run** shows every device live: queued, probing,
 authenticating, waiting for a push approval, collecting, done, or failed and why.
 
 **What is read.** **Also read from each device** chooses ports and VLANs, spanning
 tree and the routing table, and whether to look up names in reverse DNS. What was
 read appears in the device's inspector under **From the last crawl**.
+
+**Read in part.** A device that was being read when you pressed **Stop**, or
+that ran out of the time **Give up after** allows one device, is kept with
+what had been read by then. The list of what was found says so under how the
+device answered: *Read in part: the run was stopped*, or *the time allowed
+for one device ran out*, and what was not read. The review says it again, and
+on the diagram the device's **Status** tab shows it as **Last read**, as
+does **From the last crawl**. Nothing is concluded from what such a device
+did not say: no one-way link, no orphan, no trunk left unidentified, no
+drawn link offered for removal, and no neighbour or route called lost when
+two crawls are compared. Where an earlier run read a table this one came
+back without, the earlier reading is kept and shown with its own date. A
+run that reads the device in full takes the note away.
 
 **Which login where.** The discovery form offers the project's saved login as a
 tick box, named, and **off until you tick it** — a crawl logs into a whole
@@ -1550,16 +1720,46 @@ outright. The project file never holds the password, which is why it can be
 handed to somebody else.
 
 **Before and after.** **Dry run** shows what a run would do — seeds, logins,
-limits, commands — without sending anything. Under the collector it lists each
-seed's logins in the order the collector offers them and says that the commands
+limits, commands — without sending anything. It names each public range
+among the subnets, says that the way out is still not followed there and
+what a scan of such a range leads to under the engine chosen,
+says where the SNMP login is not sent, and which addresses are tried once.
+The logins it lists for a seed are in the order for a device met for the
+first time: it does not know which login a device accepted on an earlier
+run, which is offered first (see *Every saved login is tried*), and says
+so under the seeds. For the classic crawler it lists the commands most
+devices are asked and, apart, the ones a UniFi switch is asked instead.
+Under the collector it lists each
+seed's logins in the order the collector offers them, says that a range is
+collected after the seeds named singly, mentions the limit of 8 at once only
+while a kind of device goes through the Python collector, and says that the commands
 are each device's catalog's, known only once the device is recognised; its
 **Preview the plan** logs in to each seed, recognises it and asks what it can do,
 sends nothing else, and keeps the plan as a run under Advanced. **Profile** saves the whole form
 under a name (never a password) to use again.
 
+**Collect again.** Under Advanced, choose an earlier collection run and
+press **Collect again**: what that run was pointed at (its devices, limits,
+subnets and saved logins) is sent once more, and when the new run ends the
+two are compared. With a saved login and private subnets only, one press
+does it. Where the run's login was typed at the time, or its subnets
+include a public range, nothing is sent yet: the form holds what the run
+was pointed at, names the range and says that a neighbour there is logged
+in to only because it is listed and that an address that only answered a
+scan of it is not. **Start collection** then collects it as it
+was; **Leave it out** drops the public range first, and the run is then
+compared only with a run of those same limits.
+
 **What it found.** **Findings** lists loops nothing blocks, duplicate MACs,
 one-way links, drawn links nobody reported, spanning-tree-blocked links, up trunks
-with nothing identified on them, and devices linked to nothing. Each device gets a
+with nothing identified on them, and devices linked to nothing. A trunk the
+default route leaves by is still listed, and the finding says so: the next
+hop is an address beyond the port, not what the port is plugged into. An
+up trunk with one host alone on it is not listed: the switch's own
+forwarding table says what is there. One with several addresses learned on
+it is, and the finding says how many. A switch that calls every one of its
+ports a trunk (a UniFi switch under its default port profile does) is
+listed only for the ports with such a crowd. Each device gets a
 role — core, distribution, access, edge, firewall — with the reasons in its
 **Role** field. On a page with Physical and Logical views, cables go on Physical
 and layer-3 hops (dashed **L3** links) on Logical.
@@ -1567,6 +1767,20 @@ and layer-3 hops (dashed **L3** links) on Logical.
 **Review before it lands.** **Add … to diagram** lists every change first: new and
 changed devices ticked, moved and missing ones not. Only what you tick is applied,
 as one undo step.
+
+**A page drawn several times by an earlier version.** In earlier versions
+a crawl drawn onto a page again could leave copies behind: the same
+**Unmanaged switch** stacked once per draw on one spot, each copy cabled to
+the switch above and to every host behind the port, and now and then the
+same discovered link written again between the same two devices. A draw no
+longer makes them, and the next result you apply to such a page folds the
+ones that are there, in the same undo step: one copy of each such switch is
+kept (the one you changed, if you changed one, otherwise the oldest), the
+links of the others are moved to it, and links that say exactly the same
+thing twice are reduced to the oldest. The status line says how many copies
+and links went. Only what discovery made and nobody touched is folded: a
+copy you renamed, annotated or put a check on stays, and so does a link you
+drew, restyled, bent or put a check on. One **Undo** brings everything back.
 
 ## What is plugged into the switches
 
@@ -2361,9 +2575,22 @@ otherwise.
   the Corelens collector, and the Collect form under it) and is never kept;
   with the Rust engine, the first identification of each device goes
   through it too.
-- On, the Discover form offers **Older SSH algorithms for these devices
-  only** whenever the collector is chosen. Only devices whose kind is on
-  the Rust session engine use it; the Python collector ignores it.
+- With the Corelens collector chosen, the Discover form offers **Offer the
+  older SSH algorithms at once to these devices**, whichever engine carries
+  a session; the switch does not have to be on. Both engines treat the
+  older algorithms (SHA-1 key exchange, CBC ciphers, SHA-1 MACs) alike:
+  every device is offered the newer ones first, and one that agrees on none
+  of them is connected to once more with the older ones offered after
+  them. Its log says so, and names what the device offers and what was
+  agreed. An address named in the field is offered the older ones on its
+  first connection, which saves that refused connection. Tick **Never
+  connect a second time with the older SSH algorithms** under it and a
+  device that is not named is left at the refusal: it is listed as not
+  reached and its log says why. The tick is off by default and is
+  remembered with the rest of the scan. Both hold for the Collect form
+  under Advanced as well. The classic crawler reads neither: it offers
+  every device the older algorithms after the newer ones on its first
+  connection.
 - **Compare period** lists, per kind of device, the runs that compared the
   two engines. It stays readable, with **Export** and **Clear**, whether the
   switch is on or off.
@@ -3013,6 +3240,17 @@ an email…** and **Save as…** show the report as it will be passed on;
 **Delete** removes it, and **Not now** puts the banner away. A report holds
 the version, edition and system, where the error happened, the call stack
 and the last lines of the log, with secrets removed and quoted text left out.
+
+**A page that started again.** The page inside the window can stop and be
+started again; macOS does so when the process that draws it ends. Corelens
+then comes back in the project that was open, as it was last saved, and the
+status line says so. Work from after that save is offered back by the
+banner at the top. What the page had running is stopped and counted in the
+same line: monitoring, a crawl, collection or backup in progress, and
+terminal sessions. An arrangement is kept for recovery before it is drawn,
+so one the window did not survive drawing is offered back the same way. If
+something outside every panel fails to draw, the window says so in place of
+an empty window, with **Try again** and **Reload the window**.
 
 **A problem report.** **Make a problem report…** in Help does the same for
 no crash: the version, edition and system, the names of this computer's

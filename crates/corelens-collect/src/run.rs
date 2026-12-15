@@ -2,8 +2,9 @@
 //! run light-first, every command optional → close. Contexts (VDOM, ASA
 //! context, vsys) are entered and left around the steps that need them;
 //! VRFs found on the way expand the `foreach vrf` steps in a second pass,
-//! and the RADIUS and TACACS+ servers the configuration names expand the
-//! steps that ask about each server.
+//! the RADIUS and TACACS+ servers the configuration names expand the
+//! steps that ask about each server, and what the device itself listed in
+//! one reply (its NICs) expands the steps asked once for each name.
 //! A raw configuration is scrubbed here, before it can reach anything.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -287,24 +288,20 @@ async fn open_each_way<S: CollectorSession>(
             .via
             .get(1)
             .map_or(target.host.as_str(), |v| v.host.as_str());
-        let through = gated(
-            &options.login_gate,
-            conn.open(
-                session,
-                &target.host,
-                target.port,
-                os,
-                auth,
-                spec,
-                options.connect_ms,
-                options.auth_ms,
-                known,
-                ssh_word(first, options, run),
-                &target.via,
-            ),
+        let through = open_over_ssh(
+            conn,
+            session,
+            target,
+            os,
+            auth,
+            spec,
+            options,
+            known,
+            &target.via,
+            first,
+            run,
         )
         .await?;
-        note_algorithms(&through, first, run);
         if through.status != "ok" {
             run.log.push(format!(
                 "the jump server did not reach {} ({}); it was not tried directly",
@@ -326,24 +323,20 @@ async fn open_each_way<S: CollectorSession>(
             .join(" → ");
         run.log
             .push(format!("reaching {} through {path}", target.host));
-        let through = gated(
-            &options.login_gate,
-            conn.open(
-                session,
-                &target.host,
-                target.port,
-                os,
-                auth,
-                spec,
-                options.connect_ms,
-                options.auth_ms,
-                None,
-                ssh_word(&target.via[0].host, options, run),
-                &target.via,
-            ),
+        let through = open_over_ssh(
+            conn,
+            session,
+            target,
+            os,
+            auth,
+            spec,
+            options,
+            None,
+            &target.via,
+            &target.via[0].host,
+            run,
         )
         .await?;
-        note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
         }
@@ -380,38 +373,28 @@ async fn open_each_way<S: CollectorSession>(
         )
         .await;
     }
-    let first = gated(
-        &options.login_gate,
-        conn.open(
-            session,
-            &target.host,
-            target.port,
-            os,
-            auth,
-            spec,
-            options.connect_ms,
-            options.auth_ms,
-            known,
-            ssh_word(&target.host, options, run),
-            &[],
-        ),
+    let first = open_over_ssh(
+        conn,
+        session,
+        target,
+        os,
+        auth,
+        spec,
+        options,
+        known,
+        &[],
+        &target.host,
+        run,
     )
     .await?;
-    note_algorithms(&first, &target.host, run);
     // An SSH server that answered and agreed on no algorithm is not a
     // device without SSH: the login is not sent over telnet in its place.
-    if target.transport == Transport::SshThenTelnet
-        && first
-            .extra
-            .get("ssh_no_common_algorithm")
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
-        let older = if options.legacy_ssh.contains(&target.host) {
+    if target.transport == Transport::SshThenTelnet && agreed_on_nothing(&first) {
+        let older = if options.legacy_ssh.contains(&target.host) || !options.forbid_older_ssh {
             String::new()
         } else {
             format!(
-                "; its address in \"{}\" may reach it",
+                "; with its address under \"{}\" it may be reached",
                 crate::rust_session::OLDER_SSH_SETTING
             )
         };
@@ -419,6 +402,25 @@ async fn open_each_way<S: CollectorSession>(
             "SSH on {} agreed on no algorithm, so telnet was not tried{older}",
             target.host
         ));
+        return Ok(first);
+    }
+    // Nor is one that answered and then stopped the session for any other
+    // reason: a login not completed in time, a channel never granted. The
+    // device speaks SSH, and its login is not sent in clear text because
+    // of what went wrong after it answered.
+    if target.transport == Transport::SshThenTelnet
+        && first.status != "ok"
+        && first.extra.get("ssh_answered").and_then(Value::as_bool) == Some(true)
+    {
+        // A refused login and a changed host key never went on to telnet;
+        // only a session that would have is said to have stopped here.
+        if matches!(first.status.as_str(), "timeout" | "error") {
+            run.log.push(format!(
+                "SSH on {} answered, so telnet was not tried ({})",
+                target.host,
+                first.error.clone().unwrap_or_else(|| first.status.clone()),
+            ));
+        }
         return Ok(first);
     }
     if target.transport == Transport::SshThenTelnet
@@ -464,18 +466,268 @@ async fn gated<T>(
     open.await
 }
 
-/// The SSH a session to `host` opens with: `ssh_legacy`, with the older
-/// algorithms offered after the modern ones, only where the person allowed
-/// them for this device (`RunOptions::legacy_ssh`), and the log says so;
-/// `ssh` everywhere else. Never chosen because a device would not agree.
-fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
+/// Whether an open ended with an SSH server that agreed on none of the
+/// algorithms offered.
+fn agreed_on_nothing(opened: &Reply) -> bool {
+    opened
+        .extra
+        .get("ssh_no_common_algorithm")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// One session opened over SSH from here: to the target, or to `first`,
+/// the first device on the way to it (`via`). The newer algorithms are
+/// offered; a device that agrees on none of them is connected to once
+/// more with the older ones offered after them, unless the run forbids
+/// that (`RunOptions::forbid_older_ssh`), so a device that agrees on
+/// something newer is never offered an older one. A device named in
+/// `RunOptions::legacy_ssh` is offered them at once. The log says which
+/// happened, what the device offers and what was agreed.
+#[allow(clippy::too_many_arguments)] // one open, every part of it
+async fn open_over_ssh<S: CollectorSession>(
+    conn: &mut S,
+    session: &str,
+    target: &Target,
+    os: &str,
+    auth: &Auth,
+    spec: &Value,
+    options: &RunOptions,
+    known: Option<&str>,
+    via: &[ViaHop],
+    first: &str,
+    run: &mut DeviceRun,
+) -> Result<Reply, SidecarError> {
+    let word = ssh_word(first, target.port, options, run);
+    let opened = gated(
+        &options.login_gate,
+        conn.open(
+            session,
+            &target.host,
+            target.port,
+            os,
+            auth,
+            spec,
+            options.connect_ms,
+            options.auth_ms,
+            known,
+            word,
+            via,
+        ),
+    )
+    .await?;
+    if word != "ssh" || !agreed_on_nothing(&opened) {
+        note_algorithms(&opened, first, run);
+        return Ok(opened);
+    }
+    let offers = opened
+        .extra
+        .get("ssh_device_offers")
+        .and_then(Value::as_str)
+        .map(|o| format!(" ({o})"))
+        .unwrap_or_default();
+    if options.forbid_older_ssh {
+        run.log.push(format!(
+            "{first} agreed on none of the newer SSH algorithms{offers}; the older ones are not allowed in this run, so it was not connected to again"
+        ));
+        return Ok(opened);
+    }
+    run.log.push(format!(
+        "{first} agreed on none of the newer SSH algorithms{offers}; connecting again with the older ones offered after them"
+    ));
+    let mut again = gated(
+        &options.login_gate,
+        conn.open(
+            session,
+            &target.host,
+            target.port,
+            os,
+            auth,
+            spec,
+            options.connect_ms,
+            options.auth_ms,
+            known,
+            "ssh_legacy",
+            via,
+        ),
+    )
+    .await?;
+    // The first connection showed an SSH server there. A second one that
+    // failed before its own key exchange does not make it a device without
+    // SSH, and its login is never sent to telnet for it.
+    again
+        .extra
+        .entry("ssh_answered".to_string())
+        .or_insert(Value::Bool(true));
+    note_algorithms(&again, first, run);
+    // What it took to get past the algorithms is known for the device's
+    // other sessions, of this run and of the next.
+    if !agreed_on_nothing(&again) {
+        options.older_ssh_needed.learned(first, target.port);
+    }
+    Ok(again)
+}
+
+/// The SSH a session to `host` opens with first: `ssh_legacy`, with the
+/// older algorithms offered after the newer ones, where the person named
+/// this device for them (`RunOptions::legacy_ssh`) or where it is known to
+/// agree on none of the newer ones (`RunOptions::older_ssh_needed`), and
+/// the log says which; `ssh`, the newer ones alone, everywhere else. A
+/// run that forbids the older algorithms opens with the newer ones
+/// whatever is known of the device, and what was known is dropped.
+fn ssh_word(host: &str, port: u16, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
     if options.legacy_ssh.contains(host) {
         run.log.push(format!(
-            "older SSH algorithms offered to {host}, as allowed for it"
+            "older SSH algorithms offered to {host} at once: its address is listed for them"
         ));
-        "ssh_legacy"
-    } else {
-        "ssh"
+        return "ssh_legacy";
+    }
+    if options.forbid_older_ssh {
+        if options.older_ssh_needed.forget(host, port) {
+            run.log.push(format!(
+                "{host} needed the older SSH algorithms on an earlier run; they are not allowed in this run, so it is connected to with the newer ones alone and that is no longer remembered"
+            ));
+        }
+        return "ssh";
+    }
+    match options.older_ssh_needed.of(host, port) {
+        Some(found) => {
+            run.log.push(format!(
+                "older SSH algorithms offered to {host} at once: it agreed on none of the newer ones {}",
+                match found {
+                    OlderSshFound::ThisRun => "earlier in this run",
+                    OlderSshFound::EarlierRun => "on an earlier run",
+                }
+            ));
+            "ssh_legacy"
+        }
+        None => "ssh",
+    }
+}
+
+/// When a device was found to agree on none of the newer SSH algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderSshFound {
+    /// By a session of this run.
+    ThisRun,
+    /// By a run before this one, which the caller kept.
+    EarlierRun,
+}
+
+/// Since when each device, by address and port, is known to need them.
+type OlderSshHosts = BTreeMap<(String, Option<u16>), OlderSshFound>;
+
+/// The devices, by address, known to agree on none of the newer SSH
+/// algorithms: each was refused once, connected to again with the older
+/// ones offered after the newer, and got further. One for a whole run, so
+/// that a device is refused once and not once for each of its sessions
+/// (the session that identifies it, the catalog's own, one for each login
+/// tried); and filled from what earlier runs learned, so that the next
+/// run is not refused at all. The older algorithms still come after the
+/// newer ones: a device that has since learned newer ones agrees on those.
+///
+/// What a run learns and what it drops is the caller's to keep
+/// (`take_change`). Names of hosts only.
+#[derive(Clone, Default)]
+pub struct OlderSshNeeded {
+    /// By address and port. What an earlier run learned has no port: it
+    /// was kept by address alone, and holds for the device at any.
+    hosts: Arc<std::sync::Mutex<OlderSshHosts>>,
+    /// What this run changed: a host, and whether it needs them (learned)
+    /// or is no longer known to (dropped by a run that forbids them).
+    changed: Arc<std::sync::Mutex<BTreeMap<String, bool>>>,
+}
+
+impl std::fmt::Debug for OlderSshNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let known = self.hosts.lock().map(|h| h.len()).unwrap_or(0);
+        write!(f, "OlderSshNeeded({known} hosts)")
+    }
+}
+
+impl OlderSshNeeded {
+    /// What earlier runs learned, by address.
+    pub fn from_earlier_runs(hosts: impl IntoIterator<Item = String>) -> Self {
+        let known = OlderSshNeeded::default();
+        if let Ok(mut h) = known.hosts.lock() {
+            h.extend(
+                hosts
+                    .into_iter()
+                    .map(|host| ((Self::key(&host), None), OlderSshFound::EarlierRun)),
+            );
+        }
+        known
+    }
+
+    /// A host as it is kept: without regard to case, as the login a host
+    /// accepted is.
+    fn key(host: &str) -> String {
+        corelens_discover::ssh::login_memory_key(host)
+    }
+
+    /// Whether the device at `host` and `port` is known to need the older
+    /// algorithms, and since when. Another port of the same address is
+    /// another SSH server, and what this run learned of one says nothing
+    /// of the other.
+    pub fn of(&self, host: &str, port: u16) -> Option<OlderSshFound> {
+        let hosts = self.hosts.lock().ok()?;
+        let host = Self::key(host);
+        hosts
+            .get(&(host.clone(), Some(port)))
+            .or_else(|| hosts.get(&(host, None)))
+            .copied()
+    }
+
+    /// The device at `host` and `port` agreed on none of the newer
+    /// algorithms and got further with the older ones offered.
+    fn learned(&self, host: &str, port: u16) {
+        let host = Self::key(host);
+        let new = self
+            .hosts
+            .lock()
+            .map(|mut h| {
+                let kept = h.contains_key(&(host.clone(), None));
+                h.insert((host.clone(), Some(port)), OlderSshFound::ThisRun)
+                    .is_none()
+                    && !kept
+            })
+            .unwrap_or(false);
+        if new {
+            if let Ok(mut c) = self.changed.lock() {
+                c.insert(host, true);
+            }
+        }
+    }
+
+    /// Drops what is known of the device at `host` and `port`: it is to be
+    /// connected to with the newer algorithms alone. True when something
+    /// was known.
+    fn forget(&self, host: &str, port: u16) -> bool {
+        let host = Self::key(host);
+        let known = self
+            .hosts
+            .lock()
+            .map(|mut h| {
+                let here = h.remove(&(host.clone(), Some(port))).is_some();
+                let kept = h.remove(&(host.clone(), None)).is_some();
+                here || kept
+            })
+            .unwrap_or(false);
+        if known {
+            if let Ok(mut c) = self.changed.lock() {
+                c.insert(host, false);
+            }
+        }
+        known
+    }
+
+    /// What the run has changed of `host` since this was last asked, for
+    /// the caller to keep: `true` where it was found to need the older
+    /// algorithms, `false` where that is no longer to be remembered. Given
+    /// once; asked host by host, so that a run with several devices under
+    /// way keeps each one's with that device.
+    pub fn take_change(&self, host: &str) -> Option<bool> {
+        self.changed.lock().ok()?.remove(&Self::key(host))
     }
 }
 
@@ -525,9 +777,20 @@ pub struct RunOptions {
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
     pub api: BTreeSet<String>,
-    /// The devices, by address, a person allowed the older SSH algorithms
-    /// for: offered to them after the modern ones, and to no other.
+    /// The devices, by address, a person named for the older SSH
+    /// algorithms: offered to them after the newer ones on the first
+    /// connection, whatever `forbid_older_ssh` says.
     pub legacy_ssh: BTreeSet<String>,
+    /// Never connect a second time with the older SSH algorithms to a
+    /// device that agreed on none of the newer ones: it is then not
+    /// reached, and the log says why. Off, such a device is connected to
+    /// once more with the older ones offered after the newer.
+    pub forbid_older_ssh: bool,
+    /// The devices known to agree on none of the newer SSH algorithms,
+    /// from earlier runs and from this one's sessions so far: each opens
+    /// with the older ones offered after the newer at once, unless
+    /// `forbid_older_ssh`. Shared by every device of a run.
+    pub older_ssh_needed: OlderSshNeeded,
     /// Shared by every device of a run whose logins wait on a person (a
     /// push factor such as Duo): each session's login holds it from the
     /// moment it dials until the session is open or refused, so only one
@@ -547,6 +810,9 @@ pub struct RunOptions {
     /// How the login port is dialled before a device's first session: a
     /// TCP connection, closed at once, outside tests.
     pub dial: Dialer,
+    /// The run keeps its replies as a capture. A command whose parser has
+    /// met no capture yet then says its reply is in this one.
+    pub keeps_capture: bool,
 }
 
 /// Dials `host:port` within `timeout` and says whether it answered.
@@ -602,10 +868,13 @@ impl Default for RunOptions {
             remembered_os: BTreeMap::new(),
             api: BTreeSet::new(),
             legacy_ssh: BTreeSet::new(),
+            forbid_older_ssh: false,
+            older_ssh_needed: OlderSshNeeded::default(),
             login_gate: None,
             device_budget: None,
             retries: 0,
             dial: dial_tcp(),
+            keeps_capture: false,
         }
     }
 }
@@ -621,7 +890,10 @@ pub struct CommandOutcome {
     /// What the other parser made of the same reply, when shadow mode is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
-    /// Which parser produced `rows`: `sidecar` or `rust`.
+    /// Which engine answered: the one that carried the command and read
+    /// its reply (`sidecar` or `rust`), `rust` too where the sidecar only
+    /// carried it and the rows were read in Rust; `snmp` or `api` for a
+    /// reply that came that way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     /// When the reply arrived, in milliseconds since the Unix epoch; 0 for
@@ -737,7 +1009,8 @@ pub(crate) fn settle_with(
     if let Some(name) = step.parser.strip_prefix("reader:") {
         if outcome.status == "ok" || outcome.status == "parse_error" {
             match crate::readers::read(name, &outcome.raw) {
-                Ok(rows) => {
+                Ok(mut rows) => {
+                    name_listed_rows(step, &mut rows);
                     outcome.rows = rows;
                     outcome.status = "ok".into();
                     outcome.error = None;
@@ -861,6 +1134,14 @@ impl From<Reply> for CommandOutcome {
             .extra
             .get("stall")
             .and_then(|s| serde_json::from_value(s.clone()).ok());
+        // The engine that carried the command says so; a reply that does
+        // not is the sidecar's.
+        let engine = r
+            .extra
+            .get("engine")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| Some("sidecar".into()));
         CommandOutcome {
             status: r.status,
             rows: r.rows,
@@ -868,7 +1149,7 @@ impl From<Reply> for CommandOutcome {
             duration_ms: r.duration_ms,
             error: r.error,
             shadow: None,
-            engine: Some("sidecar".into()),
+            engine,
             finished_ms: now_ms(),
             stall,
         }
@@ -983,6 +1264,11 @@ pub struct DeviceRun {
     /// it then, under the jump server's own address.
     pub jump_host_key: Option<String>,
     pub jump_host_key_first_seen: bool,
+    /// A session was opened with the login: the device accepted it,
+    /// whatever became of the run afterwards. For the caller that offered
+    /// the login, and no part of what a run is kept as.
+    #[serde(skip)]
+    pub logged_in: bool,
 }
 
 /// Progress, for a screen that watches the run.
@@ -1065,6 +1351,95 @@ pub const SERVER_KINDS: [(&str, &str); 2] =
 /// context the session enters, only a word put into the command.
 pub fn is_server_kind(kind: &str) -> bool {
     SERVER_KINDS.iter().any(|(k, _)| *k == kind)
+}
+
+/// Whether `kind` is a `foreach` over things the device listed itself in
+/// the reply to another command (the catalog's `names_from`).
+pub fn is_listed_kind(kind: &str) -> bool {
+    corelens_catalog::LISTED_KINDS.contains(&kind)
+}
+
+/// Whether `kind` is a `foreach` that only puts a word into the command
+/// (an AAA server, a listed name) rather than a context the session
+/// enters or a VRF the rows belong to.
+pub fn is_item_kind(kind: &str) -> bool {
+    is_server_kind(kind) || is_listed_kind(kind)
+}
+
+/// The most names of one kind a device's list is asked about one by one.
+/// A list longer than this is cut here and the log says so, so that no
+/// reply can make a run send commands without end.
+pub const MAX_LISTED: usize = 64;
+
+/// Whether a name a device listed can be put into a command as one word:
+/// letters, digits, and the marks an interface name carries. Anything
+/// else, a space or a `;` or a pipe among them, is never sent.
+fn sendable_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':'))
+}
+
+/// What the device listed for each `foreach` kind the catalog fills from a
+/// reply (`names_from`): the `name` of every row of the answered step the
+/// command names, in the device's order and once each, with the count of
+/// names left out because the list was longer than [`MAX_LISTED`]. Only
+/// the step asked as written is read, never one asked for each of
+/// something.
+pub fn listed_found(
+    catalog: &Catalog,
+    results: &[StepResult],
+) -> BTreeMap<String, (Vec<String>, usize)> {
+    let mut found: BTreeMap<String, (Vec<String>, usize)> = BTreeMap::new();
+    for c in &catalog.commands {
+        let (Some(kind), Some(from)) = (c.foreach.as_deref(), c.names_from.as_deref()) else {
+            continue;
+        };
+        if !is_listed_kind(kind) {
+            continue;
+        }
+        let (names, left_out) = found.entry(kind.to_string()).or_default();
+        for r in results {
+            if r.step.id != from || r.step.context.is_some() || r.outcome.status != "ok" {
+                continue;
+            }
+            for row in crate::tables::rows_of(&r.step.parser, &r.outcome) {
+                let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
+                if !sendable_name(name) || names.iter().any(|n| n == name) {
+                    continue;
+                }
+                if names.len() < MAX_LISTED {
+                    names.push(name.to_string());
+                } else {
+                    *left_out += 1;
+                }
+            }
+        }
+    }
+    found.retain(|_, (names, _)| !names.is_empty());
+    found
+}
+
+/// A row read by a step asked once for one listed name is that thing's:
+/// where the reply does not name it (a NIC's own page does not), the row
+/// takes the name the step was asked with.
+fn name_listed_rows(step: &Step, rows: &mut [Value]) {
+    let Some((kind, name)) = &step.context else {
+        return;
+    };
+    if !is_listed_kind(kind) {
+        return;
+    }
+    for row in rows {
+        if let Some(o) = row.as_object_mut() {
+            o.entry("name")
+                .or_insert_with(|| Value::String(name.clone()));
+        }
+    }
 }
 
 /// Whether a server's address or name, read from the device's own
@@ -1360,6 +1735,7 @@ async fn collect_device_as<S: CollectorSession>(
         }
         return run;
     }
+    run.logged_in = true;
     note_host_key(&mut run, target, &opened);
     run.prompt = opened
         .extra
@@ -1478,7 +1854,9 @@ async fn collect_device_as<S: CollectorSession>(
                 return run;
             }
         };
-        let flags_set = if outcome.status == "ok" {
+        // The flags are read from the reply's own text, which a reply no
+        // parser could make rows of still holds whole.
+        let flags_set = if matches!(outcome.status.as_str(), "ok" | "parse_error") {
             apply_probe(catalog, &probe.id, &outcome.raw, &mut facts)
         } else {
             vec![]
@@ -1496,7 +1874,7 @@ async fn collect_device_as<S: CollectorSession>(
     // Which of the device's commands its API answers instead.
     facts.api = options.api.clone();
 
-    // 4. Plan and run; a second pass for the VRFs and AAA servers the first pass found.
+    // 4. Plan and run; a second pass for the VRFs, AAA servers and listed names the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();
     // Whether the session has been opened again after a command timed out.
     let mut reopened = false;
@@ -1630,6 +2008,19 @@ async fn collect_device_as<S: CollectorSession>(
                 learned = true;
             }
         }
+        for (kind, (names, left_out)) in listed_found(catalog, &run.results) {
+            if facts.contexts.get(&kind) != Some(&names) {
+                run.log
+                    .push(format!("{kind} names listed: {}", names.join(", ")));
+                if left_out > 0 {
+                    run.log.push(format!(
+                        "the device listed {left_out} more {kind} names than the {MAX_LISTED} that are asked about one by one; those were left out"
+                    ));
+                }
+                facts.contexts.insert(kind, names);
+                learned = true;
+            }
+        }
         if !learned {
             break;
         }
@@ -1714,7 +2105,7 @@ async fn wait_for_the_port(
             if target.transport == Transport::SshThenTelnet {
                 return Ok(());
             }
-            run.log.push("no login was sent to it".into());
+            run.log.push("no login was sent to it on that port".into());
             return Err("timeout".into());
         }
         attempt += 1;
@@ -1772,6 +2163,17 @@ fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::
     }
 }
 
+/// What the log says of a reply whose parser has met no capture yet: a
+/// run that keeps its replies holds the capture that can verify it, and
+/// does not ask for one to be kept.
+fn answered_unverified(cmd: &str, keeps_capture: bool) -> String {
+    if keeps_capture {
+        format!("{cmd}: answered; its reply is in this run's capture, which is what can verify its parser")
+    } else {
+        format!("{cmd}: answered; unverified until a capture is kept")
+    }
+}
+
 fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
@@ -1811,6 +2213,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
         run.log.push(opened.error.unwrap_or_default());
         return Err(opened.status);
     }
+    run.logged_in = true;
     note_host_key(run, target, &opened);
     run.prompt = opened
         .extra
@@ -1870,7 +2273,7 @@ async fn run_steps<S: CollectorSession>(
         // Where this step runs: a named VDOM/context/vsys, the global scope, or the system prompt.
         let wanted: Option<String> = match (&step.context, &step.scope) {
             (Some((kind, name)), _)
-                if kind != "vrf" && kind != "instance" && !is_server_kind(kind) =>
+                if kind != "vrf" && kind != "instance" && !is_item_kind(kind) =>
             {
                 Some(name.clone())
             }
@@ -1903,12 +2306,20 @@ async fn run_steps<S: CollectorSession>(
             }
             current = wanted;
         }
-        // Refused last time on this host — not asked, and said so.
-        if options
-            .known_unsupported
-            .get(&run.host)
-            .map(|s| s.contains(&step.id))
-            .unwrap_or(false)
+        // Refused last time on this host: not asked, and said so. A step
+        // asked once for each name the device listed is refused by name:
+        // one name's refusal is not the others', and the device offered
+        // every one of them itself, so those are asked.
+        let per_listed_name = step
+            .context
+            .as_ref()
+            .is_some_and(|(kind, _)| is_listed_kind(kind));
+        if !per_listed_name
+            && options
+                .known_unsupported
+                .get(&run.host)
+                .map(|s| s.contains(&step.id))
+                .unwrap_or(false)
         {
             ran.insert(step_key(step));
             run.log.push(format!(
@@ -2010,10 +2421,8 @@ async fn run_steps<S: CollectorSession>(
             outcome.raw = scrub(&outcome.raw);
         }
         if step.verified == Verified::Unverified && outcome.status == "ok" {
-            run.log.push(format!(
-                "{}: answered; unverified until a capture is kept",
-                step.cmd
-            ));
+            run.log
+                .push(answered_unverified(&step.cmd, options.keeps_capture));
         }
         ran.insert(step_key(step));
         let sr = StepResult {
@@ -2034,6 +2443,88 @@ async fn run_steps<S: CollectorSession>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What a device listed is asked about only by names that are one
+    /// plain word, once each, from the command the catalog names and no
+    /// other, and no more of them than the limit.
+    #[test]
+    fn listed_names_are_plain_words_from_the_named_command_and_bounded() {
+        const C: &str = r#"
+vendor: Test
+os: test_os
+name: Test OS
+phase: 1
+session: {}
+commands:
+  - { id: nics, cmd: get hardware nic, gate: always, parser: none, feeds: [interface], verified: docs }
+  - { id: ports, cmd: get system interface physical, gate: always, parser: none, feeds: [interface], verified: docs }
+  - { id: nic, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, names_from: nics, parser: none, feeds: [interface], verified: docs }
+"#;
+        let catalog = corelens_catalog::load_str(C).unwrap();
+        let step = |id: &str| {
+            plan(&catalog, &Facts::default())
+                .steps
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+        };
+        let answered = |id: &str, status: &str, rows: Vec<Value>| StepResult {
+            step: step(id),
+            outcome: CommandOutcome {
+                status: status.into(),
+                rows,
+                ..Default::default()
+            },
+        };
+        let results = vec![
+            answered(
+                "nics",
+                "ok",
+                vec![
+                    json!({"name": "wan1"}),
+                    json!({"name": "internal1"}),
+                    json!({"name": "wan1"}),
+                    json!({"name": "wan2; execute reboot"}),
+                    json!({"name": "a b"}),
+                    json!({"name": "-h"}),
+                    json!({"name": "x | grep y"}),
+                    json!({"name": ""}),
+                    json!({"other": "dmz"}),
+                    json!({"name": "npu0_vlink0"}),
+                ],
+            ),
+            // Another command's interfaces are not the list.
+            answered("ports", "ok", vec![json!({"name": "modem"})]),
+        ];
+        let found = listed_found(&catalog, &results);
+        assert_eq!(
+            found.get("nic"),
+            Some(&(
+                vec![
+                    "wan1".to_string(),
+                    "internal1".to_string(),
+                    "npu0_vlink0".to_string()
+                ],
+                0
+            ))
+        );
+        // A list that was refused names nothing.
+        let refused = vec![answered(
+            "nics",
+            "unsupported",
+            vec![json!({"name": "wan1"})],
+        )];
+        assert!(listed_found(&catalog, &refused).is_empty());
+        // A list longer than the limit is cut, and how much was cut is known.
+        let long: Vec<Value> = (0..MAX_LISTED + 5)
+            .map(|i| json!({"name": format!("port{i}")}))
+            .collect();
+        let (names, left_out) = listed_found(&catalog, &[answered("nics", "ok", long)])
+            .remove("nic")
+            .unwrap();
+        assert_eq!((names.len(), left_out), (MAX_LISTED, 5));
+        assert_eq!(names[0], "port0");
+    }
 
     fn reply(status: &str, extra: Value) -> Reply {
         Reply {
@@ -2171,5 +2662,18 @@ mod tests {
             stall.summary(),
             "the reply was still arriving when the command's overall limit ran out; 40000 bytes arrived, the last of them 4000 ms before the limit"
         );
+    }
+    /// A command with no capture behind its parser says so; in a run that
+    /// keeps its replies, it says the reply is in that capture and does
+    /// not ask for one to be kept.
+    #[test]
+    fn a_run_that_keeps_its_capture_does_not_ask_for_one() {
+        assert_eq!(
+            answered_unverified("get system arp", false),
+            "get system arp: answered; unverified until a capture is kept"
+        );
+        let kept = answered_unverified("get system arp", true);
+        assert!(kept.contains("in this run's capture"), "{kept}");
+        assert!(!kept.contains("until a capture is kept"), "{kept}");
     }
 }

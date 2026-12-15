@@ -73,6 +73,7 @@ fn options(
         show: None,
         file_pattern: None,
         fallback_credentials: Vec::new(),
+        remembered_logins: Default::default(),
         tables: false,
         snmp_copy: Some(SnmpBackup {
             copy: SnmpCopy {

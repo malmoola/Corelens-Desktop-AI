@@ -1,0 +1,62 @@
+WTP: LAB-AP-LOBBY  0-192.0.2.41:5246
+    vdom             : root
+    vap in user      : no
+    wtp-id           : FP231FFAKE00001
+    region-code      : A 
+    name             : LAB-AP-LOBBY
+    mgmt_vlanid      : 0
+    data-chan-sec    : clear-text
+    mesh-uplink      : ethernet
+    mesh-hop-count   : 0
+    parent-wtp-id    : 
+    software-version : FP231F-v7.4.6-build0771
+    local-ip-addr   : 192.0.2.41
+    board-mac        : 02:5e:00:00:00:41
+    ble-mac          : 02:5e:00:00:00:42
+    join-time        : Mon Dec 14 22:05:16 2026
+    connection-state : Connected
+    image-download-progress: 0
+  LLDP               : enabled (total 1)
+    local port       : eth1
+    chassis id       : mac 02:5e:00:00:00:05
+    sys name         : ARP-SW-A.example.net
+    sys description  : Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), V
+    capability       : Bridge 
+    port id          : Gi0/8
+    port description : AP-LOBBY-uplink
+    MAU oper type    : 1000BaseTFD - Four-pair Category 5 UTP, full duplex mode
+    ip               : 127.0.0.5
+    vlan id          : 0
+  SNMP               : disabled
+  Temperature in Celsius: 1 (59)
+WTP: LAB-AP-YARD  0-192.0.2.43:5246
+    vdom             : root
+    vap in user      : no
+    wtp-id           : FP231FFAKE00003
+    region-code      : A 
+    name             : LAB-AP-YARD
+    mgmt_vlanid      : 0
+    data-chan-sec    : clear-text
+    mesh-uplink      : ethernet
+    mesh-hop-count   : 0
+    parent-wtp-id    : 
+    software-version : FP231F-v7.4.6-build0771
+    local-ip-addr   : 192.0.2.43
+    board-mac        : 02:5e:00:00:00:43
+    ble-mac          : 02:5e:00:00:00:44
+    join-time        : Mon Dec 14 22:06:21 2026
+    connection-state : Connected
+    image-download-progress: 0
+  LLDP               : enabled (total 1)
+    local port       : lan1
+    chassis id       : mac 02:5e:00:00:00:50
+    sys name         : EDGE-SW
+    sys description  : UBNT-USL8L
+    capability       : Bridge 
+    port id          : Port
+    port description : Port 3
+    MAU oper type    : 
+    ip               : 192.0.2.50
+    ip6              : fe80::5eff:fe00:50
+    vlan id          : N/A
+  SNMP               : disabled
