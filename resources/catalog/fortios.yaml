@@ -200,6 +200,8 @@ commands:
     context: global
     parser: api
     api: /api/v2/cmdb/system/interface
+    # Over SSH, the configuration: each VLAN interface's parent and VLAN id.
+    cli_parser: reader:fortios_system_interface_config
     feeds:
       - interface
       - ip_address
@@ -207,6 +209,37 @@ commands:
     timeout: 30
     verified: docs
     evidence: structured output (REST /api/v2/cmdb/system/interface); field mapping from documentation
+  # 2026-12-15: the hosts a FortiGate 60F on 7.6.8 serves. ARP stays on
+  # `get system arp`, which lists only resolved entries; `diagnose ip arp
+  # list` adds ones with no MAC.
+  - id: execute_dhcp_lease_list
+    cmd: execute dhcp lease-list
+    gate: always
+    parser: reader:fortios_dhcp_lease_list
+    feeds:
+      - endpoint
+      - endpoint_profile
+    weight: light
+    timeout: 60
+    verified: lab
+    evidence: Corelens fortigate reader, met a FortiGate 60F on FortiOS 7.6.8 — each lease with its client's name and vendor class, blank cells kept blank
+    corelens_reader: true
+  # In place of `diagnose lldprx`, which 7.6.8 does not have, and of
+  # `diagnose user-device-store device memory list`, which stops at a
+  # (y/n) prompt: what the FortiGate learned of each device, its LLDP and
+  # CDP neighbours among them.
+  - id: diagnose_user_device_list
+    cmd: diagnose user device list
+    gate: always
+    parser: reader:fortios_user_device_list
+    feeds:
+      - endpoint
+      - endpoint_profile
+    weight: light
+    timeout: 60
+    verified: lab
+    evidence: Corelens fortigate reader, met a FortiGate 60F on FortiOS 7.6.8 — each device's interface, address and what it was identified as
+    corelens_reader: true
   - id: get_system_arp
     cmd: get system arp
     gate: always
@@ -482,7 +515,9 @@ commands:
     parser: api
     api: /api/v2/monitor/switch-controller/managed-switch/status
     # Managed switches are other boxes — a FortiLink neighbour while
-    # connected, never the FortiGate's own identity.
+    # connected, never the FortiGate's own identity. Over SSH, the same
+    # list; a switch `Authorized/Down` (FortiLink not up) is none.
+    cli_parser: reader:fortios_switch_conn_status
     feeds:
       - neighbor
     weight: light

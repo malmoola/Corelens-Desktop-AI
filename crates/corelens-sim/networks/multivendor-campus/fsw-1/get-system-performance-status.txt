@@ -1,0 +1,3 @@
+CPU states: 3% user 6% system 0% nice 91% idle
+Memory states: 38% used
+Uptime: 3 days,  2 hours,  12 minutes

@@ -43,6 +43,7 @@ const VERB = /^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |p
 const LITERALS = [
   'execute switch-controller get-conn-status', // FortiOS, cap.fortilink
   'execute traceroute-options source', // FortiOS live-path, precedes execute traceroute
+  'execute dhcp lease-list', // FortiOS, the DHCP server's leases
   'packet-tracer input', // ASA/FTD live-path: a simulation, changes nothing
   'ip -j ', 'ip -4 ', 'ip -6 ', 'ip addr', 'ip route', 'ip neigh', 'ip link', 'ip vrf', // hosts (phase 4)
   'bridge -j fdb show', 'bridge fdb show',
@@ -60,6 +61,8 @@ const LITERALS = [
   'Get-NetIPAddress',
   'net show ', 'nv show ', // Cumulus
   'pveversion', 'qm list', 'pct list', // Proxmox
+  // UniFi switches, in their BusyBox shell; system.cfg only for its port and VLAN lines.
+  'mca-cli-op info', 'mca-dump', 'swctrl mac show', 'swctrl lldp show', 'swctrl poe show', 'grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg',
 ];
 
 const FORBIDDEN = new Set([

@@ -8,8 +8,10 @@ pub mod acl;
 pub mod asa;
 pub mod cisco;
 pub mod cumulus;
+pub mod fortigate;
 pub mod fortinet;
 pub mod fortios_cli;
+pub mod fortiswitch;
 pub mod frr;
 pub mod hosts;
 pub mod ios_crypto;
@@ -21,6 +23,7 @@ pub mod panos_objects;
 pub mod routers;
 pub mod sonic;
 pub(crate) mod text;
+pub mod unifi;
 
 use serde_json::Value;
 
@@ -157,6 +160,19 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "fortios_interface_vrfs" => Ok(fortinet::interface_vrfs(raw)),
         "fortiswitch_lldp_detail" => Ok(fortinet::lldp_neighbors_detail(raw)),
         "fortiswitch_vlan_list" => Ok(fortinet::vlan_list(raw)),
+        "fortiswitch_physical_ports" => Ok(fortiswitch::physical_ports(raw)),
+        "fortiswitch_switch_interfaces" => Ok(fortiswitch::switch_interfaces(raw)),
+        "fortiswitch_vlans" => Ok(fortiswitch::vlans(raw)),
+        "fortiswitch_stp_instances" => Ok(fortiswitch::stp_instances(raw)),
+        "unifi_info" => Ok(unifi::info(raw)),
+        "unifi_mca_dump" => Ok(unifi::mca_dump(raw)),
+        "unifi_lldp" => Ok(unifi::lldp(raw)),
+        "unifi_mac_table" => Ok(unifi::mac_table(raw)),
+        "unifi_poe" => Ok(unifi::poe(raw)),
+        "unifi_system_cfg" => Ok(unifi::system_cfg(raw)),
+        "fortios_dhcp_lease_list" => Ok(fortigate::dhcp_lease_list(raw)),
+        "fortios_user_device_list" => Ok(fortigate::user_device_list(raw)),
+        "fortios_switch_conn_status" => Ok(fortigate::switch_conn_status(raw)),
         "fortios_system_interface_config" => Ok(fortinet::system_interface_config(raw)),
         // Junos configuration as XML.
         "junos_address_book" => Ok(junos::address_book(raw)),
@@ -219,6 +235,19 @@ pub fn exists(name: &str) -> bool {
             | "fortios_interface_vrfs"
             | "fortiswitch_lldp_detail"
             | "fortiswitch_vlan_list"
+            | "fortiswitch_physical_ports"
+            | "fortiswitch_switch_interfaces"
+            | "fortiswitch_vlans"
+            | "fortiswitch_stp_instances"
+            | "unifi_info"
+            | "unifi_mca_dump"
+            | "unifi_lldp"
+            | "unifi_mac_table"
+            | "unifi_poe"
+            | "unifi_system_cfg"
+            | "fortios_dhcp_lease_list"
+            | "fortios_user_device_list"
+            | "fortios_switch_conn_status"
             | "fortios_system_interface_config"
             | "junos_address_book"
             | "junos_fbf"

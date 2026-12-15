@@ -99,6 +99,8 @@ fn rules() -> &'static [(Regex, &'static str)] {
             // Huawei / Comware
             (r(r"(?m)^(.*\b(?:password|authentication-mode|pre-shared-key|key|community) (?:cipher|simple|irreversible-cipher|hash)) .*$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*snmp-agent community (?:read|write)) \S+(.*)$"), "$1 <removed-by-corelens>$2"),
+            // A UniFi switch's `mca-dump`: the guest portal's token.
+            (r(r#"("guest_token": )"[^"]*""#), "$1\"<removed-by-corelens>\""),
         ]
     })
 }
@@ -309,6 +311,17 @@ snmp-agent community read FAKEHUAWEICOMM
     /// an IOS XR interface's key are written in words none of the rules
     /// knew: each stayed in a configuration kept in the diagnostic folder,
     /// which is the folder an engineer is asked to hand over.
+    #[test]
+    fn a_unifi_switch_s_guest_token_is_removed() {
+        let out =
+            scrub("        \"guest_kicks\": 0,\n        \"guest_token\": \"0000FAKETOKEN0000\",\n");
+        assert!(!out.contains("FAKETOKEN"), "{out}");
+        assert!(
+            out.contains("\"guest_token\": \"<removed-by-corelens>\""),
+            "{out}"
+        );
+    }
+
     #[test]
     fn a_key_written_under_its_group_is_removed_too() {
         let text = "interface Vlan10\n  hsrp 10\n    authentication md5 key-string not-a-real-key-0001\n  vrrp 20\n    authentication text not-a-real-key-0002\n    authentication md5 key-string 7 not-a-real-key-0003\nkey chain K macsec\n  key 01\n    key-octet-string 7 0123456789abcdeffixture\nrouter ospf 1\n area 0\n  interface GigabitEthernet0/0/0/0\n   message-digest-key 1 md5 encrypted not-a-real-key-0004\n   authentication-key encrypted not-a-real-key-0005\n";

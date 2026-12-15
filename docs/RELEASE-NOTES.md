@@ -2,6 +2,36 @@
 
 Newest first.
 
+## 2.29.0 — 2026-12-15
+
+UniFi switches, and more of what a FortiSwitch and a FortiGate know.
+
+**Added**
+- Discovery reads **UniFi switches** over SSH in their own shell: model and
+  firmware, each port's state, VLANs and PoE draw, spanning tree, the MAC
+  table with the addresses the switch snooped, and its LLDP neighbours by
+  name and address. Only the port and VLAN lines of the switch's
+  configuration file are read; its keys, password hashes and SNMP settings
+  stay on the switch.
+- A **FortiSwitch** is read for each port's link, speed and duplex, its
+  native and allowed VLANs, the VLANs configured with their names, and
+  spanning tree with the root each port reaches.
+- A **FortiGate** is read for its DHCP leases, the devices it has
+  identified (what each one is and where it was seen, the switches and
+  access points it hears over LLDP and CDP among them), its VLAN
+  interfaces with their parent, and over SSH the switches it manages over
+  FortiLink.
+
+**Fixed**
+- A neighbour of a UniFi switch is placed on the right port: the switch
+  names every port `Port` in LLDP and the port itself only in the
+  description.
+- A device that answers an unknown command with `-sh: … not found` is no
+  longer mistaken for one that answered.
+- A FortiSwitch's VLANs are no longer every one a trunk allowing 1-4094
+  could carry, only the ones configured.
+- A FortiSwitch's CPU, memory and uptime include its memory use.
+
 ## 2.28.2 — 2026-12-14
 
 Every kind of device through Corelens's own session engine; changes you can

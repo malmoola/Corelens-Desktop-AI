@@ -15,8 +15,11 @@
 //!   not change: it answers each marker instead.
 //! - A post-login banner, where one is configured, may wait for `a`
 //!   (`banner_accept` in a network), as on a FortiGate.
-//! - A command the device does not have is answered `Unknown action 0` and
-//!   `Command fail. Return code -1`.
+//! - A command the device does not have is answered
+//!   `command parse error before '<word>'` and `Command fail. Return code
+//!   -61`, as a FortiSwitch 224E on FortiSwitchOS 7.6.1 answered one in a
+//!   real capture (it names the first word it does not know; this names the
+//!   last).
 
 use super::dialect::{blanked, Dialect, Said};
 use super::Mode;
@@ -34,8 +37,9 @@ impl Dialect for FortiSwitch {
         }
     }
 
-    fn unknown(&self, _command: &str) -> String {
-        "Unknown action 0\nCommand fail. Return code -1\n".into()
+    fn unknown(&self, command: &str) -> String {
+        let word = command.split_whitespace().last().unwrap_or_default();
+        format!("command parse error before '{word}'\nCommand fail. Return code -61\n")
     }
 
     fn said(&self, command: &str, mode: &Mode) -> Option<Said> {

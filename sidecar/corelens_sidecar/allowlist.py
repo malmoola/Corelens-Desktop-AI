@@ -19,6 +19,7 @@ VERB = re.compile(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|t
 LITERALS = (
     "execute switch-controller get-conn-status",
     "execute traceroute-options source",
+    "execute dhcp lease-list",
     "packet-tracer input",
     "ip -j ", "ip -4 ", "ip -6 ", "ip addr", "ip route", "ip neigh", "ip link", "ip vrf",
     "bridge -j fdb show", "bridge fdb show",
@@ -36,6 +37,8 @@ LITERALS = (
     "Get-NetIPAddress",
     "net show ", "nv show ",
     "pveversion", "qm list", "pct list",
+    # UniFi switches, in their BusyBox shell; system.cfg only for its port and VLAN lines.
+    "mca-cli-op info", "mca-dump", "swctrl mac show", "swctrl lldp show", "swctrl poe show", "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg",
 )
 
 FORBIDDEN = frozenset(

@@ -1,0 +1,129 @@
+# Corelens discovery catalog — Ubiquiti UniFi switch (unifi)
+#
+# 2026-12-15: built against the replies of a USW-Lite-8-PoE on UniFi
+# switch firmware 7.6.11, read in its BusyBox shell over SSH. The
+# readers' fixtures keep that layout with invented values.
+#
+# Which source is read for what: identity from `mca-cli-op info`; ports,
+# spanning tree, addresses and each LLDP neighbour's port and management
+# address from `mca-dump`; the MAC table from `swctrl mac show`, since
+# `mca-dump` leaves most MACs on the uplink port out; neighbours' system
+# names from `swctrl lldp show`; PoE from `swctrl poe show`; port names,
+# PVIDs and VLAN membership from the port and VLAN lines of
+# `/tmp/system.cfg` only, as the rest of that file holds keys, password
+# hashes and SNMP secrets.
+#
+# verified: lab = a real capture parses (ntc-templates' tests, or a
+# Corelens reader that met real hardware); docs = documented,
+# structured, or a template with no fixture; unverified = no template, no
+# structured output, no capture yet — the list. Never invent a command.
+vendor: Ubiquiti
+os: unifi
+name: UniFi switch
+ntc_platform: null
+phase: 2
+parser_engine: rust
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: rust
+session_verified: unverified
+fingerprint:
+  probe: mca-cli-op info
+  match_regex: '^Model:\s+US'
+session:
+  source: BusyBox ash as a UniFi switch presents it after login (hostname, a dash, the firmware version, then `#`)
+  prompt_pattern: '^[\w.\-]+#\s?$'
+  privilege_levels:
+    exec:
+      pattern: '^[\w.\-]+#\s?$'
+  default_privilege: exec
+  failed_when_contains:
+    - ": not found"
+    - "[error] Command"
+  on_close:
+    - exit
+role_hint:
+  - match: 'Model:\s+US'
+    role: switch
+role_defaults:
+  switch:
+    - switching
+    - lldp
+    - poe
+caps_probe: []
+commands:
+  - id: mca_cli_op_info
+    cmd: mca-cli-op info
+    gate: always
+    parser: reader:unifi_info
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens unifi reader, met a USW-Lite-8-PoE on firmware 7.6.11 — model, firmware, base MAC, address and hostname
+    corelens_reader: true
+  - id: mca_dump
+    cmd: mca-dump
+    gate: always
+    parser: reader:unifi_mca_dump
+    feeds:
+      - device
+      - ip_address
+      - interface
+      - stp
+      - neighbor
+    weight: light
+    timeout: 60
+    verified: lab
+    evidence: Corelens unifi reader, met a USW-Lite-8-PoE on firmware 7.6.11 — ports, spanning tree, and each LLDP neighbour's port and address
+    corelens_reader: true
+  - id: swctrl_mac_show
+    cmd: swctrl mac show
+    gate: always
+    parser: reader:unifi_mac_table
+    feeds:
+      - mac_table
+      - arp
+    weight: light
+    timeout: 60
+    verified: lab
+    evidence: Corelens unifi reader, met a USW-Lite-8-PoE on firmware 7.6.11 — every learned MAC, the uplink's included, with snooped addresses
+    corelens_reader: true
+  - id: swctrl_lldp_show
+    cmd: swctrl lldp show
+    gate: always
+    parser: reader:unifi_lldp
+    feeds:
+      - neighbor
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens unifi reader, met a USW-Lite-8-PoE on firmware 7.6.11 — each neighbour's system name, which mca-dump lacks
+    corelens_reader: true
+  - id: swctrl_poe_show
+    cmd: swctrl poe show
+    gate: always
+    parser: reader:unifi_poe
+    feeds:
+      - poe
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens unifi reader, met a USW-Lite-8-PoE on firmware 7.6.11 — each PoE port's class and draw
+    corelens_reader: true
+  - id: system_cfg_ports_and_vlans
+    cmd: grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg
+    gate: always
+    parser: reader:unifi_system_cfg
+    feeds:
+      - vlan
+      - interface
+      - trunk
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens unifi reader, met a USW-Lite-8-PoE on firmware 7.6.11 — port names, PVIDs and VLAN membership, the file's secrets left on the switch
+    corelens_reader: true
+live_path: []
+note: 'UniFi switch in its BusyBox shell. Its commands and readers met a USW-Lite-8-PoE in the operator''s lab. The `cli` shell answers every command with Unknown command and is not entered.'

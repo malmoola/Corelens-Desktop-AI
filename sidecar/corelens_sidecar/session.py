@@ -133,6 +133,8 @@ PLATFORMS = {
     "aruba_os": None,
     "cisco_viptela": None,
     "vyos": "vyos_vyos",
+    # A UniFi switch's BusyBox shell: the catalog's prompt.
+    "unifi": None,
 }
 
 # A pager's prompt where a reply stops for a key (IOS's and EOS's

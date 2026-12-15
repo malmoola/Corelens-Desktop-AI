@@ -27,6 +27,8 @@ pub fn probes(catalogs: &[Catalog]) -> Vec<String> {
         "display version",
         "show system",
         "/system resource print",
+        // Before `ip -j link`, which a UniFi switch's Linux would answer.
+        "mca-cli-op info",
     ];
     let mut out: Vec<String> = Vec::new();
     for p in preferred {
@@ -94,6 +96,8 @@ pub fn is_refusal(answer: &str) -> bool {
         || a.contains("Invalid syntax")
         || a.contains("bad command name")
         || a.contains("Incorrect Usage")
+        // A BusyBox shell (UniFi switches): `-sh: show: not found`.
+        || (a.starts_with("-sh: ") && a.contains(": not found"))
 }
 
 #[cfg(test)]
@@ -107,6 +111,25 @@ mod tests {
             "/../../resources/catalog"
         )))
         .unwrap()
+    }
+
+    #[test]
+    fn a_busybox_shell_refuses_what_it_does_not_have() {
+        assert!(is_refusal("-sh: show: not found"));
+        assert!(!is_refusal("Model:       USW-Lite-8-PoE"));
+        let c = catalogs();
+        let p = probes(&c);
+        let at = |x: &str| p.iter().position(|q| q == x).unwrap();
+        assert!(at("mca-cli-op info") < at("ip -j link"));
+        assert_eq!(
+            identify(
+                &c,
+                "mca-cli-op info",
+                "\nModel:       USW-Lite-8-PoE\nVersion:     7.6.11.17272\n"
+            )
+            .map(|i| i.os),
+            Some("unifi".into())
+        );
     }
 
     #[test]

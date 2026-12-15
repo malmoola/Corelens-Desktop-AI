@@ -1342,6 +1342,11 @@ pub fn performance_status(raw: &str) -> Vec<Value> {
             {
                 m.insert("cpu_idle".into(), json!(idle.trim_end_matches('%')));
             }
+        } else if let Some(rest) = t.strip_prefix("Memory states:") {
+            // FortiSwitchOS: `Memory states: 45% used`.
+            if let Some(pct) = rest.split('%').next() {
+                m.insert("memory_used_pct".into(), json!(pct.trim()));
+            }
         } else if let Some(rest) = t.strip_prefix("Memory:") {
             // `3967724k total, 1348990k used (34.0%), …`
             if let Some(pct) = rest
@@ -1436,6 +1441,21 @@ mod proute_tests {
                 Some("34.0"),
                 Some("86 days, 1 hours, 18 minutes")
             )
+        );
+    }
+    /// FortiSwitchOS prints memory as a percentage alone; layout from the
+    /// FortiSwitch 224E capture.
+    #[test]
+    fn a_fortiswitch_s_cpu_memory_and_uptime() {
+        let raw = "CPU states: 4% user 9% system 0% nice 87% idle
+Memory states: 45% used
+Uptime: 15 days,  9 hours,  47 minutes
+";
+        assert_eq!(
+            performance_status(raw),
+            vec![
+                json!({"cpu_idle": "87", "memory_used_pct": "45", "uptime": "15 days, 9 hours, 47 minutes"})
+            ]
         );
     }
 }
