@@ -1,0 +1,267 @@
+// The size a layout leaves a diagram, and the hops of a large one, driven
+// through the real app. What is held: "Lay out as a mesh" brings a strewn
+// diagram together, its separate parts and its unlinked devices beside the
+// rest, with nothing on anything else; asked for again it moves nothing
+// further apart; the sheet is refitted to the drawing after the mesh, the
+// radial and the grid layout, so Fit view shows the drawing and not the
+// largest sheet any layout left; one undo brings the places and the sheet
+// back. And on a diagram of three hundred links crossing each other twenty
+// thousand times, every hop is drawn, the links learn of theirs over several
+// turns instead of in one, and hops switched off and on come back the same.
+// Invented names only.
+//
+//     npm run dev            # in another terminal
+//     node e2e/layoutsize.mjs
+import { chromium, settle } from "./harness.mjs";
+
+const URL = process.env.CV_URL ?? "http://localhost:5173/";
+const NOW = 1756000000000;
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (ok) console.log(`ok   ${name}`);
+  else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
+};
+
+const SIZE = 76;
+const device = (id, label, x, y, deviceType = "access-switch") => ({
+  id, type: "device", position: { x, y }, width: SIZE, height: SIZE,
+  data: { label, deviceType, tags: [], addresses: [], locked: false, maintenance: false, showDetails: false },
+});
+const link = (id, source, target, pathType = "bezier", ends = {}) => ({
+  id, source, target, type: "live", ...ends,
+  data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType, direction: "none", width: 2,
+    color: "#2fbf6b", enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" } },
+});
+const packageOf = (id, name, nodes, edges) => ({
+  meta: { id, name, customer: "", site: "", ticket: "", engineer: "", description: "", createdAt: NOW, updatedAt: NOW, archived: false },
+  documentVersion: 1,
+  document: { nodes, edges, probes: [], canvas: { nodeStyle: "glyph" } },
+});
+
+const browser = await chromium.launch();
+/** A page with one project behind a stubbed backend, opened. */
+const open = async (p) => {
+  const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+  await page.addInitScript(({ p }) => {
+    let next = 1;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback() { return next++; },
+      invoke(cmd) {
+        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "",
+          description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+        return Promise.resolve([]);
+      },
+    };
+    // Each time links are redrawn with hops in them, how many were: one
+    // entry for each turn the page took over it.
+    window.__hopTurns = [];
+    new MutationObserver((records) => {
+      const paths = new Set();
+      for (const r of records) {
+        if (r.type === "attributes" && r.target.classList?.contains("react-flow__edge-path") && (r.target.getAttribute("d") ?? "").includes("A")) paths.add(r.target);
+      }
+      if (paths.size) window.__hopTurns.push(paths.size);
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["d"] });
+  }, { p });
+  page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForSelector(".react-flow__node");
+  await settle(page);
+  return page;
+};
+
+// ------------------------------------------------------------ the mesh
+// A switch with twenty-four devices on it and another with twelve, linked;
+// two devices linked only to each other; five linked to nothing. Strewn over
+// tens of thousands of pixels, as devices are after being found one by one.
+{
+  const nodes = [device("sw-a", "SW-A", 0, 0, "core-switch"), device("sw-b", "SW-B", 21000, 900, "distribution-switch")];
+  const edges = [link("ab", "sw-a", "sw-b")];
+  for (let i = 0; i < 24; i++) {
+    nodes.push(device(`a${i}`, `HOST-A${i}`, (i % 8) * 2600 - 9000, 1500 + Math.floor(i / 8) * 2100, "workstation"));
+    edges.push(link(`la${i}`, "sw-a", `a${i}`));
+  }
+  for (let i = 0; i < 12; i++) {
+    nodes.push(device(`b${i}`, `HOST-B${i}`, 15000 + (i % 6) * 1900, -4000 - Math.floor(i / 6) * 1700, "workstation"));
+    edges.push(link(`lb${i}`, "sw-b", `b${i}`));
+  }
+  nodes.push(device("p1", "PAIR-1", -14000, -9000, "router"), device("p2", "PAIR-2", -12500, -9800, "router"));
+  edges.push(link("pp", "p1", "p2"));
+  for (let i = 0; i < 5; i++) nodes.push(device(`alone${i}`, `ALONE-${i}`, 9000 + i * 3100, 12000 - i * 700, "server"));
+
+  const page = await open(packageOf("size", "Size", nodes, edges));
+  const st = (fn, arg) => page.evaluate(fn, arg);
+  const places = () => st(() => Object.fromEntries(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }])));
+  const sheet = () => st(() => window.__cvStore.getState().doc.pages[0].canvas.sheetRect ?? null);
+  const extent = (at) => {
+    const xs = Object.values(at).map((p) => p.x), ys = Object.values(at).map((p) => p.y);
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs) + SIZE, h: Math.max(...ys) - Math.min(...ys) + SIZE };
+  };
+  const overlaps = (at) => {
+    const list = Object.values(at);
+    let n = 0;
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      if (Math.abs(list[i].x - list[j].x) < SIZE && Math.abs(list[i].y - list[j].y) < SIZE) n++;
+    }
+    return n;
+  };
+  const nearest = (at, id) => Math.min(...Object.entries(at).filter(([other]) => other !== id).map(([, p]) => Math.hypot(p.x - at[id].x, p.y - at[id].y)));
+  /** The sheet is the drawing's: every device on it, and no further from
+   *  its edge than the margin and the step the sheet is sized in allow. */
+  const fitted = (rect, at) => {
+    const e = extent(at);
+    const slack = 2 * 120 + 2 * 60;
+    return rect !== null && rect.x <= e.x && rect.y <= e.y && rect.x + rect.w >= e.x + e.w && rect.y + rect.h >= e.y + e.h
+      && rect.w <= Math.max(1584, e.w + slack) && rect.h <= Math.max(1224, e.h + slack);
+  };
+  const menu = async (label) => {
+    await page.keyboard.press("Escape");
+    const bare = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      for (let y = r.top + 40; y < r.bottom - 40; y += 30)
+        for (let x = r.left + 40; x < r.right - 40; x += 30)
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+      return null;
+    });
+    await page.mouse.click(bare.x, bare.y, { button: "right" });
+    await settle(page);
+    const item = page.locator(".cv-menu button", { hasText: label });
+    const found = (await item.count()) > 0;
+    if (found) await item.first().click();
+    else await page.keyboard.press("Escape");
+    await settle(page);
+    return found;
+  };
+  /** How much of the window's width the drawing takes after Fit view. */
+  const shownWidth = async () => {
+    await st(() => window.__cvStore.getState().requestFit());
+    await settle(page);
+    return st(() => {
+      const pane = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      const boxes = [...document.querySelectorAll(".react-flow__node")].map((n) => n.getBoundingClientRect());
+      const left = Math.min(...boxes.map((b) => b.left)), right = Math.max(...boxes.map((b) => b.right));
+      const top = Math.min(...boxes.map((b) => b.top)), bottom = Math.max(...boxes.map((b) => b.bottom));
+      return Math.max((right - left) / pane.width, (bottom - top) / pane.height);
+    });
+  };
+
+  const strewn = await places();
+  check("the diagram starts strewn over tens of thousands of pixels", extent(strewn).w > 30000, JSON.stringify(extent(strewn)));
+
+  check("the canvas menu offers the mesh layout", await menu("Lay out as a mesh"));
+  const first = await places();
+  const e1 = extent(first);
+  check("it brings the diagram together", e1.w < 5000 && e1.h < 5000, JSON.stringify(e1));
+  check("with no device on another", overlaps(first) === 0, String(overlaps(first)));
+  const far = ["alone0", "alone1", "alone2", "alone3", "alone4", "p1", "p2"].map((id) => [id, Math.round(nearest(first, id))]);
+  check("the unlinked devices and the separate pair are beside the rest", far.every(([, d]) => d < 700), JSON.stringify(far));
+  check("the linked pair is still a pair", Math.hypot(first.p1.x - first.p2.x, first.p1.y - first.p2.y) < 500);
+  check("and the sheet is the drawing's", fitted(await sheet(), first), JSON.stringify({ sheet: await sheet(), drawing: e1 }));
+  const shown = await shownWidth();
+  check("so Fit view shows the drawing, not an empty sheet", shown > 0.5, shown.toFixed(2));
+
+  await menu("Lay out as a mesh");
+  const second = await places();
+  const e2 = extent(second);
+  check("asked for again, it grows neither way", e2.w <= e1.w * 1.05 + 2 && e2.h <= e1.h * 1.05 + 2, JSON.stringify({ first: e1, second: e2 }));
+  const moved = Object.keys(second).filter((id) => Math.hypot(second[id].x - first[id].x, second[id].y - first[id].y) > 40);
+  check("and leaves the devices about where they were", moved.length === 0, moved.join(","));
+  await menu("Lay out as a mesh");
+  const third = await places();
+  const e3 = extent(third);
+  check("and again", e3.w <= e1.w * 1.05 + 2 && e3.h <= e1.h * 1.05 + 2 && overlaps(third) === 0, JSON.stringify({ first: e1, third: e3 }));
+
+  // A sheet left far larger than the drawing by something earlier.
+  const huge = { x: -60000, y: -60000, w: 120000, h: 120000 };
+  for (const [label, name] of [["Lay out radially", "radial"], ["Lay out on a grid", "grid"], ["Lay out as a mesh", "mesh"]]) {
+    await st((sheetRect) => window.__cvStore.getState().setCanvas({ sheetRect }), huge);
+    await settle(page);
+    // Something to move: the mesh is where the last press left it.
+    if (name === "mesh") { await menu("Lay out radially"); await st((sheetRect) => window.__cvStore.getState().setCanvas({ sheetRect }), huge); await settle(page); }
+    await menu(label);
+    const at = await places();
+    check(`the ${name} layout leaves the sheet the size of its drawing`, fitted(await sheet(), at), JSON.stringify({ sheet: await sheet(), drawing: extent(at) }));
+    const width = await shownWidth();
+    check(`and Fit view shows the ${name} drawing`, width > 0.5, width.toFixed(2));
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("Control+z");
+    await settle(page);
+    const back = await sheet();
+    check(`one undo brings back the sheet it had`, back !== null && back.w === huge.w && back.h === huge.h, JSON.stringify(back));
+  }
+  await page.close();
+}
+
+// ------------------------------------------------------------ the hops
+// A hundred and fifty links across and a hundred and fifty down, each from
+// one device to another: every one of the first crosses every one of the
+// second, well clear of both links' ends.
+{
+  const N = 150;
+  const STEP = 120;
+  const FIRST = 600;
+  const END = FIRST + N * STEP + 600;
+  const nodes = [];
+  const edges = [];
+  for (let i = 0; i < N; i++) {
+    const at = FIRST + i * STEP;
+    nodes.push(device(`rw${i}`, `ROW-W${i}`, 0, at), device(`re${i}`, `ROW-E${i}`, END, at));
+    edges.push(link(`row${i}`, `rw${i}`, `re${i}`, "straight", { sourceHandle: "r", targetHandle: "l" }));
+    nodes.push(device(`cn${i}`, `COL-N${i}`, at, 0), device(`cs${i}`, `COL-S${i}`, at, END));
+    edges.push(link(`col${i}`, `cn${i}`, `cs${i}`, "straight", { sourceHandle: "b", targetHandle: "t" }));
+  }
+  const page = await open(packageOf("hops", "Hops", nodes, edges));
+  const st = (fn, arg) => page.evaluate(fn, arg);
+  const drawn = () => st(() => {
+    const paths = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => e.getAttribute("d") ?? "");
+    const hops = paths.map((d) => (d.match(/A/g) ?? []).length);
+    return { links: paths.length, hops: hops.reduce((a, b) => a + b, 0), hopping: hops.filter((n) => n > 0).length, most: Math.max(0, ...hops), least: Math.min(...hops.filter((n) => n > 0), Infinity) };
+  });
+  // Every link is drawn whatever part of the page the window shows.
+  await st(() => window.__cvStore.getState().requestFit());
+  await settle(page);
+  const all = await drawn();
+  check("every link is drawn", all.links === 2 * N, JSON.stringify(all));
+  check("each link across hops over each link down, and no link down hops", all.hops === N * N && all.hopping === N && all.most === N && all.least === N, JSON.stringify(all));
+  const turns = await st(() => window.__hopTurns);
+  check("the links learn of their hops over several turns, not all at once", turns.length >= 3 && Math.max(...turns) < N, JSON.stringify(turns));
+
+  await st(() => window.__cvStore.getState().setCanvas({ lineJumps: false }));
+  await settle(page);
+  check("hops switched off, none is drawn", (await drawn()).hops === 0, JSON.stringify(await drawn()));
+  await st(() => window.__cvStore.getState().setCanvas({ lineJumps: true }));
+  await settle(page);
+  check("and switched on again, all are back", (await drawn()).hops === N * N, JSON.stringify(await drawn()));
+
+  // One link down moved a little: the links across follow it, each with as
+  // many hops as before.
+  await st(() => {
+    const s = window.__cvStore.getState();
+    s.onNodesChange([
+      { type: "position", id: "cn7", position: { x: 600 + 7 * 120 + 40, y: 0 }, dragging: false },
+      { type: "position", id: "cs7", position: { x: 600 + 7 * 120 + 40, y: s.doc.pages[0].nodes.find((n) => n.id === "cs7").position.y }, dragging: false },
+    ]);
+  });
+  await settle(page);
+  const after = await drawn();
+  check("a link moved, every hop over it moves with it and none is lost", after.hops === N * N && after.hopping === N, JSON.stringify(after));
+  const row = await st(() => {
+    const d = document.querySelector('.react-flow__edge[data-id="row3"] .react-flow__edge-path')?.getAttribute("d") ?? "";
+    return [...d.matchAll(/A[^L]*? ([\d.]+),[\d.]+L/g)].map((m) => Number(m[1])).slice(6, 9);
+  });
+  // The hop that was over the eighth link down now ends 40 px further on.
+  check("the hop is where the link now is", row.length === 3 && Math.abs(row[1] - row[0] - (STEP + 40)) < 1 && Math.abs(row[2] - row[1] - (STEP - 40)) < 1, JSON.stringify(row));
+  await page.close();
+}
+
+await browser.close();
+console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
+process.exit(failures === 0 ? 0 : 1);
