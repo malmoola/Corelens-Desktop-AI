@@ -59,6 +59,7 @@ import type { AssertionSet } from '../lib/assertions';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
 import { pagesFor, reportLegs, type HopAt } from '../lib/diagnosisOverlay';
+import { foldEarlierDraws } from '../lib/earlierDraws';
 import { applyChanges, type Change } from '../lib/reconcile';
 import { probeFromTemplate, targetOf, withTemplate, type ProbeTemplate } from '../lib/probeTemplates';
 import type { Sample } from '../lib/sparkline';
@@ -1040,9 +1041,11 @@ interface Store {
   setAssertions: (set: AssertionSet) => void;
   /** The project's lifecycle table, replaced whole. One undo step. */
   setLifecycle: (rows: LifecycleRow[]) => void;
-  /** The accepted changes of a crawl review, as one undo step.
-   *  Returns the devices it added. */
-  applyCrawlChanges: (accepted: Change[]) => TopoNode[];
+  /** The accepted changes of a crawl review, as one undo step. In the same
+   *  step, what earlier draws left on the page is folded: stacked copies
+   *  of one inferred switch and discovered links written more than once.
+   *  Returns the devices it added and how much it folded. */
+  applyCrawlChanges: (accepted: Change[]) => { added: TopoNode[]; tidied: { devices: number; links: number } };
   /** `applyProbeTemplate` adds the check to each device with an
    *  address, as one undo step, and says how many it added and skipped. */
   saveProbeTemplate: (t: ProbeTemplate) => void;
@@ -4292,11 +4295,14 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   applyCrawlChanges(accepted) {
-    if (accepted.length === 0) return [];
+    if (accepted.length === 0) return { added: [], tidied: { devices: 0, links: 0 } };
     get().commit('Apply a crawl');
     const page = activePage(get().doc);
     const before = new Set(page.edges.map((e) => e.id));
-    const next = applyChanges(page, accepted);
+    const applied = applyChanges(page, accepted);
+    // What earlier draws left behind goes with this one. Nothing with a
+    // check on it is folded away.
+    const next = foldEarlierDraws(applied, new Set(get().doc.probes.map((p) => p.objectId)));
     // New links take the page's link style, as `addEdge` gives them.
     const style = linkStyleDefaults(page.canvas.linkStyle);
     const edges = next.edges.map((e) => (before.has(e.id) ? e : ({ ...e, data: { ...style, ...(e.data ?? {}) } } as TopoEdge)));
@@ -4311,7 +4317,7 @@ export const useStore = create<Store>((set, get) => ({
       dirty: true,
     }));
     for (const c of accepted) if (c.patch && 'addresses' in c.patch.data) get().ensureNodeCheck(c.patch.id);
-    return next.added;
+    return { added: applied.added.filter((n) => kept.has(n.id)), tidied: { devices: next.devices, links: next.links } };
   },
 
   setIntentRules(rules) {

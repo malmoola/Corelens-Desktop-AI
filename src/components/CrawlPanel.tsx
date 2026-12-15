@@ -47,6 +47,7 @@ import { publicRangeNote } from '../lib/subnetReach';
 import { forbidOlderSshFromSetting, forbidOlderSshToSetting, olderSshForRun } from '../lib/olderSsh';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
+import { foldedMessage } from '../lib/earlierDraws';
 import { buildTopology } from '../lib/topology';
 import { ChangeReport } from './ChangeReport';
 import { inferredSwitches, selectAttached, vendorCounts, attachedRows, sortAttachedRows, type AttachedColumn } from '../lib/attached';
@@ -811,7 +812,7 @@ export function CrawlPanel({
   const applyReview = () => {
     if (!review || !meta) return;
     const accepted = review.changes.filter((c) => review.ticked.has(c.id));
-    const added = useStore.getState().applyCrawlChanges(accepted);
+    const { added, tidied } = useStore.getState().applyCrawlChanges(accepted);
     for (const node of added) {
       const address = (node.data as DeviceNodeData).addresses?.[0]?.address;
       // Ticking the row was the decision: everything placed with an
@@ -822,6 +823,9 @@ export function CrawlPanel({
     const parts = [`Applied ${accepted.length} of ${t('plural.change', { count: review.changes.length })}:`,
       `${count('added')} added, ${count('changed')} updated, ${count('moved')} moved, ${count('removed')} removed.`];
     if (review.dangling) parts.push(`${review.dangling} link ends were not on the diagram.`);
+    // What earlier draws left on the page went in the same undo step.
+    const folded = foldedMessage(tidied);
+    if (folded) parts.push(folded);
     useStore.getState().setStatusMessage(parts.join(' '));
     setReview(null);
     setAllVisible(false);

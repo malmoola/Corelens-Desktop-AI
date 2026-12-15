@@ -1738,6 +1738,20 @@ and layer-3 hops (dashed **L3** links) on Logical.
 changed devices ticked, moved and missing ones not. Only what you tick is applied,
 as one undo step.
 
+**A page drawn several times by an earlier version.** In earlier versions
+a crawl drawn onto a page again could leave copies behind: the same
+**Unmanaged switch** stacked once per draw on one spot, each copy cabled to
+the switch above and to every host behind the port, and now and then the
+same discovered link written again between the same two devices. A draw no
+longer makes them, and the next result you apply to such a page folds the
+ones that are there, in the same undo step: one copy of each such switch is
+kept (the one you changed, if you changed one, otherwise the oldest), the
+links of the others are moved to it, and links that say exactly the same
+thing twice are reduced to the oldest. The status line says how many copies
+and links went. Only what discovery made and nobody touched is folded: a
+copy you renamed, annotated or put a check on stays, and so does a link you
+drew, restyled, bent or put a check on. One **Undo** brings everything back.
+
 ## What is plugged into the switches
 
 **Inventory** → **Connected devices** lists every device the newest
