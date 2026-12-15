@@ -1178,6 +1178,9 @@ line in the look of a management link, and its Status tab says **Managed
 by**. Neither counts as a cable: not in the findings, not when a crawl is
 compared with the diagram, and not under *Plugged into*. Once a cable
 between the two is known, the review offers the Managed line for removal.
+**Infrastructure only** never ticks the way out, though it is classed a
+router: it is a provider's address, not a device to log in to. Tick it by
+hand, or with **Select all**.
 
 **They meet.** A device found both ways is one device: the sweep records the
 MAC it read, the crawl matches the MAC a switch learned on a port, and the
@@ -1669,7 +1672,9 @@ compared only with a run of those same limits.
 
 **What it found.** **Findings** lists loops nothing blocks, duplicate MACs,
 one-way links, drawn links nobody reported, spanning-tree-blocked links, up trunks
-with nothing identified on them, and devices linked to nothing. Each device gets a
+with nothing identified on them, and devices linked to nothing. A trunk the
+default route leaves by is still listed, and the finding says so: the next
+hop is an address beyond the port, not what the port is plugged into. Each device gets a
 role — core, distribution, access, edge, firewall — with the reasons in its
 **Role** field. On a page with Physical and Logical views, cables go on Physical
 and layer-3 hops (dashed **L3** links) on Logical.

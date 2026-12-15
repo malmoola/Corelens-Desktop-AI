@@ -19,7 +19,9 @@
  * probably shut on purpose — and a count that merges the two overstates what
  * is available.
  */
+import { t } from '../i18n';
 import type { CrawledDevice } from './ipc';
+import { isWayOut } from './neighbourKinds';
 import { shortInterface } from './topology';
 
 export interface PortMapRow {
@@ -36,7 +38,12 @@ export interface PortMapRow {
   learned: { mac: string; address: string | null; vendor: string | null; hostname: string | null }[];
   /** A device that announced itself on this port, by name. */
   neighbour: string | null;
-  /** Nothing connected, nothing learned, nobody announced. */
+  /** The next hop of the device's default route, where the route leaves by
+   *  this port: an address a routing table names. Nothing announced itself
+   *  from there, so it is no neighbour. */
+  defaultRouteTo: string | null;
+  /** Nothing connected, nothing learned, nobody announced, and no default
+   *  route leaving by it. */
   free: boolean;
   /** Shut rather than free: capacity, but somebody shut it. */
   shut: boolean;
@@ -79,16 +86,21 @@ export function portMap(devices: CrawledDevice[]): PortMapRow[] {
       list.push({ mac: a.mac, address: a.address, vendor: a.vendor, hostname: a.hostname });
       learnedBy.set(key, list);
     }
-    // Who announced themselves, by port.
+    // Who announced themselves, by port; and, apart from them, where the
+    // default route leaves: its next hop announced nothing.
     const neighbourBy = new Map<string, string>();
+    const routeBy = new Map<string, string>();
     for (const n of d.neighbors ?? []) {
-      if (n.localInterface) neighbourBy.set(norm(n.localInterface), n.shortName || n.deviceId);
+      if (!n.localInterface) continue;
+      if (isWayOut(n)) routeBy.set(norm(n.localInterface), n.addresses?.[0]?.ip || n.shortName || n.deviceId);
+      else neighbourBy.set(norm(n.localInterface), n.shortName || n.deviceId);
     }
 
     for (const p of ports) {
       const key = norm(p.port);
       const learned = learnedBy.get(key) ?? [];
       const neighbour = neighbourBy.get(key) ?? null;
+      const defaultRouteTo = routeBy.get(key) ?? null;
       const shut = looksShut(p.status);
       rows.push({
         device: d.hostname,
@@ -100,7 +112,8 @@ export function portMap(devices: CrawledDevice[]): PortMapRow[] {
         duplex: p.duplex ?? '',
         learned,
         neighbour,
-        free: !shut && looksDisconnected(p.status) && learned.length === 0 && neighbour === null,
+        defaultRouteTo,
+        free: !shut && looksDisconnected(p.status) && learned.length === 0 && neighbour === null && defaultRouteTo === null,
         shut,
       });
     }
@@ -120,6 +133,13 @@ export function portTotals(rows: PortMapRow[]): { device: string; ports: number;
     by.set(r.device, held);
   }
   return [...by.values()].sort((a, b) => b.free - a.free || a.device.localeCompare(b.device));
+}
+
+/** What the Neighbour column says of a port: who announced itself there,
+ *  and where the default route leaves by it, each for what it is. */
+export function neighbourCell(row: Pick<PortMapRow, 'neighbour' | 'defaultRouteTo'>): string {
+  const route = row.defaultRouteTo ? t('crawl.port.defaultRouteTo', { address: row.defaultRouteTo }) : '';
+  return [row.neighbour ?? '', route].filter(Boolean).join('; ');
 }
 
 /** One cell, with anything that would break a CSV taken out. */
@@ -152,7 +172,7 @@ export function portMapCsv(rows: PortMapRow[]): string {
         r.speed,
         r.duplex,
         r.free ? 'free' : r.shut ? 'shut' : 'in use',
-        r.neighbour ?? '',
+        neighbourCell(r),
         String(r.learned.length),
         r.learned.map((l) => l.mac).join(' '),
         r.learned.map((l) => l.address).filter(Boolean).join(' '),

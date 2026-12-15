@@ -1602,6 +1602,8 @@ export const en = {
   'jobs.kind.meraki': 'Meraki',
   // The attached devices, listed.
   'crawl.via.route': 'The way out: named by a default route, not logged in to',
+  'crawl.port.defaultRouteTo': 'default route to {address}',
+  'crawl.finding.trunkDefaultRoute': 'Its default route leaves by this port to {address}, which is an address beyond it and not what the port is plugged into.',
   'crawl.attached.singlePortOnly': 'Only ports with one device on them',
   'crawl.attached.singlePortOnlyNotPorts': 'This is about switch ports: what a firewall, a router or a controller lists on an interface or a wireless network is on no switch port, and is listed either way.',
   'crawl.attached.address': 'Address',
@@ -1985,7 +1987,7 @@ export const en = {
   'crawl.selectEverything': 'Select all {count}',
   'crawl.selectInfra': 'Infrastructure only ({count})',
   'crawl.infraTitle':
-    'Routers, switches, firewalls, wireless controllers, access points and servers. Anything unidentified is left out — it is far more often a workstation.',
+    'Routers, switches, firewalls, wireless controllers, access points and servers. Anything unidentified is left out — it is far more often a workstation. So is the way out: it is a provider\'s address, not a device to log in to.',
   // "Where is this?" — a search over what a crawl found.
   'whereis.run': 'Found by',
   'whereis.noRuns': 'No crawl yet',

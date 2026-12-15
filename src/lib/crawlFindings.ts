@@ -31,7 +31,7 @@ import { t } from '../i18n';
 import type { CrawledDevice, CrawlResult } from './ipc';
 import { placeOf } from './attached';
 import { knownMatch, type KnownEntry } from './knownEndpoints';
-import { cabledNeighbours, namedBy } from './neighbourKinds';
+import { cabledNeighbours, isWayOut, namedBy } from './neighbourKinds';
 import { macKey, shortInterface } from './topology';
 
 export type FindingKind =
@@ -190,18 +190,30 @@ export function crawlFindings(
     }
   }
 
-  // Up trunks with nothing identified on them.
+  // Up trunks with nothing identified on them: something is plugged in
+  // that did not say what it is. Only a device heard on the port identifies
+  // it. A default route that leaves by the port names an address somewhere
+  // beyond it, so the trunk is still reported, and the finding says so.
   for (const d of reached.values()) {
-    const withNeighbour = new Set(d.neighbors.map((n) => bundleOf(d, port(n.localInterface))));
+    const withNeighbour = new Set(cabledNeighbours(d).map((n) => bundleOf(d, port(n.localInterface))));
+    const leavesBy = new Map<string, string>();
+    for (const n of d.neighbors) {
+      if (!isWayOut(n) || !n.localInterface) continue;
+      const by = bundleOf(d, port(n.localInterface));
+      if (!leavesBy.has(by)) leavesBy.set(by, n.addresses[0]?.ip || n.shortName || n.deviceId);
+    }
     const modes = new Map((d.portVlans ?? []).map((p) => [port(p.port), p.mode]));
     for (const p of d.ports ?? []) {
       const name = port(p.port);
       if (p.status !== 'connected' || modes.get(name) !== 'trunk') continue;
       if (withNeighbour.has(name) || withNeighbour.has(bundleOf(d, name))) continue;
+      const nextHop = leavesBy.get(name) ?? leavesBy.get(bundleOf(d, name));
       findings.push({
         kind: 'unidentified',
         severity: 'info',
-        message: `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.`,
+        message:
+          `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.` +
+          (nextHop ? ` ${t('crawl.finding.trunkDefaultRoute', { address: nextHop })}` : ''),
         devices: [d.hostname],
       });
     }

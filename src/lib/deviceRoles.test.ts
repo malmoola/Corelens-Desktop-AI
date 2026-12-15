@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { DeviceClassName } from './ipc';
-import { INFRASTRUCTURE_CLASSES, isInfrastructure, roleCounts } from './deviceRoles';
+import { INFRASTRUCTURE_CLASSES, isInfrastructure, pickedByRole, roleCounts } from './deviceRoles';
 
 const row = (klass: DeviceClassName) => ({ klass });
 
@@ -38,6 +38,19 @@ describe('choosing by role', () => {
       row('endpoint'), row('printer'), row('unknown'), row('phone'),
     ];
     expect(roleCounts(rows)).toEqual({ infrastructure: 4, everything: 8 });
+  });
+
+  it('never chooses the way out, which is classed a router and cannot be logged in to', () => {
+    // The next hop of a default route: an address a routing table names.
+    const wayOut = { klass: 'router' as const, via: 'route' as const };
+    const reached = { klass: 'router' as const, via: 'ssh' as const };
+    const heard = { klass: 'switch' as const, via: null };
+    expect(pickedByRole(wayOut)).toBe(false);
+    expect(pickedByRole(reached)).toBe(true);
+    expect(pickedByRole(heard)).toBe(true);
+    expect(pickedByRole({ klass: 'endpoint', via: null })).toBe(false);
+    // And the button says how many it will tick, the way out not among them.
+    expect(roleCounts([wayOut, reached, heard])).toEqual({ infrastructure: 2, everything: 3 });
   });
 
   it('an empty crawl offers nothing rather than a wrong number', () => {
