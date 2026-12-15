@@ -337,6 +337,7 @@ pub struct RunScope {
     pub fallback_credential_ids: Vec<String>,
     pub scan_subnets: Vec<String>,
     pub legacy_ssh_hosts: Vec<String>,
+    pub forbid_older_ssh: bool,
     pub bindings: Vec<crate::discovery::BindingInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump_server: Option<JumpServerInput>,
@@ -363,6 +364,7 @@ impl RunScope {
             fallback_credential_ids: input.fallback_credential_ids.clone(),
             scan_subnets: input.scan_subnets.clone(),
             legacy_ssh_hosts: input.legacy_ssh_hosts.clone(),
+            forbid_older_ssh: input.forbid_older_ssh,
             bindings: input.bindings.clone(),
             jump_server: input.jump_server.clone(),
         }
@@ -6796,6 +6798,7 @@ mod tests {
             "follow": {"maxHops": 2, "maxDevices": 50, "subnetLimit": "192.0.2.0/24"},
             "fallbackCredentialIds": ["cred-ssh-2"],
             "scanSubnets": ["198.51.100.0/24"],
+            "forbidOlderSsh": true,
             "bindings": [{"scope": "subnet", "value": "192.0.2.0/24", "credentialId": "cred-branch"}],
             "sessionShadow": true,
             "sessionEngineOverride": "rust"
@@ -6811,6 +6814,10 @@ mod tests {
         assert_eq!(scope["bindings"][0]["credentialId"], "cred-branch");
         assert_eq!(scope["credentialId"], "cred-ssh");
         assert_eq!(scope["lightOnly"], true);
+        assert_eq!(
+            scope["forbidOlderSsh"], true,
+            "collected again, the older SSH algorithms stay forbidden: {scope}"
+        );
         for one_press in [
             "projectId",
             "planOnly",
