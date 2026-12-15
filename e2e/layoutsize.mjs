@@ -9,7 +9,10 @@
 // thousand times, every hop is drawn, the links learn of theirs over several
 // turns instead of in one, and hops switched off and on come back the same.
 // A page with more crossings than are drawn with hops draws no more than
-// its limit and says so once. And a page on which every cable was written
+// its limit and says so once; a page with more links than hops are found
+// for draws none and says so, when it is opened and when hops are switched
+// on for it. A layout asked for again says the page is already laid out
+// that way. And a page on which every cable was written
 // ten times over draws each cable as one line with its count, hops over
 // each once, and is arranged by every layout as the page with one of each is.
 // Invented names only.
@@ -178,6 +181,8 @@ const open = async (p) => {
   check("asked for again, it grows neither way", e2.w <= e1.w * 1.05 + 2 && e2.h <= e1.h * 1.05 + 2, JSON.stringify({ first: e1, second: e2 }));
   const moved = Object.keys(second).filter((id) => second[id].x !== first[id].x || second[id].y !== first[id].y);
   check("and leaves every device exactly where it was", moved.length === 0, moved.join(","));
+  const again = await st(() => window.__cvStore.getState().statusMessage ?? "");
+  check("and the status line says the page is already laid out this way", again === "This page is already laid out this way. Nothing was moved.", again);
   await menu("Lay out as a mesh");
   const third = await places();
   check("and again", JSON.stringify(third) === JSON.stringify(first) && overlaps(third) === 0);
@@ -317,6 +322,62 @@ const open = async (p) => {
   const after = await drawn();
   check("a link moved, the page is still within its limit", after.hops <= 24000 && after.hops > 24000 - COLS, JSON.stringify(after));
   check("and it is not said a second time", ((await st(() => window.__cvStore.getState().statusMessage)) ?? "") === "");
+  check("nor was it said that the page has too many links for hops", !said.includes("links drawn"), said);
+  await page.close();
+}
+
+// ------------------------------------------------ too many links for hops
+// Fifty devices, each linked to every other: 1,225 links, more than hops
+// are found for.
+{
+  const COUNT = 50, PER_ROW = 10;
+  const nodes = [];
+  const edges = [];
+  for (let i = 0; i < COUNT; i++) nodes.push(device(`m${i}`, `MESH-${i}`, (i % PER_ROW) * 420 + (Math.floor(i / PER_ROW) % 2) * 130, Math.floor(i / PER_ROW) * 380 + (i % PER_ROW) * 23));
+  for (let i = 0; i < COUNT; i++) for (let j = i + 1; j < COUNT; j++) edges.push(link(`m${i}-${j}`, `m${i}`, `m${j}`, "straight"));
+  const page = await open(packageOf("many-links", "Many links", nodes, edges));
+  const st = (fn, arg) => page.evaluate(fn, arg);
+  const SAID = "This page has more than 1,200 links drawn, and past that many none is drawn with hops";
+  const message = () => st(() => window.__cvStore.getState().statusMessage ?? "");
+  const drawn = () => st(() => {
+    const paths = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => e.getAttribute("d") ?? "");
+    return { links: paths.length, hops: paths.reduce((sum, d) => sum + (d.match(/A/g) ?? []).length, 0) };
+  });
+  await st(() => window.__cvStore.getState().setSettings({ foldFans: false }));
+  await st(() => window.__cvStore.getState().requestFit());
+  await settle(page);
+  const all = await drawn();
+  check("every link of the page with too many is drawn, and none with a hop", all.links === edges.length && all.links > 1200 && all.hops === 0, JSON.stringify(all));
+  check("and the status line says why", (await message()).includes(SAID), await message());
+  // Said once: a device moved, the page as large as it was.
+  await st(() => window.__cvStore.getState().setStatusMessage(null));
+  await st(() => window.__cvStore.getState().onNodesChange([{ type: "position", id: "m7", position: { x: 7 * 420 + 40, y: 7 * 23 + 30 }, dragging: false }]));
+  await settle(page);
+  check("a device moved, it is not said a second time", (await message()) === "", await message());
+  // Hops switched off say nothing; switched on again from the menu, the
+  // press is answered.
+  const menu = async (label) => {
+    const bare = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      for (let y = r.top + 12; y < r.bottom - 12; y += 14)
+        for (let x = r.left + 12; x < r.right - 12; x += 14)
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+      return null;
+    });
+    if (!bare) return false;
+    await page.mouse.click(bare.x, bare.y, { button: "right" });
+    await settle(page);
+    const item = page.locator(".cv-menu button", { hasText: label });
+    const found = (await item.count()) > 0;
+    if (found) await item.first().click();
+    else await page.keyboard.press("Escape");
+    await settle(page);
+    return found;
+  };
+  check("the canvas menu switches hops off", await menu("Stop hopping crossed links"));
+  check("which says nothing", (await message()) === "", await message());
+  check("and on again", await menu("Hop crossed links"));
+  check("and the status line says why none is drawn", (await message()).includes(SAID) && (await drawn()).hops === 0, await message());
   await page.close();
 }
 
