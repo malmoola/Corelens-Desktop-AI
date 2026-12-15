@@ -257,6 +257,68 @@ pub struct CrawledDevice {
     pub evidence: crate::types::EvidenceMap,
 }
 
+/// Why a device's reading did not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IncompleteReason {
+    /// The run was stopped while the device was being read.
+    Stopped,
+    /// The time one device may take ran out.
+    TimeLimit,
+}
+
+/// A device kept from a reading that did not finish: why it ended, and
+/// what was not read by then. A table named here that is empty on the
+/// device may only not have been read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incomplete {
+    pub reason: IncompleteReason,
+    /// What was not read, in the words a person reads: `MAC table`,
+    /// `neighbours`, `model and serial`, `ARP table`.
+    pub not_read: Vec<String>,
+}
+
+/// How far the reading of a device over SNMP has come.
+#[derive(Debug, Default, Clone, Copy)]
+struct SnmpRead {
+    /// The inventory walks that follow the device's name: its model and
+    /// its serials.
+    inventory: bool,
+    /// The forwarding tables.
+    mac_table: bool,
+    /// The LLDP tables.
+    neighbors: bool,
+    /// Whether the ARP table is asked for at all: it gives addresses to
+    /// what the forwarding tables learned, and is not read for none.
+    arp_wanted: bool,
+    /// The ARP table.
+    arp: bool,
+}
+
+impl SnmpRead {
+    /// What has not been read, as [`Incomplete::not_read`] names it.
+    fn not_read(self) -> Vec<String> {
+        [
+            (!self.inventory, "model and serial"),
+            (!self.mac_table, "MAC table"),
+            (!self.neighbors, "neighbours"),
+            (self.arp_wanted && !self.arp, "ARP table"),
+        ]
+        .into_iter()
+        .filter(|(missing, _)| *missing)
+        .map(|(_, what)| what.to_string())
+        .collect()
+    }
+
+    /// The reading as a device kept from it says it, or `None` where
+    /// everything was read.
+    fn incomplete(self, reason: IncompleteReason) -> Option<Incomplete> {
+        let not_read = self.not_read();
+        (!not_read.is_empty()).then_some(Incomplete { reason, not_read })
+    }
+}
+
 /// What a command line says about a device beyond its identity and
 /// neighbours, each part asked for only when the run wants it.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -273,6 +335,11 @@ pub struct DeviceDetails {
     pub ports: Vec<crate::vlans::PortStatus>,
     /// Seconds since the device last started.
     pub uptime_seconds: Option<u64>,
+    /// Set where the device is kept from a reading that did not finish:
+    /// the run was stopped under it, or the time one device may take ran
+    /// out. Its tables are then partial. Absent for a device read in full.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<Incomplete>,
     /// Each port's error counters.
     pub counters: Vec<crate::counters::PortCounters>,
     /// Each VRF's own routing table, by VRF name. Empty unless the run
@@ -1314,6 +1381,7 @@ pub async fn crawl_from(
                         .lock()
                         .map(|mut h| std::mem::take(&mut *h))
                         .unwrap_or_default();
+                    let read = held.read;
                     let device = held.identity.and_then(|identity| {
                         device_from_snmp(
                             &visit.address,
@@ -1323,6 +1391,12 @@ pub async fn crawl_from(
                             &HashMap::new(),
                             visit.known.as_ref(),
                         )
+                    });
+                    // Kept from a reading the stop cut: it says so, and
+                    // what had not been read by then.
+                    let device = device.map(|mut d| {
+                        d.details.incomplete = read.incomplete(IncompleteReason::Stopped);
+                        d
                     });
                     if device.is_some() || held.failure.is_some() {
                         kept.push((index, device, held.failure));
@@ -2064,6 +2138,8 @@ struct Held {
     failure: Option<CrawlFailure>,
     identity: Option<crate::snmp::SnmpIdentity>,
     topology: crate::snmp_topology::SnmpTopology,
+    /// How far the reading over SNMP had come.
+    read: SnmpRead,
 }
 
 type HeldSlot = Arc<std::sync::Mutex<Held>>;
@@ -2397,8 +2473,15 @@ async fn identify_over_snmp(
         }
     }
     let (identity, auth) = identity?;
+    // The inventory walks are cut where the device's time ends: read to
+    // their end only if it had not.
+    let mut done = SnmpRead {
+        inventory: tokio::time::Instant::now() < deadline,
+        ..SnmpRead::default()
+    };
     if let Ok(mut held) = held.lock() {
         held.identity = Some(identity.clone());
+        held.read = done;
     }
 
     // Its links and what is plugged into it, over the credential that
@@ -2406,6 +2489,9 @@ async fn identify_over_snmp(
     // tables is still drawn, as before.
     let read = |topology: &crate::snmp_topology::SnmpTopology| {
         if let Ok(mut held) = held.lock() {
+            held.read.mac_table = topology.mac_table_read;
+            held.read.neighbors = topology.neighbors_read;
+            held.read.arp_wanted = topology.mac_table_read && !topology.mac_entries.is_empty();
             held.topology = topology.clone();
         }
     };
@@ -2419,6 +2505,9 @@ async fn identify_over_snmp(
     ))
     .await
     .unwrap_or_default();
+    done.mac_table = topology.mac_table_read;
+    done.neighbors = topology.neighbors_read;
+    done.arp_wanted = !topology.mac_entries.is_empty();
     // Addresses for the MACs, from the same device's own ARP table, where it
     // learned any.
     let arp: HashMap<String, String> = if topology.mac_entries.is_empty() {
@@ -2435,13 +2524,15 @@ async fn identify_over_snmp(
         )
         .await
         {
-            Ok(rows) => rows
-                .map(|rows| {
+            Ok(rows) => {
+                done.arp = true;
+                rows.map(|rows| {
                     rows.into_iter()
                         .map(|e| (e.mac.replace(':', ""), e.ip.to_string()))
                         .collect()
                 })
-                .unwrap_or_default(),
+                .unwrap_or_default()
+            }
             Err(_) => {
                 crate::say!(
                     crate::debuglog::Area::Snmp,
@@ -2451,7 +2542,14 @@ async fn identify_over_snmp(
             }
         }
     };
-    device_from_snmp(address, hops, identity, topology, &arp, known)
+    let mut device = device_from_snmp(address, hops, identity, topology, &arp, known)?;
+    // What the device's time ran out on is said on the device. An agent
+    // that stopped answering before its time was up is another matter:
+    // nothing more could have been read from it.
+    if tokio::time::Instant::now() >= deadline {
+        device.details.incomplete = done.incomplete(IncompleteReason::TimeLimit);
+    }
+    Some(device)
 }
 
 /// A device as SNMP describes it: its identity, its LLDP neighbours, and what

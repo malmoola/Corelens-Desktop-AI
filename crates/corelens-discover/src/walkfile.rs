@@ -751,9 +751,12 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
             neighbors.push(n);
         }
     }
+    // A file holds whatever of its tables was walked, to their end.
     let topology = SnmpTopology {
         neighbors,
         mac_entries: crate::snmp_topology::fdb_entries(&bridge),
+        mac_table_read: true,
+        neighbors_read: true,
     };
 
     let arp: HashMap<String, String> = as_mac_octets(

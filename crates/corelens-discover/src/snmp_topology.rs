@@ -123,6 +123,13 @@ pub struct BridgeColumns {
 pub struct SnmpTopology {
     pub neighbors: Vec<Neighbor>,
     pub mac_entries: Vec<MacEntry>,
+    /// Whether the forwarding tables were read to their end, each VLAN's
+    /// own among them where the device keeps them apart. Unset, an empty
+    /// `mac_entries` may only not have been read.
+    pub mac_table_read: bool,
+    /// Whether the LLDP tables were read to their end. Unset, an empty
+    /// `neighbors` may only not have been read.
+    pub neighbors_read: bool,
 }
 
 /// Reads a device's LLDP and bridge tables over one session, with a credential
@@ -302,6 +309,13 @@ pub(crate) async fn read_topology_watched(
             "{host}: forwarding tables of {contexts} more VLAN(s) read, {} address(es) learned in all",
             read.mac_entries.len(),
         );
+    }
+    // Read to the end only where nothing stopped the read on the way: the
+    // first tables and every VLAN's after them.
+    if asked_for_bridge && reader.stopped().is_none() {
+        read.mac_table_read = true;
+    }
+    if contexts > 0 || read.mac_table_read {
         progress(&read);
     }
     let rem = |n: u64| {
@@ -339,6 +353,7 @@ pub(crate) async fn read_topology_watched(
     }
     if asked_for_lldp && !reader.late {
         read.neighbors = lldp_neighbors(&lldp);
+        read.neighbors_read = reader.stopped().is_none();
         crate::say!(
             crate::debuglog::Area::Snmp,
             "{host}: LLDP tables read, {} neighbour(s)",

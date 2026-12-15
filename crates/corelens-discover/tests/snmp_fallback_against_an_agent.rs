@@ -535,6 +535,8 @@ async fn a_device_read_over_snmp_keeps_its_own_location() {
     // It travels to the interface under its own name.
     let json = serde_json::to_value(&device).unwrap();
     assert_eq!(json["location"], "lab rack 1");
+    // Read in full, it says nothing of a reading cut short.
+    assert!(json.get("incomplete").is_none(), "{json}");
 }
 
 /// A TCP port on the loopback that refuses every connection for as long as
@@ -701,6 +703,17 @@ async fn an_agent_that_never_finishes_its_tables_is_given_one_devices_time() {
         result.failures
     );
     assert!(result.failures.is_empty(), "{:?}", result.failures);
+    // It says its reading was cut by the time one device may take, and
+    // what was not read by then: its inventory never ended, and its tables
+    // were not asked for after it.
+    let said = serde_json::to_value(&result.devices[0]).unwrap();
+    assert_eq!(
+        said["incomplete"],
+        serde_json::json!({
+            "reason": "time-limit",
+            "notRead": ["model and serial", "MAC table", "neighbours"]
+        })
+    );
 }
 
 /// A run stopped while a device's tables are still being read over SNMP
@@ -734,6 +747,15 @@ async fn a_device_identified_over_snmp_survives_the_run_being_stopped() {
         (vec!["STOPPED-SW"], vec![]),
         "identified before the stop, so reached"
     );
+    // And it says the stop cut its reading, and what was not read by then.
+    let said = serde_json::to_value(&result.devices[0]).unwrap();
+    assert_eq!(
+        said["incomplete"],
+        serde_json::json!({
+            "reason": "stopped",
+            "notRead": ["model and serial", "MAC table", "neighbours"]
+        })
+    );
 }
 
 /// An agent that names itself and then answers nothing is not asked table
@@ -766,6 +788,9 @@ async fn an_agent_that_goes_silent_is_not_asked_for_every_table() {
         "{:?}",
         result.failures
     );
+    // Its time had not run out and nobody stopped the run: an agent that
+    // stops answering is not a reading cut short by either.
+    assert!(result.devices[0].details.incomplete.is_none());
     // One wait for each of the three inventory walks and two for its
     // tables, of a second each; every table would be twenty more.
     assert!(
