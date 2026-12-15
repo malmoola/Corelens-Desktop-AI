@@ -1087,7 +1087,7 @@ pub fn addresses_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Id
                     local_subnets.iter().any(|s| within(*ip, *s)),
                     reached_subnets.iter().any(|s| within(*ip, *s)),
                     std::cmp::Reverse(*ip),
-                    table_printed_by(by, command) == "ARP table",
+                    table_printed_by(by, command) == AddressSource::Arp,
                 )
             };
             let Some(&&(by, command, chosen)) = candidates
@@ -1124,10 +1124,11 @@ pub fn addresses_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Id
             for ip in &rest {
                 n.addresses.push((ip.to_string(), None, None, false));
             }
+            let source = table_printed_by(by, command);
             let note = format!(
                 "{} advertised no address; the {} of {by_name} has its MAC {} at {chosen}{}",
                 n.name,
-                table_printed_by(by, command),
+                table_name(source),
                 written_mac(&m),
                 if rest.is_empty() {
                     String::new()
@@ -1145,24 +1146,33 @@ pub fn addresses_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Id
             ids.index(&clone);
             graph.arp_addresses.insert(
                 id,
-                Evidence {
+                TableAddress {
                     device: by.device_id.clone(),
                     command: command.to_string(),
                     note,
+                    source,
                 },
             );
         }
     }
 }
 
-/// What to call the table an address-and-MAC pair came from: a reply that
-/// is also the device's forwarding table (a switch that lists addresses
+/// The kind of table an address-and-MAC pair came from: a reply that is
+/// also the device's forwarding table (a switch that lists addresses
 /// beside the MACs it learned) is its MAC table, not an ARP table.
-fn table_printed_by(by: &DeviceIn, command: &str) -> &'static str {
+fn table_printed_by(by: &DeviceIn, command: &str) -> AddressSource {
     if by.rows("mac_table").iter().any(|r| r.command == command) {
-        "MAC table"
+        AddressSource::MacTable
     } else {
-        "ARP table"
+        AddressSource::Arp
+    }
+}
+
+/// What a note calls each kind of table.
+fn table_name(source: AddressSource) -> &'static str {
+    match source {
+        AddressSource::MacTable => "MAC table",
+        AddressSource::Arp => "ARP table",
     }
 }
 

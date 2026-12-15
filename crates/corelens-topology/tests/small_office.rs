@@ -2076,3 +2076,426 @@ fn a_banner_cut_before_its_version_still_gives_its_model() {
     let nexus = "Cisco Nexus Operating System (NX-OS) Software";
     assert_eq!(described(nexus), (nexus.to_string(), None));
 }
+
+/// What kind of place a sighting names follows from the table that placed
+/// it, whatever the device listing it is. A router with switch ports has
+/// a host in its forwarding table on a socket and another only in its ARP
+/// table on a routed port; a firewall knows a host by an interface, and
+/// one its lease list has on a wireless network by that network; a host a
+/// switch learned only towards the firewall is on the firewall's
+/// interface; a controller's wireless client is on its access point's
+/// wireless network. The count of others on the port is a count only on
+/// a switch port.
+#[test]
+fn a_sighting_names_the_kind_of_place_by_the_table_that_placed_it() {
+    use corelens_discover::crawl::PortKind;
+    let arp = |command: &str, ip: &str, mac: &str, iface: &str| {
+        row(command, &[("ip", ip), ("mac", mac), ("interface", iface)])
+    };
+    let router = device(
+        "r1",
+        "192.0.2.65",
+        "cisco_ios",
+        "router",
+        vec![
+            (
+                "device",
+                vec![row(
+                    "show_version",
+                    &[("hostname", "R-1"), ("serial", "FAKER000001")],
+                )],
+            ),
+            (
+                "interface",
+                ["GigabitEthernet0/0", "GigabitEthernet0/1/0", "Vlan10"]
+                    .iter()
+                    .map(|n| row("show_interfaces", &[("name", n)]))
+                    .collect(),
+            ),
+            (
+                "mac_table",
+                vec![row(
+                    "show_mac_address_table",
+                    &[
+                        ("vlan", "10"),
+                        ("mac", "0200.0000.e101"),
+                        ("interface", "Gi0/1/0"),
+                        ("type", "DYNAMIC"),
+                    ],
+                )],
+            ),
+            (
+                "arp",
+                vec![
+                    arp("show_ip_arp", "192.0.2.70", "0200.0000.e101", "Vlan10"),
+                    arp(
+                        "show_ip_arp",
+                        "198.51.100.9",
+                        "0200.0000.e102",
+                        "GigabitEthernet0/0",
+                    ),
+                ],
+            ),
+        ],
+    );
+    // The lease list of a firewall that runs access points names the
+    // wireless network a client joined.
+    let mut lease = row(
+        "execute_dhcp_lease_list",
+        &[
+            ("mac", "02:00:00:00:e2:02"),
+            ("ip", "192.0.2.132"),
+            ("port", "guests"),
+            ("seen_via", "dhcp"),
+        ],
+    );
+    lease.extra.insert("ssid".into(), "LAB-GUESTS".into());
+    let mut roaming = row(
+        "execute_dhcp_lease_list",
+        &[
+            ("mac", "02:00:00:00:e2:04"),
+            ("ip", "192.0.2.134"),
+            ("port", "staff"),
+            ("seen_via", "dhcp"),
+        ],
+    );
+    roaming.extra.insert("ssid".into(), "Te 5 LAB".into());
+    let fw = firewall(
+        Some("02:00:00:00:a0:48"),
+        vec![
+            (
+                "arp",
+                vec![
+                    arp("get_system_arp", "192.0.2.50", "02:00:00:00:e0:50", "lan"),
+                    arp("get_system_arp", "192.0.2.131", "02:00:00:00:e2:01", "lan"),
+                    arp("get_system_arp", "192.0.2.133", "02:00:00:00:e2:03", "lan"),
+                    arp(
+                        "get_system_arp",
+                        "192.0.2.132",
+                        "02:00:00:00:e2:02",
+                        "guests",
+                    ),
+                ],
+            ),
+            ("endpoint", vec![lease, roaming]),
+        ],
+    );
+    // The switch hears an access point on its second port and learns two
+    // hosts towards it: one the firewall's lease list has on a wireless
+    // network, one nothing else knows.
+    let mut heard = heard_fw();
+    heard.extend([heard_ap_by_address(), heard_ap_by_name()]);
+    let sw = switch(
+        heard,
+        vec![(
+            "mac_table",
+            vec![
+                learned("Port 8", "02:00:00:00:e0:50"),
+                learned("Port 3", "02:00:00:00:e3:01"),
+                learned("Port 2", "02:00:00:00:e2:04"),
+                learned("Port 2", "02:00:00:00:e2:05"),
+            ],
+        )],
+    );
+    let wlc = device(
+        "wlc",
+        "192.0.2.10",
+        "cisco_ios",
+        "wlc",
+        vec![
+            (
+                "device",
+                vec![row(
+                    "show_version",
+                    &[("hostname", "WLC-1"), ("serial", "FAKEWLC0001")],
+                )],
+            ),
+            (
+                "ap",
+                vec![row(
+                    "show_ap_summary",
+                    &[
+                        ("ap_name", "AP-1"),
+                        ("ap_ip", "192.0.2.24"),
+                        ("ap_mac", "0200.0000.0a01"),
+                    ],
+                )],
+            ),
+            (
+                "endpoint",
+                vec![row(
+                    "show_wireless_client_summary",
+                    &[
+                        ("mac", "0270.0000.0001"),
+                        ("switch", "AP-1"),
+                        ("port", "WLAN 1"),
+                        ("seen_via", "wireless"),
+                    ],
+                )],
+            ),
+        ],
+    );
+    let g = build_in_every_order(vec![router, fw, sw, wlc]);
+    let v = crawl_view::view(&g);
+    let seen = |host: &str, mac: &str| {
+        let d = v
+            .devices
+            .iter()
+            .find(|d| d.hostname == host)
+            .unwrap_or_else(|| panic!("no {host}"));
+        let a = d
+            .attached
+            .iter()
+            .find(|a| a.mac == mac)
+            .unwrap_or_else(|| panic!("{mac} not listed by {host}: {:#?}", d.attached));
+        (a.port.clone(), a.port_kind, a.port_population)
+    };
+    assert_eq!(
+        seen("R-1", "02000000e101"),
+        ("Gi0/1/0".to_string(), PortKind::SwitchPort, 1),
+        "a router's forwarding table names a socket"
+    );
+    assert_eq!(
+        seen("R-1", "02000000e102"),
+        ("Gi0/0".to_string(), PortKind::L3Interface, 0),
+        "its ARP table names a routed interface"
+    );
+    assert_eq!(
+        seen("SW-B", "02000000e301"),
+        ("Port 3".to_string(), PortKind::SwitchPort, 1)
+    );
+    assert_eq!(
+        seen("FW-A", "02000000e050"),
+        ("lan".to_string(), PortKind::L3Interface, 0),
+        "learned only towards the firewall, placed by its ARP table"
+    );
+    assert_eq!(
+        seen("FW-A", "02000000e201"),
+        ("lan".to_string(), PortKind::L3Interface, 0)
+    );
+    assert_eq!(
+        seen("FW-A", "02000000e202"),
+        ("guests".to_string(), PortKind::Ssid, 0),
+        "the lease list has it on a wireless network"
+    );
+    assert_eq!(
+        seen("AP-1", "027000000001"),
+        ("WLAN 1".to_string(), PortKind::Ssid, 0),
+        "a controller's wireless client"
+    );
+    assert_eq!(
+        seen("AP-NORTH", "02000000e204"),
+        ("Te 5 LAB".to_string(), PortKind::Ssid, 0),
+        "learned towards an access point, and the lease list names its network as written"
+    );
+    assert_eq!(
+        seen("AP-NORTH", "02000000e205"),
+        (String::new(), PortKind::SwitchPort, 1),
+        "learned towards an access point and nothing says by wire or by radio"
+    );
+    // Three hosts in the network behind an interface are no crowd behind
+    // a switch port: they stay listed where unknown switches are left out.
+    let plain = crawl_view::view_with(
+        &g,
+        &crawl_view::ViewOptions {
+            placeholders: false,
+            ..Default::default()
+        },
+    );
+    let fw = plain.devices.iter().find(|d| d.hostname == "FW-A").unwrap();
+    assert_eq!(
+        fw.attached.iter().filter(|a| a.port == "lan").count(),
+        3,
+        "{:#?}",
+        fw.attached
+    );
+    // The table decides, not the device: what an ARP table has on a
+    // switch's VLAN interface is in that network, on no socket.
+    let mut g = g;
+    g.endpoints.push(Endpoint {
+        switch: node(&g, "SW-B").id.clone(),
+        port: "Vlan20".into(),
+        mac: "02000000e401".into(),
+        source: Sighting::Arp,
+        ..Default::default()
+    });
+    let v = crawl_view::view(&g);
+    let sw = v.devices.iter().find(|d| d.hostname == "SW-B").unwrap();
+    let on_vlan = sw
+        .attached
+        .iter()
+        .find(|a| a.mac == "02000000e401")
+        .unwrap();
+    assert_eq!(
+        (on_vlan.port_kind, on_vlan.port_population),
+        (PortKind::L3Interface, 0)
+    );
+    // And the graph says so in the word the page reads.
+    assert_eq!(
+        serde_json::to_value(&g.endpoints).unwrap()[g.endpoints.len() - 1]["source"],
+        "arp"
+    );
+}
+
+/// A neighbour that advertised no address says which kind of table gave
+/// it one: an ARP table, or a forwarding table that lists the address
+/// each MAC used.
+#[test]
+fn the_view_says_which_kind_of_table_gave_a_neighbour_its_address() {
+    let silent = |port: &str, chassis: &str, name: &str| {
+        row(
+            "swctrl_lldp_show",
+            &[
+                ("local_if", port),
+                ("proto", "lldp"),
+                ("rem_chassis_id", chassis),
+                ("rem_port_id", "port8"),
+                ("rem_sysname", name),
+            ],
+        )
+    };
+    // One reply that is both the switch's forwarding table and the
+    // addresses it saw.
+    let listed = row(
+        "swctrl_mac_show",
+        &[
+            ("interface", "Port 5"),
+            ("ip", "192.0.2.203"),
+            ("mac", "02:00:00:00:d0:4b"),
+        ],
+    );
+    let fw = firewall(
+        Some("02:00:00:00:a0:48"),
+        vec![(
+            "arp",
+            vec![row(
+                "get_system_arp",
+                &[
+                    ("ip", "192.0.2.204"),
+                    ("mac", "02:00:00:00:d0:4c"),
+                    ("interface", "lan"),
+                ],
+            )],
+        )],
+    );
+    let g = build_in_every_order(vec![
+        fw,
+        switch(
+            vec![
+                silent("Port 5", "02:00:00:00:d0:4b", "FSW-D"),
+                silent("Port 6", "02:00:00:00:d0:4c", "FSW-E"),
+            ],
+            vec![("mac_table", vec![listed.clone()]), ("arp", vec![listed])],
+        ),
+    ]);
+    assert_eq!(
+        g.arp_addresses[&node(&g, "FSW-D").id].source,
+        AddressSource::MacTable
+    );
+    assert_eq!(
+        g.arp_addresses[&node(&g, "FSW-E").id].source,
+        AddressSource::Arp
+    );
+    let v = crawl_view::view(&g);
+    let said = |name: &str| {
+        let seen: Vec<_> = v
+            .not_visited
+            .iter()
+            .chain(v.devices.iter().flat_map(|d| d.neighbors.iter()))
+            .filter(|n| n.short_name == name)
+            .map(|n| (n.addresses[0].ip.clone(), n.address_source.clone()))
+            .collect();
+        assert!(!seen.is_empty(), "{name} is not in the view");
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+        seen[0].clone()
+    };
+    assert_eq!(
+        said("FSW-D"),
+        ("192.0.2.203".to_string(), Some("mac_table".to_string()))
+    );
+    assert_eq!(
+        said("FSW-E"),
+        ("192.0.2.204".to_string(), Some("arp".to_string()))
+    );
+}
+
+/// The way out a default route names is no cable, so it holds no port: a
+/// link entered by hand on the interface the route leaves by, and one
+/// read from another such interface's description, are drawn beside it,
+/// and it stays what it was.
+#[test]
+fn a_way_out_holds_no_port_against_a_link_entered_or_described() {
+    use corelens_discover::types::Protocol;
+    let default = |hop: &str, iface: &str| {
+        row(
+            "get_router_info_routing_table_all",
+            &[
+                ("prefix", "0.0.0.0/0"),
+                ("next_hop", hop),
+                ("interface", iface),
+                ("proto", "S"),
+            ],
+        )
+    };
+    let fw = firewall(
+        None,
+        vec![
+            (
+                "route",
+                vec![
+                    default("203.0.113.1", "wan1"),
+                    default("198.51.100.1", "wan2"),
+                ],
+            ),
+            (
+                "interface",
+                vec![row(
+                    "get_system_interface",
+                    &[("name", "wan2"), ("descr", "TO SW-B Port 6")],
+                )],
+            ),
+        ],
+    );
+    let options = BuildOptions {
+        description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>.+)$".into()),
+        manual_links: vec![ManualLink {
+            a: "FW-A".into(),
+            a_port: "wan1".into(),
+            b: "SW-B".into(),
+            b_port: "Port 7".into(),
+        }],
+    };
+    let g = build_with(&[fw, switch(vec![], vec![])], &options);
+    let mut drawn: Vec<(LinkKind, Option<&str>, &str)> = g
+        .links
+        .iter()
+        .map(|l| {
+            (
+                l.kind,
+                l.a.port.as_deref(),
+                g.node(&l.b.node).map(|n| n.name.as_str()).unwrap_or(""),
+            )
+        })
+        .collect();
+    drawn.sort();
+    assert_eq!(
+        drawn,
+        vec![
+            (LinkKind::Description, Some("wan2"), "SW-B"),
+            (LinkKind::Manual, Some("wan1"), "SW-B"),
+            (LinkKind::DefaultRoute, Some("wan1"), "203.0.113.1"),
+            (LinkKind::DefaultRoute, Some("wan2"), "198.51.100.1"),
+        ],
+        "{:#?}",
+        g.links
+    );
+    let v = crawl_view::view(&g);
+    assert!(
+        v.not_visited
+            .iter()
+            .all(|n| n.discovered_by == Protocol::DefaultRoute),
+        "{:#?}",
+        v.not_visited
+    );
+    assert_eq!(v.not_visited.len(), 2);
+}

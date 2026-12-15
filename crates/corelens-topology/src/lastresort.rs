@@ -18,9 +18,11 @@ use crate::model::*;
 /// Below a MAC-table inference (0.6): a description is what someone typed.
 pub const DESCRIPTION_CONFIDENCE: f32 = 0.3;
 
+/// The ports a cable already holds. The way out a default route names is
+/// no cable and holds none.
 fn taken(graph: &Graph) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
-    for l in &graph.links {
+    for l in graph.links.iter().filter(|l| l.kind.is_cable()) {
         for e in [&l.a, &l.b] {
             if let Some(p) = &e.port {
                 out.insert((e.node.clone(), key(p)));
@@ -160,15 +162,18 @@ pub fn manual_links(
                 .as_deref()
                 .is_some_and(|p| ends.contains(&(e.node.clone(), key(p))))
         };
+        // Only cables give way: what a default route says of the port
+        // is true whatever is plugged into it.
         graph.links.retain(|l| {
-            !on_end(&l.a)
-                && !on_end(&l.b)
-                && !l.bundle.as_ref().is_some_and(|bd| {
-                    bd.members.iter().any(|(x, y)| {
-                        ends.contains(&(l.a.node.clone(), key(x)))
-                            || ends.contains(&(l.b.node.clone(), key(y)))
+            !l.kind.is_cable()
+                || !on_end(&l.a)
+                    && !on_end(&l.b)
+                    && !l.bundle.as_ref().is_some_and(|bd| {
+                        bd.members.iter().any(|(x, y)| {
+                            ends.contains(&(l.a.node.clone(), key(x)))
+                                || ends.contains(&(l.b.node.clone(), key(y)))
+                        })
                     })
-                })
         });
         graph.links.push(Link {
             a: End {
@@ -192,8 +197,8 @@ pub fn manual_links(
     }
 }
 
-/// After the rest of discovery: nothing else stays on a port a link entered
-/// by hand holds.
+/// After the rest of discovery: no other cable stays on a port a link
+/// entered by hand holds.
 pub fn keep_manual(graph: &mut Graph) {
     let ends: BTreeSet<(String, String)> = graph
         .links
@@ -204,6 +209,7 @@ pub fn keep_manual(graph: &mut Graph) {
         .collect();
     graph.links.retain(|l| {
         l.kind == LinkKind::Manual
+            || !l.kind.is_cable()
             || ![&l.a, &l.b].iter().any(|e| {
                 e.port
                     .as_deref()

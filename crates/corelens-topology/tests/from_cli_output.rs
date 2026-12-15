@@ -493,3 +493,196 @@ fn a_stackwise_virtual_pair_is_one_switch_of_two_members() {
         assert!(n.serials.contains("FAKESVL0002"));
     }
 }
+
+/// A controller with one device row and the rows `replies` gave it.
+fn controller(os: &str, role: &str, name: &str, replies: Vec<(String, Row)>) -> DeviceIn {
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    tables.entry("device".into()).or_default().push(Row {
+        command: "identity".into(),
+        columns: [("hostname".to_string(), name.to_string())]
+            .into_iter()
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    });
+    for (t, r) in replies {
+        tables.entry(t).or_default().push(r);
+    }
+    DeviceIn {
+        device_id: "ctl".into(),
+        host: "192.0.2.2".into(),
+        os: Some(os.into()),
+        role: Some(role.into()),
+        prompt: format!("{name} #"),
+        version_text: String::new(),
+        tables,
+    }
+}
+
+/// An access point that only its controller knows, read from the replies
+/// the classic crawl's own readers are tested on and handed over as that
+/// crawl hands a wireless controller's over: among what the controller
+/// manages, found by the controller, with no port at either end, and no
+/// cable drawn to it from anywhere. One whose own LLDP names a switch port
+/// is drawn by that cable, port and all, and is not listed as managed.
+///
+/// A firewall's list of the access points it runs is the reply of the
+/// crawl's test site, with the second access point's LLDP block taken out;
+/// a wireless controller's table is in the layout the crawl's reader was
+/// built from (the vendor's documentation, not a capture), invented names
+/// and documentation addresses.
+#[test]
+fn an_access_point_only_its_controller_knows_is_managed_and_not_cabled() {
+    use corelens_discover::types::{DeviceClass, Protocol};
+    let site = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../corelens-discover/fixtures/fortigate_site/get_wireless_controller_wtp_status.txt",
+    ))
+    .unwrap();
+    // One access point's block of the reply, whatever else the reply lists.
+    let block = |name: &str| {
+        let from = site
+            .find(&format!("WTP: {name} "))
+            .unwrap_or_else(|| panic!("{name} is in the site's reply"));
+        let len = site[from + 4..]
+            .find("\nWTP: ")
+            .map(|at| at + 5)
+            .unwrap_or(site.len() - from);
+        site[from..from + len].to_string()
+    };
+    let yard = block("LAB-AP-YARD");
+    let lldp = yard.find("  LLDP").expect("its LLDP block");
+    let after = lldp + yard[lldp..].find("  SNMP").expect("the block's end");
+    let site = format!(
+        "{}{}{}",
+        block("LAB-AP-LOBBY"),
+        &yard[..lldp],
+        &yard[after..]
+    );
+    // What the crawl's reader makes of it: two, the second with no uplink.
+    let read = corelens_discover::fortios::parse_wtp_status(&site);
+    assert_eq!(
+        read.iter()
+            .map(|ap| (ap.name.as_str(), ap.uplink.is_some()))
+            .collect::<Vec<_>>(),
+        vec![("LAB-AP-LOBBY", true), ("LAB-AP-YARD", false)]
+    );
+    let fw = controller(
+        "fortios",
+        "firewall",
+        "LAB-FGT-HQ",
+        catalog_reply("fortios", "get_wireless_controller_wtp_status", &site),
+    );
+    let g = build(&[fw]);
+    let id = |name: &str| {
+        g.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("no {name}: {:#?}", g.nodes))
+            .id
+            .clone()
+    };
+    let (fgt, lobby, yard) = (id("LAB-FGT-HQ"), id("LAB-AP-LOBBY"), id("LAB-AP-YARD"));
+    // Both are the firewall's to manage; neither is cabled to it.
+    let mut managed: Vec<(&str, &str, &str)> = g
+        .managed
+        .iter()
+        .map(|m| (m.controller.as_str(), m.node.as_str(), m.kind.as_str()))
+        .collect();
+    managed.sort();
+    let mut expected = vec![
+        (fgt.as_str(), lobby.as_str(), "controller"),
+        (fgt.as_str(), yard.as_str(), "controller"),
+    ];
+    expected.sort();
+    assert_eq!(managed, expected);
+    // The one cable is the one an access point's own LLDP names, with the
+    // switch's port; nothing is drawn to the access point nobody else knows.
+    assert_eq!(g.links.len(), 1, "{:#?}", g.links);
+    let cable = &g.links[0];
+    assert!(cable.kind.is_cable());
+    let ends = [
+        (&cable.a.node, &cable.a.port),
+        (&cable.b.node, &cable.b.port),
+    ];
+    assert!(
+        ends.iter()
+            .any(|(n, p)| **n == lobby && p.as_deref() == Some("eth1")),
+        "{cable:#?}"
+    );
+    assert!(
+        ends.iter()
+            .any(|(n, p)| **n != lobby && **n != fgt && p.is_some()),
+        "{cable:#?}"
+    );
+    let v = crawl_view::view(&g);
+    let firewall = v
+        .devices
+        .iter()
+        .find(|d| d.hostname == "LAB-FGT-HQ")
+        .unwrap();
+    assert!(firewall.neighbors.is_empty(), "{:#?}", firewall.neighbors);
+    assert_eq!(firewall.details.managed.len(), 1);
+    let m = &firewall.details.managed[0];
+    assert_eq!(
+        (
+            m.short_name.as_str(),
+            m.discovered_by,
+            m.class,
+            &m.local_interface,
+            &m.remote_interface,
+            m.addresses[0].ip.as_str(),
+        ),
+        (
+            "LAB-AP-YARD",
+            Protocol::Controller,
+            DeviceClass::AccessPoint,
+            &None,
+            &None,
+            "192.0.2.43"
+        )
+    );
+    let listed = v
+        .not_visited
+        .iter()
+        .find(|n| n.short_name == "LAB-AP-YARD")
+        .expect("listed among what was not logged in to");
+    assert_eq!(listed.discovered_by, Protocol::Controller);
+
+    // A wireless controller's table: the crawl's reader gives each access
+    // point as a neighbour found by the controller with no port, which the
+    // crawl keeps as managed; the collection's reading builds the same.
+    let table = "Number of APs.................................... 2\n\nAP Name             Slots  AP Model              Ethernet MAC       Location          Country  IP Address       Clients   DSE Location\n------------------  -----  --------------------  -----------------  ----------------  -------  ---------------  --------  ------------\nAP-LOBBY            2      AIR-AP2802I-E-K9      02:5e:00:00:0a:01  Lobby             GB       192.0.2.11       3         [0 ,0 ,0 ]\nAP-STAIRS           2      AIR-AP1852I-E-K9      02:5e:00:00:0a:02  Stairs            GB       192.0.2.12       0         [0 ,0 ,0 ]\n";
+    let crawled = corelens_discover::wlc::parse_ap_table(table);
+    assert_eq!(crawled.len(), 2);
+    assert!(crawled.iter().all(|n| {
+        n.discovered_by == Protocol::Controller
+            && n.local_interface.is_none()
+            && n.remote_interface.is_none()
+    }));
+    let wlc = controller(
+        "cisco_wlc_aireos",
+        "wlc",
+        "LAB-WLC",
+        catalog_reply("cisco_wlc_aireos", "show_ap_summary", table),
+    );
+    let g = build(&[wlc]);
+    assert!(g.links.is_empty(), "{:#?}", g.links);
+    let v = crawl_view::view(&g);
+    let wlc = v.devices.iter().find(|d| d.hostname == "LAB-WLC").unwrap();
+    assert!(wlc.neighbors.is_empty(), "{:#?}", wlc.neighbors);
+    let handed = |n: &corelens_discover::types::Neighbor| {
+        (
+            n.short_name.clone(),
+            n.addresses.first().map(|a| a.ip.clone()),
+            n.class,
+            n.discovered_by,
+            n.local_interface.clone(),
+            n.remote_interface.clone(),
+        )
+    };
+    let mut built: Vec<_> = wlc.details.managed.iter().map(handed).collect();
+    built.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut by_crawl: Vec<_> = crawled.iter().map(handed).collect();
+    by_crawl.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(built, by_crawl);
+}

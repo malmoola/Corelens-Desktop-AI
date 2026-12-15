@@ -2474,11 +2474,8 @@ mod topology_tests {
         let graph = corelens_topology::build(&input);
         // One cable; and each switch's default route leaves by the same
         // public address, the way out, which is no cable.
-        let cables: Vec<&corelens_topology::Link> = graph
-            .links
-            .iter()
-            .filter(|l| l.kind != corelens_topology::LinkKind::DefaultRoute)
-            .collect();
+        let cables: Vec<&corelens_topology::Link> =
+            graph.links.iter().filter(|l| l.kind.is_cable()).collect();
         assert_eq!(cables.len(), 1);
         assert!(cables[0].both_directions);
         assert_eq!(graph.links.len(), 3, "{:#?}", graph.links);
