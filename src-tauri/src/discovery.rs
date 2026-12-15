@@ -968,6 +968,12 @@ pub async fn start_crawl(
         };
         corelens_discover::debuglog::start(&file, &header)
             .map_err(|e| format!("could not open the debug log: {e}"))?;
+        // Which kind of login the run has, never whose.
+        corelens_discover::ssh::say_login_kind(
+            "crawl",
+            input_credential_id.is_some(),
+            options.fallback_credentials.len(),
+        );
     } else {
         // A previous run may have left it on.
         corelens_discover::debuglog::stop();
@@ -1922,6 +1928,11 @@ pub async fn start_backup(
     });
 
     let credentials = resolve_ssh(&state, input.credential_id.as_deref(), credentials)?;
+    corelens_discover::ssh::say_login_kind(
+        "backup",
+        input.credential_id.is_some(),
+        saved_logins.len(),
+    );
     // Which saved login each device accepted last time, whichever job
     // found it: each is offered its own ahead of the run's other logins,
     // and what each accepts now is noted when the run ends.
@@ -3147,6 +3158,23 @@ mod remembered_login_tests {
                 .unwrap();
             assert!(!line.contains(word), "{line}");
         }
+        // Nor does the line that says it is connecting name the login's
+        // user: which login it is, by its place, and nothing of it.
+        let connecting: Vec<&str> = said
+            .lines()
+            .filter(|l| l.contains("127.0.0.1") && l.contains("connecting"))
+            .collect();
+        assert!(!connecting.is_empty(), "{said}");
+        for line in connecting {
+            assert!(
+                !line.contains("reader") && !line.contains("connecting as"),
+                "{line}"
+            );
+        }
+        assert!(
+            said.contains("127.0.0.1: login 1 of 3 offered"),
+            "which login it is, by its place: {said}"
+        );
 
         // What is remembered is a login the switch refuses now: offered
         // first, then the others in their usual order, and the one it takes

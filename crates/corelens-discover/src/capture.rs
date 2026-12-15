@@ -1019,6 +1019,7 @@ async fn back_up_over_ssh(
                 let mut refused = None;
                 let mut reached = None;
                 for (i, login) in logins.iter().enumerate() {
+                    crate::ssh::say_login_offered(&target.address, i + 1, logins.len());
                     match crate::ssh::Device::connect(
                         &target.address,
                         login,

@@ -80,8 +80,7 @@ pub fn start(path: &std::path::Path, header: &str) -> std::io::Result<String> {
          This file names what Corelens did, not what any device said. It holds\n\
          no password, no SNMP community and no command output: command names,\n\
          counts, timings and errors. It does hold the addresses, names and\n\
-         prompts of the devices and the user names of the logins tried, so\n\
-         read it before sending it on.\n"
+         prompts of the devices, so read it before sending it on.\n"
     )?;
     file.flush()?;
     let shown = path.to_string_lossy().into_owned();
@@ -280,7 +279,11 @@ mod tests {
         stop();
         let text = read(&path);
         assert!(!text.contains("safe to send"), "{text}");
-        assert!(text.contains("user names of the logins tried"), "{text}");
+        assert!(!text.contains("user name"), "{text}");
+        assert!(
+            text.contains("addresses, names and\nprompts of the devices"),
+            "{text}"
+        );
         assert!(text.contains("no password, no SNMP community"), "{text}");
     }
 

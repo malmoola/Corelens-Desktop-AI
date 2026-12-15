@@ -838,11 +838,12 @@ impl Device {
             }
         };
 
+        // Never the login's user name: which login it is, where the job
+        // knows, is said by its place and kind (`say_login_offered`).
         crate::say!(
             crate::debuglog::Area::Ssh,
-            "{host}:{} connecting as {}",
+            "{host}:{} connecting",
             options.port,
-            credentials.username,
         );
         say(SshProgress::Connecting {
             host: host.to_string(),
@@ -2205,9 +2206,8 @@ async fn open_tunnel(
     };
     crate::say!(
         crate::debuglog::Area::Ssh,
-        "{host}: through the jump server {via}:{}, connecting as {}",
+        "{host}: through the jump server {via}:{}, connecting with the jump server's own login",
         bastion.port,
-        bastion.credentials.username,
     );
     let rejection = Arc::new(std::sync::Mutex::new(None));
     let verifier = Verifier {
@@ -2925,6 +2925,32 @@ pub fn same_login(a: &Credentials, b: &Credentials) -> bool {
     a.username == b.username && a.password.expose() == b.password.expose()
 }
 
+/// Says in the debug log which of a job's logins a host is about to be
+/// offered: its place among them, and nothing of the login itself. A user
+/// name is not a secret, but it is half of a login, and the log is a file
+/// made to be sent to somebody.
+pub fn say_login_offered(host: &str, place: usize, of: usize) {
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}: login {place} of {of} offered"
+    );
+}
+
+/// What kind of login a job runs with, for the debug log: `saved` for one
+/// kept in the vault, otherwise one typed by hand for this job. `others`:
+/// how many more saved logins it falls back to.
+pub fn say_login_kind(job: &str, saved: bool, others: usize) {
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{job}: its login is {}; {others} other saved login(s) to fall back to",
+        if saved {
+            "a saved login"
+        } else {
+            "a login typed by hand"
+        }
+    );
+}
+
 /// Logs in with the first of `logins` the device accepts, and says which.
 ///
 /// Only a rejected login moves on to the next. A device that cannot be
@@ -2941,6 +2967,7 @@ pub async fn connect_first_accepted(
 ) -> Result<(Device, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
         match Device::connect(
             host,
             login,
@@ -2973,6 +3000,7 @@ pub async fn open_shell_first_accepted(
 ) -> Result<(Shell, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
         match Shell::open(
             host,
             login,
