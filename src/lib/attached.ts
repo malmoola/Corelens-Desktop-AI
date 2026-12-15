@@ -11,6 +11,7 @@
  */
 import type { AttachedDevice, CrawledDevice, Neighbor } from './ipc';
 import { subnetOf } from './subnetGroups';
+import { cabledNeighbours, namedBy } from './neighbourKinds';
 import { identity, macKey, shortInterface } from './topology';
 
 export interface AttachedFilter {
@@ -20,9 +21,10 @@ export interface AttachedFilter {
   subnet?: string;
   /** Substring of the port name, case-insensitive. Empty matches any. */
   port?: string;
-  /** Skip anything on a port carrying more than this many addresses. A port
-   *  with twenty leads to another switch, and what is behind it belongs to
-   *  that switch's diagram rather than this one. */
+  /** Skip anything on a switch port carrying more than this many addresses.
+   *  A port with twenty leads to another switch, and what is behind it
+   *  belongs to that switch's diagram rather than this one. Says nothing of
+   *  what is listed on an interface or a wireless network. */
   maxPerPort?: number;
   /** Only devices whose address is known. Something with no address can be
    *  drawn but never checked. */
@@ -60,7 +62,8 @@ export interface AttachedOn {
    *  it is absent. */
   place?: SightingPlace;
   /** The device that port leads to, where one end of the cable said so:
-   *  what was learned there is behind that device, not plugged in here. */
+   *  what was learned there is behind that device, not plugged in here. For
+   *  a wireless client, the access point its controller names. */
   behind?: { host: string; hostAddress?: string };
   /** A device the crawl knows by other means: one it reached, or one a
    *  neighbour reported. Kept only as evidence of a cable. */
@@ -78,15 +81,24 @@ const portKey = (name: string) => shortInterface(name).toLowerCase();
 /**
  * What kind of place one sighting names.
  *
- * Decided from what the device is and says about its ports, never from the
- * look of a name: a firewall's `internal` is a layer-3 interface because a
- * firewall learns its neighbours from ARP, leases and its own device list,
- * which are kept per interface. A router or firewall has a switch port only
- * where it printed a switchport mode for one. A switch has a layer-3
- * interface where it has an address on it, says it is routed, or it is a
- * VLAN's.
+ * **The engine's word first, where it gave one.** A sighting says what it
+ * is: a MAC table's entry on a port, a host a firewall or router lists on
+ * an interface, a client of a wireless network. What the device says of its
+ * own ports still refines that, because one engine marks a sighting by the
+ * device it came from and not by the table: a port the device calls routed,
+ * a VLAN's interface and a port with an address on it are no sockets, and a
+ * port it printed a switchport mode for is one.
+ *
+ * **Without it, worked out here**, for a result kept from before the
+ * engines said: from what the device is and says about its ports, never
+ * from the look of a name. A firewall's `internal` is a layer-3 interface
+ * because a firewall learns its neighbours from ARP, leases and its own
+ * device list, which are kept per interface; a router or firewall has a
+ * switch port only where it printed a switchport mode for one; a count of
+ * zero was one engine's mark for "not a port count".
  */
 export function placeOf(a: AttachedDevice, host?: CrawledDevice): SightingPlace {
+  // Whatever is listed by a radio is its client, however it was marked.
   if (host?.class === 'access-point' || host?.class === 'wireless-controller') return 'radio';
   const routes = host?.class === 'firewall' || host?.class === 'router';
   const port = a.port.trim();
@@ -96,15 +108,18 @@ export function placeOf(a: AttachedDevice, host?: CrawledDevice): SightingPlace 
     // behind it because something else placed them there.
     return routes && host?.reachedBy !== 'reported' ? 'nowhere' : 'behind';
   }
-  // The engine's own mark for "this is not a port count".
-  if (a.portPopulation === 0) return 'interface';
+  const said = a.portKind;
+  // A wireless network is never a socket.
+  if (said === 'ssid') return 'interface';
+  if (said === undefined && a.portPopulation === 0) return 'interface';
   if (VLAN_INTERFACE.test(port)) return 'interface';
   const mode = host?.portVlans?.find((p) => portKey(p.port) === portKey(port))?.mode;
   if (mode === 'routed') return 'interface';
   if (mode) return 'port';
+  if (said === 'l3_interface') return 'interface';
   // Not by the addresses it lists: the interface its management address is
   // on can arrive with no interface named beside it.
-  if (routes) return 'interface';
+  if (said === undefined && routes) return 'interface';
   const addressed = (host?.addresses ?? []).some((x) => x.interface?.trim() && portKey(x.interface) === portKey(port));
   return addressed ? 'interface' : 'port';
 }
@@ -205,7 +220,10 @@ function portsThatLead(devices: CrawledDevice[]): Map<CrawledDevice, Map<string,
     for (const id of deviceIdentifiers(d)) byId.set(id, [...(byId.get(id) ?? []), d]);
   }
   for (const d of devices) {
-    for (const n of d.neighbors ?? []) {
+    // Cables only: the next hop of a default route is an address a routing
+    // table names, and what is learned on the port it leaves by is not
+    // behind it.
+    for (const n of cabledNeighbours(d)) {
       const address = n.addresses.find((x) => x.ip?.trim())?.ip.trim();
       lead(d, n.localInterface, { host: n.shortName || n.deviceId, ...(address ? { hostAddress: address } : {}) });
       // The far end, where it is one device of this run and no other.
@@ -219,6 +237,49 @@ function portsThatLead(devices: CrawledDevice[]): Map<CrawledDevice, Map<string,
 }
 
 /**
+ * The devices of a run by the name each is known under, for a sighting
+ * that names one: a wireless client's access point, as its controller
+ * names it.
+ *
+ * A name two boxes answer to names neither. Access points left with their
+ * default name are told apart by their chassis MAC, and devices that were
+ * each reached by their address.
+ */
+function devicesByName(devices: CrawledDevice[], notVisited: Neighbor[]): Map<string, { host: string; hostAddress?: string }> {
+  const seen = new Map<string, { host: string; hostAddress?: string; chassis: Set<string>; reachedAt: Set<string> }>();
+  const under = (name: string | null | undefined) => {
+    const key = nameKey(name);
+    if (!key) return null;
+    const had = seen.get(key) ?? { host: name!.trim(), chassis: new Set<string>(), reachedAt: new Set<string>() };
+    seen.set(key, had);
+    return had;
+  };
+  for (const d of devices) {
+    const entry = under(d.hostname);
+    if (!entry) continue;
+    if (d.address?.trim()) {
+      entry.reachedAt.add(d.address.trim());
+      entry.hostAddress = d.address.trim();
+    }
+  }
+  const heard = (n: Neighbor) => {
+    const entry = under(n.shortName || n.deviceId);
+    if (!entry) return;
+    const mac = macKey(n.chassisId);
+    if (mac) entry.chassis.add(mac);
+    entry.hostAddress ??= n.addresses.find((x) => x.ip?.trim())?.ip.trim();
+  };
+  for (const d of devices) for (const n of namedBy(d)) heard(n);
+  for (const n of notVisited) heard(n);
+  const one = new Map<string, { host: string; hostAddress?: string }>();
+  for (const [key, e] of seen) {
+    if (e.chassis.size > 1 || e.reachedAt.size > 1) continue;
+    one.set(key, { host: e.host, ...(e.hostAddress ? { hostAddress: e.hostAddress } : {}) });
+  }
+  return one;
+}
+
+/**
  * Everything the crawl saw attached, before any filtering: each sighting
  * with the kind of place it names.
  *
@@ -226,13 +287,19 @@ function portsThatLead(devices: CrawledDevice[]): Map<CrawledDevice, Map<string,
  * of anything, so it is left out here. A sighting of another device the
  * crawl knows is kept and marked, because on a quiet switch port it is
  * evidence of a cable.
+ *
+ * A wireless client whose controller names its access point is that access
+ * point's client, where the run knows one device of that name: the place a
+ * radio's own client list would give it, and nearer than any switch port
+ * the same client is heard through.
  */
 export function allAttached(devices: CrawledDevice[], notVisited: Neighbor[] = []): AttachedOn[] {
   const leads = portsThatLead(devices);
+  const byName = devicesByName(devices, notVisited);
   const known = new Set<string>();
   for (const d of devices) {
     for (const id of deviceIdentifiers(d)) known.add(id);
-    for (const n of d.neighbors ?? []) for (const id of neighborIdentifiers(n)) known.add(id);
+    for (const n of namedBy(d)) for (const id of neighborIdentifiers(n)) known.add(id);
   }
   for (const n of notVisited) for (const id of neighborIdentifiers(n)) known.add(id);
 
@@ -242,13 +309,15 @@ export function allAttached(devices: CrawledDevice[], notVisited: Neighbor[] = [
       const ids = sightingIdentifiers(a);
       if (ids.some((id) => own.has(id))) return [];
       const where = placeOf(a, d);
-      const behind = where === 'port' ? leads.get(d)?.get(portKey(a.port)) : undefined;
+      const radioKey = nameKey(a.accessPoint);
+      const radio = radioKey && !own.has(radioKey) ? byName.get(radioKey) : undefined;
+      const behind = radio ?? (where === 'port' ? leads.get(d)?.get(portKey(a.port)) : undefined);
       const maker = makerOf(a);
       return [{
         device: maker === (a.vendor ?? null) ? a : { ...a, vendor: maker },
         host: d.hostname,
         hostAddress: d.address,
-        place: behind ? 'behind' : where,
+        place: radio ? 'radio' : behind ? 'behind' : where,
         ...(behind ? { behind } : {}),
         ...(ids.some((id) => known.has(id)) ? { known: true } : {}),
       }];
@@ -272,8 +341,27 @@ function asSubnet(query: string): string | null {
   return null;
 }
 
-/** Whether one device answers the question being asked. */
-export function matchesFilter(a: AttachedDevice, filter: AttachedFilter): boolean {
+/**
+ * Whether a count of what shares a place is a count of what shares a port.
+ *
+ * Only on a switch port. What a firewall, a router or a controller lists on
+ * an interface or a wireless network is the network there: one engine sends
+ * no count for it and the other the size of that network, and neither says
+ * anything is behind another switch.
+ */
+function countedAsPort(a: AttachedDevice, place?: SightingPlace): boolean {
+  if (place) return place === 'port' || place === 'behind';
+  return (a.portKind ?? 'switch_port') === 'switch_port';
+}
+
+/**
+ * Whether one device answers the question being asked.
+ *
+ * `place` is what kind of place it was seen at, where the caller has
+ * worked that out; without it the engine's own word for the sighting is
+ * all there is.
+ */
+export function matchesFilter(a: AttachedDevice, filter: AttachedFilter, place?: SightingPlace): boolean {
   const { vendor, subnet, port, maxPerPort, addressedOnly } = filter;
 
   if (vendor?.trim()) {
@@ -288,7 +376,7 @@ export function matchesFilter(a: AttachedDevice, filter: AttachedFilter): boolea
   if (port?.trim()) {
     if (!a.port.toLowerCase().includes(port.trim().toLowerCase())) return false;
   }
-  if (maxPerPort !== undefined && a.portPopulation > maxPerPort) return false;
+  if (maxPerPort !== undefined && countedAsPort(a, place) && a.portPopulation > maxPerPort) return false;
   if (addressedOnly && !a.address) return false;
   return true;
 }
@@ -359,6 +447,7 @@ function resolved(sightings: AttachedOn[]): AttachedOn {
     d.class ??= other.class;
     d.vendor ??= other.vendor;
     d.vlan ??= other.vlan;
+    d.accessPoint ??= other.accessPoint;
   }
   const known = sightings.some((s) => s.known);
   return { ...best, device: d, ...(known ? { known } : {}) };
@@ -395,7 +484,7 @@ export function selectAttached(
   const out: AttachedOn[] = [];
   for (const sightings of sightingsByMac(devices, notVisited).values()) {
     const best = resolved(sightings);
-    if (listed(best) && matchesFilter(best.device, filter)) out.push(best);
+    if (listed(best) && matchesFilter(best.device, filter, placeOfSighting(best))) out.push(best);
   }
   return out;
 }

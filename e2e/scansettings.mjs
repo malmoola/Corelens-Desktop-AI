@@ -234,6 +234,8 @@ const ALLOWED = new Set([
   // What the run may log in to, and how: the kinds of device, the engine,
   // the transport, hopping through, the wait for a second factor.
   "scanLoginKinds", "scanEngine", "scanTransport", "scanHopThrough", "scanSecondFactor",
+  // Whether a second connection with the older SSH algorithms is forbidden.
+  "scanForbidOlderSsh",
 ]);
 const rejected = writes.map((w) => w.key).filter((k) => !ALLOWED.has(k));
 check("every key written is one the backend actually stores",
@@ -375,6 +377,12 @@ await settle(page);
 check("and ticking it puts the project's login back in first place",
   (await field("Credentials").inputValue()).startsWith("cred-"));
 
+// The tick that forbids a second connection with the older SSH
+// algorithms: off until ticked, and a choice like the others.
+const forbidOlder = page.locator('[data-region="forbid-older-ssh"] input');
+check("the tick that forbids the older SSH algorithms is off by default", (await forbidOlder.count()) === 1 && !(await forbidOlder.isChecked()));
+await forbidOlder.check();
+await settle(page);
 
 // ------------------------------------------------- and it survives a restart
 
@@ -387,6 +395,9 @@ await settle(page);
 
 const subnetBack = await page.locator(".cv-subnet-row input").first().inputValue();
 check("the subnet comes back after a restart", subnetBack === "192.168.77.0/24", subnetBack);
+check("and so does the tick that forbids the older SSH algorithms",
+  await page.locator('[data-region="forbid-older-ssh"] input').isChecked().catch(() => false),
+  JSON.stringify((await page.evaluate(() => window.__cvSettings)).scanForbidOlderSsh));
 
 // Read from the settings table rather than the field: with a credential kept
 // for the project the row shows the chooser, and the typed user is not on

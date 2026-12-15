@@ -39,6 +39,7 @@ import {
   type AttachedOn,
   type InferredSwitch,
 } from './attached';
+import { isWayOut, namedBy } from './neighbourKinds';
 import { t } from '../i18n';
 
 /**
@@ -389,6 +390,9 @@ export function identity(name: string, address: string): string {
   return short && short !== 'unknown' ? `n:${short}` : `a:${address.trim()}`;
 }
 
+/** The row the way out of a network is drawn on: above the seed, which is row 0. */
+const WAY_OUT_DEPTH = -1;
+
 interface Entry {
   key: string;
   name: string;
@@ -424,6 +428,10 @@ interface Entry {
   /** Its chassis MAC, for a device known apart from others of its name
    *  only by it. */
   mac?: string | null;
+  /** Known only as the next hop of a default route: an address a routing
+   *  table names, which nothing heard and nobody logged in to. False once
+   *  anything else reports the same device. */
+  wayOut?: boolean;
   reached: boolean;
   depth: number;
 }
@@ -475,6 +483,9 @@ export function buildTopology(
     // it, so it wins; otherwise keep the first sighting and fill in blanks.
     if (!seen) entries.set(e.key, e);
     else if (e.reached && !seen.reached) entries.set(e.key, { ...e, depth: Math.min(e.depth, seen.depth) });
+    // What a protocol said of a device beats an address a route names.
+    else if (seen.wayOut && !e.wayOut) entries.set(e.key, e);
+    else if (e.wayOut && !seen.wayOut) return;
     else {
       if (!seen.address && e.address) {
         seen.address = e.address;
@@ -575,7 +586,7 @@ export function buildTopology(
       const port = reporter && n.localInterface ? `${reporter}/${shortInterface(n.localInterface)}` : null;
       byName.set(plain, [...(byName.get(plain) ?? []), { n, mac: macKey(n.chassisId), addresses, port }]);
     };
-    for (const d of src.devices) for (const n of d.neighbors) sight(n, keyOf(d));
+    for (const d of src.devices) for (const n of namedBy(d)) sight(n, keyOf(d));
     for (const n of src.notVisited) sight(n, null);
     for (const [plain, sightings] of byName) {
       const boxes: Box[] = [];
@@ -656,21 +667,42 @@ export function buildTopology(
   // advertised, and every field says so, naming the neighbour where there
   // is one.
   const fromNeighbor = (n: Neighbor, depth: number, seenBy?: string): Entry | null => {
-    const said: Evidence = { source: 'neighbour-report', ...(seenBy ? { seenBy } : {}), detail: n.platform ?? '' };
     const key = reportedKey(n);
     if (key === null) return null;
-    // An address the neighbour did not advertise, read from an ARP table
-    // for its MAC, says so; the MAC's other addresses are kept beside it.
-    const fromArp = n.addressSource === 'arp';
-    const addresses: Evidence = fromArp
-      ? { source: 'arp', ...(seenBy ? { seenBy } : {}), detail: n.chassisId ?? n.peerMac ?? '' }
+    // The next hop of a default route is an address a routing table names.
+    // Nothing advertised it, so nothing is said of its name or its model,
+    // and it sits above everything the crawl walked, not a row below the
+    // device that named it.
+    if (isWayOut(n)) {
+      const named: Evidence = { source: 'default-route', ...(seenBy ? { seenBy } : {}) };
+      return {
+        key,
+        name: n.shortName || n.deviceId,
+        vendor: n.vendor,
+        address: n.addresses[0]?.ip ?? '',
+        klass: n.class,
+        platform: null,
+        evidence: { class: named, addresses: named },
+        via: t('topology.via.defaultRoute'),
+        wayOut: true,
+        reached: false,
+        depth: WAY_OUT_DEPTH,
+      };
+    }
+    const said: Evidence = { source: 'neighbour-report', ...(seenBy ? { seenBy } : {}), detail: n.platform ?? '' };
+    // An address the neighbour did not advertise, read from another device's
+    // table for its MAC, says which kind of table; the MAC's other addresses
+    // are kept beside it.
+    const fromTable = n.addressSource === 'arp' || n.addressSource === 'mac_table' ? n.addressSource : null;
+    const addresses: Evidence = fromTable
+      ? { source: fromTable, ...(seenBy ? { seenBy } : {}), detail: n.chassisId ?? n.peerMac ?? '' }
       : said;
     return {
       key,
       name: n.shortName || n.deviceId,
       vendor: n.vendor,
       address: n.addresses[0]?.ip ?? '',
-      ...(fromArp ? { interfaces: n.addresses.slice(1).map((a) => ({ ip: a.ip, interface: a.interface })) } : {}),
+      ...(fromTable ? { interfaces: n.addresses.slice(1).map((a) => ({ ip: a.ip, interface: a.interface })) } : {}),
       ...(splitKey.get(n) && n.chassisId ? { mac: n.chassisId } : {}),
       klass: n.class,
       platform: n.platform,
@@ -683,8 +715,31 @@ export function buildTopology(
   const noteReport = (e: Entry | null) => {
     if (e) note(e);
   };
-  for (const d of src.devices) for (const n of d.neighbors) noteReport(fromNeighbor(n, d.hops + 1, d.hostname));
+  for (const d of src.devices) for (const n of namedBy(d)) noteReport(fromNeighbor(n, d.hops + 1, d.hostname));
   for (const n of src.notVisited) noteReport(fromNeighbor(n, 1));
+
+  // Who administers whom over the network, where neither end named a port:
+  // a firewall its managed switch, a controller its access point. A relation
+  // and not a cable, kept apart from the links.
+  const relations = new Map<string, { by: string; of: string; how: Neighbor['discoveredBy'] }>();
+  for (const d of src.devices) {
+    const by = keyOf(d);
+    for (const n of d.managed ?? []) {
+      const of = reportedKey(n);
+      if (of === null || of === by) continue;
+      relations.set(`${by}>${of}`, { by, of, how: n.discoveredBy });
+    }
+  }
+  /** The chassis MAC a neighbour reported for each device, as it wrote it. */
+  const chassisOf = new Map<string, string>();
+  {
+    const heard = (n: Neighbor) => {
+      const key = reportedKey(n);
+      if (key !== null && macKey(n.chassisId) && !chassisOf.has(key)) chassisOf.set(key, n.chassisId!);
+    };
+    for (const d of src.devices) for (const n of namedBy(d)) heard(n);
+    for (const n of src.notVisited) heard(n);
+  }
 
   // Which bundle each member port belongs to, per device. Two
   // switches joined by two cables in a LAG are one logical link, and a
@@ -706,12 +761,21 @@ export function buildTopology(
   // A link no protocol showed — read from an interface description, or
   // entered by hand — keeps saying so on the diagram.
   type Unseen = 'description' | 'manual';
-  const links = new Map<string, { a: LinkEnd; b: LinkEnd; viaBundle?: string[]; unseen?: Unseen }>();
+  /** `wayOut`: the far end is the next hop of the near end's default route. */
+  type Link = { a: LinkEnd; b: LinkEnd; viaBundle?: string[]; unseen?: Unseen; wayOut?: boolean };
+  const links = new Map<string, Link>();
   for (const d of src.devices) {
     const from = keyOf(d);
     for (const n of d.neighbors) {
       const to = reportedKey(n);
       if (to === null || to === from) continue;
+      if (isWayOut(n)) {
+        // Always written from the device towards its way out, which is the
+        // direction it forwards in.
+        const end: Link = { a: { key: from, iface: n.localInterface ?? '' }, b: { key: to, iface: '' }, wayOut: true };
+        if (!links.has(linkKey(end.a, end.b))) links.set(linkKey(end.a, end.b), end);
+        continue;
+      }
       const unseen: Unseen | undefined = n.discoveredBy === 'description' || n.discoveredBy === 'manual' ? n.discoveredBy : undefined;
       // A cable folds into a bundle when either end's table says its port
       // is aggregated — either, because a crawl often reaches only one of
@@ -733,7 +797,7 @@ export function buildTopology(
         links.set(linkKey(end.a, end.b), end);
         continue;
       }
-      const end: { a: LinkEnd; b: LinkEnd; unseen?: Unseen } = {
+      const end: Link = {
         a: { key: from, iface: n.localInterface ?? '' },
         b: { key: to, iface: n.remoteInterface ?? '' },
         ...(unseen ? { unseen } : {}),
@@ -749,7 +813,10 @@ export function buildTopology(
   // address are one thing.
   const byAddress = new Map<string, string>();
   const merged = new Map<string, string>();
-  for (const e of [...entries.values()].sort((a, b) => Number(b.reached) - Number(a.reached))) {
+  // A device somebody reached first, then one a protocol named, and last
+  // an address known only because a route names it.
+  const standing = (e: Entry) => (e.reached ? 2 : e.wayOut ? 0 : 1);
+  for (const e of [...entries.values()].sort((a, b) => standing(b) - standing(a))) {
     if (!e.address) continue;
     const seen = byAddress.get(e.address);
     if (seen === undefined) {
@@ -777,18 +844,44 @@ export function buildTopology(
   // that is no longer there.
   if (merged.size > 0) {
     const follow = (k: string) => merged.get(k) ?? k;
-    const rebuilt = new Map<string, { a: LinkEnd; b: LinkEnd; unseen?: Unseen }>();
-    for (const { a, b, unseen } of links.values()) {
-      const end = {
+    const rebuilt = new Map<string, Link>();
+    for (const { a, b, ...rest } of links.values()) {
+      const end: Link = {
+        ...rest,
         a: { key: follow(a.key), iface: a.iface },
         b: { key: follow(b.key), iface: b.iface },
-        ...(unseen ? { unseen } : {}),
       };
       if (end.a.key === end.b.key) continue;
+      // A cable a protocol heard is not replaced by a route's word for it.
+      const held = rebuilt.get(linkKey(end.a, end.b));
+      if (held && end.wayOut && !held.wayOut) continue;
       rebuilt.set(linkKey(end.a, end.b), end);
     }
     links.clear();
     for (const [k, v] of rebuilt) links.set(k, v);
+    for (const [k, r] of [...relations]) {
+      relations.delete(k);
+      const next = { ...r, by: follow(r.by), of: follow(r.of) };
+      if (next.by !== next.of) relations.set(`${next.by}>${next.of}`, next);
+    }
+    for (const [k, mac] of [...chassisOf]) {
+      if (merged.has(k) && !chassisOf.has(follow(k))) chassisOf.set(follow(k), mac);
+    }
+  }
+  /** Who says it manages each device, by name. */
+  const managedByOf = new Map<string, string>();
+  for (const r of relations.values()) {
+    const name = entries.get(r.by)?.name;
+    if (!name) continue;
+    const had = managedByOf.get(r.of);
+    if (!had?.split(', ').includes(name)) managedByOf.set(r.of, had ? `${had}, ${name}` : name);
+  }
+  /** Whose way out each such address is, by name. */
+  const wayOutOf = new Map<string, string[]>();
+  for (const l of links.values()) {
+    if (!l.wayOut) continue;
+    const name = entries.get(l.a.key)?.name;
+    if (name && !wayOutOf.get(l.b.key)?.includes(name)) wayOutOf.set(l.b.key, [...(wayOutOf.get(l.b.key) ?? []), name]);
   }
 
   // Which way is out, per device. Collected before layout because
@@ -809,6 +902,24 @@ export function buildTopology(
       if (ip && !ownerOfAddress.has(ip)) ownerOfAddress.set(ip, key);
     }
   }
+  /** And the device heard at an address nobody logged in to: a default
+   *  route points at a router whether or not the crawl got into it. Only
+   *  for which way a link points; a routed hop is still drawn between
+   *  devices that were each read. */
+  const heardAtAddress = new Map<string, string>();
+  {
+    const heard = (n: Neighbor) => {
+      const key = reportedKey(n);
+      if (key === null) return;
+      for (const a of n.addresses) {
+        const ip = a.ip?.trim();
+        if (ip && !heardAtAddress.has(ip)) heardAtAddress.set(ip, merged.get(key) ?? key);
+      }
+    };
+    for (const d of src.devices) for (const n of namedBy(d)) heard(n);
+    for (const n of src.notVisited) heard(n);
+  }
+  const forwardsTo = (hop: string | undefined): string | undefined => (hop ? (ownerOfAddress.get(hop) ?? heardAtAddress.get(hop)) : undefined);
 
   // Everything each device of this crawl is known by. A firewall's own
   // tables list the switches and access points on its network beside the
@@ -821,7 +932,7 @@ export function buildTopology(
     for (const id of ids) if (!knownAs.has(id)) knownAs.set(id, followed(key));
   };
   for (const d of src.devices) claim(deviceIdentifiers(d), keyOf(d));
-  for (const d of src.devices) for (const n of d.neighbors) claim(neighborIdentifiers(n), reportedKey(n));
+  for (const d of src.devices) for (const n of namedBy(d)) claim(neighborIdentifiers(n), reportedKey(n));
   for (const n of src.notVisited) claim(neighborIdentifiers(n), reportedKey(n));
   /** The crawled device filed under each key, for what it says of its own ports. */
   const crawledByKey = new Map<string, CrawledDevice>();
@@ -867,6 +978,16 @@ export function buildTopology(
     for (const key of identitiesOfNode(n)) {
       if (!drawnByAnyKey.has(key)) drawnByAnyKey.set(key, n.id);
     }
+  }
+  // And by the chassis MAC a neighbour once reported for it, after every
+  // key above: a later run may see the device by that MAC alone, on a port
+  // or in a firewall's list. Looked up here only. A sweep goes by
+  // `identitiesOfNode`, where a device's MAC is the one an interface of it
+  // answers with.
+  for (const n of opts.existingNodes ?? []) {
+    if (n.type !== 'device') continue;
+    const chassis = macKey((n.data as DeviceNodeData).chassisMac);
+    if (chassis && !drawnByAnyKey.has(`m:${chassis}`)) drawnByAnyKey.set(`m:${chassis}`, n.id);
   }
   /** The node already drawn for any of these identifiers, if there is one. */
   const findDrawn = (keys: (string | null)[]): string | undefined => {
@@ -1015,10 +1136,13 @@ export function buildTopology(
         if (e.inventory) patch.inventory = e.inventory;
         if (e.dnsName) patch.dnsName = e.dnsName;
         // Newer evidence replaces older per field; what this crawl
-        // did not read keeps its earlier source.
+        // did not read keeps its earlier source. A route naming an address
+        // is no reading of the device at it, and only fills what is blank.
         if (e.evidence && Object.keys(e.evidence).length > 0) {
           const before = drawnDataById.get(seen)?.evidence ?? alreadyDrawnData.get(e.key)?.evidence ?? {};
-          patch.evidence = { ...before, ...e.evidence };
+          const next = e.wayOut ? { ...e.evidence, ...before } : { ...before, ...e.evidence };
+          const same = Object.keys(next).length === Object.keys(before).length && Object.entries(next).every(([k, v]) => before[k] === v);
+          if (!same) patch.evidence = next;
         }
         // A role only where nobody has written one; the glyph a person
         // chose is left alone.
@@ -1026,7 +1150,13 @@ export function buildTopology(
           patch.role = ROLE_LABEL[e.role.role];
           patch.roleEvidence = e.role.reasons.join('; ');
         }
-        if (e.via) patch.discoveredVia = e.via;
+        // A drawn device a route merely names keeps whatever found it.
+        if (e.via && !e.wayOut) patch.discoveredVia = e.via;
+        const hadData = drawnDataById.get(seen);
+        const chassis = chassisOf.get(e.key);
+        if (chassis && !macKey(hadData?.chassisMac)) patch.chassisMac = chassis;
+        const managedBy = managedByOf.get(e.key);
+        if (managedBy && hadData?.managedBy !== managedBy) patch.managedBy = managedBy;
         // Merged with whatever is already on the node, so a re-crawl that
         // reaches a stack through a different neighbour adds a member rather
         // than replacing the one already recorded.
@@ -1057,9 +1187,14 @@ export function buildTopology(
         // glyph, so every AP was drawn as a controller while `CLASS_GLYPH`
         // held the correct answer and was never asked. The role is kept; only
         // the glyph defers to the class.
-        deviceType: glyphFor(e.klass, e.role?.role),
+        // The way out draws as the cloud a provider is drawn with: nobody
+        // logged in to it, and what is beyond it is not this network.
+        deviceType: e.wayOut ? 'internet' : glyphFor(e.klass, e.role?.role),
         tags: [e.reached ? 'discovered' : 'seen-only'],
         ...(e.role ? { role: ROLE_LABEL[e.role.role], roleEvidence: e.role.reasons.join('; ') } : {}),
+        ...(e.wayOut
+          ? { role: t('topology.wayOut.role'), roleEvidence: t('topology.wayOut.evidence', { devices: (wayOutOf.get(e.key) ?? []).join(', ') }) }
+          : {}),
         ...(e.evidence && Object.keys(e.evidence).length > 0 ? { evidence: e.evidence } : {}),
         addresses: withInterfaceAddresses([], e.address, e.interfaces ?? [], uid),
         locked: false,
@@ -1068,6 +1203,8 @@ export function buildTopology(
         ...(e.platform ? { model: e.platform } : e.vendor ? { model: e.vendor } : {}),
         ...(e.serial ? { serial: e.serial } : {}),
         ...(e.mac ? { mac: e.mac } : {}),
+        ...(chassisOf.has(e.key) ? { chassisMac: chassisOf.get(e.key) } : {}),
+        ...(managedByOf.has(e.key) ? { managedBy: managedByOf.get(e.key) } : {}),
         ...(e.osVersion ? { osVersion: e.osVersion } : {}),
         ...(e.via ? { discoveredVia: e.via } : {}),
         ...stackFields(e.stack),
@@ -1299,6 +1436,23 @@ export function buildTopology(
       return false;
     });
   };
+  /**
+   * The one device drawn under a name, where this crawl has none of it.
+   *
+   * For a name the page alone knows: an access point drawn by hand or by an
+   * earlier run. Two drawn under one name name neither, and neither does a
+   * name several devices of this run share.
+   */
+  const drawnAlone = (name: string): string | undefined => {
+    const key = identity(name, '');
+    if (!key.startsWith('n:') || sharing.has(key) || [...sharedKeys].some((k) => k.startsWith(`${key}#`) || k.startsWith(`${key}@`))) return undefined;
+    const found = (opts.existingNodes ?? []).filter((n) => {
+      if (n.type !== 'device') return false;
+      const d = n.data as DeviceNodeData;
+      return [d.label, d.hostname].some((x) => identity(x ?? '', '') === key);
+    });
+    return found.length === 1 ? found[0]!.id : undefined;
+  };
   for (const entry of opts.attached ?? []) {
     const { device: a, host, hostAddress } = entry;
     // The switch that learned it. Where two switches share that name, the
@@ -1387,18 +1541,25 @@ export function buildTopology(
     let portLabel = shortInterface(a.port);
     /** The device the port leads to, when the sighting is behind it. */
     let through: string | undefined;
-    if (entry.behind) {
-      const key = entryKeyOf(entry.behind.host, entry.behind.hostAddress);
-      const id = key === null ? undefined : endpointFor(key, '');
+    // A wireless client's access point, as its controller names it: the
+    // device of that name in this crawl, or the one device drawn under it.
+    const radioName = a.accessPoint?.trim() || undefined;
+    const behind = entry.behind ?? (radioName ? { host: radioName } : undefined);
+    /** Whether what it is behind is the access point it is a client of. */
+    const ofRadio = radioName !== undefined && behind !== undefined && identity(behind.host, '') === identity(radioName, '');
+    if (behind) {
+      const key = entryKeyOf(behind.host, behind.hostAddress);
+      const id = (key === null ? undefined : endpointFor(key, '')) ?? (ofRadio ? drawnAlone(behind.host) : undefined);
       const node = id === undefined ? undefined : (nodes.find((n) => n.id === id) ?? existingById.get(id));
       // Where that device is not on the diagram, the port is all there is.
       if (id !== undefined && node && id !== onSwitch) {
         parent = id;
         anchor = node;
         portLabel = '';
-        through = entry.behind.host;
+        through = behind.host;
       }
-    } else if (crowd) {
+    }
+    if (through === undefined && crowd) {
       const key = `${crowd.host} :: ${crowd.port}`;
       let id = inferredIds.get(key);
       if (id === undefined) {
@@ -1468,7 +1629,10 @@ export function buildTopology(
       portLabel = '';
     }
     const vlanNote = a.vlan ? `, VLAN ${a.vlan}` : '';
-    const note = through
+    const clientOf = through !== undefined && ofRadio;
+    const note = clientOf
+      ? `${t(a.port.trim() ? 'topology.attached.clientOf' : 'topology.attached.clientOfNoNetwork', { device: through ?? '', network: a.port, host, mac: a.mac })}${vlanNote}`
+      : through
       ? `${t('topology.attached.learnedBehind', { host, port: a.port, device: through, mac: a.mac })}${vlanNote}`
       : a.port.trim()
         ? `Learned on ${host} ${a.port}, MAC ${a.mac}${vlanNote}`
@@ -1477,6 +1641,21 @@ export function buildTopology(
     const switchPort = through ?? `${host} ${shortInterface(a.port)}`.trim();
     // The registry that owns a reserved block built nothing.
     const maker = makerOf(a);
+    // What it was seen as, in the words the device carries: a MAC on a
+    // switch port, a host a firewall or router lists on an interface, a
+    // client of a wireless network or of an access point.
+    const lister = switchKey === null ? undefined : crawledByKey.get(switchKey);
+    const seenAs = clientOf || (place === 'radio' && lister?.class !== 'wireless-controller')
+      ? t('topology.via.accessPoint')
+      : place === 'radio' || (place === 'interface' && a.portKind === 'ssid')
+        ? t('topology.via.wirelessNetwork')
+        : place === 'interface'
+          ? lister?.class === 'firewall'
+            ? t('topology.via.firewallInterface')
+            : t('topology.via.routedInterface')
+        : place === 'behind' && !a.port.trim()
+          ? t('topology.via.behind')
+          : t('topology.via.switchPort');
 
     let id: string;
     if (existing) {
@@ -1490,7 +1669,7 @@ export function buildTopology(
       // there — and a re-crawl did it every time.
       const patch: Partial<DeviceNodeData> = {
         switchPort,
-        discoveredVia: 'Seen on a switch port',
+        discoveredVia: seenAs,
       };
       if (!had?.notes) patch.notes = note;
       if (!macKey(had?.mac)) patch.mac = a.mac;
@@ -1550,7 +1729,7 @@ export function buildTopology(
           showDetails: true,
           mac: a.mac,
           switchPort,
-          discoveredVia: 'Seen on a switch port',
+          discoveredVia: seenAs,
           ...(maker ? { vendor: maker } : {}),
           ...(a.vlan ? { vlan: a.vlan } : {}),
           notes: virtual ? `${note}; ${t('topology.attached.virtualAddressNote', virtual)}` : note,
@@ -1587,13 +1766,14 @@ export function buildTopology(
 
   const edges: TopoEdge[] = [];
   let danglingLinks = 0;
-  for (const { a, b, viaBundle, unseen } of links.values()) {
+  for (const { a, b, viaBundle, unseen, wayOut } of links.values()) {
     const source = endpointFor(a.key, a.iface);
     const target = endpointFor(b.key, b.iface);
     if (!source || !target) {
       // One end was filtered off the diagram. Counted rather than dropped
-      // silently, so the interface can say the picture is incomplete.
-      if (!placedKeys.has(a.key) || !placedKeys.has(b.key)) danglingLinks += 1;
+      // silently, so the interface can say the picture is incomplete. The
+      // way out is no cable, and leaving it off leaves no cable hanging.
+      if (!wayOut && (!placedKeys.has(a.key) || !placedKeys.has(b.key))) danglingLinks += 1;
       continue;
     }
     const already = [
@@ -1621,8 +1801,39 @@ export function buildTopology(
     const aHop = nextHopOf.get(a.key);
     const bHop = nextHopOf.get(b.key);
     let direction: LinkData['direction'] | undefined;
-    if (aHop && ownerOfAddress.get(aHop) === b.key) direction = 'forward';
-    else if (bHop && ownerOfAddress.get(bHop) === a.key) direction = 'reverse';
+    if (wayOut || forwardsTo(aHop) === b.key) direction = 'forward';
+    else if (forwardsTo(bHop) === a.key) direction = 'reverse';
+
+    // The way out is no cable anything heard: a carrier circuit in the
+    // stroke, the arrow at the far end, and a note that says where it comes
+    // from. It is not offered for removal as a link neither end reported.
+    if (wayOut) {
+      edges.push({
+        id: uid(),
+        source,
+        target,
+        sourceHandle: 't',
+        targetHandle: 'b',
+        type: 'live',
+        data: {
+          sourcePortLabel: shortInterface(a.iface),
+          targetPortLabel: '',
+          label: '',
+          notes: t(a.iface.trim() ? 'topology.link.wayOutNoteOn' : 'topology.link.wayOutNote', {
+            device: entries.get(a.key)?.name ?? '',
+            address: entries.get(b.key)?.address || entries.get(b.key)?.name || '',
+            port: a.iface,
+          }),
+          direction,
+          cableType: 'wan',
+          relation: 'wayOut',
+          enabled: true,
+          maintenance: false,
+          healthRule: { type: 'both-endpoints' },
+        } as Partial<LinkData>,
+      } as TopoEdge);
+      continue;
+    }
 
     const unseenNote = unseen ? ` \u2014 ${t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote')}` : '';
     const data: Partial<LinkData> = {
@@ -1644,6 +1855,54 @@ export function buildTopology(
       type: 'live',
       data,
     } as TopoEdge);
+  }
+
+  // Who administers whom, as a line of its own kind: thin and dashed, in the
+  // look a management link has, with no port at either end. Not drawn where
+  // a cable between the two is known, on the page or in this crawl; the
+  // device still says who manages it.
+  {
+    const cabled = new Set<string>();
+    const drawnRelations = new Set<string>();
+    for (const e of opts.existingEdges ?? []) {
+      const d = (e.data ?? {}) as LinkData;
+      if (d.relation === 'managed') drawnRelations.add(pairOf(e.source, e.target));
+      else if (!d.layer3 && !d.overlay && !d.relation && d.kind !== 'leader') cabled.add(pairOf(e.source, e.target));
+    }
+    for (const e of [...edges, ...edgesFromAttached]) {
+      if (!(e.data as Partial<LinkData>).relation) cabled.add(pairOf(e.source, e.target));
+    }
+    for (const r of relations.values()) {
+      const source = endpointFor(r.by, '');
+      const target = endpointFor(r.of, '');
+      if (!source || !target || source === target) continue;
+      const pair = pairOf(source, target);
+      if (cabled.has(pair)) continue;
+      seenLinks.add([`${source}/`, `${target}/`].sort().join('::'));
+      if (drawnRelations.has(pair)) continue;
+      drawnRelations.add(pair);
+      const how = r.how === 'fortiLink' ? t('topology.link.managedOverFortiLink') : t('topology.link.managedByController');
+      edges.push({
+        id: uid(),
+        source,
+        target,
+        sourceHandle: 'b',
+        targetHandle: 't',
+        type: 'live',
+        data: {
+          sourcePortLabel: '',
+          targetPortLabel: '',
+          label: t('topology.link.managed'),
+          notes: t('topology.link.managedNote', { by: entries.get(r.by)?.name ?? '', of: entries.get(r.of)?.name ?? '', how }),
+          linkKind: 'management',
+          lineStyle: 'dashed',
+          relation: 'managed',
+          enabled: true,
+          maintenance: false,
+          healthRule: { type: 'both-endpoints' },
+        } as Partial<LinkData>,
+      } as TopoEdge);
+    }
   }
 
   void projectId;
@@ -1780,7 +2039,8 @@ export function buildTopology(
   if (opts.views?.physical) {
     for (const e of [...edges, ...edgesFromAttached]) {
       const d = e.data as Partial<LinkData>;
-      if (!d.layer3 && !d.overlay) d.layers = [opts.views.physical];
+      // A management relation is no cable: it shows wherever its ends do.
+      if (!d.layer3 && !d.overlay && d.relation !== 'managed') d.layers = [opts.views.physical];
     }
   }
 

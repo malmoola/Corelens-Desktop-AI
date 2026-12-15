@@ -12,7 +12,9 @@
 import type { CrawledDevice, Neighbor } from './ipc';
 import type { DeviceNodeData, LinkData } from '../types/domain';
 import type { TopoEdge, TopoNode } from '../state/store';
+import { isWayOut, namedBy } from './neighbourKinds';
 import { identity, shortInterface } from './topology';
+import { t } from '../i18n';
 
 export interface TopologyChange {
   /** On the diagram, not found by this crawl. */
@@ -52,7 +54,9 @@ function seenByCrawl(devices: CrawledDevice[], notVisited: Neighbor[]) {
       });
     }
   };
-  for (const d of devices) for (const n of d.neighbors) note(n);
+  // Its neighbours, the devices it manages and its way out: each is a
+  // device the crawl knows of, cabled to it or not.
+  for (const d of devices) for (const n of namedBy(d)) note(n);
   for (const n of notVisited) note(n);
   return seen;
 }
@@ -110,6 +114,10 @@ export function diffTopology(
     const b = idOfNode.get(e.target);
     if (!a || !b) continue;
     const data = (e.data ?? {}) as LinkData;
+    // Only what a crawl reports as a link is compared with one. A routed
+    // hop, a tunnel, a note's leader and a line that says who manages whom
+    // are none of them a cable a neighbour table can lose.
+    if (data.layer3 || data.overlay || data.kind === 'leader' || data.relation === 'managed') continue;
     drawnLinks.set(
       linkKeyOf(
         identity((a.data as DeviceNodeData).label ?? '', addressOf(a)),
@@ -128,6 +136,14 @@ export function diffTopology(
       const to = identity(n.shortName || n.deviceId, n.addresses[0]?.ip ?? '');
       if (to === from) continue;
       const key = linkKeyOf(from, n.localInterface ?? '', to, n.remoteInterface ?? '');
+      // The way out is drawn as a link and so compared as one, and said to
+      // be what it is: a route's next hop has no far port to ask after.
+      if (isWayOut(n)) {
+        if (!crawlLinks.has(key)) {
+          crawlLinks.set(key, t('topology.diff.wayOutLink', { device: d.hostname, port: shortInterface(n.localInterface ?? ''), address: n.shortName || n.deviceId }).replace(/ {2,}/g, ' '));
+        }
+        continue;
+      }
       crawlLinks.set(
         key,
         `${d.hostname} ${shortInterface(n.localInterface ?? '?')} — ${

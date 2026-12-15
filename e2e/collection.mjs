@@ -20,7 +20,7 @@ const project = {
   document: { nodes: [], edges: [], probes: [], canvas: {} },
 };
 // What a live run was pointed at, kept with it: logins by vault id only.
-const scope = { targets: "192.0.2.10", port: 22, lightOnly: false, credentialId: "cred-ssh", loginClasses: [], hopThrough: false, follow: { maxHops: 2, maxDevices: 50, subnetLimit: "192.0.2.0/24" }, fallbackCredentialIds: [], scanSubnets: [], legacySshHosts: [], bindings: [{ scope: "subnet", value: "192.0.2.0/24", credentialId: "cred-ssh" }] };
+const scope = { targets: "192.0.2.10", port: 22, lightOnly: false, credentialId: "cred-ssh", loginClasses: [], hopThrough: false, follow: { maxHops: 2, maxDevices: 50, subnetLimit: "10.20.0.0/24" }, fallbackCredentialIds: [], scanSubnets: [], legacySshHosts: [], bindings: [{ scope: "subnet", value: "192.0.2.0/24", credentialId: "cred-ssh" }] };
 const runs = [
   { id: "col-1", projectId: "collect", seed: "192.0.2.10", startedMs: NOW, finishedMs: NOW + 9000, status: "finished", planOnly: false, diagnosticDir: "/tmp/diag", source: "live", devices: 1, scope },
   // An earlier run to compare with.
@@ -450,7 +450,7 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   await againButton.click();
   await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, before);
   const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
-  check("Collect again sends the run's own scope: devices, limits, subnets and saved logins by id", sent?.input.targets === "192.0.2.10" && sent.input.follow?.maxHops === 2 && sent.input.follow?.subnetLimit === "192.0.2.0/24" && sent.input.bindings?.[0]?.credentialId === "cred-ssh" && sent.input.credentialId === "cred-ssh" && sent.input.planOnly === false && sent.input.projectId === "collect", JSON.stringify(sent?.input));
+  check("Collect again sends the run's own scope: devices, limits, subnets and saved logins by id", sent?.input.targets === "192.0.2.10" && sent.input.follow?.maxHops === 2 && sent.input.follow?.subnetLimit === "10.20.0.0/24" && sent.input.bindings?.[0]?.credentialId === "cred-ssh" && sent.input.credentialId === "cred-ssh" && sent.input.planOnly === false && sent.input.projectId === "collect", JSON.stringify(sent?.input));
   check("with a saved login nothing typed travels", sent?.credentials === undefined);
   check("the form shows what was collected", (await region.locator('textarea[data-field="collect-targets"]').inputValue()) === "192.0.2.10");
   // The run ends; it is now the newest of that scope, and an import with no scope sits between.
@@ -477,7 +477,7 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
 
   // A run that used a typed login: the form is filled, the login is typed, Start sends the whole scope.
   await page.evaluate(({ now, scope }) => {
-    const typed = { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] };
+    const typed = { ...scope, targets: "192.0.2.20", scanSubnets: ["10.20.1.0/24"] };
     delete typed.credentialId;
     window.__runs = [{ id: "col-t", projectId: "collect", seed: "192.0.2.20", startedMs: now + 7200000, finishedMs: now + 7209000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: typed }, ...window.__runs];
   }, { now: NOW, scope });
@@ -493,18 +493,58 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   await region.getByRole("button", { name: "Start collection" }).click();
   await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsBefore);
   const typedRun = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
-  check("Start sends the earlier scope with the login typed now", typedRun?.input.targets === "192.0.2.20" && typedRun.input.scanSubnets?.[0] === "198.51.100.0/24" && typedRun.input.follow?.maxHops === 2 && typedRun.input.credentialId === undefined && typedRun.credentials?.username === "reader", JSON.stringify(typedRun));
+  check("Start sends the earlier scope with the login typed now", typedRun?.input.targets === "192.0.2.20" && typedRun.input.scanSubnets?.[0] === "10.20.1.0/24" && typedRun.input.follow?.maxHops === 2 && typedRun.input.credentialId === undefined && typedRun.credentials?.username === "reader", JSON.stringify(typedRun));
   check("and the form no longer carries it", (await region.locator('[data-hint="collect-again-pending"]').count()) === 0);
 
   // That run is stopped: what it did not reach would read as gone, so nothing is compared.
   const diffsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length);
   await page.evaluate(({ now, scope }) => {
-    window.__runs = [{ id: "col-2", projectId: "collect", seed: "192.0.2.20", startedMs: now + 9000000, finishedMs: now + 9001000, status: "cancelled", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: { ...scope, targets: "192.0.2.20", scanSubnets: ["198.51.100.0/24"] } }, ...window.__runs.filter((r) => r.id !== "col-2")];
+    window.__runs = [{ id: "col-2", projectId: "collect", seed: "192.0.2.20", startedMs: now + 9000000, finishedMs: now + 9001000, status: "cancelled", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: { ...scope, targets: "192.0.2.20", scanSubnets: ["10.20.1.0/24"] } }, ...window.__runs.filter((r) => r.id !== "col-2")];
   }, { now: NOW, scope });
   await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: true }));
   await page.waitForFunction(() => (document.querySelector('[data-hint="collect-again"]')?.textContent ?? "").includes("was stopped"));
   await settle(page);
   check("a stopped run collected again is not compared, and says why", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length)) === diffsBefore);
+
+  // A run that was let into a public range, with a saved login: one press
+  // sends nothing; the form names the range, which is kept or left out.
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false }));
+  await page.evaluate(({ now, scope }) => {
+    const open = { ...scope, targets: "192.0.2.30", follow: { ...scope.follow, subnetLimit: "10.20.0.0/24, 198.51.100.0/24" }, scanSubnets: ["198.51.100.0/24", "10.20.0.0/24"] };
+    window.__runs = [{ id: "col-p", projectId: "collect", seed: "192.0.2.30", startedMs: now + 10800000, finishedMs: now + 10809000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1, scope: open }, ...window.__runs];
+  }, { now: NOW, scope });
+  await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-p", devices: 1, failed: 0, cancelled: false }));
+  await page.waitForFunction(() => document.querySelector('[data-region="collect-runs"] select')?.value === "col-p");
+  const startsHeld = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await againButton.click();
+  await settle(page);
+  const publicNote = region.locator('[data-hint="collect-again-public"]');
+  check("a run let into a public range is not collected again in one press",
+    (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsHeld && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("public range"));
+  check("the form names the range and says devices there are logged in to only because it is listed",
+    (await publicNote.count()) === 1 && /198\.51\.100\.0\/24, a public range/.test((await publicNote.textContent()) ?? "") && /only because it is listed/.test((await publicNote.textContent()) ?? ""), (await publicNote.textContent().catch(() => "")) ?? "");
+  await region.getByRole("button", { name: "Start collection" }).click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsHeld);
+  const kept = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
+  check("Start collection then sends the scope as it was, the public range included",
+    kept?.input.targets === "192.0.2.30" && kept.input.follow?.subnetLimit === "10.20.0.0/24, 198.51.100.0/24" && JSON.stringify(kept.input.scanSubnets) === JSON.stringify(["198.51.100.0/24", "10.20.0.0/24"]) && kept.input.credentialId === "cred-ssh", JSON.stringify(kept?.input));
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false, again: null }));
+  await settle(page);
+  await runsSelect.selectOption("col-p");
+  await settle(page);
+  const startsLeft = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await againButton.click();
+  await settle(page);
+  await region.locator('[data-action="again-leave-public"]').click();
+  await settle(page);
+  check("left out, the note goes and the form says what was left out",
+    (await publicNote.count()) === 0 && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("Left out 198.51.100.0/24") && (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsLeft);
+  await region.getByRole("button", { name: "Start collection" }).click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsLeft);
+  const left = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);
+  check("and Start collection sends the run's other subnets only",
+    left?.input.follow?.subnetLimit === "10.20.0.0/24" && JSON.stringify(left.input.scanSubnets) === JSON.stringify(["10.20.0.0/24"]) && left.input.follow?.maxHops === 2, JSON.stringify(left?.input));
+  await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false, again: null }));
 }
 
 await browser.close();

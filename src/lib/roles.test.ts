@@ -58,3 +58,19 @@ describe('role inference', () => {
     expect(roles.has('lonely')).toBe(false);
   });
 });
+
+describe('what counts towards a switch\'s role', () => {
+  it('is its cables and its switch ports, not the way out a default route names or what is listed on an interface', () => {
+    const wayOut = (address: string): Neighbor => ({ ...nb(address, 'router'), localInterface: 'Vlan900', remoteInterface: null, discoveredBy: 'defaultRoute' });
+    const roles = inferRoles([
+      // Two switch neighbours and two providers: three would make it distribution.
+      dev('EDGE-SW', { neighbors: [nb('SW-A'), nb('SW-B'), wayOut('203.0.113.1'), wayOut('203.0.113.5')] }),
+      dev('SW-A', { neighbors: [nb('EDGE-SW')] }),
+      dev('SW-B', { neighbors: [nb('EDGE-SW')] }),
+      // Four hosts an interface of it lists, each counted alone there: none is plugged into a port.
+      dev('L3-SW', { attached: [1, 2, 3, 4].map((i) => ({ ...host(i), port: `Vlan${i}`, portKind: 'l3_interface' as const })) }),
+    ]);
+    expect(roles.has('edge-sw')).toBe(false);
+    expect(roles.has('l3-sw')).toBe(false);
+  });
+});

@@ -152,3 +152,36 @@ describe('diffTopology', () => {
     expect(hasChanges(diffTopology([], [], { devices: [], notVisited: [] }))).toBe(false);
   });
 });
+
+describe('what is no cable is not compared as one', () => {
+  const rel = (id: string, source: string, target: string, data: Record<string, unknown>): TopoEdge =>
+    ({ id, source, target, data: { sourcePortLabel: '', targetPortLabel: '', label: '', pathType: 'smoothstep', ...data } }) as TopoEdge;
+  const nodes = [node('fw', 'FW1', '192.0.2.1'), node('fsw', 'FSW-1', '192.0.2.8'), node('out', '203.0.113.1', '203.0.113.1'), node('sw', 'SW1', '192.0.2.7')];
+  const managed: Neighbor = { ...neighbor('FSW-1', '', '', '192.0.2.8'), localInterface: null, remoteInterface: null, discoveredBy: 'fortiLink' };
+  const wayOut: Neighbor = { ...neighbor('203.0.113.1', 'wan1', '', '203.0.113.1'), remoteInterface: null, class: 'router', discoveredBy: 'defaultRoute' };
+  const crawl = () => ({
+    devices: [
+      { ...device('FW1', '192.0.2.1', [neighbor('SW1', 'internal1', 'Gi0/1', '192.0.2.7'), wayOut]), managed: [managed] } as CrawledDevice,
+      device('SW1', '192.0.2.7', [neighbor('FW1', 'Gi0/1', 'internal1', '192.0.2.1')]),
+    ],
+    notVisited: [],
+  });
+
+  it('finds nothing changed on a page with a management line, a way out, a routed hop and a tunnel', () => {
+    const edges = [
+      edge('e1', 'fw', 'sw', 'internal1', 'Gi0/1'),
+      rel('e2', 'fw', 'fsw', { relation: 'managed', linkKind: 'management' }),
+      rel('e3', 'fw', 'out', { sourcePortLabel: 'wan1', relation: 'wayOut' }),
+      rel('e4', 'fw', 'sw', { layer3: true, label: 'L3' }),
+      rel('e5', 'fw', 'sw', { overlay: true, label: 'IPsec' }),
+    ];
+    const change = diffTopology(nodes, edges, crawl());
+    expect(change).toEqual({ missing: [], added: [], changed: [], linksGone: [], linksNew: [] });
+  });
+
+  it('says a way out not yet drawn is one, and does not offer a managed device as a cable', () => {
+    const change = diffTopology(nodes, [edge('e1', 'fw', 'sw', 'internal1', 'Gi0/1')], crawl());
+    expect(change.linksNew).toEqual([{ description: 'FW1 wan1 — 203.0.113.1, the next hop of its default route' }]);
+    expect(change.linksGone).toEqual([]);
+  });
+});

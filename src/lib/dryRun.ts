@@ -17,6 +17,7 @@
  */
 import type { BindingInput } from './credentialBindings';
 import type { CrawlInput } from './ipc';
+import { isPublicRange } from './subnetReach';
 import { t } from '../i18n';
 
 export type DrySeed =
@@ -150,6 +151,10 @@ export function dryRun(
     hopThrough?: boolean;
     /** The collector has one saved SNMP login for a device that refuses SSH. */
     snmpSaved?: boolean;
+    /** Every session of a collector run goes through the Rust session
+     *  engine, so the sidecar's limit on how many at once does not apply.
+     *  Left out, which engines are in use is not known. */
+    everyRust?: boolean;
   },
   label: (id: string) => string,
   runLogin: string,
@@ -159,6 +164,12 @@ export function dryRun(
   const bindings = input.bindings ?? [];
   const collector = input.engine === 'collector';
   const more = input.moreLogins ?? [];
+  // A public range among the limits is permission to log in to neighbours
+  // there, and even then not to the provider's router a default route
+  // names: said in so many words, since the list otherwise reads as a
+  // boundary like any other.
+  const open = input.subnets.filter(isPublicRange);
+  const publicRanges = open.length ? [t('dryRun.publicRanges', { count: open.length, ranges: open.join(', ') })] : [];
   const seeds: DrySeed[] = [];
   for (const raw of input.seed.split(/[\s,;]+/)) {
     const seed = raw.trim();
@@ -232,7 +243,9 @@ export function dryRun(
       input.subnets.length
         ? t(input.followAnywhere ? 'dryRun.collectorInsideAnywhere' : 'dryRun.collectorInside', { subnets: subnetList })
         : t('dryRun.collectorNoLimit'),
-      atOnce > COLLECTOR_AT_ONCE_SIDECAR ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
+      ...publicRanges,
+      // The sidecar's limit holds only while a session goes through it.
+      atOnce > COLLECTOR_AT_ONCE_SIDECAR && !input.everyRust ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
       ...(input.secondFactor ? [t('dryRun.collectorPush')] : []),
       t('dryRun.collectorGiveUp', { minutes: Math.round(secs / 60), count: retries }),
       input.transport === 'telnet'
@@ -253,9 +266,10 @@ export function dryRun(
       ? input.followAnywhere
         ? `Inside ${input.subnets.join(', ')}, and any neighbour of a ticked kind on a private address beyond them — Discover everything is on`
         : `Only inside ${input.subnets.join(', ')} — a neighbour outside is drawn from what its neighbour said and never logged in to`
-      : 'No subnet limit — a crawl can follow a link out of the estate',
+      : t('dryRun.classicNoLimit'),
+    ...publicRanges,
     `${input.concurrency ?? 4} at once${input.secondFactor ? ', logging in one at a time for the push factor' : ''}`,
-    `Give up on a device after ${Math.round((input.perHostTimeoutSecs ?? 300) / 60)} min; retry one that does not answer ${input.retries ?? 1} time${(input.retries ?? 1) === 1 ? '' : 's'}`,
+    t('dryRun.classicGiveUp', { minutes: Math.round((input.perHostTimeoutSecs ?? 300) / 60), count: input.retries ?? 1 }),
     `${input.transport === 'telnet' ? 'Telnet' : input.transport === 'sshThenTelnet' ? 'SSH, then telnet' : 'SSH'} on port ${input.port}`,
   ];
 
@@ -276,7 +290,7 @@ export function dryRun(
   ];
 
   const snmp = input.snmpCount
-    ? `SNMP, ${input.snmpCount} credential${input.snmpCount === 1 ? '' : 's'}, for a device that refuses SSH`
+    ? t('dryRun.classicSnmp', { count: input.snmpCount })
     : 'No SNMP: a device that refuses SSH is reported as failed';
 
   return { seeds, limits, commands, snmp };

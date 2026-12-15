@@ -1477,23 +1477,45 @@ export type Neighbor = {
   capabilities: string[];
   version: string | null;
   class: DeviceClassName;
-  /** `subnet` — no protocol said so; the two share a /30 or /31. */
-  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual';
+  /** `subnet` — no protocol said so; the two share a /30 or /31.
+   *  `defaultRoute`: no protocol said so either; the device's default
+   *  route names this address as its next hop. The way out of the network,
+   *  known by its address alone and never logged in to; not a cable anything
+   *  heard. */
+  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual' | 'defaultRoute';
   chassisId: string | null;
   /** The MAC its LLDP frames came from, where the switch printed it. */
   peerMac?: string | null;
-  /** `arp` when the neighbour advertised no address and an ARP table gave
-   *  the first one for its MAC (the rest are that MAC's other addresses). */
-  addressSource?: 'arp' | null;
+  /** Where the first address came from when the neighbour advertised none:
+   *  `arp`, an ARP table gave it for its MAC (the rest are that MAC's other
+   *  addresses); `mac_table`, a forwarding table that prints the address it
+   *  saw each MAC use. */
+  addressSource?: 'arp' | 'mac_table' | null;
   /** Who registered the chassis id's MAC prefix. The maker only — a vendor
    *  does not say what a device is. */
   vendor: string | null;
 };
 
+/**
+ * What kind of place a sighting names.
+ *
+ * A switch's MAC table places a MAC on a socket. A firewall or a router
+ * knows a host by the interface whose network it is in, and a wireless
+ * controller by the wireless network it joined: both say that the host
+ * exists and neither says what it is plugged into.
+ */
+export type PortKind = 'switch_port' | 'l3_interface' | 'ssid';
+
 /** Something seen on a switch port that announced nothing about itself. */
 export type AttachedDevice = {
   mac: string;
   port: string;
+  /** What kind of place `port` names. Absent in a result kept from before
+   *  the engines said, where the page works it out for itself. */
+  portKind?: PortKind;
+  /** For a wireless client, the access point it is associated with, named
+   *  exactly as its controller names that access point. */
+  accessPoint?: string | null;
   address: string | null;
   vendor: string | null;
   /** What the device calls itself, when something on the path knew. A MAC and
@@ -1504,8 +1526,10 @@ export type AttachedDevice = {
   /** The VLAN the switch learned it on, when the MAC table said so. */
   vlan?: string | null;
   /** Distinct addresses sharing that port. One means something is plugged in;
-   *  many means the port leads to another switch. Zero means the count says
-   *  nothing — a firewall interface carries a whole network. */
+   *  many means the port leads to another switch. A count only on a switch
+   *  port: on an interface or a wireless network it is the size of a
+   *  network, sent as zero by one engine and counted by the other, and it
+   *  says nothing about cabling either way. */
   portPopulation: number;
 };
 
@@ -1582,6 +1606,11 @@ export type CrawledDevice = {
    *  a name and nothing about what it connects to. */
   reachedBy: 'ssh' | 'snmp' | 'reported';
   attached: AttachedDevice[];
+  /** Devices this one administers over the network (a firewall's managed
+   *  switches, a controller's access points) where nothing names a port at
+   *  either end. A relation, not a cable: one whose ports are known is among
+   *  `neighbors` instead. */
+  managed?: Neighbor[];
   /** Where this device sends traffic it has no other route for —
    *  its default route's next hop. Resolved to a device by the topology
    *  builder, which is what turns it into a direction on a link. Null where
@@ -1734,9 +1763,13 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
-  /** The devices, by address, offered the older SSH algorithms at the
-   *  first connection. Only the Rust session engine reads the list. */
+  /** The devices, by address, offered the older SSH algorithms, after the
+   *  newer ones, at the first connection. Both session engines read it. */
   legacySshHosts?: string[];
+  /** Never connect a second time, with the older SSH algorithms, to a
+   *  device that agreed on none of the newer ones; absent or false, such a
+   *  device is connected to once more with them and its log says so. */
+  forbidOlderSsh?: boolean;
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
   bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
@@ -2959,6 +2992,9 @@ export type StoredSettings = Partial<{
   scanTransport: string;
   scanHopThrough: string;
   scanSecondFactor: string;
+  /** "true" when a device that agrees on none of the newer SSH algorithms
+   *  is not to be connected to a second time with the older ones. */
+  scanForbidOlderSsh: string;
   /** The SNMP credentials' *shape* as JSON: version, v3 user name,
    *  algorithms and any saved-credential id. Never a community string and
    *  never a passphrase — those are secrets and live in the vault. */

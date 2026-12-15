@@ -28,6 +28,7 @@
 import { identity, serialsDisagree, shortInterface } from './topology';
 import { parseSerials } from './serials';
 import type { Neighbor } from './ipc';
+import { isWayOut } from './neighbourKinds';
 import type { TopoEdge, TopoNode } from '../state/store';
 import { linkMarkColours, readableOn, type Ground } from '../theme';
 import type { DeviceNodeData, DrawnSaid, LinkData, LinkMedia } from '../types/domain';
@@ -265,8 +266,12 @@ export function fillDrawnLinks(
     if (key && value) map.set(key, (map.get(key) ?? new Set()).add(value));
   };
   const nameOfNeighbour = (n: Neighbor) => nameKey(n.shortName || n.deviceId);
+  // What each device heard on its ports. The next hop of a default route is
+  // an address a routing table names: no cable, and not a neighbour that is
+  // missing from the page.
+  const heardBy = new Map<DeviceReading, Neighbor[]>(readings.map((r) => [r, r.neighbors.filter((n) => !isWayOut(n))]));
   for (const r of readings) {
-    for (const n of r.neighbors) {
+    for (const n of heardBy.get(r)!) {
       const serial = n.serial?.trim().toUpperCase() ?? '';
       const name = nameOfNeighbour(n);
       note(underSerial, serial, name);
@@ -333,7 +338,7 @@ export function fillDrawnLinks(
   const crowded = new Set<string>();
   for (const r of readings) {
     const seen = new Map<string, Set<string>>();
-    for (const n of r.neighbors) {
+    for (const n of heardBy.get(r)!) {
       const port = portOf(n.localInterface);
       const who = nameOfNeighbour(n) || n.serial?.trim().toUpperCase() || n.deviceId;
       if (port && who) seen.set(`${n.discoveredBy}|${port}`, (seen.get(`${n.discoveredBy}|${port}`) ?? new Set()).add(who));
@@ -345,7 +350,7 @@ export function fillDrawnLinks(
   let strangers = 0;
   let unsure = 0;
   for (const r of readings) {
-    for (const n of r.neighbors) {
+    for (const n of heardBy.get(r)!) {
       // Seen over a tunnel, a VLAN interface or a loopback, a neighbour is
       // an adjacency and not a cable.
       if (isLogicalInterface(portOf(n.localInterface))) continue;
@@ -459,6 +464,9 @@ export function fillDrawnLinks(
     const d = (e.data ?? {}) as LinkData;
     // One drawn as a logical link or a tunnel on purpose is not a cable.
     if (d.linkKind === 'logical' || d.linkKind === 'tunnel') return false;
+    // Nor is one a crawl drew from who manages whom, or from a default
+    // route: no neighbour table has either.
+    if (d.relation) return false;
     return dataOf.has(e.source) && dataOf.has(e.target) && one(e.source) !== one(e.target) && d.kind !== 'leader' && !d.overlay && !d.layer3;
   };
   const drawnByPair = new Map<string, TopoEdge[]>();

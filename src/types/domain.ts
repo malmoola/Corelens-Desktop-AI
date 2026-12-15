@@ -210,6 +210,15 @@ export interface DeviceNodeData extends Record<string, unknown> {
    *  report. Provenance for everything above: an operator deciding whether to
    *  trust a field needs to know who said it. */
   discoveredVia?: string;
+  /** The MAC a neighbour reported as this device's chassis. Kept apart from
+   *  `mac`, which is the address one of its interfaces answers ARP with: a
+   *  device has one chassis and many interfaces, and a host found again by
+   *  its name is the same host only when the interface MACs agree. */
+  chassisMac?: string;
+  /** The devices that say they administer this one over the network (a
+   *  firewall its managed switch, a controller its access point), by name.
+   *  A relation a crawl found, whether or not a cable between them is known. */
+  managedBy?: string;
   /** What holds several boxes together, where this is not one box:
    *  `StackWise`, `VSF`, `VSX`, `Virtual Chassis` and so on. Empty for an
    *  ordinary switch, which is most of them. */
@@ -440,6 +449,13 @@ export interface LinkData extends Record<string, unknown> {
   /** A tunnel (VXLAN, IPsec, GRE, …) between its two ends, rather
    *  than a cable. Drawn dotted, on the Logical view when there is one. */
   overlay?: boolean;
+  /** A link a crawl drew that no neighbour protocol heard and that says
+   *  nothing about cabling: `managed`, one end administers the other over
+   *  the network and neither named a port; `wayOut`, the far end is the next
+   *  hop of this end's default route. Never checked against what the devices
+   *  report as their neighbours, and never listed as what a device is
+   *  plugged into. */
+  relation?: 'managed' | 'wayOut';
   sourcePortLabel: string;
   targetPortLabel: string;
   label: string;

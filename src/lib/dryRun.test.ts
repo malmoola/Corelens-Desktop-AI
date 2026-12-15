@@ -41,15 +41,53 @@ describe('a crawl dry run', () => {
   it('lists the limits and only the commands the run asks for', () => {
     const plan = dryRun({ ...base, details: { routes: false, spanningTree: true, vlans: false, vrfs: false, overlay: false }, secondFactor: true }, label, 'x');
     expect(plan.limits).toContain('8 at once, logging in one at a time for the push factor');
-    expect(plan.limits).toContain('Give up on a device after 5 min; retry one that does not answer 2 times');
+    expect(plan.limits).toContain(t('dryRun.classicGiveUp', { minutes: 5, count: 2 }));
     expect(plan.commands).toContain('show spanning-tree');
     expect(plan.commands).not.toContain('show ip route');
     expect(plan.commands).not.toContain('show vlan brief');
     expect(plan.snmp).toMatch(/No SNMP/);
   });
 
-  it('warns when there is no subnet limit', () => {
-    expect(dryRun({ ...base, subnets: [] }, label, 'x').limits[1]).toMatch(/No subnet limit/);
+  it('warns when there is no subnet limit, without promising that the way out is followed', () => {
+    const line = dryRun({ ...base, subnets: [] }, label, 'x').limits[1];
+    expect(line).toMatch(/No subnet limit/);
+    expect(line).toMatch(/next hop of a default route on a public address is still not followed/);
+  });
+
+  // The crawl follows a neighbour with the run's retries and tries an
+  // address only a route named once; the dry run said every silent device
+  // was retried.
+  it('says an address only a route named is tried once', () => {
+    const line = t('dryRun.classicGiveUp', { minutes: 5, count: 2 });
+    expect(line).toMatch(/retry one that does not answer 2 times/);
+    expect(line).toMatch(/only a route named is tried once/);
+    expect(t('dryRun.classicGiveUp', { minutes: 5, count: 1 })).toMatch(/answer 1 time;/);
+  });
+
+  // SNMP was promised to every device that refuses SSH. The crawl sends
+  // an SNMP login only where there is reason to.
+  it('says where no SNMP login is sent', () => {
+    const one = dryRun({ ...base, snmpCount: 1 }, label, 'x').snmp;
+    expect(one).toMatch(/^SNMP, 1 credential, for a device that refuses SSH/);
+    expect(one).toMatch(/not sent to a public address/);
+    expect(one).toMatch(/nothing read says is a network device/);
+    expect(dryRun({ ...base, snmpCount: 3 }, label, 'x').snmp).toMatch(/^SNMP, 3 credentials,/);
+    expect(dryRun({ ...base, snmpCount: 0 }, label, 'x').snmp).toMatch(/^No SNMP/);
+  });
+
+  // Only the form's row note said a listed range was public: the dry run
+  // read as if the list were a boundary like any other.
+  it('names a public range among the limits, and says the way out is still not followed', () => {
+    const limits = dryRun({ ...base, subnets: ['10.20.0.0/16', '198.51.100.0/30'] }, label, 'x').limits;
+    const line = t('dryRun.publicRanges', { count: 1, ranges: '198.51.100.0/30' });
+    expect(limits).toContain(line);
+    expect(line).toMatch(/198\.51\.100\.0\/30 is a public range/);
+    expect(line).toMatch(/next hop of a default route there is still not followed/);
+    const two = dryRun({ ...base, subnets: ['203.0.113.0/24', '10.20.0.0/16', '198.51.100.0/30'] }, label, 'x').limits;
+    expect(two).toContain(t('dryRun.publicRanges', { count: 2, ranges: '203.0.113.0/24, 198.51.100.0/30' }));
+    const none = dryRun({ ...base, subnets: ['10.20.0.0/16', '172.16.4.0/22'] }, label, 'x').limits;
+    expect(none.some((l) => /public range/.test(l))).toBe(false);
+    expect(dryRun({ ...base, subnets: [] }, label, 'x').limits.some((l) => /public range/.test(l))).toBe(false);
   });
 
   it('orders credentials the way the crawl does: device, narrowest subnet, vendor, then the run', () => {
@@ -105,7 +143,7 @@ describe('a collector dry run', () => {
     const plan = dryRun(base, label, 'x');
     expect(plan.limits).toContain(t('dryRun.collectorAtOnceCapped', { count: 16 }));
     expect(plan.limits).toContain(t('dryRun.collectorPush'));
-    expect(plan.limits).toContain('Give up on a device after 5 min; retry one that does not answer 2 times');
+    expect(plan.limits).toContain(t('dryRun.collectorGiveUp', { minutes: 5, count: 2 }));
     expect(plan.limits).toContain(t('dryRun.collectorHop'));
     expect(plan.limits).toContain(t('dryRun.collectorRemembered'));
     expect(plan.snmp).toBe(t('dryRun.collectorSnmp'));
@@ -113,8 +151,62 @@ describe('a collector dry run', () => {
     expect(plain.limits).toContain(t('dryRun.collectorAtOnce', { count: 4 }));
     expect(plain.limits).not.toContain(t('dryRun.collectorPush'));
     expect(plain.limits).not.toContain(t('dryRun.collectorHop'));
-    expect(plain.limits).toContain('Give up on a device after 5 min; retry one that does not answer 0 times');
+    expect(plain.limits).toContain(t('dryRun.collectorGiveUp', { minutes: 5, count: 0 }));
     expect(plain.snmp).toMatch(/No SNMP/);
+  });
+
+  // The limit of 8 at once is the sidecar's. With every OS on the Rust
+  // session engine it does not apply, and the dry run said it anyway.
+  it('says the sidecar holds the run to 8 at once only while a session goes through it', () => {
+    const capped = t('dryRun.collectorAtOnceCapped', { count: 16 });
+    const rust = dryRun({ ...base, everyRust: true }, label, 'x').limits;
+    expect(rust).not.toContain(capped);
+    expect(rust).toContain(t('dryRun.collectorAtOnce', { count: 16 }));
+    expect(dryRun({ ...base, everyRust: false }, label, 'x').limits).toContain(capped);
+    // Not told which engines are in use, it still says what could hold the run back.
+    expect(dryRun(base, label, 'x').limits).toContain(capped);
+    // At 8 or fewer nothing is capped under either.
+    expect(dryRun({ ...base, concurrency: 8, everyRust: false }, label, 'x').limits).toContain(t('dryRun.collectorAtOnce', { count: 8 }));
+  });
+
+  // A range's answers were said to be collected in its place among the
+  // seeds; they are collected after the seeds named singly.
+  it('says a range is collected after the seeds named singly, and which of its answers are left alone', () => {
+    const line = t('dryRun.collectorRangeSwept', { addresses: 6, logins: 'x' });
+    expect(line).not.toMatch(/in its place/);
+    expect(line).toMatch(/after the seeds named singly and what they lead to/);
+    expect(line).toMatch(/not ticked under Log in to/);
+  });
+
+  // Every silent device was said to be retried; a neighbour the run only
+  // followed is tried once.
+  it('says a followed neighbour is tried once', () => {
+    const line = t('dryRun.collectorGiveUp', { minutes: 5, count: 2 });
+    expect(line).toMatch(/retry a seed, a scan answer or a device collected before that does not answer 2 times/);
+    expect(line).toMatch(/neighbour followed for the first time is tried once/);
+    expect(t('discover.retriesTitle')).toMatch(/tried once/);
+  });
+
+  // SNMP was promised to every device that refuses SSH, a provider's
+  // router at the end of a route and whatever answered a scan included.
+  it('says where the SNMP login is never sent', () => {
+    const snmp = dryRun(base, label, 'x').snmp;
+    expect(snmp).toBe(t('dryRun.collectorSnmp'));
+    expect(snmp).toMatch(/not sent to a public address unless that address is itself a seed/);
+    expect(snmp).toMatch(/nothing collected says is a network device/);
+  });
+
+  // A public range among the limits is permission, not a boundary, and
+  // even then the way out is not followed.
+  it('names a public range among the limits and does not predict that the way out is followed', () => {
+    const limits = dryRun({ ...base, subnets: ['10.20.0.0/16', '198.51.100.0/30'] }, label, 'x').limits;
+    expect(limits).toContain(t('dryRun.publicRanges', { count: 1, ranges: '198.51.100.0/30' }));
+    const none = dryRun({ ...base, subnets: ['10.20.0.0/16'] }, label, 'x').limits;
+    expect(none.some((l) => /public range/.test(l))).toBe(false);
+    // With no limit nothing public is followed at all, and the line says so.
+    const open = dryRun({ ...base, subnets: [] }, label, 'x').limits;
+    expect(open).toContain(t('dryRun.collectorNoLimit'));
+    expect(t('dryRun.collectorNoLimit')).toMatch(/public address is drawn and never logged in to/);
   });
 
   it('offers a range only the logins of rules that cover all of it, and says when a rule inside it covers some addresses', () => {

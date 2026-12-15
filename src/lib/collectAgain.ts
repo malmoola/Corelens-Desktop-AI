@@ -10,6 +10,7 @@
  * Nothing here reads the backend or contacts a device.
  */
 import type { CollectionInput, CollectionRunSummary, CollectionScope } from './ipc';
+import { isPublicRange } from './subnetReach';
 
 const words = (text: string | undefined): string[] =>
   [...new Set((text ?? '').split(/[\s,;]+/).map((w) => w.trim().toLowerCase()).filter(Boolean))].sort();
@@ -66,4 +67,55 @@ export type PressChoices = { keepDiagnostic: boolean; askAgain: boolean };
 /** The input that collects `scope` again in the open project. */
 export function againInput(scope: CollectionScope, projectId: string, choices: PressChoices): CollectionInput {
   return { ...scope, projectId, planOnly: false, keepDiagnostic: choices.keepDiagnostic, askAgain: choices.askAgain };
+}
+
+const rangesIn = (text: string | undefined): string[] => (text ?? '').split(/[\s,;]+/).map((r) => r.trim()).filter(Boolean);
+
+/**
+ * The public ranges `scope` lets a run into: those among the subnets its
+ * neighbours are followed inside, and those it scans. A run logs in to a
+ * device on a public address only because such a range is listed, and an
+ * earlier run may hold one nobody typed (a firewall's WAN subnets, put
+ * there with the rest of a project's register), so collecting again shows
+ * them before anything is sent. The targets are not looked at: each was
+ * named by the person, and the form shows them.
+ */
+export function publicRangesOf(scope: CollectionScope): string[] {
+  const listed = [...rangesIn(scope.follow?.subnetLimit), ...(scope.scanSubnets ?? []).flatMap(rangesIn)];
+  return [...new Set(listed.filter(isPublicRange))];
+}
+
+/** `scope` with its public ranges taken out of the limit and of the scan; all else as it was. */
+export function withoutPublicRanges(scope: CollectionScope): CollectionScope {
+  const kept = (r: string) => !isPublicRange(r);
+  return {
+    ...scope,
+    ...(scope.follow ? { follow: { ...scope.follow, subnetLimit: rangesIn(scope.follow.subnetLimit).filter(kept).join(', ') || undefined } } : {}),
+    ...(scope.scanSubnets ? { scanSubnets: scope.scanSubnets.flatMap(rangesIn).filter(kept) } : {}),
+  };
+}
+
+/**
+ * Whether `scope` still has a limit once its public ranges are left out.
+ * A run held only to public ranges would, without them, follow every
+ * private neighbour wherever it is: wider than what was collected, so
+ * leaving them out is not offered there. A run that follows nothing has
+ * no limit to lose.
+ */
+export function leavesALimit(scope: CollectionScope): boolean {
+  if (!scope.follow) return true;
+  const limit = rangesIn(scope.follow.subnetLimit);
+  return limit.length === 0 || limit.some((r) => !isPublicRange(r));
+}
+
+/**
+ * Why pressing "Collect again" sends nothing yet, or null when one press
+ * collects: the earlier run's login was typed at the time and has to be
+ * typed again, or its subnets hold public ranges, which the person is
+ * shown and then keeps or leaves out before the run starts.
+ */
+export function waitsForThePerson(scope: CollectionScope): { typeLogin: boolean; publicRanges: string[] } | null {
+  const publicRanges = publicRangesOf(scope);
+  const typeLogin = !scope.credentialId;
+  return typeLogin || publicRanges.length ? { typeLogin, publicRanges } : null;
 }
