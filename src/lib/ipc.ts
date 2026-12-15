@@ -1620,6 +1620,9 @@ export type CrawledDevice = {
    *  and one that is empty may only not have been read. Absent for a device
    *  read in full. */
   incomplete?: Incomplete | null;
+  /** The device's own interface MACs where it lists them (a FortiGate's
+   *  NICs): a sighting of one of them is this device, never a host. */
+  ownMacs?: { port: string; mac: string }[];
   attached: AttachedDevice[];
   /** Devices this one administers over the network (a firewall's managed
    *  switches, a controller's access points) where nothing names a port at

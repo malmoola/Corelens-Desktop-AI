@@ -152,6 +152,7 @@ export function deviceIdentifiers(d: CrawledDevice): string[] {
     ...[d.address, d.probeTarget, ...(d.addresses ?? []).map((x) => x.ip)].map(addressId),
     ...(d.spanningTree ?? []).map((i) => macId(i.bridgeAddress)),
     ...(d.stack?.members ?? []).map((m) => macId(m.mac)),
+    ...(d.ownMacs ?? []).map((m) => macId(m.mac)),
     nameKey(d.hostname),
     nameKey(d.dnsName),
   ]);

@@ -100,6 +100,16 @@ describe('selectAttached', () => {
     expect(out.map((o) => o.device.mac)).toEqual(['a1']);
   });
 
+  it('takes a sighting of a port MAC the device itself named for that device', () => {
+    const firewall = { ...host('FW1', []), class: 'firewall', ownMacs: [{ port: 'internal2', mac: '025e00000002' }] } as CrawledDevice;
+    const sw = host('SW1', [thing({ mac: '025e00000002', port: 'Port 8' }), thing({ mac: '025e000000aa', port: 'Port 3' })]);
+    const out = selectAttached([firewall, sw], {});
+    // Alone on its port it is still listed, as the known device a cable
+    // reaches, never as a host of its own.
+    expect(out.find((o) => o.device.mac === '025e00000002')?.known).toBe(true);
+    expect(out.find((o) => o.device.mac === '025e000000aa')?.known).toBeUndefined();
+  });
+
   it('returns nothing when nothing was attached', () => {
     expect(selectAttached([host('SW1', [])], {})).toEqual([]);
   });
