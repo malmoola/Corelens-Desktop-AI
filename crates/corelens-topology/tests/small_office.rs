@@ -1950,6 +1950,18 @@ fn a_public_default_next_hop_is_the_way_out() {
     assert_eq!(out.addresses[0].ip, "203.0.113.1");
     assert_eq!(out.chassis_id.as_deref(), Some("020000009901"));
     assert!(fw.attached.iter().all(|a| a.mac != "020000009901"));
+    // Every next hop of the default route, the device's one default next
+    // hop first, each on the interface its own route names.
+    assert_eq!(fw.default_next_hop.as_deref(), Some("203.0.113.1"));
+    assert_eq!(
+        serde_json::to_value(fw).unwrap()["defaultNextHops"],
+        serde_json::json!([
+            { "address": "203.0.113.1", "interface": "wan2" },
+            { "address": "198.51.100.1", "interface": "wan2" },
+            { "address": "192.0.2.112", "interface": "lan" },
+            { "address": "10.9.9.1", "interface": "lan2" },
+        ])
+    );
     assert_eq!(v.devices.len(), 2, "the way out is no device of the run");
     let mut listed: Vec<(&str, Protocol)> = v
         .not_visited
