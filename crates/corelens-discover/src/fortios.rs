@@ -995,6 +995,99 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
     })
 }
 
+/// The command that lists a FortiGate's NICs, and, with a NIC's name after
+/// it, describes that one.
+pub const HARDWARE_NIC: &str = "get hardware nic";
+
+/// The most NICs of one FortiGate that are asked about one by one. A list
+/// longer than this is cut here, so that no reply can make a run send
+/// commands without end.
+pub const MAX_NICS: usize = 64;
+
+/// Whether a name a FortiGate listed can be put into a command as one
+/// word: letters, digits, and the marks an interface name carries.
+/// Anything else, a space or a `;` or a pipe among them, is never sent.
+pub fn nic_name_can_be_sent(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':'))
+}
+
+/// `get hardware nic` with no name: a line `The following NICs are
+/// available:` and then each NIC on a line of its own behind a tab. Each
+/// NIC's name, once, in the device's order: what `get hardware nic <name>`
+/// is then asked with. A line that is not one indented word under that
+/// heading (a refusal, a notice) names nothing.
+///
+/// The layout is the one a FortiGate 60F on FortiOS 7.6 prints.
+pub fn parse_hardware_nic_list(out: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut listing = false;
+    for line in out.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            listing = t.ends_with(':') && t.contains("NIC");
+            continue;
+        }
+        if listing && !t.contains(char::is_whitespace) && !names.iter().any(|n| n == t) {
+            names.push(t.to_string());
+        }
+    }
+    names
+}
+
+/// The addresses one NIC's own page gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NicAddresses {
+    /// `Current_HWaddr`, the MAC the port answers with: six pairs of
+    /// hexadecimal digits with colons, in lower case.
+    pub mac: String,
+    /// `Permanent_HWaddr`, the MAC the port was made with, where it is
+    /// not the one it answers with.
+    pub permanent_mac: Option<String>,
+}
+
+/// A MAC address as six pairs of hexadecimal digits with colons, in
+/// lower case; `None` for anything else.
+fn colon_mac(s: &str) -> Option<String> {
+    let s = s.trim();
+    let pairs: Vec<&str> = s.split(':').collect();
+    (pairs.len() == 6
+        && pairs
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit())))
+    .then(|| s.to_ascii_lowercase())
+}
+
+/// `get hardware nic <name>`: lines of `Key<spaces>:value` about one NIC,
+/// among them two with no colon after the key, `Current_HWaddr` (the MAC
+/// the port answers with) and `Permanent_HWaddr` (the one it was made
+/// with). The reply does not name the NIC; whoever asked knows which it
+/// was. A reply with no `Current_HWaddr` (a name that is no NIC is
+/// refused) is `None`.
+///
+/// The layout is the one a FortiGate 60F on FortiOS 7.6 prints.
+pub fn parse_hardware_nic(out: &str) -> Option<NicAddresses> {
+    let value = |key: &str| -> Option<String> {
+        out.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix(key)?;
+            if !rest.starts_with(char::is_whitespace) && !rest.starts_with(':') {
+                return None;
+            }
+            colon_mac(rest.trim_start().trim_start_matches(':'))
+        })
+    };
+    let mac = value("Current_HWaddr")?;
+    let permanent_mac = value("Permanent_HWaddr").filter(|p| *p != mac);
+    Some(NicAddresses { mac, permanent_mac })
+}
+
 /// FortiSwitches this FortiGate manages, from `show switch-controller
 /// managed-switch`.
 ///

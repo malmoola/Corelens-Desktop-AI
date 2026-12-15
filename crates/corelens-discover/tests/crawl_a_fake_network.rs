@@ -780,6 +780,10 @@ fn fortigate_site_answer(command: &str) -> String {
         "get system performance status" => "Uptime: 30 days,  22 hours,  22 minutes\n".into(),
         "get system interface" => site!("get_system_interface.txt"),
         "get system arp" => site!("get_system_arp.txt"),
+        "get hardware nic" => site!("get_hardware_nic.txt"),
+        "get hardware nic a" => site!("get_hardware_nic_a.txt"),
+        "get hardware nic internal1" => site!("get_hardware_nic_internal1.txt"),
+        "get hardware nic wan1" => site!("get_hardware_nic_wan1.txt"),
         "show switch-controller managed-switch" => {
             site!("show_switch_controller_managed_switch.txt")
         }
@@ -3850,7 +3854,12 @@ async fn crawl_a_fortigate_site() -> (corelens_discover::crawl::CrawlResult, u16
             .into(),
             loopback: "10.255.0.5".into(),
             arp: String::new(),
-            macs: String::new(),
+            // The firewall's `internal1`, by that port's own MAC.
+            macs: concat!(
+                "Vlan    Mac Address       Type        Ports\r\n",
+                "   1    025e.0000.00a2    DYNAMIC     Gi0/2\r\n",
+            )
+            .into(),
         },
     )
     .await;
@@ -3943,6 +3952,56 @@ async fn a_fortigate_is_asked_nothing_in_another_platforms_words() {
     ] {
         assert!(asked.contains(&own.to_string()), "{own} of {asked:?}");
     }
+}
+
+/// A FortiGate lists its NICs and is asked about each by name, as the
+/// catalog collector asks: each NIC's MAC is one of the firewall's own.
+/// The switch port that learned one is kept, as where the firewall is
+/// plugged in, and nothing lists that MAC as a host.
+#[tokio::test]
+async fn a_fortigates_nics_are_asked_for_their_macs_which_are_its_own() {
+    let (result, port) = crawl_a_fortigate_site().await;
+    let asked: Vec<String> = asked_of(port, "LAB-FGT-HQ")
+        .into_iter()
+        .filter(|c| c.starts_with("get hardware nic"))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "get hardware nic",
+            "get hardware nic a",
+            "get hardware nic internal1",
+            "get hardware nic wan1"
+        ]
+    );
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let own: Vec<(&str, &str)> = fgt
+        .details
+        .own_macs
+        .iter()
+        .map(|m| (m.port.as_str(), m.mac.as_str()))
+        .collect();
+    assert_eq!(
+        own,
+        [
+            ("a", "025e000000a1"),
+            ("internal1", "025e000000a2"),
+            ("wan1", "025e000000a3")
+        ]
+    );
+    let switch = device(&result, "ARP-SW-A");
+    assert!(
+        switch
+            .attached
+            .iter()
+            .any(|a| a.mac == "025e000000a2" && a.port == "Gi0/2"),
+        "{:?}",
+        switch.attached
+    );
+    // A switch is not asked: it has no such command.
+    assert!(!asked_of(port, "ARP-SW-A")
+        .iter()
+        .any(|c| c.starts_with("get hardware")));
 }
 
 /// What a FortiGate runs is what `get system status` says, and each field

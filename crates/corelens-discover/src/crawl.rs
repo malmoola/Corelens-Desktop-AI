@@ -309,6 +309,13 @@ pub struct DeviceDetails {
     /// where it has no default route, or where nothing read named one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub default_next_hops: Vec<crate::defaultroute::DefaultNextHop>,
+    /// The MAC each of the device's own ports answers with, where it was
+    /// asked port by port: a FortiGate's NICs. A switch the device is
+    /// plugged into learns one of these, not the address its neighbours
+    /// hear it named by, so a sighting under one of them anywhere in the
+    /// run is this device and never a host attached to something.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_macs: Vec<crate::ifmacs::OwnMac>,
 }
 
 /// The pair or cluster a box is one of, as two or more boxes drawn apart.
@@ -3041,6 +3048,14 @@ async fn visit(
         // is claimed here — that decision stands, above.
         details.uptime_seconds =
             crate::uptime::parse_uptime(&device.run(FORTI_PERFORMANCE).await.unwrap_or_default());
+        // Each NIC's own MAC, which no other reply gives: a switch the
+        // firewall is plugged into learns the port's MAC, not the one its
+        // neighbours hear it named by. A FortiGate only; a FortiSwitch's
+        // ports are read from its own tables, and a device whose status
+        // named no model is not asked a question per name.
+        if status.model.is_some() && !is_fortiswitch(&status) {
+            details.own_macs = read_nic_macs(&mut device, address).await;
+        }
         // On a VDOM-enabled FortiGate the interesting tables live inside a
         // VDOM, and asking outside one answers for the wrong network.
         if status.vdoms_enabled {
@@ -3841,7 +3856,8 @@ fn forget_failures_of_described_devices(
 }
 
 /// A reached device's own MACs, as far as it stated them: each
-/// spanning-tree bridge address and each stack member's.
+/// spanning-tree bridge address, each stack member's, and each of its
+/// ports' where it was asked port by port.
 pub(crate) fn own_macs(d: &CrawledDevice) -> impl Iterator<Item = String> + '_ {
     d.details
         .spanning_tree
@@ -3853,6 +3869,7 @@ pub(crate) fn own_macs(d: &CrawledDevice) -> impl Iterator<Item = String> + '_ {
                 .flat_map(|s| s.members.iter().filter_map(|m| m.mac.as_deref())),
         )
         .filter_map(crate::arp::normalise_mac)
+        .chain(d.details.own_macs.iter().map(|m| m.mac.clone()))
 }
 
 /// Takes out of every device's attached list the sightings that are of a
@@ -4347,6 +4364,51 @@ struct FortiFacts {
     /// evidence `show mac address-table` gives on IOS and which FortiOS
     /// rejects.
     learned: Vec<crate::mac_table::MacEntry>,
+}
+
+/// The MAC of each NIC a FortiGate lists: the list, then one question for
+/// each name it gave, as the catalog collector asks them. No more than
+/// [`crate::fortios::MAX_NICS`] names are asked about, and a name that
+/// could not be one word of a command is never sent. A name the device
+/// then refuses, or whose page gives no address, adds nothing.
+async fn read_nic_macs(device: &mut Session, address: &str) -> Vec<crate::ifmacs::OwnMac> {
+    let Ok(list) = device.run(crate::fortios::HARDWARE_NIC).await else {
+        return Vec::new();
+    };
+    let names: Vec<String> = crate::fortios::parse_hardware_nic_list(&list)
+        .into_iter()
+        .filter(|name| crate::fortios::nic_name_can_be_sent(name))
+        .collect();
+    let left_out = names.len().saturating_sub(crate::fortios::MAX_NICS);
+    let mut found: Vec<crate::ifmacs::OwnMac> = Vec::new();
+    for name in names.into_iter().take(crate::fortios::MAX_NICS) {
+        // A session that broke answers nothing more: the rest are not asked.
+        let Ok(page) = device
+            .run(&format!("{} {name}", crate::fortios::HARDWARE_NIC))
+            .await
+        else {
+            break;
+        };
+        let mac = crate::fortios::parse_hardware_nic(&page)
+            .and_then(|nic| crate::arp::normalise_mac(&nic.mac));
+        if let Some(mac) = mac {
+            found.push(crate::ifmacs::OwnMac { port: name, mac });
+        }
+    }
+    crate::say!(
+        crate::debuglog::Area::Crawl,
+        "{address}: {} of its NICs gave their own MAC{}",
+        found.len(),
+        if left_out > 0 {
+            format!(
+                "; {left_out} more were listed and not asked about, past the {} one device is asked of",
+                crate::fortios::MAX_NICS
+            )
+        } else {
+            String::new()
+        },
+    );
+    found
 }
 
 /// Everything the FortiGate knows about what is on the network.
@@ -6528,6 +6590,51 @@ mod endpoint_merge_tests {
             devices[1].attached.len(),
             1,
             "the firewall's MAC on Gi0/2 stays"
+        );
+    }
+
+    /// A firewall's port answers with a MAC of its own, which is not the
+    /// address anything names the firewall by. A record under it is the
+    /// firewall: no host in its own list or in a router's, and the switch
+    /// port that learned it stays as where the firewall is plugged in.
+    #[test]
+    fn a_record_under_one_of_a_devices_own_port_macs_is_that_device() {
+        let l3 = PortKind::L3Interface;
+        let mut fw = reached(
+            "FW1",
+            "192.0.2.1",
+            vec![
+                sighting("025e000000a2", None, None, l3),
+                sighting("025e00000031", Some("192.0.2.31"), Some("desk-pc-1"), l3),
+            ],
+        );
+        fw.details.own_macs = vec![crate::ifmacs::OwnMac {
+            port: "internal1".into(),
+            mac: "025e000000a2".into(),
+        }];
+        let router = reached(
+            "R1",
+            "192.0.2.2",
+            vec![sighting("025e000000a2", None, None, l3)],
+        );
+        let sw = reached(
+            "SW1",
+            "192.0.2.7",
+            vec![sighting("025e000000a2", None, None, PortKind::SwitchPort)],
+        );
+        let mut devices = vec![fw, router, sw];
+        forget_known_devices_among_hosts(&mut devices, &[]);
+        let macs = |d: &CrawledDevice| -> Vec<String> {
+            d.attached.iter().map(|a| a.mac.clone()).collect()
+        };
+        assert_eq!(macs(&devices[0]), ["025e00000031"]);
+        assert!(macs(&devices[1]).is_empty(), "{:?}", devices[1].attached);
+        assert_eq!(macs(&devices[2]), ["025e000000a2"], "the switch port stays");
+        // And the page is told whose it is.
+        let said = serde_json::to_value(&devices[0]).unwrap();
+        assert_eq!(
+            said["ownMacs"],
+            serde_json::json!([{"port": "internal1", "mac": "025e000000a2"}])
         );
     }
 

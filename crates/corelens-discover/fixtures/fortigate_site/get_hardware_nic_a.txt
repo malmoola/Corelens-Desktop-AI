@@ -1,0 +1,14 @@
+Description         :FortiASIC NP6XLITE Adapter
+Driver Name         :FortiASIC NP6XLITE Driver
+Board               :60F
+lif id              :3
+Current_HWaddr       02:5e:00:00:00:a1
+Permanent_HWaddr     02:5e:00:00:00:a1
+========== Link Status ==========
+Admin               :up
+netdev status       :up
+Speed               :1000
+Duplex              :Full
+link_status         :Up
+============ Counters ===========
+Rx Pkts             :4410
