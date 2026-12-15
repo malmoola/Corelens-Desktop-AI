@@ -1724,7 +1724,12 @@ compared only with a run of those same limits.
 one-way links, drawn links nobody reported, spanning-tree-blocked links, up trunks
 with nothing identified on them, and devices linked to nothing. A trunk the
 default route leaves by is still listed, and the finding says so: the next
-hop is an address beyond the port, not what the port is plugged into. Each device gets a
+hop is an address beyond the port, not what the port is plugged into. An
+up trunk with one host alone on it is not listed: the switch's own
+forwarding table says what is there. One with several addresses learned on
+it is, and the finding says how many. A switch that calls every one of its
+ports a trunk (a UniFi switch under its default port profile does) is
+listed only for the ports with such a crowd. Each device gets a
 role — core, distribution, access, edge, firewall — with the reasons in its
 **Role** field. On a page with Physical and Logical views, cables go on Physical
 and layer-3 hops (dashed **L3** links) on Logical.

@@ -1625,6 +1625,7 @@ export const en = {
   'crawl.incomplete.keptEarlier': 'What an earlier run read from it is kept and shown.',
   'crawl.incomplete.diff': 'Read in part',
   'crawl.finding.trunkDefaultRoute': 'Its default route leaves by this port to {address}, which is an address beyond it and not what the port is plugged into.',
+  'crawl.finding.trunkCrowd': { one: '{count} address is learned on it.', other: '{count} addresses are learned on it, so something there is bridging them.' },
   'crawl.attached.singlePortOnly': 'Only ports with one device on them',
   'crawl.attached.singlePortOnlyNotPorts': 'This is about switch ports: what a firewall, a router or a controller lists on an interface or a wireless network is on no switch port, and is listed either way.',
   'crawl.attached.address': 'Address',
