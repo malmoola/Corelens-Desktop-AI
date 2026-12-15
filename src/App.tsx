@@ -30,6 +30,7 @@ let whatsNewTried = false;
 /** Whether this install's welcome is due, likewise once per window. */
 let welcomeTried = false;
 import { useStore } from './state/store';
+import { reopenOncePerWindow, usePageRestart } from './state/pageRestart';
 import { autoUiScale, dockSideFor, dockWidthClass, fitColumns, stepUiScale } from './lib/dockPlacement';
 import { NavRail } from './components/NavRail';
 import { CanvasToolbar } from './components/CanvasToolbar';
@@ -70,6 +71,15 @@ export default function App() {
   const [keepPalette, setKeepPalette] = useState(false);
   const [keepInspector, setKeepInspector] = useState(false);
   const [whatsNew, setWhatsNew] = useState<WhatsNewOffer | null>(null);
+  // A page that starts in a window that already had a project open opens
+  // it again. Until the backend has said which, the start screen is not
+  // drawn: it would ask for settings the backend still keeps to that
+  // project, and offer other projects to open while this one is opening.
+  const reopening = usePageRestart((s) => s.phase);
+  useEffect(() => reopenOncePerWindow(), []);
+  // What reads this computer's settings at start waits for that too: the
+  // backend answers a page with no project only once it has none open.
+  const settingsReadable = reopening === 'done';
   useEffect(() => {
     const on = () => setVw(window.innerWidth);
     window.addEventListener('resize', on);
@@ -172,25 +182,25 @@ export default function App() {
   // Asks the update address for a newer release at start only if the
   // setting says so; with it off, which it is until switched on, nothing is sent.
   useEffect(() => {
-    if (updateCheckTried) return;
+    if (!settingsReadable || updateCheckTried) return;
     updateCheckTried = true;
     void useStore.getState().startupUpdateCheck().catch(() => undefined);
-  }, []);
+  }, [settingsReadable]);
 
   // After an update, this version's release notes, once. They are compiled
   // in; only the setting that records the version is read and written.
   useEffect(() => {
-    if (whatsNewTried) return;
+    if (!settingsReadable || whatsNewTried) return;
     whatsNewTried = true;
     void offerWhatsNew().then(setWhatsNew).catch(() => undefined);
-  }, []);
+  }, [settingsReadable]);
 
   // The welcome, once per install: shown until it is finished or skipped.
   useEffect(() => {
-    if (welcomeTried) return;
+    if (!settingsReadable || welcomeTried) return;
     welcomeTried = true;
     void useStore.getState().startupWelcome().catch(() => undefined);
-  }, []);
+  }, [settingsReadable]);
 
   // What the open sessions say is heard whatever the window is showing.
   useEffect(() => hearSessions(), []);
@@ -235,6 +245,17 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  if (!projectOpen && reopening !== 'done') {
+    return (
+      <div className={`cv-app cv-reopening ${highContrast ? 'is-contrast' : ''} ${ground === 'light' ? 'is-light' : ''} ${reduceMotion ? 'is-reduce-motion' : ''}`}>
+        {/* The backend answers at once; only an opening takes long enough to say. */}
+        {reopening === 'opening' && <p role="status" data-region="reopening">{t('pageRestart.opening')}</p>}
+        {/* A kept project's opening can ask which of two copies to open. */}
+        <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
+      </div>
+    );
+  }
 
   if (!projectOpen) {
     return (

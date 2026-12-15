@@ -3062,6 +3062,21 @@ export function currentProject(): string | null {
   return currentProjectId;
 }
 
+/**
+ * Which project the backend has open, asked by a page as it starts.
+ *
+ * The application starts with none, so a page that is told of one is a page
+ * started again in a window already at work: its web content process ended
+ * and the page was loaded afresh. Anything but the backend's own answer (a
+ * browser, which has no backend; an answer of another shape) is none.
+ */
+export async function projectOpenInBackend(): Promise<string | null> {
+  if (!isDesktop) return null;
+  const answer = await invoke<unknown>('get_open_project');
+  const id = (answer as { project?: unknown } | null)?.project;
+  return typeof id === 'string' && id.trim() ? id : null;
+}
+
 /** The project a call belongs to, or an empty string so the backend gives the
  *  proper refusal rather than this throwing somewhere less explicable. */
 const forProject = () => currentProjectId ?? '';

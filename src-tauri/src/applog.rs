@@ -235,6 +235,32 @@ pub fn verbose_with(area: &str, message: impl FnOnce() -> String) {
     }
 }
 
+/// A window's web content process ended (the system ends one that crashes
+/// or takes more memory than it allows) and its page is being loaded again.
+///
+/// One line: which window, and whether a project was open in it, which is
+/// what the page that starts next opens again. Never which project. Without
+/// this line nothing on the computer says why the window started over.
+pub fn web_content_ended(window: &str, project_open: bool) {
+    warn("window", &web_content_ended_line(window, project_open));
+}
+
+fn web_content_ended_line(window: &str, project_open: bool) -> String {
+    // A window's label is the application's own; kept to what one is made of
+    // all the same, so the line is one line whatever it is given.
+    let window: String = window
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(40)
+        .collect();
+    let then = if project_open {
+        "a project was open, and the page that starts opens it again"
+    } else {
+        "no project was open"
+    };
+    format!("the web content process of the window \"{window}\" ended; its page is loaded again; {then}")
+}
+
 /// Something that failed in the page: a render error caught by a
 /// boundary, an exception nothing caught, a promise nobody handled.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -613,6 +639,37 @@ pub(crate) mod tests {
             all.lines().filter(|l| l.contains(" [test] ")).count(),
             3,
             "{all}"
+        );
+    }
+
+    #[test]
+    fn a_web_content_process_that_ended_is_one_window_line() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        web_content_ended("main", true);
+        web_content_ended("dock-0\nFORGED [vault] line", false);
+        let all = everything_written(tmp.path());
+        let lines: Vec<&str> = all.lines().filter(|l| l.contains(" [window] ")).collect();
+        assert_eq!(lines.len(), 2, "{all}");
+        assert!(
+            lines[0].contains(" WARN ")
+                && lines[0].contains("the web content process of the window \"main\" ended")
+                && lines[0].contains("its page is loaded again")
+                && lines[0].contains("a project was open"),
+            "{all}"
+        );
+        assert!(lines[1].contains("no project was open"), "{all}");
+        // A label cannot start a line of its own or pass as another area's.
+        assert!(!all.lines().any(|l| l.starts_with("FORGED")), "{all}");
+        assert!(!all.contains("[vault] line"), "{all}");
+        // The line is in what a crash report or a problem report carries.
+        assert!(
+            recent_lines()
+                .iter()
+                .any(|l| l.contains("the web content process of the window \"main\" ended")),
+            "{:?}",
+            recent_lines()
         );
     }
 

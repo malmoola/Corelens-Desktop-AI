@@ -177,6 +177,64 @@ pub(crate) fn open_in(
     Ok(())
 }
 
+/// What a page that has just started is told of the window it starts in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OpenNow {
+    /// The project this window has open, if it has one.
+    pub project: Option<String>,
+}
+
+/// Which project this window has open, asked by a page as it starts.
+///
+/// The application starts with none. A page that starts and is told of one
+/// is a page started again in a window that was already at work (its web
+/// content process ended and the page was loaded afresh), and it opens that
+/// project rather than leaving the person on the start screen.
+///
+/// Off the main thread: it waits for the lock a change of project holds
+/// while that change ends the jobs of the project before.
+#[tauri::command(async)]
+pub fn get_open_project(state: State<'_, AppState>) -> OpenNow {
+    open_now(&state)
+}
+
+pub(crate) fn open_now(state: &AppState) -> OpenNow {
+    OpenNow {
+        project: open_project(state),
+    }
+}
+
+#[cfg(test)]
+mod open_now_tests {
+    use super::*;
+
+    /// A page that starts is told the project last opened in this window,
+    /// and none before one is opened or after it is closed.
+    #[test]
+    fn a_starting_page_is_told_the_project_the_window_has_open() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        open_in(&state, None, || {}).unwrap();
+        assert_eq!(open_now(&state), OpenNow { project: None });
+        open_in(&state, Some("p1".into()), || {}).unwrap();
+        assert_eq!(
+            open_now(&state),
+            OpenNow {
+                project: Some("p1".into())
+            }
+        );
+        // Asking changes nothing: no job is ended and the project stays open.
+        let epoch = project_epoch();
+        assert_eq!(open_now(&state).project.as_deref(), Some("p1"));
+        assert_eq!(project_epoch(), epoch);
+        assert_eq!(
+            serde_json::to_value(open_now(&state)).unwrap(),
+            serde_json::json!({ "project": "p1" })
+        );
+        open_in(&state, None, || {}).unwrap();
+        assert_eq!(open_now(&state), OpenNow { project: None });
+    }
+}
+
 /// The paths a save or folder dialog returned, each spent by one
 /// write. A page that could send any path could write anywhere on the
 /// machine; a page that can only send back a token can write only where a
