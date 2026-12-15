@@ -1337,6 +1337,10 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "neighbor_interface",
                 ],
             ),
+            // The switch port's LLDP port ID, where it is a name of its
+            // own: `nbr_port` is the port description, which is free text
+            // on a switch that lets a port be described.
+            ("nbr_port_id", &["nbr_port_id", "neighbor_port_id"]),
             // What the AP's own CDP/LLDP says of its switch — the
             // address and chassis find a switch whose hostname differs.
             (
@@ -2955,6 +2959,30 @@ mod tests {
         );
         assert_eq!(n.columns.get("type").map(String::as_str), Some("dynamic"));
         assert_eq!(n.columns.get("seq").map(String::as_str), Some("2"));
+    }
+
+    /// What an access point's own LLDP says of its switch port: the port
+    /// ID and the description are two columns, and the address the switch
+    /// advertised is a column too.
+    #[test]
+    fn an_access_point_s_switch_port_id_and_address_are_columns() {
+        let n = normalise(
+            "ap",
+            &json!({"ap_name": "AP-SOUTH", "nbr_switch": "SW-C.example.net", "nbr_port": "AP-desk-uplink", "nbr_port_id": "Gi0/8", "nbr_ip": "192.0.2.7", "nbr_chassis": "02:00:00:00:c7:80"}),
+        );
+        assert_eq!(
+            n.columns.get("nbr_port_id").map(String::as_str),
+            Some("Gi0/8")
+        );
+        assert_eq!(
+            n.columns.get("nbr_port").map(String::as_str),
+            Some("AP-desk-uplink")
+        );
+        assert_eq!(
+            n.columns.get("nbr_ip").map(String::as_str),
+            Some("192.0.2.7")
+        );
+        assert!(n.extra.is_empty(), "{:?}", n.extra);
     }
 
     /// `cisco_asa_show_route`'s own fixture row.

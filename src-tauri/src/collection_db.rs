@@ -251,7 +251,8 @@ pub const TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     // Nbr_ip, nbr_chassis, nbr_platform and local_port, which the
-    // builder read and nothing stored.
+    // builder read and nothing stored; nbr_port_id, the switch port's own
+    // name beside its description.
     (
         "ap",
         &[
@@ -266,6 +267,7 @@ pub const TABLES: &[(&str, &[&str])] = &[
             "nbr_chassis",
             "nbr_platform",
             "local_port",
+            "nbr_port_id",
         ],
     ),
     (
@@ -1699,6 +1701,47 @@ mod tests {
         );
     }
 
+    /// Every column the normaliser gives an access point's row is stored
+    /// and read back: one it names and the store does not keep is lost
+    /// between the collection and the builder.
+    #[test]
+    fn an_access_point_s_row_is_read_back_whole() {
+        let c = conn();
+        open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        write_device(
+            &c,
+            "run-1",
+            "dev-1",
+            "192.0.2.1",
+            Some("fortios"),
+            Some("firewall"),
+            &[],
+            "FortiOS",
+            "FW-A #",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        let row = normalise(
+            "ap",
+            &json!({"ap_name": "AP-SOUTH", "ap_ip": "192.0.2.53", "nbr_switch": "SW-C.example.net", "nbr_port": "AP-desk-uplink", "nbr_port_id": "Gi0/8", "nbr_ip": "192.0.2.7", "nbr_chassis": "02:00:00:00:c7:80", "local_port": "eth1"}),
+        );
+        assert!(row.extra.is_empty(), "{:?}", row.extra);
+        assert!(write_row(&c, "run-1", "dev-1", "wtp_status", &row).unwrap());
+        let back = read_table(&c, "run-1", "ap", None).unwrap();
+        for (column, value) in &row.columns {
+            assert_eq!(
+                back[0].get(column).and_then(|v| v.as_str()),
+                Some(value.as_str()),
+                "{column} is not read back: {:?}",
+                back[0]
+            );
+        }
+    }
+
     #[test]
     fn every_typed_table_exists_and_takes_a_normalised_row() {
         let c = conn();
@@ -2038,6 +2081,7 @@ mod fresh {
             "nbr_chassis",
             "nbr_platform",
             "local_port",
+            "nbr_port_id",
         ] {
             assert!(
                 cols.iter().any(|x| x == c),
