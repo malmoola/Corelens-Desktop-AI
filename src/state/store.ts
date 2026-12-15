@@ -75,6 +75,7 @@ import { pageForContent } from '../lib/pageRect';
 import { answered, missesAfter, wasCarriedOut } from '../lib/probeOutcome';
 import { maintenanceKey, probesForEngine } from '../lib/enginePlan';
 import { guideSteps, type GuideKind } from '../lib/guide';
+import { hangsOffLinks } from '../lib/hangsOff';
 import type { ColourBy } from '../lib/tinting';
 import type { TerminalAttachment } from '../lib/copilot';
 import {
@@ -1886,40 +1887,6 @@ function standsIn(at: { x: number; y: number }, size: { width: number; height: n
   const cx = at.x + size.width / 2;
   const cy = at.y + size.height / 2;
   return cx >= box.x && cx <= box.x + box.width && cy >= box.y && cy <= box.y + box.height;
-}
-
-/** Hierarchy edges for devices that name the switch they hang off.
- *
- * `switchPort` is written as `LAB-CORE-SW1 Gi1/0/11` by a crawl that read the
- * switch's MAC table, so the switch name is everything before the last space.
- * A name matching nothing on the page yields nothing rather than a guess.
- */
-function hangsOffLinks(
-  devices: TopoNode[],
-): { source: string; target: string; direction: 'reverse' }[] {
-  // By label *and* by hostname: the label is whatever is drawn — often an
-  // address, because that is what a sweep had to go on — while `switchPort`
-  // names the device by the hostname the crawl learned.
-  const byName = new Map<string, string>();
-  for (const n of devices) {
-    const d = n.data as DeviceNodeData;
-    for (const name of [d.label, d.hostname]) {
-      const key = name?.trim().toLowerCase();
-      if (key && !byName.has(key)) byName.set(key, n.id);
-    }
-  }
-  const out: { source: string; target: string; direction: 'reverse' }[] = [];
-  for (const n of devices) {
-    const where = (n.data as DeviceNodeData).switchPort?.trim();
-    if (!where) continue;
-    const cut = where.lastIndexOf(' ');
-    const switchName = (cut > 0 ? where.slice(0, cut) : where).toLowerCase();
-    const switchId = byName.get(switchName);
-    if (!switchId || switchId === n.id) continue;
-    // `reverse` means the source end is the way out, and the switch is.
-    out.push({ source: switchId, target: n.id, direction: 'reverse' });
-  }
-  return out;
 }
 
 /** A project's probes by the device or link they watch, and by their own
