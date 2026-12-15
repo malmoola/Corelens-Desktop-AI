@@ -3481,6 +3481,40 @@ async fn the_router_a_fortigate_forwards_through_is_not_a_host_attached_to_it() 
     );
 }
 
+/// A wireless client names the access point it is on by the name that
+/// access point's own device carries: from the device store, which gives
+/// the name, and from a lease, which gives only the serial. A wired host
+/// names none.
+#[tokio::test]
+async fn a_wireless_client_of_a_fortigate_names_its_access_point() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let lobby = device(&result, "LAB-AP-LOBBY");
+    let on = |mac: &str| {
+        fgt.attached
+            .iter()
+            .find(|a| a.mac == mac)
+            .unwrap_or_else(|| panic!("{mac} in {:?}", fgt.attached))
+            .access_point
+            .clone()
+    };
+    assert_eq!(on("025e00000021").as_deref(), Some(lobby.hostname.as_str()));
+    assert_eq!(on("025e00000022").as_deref(), Some(lobby.hostname.as_str()));
+    assert_eq!(on("025e00000031"), None, "a wired host");
+    let json = serde_json::to_value(fgt).unwrap();
+    let sent = |mac: &str| {
+        json["attached"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["mac"] == mac)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(sent("025e00000022")["accessPoint"], "LAB-AP-LOBBY");
+    assert!(sent("025e00000031").get("accessPoint").is_none());
+}
+
 /// A FortiGate manages its switch over the network, whatever the switch is
 /// plugged into. It says so; it is not a cable. The cable is the one the
 /// switch that hears it reports, with both ports.

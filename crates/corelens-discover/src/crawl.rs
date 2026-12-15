@@ -374,6 +374,12 @@ pub struct AttachedDevice {
     pub vlan: Option<String>,
     /// What kind of place `port` names.
     pub port_kind: PortKind,
+    /// For a wireless client, the access point it is on, by the name the
+    /// controller gives that access point: the same text the access
+    /// point's own device carries as its hostname. Absent for anything
+    /// that is not a wireless client, and where no controller said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_point: Option<String>,
 }
 
 /// What kind of place something was seen at.
@@ -3128,6 +3134,7 @@ async fn visit(
             class: crate::arp::is_virtual_router_mac(&entry.mac).then_some(DeviceClass::Router),
             vlan: entry.vlan.clone(),
             port_kind: PortKind::SwitchPort,
+            access_point: None,
         });
     }
     for a in &mut attached {
@@ -3157,6 +3164,11 @@ async fn visit(
             .iter()
             .filter(|e| !seen_through_a_router(e, &f.arp_all, &next_hops))
             .cloned()
+            .map(|mut e| {
+                // The access point by the name its own device carries.
+                e.fortiap_name = access_point_of(&e, &f.access_points);
+                e
+            })
             .collect();
         merge_endpoints(&mut attached, &hosts);
     }
@@ -3520,6 +3532,21 @@ fn forget_failures_of_described_devices(
     });
 }
 
+/// A reached device's own MACs, as far as it stated them: each
+/// spanning-tree bridge address and each stack member's.
+fn own_macs(d: &CrawledDevice) -> impl Iterator<Item = String> + '_ {
+    d.details
+        .spanning_tree
+        .iter()
+        .filter_map(|i| i.bridge_address.as_deref())
+        .chain(
+            d.stack
+                .iter()
+                .flat_map(|s| s.members.iter().filter_map(|m| m.mac.as_deref())),
+        )
+        .filter_map(crate::arp::normalise_mac)
+}
+
 /// Takes out of every device's attached list the sightings that are of a
 /// device the crawl knows as a device: one it reached, one a controller
 /// described, or one heard as a neighbour — by MAC, by address or by name.
@@ -3528,7 +3555,8 @@ fn forget_failures_of_described_devices(
 /// behind an interface or on a wireless network holds every switch and
 /// access point on that network too, and says nothing of where they are. A
 /// switch port a known device's MAC was learned on stays, because it is
-/// evidence of where that device is plugged in.
+/// evidence of where that device is plugged in. A device's own MAC in its
+/// own list is the device itself, and goes whatever the port.
 fn forget_known_devices_among_hosts(devices: &mut [CrawledDevice], not_visited: &[Neighbor]) {
     let label = |s: &str| {
         s.trim()
@@ -3557,11 +3585,18 @@ fn forget_known_devices_among_hosts(devices: &mut [CrawledDevice], not_visited: 
     not_visited.iter().for_each(&mut note);
     for d in devices.iter() {
         names.insert(label(&d.hostname));
+        names.extend(d.dns_name.as_deref().map(label));
         addresses.extend(own_addresses(d).map(str::to_string));
+        macs.extend(own_macs(d));
     }
     names.remove("");
     for d in devices.iter_mut() {
+        // A device's own MAC in its own table is the device, on any port.
+        let own: HashSet<String> = own_macs(d).collect();
         d.attached.retain(|a| {
+            if own.contains(&a.mac) {
+                return false;
+            }
             a.port_kind == PortKind::SwitchPort
                 || !(macs.contains(&a.mac)
                     || a.address
@@ -4116,7 +4151,43 @@ fn merge_endpoint_lists(
         if existing.fortiap_name.is_none() {
             existing.fortiap_name = e.fortiap_name;
         }
+        if existing.fortiap_id.is_none() {
+            existing.fortiap_id = e.fortiap_id;
+        }
     }
+}
+
+/// The access point a wireless client is on, by the name the controller
+/// gives it, which is the name the access point's own device carries.
+///
+/// The device store names the access point and gives its id; a lease gives
+/// the id alone, which is the access point's serial. A name the controller
+/// lists is that access point; an id is the access point with that serial;
+/// and a name the store gives for an access point the controller's status
+/// does not list is kept as the store wrote it. An id nothing names is no
+/// name, and a client with neither is not a wireless client.
+fn access_point_of(
+    client: &crate::fortios::Endpoint,
+    access_points: &[crate::fortios::AccessPoint],
+) -> Option<String> {
+    let named = client.fortiap_name.as_deref();
+    let by_name = named.and_then(|name| access_points.iter().find(|ap| ap.name == name));
+    let by_serial = || {
+        [client.fortiap_id.as_deref(), named]
+            .into_iter()
+            .flatten()
+            .find_map(|id| {
+                access_points.iter().find(|ap| {
+                    ap.serial
+                        .as_deref()
+                        .is_some_and(|serial| serial.eq_ignore_ascii_case(id))
+                })
+            })
+    };
+    by_name
+        .or_else(by_serial)
+        .map(|ap| ap.name.clone())
+        .or_else(|| client.fortiap_name.clone())
 }
 
 /// Folds what the FortiGate knows into what the switches saw.
@@ -4150,6 +4221,16 @@ fn merge_endpoints(attached: &mut Vec<AttachedDevice>, endpoints: &[crate::forti
             if existing.class.is_none() {
                 existing.class = class;
             }
+            if existing.access_point.is_none() {
+                existing.access_point.clone_from(&e.fortiap_name);
+            }
+            continue;
+        }
+        // A record that names neither an interface nor a wireless network
+        // says a device exists and not where: it is no sighting of one
+        // attached here, and what it knows was given above to a sighting
+        // that has a place.
+        if e.interface.is_none() && e.fortiap_ssid.is_none() {
             continue;
         }
         attached.push(AttachedDevice {
@@ -4176,6 +4257,7 @@ fn merge_endpoints(attached: &mut Vec<AttachedDevice>, endpoints: &[crate::forti
             } else {
                 PortKind::L3Interface
             },
+            access_point: e.fortiap_name.clone(),
         });
     }
 }
@@ -5571,6 +5653,7 @@ mod endpoint_merge_tests {
             class: None,
             port_population: 1,
             vlan: None,
+            access_point: None,
         }
     }
 
@@ -5684,8 +5767,11 @@ mod endpoint_merge_tests {
     #[test]
     fn the_oui_still_answers_when_the_fortigate_does_not() {
         let mut attached = Vec::new();
+        // It names where it was seen and nothing else: a record with no
+        // place at all is not a sighting.
         let bare = Endpoint {
             mac: crate::arp::normalise_mac("00:00:0c:11:22:33").expect("a valid MAC"),
+            interface: Some("internal3".to_string()),
             ..Endpoint::default()
         };
         merge_endpoints(&mut attached, &[bare]);
@@ -5693,6 +5779,175 @@ mod endpoint_merge_tests {
             attached[0].vendor.is_some(),
             "OUI lookup should have named it"
         );
+    }
+
+    /// What a diagram would not draw is not handed over to be drawn: a
+    /// record that names no place is no sighting, and a firewall's
+    /// sighting under a reached device's own MAC, a spanning-tree bridge
+    /// address or a stack member's, is that device and not a host. A
+    /// record with no place still gives what it knows to the sighting a
+    /// switch has of the same MAC.
+    #[test]
+    fn what_names_no_place_or_is_a_reached_device_is_not_an_attached_host() {
+        let nowhere = |mac: &str, name: &str| Endpoint {
+            mac: mac.to_string(),
+            address: Some("192.0.2.90".to_string()),
+            hostname: Some(name.to_string()),
+            ..Endpoint::default()
+        };
+        let mut attached = vec![switch_saw("025e00000071", "port5")];
+        merge_endpoints(
+            &mut attached,
+            &[
+                nowhere("025e00000071", "desk-pc-9"),
+                nowhere("025e00000072", "no-place-given"),
+            ],
+        );
+        assert_eq!(attached.len(), 1, "{attached:?}");
+        assert_eq!(attached[0].hostname.as_deref(), Some("desk-pc-9"));
+
+        let mut fw = reached(
+            "EDGE-FW",
+            "192.0.2.1",
+            vec![
+                sighting("025e00000081", None, None, PortKind::L3Interface),
+                sighting("025e00000082", None, None, PortKind::L3Interface),
+                sighting("025e00000083", None, Some("core-sw"), PortKind::L3Interface),
+                sighting(
+                    "025e00000084",
+                    Some("192.0.2.84"),
+                    Some("desk-pc-1"),
+                    PortKind::L3Interface,
+                ),
+            ],
+        );
+        fw.class = DeviceClass::Firewall;
+        // The switch's own bridge address in its own table, and a host.
+        let mut sw = reached(
+            "SW1",
+            "192.0.2.7",
+            vec![
+                sighting("025e00000081", None, None, PortKind::SwitchPort),
+                sighting("025e00000085", None, None, PortKind::SwitchPort),
+            ],
+        );
+        sw.dns_name = Some("core-sw.example.net".into());
+        sw.details.spanning_tree = vec![crate::stp::StpInstance {
+            instance: "VLAN0001".into(),
+            vlan: Some(1),
+            protocol: None,
+            root_bridge: None,
+            root_priority: None,
+            is_root: false,
+            root_port: None,
+            bridge_address: Some("025e.0000.0081".into()),
+            ports: Vec::new(),
+        }];
+        sw.stack = Some(crate::stacking::StackInfo {
+            kind: crate::stacking::StackKind::StackWise,
+            members: vec![crate::stacking::StackMember {
+                id: "2".into(),
+                role: None,
+                state: None,
+                model: None,
+                serial: None,
+                mac: Some("02:5e:00:00:00:82".into()),
+                priority: None,
+            }],
+            peer: None,
+            inter_switch_link: None,
+            peer_reachable: None,
+            unverified: false,
+        });
+        let mut devices = vec![fw, sw];
+        forget_known_devices_among_hosts(&mut devices, &[]);
+        assert_eq!(
+            devices[0]
+                .attached
+                .iter()
+                .map(|a| a.mac.as_str())
+                .collect::<Vec<_>>(),
+            ["025e00000084"],
+            "only the host is left"
+        );
+        assert_eq!(
+            devices[1]
+                .attached
+                .iter()
+                .map(|a| a.mac.as_str())
+                .collect::<Vec<_>>(),
+            ["025e00000085"],
+            "a device is not attached to itself"
+        );
+    }
+
+    /// A wireless client's access point is named as the controller names
+    /// it: by the name where the device store gives one the controller
+    /// lists, by the serial a lease gives, and as the store wrote it where
+    /// the controller's status lists no such access point. A serial nothing
+    /// names is no name, and a wired host has none.
+    #[test]
+    fn a_wireless_client_names_its_access_point_as_the_controller_does() {
+        let ap = |name: &str, serial: &str| crate::fortios::AccessPoint {
+            name: name.to_string(),
+            serial: Some(serial.to_string()),
+            ..Default::default()
+        };
+        let aps = [
+            ap("AP-LOBBY", "FP000FAKE00001"),
+            ap("AP-YARD", "FP000FAKE00002"),
+        ];
+        let client = |name: Option<&str>, id: Option<&str>| Endpoint {
+            mac: "025e00000021".to_string(),
+            fortiap_ssid: Some("GUEST-NET".to_string()),
+            fortiap_name: name.map(str::to_string),
+            fortiap_id: id.map(str::to_string),
+            ..Endpoint::default()
+        };
+        let named = |name, id| access_point_of(&client(name, id), &aps);
+        assert_eq!(
+            named(Some("AP-YARD"), Some("FP000FAKE00002")).as_deref(),
+            Some("AP-YARD")
+        );
+        assert_eq!(
+            named(None, Some("fp000fake00001")).as_deref(),
+            Some("AP-LOBBY")
+        );
+        assert_eq!(named(Some("AP-STORE"), None).as_deref(), Some("AP-STORE"));
+        assert_eq!(named(None, Some("FP000FAKE00009")), None);
+        assert_eq!(named(None, None), None);
+
+        // It reaches the sighting, a switch's sighting of the same client
+        // included, and the page under `accessPoint`; a wired host has no
+        // such key.
+        let mut attached = vec![switch_saw("025e00000022", "port7")];
+        let mut on_the_lobby = client(Some("AP-LOBBY"), None);
+        let mut also = on_the_lobby.clone();
+        also.mac = "025e00000022".to_string();
+        on_the_lobby.interface = Some("guest-wifi".to_string());
+        merge_endpoints(
+            &mut attached,
+            &[
+                also,
+                on_the_lobby,
+                fortigate_knows("025e00000023", "desk-pc-2", "Computer"),
+            ],
+        );
+        assert_eq!(
+            attached
+                .iter()
+                .map(|a| a.access_point.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("AP-LOBBY"), Some("AP-LOBBY"), None]
+        );
+        assert_eq!(
+            serde_json::to_value(&attached[1]).unwrap()["accessPoint"],
+            "AP-LOBBY"
+        );
+        assert!(serde_json::to_value(&attached[2])
+            .unwrap()
+            .get("accessPoint")
+            .is_none());
     }
 
     #[test]
@@ -5836,6 +6091,7 @@ mod endpoint_merge_tests {
             port_population: usize::from(kind == PortKind::SwitchPort),
             vlan: None,
             port_kind: kind,
+            access_point: None,
         }
     }
 
@@ -6032,6 +6288,7 @@ mod endpoint_merge_tests {
             port_population: 1,
             vlan: None,
             port_kind: PortKind::L3Interface,
+            access_point: None,
         };
         let mut edge = reached("EDGE-FW", "192.0.2.1", Vec::new());
         edge.default_next_hop = Some("203.0.113.1".into());

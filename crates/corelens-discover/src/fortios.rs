@@ -746,7 +746,12 @@ pub struct Endpoint {
     pub interface: Option<String>,
     /// The SSID, when the FortiGate learned about it through a FortiAP.
     pub fortiap_ssid: Option<String>,
+    /// The access point a wireless client is on, by name, where the source
+    /// gives a name: the device store does.
     pub fortiap_name: Option<String>,
+    /// The same access point by its id, which is its serial: the device
+    /// store gives it beside the name, and a lease gives it alone.
+    pub fortiap_id: Option<String>,
     pub online: bool,
 }
 
@@ -789,6 +794,7 @@ pub fn parse_device_store(out: &str) -> Vec<Endpoint> {
             interface: quoted_field(record, "detected_interface"),
             fortiap_ssid: quoted_field(record, "fortiap_ssid"),
             fortiap_name: quoted_field(record, "fortiap_name"),
+            fortiap_id: quoted_field(record, "fortiap_id"),
             online: quoted_field(record, "is_online")
                 .is_some_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
         });
@@ -1121,7 +1127,10 @@ pub fn parse_dhcp_leases(out: &str) -> Vec<Endpoint> {
             os_name: field("VCI"),
             interface: interface.clone(),
             fortiap_ssid: field("SSID"),
-            fortiap_name: field("AP"),
+            // The lease's AP column holds the access point's serial, not
+            // the name it was given.
+            fortiap_name: None,
+            fortiap_id: field("AP"),
             hardware_vendor: None,
             hardware_type: None,
             os_version: None,
@@ -1525,7 +1534,10 @@ mod dhcp_lease_tests {
         assert_eq!(l.hostname.as_deref(), Some("PC-012"));
         assert_eq!(l.os_name.as_deref(), Some("MSFT 5.0"));
         assert_eq!(l.fortiap_ssid.as_deref(), Some("STAFF-IT"));
-        assert_eq!(l.fortiap_name.as_deref(), Some("PU431F0000000002"));
+        // The column holds the access point's serial, which is its id and
+        // not its name.
+        assert_eq!(l.fortiap_id.as_deref(), Some("PU431F0000000002"));
+        assert_eq!(l.fortiap_name, None);
     }
 
     #[test]

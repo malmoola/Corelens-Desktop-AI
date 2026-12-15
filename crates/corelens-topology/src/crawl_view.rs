@@ -429,6 +429,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     port_population: 1,
                     vlan: None,
                     port_kind: corelens_discover::crawl::PortKind::SwitchPort,
+                    access_point: None,
                 });
                 continue;
             }
@@ -540,6 +541,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     .unwrap_or(1),
                 vlan: e.vlan.clone(),
                 port_kind,
+                access_point: None,
             });
         }
         let addresses = addresses_of(node);
