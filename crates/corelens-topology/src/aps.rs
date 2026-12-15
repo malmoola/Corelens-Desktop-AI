@@ -4,14 +4,16 @@
 //! model. What an AP reports over its own LLDP about its wired port is a
 //! cable to that switch port: the port ID where it is a usable name, else
 //! the port description, each looked up among the switch's own ports where
-//! the switch was collected. The controller's tunnel to an AP is control,
-//! not a wire, and is not drawn as a link.
+//! the switch was collected. A switch nobody collected takes its model and
+//! version from the description the AP heard, where no other row gave one.
+//! The controller's tunnel to an AP is control, not a wire, and is not
+//! drawn as a link.
 
 use std::collections::BTreeSet;
 
 use crate::identity::{stand_in_name, Identities};
 use crate::ifname::{canonical, mac, port_id, PortId};
-use crate::links::Ports;
+use crate::links::{model_and_version, Ports};
 use crate::model::*;
 
 /// The switch port an access point's own LLDP names. `nbr_port_id` is the
@@ -123,8 +125,6 @@ pub fn access_points(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identit
                             .and_then(mac)
                             .into_iter()
                             .collect::<BTreeSet<_>>();
-                        node.platform = r.get("nbr_platform").map(str::to_string);
-                        node.model = node.platform.clone();
                         ids.index(&node);
                         graph.nodes.push(node);
                     }
@@ -133,9 +133,23 @@ pub fn access_points(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identit
             if sw == id {
                 continue;
             }
-            if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == sw) {
-                if n.kind == NodeKind::Neighbor && stand_in_name(&n.name) {
+            if let Some(n) = graph
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == sw && n.kind == NodeKind::Neighbor)
+            {
+                if stand_in_name(&n.name) {
                     ids.rename(n, sw_name);
+                }
+                // What the access point heard the switch describe itself
+                // as, where no row has described it yet.
+                if n.platform.is_none() {
+                    if let Some(p) = r.get("nbr_platform") {
+                        let (model, version) = model_and_version(p);
+                        n.platform = Some(p.to_string());
+                        n.model = n.model.take().or(Some(model));
+                        n.version = n.version.take().or(version);
+                    }
                 }
             }
             let port = switch_port(&ports, &sw, r);

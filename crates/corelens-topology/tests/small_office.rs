@@ -1183,6 +1183,71 @@ fn an_access_point_s_switch_port_is_one_of_the_switch_s_ports() {
     assert_eq!(end.port.as_deref(), Some("GigabitEthernet0/8"));
 }
 
+/// A switch nobody collected, described by an access point's own LLDP as
+/// its controller reports it, shows a model and a version apart as any
+/// other neighbour does: where the access point's row is the first to
+/// name the switch, and where a switch's LLDP that carried no description
+/// had named it already. A controller that cuts a long description off in
+/// the middle of its version clause leaves a model and no version.
+#[test]
+fn a_switch_an_access_point_describes_shows_its_model() {
+    let controller = |described: &str| {
+        firewall(
+            None,
+            vec![(
+                "ap",
+                vec![row(
+                    "get_wireless_controller_wtp_status",
+                    &[
+                        ("ap_name", "AP-SOUTH"),
+                        ("ap_ip", "192.0.2.53"),
+                        ("ap_mac", "02:00:00:00:c5:a0"),
+                        ("local_port", "eth1"),
+                        ("nbr_switch", "SW-C.example.net"),
+                        ("nbr_chassis", "02:00:00:00:c7:80"),
+                        ("nbr_port_id", "Gi0/8"),
+                        ("nbr_platform", described),
+                    ],
+                )],
+            )],
+        )
+    };
+    let described = |g: &Graph| -> Node {
+        g.nodes
+            .iter()
+            .find(|n| identity::name_key(&n.name) == "sw-c")
+            .expect("the switch is drawn")
+            .clone()
+    };
+    let g = build(&[controller("FortiSwitch-124F v7.4.3,build0830,240305 (GA)")]);
+    let n = described(&g);
+    assert_eq!(n.model.as_deref(), Some("FortiSwitch-124F"));
+    assert_eq!(n.version.as_deref(), Some("v7.4.3,build0830,240305 (GA)"));
+    // The switch is a node already, from an LLDP row with no description.
+    let heard = switch(
+        vec![row(
+            "swctrl_lldp_show",
+            &[
+                ("local_if", "Port 4"),
+                ("proto", "lldp"),
+                ("rem_chassis_id", "02:00:00:00:c7:80"),
+                ("rem_sysname", "SW-C.example.net"),
+                ("rem_port_id", "Gi0/1"),
+            ],
+        )],
+        vec![],
+    );
+    let cut_off = "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V";
+    let g = build_in_every_order(vec![controller(cut_off), heard]);
+    let n = described(&g);
+    assert_eq!(
+        n.model.as_deref(),
+        Some("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M)")
+    );
+    assert_eq!(n.version, None);
+    assert_eq!(n.platform.as_deref(), Some(cut_off));
+}
+
 /// What the findings say reads as the network is: a neighbour by its name
 /// with its address beside it, a MAC as it is written, and the table an
 /// address came from by what it is.

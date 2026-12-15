@@ -893,8 +893,10 @@ fn learn(graph: &mut Graph, ids: &mut Identities, heard: &Heard, to: &str, r: &R
 /// version: a `FortiSwitch-124F` on `v7.4.3,build0830,240305 (GA)`. An IOS
 /// banner, `Cisco IOS Software, C3560CX Software (...), Version 15.2(7)E4,
 /// RELEASE SOFTWARE (fc2)`, gives its version in a clause of its own, and
-/// what stands before that clause is what it is. Anything else, a CDP
-/// platform among it, is left whole.
+/// what stands before that clause is what it is; a description cut off
+/// inside the word (`..., V`, as a controller that keeps a fixed length
+/// relays it) ends before that clause too, with no version. Anything
+/// else, a CDP platform among it, is left whole.
 pub(crate) fn model_and_version(descr: &str) -> (String, Option<String>) {
     let t = descr.trim();
     if let Some((word, rest)) = t.split_once(char::is_whitespace) {
@@ -920,6 +922,12 @@ pub(crate) fn model_and_version(descr: &str) -> (String, Option<String>) {
                 clauses[..i].join(",").trim().to_string(),
                 Some(v.to_string()),
             );
+        }
+        let cut_off = i + 1 == clauses.len()
+            && !clause.trim().is_empty()
+            && "Version".starts_with(clause.trim());
+        if cut_off {
+            return (clauses[..i].join(",").trim().to_string(), None);
         }
     }
     (t.to_string(), None)
