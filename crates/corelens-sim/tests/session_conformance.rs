@@ -1818,6 +1818,7 @@ fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, 
         ("crates/corelens-path/fixtures", "path outcomes, not device replies"),
         ("crates/corelens-diagnose/fixtures", "Diagnose complaints, not device replies"),
         ("src-tauri/fixtures", "IPC, workbook, drawing and AI-agreement inputs; not device replies"),
+        ("src/lib/fixtures", "the page's copy of a collection's view as the topology builder gives it; not device replies"),
     ] {
         files_under(&repo().join(dir), &mut others);
         for f in others.drain(..) {
@@ -1866,6 +1867,7 @@ async fn every_fixture_is_accounted_for() {
         "crates/corelens-path/fixtures",
         "crates/corelens-diagnose/fixtures",
         "src-tauri/fixtures",
+        "src/lib/fixtures",
     ] {
         files_under(&repo().join(dir), &mut every);
     }
@@ -1889,6 +1891,7 @@ async fn every_fixture_is_accounted_for() {
         "crates/corelens-path/fixtures",
         "crates/corelens-diagnose/fixtures",
         "src-tauri/fixtures",
+        "src/lib/fixtures",
     ]
     .into_iter()
     .collect();
