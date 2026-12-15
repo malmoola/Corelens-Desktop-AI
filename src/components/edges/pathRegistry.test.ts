@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_HOPS_PER_LINK, MAX_HOPS_PER_PAGE, jumpsFor, runComparisons } from '../../lib/lineJumps';
 import {
-  MAX_EDGES_FOR_JUMPS, allPaths, forgetPath, hopsLimited, jumpPointsOf, jumpsPending, pathStart, pathVersion, rankAtStart, registerPath, resetPaths, subscribeHopLimit, subscribeJumps,
+  MAX_EDGES_FOR_JUMPS, allPaths, forgetPath, hopsLimited, jumpPointsOf, jumpsPending, pathStart, pathVersion, rankAtStart, registerPath, resetPaths, subscribeHopLimit, subscribeJumps, subscribeTooManyForHops, tooManyForHops,
 } from './pathRegistry';
 
 afterEach(() => {
@@ -319,6 +319,92 @@ describe('a page with more crossings than are drawn with hops', () => {
     expect(jumpPointsOf('row-0', 10)).toHaveLength(MAX_HOPS_PER_LINK);
     expect(hopsLimited()).toBe(true);
     expect(said).toHaveBeenCalledTimes(1);
+    stop();
+  });
+});
+
+describe('a page with more links than hops are found for', () => {
+  /** A page of `count` links: all but one side by side, and one across the
+   *  first hundred of them. */
+  const page = (count: number) => {
+    registerPath('across', 'M-10,925L995,925');
+    for (let i = 0; i < count - 1; i++) registerPath(`far-${i}`, `M${i * 10},900L${i * 10},950`);
+  };
+
+  it('says so once, and not again while the page stays that size', () => {
+    vi.useFakeTimers();
+    const said = vi.fn();
+    const stop = subscribeTooManyForHops(said);
+    const told = vi.fn();
+    subscribeJumps('across', told);
+    jumpPointsOf('across', 10);
+    page(MAX_EDGES_FOR_JUMPS);
+    vi.runAllTimers();
+    expect(jumpPointsOf('across', 10).length).toBeGreaterThan(90);
+    expect(tooManyForHops()).toBe(false);
+    expect(said).not.toHaveBeenCalled();
+    registerPath('one-more', 'M-5,900L-5,950');
+    vi.runAllTimers();
+    expect(jumpPointsOf('across', 10)).toEqual([]);
+    expect(tooManyForHops()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
+    // A link moved, the page as large as it was: not said again.
+    registerPath('one-more', 'M-6,900L-6,950');
+    vi.runAllTimers();
+    expect(said).toHaveBeenCalledTimes(1);
+    // Fewer links drawn and the hops are back; more again and it is said again.
+    forgetPath('one-more');
+    vi.runAllTimers();
+    expect(tooManyForHops()).toBe(false);
+    expect(jumpPointsOf('across', 10).length).toBeGreaterThan(90);
+    registerPath('one-more', 'M-5,900L-5,950');
+    vi.runAllTimers();
+    expect(said).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('says nothing while no link draws hops, and says so when hops are switched on', () => {
+    vi.useFakeTimers();
+    const said = vi.fn();
+    const stop = subscribeTooManyForHops(said);
+    page(MAX_EDGES_FOR_JUMPS + 1);
+    vi.runAllTimers();
+    expect(tooManyForHops()).toBe(false);
+    expect(said).not.toHaveBeenCalled();
+    // Hops switched on: every link asks, and nothing has moved.
+    const off = subscribeJumps('across', () => undefined);
+    jumpPointsOf('across', 10);
+    expect(said).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(tooManyForHops()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
+    // Switched off, and on again: said again, as the answer to the press.
+    off();
+    expect(tooManyForHops()).toBe(false);
+    subscribeJumps('across', () => undefined);
+    jumpPointsOf('across', 10);
+    vi.runAllTimers();
+    expect(said).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('says so for the next page as well', () => {
+    vi.useFakeTimers();
+    const said = vi.fn();
+    const stop = subscribeTooManyForHops(said);
+    page(MAX_EDGES_FOR_JUMPS + 1);
+    subscribeJumps('across', () => undefined);
+    jumpPointsOf('across', 10);
+    vi.runAllTimers();
+    expect(said).toHaveBeenCalledTimes(1);
+    for (const id of [...allPaths().keys()]) forgetPath(id);
+    vi.runAllTimers();
+    expect(tooManyForHops()).toBe(false);
+    page(MAX_EDGES_FOR_JUMPS + 1);
+    subscribeJumps('across', () => undefined);
+    jumpPointsOf('across', 10);
+    vi.runAllTimers();
+    expect(said).toHaveBeenCalledTimes(2);
     stop();
   });
 });

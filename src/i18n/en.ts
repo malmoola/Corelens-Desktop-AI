@@ -86,6 +86,7 @@ export const en = {
   'link.fold.hint': 'Parallel links folded into one line, in the colour of the worst of them. Click to draw each.',
   'link.same.hint': { one: '{count} link between these two ports.', other: '{count} links between these two ports, drawn as one line in the colour of the worst of them. Each is kept in the project.' },
   'canvas.hopsLimited': 'This page has more crossings than are drawn with hops: the links with the most cross the others plainly.',
+  'canvas.hopsOff': 'This page has more than {limit} links drawn, and past that many none is drawn with hops: links cross each other plainly. Fold or hide part of the page and the hops are back.',
   'link.foldBack': 'Fold',
   'link.foldBack.hint': 'Draw these parallel links as one line again',
   'canvas.foldParallel': 'Fold parallel links',

@@ -43,6 +43,7 @@ import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from 
 import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
 import {
+  MAX_EDGES_FOR_JUMPS,
   forgetPath,
   jumpPointsOf,
   rankOf,
@@ -50,6 +51,7 @@ import {
   subscribeHopLimit,
   subscribeJumps,
   subscribePaths,
+  subscribeTooManyForHops,
 } from './pathRegistry';
 import { setTraced, tracedEdge } from './traced';
 import { setDots } from './dotStreams';
@@ -1382,8 +1384,12 @@ export const LiveEdge = memo(LiveEdgeOrSame);
 // drawn with hops; the register says it once for a page. After what the
 // line already says: it comes a moment after a layout, whose own line says
 // how to undo it.
-subscribeHopLimit(() => {
+function sayAfter(said: string): void {
   const { statusMessage, setStatusMessage } = useStore.getState();
-  const said = t('canvas.hopsLimited');
   setStatusMessage(statusMessage && !statusMessage.includes(said) ? `${statusMessage} ${said}` : said);
-});
+}
+subscribeHopLimit(() => sayAfter(t('canvas.hopsLimited')));
+// And when a page has more links drawn than hops are found for, so that
+// none has any: once for a page, and again as the answer when hops are
+// switched on for it.
+subscribeTooManyForHops(() => sayAfter(t('canvas.hopsOff', { limit: MAX_EDGES_FOR_JUMPS.toLocaleString() })));
