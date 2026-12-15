@@ -14,7 +14,10 @@
 //! crowd behind it and nobody announcing is an unknown switch, or a
 //! hypervisor where its MACs are virtual machines'; a host is placed once, at
 //! its edge port, and one learned only on the way to another switch is left
-//! unplaced (`inferred`). Links read from interface descriptions by the
+//! unplaced; a host only a firewall's own lists know (its leases, the
+//! devices it has identified) is on the interface the list has it on, and
+//! a wireless client says which access point it is on where a row does
+//! (`inferred`). Links read from interface descriptions by the
 //! user's pattern and links entered by hand come last, each marked
 //! (`lastresort`).
 //! With no neighbour protocol and no spanning tree, the forwarding tables

@@ -201,6 +201,9 @@ fn port_kind_of(source: Sighting) -> PortKind {
         Sighting::MacTable => PortKind::SwitchPort,
         Sighting::Arp => PortKind::L3Interface,
         Sighting::Wireless => PortKind::Ssid,
+        // A firewall's list has a host on the interface whose network
+        // it is in, as its ARP table would.
+        Sighting::DeviceList => PortKind::L3Interface,
     }
 }
 
@@ -639,7 +642,12 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 // router's switch port is a socket and a layer-3 switch's
                 // VLAN interface is a network.
                 port_kind: port_kind_of(e.source),
-                access_point: None,
+                // By the name the access point's own node carries.
+                access_point: e
+                    .access_point
+                    .as_deref()
+                    .and_then(|id| by_id.get(id))
+                    .map(|n| n.name.clone()),
             });
         }
         // What this device administers and names no port of: a relation,

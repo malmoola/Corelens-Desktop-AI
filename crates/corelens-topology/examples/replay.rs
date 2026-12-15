@@ -263,6 +263,7 @@ fn print_graph(graph: &Graph) {
             Sighting::MacTable => "a forwarding table",
             Sighting::Arp => "an ARP table",
             Sighting::Wireless => "a list of wireless clients",
+            Sighting::DeviceList => "a device's own list of hosts",
         };
         println!("  endpoints on {} from {from}: {count}", port.trim_end());
     }

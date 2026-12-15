@@ -347,6 +347,11 @@ pub enum Sighting {
     /// its network is behind, or behind a neighbour nobody collected. The
     /// port is the wireless network or that interface, never a socket.
     Wireless,
+    /// By a firewall's or router's own list of the hosts it serves (its
+    /// leases, the devices it has identified) and by no table: on the
+    /// interface the list has the host on. The list says the host was
+    /// there, not that it answers now.
+    DeviceList,
 }
 
 /// A host that announced nothing about itself, at the place it was seen.
@@ -366,6 +371,12 @@ pub struct Endpoint {
     /// How it was placed here. A graph serialised before this was
     /// recorded leaves it out, which a reader takes as a forwarding table.
     pub source: Sighting,
+    /// The access point a wireless client is on, by its node, where a row
+    /// says which: a controller's list that names it, or a lease that
+    /// gives its serial. None for a client placed on the access point
+    /// itself, and where nothing says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_point: Option<String>,
 }
 
 /// A MAC a switch learned only on ports that lead to other collected

@@ -20,3 +20,9 @@ regex = "1"
 # The end-to-end test: raw CLI output → the vendored templates → the table normaliser → the builder.
 corelens-catalog = { path = "../corelens-catalog" }
 corelens-collect = { path = "../corelens-collect" }
+# Both engines on one device's replies: a classic crawl over a session to a
+# simulated device, beside the collection's readers and the builder.
+corelens-probe = { path = "../corelens-probe" }
+corelens-sim = { path = "../corelens-sim" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio-util = "0.7"
