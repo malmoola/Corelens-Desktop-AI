@@ -235,7 +235,9 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
     {
         &["show virtual-chassis"]
     } else if p.contains("forti") {
-        &["diagnose switch-controller switch-info topology"]
+        // Nothing reads a FortiGate's switch-controller topology yet, so
+        // a crawl does not ask for it; a probe by hand still does.
+        &[]
     } else {
         // Cisco, Dell N-Series and Netgear M4300 all answer `show switch`
         // with *different* tables, which is why there is a parser each.
@@ -1267,7 +1269,10 @@ Member ID  Status  Serial No     Model        Mixed Route VC    Mstr  Role     N
         // invisible to a crawl.
         assert!(commands_for("Catalyst 9500").contains(&"show stackwise-virtual"));
         assert!(commands_for("Junos 21.4 ex4300").contains(&"show virtual-chassis"));
-        assert!(commands_for("FortiSwitch-224E")
+        // No reader takes FortiOS's answer, so a crawl sends nothing for
+        // it; the probe by hand is where its commands are tried.
+        assert!(commands_for("FortiSwitch-224E").is_empty());
+        assert!(probe_commands_for("FortiSwitch-224E")
             .iter()
             .any(|c| c.contains("switch-controller")));
         assert!(commands_for("WS-C2960CX-8PC-L").contains(&"show switch"));

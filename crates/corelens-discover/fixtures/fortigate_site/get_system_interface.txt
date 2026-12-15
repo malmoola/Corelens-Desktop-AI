@@ -1,0 +1,10 @@
+== [ wan1 ]
+name: wan1   mode: static    ip: 203.0.113.5 255.255.255.0   status: up    netbios-forward: disable    type: physical   netflow-sampler: disable    sflow-sampler: disable    src-check: enable    trunk: disable    
+== [ a ]
+name: a   status: up    type: physical   src-check: enable    trunk: disable    aggregate: fortilink    
+== [ lan ]
+name: lan   mode: static    ip: 127.0.0.2 255.255.255.0   status: up    netbios-forward: disable    type: hard-switch   netflow-sampler: disable    sflow-sampler: disable    src-check: enable    
+== [ fortilink ]
+name: fortilink   mode: static    ip: 198.51.100.129 255.255.255.128   status: up    netbios-forward: disable    type: aggregate   netflow-sampler: disable    sflow-sampler: disable    src-check: enable    trunk: disable    wccp: disable    drop-fragment: disable
+== [ guest-wifi ]
+name: guest-wifi   mode: static    ip: 198.51.100.1 255.255.255.128   status: up    netbios-forward: disable    type: vap-switch   netflow-sampler: disable    sflow-sampler: disable    src-check: enable    

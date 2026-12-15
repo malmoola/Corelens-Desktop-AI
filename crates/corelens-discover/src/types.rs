@@ -280,6 +280,18 @@ impl AddressPreference {
     /// address, and refusing to probe it because the preferred one is absent
     /// would be worse than probing a less stable one and saying so.
     pub fn choose<'a>(&self, addresses: &'a [DeviceAddress]) -> Option<&'a DeviceAddress> {
+        self.choose_of_its_kind(addresses).or(addresses.first())
+    }
+
+    /// The address of the kind preferred — the loopback, the management
+    /// address, the named interface's, each falling back to the next
+    /// stable kind — or `None` where the device has none of them. A caller
+    /// that knows which address the device answered on uses that then,
+    /// where [`AddressPreference::choose`] takes whichever is listed first.
+    pub fn choose_of_its_kind<'a>(
+        &self,
+        addresses: &'a [DeviceAddress],
+    ) -> Option<&'a DeviceAddress> {
         let named = |name: &str| {
             addresses.iter().find(|a| {
                 a.interface
@@ -295,12 +307,11 @@ impl AddressPreference {
         let management = || addresses.iter().find(|a| a.is_management);
 
         match self {
-            AddressPreference::Loopback => loopback().or_else(management).or(addresses.first()),
-            AddressPreference::Management => management().or_else(loopback).or(addresses.first()),
-            AddressPreference::Interface { name } => named(name)
-                .or_else(management)
-                .or_else(loopback)
-                .or(addresses.first()),
+            AddressPreference::Loopback => loopback().or_else(management),
+            AddressPreference::Management => management().or_else(loopback),
+            AddressPreference::Interface { name } => {
+                named(name).or_else(management).or_else(loopback)
+            }
             AddressPreference::First => addresses.first(),
         }
     }

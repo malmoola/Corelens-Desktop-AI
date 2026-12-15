@@ -402,7 +402,11 @@ fn heartbeats(raw: &str) -> Vec<Map<String, Value>> {
 /// `get wireless-controller wtp-status`: the FortiAPs a FortiGate
 /// manages, read by the classic crawler's reader, which met a FortiGate 60F
 /// on 7.6.7 managing three — one `ap` row each, with what the AP's own LLDP
-/// sees on its wired port.
+/// sees on its wired port. Of the switch's port the row carries both things
+/// LLDP says: `nbr_port`, its description, and `nbr_port_id`, its port id
+/// where that names an interface (not a MAC address, a bare number or the
+/// bare word `Port`); and `nbr_ip`, the address the switch advertised,
+/// where it advertised one it can be reached on.
 pub fn wtp_status(raw: &str) -> Vec<Value> {
     corelens_discover::fortios::parse_wtp_status(raw)
         .into_iter()
@@ -431,8 +435,14 @@ pub fn wtp_status(raw: &str) -> Vec<Value> {
             );
             if let Some(up) = ap.uplink {
                 m.insert("nbr_switch".into(), json!(up.device_id));
-                if let Some(p) = up.remote_interface {
+                if let Some(p) = ap.uplink_port_description {
                     m.insert("nbr_port".into(), json!(p));
+                }
+                if let Some(p) = ap.uplink_port_id {
+                    m.insert("nbr_port_id".into(), json!(p));
+                }
+                if let Some(a) = up.addresses.first() {
+                    m.insert("nbr_ip".into(), json!(a.ip));
                 }
                 if let Some(p) = up.local_interface {
                     m.insert("local_port".into(), json!(p));
@@ -1228,6 +1238,70 @@ WTP: LAB-AP-OFFICE  0-192.0.2.23:15246
             rows[1].get("nbr_switch").is_none(),
             "no LLDP block, no uplink"
         );
+        // The bare word `Port` names no interface, and this switch
+        // advertised no address.
+        assert!(rows[0].get("nbr_port_id").is_none(), "{:#?}", rows[0]);
+        assert!(rows[0].get("nbr_ip").is_none(), "{:#?}", rows[0]);
+    }
+
+    /// A switch that puts the port's own name in LLDP's port id and a
+    /// label somebody typed in its description: the row keeps the
+    /// description where it always was and adds the name beside it, with
+    /// the address the switch advertised. A port id that is a MAC address
+    /// is no name.
+    #[test]
+    fn an_access_points_uplink_keeps_the_port_id_and_the_advertised_address() {
+        let block = |port_id: &str, ip: &str| {
+            format!(
+                "WTP: LAB-AP-LOBBY  0-192.0.2.41:5246
+    vdom             : root
+    wtp-id           : FP231FFAKE00001
+    name             : LAB-AP-LOBBY
+    software-version : FP231F-v7.4.6-build0771
+    local-ip-addr   : 192.0.2.41
+    board-mac        : 02:5e:00:00:00:41
+    connection-state : Connected
+  LLDP               : enabled (total 1)
+    local port       : eth1
+    chassis id       : mac 02:5e:00:00:00:05
+    sys name         : LAB-SW-A.example.net
+    sys description  : Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), V
+    capability       : Bridge 
+    port id          : {port_id}
+    port description : AP-LOBBY-uplink
+    MAU oper type    : 1000BaseTFD - Four-pair Category 5 UTP, full duplex mode
+    ip               : {ip}
+    vlan id          : 0
+  SNMP               : disabled
+"
+            )
+        };
+        let rows = crate::readers::read("fortios_wtp_status", &block("Gi0/8", "192.0.2.7"))
+            .expect("a reader for the wireless controller");
+        assert_eq!(
+            (
+                rows[0]["nbr_port"].as_str(),
+                rows[0]["nbr_port_id"].as_str(),
+                rows[0]["nbr_ip"].as_str(),
+                rows[0]["nbr_chassis"].as_str()
+            ),
+            (
+                Some("AP-LOBBY-uplink"),
+                Some("Gi0/8"),
+                Some("192.0.2.7"),
+                Some("025e00000005")
+            ),
+            "{:#?}",
+            rows[0]
+        );
+        let rows = crate::readers::read(
+            "fortios_wtp_status",
+            &block("02:5e:00:00:00:08", "fe80::5eff:fe00:5"),
+        )
+        .expect("a reader for the wireless controller");
+        assert_eq!(rows[0]["nbr_port"].as_str(), Some("AP-LOBBY-uplink"));
+        assert!(rows[0].get("nbr_port_id").is_none(), "{:#?}", rows[0]);
+        assert!(rows[0].get("nbr_ip").is_none(), "{:#?}", rows[0]);
     }
 }
 

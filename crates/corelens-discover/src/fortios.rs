@@ -643,9 +643,79 @@ pub fn fips_banner_pending(out: &str) -> bool {
     out.contains("(Press 'a' to accept)")
 }
 
-/// Whether output stopped at a pager rather than at the end.
+/// What FortiOS prints between the pages of a long list.
+const CONTINUE_QUESTION: &str = "do you want to continue? (y/n)";
+
+/// Whether output stopped at a pager rather than at the end: the question
+/// is the last thing in it. A question further up was answered already,
+/// and stays in the text with its answer after it
+/// (`Do you want to continue? (y/n)y`).
 pub fn pagination_pending(out: &str) -> bool {
-    out.contains("Do you want to continue? (y/n)")
+    crate::cli::visible_text(out.trim_end().lines().last().unwrap_or(""))
+        .trim_end()
+        .to_ascii_lowercase()
+        .ends_with(CONTINUE_QUESTION)
+}
+
+/// A list FortiOS prints a page at a time, put together from the replies.
+///
+/// A session that answers the question between two pages returns the whole
+/// list at once and nothing is waiting. One that returns at the question
+/// has the next page asked for, a `y` each, for as long as each reply is
+/// another page of records that stops at the question again. It ends at a
+/// reply that does not stop at the question, at one that holds no record
+/// (a refusal, an echo, the question alone), and at [`PagedList::MAX_PAGES`].
+#[derive(Debug)]
+pub struct PagedList {
+    text: String,
+    waiting: bool,
+    pages: usize,
+}
+
+impl PagedList {
+    /// How many pages are asked for before giving up. A large FortiGate
+    /// holds thousands of devices and each page is a round trip; a device
+    /// that kept answering with one more page could otherwise hold a crawl
+    /// open for ever. Reaching it costs a list cut short.
+    pub const MAX_PAGES: usize = 200;
+
+    /// The reply to the command that printed the list.
+    pub fn new(first: String) -> Self {
+        Self {
+            waiting: pagination_pending(&first),
+            text: first,
+            pages: 0,
+        }
+    }
+
+    /// Whether the device is waiting at the question and another page is
+    /// worth asking for.
+    pub fn wants_next(&self) -> bool {
+        self.waiting && self.pages < Self::MAX_PAGES
+    }
+
+    /// The reply to the `y` that asked for the next page, or `None` where
+    /// the session gave none.
+    pub fn page(&mut self, reply: Option<String>) {
+        self.pages += 1;
+        match reply {
+            Some(next) if next.contains("Record #") => {
+                self.waiting = pagination_pending(&next);
+                self.text.push_str(&next);
+            }
+            _ => self.waiting = false,
+        }
+    }
+
+    /// How many pages were asked for after the first.
+    pub fn pages_asked(&self) -> usize {
+        self.pages
+    }
+
+    /// Everything read.
+    pub fn into_text(self) -> String {
+        self.text
+    }
 }
 
 /// Whether this device keeps its configuration in virtual domains.
@@ -739,8 +809,18 @@ pub struct AccessPoint {
     pub connected: bool,
     /// What the AP itself sees on its wired port. This is the AP's uplink —
     /// a real cable, evidenced by LLDP — and it is often to a switch the
-    /// crawl has no other way of reaching.
+    /// crawl has no other way of reaching. Its far port is the switch's
+    /// port id where that names an interface, and the description
+    /// otherwise.
     pub uplink: Option<Neighbor>,
+    /// The switch's LLDP port id, where it names an interface: `Gi0/8`,
+    /// `port8`. `None` where it is a MAC address, a bare number or the
+    /// bare word `Port`, which name nothing a person or a lookup can find.
+    pub uplink_port_id: Option<String>,
+    /// The switch's LLDP port description: the port's name on a switch
+    /// whose port id is not one (`Port 3`), a label somebody typed on one
+    /// whose port id is (`AP-LOBBY`).
+    pub uplink_port_description: Option<String>,
 }
 
 /// The access points a FortiGate manages, and what each one is plugged into.
@@ -761,6 +841,12 @@ pub fn parse_wtp_status(out: &str) -> Vec<AccessPoint> {
 
     let finish = |ap: &mut AccessPoint, lldp: &mut Vec<(String, String)>| {
         ap.uplink = uplink_from(lldp);
+        if ap.uplink.is_some() {
+            ap.uplink_port_id = lldp_field(lldp, "port id")
+                .filter(|id| names_an_interface(id))
+                .map(str::to_string);
+            ap.uplink_port_description = lldp_field(lldp, "port description").map(str::to_string);
+        }
         lldp.clear();
     };
 
@@ -822,15 +908,31 @@ pub fn parse_wtp_status(out: &str) -> Vec<AccessPoint> {
     found
 }
 
+/// One field of the LLDP block under an AP; `None` where it is empty.
+fn lldp_field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(l, _)| l == name)
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty() && *v != "-")
+}
+
+/// Whether an LLDP port id is the port's name. The standard lets a device
+/// send its MAC address, a number of its own or anything else there: a
+/// Catalyst sends `Gi0/8` and a FortiSwitch `port8`, where a UniFi switch
+/// sends the bare word `Port` for every port and others the port's MAC or
+/// its interface index.
+fn names_an_interface(port_id: &str) -> bool {
+    let id = port_id.trim();
+    !(id.is_empty()
+        || id.eq_ignore_ascii_case("port")
+        || id.chars().all(|c| c.is_ascii_digit())
+        || crate::arp::normalise_mac(id).is_some())
+}
+
 /// The AP's wired neighbour, built from the LLDP block under it.
 fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
-    let get = |name: &str| {
-        fields
-            .iter()
-            .find(|(l, _)| l == name)
-            .map(|(_, v)| v.trim())
-            .filter(|v| !v.is_empty() && *v != "-")
-    };
+    let get = |name: &str| lldp_field(fields, name);
     let name = get("sys name")?;
     // "mac 74:ac:b9:00:00:05" — the word says what kind of id it is.
     let chassis = get("chassis id")
@@ -840,11 +942,29 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
         serial: None,
         device_id: name.to_string(),
         short_name: name.split('.').next().unwrap_or(name).to_string(),
-        addresses: Vec::new(),
+        // The address the switch advertised, where it is one to reach it
+        // on: a switch that advertises none prints its link-local one here.
+        addresses: get("ip")
+            .filter(|ip| {
+                ip.parse::<std::net::Ipv4Addr>().is_ok_and(|a| {
+                    !(a.is_unspecified()
+                        || a.is_link_local()
+                        || a.is_broadcast()
+                        || a.is_multicast())
+                })
+            })
+            .map(DeviceAddress::management)
+            .into_iter()
+            .collect(),
         local_interface: get("local port").map(str::to_string),
-        // "port description : Port 3" is the human one; "port id : Port" is
-        // not a port number and would label every link identically.
-        remote_interface: get("port description").map(str::to_string),
+        // The port's own name where the port id is one (`Gi0/8`): its
+        // description is then whatever somebody typed on the port. Where
+        // the port id names nothing (`Port`, for every port of a UniFi
+        // switch) the description is the port: `Port 3`.
+        remote_interface: get("port id")
+            .filter(|id| names_an_interface(id))
+            .or_else(|| get("port description"))
+            .map(str::to_string),
         platform: get("sys description").map(str::to_string),
         capabilities: get("capability")
             .map(|c| c.split_whitespace().map(str::to_string).collect())
@@ -872,10 +992,13 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
 /// managed-switch`.
 ///
 /// A FortiGate that manages a switch is not overhearing an advertisement about
-/// it — it is administering it, so the link is certain. Without this the
-/// FortiGate is a dead end on the diagram: it cannot run `diagnose`, its LLDP
-/// command is rejected, and a crawl that starts there reaches one device and
-/// stops.
+/// it — it is administering it, so that the switch exists and whose it is are
+/// certain. Where it is plugged in is not: the entry is the same whichever
+/// port, switch or routed path FortiLink runs over, and stays when the switch
+/// is switched off. It says a relation and no cable, which is why it carries
+/// no port at either end. Without this the FortiGate is a dead end: it cannot
+/// run `diagnose`, its LLDP command is rejected, and a crawl that starts there
+/// reaches one device and stops.
 ///
 /// The switch is identified by serial number, because that is all the
 /// FortiGate says. A FortiSwitch reached directly reports the same serial in
@@ -1223,6 +1346,83 @@ Record #3:
             "Record #1:\n  'mac' = 'aa'\n--More--\nDo you want to continue? (y/n)"
         ));
         assert!(!pagination_pending("Record #1:\n  'mac' = 'aa'\nFGT # "));
+    }
+
+    /// The question between two pages stays in the text once it has been
+    /// answered, with the answer after it. Only a question the text ends
+    /// on is still waiting.
+    #[test]
+    fn a_question_that_was_answered_is_not_a_pager_still_waiting() {
+        let answered = "Record #1:\n\t\t'mac' = '02:5e:00:00:00:01'\n\nReturned 1 records.\nTraverse through more data?\nDo you want to continue? (y/n)y\n\n\nRecord #2:\n\t\t'mac' = '02:5e:00:00:00:02'\n\nReturned a total of 2 Records.\n";
+        assert!(!pagination_pending(answered));
+        let waiting = "Record #1:\n\t\t'mac' = '02:5e:00:00:00:01'\n\nReturned 1 records.\nTraverse through more data?\nDo you want to continue? (y/n)\n";
+        assert!(pagination_pending(waiting));
+    }
+
+    /// A page of one record that stops at the question, as a session that
+    /// does not answer it returns it.
+    fn page(n: usize) -> String {
+        format!(
+            "Record #{n}:\n\n\tdevice_info\n\t\t'mac' = '02:5e:00:00:00:{n:02x}'\n\nReturned 1 records.\nTraverse through more data?\nDo you want to continue? (y/n)"
+        )
+    }
+
+    #[test]
+    fn a_list_that_arrived_whole_asks_for_no_page() {
+        let whole = format!(
+            "{}y\n\n\nRecord #2:\n\n\tdevice_info\n\t\t'mac' = '02:5e:00:00:00:02'\n\nReturned a total of 2 Records.\n",
+            page(1)
+        );
+        let list = PagedList::new(whole);
+        assert!(!list.wants_next());
+        assert_eq!(parse_device_store(&list.into_text()).len(), 2);
+    }
+
+    #[test]
+    fn a_list_left_at_the_question_is_paged_to_its_end() {
+        let mut list = PagedList::new(page(1));
+        assert!(list.wants_next());
+        list.page(Some(format!("y\n\n\n{}", page(2))));
+        assert!(
+            list.wants_next(),
+            "the second page stops at the question too"
+        );
+        list.page(Some(
+            "y\n\n\nRecord #3:\n\n\tdevice_info\n\t\t'mac' = '02:5e:00:00:00:03'\n\nReturned a total of 3 Records.\n"
+                .into(),
+        ));
+        assert!(!list.wants_next(), "the last page ends the list");
+        assert_eq!(list.pages_asked(), 2);
+        assert_eq!(parse_device_store(&list.into_text()).len(), 3);
+    }
+
+    #[test]
+    fn a_reply_that_is_no_page_ends_the_list() {
+        // The device had finished and refuses the letter.
+        let mut list = PagedList::new(page(1));
+        list.page(Some("Unknown action 0\n".into()));
+        assert!(!list.wants_next());
+        assert_eq!(list.pages_asked(), 1);
+        assert_eq!(parse_device_store(&list.into_text()).len(), 1);
+        // The question again with no record before it.
+        let mut list = PagedList::new(page(1));
+        list.page(Some("Do you want to continue? (y/n)".into()));
+        assert!(!list.wants_next());
+        // Nothing at all.
+        let mut list = PagedList::new(page(1));
+        list.page(None);
+        assert!(!list.wants_next());
+    }
+
+    #[test]
+    fn a_device_that_never_stops_paging_is_given_up_on() {
+        let mut list = PagedList::new(page(1));
+        let mut asked = 0;
+        while list.wants_next() {
+            asked += 1;
+            list.page(Some(page(asked + 1)));
+        }
+        assert_eq!(asked, PagedList::MAX_PAGES);
     }
 
     #[test]
@@ -1642,6 +1842,52 @@ WTP: LAB_AP431F_0002  0-192.168.77.141:5246
         assert_eq!(up.remote_interface.as_deref(), Some("Port 3"));
         let other = parse_wtp_status(WTP)[2].uplink.clone().expect("an uplink");
         assert_eq!(other.remote_interface.as_deref(), Some("Port 2"));
+    }
+
+    /// A switch that names its ports in LLDP's port id, with the description
+    /// somebody typed on the port beside it and the address it advertised.
+    const WTP_NAMED_PORT: &str = r#"WTP: LAB-AP-LOBBY  0-192.0.2.41:5246
+    vdom             : root
+    wtp-id           : FP231FFAKE00001
+    name             : LAB-AP-LOBBY
+    software-version : FP231F-v7.4.6-build0771
+    local-ip-addr   : 192.0.2.41
+    board-mac        : 02:5e:00:00:00:41
+    connection-state : Connected
+  LLDP               : enabled (total 1)
+    local port       : eth1
+    chassis id       : mac 02:5e:00:00:00:05
+    sys name         : SW1.example.net
+    sys description  : Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), V
+    capability       : Bridge 
+    port id          : Gi0/8
+    port description : AP-LOBBY
+    MAU oper type    : 1000BaseTFD - Four-pair Category 5 UTP, full duplex mode
+    ip               : 192.0.2.7
+    vlan id          : 0
+  SNMP               : disabled
+"#;
+
+    #[test]
+    fn a_port_id_that_names_the_port_is_the_port_and_the_address_is_kept() {
+        let up = parse_wtp_status(WTP_NAMED_PORT)[0]
+            .uplink
+            .clone()
+            .expect("an uplink");
+        assert_eq!(up.remote_interface.as_deref(), Some("Gi0/8"));
+        assert_eq!(
+            up.addresses,
+            [DeviceAddress {
+                ip: "192.0.2.7".into(),
+                interface: None,
+                is_management: true
+            }]
+        );
+        // A link-local address is nowhere to reach the switch, and the bare
+        // word `Port` names no port: the description stays the port.
+        let other = parse_wtp_status(WTP)[0].uplink.clone().expect("an uplink");
+        assert_eq!(other.remote_interface.as_deref(), Some("Port 3"));
+        assert!(other.addresses.is_empty(), "{:?}", other.addresses);
     }
 
     #[test]

@@ -113,12 +113,20 @@ enum Flavour {
     /// A FortiGate 60F on 7.6, answering with the layouts the
     /// collector was proven on in a lab.
     FortiGate76,
+    /// A FortiGate 60F on 7.6 with a site behind it: a switch and access
+    /// points it manages, a device list of two pages, leases and its ARP
+    /// table, each in the device's own layout; what a FortiGate has no
+    /// such command for is refused the way it refuses.
+    FortiGateSite,
     /// A UniFi switch in its BusyBox shell: its own four commands answered
     /// in a USW-Lite-8-PoE's layouts, everything else `not found`.
     Unifi,
     /// A BusyBox shell with nothing a crawl knows on it: every command is
     /// `not found`.
     BusyBox,
+    /// A command line that refuses in FortiOS's words and answers nothing
+    /// FortiOS answers, `get system status` included.
+    ParseErrorOnly,
 }
 
 #[derive(Clone)]
@@ -244,8 +252,12 @@ impl server::Handler for FakeSwitch {
             )?;
             return Ok(());
         }
-        if self.flavour == Flavour::FortiGate76 {
-            let mut body = fortigate76_answer(command);
+        if self.flavour == Flavour::FortiGate76 || self.flavour == Flavour::FortiGateSite {
+            let mut body = if self.flavour == Flavour::FortiGateSite {
+                fortigate_site_answer(command)
+            } else {
+                fortigate76_answer(command)
+            };
             if !body.is_empty() && !body.ends_with('\n') {
                 body.push('\n');
             }
@@ -253,6 +265,18 @@ impl server::Handler for FakeSwitch {
             session.data(
                 channel,
                 format!("{command}\r\n{body}{} # ", self.hostname).into_bytes(),
+            )?;
+            return Ok(());
+        }
+        if self.flavour == Flavour::ParseErrorOnly {
+            let word = command.split_whitespace().last().unwrap_or("");
+            session.data(
+                channel,
+                format!(
+                    "{command}\r\ncommand parse error before '{word}'\r\nCommand fail. Return code -61\r\n{} # ",
+                    self.hostname
+                )
+                .into_bytes(),
             )?;
             return Ok(());
         }
@@ -697,6 +721,47 @@ fn fortigate76_answer(command: &str) -> String {
         "get router info routing-table all" | "get router info routing-table details 0.0.0.0" => lab!("get_router_info_routing_table_all_fortigate.txt"),
         "get system arp" => "Address           Age(min)   Hardware Addr      Interface\n192.0.2.22        0          00:00:5e:00:53:22 internal\n".into(),
         _ => "Unknown action 0\nCommand fail. Return code -1\n".into(),
+    }
+}
+
+/// A FortiGate with a site behind it (`fixtures/fortigate_site`). The
+/// device list is the whole of both pages, as a session that answered the
+/// question between them returns it; a `y` sent after that is refused, and
+/// so is every command a FortiGate does not have.
+fn fortigate_site_answer(command: &str) -> String {
+    macro_rules! site {
+        ($f:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/fixtures/fortigate_site/",
+                $f
+            ))
+            .to_string()
+        };
+    }
+    match command {
+        "get system status"
+        | "get router info routing-table all"
+        | "get router info routing-table details 0.0.0.0" => fortigate76_answer(command),
+        "get system performance status" => "Uptime: 30 days,  22 hours,  22 minutes\n".into(),
+        "get system interface" => site!("get_system_interface.txt"),
+        "get system arp" => site!("get_system_arp.txt"),
+        "show switch-controller managed-switch" => {
+            site!("show_switch_controller_managed_switch.txt")
+        }
+        "get wireless-controller wtp-status" => site!("get_wireless_controller_wtp_status.txt"),
+        "diagnose user-device-store device memory list" => {
+            site!("diagnose_user_device_store_device_memory_list.txt")
+        }
+        "execute dhcp lease-list" => site!("execute_dhcp_lease_list.txt"),
+        "y" | "terminal length 0" => "Unknown action 0\n".into(),
+        _ if command.starts_with("get switch ") => {
+            "ambiguous command before 'lldp'\nCommand fail. Return code -7\n".into()
+        }
+        _ => format!(
+            "command parse error before '{}'\nCommand fail. Return code -61\n",
+            command.split_whitespace().last().unwrap_or("")
+        ),
     }
 }
 
@@ -2934,4 +2999,467 @@ async fn a_neighbour_with_no_address_is_found_in_any_arp_table_and_crawled() {
         .map(|n| n.chassis_id.as_deref())
         .collect();
     assert_eq!(aps.len(), 3, "{:#?}", result.not_visited);
+}
+
+/// A FortiGate with a site behind it and the switch its access point is
+/// plugged into, both crawled: the FortiGate at 127.0.0.2, the switch at
+/// 127.0.0.5. The switch hears three things: the FortiGate's managed switch
+/// on Gi0/9, another maker's switch on Gi0/1 over LLDP, and through that
+/// switch, over CDP on the same port, an access point that is plugged into
+/// it.
+async fn crawl_a_fortigate_site() -> (corelens_discover::crawl::CrawlResult, u16) {
+    let net = Network::on(&["127.0.0.2", "127.0.0.5"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGateSite,
+            hostname: "LAB-FGT-HQ".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    net.start(
+        "127.0.0.5",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "ARP-SW-A".into(),
+            cdp: concat!(
+                "-------------------------\r\n",
+                "Device ID: AP-FAR\r\n",
+                "Entry address(es): \r\n",
+                "  IP address: 192.0.2.61\r\n",
+                "Platform: FortiAP-U431F,  Capabilities: Switch Host \r\n",
+                "Interface: GigabitEthernet0/1,  Port ID (outgoing port): eth1\r\n",
+                "Holdtime : 117 sec\r\n\r\n",
+                "Version :\r\n",
+                "FortiAP-U431F v7.0,build0159,251209 (GA)\r\n\r\n",
+                "advertisement version: 2\r\n\r\n",
+                "Total cdp entries displayed : 1\r\n",
+            )
+            .into(),
+            lldp: concat!(
+                "------------------------------------------------\r\n",
+                "Local Intf: Gi0/1\r\n",
+                "Chassis id: 025e.0000.0050\r\n",
+                "Port id: Port 4\r\n",
+                "Port Description: Port 4\r\n",
+                "System Name: EDGE-SW\r\n\r\n",
+                "System Description: \r\n",
+                "UBNT-USL8L\r\n\r\n",
+                "Time remaining: 91 seconds\r\n",
+                "System Capabilities: B\r\n",
+                "Enabled Capabilities: B\r\n",
+                "Management Addresses:\r\n",
+                "    IP: 192.0.2.50\r\n",
+                "Vlan ID: 1\r\n\r\n",
+                "------------------------------------------------\r\n",
+                "Local Intf: Gi0/9\r\n",
+                "Chassis id: 025e.0000.0009\r\n",
+                "Port id: port8\r\n",
+                "Port Description: port8\r\n",
+                "System Name: S000FAKESWITCH01\r\n\r\n",
+                "System Description: \r\n",
+                "FortiSwitch-224E v7.6.1,build1047,241217 (GA)\r\n\r\n",
+                "Time remaining: 117 seconds\r\n",
+                "System Capabilities: B,R\r\n",
+                "Enabled Capabilities: B,R\r\n",
+                "Management Addresses - not advertised\r\n",
+                "Vlan ID: - not advertised\r\n\r\n",
+                "Total entries displayed: 2\r\n",
+            )
+            .into(),
+            loopback: "10.255.0.5".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let seeds = vec!["127.0.0.2".to_string(), "127.0.0.5".to_string()];
+    let result = corelens_discover::crawl::crawl_from(
+        &seeds,
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
+    (result, port)
+}
+
+fn device<'a>(
+    result: &'a corelens_discover::crawl::CrawlResult,
+    name: &str,
+) -> &'a corelens_discover::crawl::CrawledDevice {
+    result
+        .devices
+        .iter()
+        .find(|d| d.hostname == name)
+        .unwrap_or_else(|| panic!("{name} was not reached"))
+}
+
+/// A session answers the question a FortiGate prints between the pages of
+/// its device list, and returns the whole list with the question still in
+/// it. The list is then complete: nothing more is sent.
+#[tokio::test]
+async fn a_device_list_whose_pages_the_session_already_turned_is_not_paged_again() {
+    let (result, port) = crawl_a_fortigate_site().await;
+    let asked = asked_of(port, "LAB-FGT-HQ");
+    assert!(
+        asked.contains(&"diagnose user-device-store device memory list".to_string()),
+        "{asked:?}"
+    );
+    assert_eq!(
+        asked.iter().filter(|c| *c == "y").count(),
+        0,
+        "the list had ended: {asked:?}"
+    );
+    // Both pages were read.
+    let fgt = device(&result, "LAB-FGT-HQ");
+    assert!(
+        fgt.attached.iter().any(|a| a.mac == "025e00000031")
+            && fgt.attached.iter().any(|a| a.mac == "025e00000021"),
+        "{:?}",
+        fgt.attached
+    );
+}
+
+/// FortiOS is known from how it refuses `show version`. From there it is
+/// asked in its own words only: no other platform's neighbour, address or
+/// MAC table command, and nothing only a FortiSwitch has.
+#[tokio::test]
+async fn a_fortigate_is_asked_nothing_in_another_platforms_words() {
+    let (_, port) = crawl_a_fortigate_site().await;
+    let asked = asked_of(port, "LAB-FGT-HQ");
+    let foreign: Vec<&String> = asked
+        .iter()
+        .filter(|c| {
+            [
+                "show cdp",
+                "show lldp",
+                "show ip",
+                "show arp",
+                "show mac",
+                "show etherchannel",
+                "get switch ",
+                "diagnose switch-controller",
+                "diagnose switch ",
+            ]
+            .iter()
+            .any(|p| c.starts_with(p))
+        })
+        .collect();
+    assert!(foreign.is_empty(), "{foreign:?} of {asked:?}");
+    // Its own were asked.
+    for own in [
+        "get system status",
+        "get system interface",
+        "get system arp",
+        "show switch-controller managed-switch",
+        "get wireless-controller wtp-status",
+    ] {
+        assert!(asked.contains(&own.to_string()), "{own} of {asked:?}");
+    }
+}
+
+/// What a FortiGate runs is what `get system status` says, and each field
+/// names the command it was read from.
+#[tokio::test]
+async fn a_fortigates_software_is_read_from_its_status() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let version = fgt.version.as_deref().unwrap_or("");
+    assert!(version.starts_with("FortiGate-60F v7.6.7"), "{version:?}");
+    assert_eq!(fgt.evidence["class"].source, "ssh:get system status");
+    assert_eq!(fgt.evidence["platform"].source, "ssh:get system status");
+    assert_eq!(fgt.evidence["addresses"].source, "ssh:get system interface");
+    assert_eq!(
+        fgt.evidence["uptime"].source,
+        "ssh:get system performance status"
+    );
+    assert_eq!(
+        fgt.details.uptime_seconds,
+        Some(30 * 86_400 + 22 * 3_600 + 22 * 60)
+    );
+}
+
+/// A FortiGate knows a host by the interface or the SSID it is behind,
+/// which is a network and not a socket: each sighting says which kind of
+/// place it names.
+#[tokio::test]
+async fn a_fortigates_sighting_says_it_is_on_an_interface_or_an_ssid() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = serde_json::to_value(device(&result, "LAB-FGT-HQ")).unwrap();
+    let kind_of = |mac: &str| {
+        fgt["attached"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["mac"] == mac)
+            .unwrap_or_else(|| panic!("{mac} in {}", fgt["attached"]))["portKind"]
+            .clone()
+    };
+    assert_eq!(kind_of("025e00000031"), "l3_interface", "a wired host");
+    assert_eq!(kind_of("025e00000032"), "l3_interface", "a lease only");
+    assert_eq!(kind_of("025e00000021"), "ssid", "a wireless client");
+    assert_eq!(kind_of("025e00000022"), "ssid", "a wireless lease only");
+}
+
+/// A device the crawl knows as a device — reached, described by its
+/// controller, or heard as a neighbour — is not also handed over as a host
+/// behind one of the FortiGate's interfaces; nor is the FortiGate itself.
+#[tokio::test]
+async fn a_device_the_crawl_knows_is_not_also_a_host_behind_the_fortigate() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let listed: Vec<(&str, Option<&str>, Option<&str>)> = fgt
+        .attached
+        .iter()
+        .map(|a| (a.mac.as_str(), a.address.as_deref(), a.hostname.as_deref()))
+        .collect();
+    for (mac, what) in [
+        ("025e00000005", "the switch that was logged into"),
+        ("025e00000002", "the FortiGate's own name"),
+        ("025e00000041", "an access point it manages"),
+        ("025e00000050", "a switch another device hears"),
+    ] {
+        assert!(
+            !listed.iter().any(|(m, _, _)| *m == mac),
+            "{what}: {listed:?}"
+        );
+    }
+    // The hosts are still there.
+    let mut macs: Vec<&str> = listed.iter().map(|(m, _, _)| *m).collect();
+    macs.sort_unstable();
+    assert_eq!(
+        macs,
+        [
+            "025e00000016",
+            "025e00000021",
+            "025e00000022",
+            "025e00000031",
+            "025e00000032"
+        ]
+    );
+}
+
+/// The router a FortiGate sends everything else to answers ARP for its
+/// own address, and is in the FortiGate's list under its MAC with the
+/// address of some host beyond it. That is no host attached to the
+/// FortiGate. A router inside the network whose entry gives its own address
+/// is what it says it is, and stays.
+#[tokio::test]
+async fn the_router_a_fortigate_forwards_through_is_not_a_host_attached_to_it() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    assert_eq!(fgt.default_next_hop.as_deref(), Some("203.0.113.1"));
+    assert!(
+        !fgt.attached
+            .iter()
+            .any(|a| a.mac == "00005e00016b" || a.address.as_deref() == Some("203.0.113.77")),
+        "{:?}",
+        fgt.attached
+    );
+    let inside = fgt
+        .attached
+        .iter()
+        .find(|a| a.mac == "025e00000016")
+        .expect("the next hop of a route inside the network");
+    assert_eq!(
+        (inside.address.as_deref(), inside.hostname.as_deref()),
+        (Some("192.0.2.22"), Some("lab-router"))
+    );
+}
+
+/// A FortiGate manages its switch over the network, whatever the switch is
+/// plugged into. It says so; it is not a cable. The cable is the one the
+/// switch that hears it reports, with both ports.
+#[tokio::test]
+async fn a_switch_a_fortigate_manages_is_managed_by_it_and_not_cabled_to_it() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    assert!(
+        !fgt.neighbors
+            .iter()
+            .any(|n| n.short_name == "S000FAKESWITCH01"),
+        "{:?}",
+        fgt.neighbors
+    );
+    let said = serde_json::to_value(fgt).unwrap();
+    let managed: Vec<&str> = said["managed"]
+        .as_array()
+        .map(|m| m.iter().filter_map(|n| n["shortName"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(managed, ["S000FAKESWITCH01"], "{}", said["managed"]);
+    assert_eq!(said["managed"][0]["discoveredBy"], "fortiLink");
+    // The one cable to it.
+    let cables: Vec<(&str, Option<&str>, Option<&str>)> = result
+        .devices
+        .iter()
+        .flat_map(|d| {
+            d.neighbors
+                .iter()
+                .filter(|n| n.short_name == "S000FAKESWITCH01")
+                .map(|n| {
+                    (
+                        d.hostname.as_str(),
+                        n.local_interface.as_deref(),
+                        n.remote_interface.as_deref(),
+                    )
+                })
+        })
+        .collect();
+    assert_eq!(cables, [("ARP-SW-A", Some("Gi0/9"), Some("port8"))]);
+}
+
+/// An access point tells its controller what its wired port is plugged
+/// into: the switch's port by its own name where LLDP gave one, and the
+/// address the switch advertised.
+#[tokio::test]
+async fn an_access_points_uplink_is_the_switchs_port_by_name_at_its_address() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let lobby = device(&result, "LAB-AP-LOBBY");
+    let up = &lobby.neighbors[0];
+    assert_eq!(up.short_name, "ARP-SW-A");
+    assert_eq!(up.local_interface.as_deref(), Some("eth1"));
+    assert_eq!(up.remote_interface.as_deref(), Some("Gi0/8"));
+    assert_eq!(
+        up.addresses
+            .iter()
+            .map(|a| a.ip.as_str())
+            .collect::<Vec<_>>(),
+        ["127.0.0.5"]
+    );
+    // A switch whose port id is the bare word keeps its description.
+    let yard = device(&result, "LAB-AP-YARD");
+    let up = &yard.neighbors[0];
+    assert_eq!(up.remote_interface.as_deref(), Some("Port 3"));
+    assert_eq!(
+        up.addresses
+            .iter()
+            .map(|a| a.ip.as_str())
+            .collect::<Vec<_>>(),
+        ["192.0.2.50"],
+        "the link-local one is no address to reach it on"
+    );
+}
+
+/// CDP frames pass through a switch that does not speak CDP; LLDP frames
+/// stop at the first bridge. On a port where LLDP names a bridge and CDP
+/// names another box, that box is behind the bridge: known, and not cabled
+/// to this port.
+#[tokio::test]
+async fn a_neighbour_heard_through_another_switch_is_not_cabled_to_this_one() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let sw = device(&result, "ARP-SW-A");
+    let on_port: Vec<&str> = sw
+        .neighbors
+        .iter()
+        .filter(|n| {
+            n.local_interface
+                .as_deref()
+                .is_some_and(|p| corelens_discover::crawl::same_interface(p, "Gi0/1"))
+        })
+        .map(|n| n.short_name.as_str())
+        .collect();
+    assert_eq!(on_port, ["EDGE-SW"]);
+    assert!(
+        !sw.neighbors.iter().any(|n| n.short_name == "AP-FAR"),
+        "{:?}",
+        sw.neighbors
+    );
+    // Still a device the crawl knows of.
+    let far = result
+        .not_visited
+        .iter()
+        .find(|n| n.short_name == "AP-FAR")
+        .expect("heard, so listed");
+    assert_eq!(far.addresses[0].ip, "192.0.2.61");
+    assert_eq!(far.local_interface, None);
+}
+
+/// A FortiGate lists its outside interface first. The address a probe aims
+/// at is the one the device answered on, not whichever is listed first.
+#[tokio::test]
+async fn a_fortigate_is_probed_on_the_address_it_answered_on() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    assert_eq!(fgt.addresses[0].ip, "203.0.113.5", "{:?}", fgt.addresses);
+    assert_eq!(fgt.probe_target, "127.0.0.2");
+    let management: Vec<&str> = fgt
+        .addresses
+        .iter()
+        .filter(|a| a.is_management)
+        .map(|a| a.ip.as_str())
+        .collect();
+    assert_eq!(management, ["127.0.0.2"]);
+}
+
+/// A device that refuses `show version` in FortiOS's words is asked for
+/// FortiOS's status. One that states neither a version nor a serial there
+/// may be something else, and is still walked through the tables every
+/// unrecognised device is asked for; what FortiOS alone has is asked too.
+#[tokio::test]
+async fn a_device_that_only_refuses_like_fortios_is_still_asked_the_usual_tables() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::ParseErrorOnly,
+            hostname: "LAB-ODD".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
+    let odd = &result.devices[0];
+    assert_eq!(
+        (odd.platform.as_deref(), odd.version.as_deref()),
+        (None, None)
+    );
+    assert_eq!(odd.probe_target, "127.0.0.2");
+    assert_eq!(odd.evidence["addresses"].source, "ssh:reached-on");
+    let asked = asked_of(port, "LAB-ODD");
+    assert_eq!(
+        asked.iter().filter(|c| *c == "get system status").count(),
+        1,
+        "{asked:?}"
+    );
+    for usual in [
+        "show cdp neighbors detail",
+        "show lldp neighbors detail",
+        "show ip interface brief",
+        "show mac address-table",
+        "get system interface",
+        "get switch lldp neighbors-summary",
+    ] {
+        assert!(asked.contains(&usual.to_string()), "{usual} of {asked:?}");
+    }
 }

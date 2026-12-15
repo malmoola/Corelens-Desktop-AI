@@ -719,6 +719,7 @@ pub fn attached_devices(
                 port: e.port.clone(),
                 hostname: None,
                 vlan: e.vlan.clone(),
+                port_kind: crate::crawl::PortKind::SwitchPort,
             }
         })
         .collect()

@@ -35,6 +35,32 @@ pub fn normalise_mac(raw: &str) -> Option<String> {
     (hex.len() == 12 && raw.chars().any(|c| c == ':' || c == '.' || c == '-')).then_some(hex)
 }
 
+/// Whether a MAC is a virtual router's: the address a group of routers
+/// answers on together, which no one box owns and no maker made.
+///
+/// VRRP's are `00-00-5E-00-01-xx` for IPv4 and `00-00-5E-00-02-xx` for IPv6
+/// (RFC 5798), in the block registered to IANA, which is why a vendor
+/// lookup names the registry for them. HSRP's are `00-00-0C-07-AC-xx`
+/// (version 1) and `00-00-0C-9F-Fx-xx` (version 2), and GLBP's
+/// `00-07-B4-00-xx-xx`, as Cisco documents them.
+pub fn is_virtual_router_mac(mac: &str) -> bool {
+    let hex: String = mac
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    hex.len() == 12
+        && [
+            "00005e0001",
+            "00005e0002",
+            "00000c07ac",
+            "00000c9ff",
+            "0007b400",
+        ]
+        .iter()
+        .any(|prefix| hex.starts_with(prefix))
+}
+
 /// MAC to address, from `show ip arp`.
 ///
 /// Column order differs between IOS and NX-OS, so each line is read by finding
@@ -148,6 +174,29 @@ fn every_address(out: &str) -> Vec<(String, Vec<Ipv4Addr>)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_virtual_routers_mac_is_known_by_its_block() {
+        for mac in [
+            "00:00:5e:00:01:6b",
+            "0000.5e00.0201",
+            "00-00-0C-07-AC-0A",
+            "00000c9ff00a",
+            "0007.b400.0102",
+        ] {
+            assert!(super::is_virtual_router_mac(mac), "{mac}");
+        }
+        // The same registry block's documentation range, a real interface's
+        // address and a broken value are not.
+        for mac in [
+            "00:00:5e:00:53:22",
+            "02:5e:00:00:00:01",
+            "00:00:0c:11:22:33",
+            "00005e0001",
+        ] {
+            assert!(!super::is_virtual_router_mac(mac), "{mac}");
+        }
+    }
+
     use super::*;
 
     /// Verbatim from a Catalyst 2960CX, trimmed.

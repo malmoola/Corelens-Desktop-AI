@@ -99,6 +99,16 @@ pub fn parse_default_route(output: &str) -> Option<Ipv4Addr> {
             }
         }
 
+        // IOS on a switch that does not route: "Default gateway is
+        // 192.0.2.1", where a router prints its table. One with none
+        // set says "Default gateway is not set".
+        if let Some(rest) = low.strip_prefix("default gateway is ") {
+            if let Some(ip) = first_usable_address(rest) {
+                return Some(ip);
+            }
+            continue;
+        }
+
         // IOS: "S*    0.0.0.0/0 [1/0] via 192.168.77.1"
         // FortiOS: "S*   0.0.0.0/0 [10/0] via 192.168.77.1, wan1"
         // AOS-CX and others word it the same way.
@@ -163,6 +173,25 @@ fn first_usable_address(text: &str) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A switch that does not route has no routing table to print: `show
+    /// ip route 0.0.0.0` on a WS-C2960CX without `ip routing` answers with
+    /// its default gateway and its redirect cache.
+    #[test]
+    fn a_switch_that_does_not_route_names_its_default_gateway() {
+        let real = "\
+Default gateway is 192.0.2.1
+
+Host               Gateway           Last Use    Total Uses  Interface
+ICMP redirect cache is empty
+";
+        assert_eq!(parse_default_route(real), Some(Ipv4Addr::new(192, 0, 2, 1)));
+        // One with no gateway set says so, and has none.
+        assert_eq!(
+            parse_default_route("Default gateway is not set\n\nHost               Gateway           Last Use    Total Uses  Interface\nICMP redirect cache is empty\n"),
+            None
+        );
+    }
 
     /// Captured from LAB-CORE-SW1 (WS-C2960CX, IOS 15.2(7)E) on 2026-09-12,
     /// byte for byte as `show ip route 0.0.0.0` printed it.

@@ -734,7 +734,7 @@ impl Dialect for Chosen {
         use Family::*;
         match self.known.family {
             Junos | AristaEos | PanOs | CiscoAsa | Gaia | Comware | HuaweiVrp | RouterOs
-            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx | Unifi => {
+            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx | Unifi | FortiOs => {
                 NO_NEIGHBOURS
             }
             _ => CDP,
@@ -756,6 +756,12 @@ impl Dialect for Chosen {
             // A UniFi switch's neighbours are in two replies that are read
             // together (`crate::unifi::neighbours`), not in one of a list.
             CiscoAsa | Gaia | AireOs | ArubaController | Unifi => NO_NEIGHBOURS,
+            // FortiOS has none of these tables under another platform's
+            // name. What it has — a FortiSwitch's LLDP, a FortiGate's
+            // managed switches and access points, its interfaces, ARP and
+            // MAC tables — is read with its own commands once `get system
+            // status` has said which of the two it is.
+            FortiOs => NO_NEIGHBOURS,
             _ if self.dell.is_some() => LLDP_DELL,
             _ => LLDP,
         }
@@ -775,7 +781,7 @@ impl Dialect for Chosen {
             Sonic => ARP_SONIC,
             // A UniFi switch routes nothing; the addresses it saw each MAC
             // use come with its MAC table.
-            AireOs | ArubaController | Unifi => &[],
+            AireOs | ArubaController | Unifi | FortiOs => &[],
             _ => ARP,
         }
     }
@@ -788,7 +794,9 @@ impl Dialect for Chosen {
             (RouterOs, _) => MAC_ROUTEROS,
             (Cumulus, _) => MAC_CUMULUS,
             (Sonic, _) => MAC_SONIC,
-            (PanOs | CiscoAsa | Gaia | Vyatta | AireOs | ArubaController | Unifi, _) => NO_MACS,
+            (PanOs | CiscoAsa | Gaia | Vyatta | AireOs | ArubaController | Unifi | FortiOs, _) => {
+                NO_MACS
+            }
             (_, Some(DellOs::Os9)) => MAC_DELL_OS9,
             (_, Some(_)) => MAC_DELL,
             _ => MAC,
@@ -806,9 +814,8 @@ impl Dialect for Chosen {
             Sonic => PORT_CHANNELS_SONIC,
             // AOS-CX's LAGs are in `show interface`.
             ArubaOsCx => PORT_CHANNELS_ARUBACX,
-            PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController | Unifi => {
-                NO_PORT_CHANNELS
-            }
+            PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController | Unifi
+            | FortiOs => NO_PORT_CHANNELS,
             _ if self.aruba_switch => PORT_CHANNELS_ARUBA,
             _ if self.dell.is_some() => PORT_CHANNELS_DELL,
             _ => PORT_CHANNELS,
@@ -1025,7 +1032,7 @@ static DIALECTS: &[Known] = &[
         hint: "fortios",
         verified: true,
         paging_off: None,
-        interfaces: INTERFACES_BRIEF,
+        interfaces: NO_INTERFACES,
     },
     Known {
         family: Family::ArubaOsSwitch,
@@ -1513,6 +1520,37 @@ mod tests {
         readings.iter().map(|r| r.command).collect()
     }
 
+    /// FortiOS is known from one refusal, and has none of another
+    /// platform's tables: its neighbours, addresses, ARP and MAC tables are
+    /// read with its own commands by the crawl's FortiOS arm, so the lists
+    /// every other family is walked through are empty for it. Nothing
+    /// reads its stack command's answer, so the crawl does not send it.
+    #[test]
+    fn fortios_is_asked_none_of_another_platforms_tables() {
+        for refusal in [
+            "command parse error before 'version'\nCommand fail. Return code -61",
+            "Unknown action 0",
+        ] {
+            let d = dialect_for(refusal);
+            assert_eq!(d.family(), Family::FortiOs, "{refusal}");
+            assert!(d.cdp_readings().is_empty(), "cdp");
+            assert!(d.lldp_readings().is_empty(), "lldp");
+            assert!(d.arp_commands().is_empty(), "arp");
+            assert!(d.mac_table_readings().is_empty(), "mac table");
+            assert!(d.port_channel_readings().is_empty(), "port channels");
+            assert!(d.interface_readings().is_empty(), "interfaces");
+            assert!(d.stack_commands().is_empty(), "stack");
+            // Its own way out is still asked.
+            assert_eq!(
+                d.default_route_commands(),
+                [
+                    "get router info routing-table details 0.0.0.0",
+                    "get router info routing-table all"
+                ]
+            );
+        }
+    }
+
     /// The same bar for the identity half: for every banner, the
     /// sequence the dialect hands back is the one `crawl::visit` used to
     /// build inline from `dell::detect` and `arubasw::is_arubaos_switch`,
@@ -1538,7 +1576,6 @@ mod tests {
                 d.family(),
                 Family::CiscoIos
                     | Family::CiscoNxOs
-                    | Family::FortiOs
                     | Family::ArubaOsSwitch
                     | Family::Dell
                     | Family::Generic

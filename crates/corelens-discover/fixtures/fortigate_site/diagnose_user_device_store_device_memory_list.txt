@@ -1,0 +1,222 @@
+
+Record #1:
+
+	device_info
+		'ipv4_address' = '192.0.2.31'
+		'mac' = '02:5e:00:00:00:31'
+		'hardware_vendor' = 'Example PC Works'
+		'vdom' = 'root'
+		'hardware_type' = 'Computer'
+		'os_name' = 'Windows'
+		'hostname' = 'desk-pc-1'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '192.0.2.31'
+		'mac' = '02:5e:00:00:00:31'
+		'master_mac' = '02:5e:00:00:00:31'
+		'vdom' = 'root'
+		'detected_interface' = 'lan'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Record #2:
+
+	device_info
+		'ipv4_address' = '203.0.113.77'
+		'mac' = '00:00:5e:00:01:6b'
+		'hardware_vendor' = 'ICANN, IANA Department'
+		'vdom' = 'root'
+		'last_seen' = '1797000000'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '203.0.113.77'
+		'mac' = '00:00:5e:00:01:6b'
+		'master_mac' = '00:00:5e:00:01:6b'
+		'vdom' = 'root'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Returned 2 records.
+Traverse through more data?
+Do you want to continue? (y/n)y
+
+
+Record #3:
+
+	device_info
+		'ipv4_address' = '127.0.0.5'
+		'mac' = '02:5e:00:00:00:05'
+		'hardware_vendor' = 'Cisco'
+		'vdom' = 'root'
+		'hardware_type' = 'Switch'
+		'hostname' = 'ARP-SW-A.example.net'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '127.0.0.5'
+		'mac' = '02:5e:00:00:00:05'
+		'master_mac' = '02:5e:00:00:00:05'
+		'vdom' = 'root'
+		'detected_interface' = 'lan'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Record #4:
+
+	device_info
+		'mac' = '02:5e:00:00:00:02'
+		'hardware_vendor' = 'Fortinet'
+		'vdom' = 'root'
+		'hardware_type' = 'Router'
+		'os_name' = 'FortiOS'
+		'hostname' = 'LAB-FGT-HQ.example.net'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'mac' = '02:5e:00:00:00:02'
+		'master_mac' = '02:5e:00:00:00:02'
+		'vdom' = 'root'
+		'detected_interface' = 'lan'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Record #5:
+
+	device_info
+		'ipv4_address' = '192.0.2.41'
+		'mac' = '02:5e:00:00:00:41'
+		'hardware_vendor' = 'Fortinet'
+		'vdom' = 'root'
+		'hardware_type' = 'Access Point'
+		'os_name' = 'FortiAP OS'
+		'hostname' = 'LAB-AP-LOBBY'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '192.0.2.41'
+		'mac' = '02:5e:00:00:00:41'
+		'master_mac' = '02:5e:00:00:00:41'
+		'vdom' = 'root'
+		'detected_interface' = 'lan'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Record #6:
+
+	device_info
+		'ipv4_address' = '192.0.2.50'
+		'mac' = '02:5e:00:00:00:50'
+		'hardware_vendor' = 'Example Switch Co'
+		'vdom' = 'root'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '192.0.2.50'
+		'mac' = '02:5e:00:00:00:50'
+		'master_mac' = '02:5e:00:00:00:50'
+		'vdom' = 'root'
+		'detected_interface' = 'lan'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Record #7:
+
+	device_info
+		'ipv4_address' = '198.51.100.21'
+		'mac' = '02:5e:00:00:00:21'
+		'hardware_vendor' = 'Example Phones'
+		'vdom' = 'root'
+		'hardware_type' = 'Phone'
+		'os_name' = 'Android'
+		'hostname' = 'phone-1'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '198.51.100.21'
+		'mac' = '02:5e:00:00:00:21'
+		'master_mac' = '02:5e:00:00:00:21'
+		'vdom' = 'root'
+		'detected_interface' = 'guest-wifi'
+		'fortiap_id' = 'FP231FFAKE00001'
+		'fortiap_name' = 'LAB-AP-LOBBY'
+		'fortiap_ssid' = 'GUEST-NET'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Record #8:
+
+	device_info
+		'ipv4_address' = '192.0.2.22'
+		'mac' = '02:5e:00:00:00:16'
+		'hardware_vendor' = 'Example Routers'
+		'vdom' = 'root'
+		'hardware_type' = 'Router'
+		'hostname' = 'lab-router'
+		'last_seen' = '1797000000'
+		'host_src' = 'dhcp'
+		'unjoined_forticlient_endpoint' = 'false'
+		'is_online' = 'true'
+		'active_start_time' = '1796000000'
+		'is_fortiguard_src' = 'true'
+		'generation' = '12'
+	interface_info
+		'ipv4_address' = '192.0.2.22'
+		'mac' = '02:5e:00:00:00:16'
+		'master_mac' = '02:5e:00:00:00:16'
+		'vdom' = 'root'
+		'detected_interface' = 'lan'
+		'last_seen' = '1797000000'
+		'is_master_device' = 'true'
+		'is_online' = 'true'
+		'is_fortiguard_src' = 'true'
+
+Returned a total of 8 Records.
