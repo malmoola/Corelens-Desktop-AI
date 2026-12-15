@@ -2,12 +2,14 @@
 //! same four operations and the same replies as the Python sidecar, read
 //! from the same catalog `session:` block.
 //!
-//! **Off by default.** The sidecar stays the engine a collection uses; this
-//! one carries an OS's sessions only where a person chose it for that OS in
-//! Settings, its catalog says `session_engine: rust` (none does as shipped),
-//! or `CORELENS_SESSION_ENGINE=rust` puts every OS on it (see
-//! [`crate::engine`]); and, on a run that compares the two engines, it
-//! repeats each device's commands after the sidecar (`crate::shadow`).
+//! **The engine a collection uses, as shipped.** It carries an OS's
+//! sessions where that OS's catalog says `session_engine: rust`, which
+//! every shipped catalog does, unless a person chose the sidecar for that
+//! OS in Settings; where a person chose it for an OS whose catalog says
+//! otherwise; and for every OS under `CORELENS_SESSION_ENGINE=rust` (see
+//! [`crate::engine`]). On a run that compares the two engines, whichever
+//! of the two did not carry a device's session repeats its commands after
+//! the one that did (`crate::shadow`).
 //!
 //! What it does, in the sidecar's order and with the sidecar's reading of
 //! each reply (`text`):
@@ -651,15 +653,18 @@ fn ssh_failure(e: SshError) -> (&'static str, String) {
     }
 }
 
-/// The setting that allows the older SSH algorithms for a device, as the
-/// discovery form names it.
-pub const OLDER_SSH_SETTING: &str = "Older SSH algorithms for these devices only";
+/// The setting that offers the older SSH algorithms to a device at once,
+/// on its first connection, as the discovery form names it. A device not
+/// named there that agrees on none of the newer ones is still connected to
+/// once more with the older ones, unless the run forbids that.
+pub const OLDER_SSH_SETTING: &str = "Offer the older SSH algorithms at once to these devices";
 
 /// The open reply for an SSH session to `host` that could not be opened.
 /// A device that agreed on no algorithm offered is said as that, and
 /// marked `ssh_no_common_algorithm`, with what it offers where nothing was
-/// agreed (`ssh_device_offers`, names only); without the older algorithms
-/// the reply names the setting that offers them to it at once. A device
+/// agreed (`ssh_device_offers`, names only); where only the newer
+/// algorithms were offered the reply says so and names the setting that
+/// offers the device the older ones at once. A device
 /// whose SSH server answered, whatever stopped the session after that, is
 /// marked `ssh_answered`: it speaks SSH, so nothing here is a reason to
 /// send its login over telnet.
@@ -681,9 +686,9 @@ fn ssh_refused(session: &str, host: &str, legacy: bool, refused: NotOpened) -> R
     let (status, why) = if e.no_common_algorithm() {
         extra.insert("ssh_no_common_algorithm".into(), json!(true));
         let why = if legacy {
-            format!("{host} answered SSH but agreed on none of the algorithms offered, those allowed for it included: {e}")
+            format!("{host} answered SSH but agreed on none of the algorithms offered, the older ones included: {e}")
         } else {
-            format!("{host} answered SSH but agreed on none of the algorithms offered; it may need its address in \"{OLDER_SSH_SETTING}\": {e}")
+            format!("{host} answered SSH but agreed on none of the newer algorithms, the only ones this connection offered; with its address under \"{OLDER_SSH_SETTING}\" the older ones are offered as well: {e}")
         };
         ("error", why)
     } else {

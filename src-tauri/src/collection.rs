@@ -22,11 +22,12 @@ use crate::discovery::CredentialInput;
 
 type CmdResult<T> = Result<T, String>;
 
-/// The addresses the older SSH algorithms were allowed for, each an
-/// address or a host name and nothing else.
+/// The addresses listed for the older SSH algorithms, which are offered
+/// to each on its first connection: each an address or a host name and
+/// nothing else.
 fn legacy_ssh_hosts(hosts: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
     if hosts.len() > 1000 {
-        return Err("Older SSH algorithms can be allowed for at most 1000 devices.".into());
+        return Err("At most 1000 devices can be listed for the older SSH algorithms.".into());
     }
     let mut out = std::collections::BTreeSet::new();
     for h in hosts.iter().map(|h| h.trim()).filter(|h| !h.is_empty()) {
@@ -36,7 +37,7 @@ fn legacy_ssh_hosts(hosts: &[String]) -> Result<std::collections::BTreeSet<Strin
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
         {
-            return Err(format!("{h:?} is not an address or a host name, so older SSH algorithms cannot be allowed for it."));
+            return Err(format!("{h:?} is not an address or a host name, so it cannot be listed for the older SSH algorithms."));
         }
         out.insert(h.to_string());
     }

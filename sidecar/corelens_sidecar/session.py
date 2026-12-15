@@ -249,7 +249,7 @@ from .session_errors import SessionError  # noqa: E402
 
 # The setting that offers the older SSH algorithms to a device at once, as
 # the discovery form names it (the Rust session engine's OLDER_SSH_SETTING).
-OLDER_SSH_SETTING = "Older SSH algorithms for these devices only"
+OLDER_SSH_SETTING = "Offer the older SSH algorithms at once to these devices"
 from .hop import DESCRIBE as _HOP_DESCRIBE, Hop as _Hop, check_hop_command, readable as _readable  # noqa: E402
 
 
@@ -468,9 +468,9 @@ class Session:
             names = [n for n in offers.get(kind) or [] if not n.startswith(("ext-info-", "kex-strict-"))]
             extra["ssh_device_offers"] = f"for the {what} it offers {', '.join(names)}"
         if self._newer_only:
-            why = f"{self._at} answered SSH but agreed on none of the algorithms offered; it may need its address in \"{OLDER_SSH_SETTING}\": {said}"
+            why = f"{self._at} answered SSH but agreed on none of the newer algorithms, the only ones this connection offered; with its address under \"{OLDER_SSH_SETTING}\" the older ones are offered as well: {said}"
         else:
-            why = f"{self._at} answered SSH but agreed on none of the algorithms offered, those allowed for it included: {said}"
+            why = f"{self._at} answered SSH but agreed on none of the algorithms offered, the older ones included: {said}"
         return SessionError("error", why, **extra)
 
     # ------------------------------------------------------------- lifecycle

@@ -1,19 +1,22 @@
 //! Which session engine carries a session: the Python sidecar, or the Rust
 //! session engine (`rust_session`).
 //!
-//! **The sidecar is the engine unless something chooses otherwise, per OS.**
-//! The switch is off unless a person turns on "Let me use the Rust session
-//! engine" in Settings → Session engines, or Corelens is started with the
-//! environment variable `CORELENS_SESSION_ENGINE` ([`Switch::effective`]):
-//! on, or `choose`, lets a person choose an OS's engine in Settings and
-//! compare the two engines on a run; `rust` does that too and puts every
-//! OS on the Rust engine (for testing it against the sidecar). With the
-//! switch off neither a choice made in Settings nor a comparison takes
-//! effect. A catalog's `session_engine: rust` (every OS's, as shipped)
-//! moves its OS whatever the switch says; a person's choice, where the
-//! switch allows one, wins over the catalog. A fingerprint pass, which
-//! does not know the OS yet, goes through the sidecar unless every OS is
-//! on the Rust engine. A session behind a jump server goes through the
+//! **Each OS's engine is the one its catalog names, and every shipped
+//! catalog names the Rust engine.** A catalog's `session_engine: rust`
+//! puts its OS on the Rust engine whatever the switch below says; one that
+//! says nothing, or `sidecar`, leaves its OS on the sidecar. A person may
+//! choose the other engine per OS where the switch allows it, and that
+//! choice wins over the catalog. The switch is off unless a person turns
+//! on "Let me use the Rust session engine" in Settings → Session engines,
+//! or Corelens is started with the environment variable
+//! `CORELENS_SESSION_ENGINE` ([`Switch::effective`]): on, or `choose`,
+//! lets a person choose an OS's engine in Settings and compare the two
+//! engines on a run; `rust` does that too and puts every OS on the Rust
+//! engine whatever its catalog or a person says. With the switch off
+//! neither a choice made in Settings nor a comparison takes effect. A
+//! fingerprint pass, which does not know the OS yet, goes through the
+//! Rust engine when every OS is on it (as shipped) and through the
+//! sidecar otherwise. A session behind a jump server goes through the
 //! Rust engine whatever its OS's engine ([`Choice::for_session`]): the
 //! sidecar opens no tunnel.
 //!

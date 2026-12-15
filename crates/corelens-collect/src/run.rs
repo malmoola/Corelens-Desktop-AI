@@ -394,7 +394,7 @@ async fn open_each_way<S: CollectorSession>(
             String::new()
         } else {
             format!(
-                "; its address in \"{}\" may reach it",
+                "; with its address under \"{}\" it may be reached",
                 crate::rust_session::OLDER_SSH_SETTING
             )
         };
@@ -563,7 +563,7 @@ async fn open_over_ssh<S: CollectorSession>(
 fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
     if options.legacy_ssh.contains(host) {
         run.log.push(format!(
-            "older SSH algorithms offered to {host}, as allowed for it"
+            "older SSH algorithms offered to {host} at once: its address is listed for them"
         ));
         "ssh_legacy"
     } else {

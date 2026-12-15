@@ -17,8 +17,9 @@ name: FortiOS
 ntc_platform: fortinet
 phase: 1
 parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
+# Which engine carries this OS's sessions (the Rust session engine, unless a
+# person chooses the sidecar for this OS in Settings), and whether the Rust
+# session engine has met a real device of it.
 session_engine: rust
 session_verified: unverified
 fingerprint:
@@ -68,7 +69,7 @@ session:
     # each --More-- instead and leaves the configuration as it found it.
     answer_more: true
     source: Corelens (scrapli_community prepare_session and netmiko fortinet_ssh.py disable_paging change the console setting, which a read-only collection must not)
-  kex_note: "netmiko fortinet_ssh.py preferred_kex: group14-sha1, group-exchange-sha1, group-exchange-sha256, group1-sha1 — Corelens already offers these"
+  kex_note: "netmiko fortinet_ssh.py preferred_kex: group14-sha1, group-exchange-sha1, group-exchange-sha256, group1-sha1. Corelens offers the newer key exchanges first; the SHA-1 ones are offered on a second connection to a device that agreed on nothing newer, or at once to an address listed for the older SSH algorithms"
 role_hint:
   - match: FortiGate|FortiWiFi|FGT|FWF
     role: firewall
