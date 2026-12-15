@@ -1,7 +1,9 @@
 // Several links selected at once: a selection box or a lasso catches the
 // links it is drawn across, with no device in it; Ctrl+click adds one or
 // takes it away; Delete, or the right-click menu, removes them together and
-// one undo brings them back.
+// one undo brings them back. And a cable written into the page several
+// times, drawn as one line: the line is drawn selected when any link it
+// stands for is chosen, from a list or as part of the selection.
 //
 //     npm run dev            # in another terminal
 //     node e2e/linkselect.mjs
@@ -179,6 +181,59 @@ await clear();
   await st(() => window.__cvStore.getState().undo());
   await settle();
   check("and the next the font", JSON.stringify(await style("e1")) === JSON.stringify({ bold: true }) && JSON.stringify(await style("e2")) === JSON.stringify({ font: "serif" }));
+}
+
+// ------------------------------------- a cable written three times over
+// Two more devices and the same two ports of them linked three times: one
+// line is drawn, and the other two links are only in the lists of links.
+{
+  await clear();
+  await st(({ nodes, edges }) => {
+    const s = window.__cvStore.getState();
+    s.onNodesChange(nodes.map((item) => ({ type: "add", item })));
+    s.onEdgesChange(edges.map((item) => ({ type: "add", item })));
+    s.requestFit();
+  }, {
+    nodes: [node("g", 980, 0), node("h", 980, 520)],
+    edges: ["r1", "r2", "r3"].map((id) => { const l = link(id, "g", "h"); return { ...l, data: { ...l.data, sourcePortLabel: "Port 1", targetPortLabel: "Port 24" } }; }),
+  });
+  await settle();
+  const line = () => st(() => {
+    const paths = [...document.querySelectorAll('.react-flow__edge[data-id^="r"] path.react-flow__edge-path')];
+    return { lines: paths.length, of: paths[0]?.closest(".react-flow__edge")?.getAttribute("data-id") ?? "", glow: paths.some((p) => p.style.filter.includes("drop-shadow")), width: parseFloat(paths[0]?.style.strokeWidth ?? "0") };
+  });
+  const plain = await line();
+  check("the cable written three times is one line, not drawn selected", plain.lines === 1 && plain.of === "r1" && !plain.glow, JSON.stringify(plain));
+  check("which says how many links it stands for", ((await page.locator(".cv-link-fold.is-same").innerText().catch(() => "")).trim()) === "3 links");
+  // Chosen as a list of links chooses one: by its name alone.
+  await st(() => window.__cvStore.getState().select(null, "r3"));
+  await settle();
+  const named = await line();
+  check("a link of it chosen from a list, the line is drawn selected", named.lines === 1 && named.glow && named.width > plain.width, JSON.stringify(named));
+  check("without the handles of the link it is drawn as, which is not the one chosen", (await page.locator(".cv-edge-endpoint").count()) === 0, String(await page.locator(".cv-edge-endpoint").count()));
+  await clear();
+  check("with nothing chosen it is plain again", !(await line()).glow, JSON.stringify(await line()));
+  // And as part of the selection.
+  await st(() => window.__cvStore.getState().onEdgesChange([{ id: "r2", type: "select", selected: true }]));
+  await settle();
+  check("a link of it in the selection, the line is drawn selected", (await line()).glow && (await chosen()).links === "r2", JSON.stringify([await line(), await chosen()]));
+  await page.locator(".react-flow__pane").focus().catch(() => {});
+  await st(() => window.__cvStore.getState().deleteSelected());
+  await settle();
+  const fewer = await line();
+  check("deleted, that link goes and the line stays, plain, for the two left",
+    (await links()) === "e1,e2,e3,r1,r3" && fewer.lines === 1 && !fewer.glow && ((await page.locator(".cv-link-fold.is-same").innerText().catch(() => "")).trim()) === "2 links",
+    JSON.stringify([await links(), fewer]));
+  // The line itself, clicked, is the link it is drawn as, with its handles.
+  const on = await onLink("r1", 0.3);
+  await page.mouse.click(on.x, on.y);
+  await settle();
+  check("the line clicked selects the link it is drawn as, with its handles", (await chosen()).links === "r1" && (await line()).glow && (await page.locator(".cv-edge-endpoint").count()) >= 2, JSON.stringify(await chosen()));
+  // Another link chosen: the line of the cable is not drawn selected for it.
+  await clear();
+  await st(() => window.__cvStore.getState().select(null, "e3"));
+  await settle();
+  check("another link chosen from a list leaves the cable's line plain", !(await line()).glow, JSON.stringify(await line()));
 }
 
 await browser.close();

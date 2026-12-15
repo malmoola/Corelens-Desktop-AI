@@ -76,3 +76,31 @@ export function distinctLinks<E extends SameLinkEdge>(edges: readonly E[]): E[] 
   const same = sameLinks(edges);
   return same.size === 0 ? [...edges] : edges.filter((e) => !same.has(e.id));
 }
+
+const NONE: ReadonlySet<string> = new Set();
+/** The links of a page that are part of its selection, found once for each
+ *  list of links: every line standing for several asks on every change. */
+const marked = new WeakMap<readonly { id: string; selected?: boolean }[], ReadonlySet<string>>();
+
+function markedOf(edges: readonly { id: string; selected?: boolean }[]): ReadonlySet<string> {
+  let hit = marked.get(edges);
+  if (!hit) {
+    const ids = edges.filter((e) => e.selected).map((e) => e.id);
+    hit = ids.length === 0 ? NONE : new Set(ids);
+    marked.set(edges, hit);
+  }
+  return hit;
+}
+
+/**
+ * Whether any of `members` is selected: part of the page's selection, or the
+ * one link `named` as selected, whose details are shown. A link drawn as
+ * another of its cable has no line of its own to show that on, and can still
+ * be chosen wherever links are listed: the line it is drawn as shows it.
+ */
+export function anySelected(edges: readonly { id: string; selected?: boolean }[], members: readonly string[], named: string | null): boolean {
+  if (members.length === 0) return false;
+  if (named !== null && members.includes(named)) return true;
+  const chosen = markedOf(edges);
+  return chosen.size > 0 && members.some((m) => chosen.has(m));
+}

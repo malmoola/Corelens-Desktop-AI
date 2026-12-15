@@ -35,6 +35,7 @@ import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
+import { anySelected } from '../../lib/sameLinks';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
@@ -43,6 +44,7 @@ import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from 
 import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
 import {
+  MAX_EDGES_FOR_JUMPS,
   forgetPath,
   jumpPointsOf,
   rankOf,
@@ -50,6 +52,7 @@ import {
   subscribeHopLimit,
   subscribeJumps,
   subscribePaths,
+  subscribeTooManyForHops,
 } from './pathRegistry';
 import { setTraced, tracedEdge } from './traced';
 import { setDots } from './dotStreams';
@@ -308,12 +311,12 @@ function LiveEdgeInner(props: EdgeProps) {
     targetY: rawTargetY,
     sourcePosition: rawSourcePosition,
     targetPosition: rawTargetPosition,
-    selected,
+    selected: ownSelected,
   } = props;
   const data = (props.data ?? {}) as LinkData;
   // The handles a link is edited by show only for one selected by itself.
   const several = useContext(ManyLinksSelected);
-  const alone = Boolean(selected) && !several;
+  const alone = Boolean(ownSelected) && !several;
   // Live while the curve handle is dragged; the store learns the
   // final value on release.
   const [curveDrag, setCurveDrag] = useState<number | null>(null);
@@ -332,6 +335,11 @@ function LiveEdgeInner(props: EdgeProps) {
   const laid = useLinkLayout(id);
   const same = fold ? undefined : laid?.same;
   const sameMembers = useMemo(() => (same ? [id, ...same] : undefined), [id, same]);
+  // Each of them is still listed wherever links are, and can be chosen
+  // there: this line is the only place on the page to show that, so it is
+  // drawn selected when any of them is. Its handles stay this link's own.
+  const standsForSelected = useStore((s) => (sameMembers ? anySelected(activePage(s.doc).edges, sameMembers, s.selectedEdgeId) : false));
+  const selected = Boolean(ownSelected) || standsForSelected;
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
@@ -1382,8 +1390,12 @@ export const LiveEdge = memo(LiveEdgeOrSame);
 // drawn with hops; the register says it once for a page. After what the
 // line already says: it comes a moment after a layout, whose own line says
 // how to undo it.
-subscribeHopLimit(() => {
+function sayAfter(said: string): void {
   const { statusMessage, setStatusMessage } = useStore.getState();
-  const said = t('canvas.hopsLimited');
   setStatusMessage(statusMessage && !statusMessage.includes(said) ? `${statusMessage} ${said}` : said);
-});
+}
+subscribeHopLimit(() => sayAfter(t('canvas.hopsLimited')));
+// And when a page has more links drawn than hops are found for, so that
+// none has any: once for a page, and again as the answer when hops are
+// switched on for it.
+subscribeTooManyForHops(() => sayAfter(t('canvas.hopsOff', { limit: MAX_EDGES_FOR_JUMPS.toLocaleString() })));

@@ -41,7 +41,10 @@ function scheduleNotify(): void {
   stopJumps();
   // A page with no link left on it has been left: the next one is told of
   // its own limit.
-  if (paths.size === 0) limited = false;
+  if (paths.size === 0) {
+    limited = false;
+    tooMany = false;
+  }
   timer = setTimeout(() => {
     timer = null;
     version += 1;
@@ -57,7 +60,7 @@ export function registerPath(id: string, d: string): void {
 }
 
 export function forgetPath(id: string): void {
-  asked.delete(id);
+  stopAsking(id);
   spacings.delete(id);
   if (!paths.delete(id)) return;
   scheduleNotify();
@@ -176,6 +179,11 @@ let hopsDrawn = 0;
  *  link is drawn with, or a page with more than a page is. */
 let limited = false;
 const limitListeners = new Set<() => void>();
+/** Whether the page has more links drawn than hops are found for while
+ *  some link draws hops: every one of them is drawn plain. */
+let tooMany = false;
+const tooManyListeners = new Set<() => void>();
+let tooManyTimer: ReturnType<typeof setTimeout> | null = null;
 /** Links whose hops changed and have not been told yet. */
 const untold = new Set<string>();
 let tellTimer: ReturnType<typeof setTimeout> | null = null;
@@ -192,6 +200,7 @@ function stopJumps(): void {
 /** Begins finding the hops of the paths as they have settled. */
 function startJumps(): void {
   stopJumps();
+  noteTooMany();
   if (asked.size === 0) return;
   searchFor = version;
   // Past the limit there is nothing to find: every link loses its hops.
@@ -268,6 +277,46 @@ export function subscribeHopLimit(listener: () => void): () => void {
   return () => limitListeners.delete(listener);
 }
 
+/** Says so, once, when a page whose links draw hops has more links than
+ *  hops are found for: when it grows past that many, and when hops are
+ *  switched on for a page that already has. */
+function noteTooMany(): void {
+  if (tooManyTimer) clearTimeout(tooManyTimer);
+  tooManyTimer = null;
+  const now = asked.size > 0 && paths.size > MAX_EDGES_FOR_JUMPS;
+  if (now === tooMany) return;
+  tooMany = now;
+  if (now) for (const l of tooManyListeners) l();
+}
+
+/** A link asks for its hops. The first to ask on a page is hops being
+ *  switched on, or the page being opened: whether the page is too large for
+ *  them is looked at in a turn of its own, once every link has asked and
+ *  away from the drawing this is called from. */
+function ask(id: string, spacing: number): void {
+  if (asked.size === 0 && !tooManyTimer) tooManyTimer = setTimeout(noteTooMany, 0);
+  asked.set(id, spacing);
+}
+
+/** A link no longer draws hops. With the last of them hops are off, and a
+ *  page too large for them has nothing to say until they are on again. */
+function stopAsking(id: string): void {
+  if (asked.delete(id) && asked.size === 0) tooMany = false;
+}
+
+/** Whether every link of the page is drawn plain because the page has more
+ *  links than hops are found for. False while hops are switched off. */
+export function tooManyForHops(): boolean {
+  return tooMany;
+}
+
+/** Tells `listener` when a page drawing hops first has too many links for
+ *  them. */
+export function subscribeTooManyForHops(listener: () => void): () => void {
+  tooManyListeners.add(listener);
+  return () => tooManyListeners.delete(listener);
+}
+
 /** The array a link already has when its hops have not moved, so that only a
  *  link whose own crossings changed is drawn again. */
 function settled(points: Point[], before: readonly Point[] | undefined): readonly Point[] {
@@ -305,7 +354,7 @@ function tell(): void {
  * again when its own crossings change and at no other time.
  */
 export function jumpPointsOf(id: string, minGap: number): readonly Point[] {
-  asked.set(id, minGap);
+  ask(id, minGap);
   spacings.set(id, minGap);
   // The paths settled while nobody was asking, so nothing was found for
   // them: begin now, in a turn of its own.
@@ -337,7 +386,7 @@ export function subscribeJumps(id: string, listener: () => void): () => void {
   // A link that stops listening and starts again without being drawn in
   // between is asking still, as it last did.
   const spacing = spacings.get(id);
-  if (spacing !== undefined && !asked.has(id)) asked.set(id, spacing);
+  if (spacing !== undefined && !asked.has(id)) ask(id, spacing);
   return () => {
     const set = hopListeners.get(id);
     if (!set) return;
@@ -345,7 +394,7 @@ export function subscribeJumps(id: string, listener: () => void): () => void {
     if (set.size > 0) return;
     hopListeners.delete(id);
     // Nothing draws this link's hops any more.
-    asked.delete(id);
+    stopAsking(id);
   };
 }
 
@@ -381,4 +430,7 @@ export function resetPaths(): void {
   untold.clear();
   hopsDrawn = 0;
   limited = false;
+  tooMany = false;
+  if (tooManyTimer) clearTimeout(tooManyTimer);
+  tooManyTimer = null;
 }
