@@ -737,6 +737,9 @@ function edgeMarkup(
   shift: LabelShift = { dx: 0, dy: 0 },
   /** Drawn in Blueprint Classic. */
   bp = false,
+  /** On a line that stands for several links of the same cable: how many,
+   *  as written (`3 links`). */
+  count?: string,
 ): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
   if (!geometry) return { line: '', labels: '' };
@@ -894,6 +897,13 @@ function edgeMarkup(
           .join('') +
         '</g>',
     );
+  }
+  if (count) {
+    // Where the canvas has it: at the label's place, under the label when
+    // the link has one.
+    const y = labelY + (centre.length ? (18 + (centre.length - 1) * LABEL_LINE) / 2 + 8 : 0);
+    const on = inkAt(labelX, y);
+    labels.push(`<text x="${round2(labelX)}" y="${round2(y + 3)}" text-anchor="middle" fill="${on.ink}" font-size="10" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"${halo(on.halo)}>${esc(count)}</text>`);
   }
   return { line: `<g>${parts.join('')}</g>`, labels: labels.join('') };
 }
@@ -1115,12 +1125,46 @@ function renderInColour(input: DiagramInput): string {
   // Sections first, then links, then devices. A section drawn over its
   // contents makes a sheet of empty boxes, and a line drawn over a device
   // makes it look connected to the middle of the box.
+  const style = input.nodeStyle ?? 'glyph';
+  // Folded, each group of parallel links is drawn as its middle link, laid
+  // out among all of them as on the canvas, with their count for a label
+  // and the worst of their colours.
+  // The canvas's own rule: a fold opened by hand, one with a member
+  // selected, and one the diagnosis shown is on are drawn link by link.
+  const folds = input.foldParallel ? foldsOf(edges, byId, input.openFolds, foldOpening({ nodes, edges }, input.diagnosis)) : [];
+  const foldOf = new Map(folds.map((f) => [f.middle, f]));
+  const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
+  // Labels keep off the devices, the names under them, each other and the
+  // other links' lines, by the rule the canvas uses.
+  const laid = exportLayout(byId, edges, style);
+  // A cable written into the page several times is one line, as on the
+  // canvas: the first of its links is drawn, with their count and the worst
+  // of their colours, and the others are not drawn under it. A fold's middle
+  // link is drawn as the fold whichever of them it is.
+  const drawnAsAnother = (e: TopoEdge) => !foldOf.has(e.id) && laid.get(e.id)?.under !== undefined;
+  const sameOf = (e: TopoEdge) => (foldOf.has(e.id) ? undefined : laid.get(e.id)?.same);
+  /** The links a drawn line stands for: a fold's, a repeated cable's, or
+   *  the link itself. */
+  const membersOf = (e: TopoEdge): readonly string[] => {
+    const same = sameOf(e);
+    return foldOf.get(e.id)?.members ?? (same ? [e.id, ...same] : [e.id]);
+  };
+  const drawnEdges = (folds.length === 0 ? edges : edges.filter((e) => !folded.has(e.id)))
+    .filter((e) => !drawnAsAnother(e))
+    .map((e) => {
+      const f = foldOf.get(e.id);
+      if (!f) return e;
+      return { ...e, data: { ...(e.data ?? {}), label: t('link.fold', { count: f.members.length }), cableType: undefined, sourcePortLabel: '', targetPortLabel: '', waypoints: undefined } } as TopoEdge;
+    });
   // Hops where links cross, by the canvas's own rule — every link's
   // plain path is something the others may hop over, a leader never hops
-  // itself, and on a diagram past MAX_EDGES_FOR_JUMPS none are drawn.
+  // itself, and on a diagram past MAX_EDGES_FOR_JUMPS none are drawn. A
+  // link drawn as another of its cable is not a line of its own: it is not
+  // counted toward that size, nor its hops toward the page's.
   const plainPaths = new Map<string, string>();
   if (input.lineJumps ?? true) {
     for (const e of edges) {
+      if (drawnAsAnother(e)) continue;
       const g = linkGeometry(e, byId, input.nodeStyle ?? 'glyph', edges);
       if (g) plainPaths.set(e.id, g.path);
     }
@@ -1165,30 +1209,14 @@ function renderInColour(input: DiagramInput): string {
     .map((n, i) => ({ n, i }))
     .filter(({ i }) => behind(i))
     .sort((a, b) => (levels.nodes[a.i] ?? 0) - (levels.nodes[b.i] ?? 0) || a.i - b.i);
+  // A line that stands for several links is in the colour of the worst.
+  const statusOf = (e: TopoEdge) => {
+    const members = membersOf(e);
+    return members.length === 1 ? input.linkStatus(e.id) : worstStatus(members.map((m) => input.linkStatus(m)));
+  };
   // Two labels at one place are one smear of letters now that neither has
   // a box to hide the other in. Each is given a line of space of its own,
   // by the rule the canvas uses; one placed by hand stays where it is.
-  const style = input.nodeStyle ?? 'glyph';
-  // Folded, each group of parallel links is drawn as its middle link, laid
-  // out among all of them as on the canvas, with their count for a label
-  // and the worst of their colours.
-  // The canvas's own rule: a fold opened by hand, one with a member
-  // selected, and one the diagnosis shown is on are drawn link by link.
-  const folds = input.foldParallel ? foldsOf(edges, byId, input.openFolds, foldOpening({ nodes, edges }, input.diagnosis)) : [];
-  const foldOf = new Map(folds.map((f) => [f.middle, f]));
-  const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
-  const drawnEdges = folds.length === 0 ? edges : edges.filter((e) => !folded.has(e.id)).map((e) => {
-    const f = foldOf.get(e.id);
-    if (!f) return e;
-    return { ...e, data: { ...(e.data ?? {}), label: t('link.fold', { count: f.members.length }), cableType: undefined, sourcePortLabel: '', targetPortLabel: '', waypoints: undefined } } as TopoEdge;
-  });
-  const statusOf = (e: TopoEdge) => {
-    const f = foldOf.get(e.id);
-    return f ? worstStatus(f.members.map((m) => input.linkStatus(m))) : input.linkStatus(e.id);
-  };
-  // Labels keep off the devices, the names under them, each other and the
-  // other links' lines, by the rule the canvas uses.
-  const laid = exportLayout(byId, edges, style);
   // A fold's count is written where the canvas's count button is, at the
   // middle of its line, and nothing moves it or keeps off it: it is not one
   // of the labels placed.
@@ -1235,11 +1263,13 @@ function renderInColour(input: DiagramInput): string {
   const litNodes = new Set(drawn?.nodeIds ?? []);
   const litEdges = new Set(drawn?.edgeIds ?? []);
   const faded = (markup: string) => (markup ? `<g opacity="0.3">${markup}</g>` : markup);
-  // A folded line is lit when any link it stands for is.
-  const isLit = (e: TopoEdge) => (foldOf.get(e.id)?.members ?? [e.id]).some((m) => litEdges.has(m));
-  const links = drawnEdges.map((e) =>
-    edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id), bp),
-  );
+  // A line is lit when any link it stands for is.
+  const isLit = (e: TopoEdge) => membersOf(e).some((m) => litEdges.has(m));
+  const links = drawnEdges.map((e) => {
+    const same = sameOf(e);
+    return edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id), bp,
+      same ? t('link.fold', { count: same.length + 1 }) : undefined);
+  });
   const body =
     under.map(({ n }) => draw(n)).join('') +
     links.map((l, i) => (drawn && !isLit(drawnEdges[i]!) ? faded(l.line) : l.line)).join('') +
