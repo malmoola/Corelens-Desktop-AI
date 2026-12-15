@@ -29,6 +29,11 @@ use corelens_discover::ssh::{Credentials, Secret, SshOptions};
 use corelens_discover::types::DeviceClass;
 use corelens_probe::sweep::parse_cidr;
 
+/// The lab harness, as the example it is: its own code is what is run here.
+#[allow(dead_code)]
+#[path = "../examples/crawl_live.rs"]
+mod crawl_live;
+
 /// CDP as SW1 sees the world: one neighbour, SW2 at 127.0.0.2.
 fn sw1_cdp() -> String {
     "-------------------------\r\n\
@@ -3647,4 +3652,166 @@ async fn a_device_that_only_refuses_like_fortios_is_still_asked_the_usual_tables
     ] {
         assert!(asked.contains(&usual.to_string()), "{usual} of {asked:?}");
     }
+}
+
+fn harness_args(port: u16, more: &[&str]) -> crawl_live::Args {
+    let port = port.to_string();
+    crawl_live::parse_args(
+        ["--seeds", "127.0.0.1", "--user", "admin", "--port", &port]
+            .iter()
+            .chain(more)
+            .map(|a| a.to_string()),
+    )
+    .expect("the arguments read")
+}
+
+/// The lab harness against a fake, as it is run with nothing but a seed
+/// and a login: the seed alone is logged in to, and the report gives what
+/// it is, what it hears and on which ports, how many devices are attached
+/// to each port, and each device it named with why it was not logged in
+/// to. The neighbours' addresses are dialled by nothing: no fake is there.
+#[tokio::test]
+async fn the_lab_harness_reports_the_seed_and_why_the_rest_was_not_logged_in_to() {
+    let net = Network::on(&["127.0.0.1"], &["127.0.0.2", "127.0.0.4"]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.1",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "SW1".into(),
+            cdp: sw1_cdp(),
+            lldp: sw1_lldp(),
+            loopback: "10.255.0.1".into(),
+            arp: concat!(
+                "Protocol  Address          Age (min)  Hardware Addr   Type   Interface\r\n",
+                "Internet  127.0.0.4               0   e81c.ba00.0002  ARPA   Vlan1\r\n",
+                "Internet  192.0.2.31              0   025e.0000.0031  ARPA   Vlan1\r\n",
+            )
+            .into(),
+            // Two hosts on one port and one on another, with no neighbour
+            // heard on either.
+            macs: concat!(
+                "Vlan    Mac Address       Type        Ports\r\n",
+                "   1    025e.0000.0031    DYNAMIC     Gi0/3\r\n",
+                "   1    025e.0000.0032    DYNAMIC     Gi0/3\r\n",
+                "   1    025e.0000.0041    DYNAMIC     Gi0/4\r\n",
+            )
+            .into(),
+        },
+    )
+    .await;
+    let args = harness_args(port, &[]);
+    assert_eq!(args.max_hops, 0, "seeds only unless asked");
+    let logins = crawl_live::logins(&args.user, |name| {
+        (name == "CV_PASS").then(|| "correct-horse".to_string())
+    })
+    .unwrap();
+    let report = crawl_live::run(&args, &logins).await.unwrap();
+    for line in [
+        "1 device(s), 1 logged in to, 0 failed",
+        "\nSW1\n",
+        "  class            Switch",
+        "  model            WS-C2960X-24TS-L",
+        "  version          Cisco IOS Software, C2960X Software, Version 15.2(4)E7",
+        "  serial           -",
+        "  address          10.255.0.1",
+        "  reached          logged in",
+        "  default next hop -",
+        "    GigabitEthernet1/0/1 -> SW2 GigabitEthernet1/0/2 (CDP) 127.0.0.2",
+        "    Gi0/9 -> SILENT-SW port24 (LLDP) 127.0.0.4",
+        "  attached devices (3 on 2 port(s))",
+        "    Gi0/3: 2",
+        "    Gi0/4: 1",
+        "  SW2 (127.0.0.2): it would be hop 1, past --max-hops 0",
+        "  SILENT-SW (127.0.0.4): it would be hop 1, past --max-hops 0",
+    ] {
+        assert!(report.contains(line), "no {line:?} in:\n{report}");
+    }
+    assert!(!report.contains("correct-horse"), "{report}");
+    assert!(
+        !report.contains("Refused"),
+        "nothing past the seed was dialled:\n{report}"
+    );
+}
+
+/// The harness with a hop allowed, a first login the devices reject and a
+/// second they take, and a folder to write to: the report and each reply
+/// are there, and no secret is in any of them. One of the secrets here is a
+/// word a device says, so that it would be seen if nothing took it out.
+#[tokio::test]
+async fn the_lab_harness_writes_only_where_told_and_never_a_secret() {
+    let port = start_network().await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("run");
+    let args = harness_args(
+        port,
+        &[
+            "--max-hops",
+            "1",
+            "--subnet-limit",
+            "127.0.0.0/8",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    let logins = crawl_live::logins(&args.user, |name| match name {
+        "CV_PASS" => Some("not-the-password".into()),
+        "CV_USER2" => Some("admin".into()),
+        "CV_PASS2" => Some("correct-horse".into()),
+        "CV_ENABLE2" => Some("ARUBA-EDGE-1".into()),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(logins.len(), 2);
+    let report = crawl_live::run(&args, &logins).await.unwrap();
+    for line in [
+        "3 device(s), 3 logged in to, 0 failed",
+        "login admin and 1 more",
+        "subnet limit 127.0.0.0/8",
+        "\nSW2\n",
+        "\nSILENT-SW\n",
+        // The name that is also a secret here, taken out of the report.
+        "    Gi1/0/12 -> [redacted] 1/1/1 (LLDP) 203.0.113.40",
+        "  AP-FLOOR2 (127.0.0.9): it would be hop 2, past --max-hops 1",
+    ] {
+        assert!(report.contains(line), "no {line:?} in:\n{report}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(out.join("report.txt")).unwrap(),
+        report
+    );
+    // Everything written, read back: the report and every reply.
+    fn files_under(dir: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files_under(&path, into);
+            } else {
+                into.push(path);
+            }
+        }
+    }
+    let mut written = Vec::new();
+    files_under(&out, &mut written);
+    assert!(
+        written
+            .iter()
+            .any(|p| p.starts_with(out.join("replies").join("127.0.0.2"))),
+        "{written:?}"
+    );
+    for path in &written {
+        let text = std::fs::read_to_string(path).unwrap();
+        for secret in ["not-the-password", "correct-horse", "ARUBA-EDGE-1"] {
+            assert!(!text.contains(secret), "{secret} in {}", path.display());
+        }
+    }
+    // A password as an argument is refused before anything is dialled.
+    let refused = crawl_live::parse_args(
+        ["--seeds", "127.0.0.1", "--user", "admin", "--password", "x"].map(String::from),
+    );
+    assert!(
+        refused.is_err_and(|e| e.contains("never an argument")),
+        "a password on the command line"
+    );
 }
