@@ -83,23 +83,28 @@ const portKey = (name: string) => shortInterface(name).toLowerCase();
  *
  * **The engine's word first, where it gave one.** A sighting says what it
  * is: a MAC table's entry on a port, a host a firewall or router lists on
- * an interface, a client of a wireless network. What the device says of its
- * own ports still refines that, because one engine marks a sighting by the
- * device it came from and not by the table: a port the device calls routed,
- * a VLAN's interface and a port with an address on it are no sockets, and a
- * port it printed a switchport mode for is one.
+ * an interface, a client of a wireless network. A wireless client listed
+ * under an access point or a controller is that radio's client. A host
+ * merely learned towards an access point comes as a switch-port sighting
+ * with no port: it is behind the access point, by wire or by radio nobody
+ * said. What the device says of its own ports still refines the rest: a
+ * port the device calls routed, a VLAN's interface and a port with an
+ * address on it are no sockets, and a port it printed a switchport mode
+ * for is one.
  *
  * **Without it, worked out here**, for a result kept from before the
  * engines said: from what the device is and says about its ports, never
- * from the look of a name. A firewall's `internal` is a layer-3 interface
- * because a firewall learns its neighbours from ARP, leases and its own
- * device list, which are kept per interface; a router or firewall has a
- * switch port only where it printed a switchport mode for one; a count of
- * zero was one engine's mark for "not a port count".
+ * from the look of a name. Whatever an access point or a controller lists
+ * is its client. A firewall's `internal` is a layer-3 interface because a
+ * firewall learns its neighbours from ARP, leases and its own device list,
+ * which are kept per interface; a router or firewall has a switch port
+ * only where it printed a switchport mode for one; a count of zero was one
+ * engine's mark for "not a port count".
  */
 export function placeOf(a: AttachedDevice, host?: CrawledDevice): SightingPlace {
-  // Whatever is listed by a radio is its client, however it was marked.
-  if (host?.class === 'access-point' || host?.class === 'wireless-controller') return 'radio';
+  const said = a.portKind;
+  const radio = host?.class === 'access-point' || host?.class === 'wireless-controller';
+  if (radio && (said === undefined || said === 'ssid')) return 'radio';
   const routes = host?.class === 'firewall' || host?.class === 'router';
   const port = a.port.trim();
   if (!port) {
@@ -108,7 +113,6 @@ export function placeOf(a: AttachedDevice, host?: CrawledDevice): SightingPlace 
     // behind it because something else placed them there.
     return routes && host?.reachedBy !== 'reported' ? 'nowhere' : 'behind';
   }
-  const said = a.portKind;
   // A wireless network is never a socket.
   if (said === 'ssid') return 'interface';
   if (said === undefined && a.portPopulation === 0) return 'interface';

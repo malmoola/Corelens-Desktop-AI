@@ -552,8 +552,8 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   const publicNote = region.locator('[data-hint="collect-again-public"]');
   check("a run let into a public range is not collected again in one press",
     (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === startsHeld && ((await region.locator('[data-hint="collect-again"]').textContent()) ?? "").includes("public range"));
-  check("the form names the range and says devices there are logged in to only because it is listed",
-    (await publicNote.count()) === 1 && /198\.51\.100\.0\/24, a public range/.test((await publicNote.textContent()) ?? "") && /only because it is listed/.test((await publicNote.textContent()) ?? ""), (await publicNote.textContent().catch(() => "")) ?? "");
+  check("the form names the range and says a neighbour there is logged in to only because it is listed, a scan's answer not",
+    (await publicNote.count()) === 1 && /198\.51\.100\.0\/24, a public range/.test((await publicNote.textContent()) ?? "") && /a neighbour there is logged in to only because it is listed, and an address that only answered a scan of it is not/.test((await publicNote.textContent()) ?? ""), (await publicNote.textContent().catch(() => "")) ?? "");
   await region.getByRole("button", { name: "Start collection" }).click();
   await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsHeld);
   const kept = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop()?.args);

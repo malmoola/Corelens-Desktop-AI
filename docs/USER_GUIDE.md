@@ -320,9 +320,17 @@ after that is pinned: the next Arrange by layer leaves it where you put it and
 gathers what hangs off it underneath; **Unpin moved devices** on the Arrange
 menu releases them. **Lay out radially**, on the Arrange menu, puts the device
 fewest links from everything — usually the core — in the middle with the rest
-in rings. Right-click the canvas for **Lay out as a mesh**, which lets links
+in rings. A level of more than 64 devices fills several rings, one outside
+the next, with what hangs off one device kept near it, so a crowded level
+does not become one very wide circle round an empty middle; a level of 64
+or fewer is one ring. Right-click the canvas for **Lay out as a mesh**, which lets links
 pull and devices push, and **Lay out on a grid**, which puts each device's
-hosts in a block under it, for an MDF or IDF drawing. **Layered (ELK)**, on
+hosts in a block under it, for an MDF or IDF drawing. Each of these three
+refits the sheet to the drawing. Asked for again on a page nothing has
+touched since, the same layout leaves every device where it is and the
+status line says the page is already laid out that way; move, add, remove,
+lock or relink a device and the next press lays the page out afresh.
+**Layered (ELK)**, on
 the Arrange menu and the canvas's right-click menu, keeps the same tiers but
 lets the Eclipse Layout Kernel order each tier so that fewer links cross: it
 suits a meshed estate, dual-homed access switches and core and distribution
@@ -770,6 +778,26 @@ shortly after a layout, an undo or a re-route rather than with it: the
 crossings are found once for all the links and the links redrawn a few
 dozen at a time, each keeping the hops it had until its new ones are known.
 
+**How many hops are drawn.** A link is drawn with at most 200 hops; past
+that its remaining crossings are plain. A page is drawn with at most 24,000:
+over that, whole links give up their hops, the ones with the most crossings
+first, so a link has all its hops or none, and the status line says once for
+the page: *This page has more crossings than are drawn with hops: the links
+with the most cross the others plainly.* Exports hold to the same limit. A
+page with more than 1,200 links drawn has no hops at all, and says so.
+Lines that run along one another do not hop over each other.
+
+**A cable written several times.** A port holds one cable, so two or more
+links of the same kind and path type between the same two devices that name
+the same port at each end are one cable written into the page more than
+once. They are drawn as one line
+with a chip that reads **N links**, in the colour of the worst of them, on
+the canvas and in exports, and every layout counts them once. Each link is
+still in the project: clicking the line selects the first, and deleting it
+leaves the line standing for one fewer. Links that name no port at either
+end are never merged this way, and nor is one whose end or route you placed
+by hand.
+
 Select a link and a handle appears at each end, on the ring. Drag one and the
 end slides round the ring under the pointer — easing onto the top, the sides
 and the diagonals when it is within a few degrees of one — and stays where
@@ -1005,7 +1033,12 @@ subnets you list only add public ranges the crawl may enter. With no
 subnets listed the crawl has no boundary either way, and the dry run says
 so. A public address is never logged in to unless a subnet you list names
 it or it is one of the seeds, so a public range in the list is permission
-rather than a boundary; its row says so, and so does the dry run. (With no
+rather than a boundary; its row says so, and so does the dry run. The
+permission is for a neighbour there. Under the collector, an address there
+that only answered a scan of the range (its **Scan** box) is listed as not
+visited and is not logged in to: name it as a seed, singly or inside a
+range, to collect it. The classic crawler logs in to whatever answers its
+scan, on a public range as on a private one. (With no
 subnets listed at all, the classic crawler alone still follows a CDP or
 LLDP neighbour of a ticked kind onto a public address: list the estate's
 subnets, or use the collector, where that matters.) Even inside a listed
@@ -1023,7 +1056,9 @@ its password was rejected, its login ran out of time or the two agreed on
 no algorithm, and its log says so. Where a device refuses the login, every
 other login saved in this project is tried in turn, then the **second
 login** typed for the run. A refused password is submitted once, and the
-login a device accepted is the first one it is offered on the next run.
+saved login a device accepted is offered to it first on the next run, after
+a login saved for the device itself; a login typed for one run is never
+remembered (see *Every saved login is tried*).
 **At once**, **Give up after** and **Retries** apply to both engines;
 **Also read from each device** is the classic crawler's, and with the
 collector a line says so.
@@ -1069,6 +1104,14 @@ collector's alone, it says so:
   controller manages, a computer or a printer in a firewall's device
   list), is listed as not visited and left alone. A seed named singly is
   always logged in to.
+- **A scan of a public range names nobody.** Under the collector, a public
+  address that only answered the scan of a listed subnet is listed as not
+  visited, with that reason, and no login is offered to it. A login goes to
+  a public address only where you named it as a seed, singly or inside a
+  range, or where a collected device names it as its neighbour inside a
+  public range you listed. Private answers are collected as before. The
+  classic crawler makes no such difference: it logs in to every address
+  that answers its scan.
 - **A followed neighbour is tried once.** A neighbour the collector follows
   for the first time gets one connection attempt, however many
   **Retries** the run has: it may be an address that was never there to
@@ -1172,12 +1215,16 @@ seed: see *The way out is not logged in to* above.
 route that nothing could log in to is its **way out**: it is listed unticked
 as *The way out*, and when you tick it, it is drawn as a cloud above the
 device with an arrow pointing at it and a carrier-circuit line. A switch or
-an access point a firewall or a controller administers over the network,
-where neither named a port, is joined to it by a thin dashed **Managed**
-line in the look of a management link, and its Status tab says **Managed
-by**. Neither counts as a cable: not in the findings, not when a crawl is
-compared with the diagram, and not under *Plugged into*. Once a cable
-between the two is known, the review offers the Managed line for removal.
+an access point a firewall or a controller administers over the network
+always says so on its Status tab, under **Managed by**, under either
+engine and whether or not a cable to it is known. Where no cable reaches
+it from anything on the page, it is also joined to its controller by a thin
+dashed **Managed** line in the look of a management link, so it does not
+stand alone; hosts hanging off it are not such a cable. Neither counts as a
+cable: not in the findings, not when a crawl is compared with the diagram,
+and not under *Plugged into*. Once a cable to the managed device is known,
+from its controller or from any other device, the review offers the Managed
+line for removal.
 **Infrastructure only** never ticks the way out, though it is classed a
 router: it is a provider's address, not a device to log in to. Tick it by
 hand, or with **Select all**. The collector hands both over the same way,
@@ -1346,11 +1393,20 @@ checks from a device — a device that refuses the chosen login is offered
 every other SSH login saved in this project, in turn, before it is given up
 on. Only a refused login moves on to the next: a device that does not answer,
 or whose host key has changed, is reported at once rather than tried once per
-login. A refused password is submitted once. The login a device accepted is
-remembered by its vault reference, never its password, and is the first one
-that device is offered the next time, under either engine, so a device is
-not shown a run of wrong passwords on every crawl. Each login offered is
-listed under **Where they were used**.
+login. A refused password is submitted once. The saved login a device
+accepted is remembered for this project, by its vault reference and never
+its username or password, under the device's address and the name it gave
+itself. The next time, under either engine, that device is offered it
+first, after a login saved for the device itself (a saved-login rule that
+names the device) and ahead of the subnet and vendor rules and the run's
+own logins, so a device is not shown a run of wrong passwords on every
+crawl. Where one device is asked by itself (**Get device info** and the
+like) the login chosen for the job is tried first and the remembered one
+next. If the device refuses the remembered login,
+the usual order follows, and the login it accepts instead is the one
+remembered from then on. A login typed for one run has no vault reference
+and is never remembered. Each login offered is listed under **Where they
+were used**.
 
 **Starting too often.** A crawl, sweep, backup or validation started many times
 within a minute is refused with how long to wait. A person never meets this; it
@@ -1665,8 +1721,14 @@ handed to somebody else.
 
 **Before and after.** **Dry run** shows what a run would do — seeds, logins,
 limits, commands — without sending anything. It names each public range
-among the subnets and says that the way out is still not followed there,
+among the subnets, says that the way out is still not followed there and
+what a scan of such a range leads to under the engine chosen,
 says where the SNMP login is not sent, and which addresses are tried once.
+The logins it lists for a seed are in the order for a device met for the
+first time: it does not know which login a device accepted on an earlier
+run, which is offered first (see *Every saved login is tried*), and says
+so under the seeds. For the classic crawler it lists the commands most
+devices are asked and, apart, the ones a UniFi switch is asked instead.
 Under the collector it lists each
 seed's logins in the order the collector offers them, says that a range is
 collected after the seeds named singly, mentions the limit of 8 at once only
@@ -1682,8 +1744,9 @@ subnets and saved logins) is sent once more, and when the new run ends the
 two are compared. With a saved login and private subnets only, one press
 does it. Where the run's login was typed at the time, or its subnets
 include a public range, nothing is sent yet: the form holds what the run
-was pointed at, names the range and says that devices there are logged in
-to only because it is listed. **Start collection** then collects it as it
+was pointed at, names the range and says that a neighbour there is logged
+in to only because it is listed and that an address that only answered a
+scan of it is not. **Start collection** then collects it as it
 was; **Leave it out** drops the public range first, and the run is then
 compared only with a run of those same limits.
 
@@ -1691,7 +1754,12 @@ compared only with a run of those same limits.
 one-way links, drawn links nobody reported, spanning-tree-blocked links, up trunks
 with nothing identified on them, and devices linked to nothing. A trunk the
 default route leaves by is still listed, and the finding says so: the next
-hop is an address beyond the port, not what the port is plugged into. Each device gets a
+hop is an address beyond the port, not what the port is plugged into. An
+up trunk with one host alone on it is not listed: the switch's own
+forwarding table says what is there. One with several addresses learned on
+it is, and the finding says how many. A switch that calls every one of its
+ports a trunk (a UniFi switch under its default port profile does) is
+listed only for the ports with such a crowd. Each device gets a
 role — core, distribution, access, edge, firewall — with the reasons in its
 **Role** field. On a page with Physical and Logical views, cables go on Physical
 and layer-3 hops (dashed **L3** links) on Logical.
@@ -1699,6 +1767,20 @@ and layer-3 hops (dashed **L3** links) on Logical.
 **Review before it lands.** **Add … to diagram** lists every change first: new and
 changed devices ticked, moved and missing ones not. Only what you tick is applied,
 as one undo step.
+
+**A page drawn several times by an earlier version.** In earlier versions
+a crawl drawn onto a page again could leave copies behind: the same
+**Unmanaged switch** stacked once per draw on one spot, each copy cabled to
+the switch above and to every host behind the port, and now and then the
+same discovered link written again between the same two devices. A draw no
+longer makes them, and the next result you apply to such a page folds the
+ones that are there, in the same undo step: one copy of each such switch is
+kept (the one you changed, if you changed one, otherwise the oldest), the
+links of the others are moved to it, and links that say exactly the same
+thing twice are reduced to the oldest. The status line says how many copies
+and links went. Only what discovery made and nobody touched is folded: a
+copy you renamed, annotated or put a check on stays, and so does a link you
+drew, restyled, bent or put a check on. One **Undo** brings everything back.
 
 ## What is plugged into the switches
 

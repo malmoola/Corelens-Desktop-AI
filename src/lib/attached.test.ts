@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { attachedRows, behindInferred, bestSighting, inferredSwitches, matchesFilter, selectAttached, sightingsByMac, sortAttachedRows, vendorCounts, virtualRouterOf } from './attached';
+import { attachedRows, behindInferred, bestSighting, inferredSwitches, matchesFilter, placeOf, selectAttached, sightingsByMac, sortAttachedRows, vendorCounts, virtualRouterOf } from './attached';
 import type { AttachedDevice, CrawledDevice } from './ipc';
 
 const thing = (over: Partial<AttachedDevice> = {}): AttachedDevice => ({
@@ -450,6 +450,32 @@ describe('the place of a sighting is what the engine said it is', () => {
     const [chosen] = selectAttached(devices, {});
     expect(chosen!.host).toBe('SW1');
     expect(chosen!.device).toMatchObject({ port: 'Gi0/4', hostname: 'till-3' });
+  });
+
+  it('takes what an access point lists for a radio client only where a list confirmed it, once the engine says how it was placed', () => {
+    const ap = (attached: AttachedDevice[], over: Partial<CrawledDevice> = {}) =>
+      ({ ...host('AP-HALL', attached), address: '192.0.2.21', class: 'access-point', reachedBy: 'reported', ...over }) as CrawledDevice;
+    const at = (a: AttachedDevice, d: CrawledDevice) => placeOf(a, d);
+    // Confirmed by a controller's list: the wireless network's name as the port.
+    const confirmed = thing({ port: 'staff', portKind: 'ssid', portPopulation: 0 });
+    expect(at(confirmed, ap([confirmed]))).toBe('radio');
+    // Merely learned towards the access point: a switch-port sighting with
+    // no port. Behind it, by wire or by radio nobody said.
+    const towards = thing({ port: '', portKind: 'switch_port', portPopulation: 0 });
+    expect(at(towards, ap([towards]))).toBe('behind');
+    // A wireless controller's own tables: its ARP table places a host on an
+    // interface, its client list on a wireless network.
+    const wlc = { ...host('WLC-1', []), class: 'wireless-controller' } as CrawledDevice;
+    expect(at(thing({ port: 'management', portKind: 'l3_interface', portPopulation: 0 }), wlc)).toBe('interface');
+    expect(at(thing({ port: 'guest', portKind: 'ssid', portPopulation: 0 }), wlc)).toBe('radio');
+    // A result kept from before the engines said: whatever a radio lists is its client.
+    expect(at(thing({ port: '' }), ap([]))).toBe('radio');
+    expect(at(thing({ port: 'wireless' }), ap([]))).toBe('radio');
+    // And a host only learned towards an access point makes no crowd and is no client of it.
+    const learned = some(4, '', { portKind: 'switch_port', portPopulation: 0 });
+    const chosen = selectAttached([ap(learned)], {});
+    expect(chosen.map((c) => c.place)).toEqual(Array(4).fill('behind'));
+    expect(inferredSwitches(chosen)).toEqual([]);
   });
 
   it('puts a wireless client on the access point its controller names, not on the switch port it is heard through', () => {

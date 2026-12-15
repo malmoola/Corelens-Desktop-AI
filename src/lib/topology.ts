@@ -41,7 +41,8 @@ import {
   type InferredSwitch,
 } from './attached';
 import { readInPart } from './incomplete';
-import { isWayOut, namedBy } from './neighbourKinds';
+import { devicesWithACable } from './managedLine';
+import { defaultNextHops, isWayOut, namedBy } from './neighbourKinds';
 import { t } from '../i18n';
 
 /**
@@ -906,11 +907,11 @@ export function buildTopology(
   // Which way is out, per device. Collected before layout because
   // the link loop below needs it, and keyed by address because that is what
   // a default route names — a next hop is an address, not a hostname.
-  const nextHopOf = new Map<string, string>();
+  // Every next hop: two providers at equal cost are two ways out.
+  const nextHopsOf = new Map<string, string[]>();
   for (const d of src.devices) {
-    const hop = d.defaultNextHop;
-    if (!hop) continue;
-    nextHopOf.set(keyOf(d), hop.trim());
+    const hops = defaultNextHops(d);
+    if (hops.length) nextHopsOf.set(keyOf(d), hops);
   }
   /** The entry that owns an address, so a next hop can name a device. */
   const ownerOfAddress = new Map<string, string>();
@@ -938,7 +939,10 @@ export function buildTopology(
     for (const d of src.devices) for (const n of namedBy(d)) heard(n);
     for (const n of src.notVisited) heard(n);
   }
-  const forwardsTo = (hop: string | undefined): string | undefined => (hop ? (ownerOfAddress.get(hop) ?? heardAtAddress.get(hop)) : undefined);
+  /** Whether a default route of the device filed under `from` names an
+   *  address of the device filed under `to`. */
+  const forwardsTo = (from: string, to: string): boolean =>
+    (nextHopsOf.get(from) ?? []).some((hop) => (ownerOfAddress.get(hop) ?? heardAtAddress.get(hop)) === to);
 
   // Everything each device of this crawl is known by. A firewall's own
   // tables list the switches and access points on its network beside the
@@ -963,7 +967,7 @@ export function buildTopology(
   const gateways = new Set<string>();
   for (const d of src.devices) {
     const viaDefault = (d.routes ?? []).filter((r) => r.prefix === '0.0.0.0/0' || r.prefix === '::/0').flatMap((r) => r.nextHops);
-    for (const hop of [d.defaultNextHop, ...viaDefault]) {
+    for (const hop of [...defaultNextHops(d), ...viaDefault]) {
       if (hop?.trim()) gateways.add(hop.trim());
     }
   }
@@ -1836,11 +1840,9 @@ export function buildTopology(
     // the traffic leaves a towards b — and the reverse for the other end.
     // Where neither end has a default route pointing at the other the link
     // stays undirected, because a guessed arrow is worse than none.
-    const aHop = nextHopOf.get(a.key);
-    const bHop = nextHopOf.get(b.key);
     let direction: LinkData['direction'] | undefined;
-    if (wayOut || forwardsTo(aHop) === b.key) direction = 'forward';
-    else if (forwardsTo(bHop) === a.key) direction = 'reverse';
+    if (wayOut || forwardsTo(a.key, b.key)) direction = 'forward';
+    else if (forwardsTo(b.key, a.key)) direction = 'reverse';
 
     // The way out is no cable anything heard: a carrier circuit in the
     // stroke, the arrow at the far end, and a note that says where it comes
@@ -1896,26 +1898,26 @@ export function buildTopology(
   }
 
   // Who administers whom, as a line of its own kind: thin and dashed, in the
-  // look a management link has, with no port at either end. Not drawn where
-  // a cable between the two is known, on the page or in this crawl; the
-  // device still says who manages it.
+  // look a management link has, with no port at either end. A controller
+  // lists every device it manages, cabled or not, so the line is drawn only
+  // to a managed device no cable reaches, on the page or in this crawl;
+  // the device says who manages it either way.
   {
-    const cabled = new Set<string>();
     const drawnRelations = new Set<string>();
     for (const e of opts.existingEdges ?? []) {
-      const d = (e.data ?? {}) as LinkData;
-      if (d.relation === 'managed') drawnRelations.add(pairOf(e.source, e.target));
-      else if (!d.layer3 && !d.overlay && !d.relation && d.kind !== 'leader') cabled.add(pairOf(e.source, e.target));
+      if (((e.data ?? {}) as LinkData).relation === 'managed') drawnRelations.add(pairOf(e.source, e.target));
     }
-    for (const e of [...edges, ...edgesFromAttached]) {
-      if (!(e.data as Partial<LinkData>).relation) cabled.add(pairOf(e.source, e.target));
-    }
+    const newById = new Map(nodes.map((n) => [n.id, n]));
+    const cabled = devicesWithACable(
+      [...(opts.existingEdges ?? []), ...edges, ...edgesFromAttached],
+      (id) => tagsOf(newById.get(id) ?? existingById.get(id)).includes('attached'),
+    );
     for (const r of relations.values()) {
       const source = endpointFor(r.by, '');
       const target = endpointFor(r.of, '');
       if (!source || !target || source === target) continue;
       const pair = pairOf(source, target);
-      if (cabled.has(pair)) continue;
+      if (cabled.has(target)) continue;
       seenLinks.add([`${source}/`, `${target}/`].sort().join('::'));
       if (drawnRelations.has(pair)) continue;
       drawnRelations.add(pair);

@@ -18,7 +18,7 @@ import { newProbe } from '../lib/probes';
 import { activePage, allNodes } from '../lib/pages';
 import { findDrawnNode, glyphFor } from '../lib/topology';
 import {
-  gatewayGuess, KnownIndex, LOGIN_PORTS, machineSubnets, seedsFromHits, snmpSummary, snmpTargets, sweepPatch, sweptFacts, withSnmp,
+  gatewayGuess, KnownIndex, LOGIN_PORTS, machineSubnets, seedsFromHits, snmpSummary, snmpTargets, sweepPatch, sweptFacts, sweptMaker, withSnmp,
 } from '../lib/sweepKnown';
 
 import { EmptyState } from './EmptyState';
@@ -530,6 +530,8 @@ export function DiscoverPanel() {
                 // over SNMP, said to be from there.
                 const ownName = h.hostname ?? h.snmp?.name ?? null;
                 const ownSource = h.hostname ? nameSourceLabel(h.nameSource) : t('sweep.snmpName');
+                // Who made it, or that its MAC is a virtual router's.
+                const maker = sweptMaker(h);
                 return (
                 <tr key={h.ip}>
                   <td>
@@ -572,14 +574,16 @@ export function DiscoverPanel() {
                   }>
                     {h.mac ?? <span className="cv-muted">—</span>}
                   </td>
-                  <td title={
-                    h.vendor
-                      ? undefined
-                      : h.snmp?.vendor
-                        ? t('sweep.snmpVendor')
-                        : h.mac ? 'That prefix is not in the IEEE registry' : undefined
+                  <td data-maker={maker?.from} title={
+                    maker?.from === 'virtual'
+                      ? t('sweep.virtualRouterMac')
+                      : maker?.from === 'mac'
+                        ? undefined
+                        : maker?.from === 'snmp'
+                          ? t('sweep.snmpVendor')
+                          : h.mac ? 'That prefix is not in the IEEE registry' : undefined
                   }>
-                    {h.vendor ?? h.snmp?.vendor ?? <span className="cv-muted">—</span>}
+                    {maker?.text ?? <span className="cv-muted">—</span>}
                   </td>
                   {/* What a crawl learned, read off the diagram. */}
                   {/* The crawl's model first; else the product the host's own

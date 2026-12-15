@@ -90,6 +90,46 @@ describe('crawl findings', () => {
     expect(kinds(crawlFindings({ devices: [core([nb('EDGE-SW', 'Gi0/9', 'Gi0/1'), wayOut])] }))).not.toContain('unidentified');
   });
 
+  it('leaves an up trunk out where one host is on it, and where every port of the switch is a trunk and no crowd is learned there', () => {
+    const up = (name: string) => ({ port: name, description: '', status: 'connected', vlan: 'trunk', duplex: 'a-full', speed: '1000', media: '' });
+    const trunk = (name: string) => ({ port: name, mode: 'trunk' as const, vlan: 1, trunkVlans: [10, 20] });
+    const seen = (name: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      mac: `02:5e:00:00:${name.replace(/\D/g, '').padStart(2, '0')}:0${i + 1}`, port: name, portKind: 'switch_port' as const, address: null, vendor: null, hostname: null, class: null, portPopulation: n,
+    }));
+    // A switch whose default port profile carries every VLAN: each port
+    // reads as a trunk, so the mode says nothing of what is plugged in.
+    const everyPortATrunk = dev('USW-1', [{ ...nb('AP-HALL', 'Port 1', 'eth0'), class: 'access-point', discoveredBy: 'lldp' }], {
+      ports: ['Port 1', 'Port 2', 'Port 3', 'Port 4'].map(up),
+      portVlans: ['Port 1', 'Port 2', 'Port 3', 'Port 4'].map(trunk),
+      // One host on port 2, three addresses on port 3, nothing learned on port 4.
+      attached: [...seen('Port 2', 1), ...seen('Port 3', 3)],
+    });
+    const f = crawlFindings({ devices: [everyPortATrunk] });
+    expect(f.filter((x) => x.kind === 'unidentified').map((x) => x.message)).toEqual([
+      'USW-1 Port 3 is an up trunk with no neighbour reporting on it. 3 addresses are learned on it, so something there is bridging them.',
+    ]);
+
+    // A switch that tells trunks from access ports: a trunk is a statement,
+    // and one with nothing learned on it is still reported. One host alone
+    // on a trunk is a host, on any switch.
+    const mixed = dev('ACC-1', [], {
+      ports: [up('Gi0/9'), up('Gi0/10'), up('Gi0/11'), { ...up('Gi0/2'), vlan: '10' }],
+      portVlans: [trunk('Gi0/9'), trunk('Gi0/10'), trunk('Gi0/11'), { port: 'Gi0/2', mode: 'access', vlan: 10, trunkVlans: [] }],
+      attached: [...seen('GigabitEthernet0/9', 1), ...seen('Gi0/11', 2)],
+    });
+    expect(crawlFindings({ devices: [mixed] }).filter((x) => x.kind === 'unidentified').map((x) => x.message)).toEqual([
+      'ACC-1 Gi0/10 is an up trunk with no neighbour reporting on it.',
+      'ACC-1 Gi0/11 is an up trunk with no neighbour reporting on it. 2 addresses are learned on it, so something there is bridging them.',
+    ]);
+    // What is listed on an interface is a network, not what a port is plugged into.
+    const routed = dev('ACC-2', [], {
+      ports: [up('Gi0/9'), { ...up('Gi0/2'), vlan: '10' }],
+      portVlans: [trunk('Gi0/9'), { port: 'Gi0/2', mode: 'access', vlan: 10, trunkVlans: [] }],
+      attached: seen('Gi0/9', 1).map((a) => ({ ...a, portKind: 'l3_interface' as const, portPopulation: 0 })),
+    });
+    expect(crawlFindings({ devices: [routed] }).filter((x) => x.kind === 'unidentified')).toHaveLength(1);
+  });
+
   it('takes nothing a device read in part did not say as a fault', () => {
     // The run was stopped before ACC1's neighbours were read: that it names
     // nobody is no one-way link, no orphan, no trunk left unidentified and

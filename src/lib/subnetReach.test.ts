@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isPublicRange, subnetReach } from './subnetReach';
+import { isPublicRange, publicRangeNote, subnetReach } from './subnetReach';
 
 describe('what listing a range among a crawl\'s subnets does', () => {
   it('reads the private ranges and the shared range as private', () => {
@@ -37,5 +37,17 @@ describe('what listing a range among a crawl\'s subnets does', () => {
       expect(subnetReach(text), text).toBeNull();
       expect(isPublicRange(text), text).toBe(false);
     }
+  });
+});
+
+describe('what a public range says under its row', () => {
+  it('is that a neighbour there is logged in to, and under the collector that a scan answer is not', () => {
+    expect(publicRangeNote('10.20.0.0/16', 'collector')).toBeNull();
+    expect(publicRangeNote('10.20.0.0/16', 'classic')).toBeNull();
+    const collector = publicRangeNote('203.0.113.0/24', 'collector')!;
+    expect(collector).toMatch(/a neighbour here is logged in to only because it is listed/);
+    expect(collector).toMatch(/only answered a scan of it is not/);
+    // The classic crawler logs in to what answers its scan: its note promises nothing else.
+    expect(publicRangeNote('203.0.113.0/24', 'classic')).toBe('Public range: devices here are logged in to only because it is listed.');
   });
 });

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { activePage } from '../lib/pages';
 import { reconcile } from '../lib/reconcile';
+import { foldedMessage } from '../lib/earlierDraws';
 import { buildTopology } from '../lib/topology';
 import {
   ipc,
@@ -187,12 +188,13 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
       const changes = reconcile({ page, topo, devices: found.devices, inScope: null }).filter(
         (c) => (c.kind === 'added' || c.kind === 'changed') && c.accept,
       );
-      const added = store.applyCrawlChanges(changes);
+      const { added, tidied } = store.applyCrawlChanges(changes);
+      const folded = foldedMessage(tidied);
       setNote(
         `${t('meraki.discoverDone', {
           devices: t('meraki.devices', { count: added.length }),
           links: t('meraki.links', { count: found.links }),
-        })}${found.notes.length > 0 ? ` — ${found.notes.join('; ')}` : ''}`,
+        })}${found.notes.length > 0 ? ` — ${found.notes.join('; ')}` : ''}${folded ? ` ${folded}` : ''}`,
       );
     } catch (e) {
       setError(String(e));

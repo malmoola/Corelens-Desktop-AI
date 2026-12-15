@@ -1368,6 +1368,32 @@ describe('direction comes from the default route', () => {
   });
 });
 
+describe('a default route with two next hops', () => {
+  const hops = [{ address: '192.0.2.1', interface: 'Gi0/23' }, { address: '192.0.2.5', interface: 'Gi0/24' }];
+  const edge = (other: string) => neighbor(other, other === 'EDGE-A' ? 'Gi0/23' : 'Gi0/24', 'Gi0/0', { class: 'router', addresses: [{ ip: other === 'EDGE-A' ? '192.0.2.1' : '192.0.2.5', interface: null, isManagement: true }] });
+
+  it('points each link the way the device forwards, the second way out as well as the first', () => {
+    const t = buildTopology(
+      { devices: [device('CORE-SW', '192.0.2.2', [edge('EDGE-A'), edge('EDGE-B')], { defaultNextHop: '192.0.2.1', defaultNextHops: hops })], notVisited: [] },
+      'p',
+    );
+    const label = (id: string) => (t.nodes.find((n) => n.id === id)!.data as DeviceNodeData).label;
+    expect(t.edges.map((e) => [label(e.source), label(e.target), (e.data as Partial<LinkData>).direction]).sort()).toEqual([
+      ['CORE-SW', 'EDGE-A', 'forward'],
+      ['CORE-SW', 'EDGE-B', 'forward'],
+    ]);
+  });
+
+  it('calls a silent host at either next hop the gateway', () => {
+    const seen = [
+      { device: attached('02:5e:00:00:70:01', 'Gi0/23', { address: '192.0.2.1' }), host: 'CORE-SW' },
+      { device: attached('02:5e:00:00:70:02', 'Gi0/24', { address: '192.0.2.5' }), host: 'CORE-SW' },
+    ];
+    const t = buildTopology({ devices: [device('CORE-SW', '192.0.2.2', [], { defaultNextHop: '192.0.2.1', defaultNextHops: hops })], notVisited: [] }, 'p', { attached: seen });
+    expect(labels(t)).toEqual(['CORE-SW', 'Gateway on Gi0/23', 'Gateway on Gi0/24']);
+  });
+});
+
 describe('a device a run read in part', () => {
   const cut = { reason: 'time-limit' as const, notRead: ['routes', 'MAC table'] };
   const port = (p: string) => ({ port: p, description: '', status: 'connected', vlan: '1', duplex: '', speed: '', media: '' });
@@ -1520,6 +1546,51 @@ describe('a device another one manages over the network', () => {
     // The relation is still said, on the device.
     const fsw = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'FSW-1')!;
     expect((fsw.data as DeviceNodeData).managedBy).toBe('FW1');
+  });
+
+  it('draws no management line to a managed device that has a cable to anything on the page', () => {
+    // The controller lists its access point; a switch hears the same access
+    // point on a port. The cable shows how it joins the network, and the
+    // access point still says who manages it.
+    const ap = managed('AP-HALL', '192.0.2.31', { class: 'access-point', discoveredBy: 'controller' });
+    const src = {
+      devices: [
+        device('WLC-1', '192.0.2.5', [], { class: 'wireless-controller', managed: [ap] }),
+        device('SW1', '192.0.2.7', [neighbor('AP-HALL', 'Gi0/2', 'eth0', { class: 'access-point', discoveredBy: 'lldp', addresses: [{ ip: '192.0.2.31', interface: null, isManagement: true }] })], { hops: 1 }),
+      ],
+      notVisited: [ap],
+    };
+    const t = buildTopology(src, 'p');
+    expect(ports(t)).toEqual(['Gi0/2<->eth0']);
+    expect(t.edges.map((e) => (e.data as Partial<LinkData>).relation)).toEqual([undefined]);
+    const node = (label: string) => t.nodes.find((n) => (n.data as DeviceNodeData).label === label)!;
+    expect((node('AP-HALL').data as DeviceNodeData).managedBy).toBe('WLC-1');
+
+    // A cable somebody drew to it counts the same: no line is added beside it.
+    const alone = buildTopology({ devices: [src.devices[0]!], notVisited: [ap] }, 'p');
+    expect(alone.edges.map((e) => (e.data as Partial<LinkData>).relation)).toEqual(['managed']);
+    const drawnAp = alone.nodes.find((n) => (n.data as DeviceNodeData).label === 'AP-HALL')!;
+    const sw = { ...drawnAp, id: 'sw-by-hand', data: { ...drawnAp.data, label: 'SW-BY-HAND', addresses: [], tags: [] } } as typeof drawnAp;
+    const byHand = { id: 'cable-by-hand', source: 'sw-by-hand', target: drawnAp.id, type: 'live', data: { sourcePortLabel: '7', targetPortLabel: '', label: '' } } as never;
+    const again = buildTopology({ devices: [src.devices[0]!], notVisited: [ap] }, 'p', { existingNodes: [...alone.nodes, sw], existingEdges: [byHand] });
+    expect(again.edges).toEqual([]);
+  });
+
+  it('still draws the management line to a managed device that only has hosts hanging off it', () => {
+    // What is learned behind a managed switch says nothing of how the
+    // switch itself joins the network.
+    const src = { devices: [firewall()], notVisited: [managed('FSW-1', '192.0.2.8')] };
+    const seen = [1, 2].map((i) => ({
+      device: attached(`02:5e:00:00:52:0${i}`, '', { portKind: 'switch_port', portPopulation: 0, hostname: `till-${i}` }),
+      host: 'FW1',
+      place: 'behind' as const,
+      behind: { host: 'FSW-1', hostAddress: '192.0.2.8' },
+    }));
+    const t = buildTopology(src, 'p', { attached: seen });
+    expect(labels(t)).toEqual(['FSW-1', 'FW1', 'till-1', 'till-2']);
+    const fsw = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'FSW-1')!;
+    expect(t.edges.filter((e) => e.source === fsw.id)).toHaveLength(2);
+    expect(t.edges.filter((e) => (e.data as Partial<LinkData>).relation === 'managed').map((e) => e.target)).toEqual([fsw.id]);
   });
 
   it('keeps access points of one default name apart, each managed by its controller', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cables, graphSummary, graphSummaryLine, managedHow, managedRelations, nodeKindLabel, waysOut } from './collectionGraph';
+import { cables, endpointSource, graphSummary, graphSummaryLine, managedHow, managedRelations, nodeKindLabel, waysOut } from './collectionGraph';
 import type { TopologyBuilt } from './ipc';
 import { readText } from './sourceText.fixture';
 import { topologyCsv, topologyMarkdown } from './topologyExport';
@@ -67,5 +67,17 @@ describe('a collection graph with a way out and managed devices', () => {
     expect(section('Managed with no port named')).toContain('| FW-A | FSWFAKE0000001 | FortiLink | fortilink |');
     expect(section('Managed with no port named')).toContain('| FW-A | AP-EAST | its controller\'s list |  |');
     expect(section('Devices')).toContain('| 203.0.113.1 | way out (the next hop of a default route, not collected) |  | 203.0.113.1 |');
+  });
+});
+
+describe('how a host of a collection graph was placed', () => {
+  it('reads the words it knows, a graph from before the word as a forwarding table, and no other word as one of them', () => {
+    const at = (source?: string) => endpointSource({ source });
+    expect(['mac_table', 'arp', 'wireless', 'device_list'].map(at)).toEqual(['mac_table', 'arp', 'wireless', 'device_list']);
+    expect(at(undefined)).toBe('mac_table');
+    expect(at('lease_list')).toBe('other');
+    // And the table an address came from is typed on the graph.
+    const withTable: TopologyBuilt['graph'] = { ...g, arp_addresses: { 'n:sw-c': { device: 'FW-A', command: 'get system arp', note: 'by its MAC', source: 'mac_table' } } };
+    expect(withTable.arp_addresses!['n:sw-c']!.source).toBe('mac_table');
   });
 });

@@ -15,7 +15,7 @@
  * firewall), and never to tell a core switch from an access one.
  */
 import type { CrawledDevice, DeviceClassName } from './ipc';
-import { cabledNeighbours } from './neighbourKinds';
+import { cabledNeighbours, defaultNextHops } from './neighbourKinds';
 import type { DeviceType } from '../types/domain';
 
 export type Role = 'core' | 'distribution' | 'access' | 'edge' | 'firewall' | 'load-balancer' | 'wireless';
@@ -72,10 +72,12 @@ export function inferRoles(devices: readonly CrawledDevice[]): Map<string, Infer
       continue;
     }
     if (d.class === 'router') {
-      const outside = d.defaultNextHop && !addresses.has(d.defaultNextHop);
+      // Each way out counts: with two providers the first next hop may be
+      // a crawled device and the second not.
+      const outside = defaultNextHops(d).filter((hop) => !addresses.has(hop));
       out.set(key(d.hostname), {
         role: 'edge',
-        reasons: [outside ? `a router whose default route leaves the crawled network (${d.defaultNextHop})` : 'a router'],
+        reasons: [outside.length ? `a router whose default route leaves the crawled network (${outside.join(', ')})` : 'a router'],
       });
       continue;
     }

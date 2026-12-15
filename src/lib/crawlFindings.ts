@@ -7,7 +7,9 @@
  * - **Links not seen** — drawn on the diagram between two devices this crawl
  *   reached, but neither reported them. Unplugged, or never there.
  * - **Unidentified links** — a trunk port that is up with no neighbour on it:
- *   something is connected that did not say what it is.
+ *   something is connected that did not say what it is. Not a port with one
+ *   host alone on it, and on a switch whose every port is a trunk only a
+ *   port with a crowd learned on it.
  * - **Loops** — links forming a cycle with no port on it blocked by spanning
  *   tree. A cycle that *is* broken by a blocked port is a redundant path, not a
  *   loop, and is reported as a blocked link instead.
@@ -200,9 +202,18 @@ export function crawlFindings(
   }
 
   // Up trunks with nothing identified on them: something is plugged in
-  // that did not say what it is. Only a device heard on the port identifies
-  // it. A default route that leaves by the port names an address somewhere
-  // beyond it, so the trunk is still reported, and the finding says so.
+  // that did not say what it is, most likely a switch nobody logged in to.
+  // Only a device heard on the port identifies it. A default route that
+  // leaves by the port names an address somewhere beyond it, so the trunk
+  // is still reported, and the finding says so.
+  //
+  // The device's own forwarding table is heard too. One address alone on
+  // the port is a host plugged into it: that is what is there, and it is
+  // listed with the device. Several are a crowd something is bridging, and
+  // the finding says how many. And where the device calls every port a
+  // trunk (a switch whose default port profile carries every VLAN does),
+  // the mode says nothing of the far end: such a port is reported only
+  // for a crowd.
   for (const d of reached.values()) {
     if (readInPart(d)) continue;
     const withNeighbour = new Set(cabledNeighbours(d).map((n) => bundleOf(d, port(n.localInterface))));
@@ -213,16 +224,27 @@ export function crawlFindings(
       if (!leavesBy.has(by)) leavesBy.set(by, n.addresses[0]?.ip || n.shortName || n.deviceId);
     }
     const modes = new Map((d.portVlans ?? []).map((p) => [port(p.port), p.mode]));
+    const everyPortATrunk = modes.size > 1 && [...modes.values()].every((m) => m === 'trunk');
+    /** How many addresses the forwarding table has on each port. */
+    const learned = new Map<string, number>();
+    for (const a of d.attached ?? []) {
+      if (placeOf(a, d) !== 'port') continue;
+      const on = bundleOf(d, port(a.port));
+      learned.set(on, Math.max(learned.get(on) ?? 0, a.portPopulation));
+    }
     for (const p of d.ports ?? []) {
       const name = port(p.port);
       if (p.status !== 'connected' || modes.get(name) !== 'trunk') continue;
       if (withNeighbour.has(name) || withNeighbour.has(bundleOf(d, name))) continue;
+      const addresses = learned.get(bundleOf(d, name)) ?? 0;
+      if (addresses === 1 || (everyPortATrunk && addresses < 2)) continue;
       const nextHop = leavesBy.get(name) ?? leavesBy.get(bundleOf(d, name));
       findings.push({
         kind: 'unidentified',
         severity: 'info',
         message:
           `${d.hostname} ${p.port} is an up trunk with no neighbour reporting on it.` +
+          (addresses > 1 ? ` ${t('crawl.finding.trunkCrowd', { count: addresses })}` : '') +
           (nextHop ? ` ${t('crawl.finding.trunkDefaultRoute', { address: nextHop })}` : ''),
         devices: [d.hostname],
       });

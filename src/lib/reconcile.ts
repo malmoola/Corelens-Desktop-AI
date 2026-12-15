@@ -25,6 +25,7 @@ import { t } from '../i18n';
 import { incompleteNote } from './incomplete';
 import { edgeSignature, identitiesOfNode, identity, type BuiltTopology } from './topology';
 import type { CrawledDevice } from './ipc';
+import { devicesWithACable, isCableLink } from './managedLine';
 import { namedBy } from './neighbourKinds';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
@@ -79,10 +80,6 @@ function linkWhat(l: Partial<LinkData>): string {
   if (l.relation === 'wayOut') return t('reconcile.link.wayOut');
   return t('reconcile.link.cable');
 }
-
-/** Whether a link is a cable: not a routed hop, a tunnel, a note's leader,
- *  or a line that only says who manages whom or which way is out. */
-const isCable = (l: Partial<LinkData> | undefined): boolean => !l?.layer3 && !l?.overlay && !l?.relation && l?.kind !== 'leader';
 
 const labelOf = (n: TopoNode | undefined) => String((n?.data as DeviceNodeData | undefined)?.label ?? 'a device');
 
@@ -290,14 +287,24 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
     }
   }
 
-  // A line that says one device manages another, where a cable between the
-  // two is known now: on the page, or added by this crawl. The cable says
-  // more, and both together would join the pair twice. Offered, unticked.
+  // A line that says one device manages another, where a cable reaches
+  // the managed device now: on the page, or added by this crawl. The cable
+  // shows how the device joins the network, and the line would join it a
+  // second time. The line is drawn from the controller to the managed
+  // device; a cable between the two counts whichever way it is drawn.
+  // Offered, unticked.
   {
     const pairOf = (e: TopoEdge) => [e.source, e.target].sort().join('|');
-    const cabled = new Set([...page.edges, ...topo.edges].filter((e) => isCable(e.data as LinkData | undefined)).map(pairOf));
+    const all = [...page.edges, ...topo.edges];
+    const hangsOff = (id: string) => {
+      const n = newById.get(id) ?? byId.get(id);
+      return n?.type === 'device' && ((n.data as DeviceNodeData).tags ?? []).includes('attached');
+    };
+    const cabled = devicesWithACable(all, hangsOff);
+    const cabledPairs = new Set(all.filter((e) => isCableLink(e.data as LinkData | undefined)).map(pairOf));
     for (const e of page.edges) {
-      if ((e.data as LinkData | undefined)?.relation !== 'managed' || !cabled.has(pairOf(e))) continue;
+      if ((e.data as LinkData | undefined)?.relation !== 'managed') continue;
+      if (!cabled.has(e.target) && !cabledPairs.has(pairOf(e))) continue;
       changes.push({
         id: `remove-link:${e.id}`,
         kind: 'removed',
