@@ -1841,6 +1841,80 @@ fn an_address_under_a_next_hop_s_mac_is_no_host() {
 /// collected. The review screen gets it as a crawl gives it: a neighbour
 /// found by the default route, and among what was not visited.
 #[test]
+fn a_way_out_another_device_hears_is_still_the_firewalls_way_out() {
+    let fw = firewall(
+        None,
+        vec![(
+            "route",
+            vec![row(
+                "get_router_info_routing_table_all",
+                &[
+                    ("prefix", "0.0.0.0/0"),
+                    ("next_hop", "203.0.113.1"),
+                    ("interface", "wan1"),
+                    ("proto", "S"),
+                ],
+            )],
+        )],
+    );
+    // A switch between the provider's router and the firewall hears the
+    // router over LLDP, with its address.
+    let sw = switch(
+        vec![row(
+            "swctrl_lldp_show",
+            &[
+                ("local_if", "Port 1"),
+                ("proto", "lldp"),
+                ("rem_sysname", "PROVIDER-CPE"),
+                ("rem_mgmt_ip", "203.0.113.1"),
+                ("rem_chassis_id", "02:00:00:00:99:01"),
+                ("rem_port_id", "ge-0/0/0"),
+            ],
+        )],
+        vec![],
+    );
+    let g = build_in_every_order(vec![fw, sw]);
+    // The firewall's default route is drawn whoever else hears the router,
+    // as a crawl draws it.
+    let ways: Vec<&Link> = g
+        .links
+        .iter()
+        .filter(|l| l.kind == LinkKind::DefaultRoute)
+        .collect();
+    assert_eq!(ways.len(), 1, "{:#?}", g.links);
+    assert_eq!(
+        port_towards(&g, "FW-A", &g.node(&ways[0].b.node).unwrap().name).as_deref(),
+        Some("wan1")
+    );
+}
+
+#[test]
+fn a_default_route_of_a_vrf_is_no_way_out() {
+    let fw = firewall(
+        None,
+        vec![(
+            "route",
+            vec![row(
+                "get_router_info_routing_table_all",
+                &[
+                    ("prefix", "0.0.0.0/0"),
+                    ("next_hop", "198.51.100.1"),
+                    ("interface", "wan1"),
+                    ("vrf", "INTERNET"),
+                    ("proto", "S"),
+                ],
+            )],
+        )],
+    );
+    let g = build_in_every_order(vec![fw]);
+    assert!(
+        g.nodes.iter().all(|n| n.kind != NodeKind::WayOut),
+        "{:#?}",
+        g.nodes
+    );
+}
+
+#[test]
 fn a_public_default_next_hop_is_the_way_out() {
     use corelens_discover::types::{DeviceClass, Protocol};
     let arp = |ip: &str, mac: &str, iface: &str| {

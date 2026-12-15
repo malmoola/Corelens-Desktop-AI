@@ -10,8 +10,10 @@
 //! The same rule a crawl draws its ways out by, so the two agree: a next
 //! hop a collected device owns is that device, and one a neighbour is
 //! already known at, by its address or by the MAC an ARP table has for
-//! it, is that neighbour; neither is drawn again. The IPv4 default route
-//! only, of every routing table the device has.
+//! it, is that neighbour: a device the run collected is never drawn again,
+//! and a neighbour this device is already linked to is left as it is; one
+//! only another device heard is linked to with the default route. The IPv4
+//! default route of the global routing table only, as a crawl reads it.
 
 use std::collections::BTreeSet;
 
@@ -44,7 +46,7 @@ pub fn ways_out(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) 
             .rows("route")
             .iter()
             .filter_map(|r| Some((crate::identity::route_of(r)?, r.command.clone())))
-            .filter(|(r, _)| r.prefix == "0.0.0.0/0")
+            .filter(|(r, _)| r.prefix == "0.0.0.0/0" && r.vrf.is_none())
             .collect();
         let mut seen_hops: BTreeSet<String> = BTreeSet::new();
         for (route, command) in &defaults {
@@ -54,17 +56,32 @@ pub fn ways_out(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) 
                     continue;
                 }
                 let macs = macs_at(hop);
-                // A device of the run, or a neighbour one of its rows
-                // already drew, at this address or under its MAC.
+                // What the graph already has at this address or under its
+                // MAC, the ways out drawn so far apart.
                 let is_a_way_out =
                     |id: &String| graph.node(id).is_some_and(|n| n.kind == NodeKind::WayOut);
-                let known = ids.by_ip(hop).filter(|id| !is_a_way_out(id)).is_some()
-                    || macs
-                        .iter()
-                        .filter_map(|m| ids.by_mac(m))
-                        .any(|id| !is_a_way_out(id));
-                if known {
-                    continue;
+                let already: Option<String> = ids
+                    .by_ip(hop)
+                    .filter(|id| !is_a_way_out(id))
+                    .or_else(|| {
+                        macs.iter()
+                            .filter_map(|m| ids.by_mac(m))
+                            .find(|id| !is_a_way_out(id))
+                    })
+                    .cloned();
+                // A device of the run is that device; a neighbour this
+                // device is linked to already is drawn by that link.
+                if let Some(other) = &already {
+                    let collected = graph
+                        .node(other)
+                        .is_some_and(|n| n.kind == NodeKind::Collected);
+                    let linked = graph.links.iter().any(|l| {
+                        (l.a.node == from && &l.b.node == other)
+                            || (&l.a.node == other && l.b.node == from)
+                    });
+                    if collected || linked || other == &from {
+                        continue;
+                    }
                 }
                 // Where the device itself has the address: its ARP entry.
                 let entry = d
@@ -84,7 +101,9 @@ pub fn ways_out(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) 
                             .and_then(|(r, _)| r.interface.clone())
                     })
                     .map(|i| ports.spelled(&from, &i));
-                let id = format!("w-{hop}");
+                // A neighbour only another device heard is the router the
+                // default route leaves for: linked to, not drawn again.
+                let id = already.clone().unwrap_or_else(|| format!("w-{hop}"));
                 // A virtual router's MAC is whichever router is active,
                 // and a MAC another node has is that node's.
                 let own_macs: BTreeSet<String> = macs
@@ -93,6 +112,7 @@ pub fn ways_out(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) 
                     .cloned()
                     .collect();
                 match graph.nodes.iter_mut().find(|n| n.id == id) {
+                    Some(_) if already.is_some() => {}
                     Some(n) => {
                         n.macs.extend(own_macs);
                         let known = n.clone();
