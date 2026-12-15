@@ -177,6 +177,9 @@ pub const TABLES: &[(&str, &[&str])] = &[
             "services",
             "action",
             "enabled",
+            // A policy's own source NAT and the address pool it takes from.
+            "nat",
+            "pool",
         ],
     ),
     // Where a policy applies, and the objects rules name.
@@ -1699,6 +1702,47 @@ mod tests {
             list_log(&c, "run-1", None).unwrap()[1].shadow.as_deref(),
             Some("mismatch")
         );
+    }
+
+    /// Every column the normaliser can give a row of any table is a column
+    /// the store keeps. `write_row` writes the columns the store lists and
+    /// no others, so one named on one side only is lost between the
+    /// collection and whatever reads the run, with nothing to show for it.
+    #[test]
+    fn every_column_a_row_can_be_given_is_kept() {
+        // A column left out on purpose is named here, with the reason.
+        // There is none: a value with no column travels in `extra`.
+        const NOT_STORED: &[(&str, &str)] = &[];
+        // Tables a command may feed that the normaliser gives no row of:
+        // a configuration is kept as the reply it came in, and a path
+        // probe is read by the live checks, never from the store.
+        const NO_ROWS: &[&str] = &["raw_config", "path_probe"];
+        let mut lost = Vec::new();
+        for table in corelens_catalog::schema::TABLES {
+            let named = corelens_collect::tables::columns(table);
+            if NO_ROWS.contains(table) {
+                assert!(named.is_empty(), "{table} has columns: {named:?}");
+                continue;
+            }
+            assert!(!named.is_empty(), "{table} has no columns");
+            let stored = TABLES
+                .iter()
+                .find(|(t, _)| t == table)
+                .map(|(_, columns)| *columns)
+                .unwrap_or(&[]);
+            for column in named {
+                if !stored.contains(&column) && !NOT_STORED.contains(&(*table, column)) {
+                    lost.push(format!("{table}.{column}"));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "named and not stored: {lost:?}");
+        for (table, column) in NOT_STORED {
+            assert!(
+                corelens_collect::tables::columns(table).contains(column),
+                "{table}.{column} is no column any more"
+            );
+        }
     }
 
     /// Every column the normaliser gives an access point's row is stored

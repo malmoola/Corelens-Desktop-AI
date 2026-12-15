@@ -18,6 +18,13 @@ pub struct Normalised {
     pub extra: Map<String, Value>,
 }
 
+/// Every column a row of a table can be given: what a store has to keep
+/// for nothing to be lost between a collection and what reads it. A source
+/// name that is no column's is carried in the row's `extra` instead.
+pub fn columns(table: &str) -> Vec<&'static str> {
+    synonyms(table).iter().map(|(column, _)| *column).collect()
+}
+
 /// Each table's columns and the source names that mean them, in order of preference.
 fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
     match table {
