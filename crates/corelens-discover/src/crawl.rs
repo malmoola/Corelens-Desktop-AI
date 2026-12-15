@@ -2590,13 +2590,38 @@ async fn visit(
     let hostname = identity.hostname.clone().unwrap_or(prompt_name);
     // A UniFi switch, read with its own commands: what it reports to its
     // controller is already in hand from the identity, and it is asked
-    // only for its neighbours' names and its MAC table besides. A
+    // only for its neighbours' names and its MAC table besides, and for
+    // its ports' names and VLANs where the run wants those. A
     // neighbour's name is in one reply and its address in the other.
     let unifi = if dialect.family() == crate::dialect::Family::Unifi {
         let dump = identity_answers.first().map(String::as_str).unwrap_or("");
         let names = device.run(crate::unifi::LLDP).await.unwrap_or_default();
         let macs = device.run(crate::unifi::MACS).await.unwrap_or_default();
+        // The port list goes with the VLANs, as on every other family;
+        // the spanning tree is in the reply already read.
+        let config = if options.details.vlans {
+            Some(device.run(crate::unifi::CONFIG).await.unwrap_or_default())
+        } else {
+            None
+        };
         Some(UnifiFacts {
+            ports: config
+                .as_deref()
+                .map(|c| crate::unifi::ports(dump, c))
+                .unwrap_or_default(),
+            port_vlans: config
+                .as_deref()
+                .map(crate::unifi::port_vlans)
+                .unwrap_or_default(),
+            vlans: config
+                .as_deref()
+                .map(crate::unifi::vlans)
+                .unwrap_or_default(),
+            spanning_tree: if options.details.spanning_tree {
+                crate::unifi::spanning_tree(dump)
+            } else {
+                Vec::new()
+            },
             identity: crate::unifi::identity(&version, dump),
             addresses: crate::unifi::addresses(&version, dump, address),
             neighbors: crate::unifi::neighbours(dump, &names),
@@ -2920,6 +2945,10 @@ async fn visit(
         if details.uptime_seconds.is_none() {
             details.uptime_seconds = u.identity.uptime_seconds;
         }
+        details.ports = u.ports.clone();
+        details.port_vlans = u.port_vlans.clone();
+        details.vlans = u.vlans.clone();
+        details.spanning_tree = u.spanning_tree.clone();
     }
     if let Some(f) = &forti {
         arp.extend(f.arp.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -3837,7 +3866,8 @@ async fn read_details(
         return details;
     }
     // A UniFi switch's shell has none of the commands below, in any
-    // spelling: what `crawl::visit` reads of it is all it is asked.
+    // spelling: what `crawl::visit` reads of it, its ports, VLANs and
+    // spanning tree included, is all it is asked.
     if platform.family() == crate::dialect::Family::Unifi {
         return details;
     }
@@ -4001,9 +4031,13 @@ async fn read_details(
 }
 
 /// What a UniFi switch's own commands said: the two replies that hold its
-/// neighbours read together, its MAC table, and the address it saw each
-/// MAC use.
+/// neighbours read together, its MAC table, the address it saw each MAC
+/// use, and its ports, VLANs and spanning tree where the run asked.
 struct UnifiFacts {
+    ports: Vec<crate::vlans::PortStatus>,
+    port_vlans: Vec<crate::vlans::PortVlans>,
+    vlans: Vec<crate::vlans::Vlan>,
+    spanning_tree: Vec<crate::stp::StpInstance>,
     identity: crate::unifi::Identity,
     addresses: Vec<DeviceAddress>,
     neighbors: Vec<Neighbor>,

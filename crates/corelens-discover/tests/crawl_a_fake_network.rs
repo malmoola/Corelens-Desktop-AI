@@ -930,6 +930,49 @@ port vlan mac-address       ip-address      hostname          uptime     age wir
 Total number of entries: 6
 "
         .into(),
+        // What `grep` prints of the configuration the controller pushed:
+        // the VLANs first, then each port's lines with its own VLAN modes.
+        "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg" => "\
+switch.vlan.1.id=1
+switch.vlan.1.mode=untagged
+switch.vlan.1.status=enabled
+switch.vlan.2.id=14
+switch.vlan.2.mode=tagged
+switch.vlan.2.status=enabled
+switch.vlan.3.id=30
+switch.vlan.3.mode=tagged
+switch.vlan.3.status=enabled
+switch.port.1.name=Front desk
+switch.port.1.lldpmed.opmode=enabled
+switch.port.1.lldpmed.topology_notify=disabled
+switch.port.1.stp.port_mode=enabled
+switch.port.1.stp.edge=auto
+switch.port.1.stp.bpdu_guard=disabled
+switch.port.1.keepalive=disabled
+switch.port.1.eee=disabled
+switch.port.1.opmode=switch
+switch.port.1.poe=shutdown
+switch.port.1.pvid=30
+switch.port.1.port-security=disabled
+switch.vlan.1.port.1.mode=tagged
+switch.vlan.2.port.1.mode=tagged
+switch.vlan.3.port.1.mode=untagged
+switch.port.2.name=Port 2
+switch.port.2.lldpmed.opmode=enabled
+switch.port.2.opmode=switch
+switch.port.2.poe=auto
+switch.port.2.port-security=disabled
+switch.port.4.name=To distribution
+switch.port.4.lldpmed.opmode=enabled
+switch.port.4.opmode=switch
+switch.port.4.poe=auto
+switch.port.4.port-security=disabled
+switch.port.8.name=Port 8
+switch.port.8.lldpmed.opmode=enabled
+switch.port.8.opmode=switch
+switch.port.8.port-security=disabled
+"
+        .into(),
         _ => busybox_refusal(command),
     }
 }
@@ -999,6 +1042,31 @@ const UNIFI_DUMP: &str = r#"{
                         "port_idx": 1,
                         "speed": 100,
                         "stp_pathcost": 200000,
+                        "stp_role": "designated",
+                        "stp_state": "forwarding",
+                        "up": true
+                },
+                {
+                        "enable": true,
+                        "full_duplex": false,
+                        "is_uplink": false,
+                        "media": "GE",
+                        "port_idx": 2,
+                        "speed": 0,
+                        "stp_pathcost": 20000,
+                        "stp_role": "disabled",
+                        "stp_state": "disabled",
+                        "up": false
+                },
+                {
+                        "enable": true,
+                        "full_duplex": true,
+                        "is_uplink": false,
+                        "media": "GE",
+                        "port_idx": 4,
+                        "speed": 1000,
+                        "stp_bridge_id": "02:5e:00:20:00:80",
+                        "stp_pathcost": 20000,
                         "stp_role": "designated",
                         "stp_state": "forwarding",
                         "up": true
@@ -2444,6 +2512,151 @@ async fn a_unifi_switch_in_its_busybox_shell_is_identified_and_read() {
             "the one question that found a shell: {asked:?}"
         );
     }
+}
+
+/// A crawl of a UniFi switch read its neighbours and its MAC table and
+/// none of its ports: no port list, no VLANs and no spanning tree, all of
+/// which the switch states in the reply already read and in the port and
+/// VLAN lines of its configuration. They are read into the same lists a
+/// Cisco switch's are, the configuration only when the run wants VLANs.
+#[tokio::test]
+async fn a_unifi_switch_s_ports_vlans_and_spanning_tree_are_read() {
+    let prompt = "LAB-USW-US.7.6.11";
+    let config = "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg";
+    let crawl_it = |details: corelens_discover::crawl::DetailOptions| async move {
+        let net = Network::on(&["127.0.0.2"], &[]).await;
+        let port = net.port;
+        net.start(
+            "127.0.0.2",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Unifi,
+                hostname: prompt.into(),
+                cdp: String::new(),
+                lldp: String::new(),
+                loopback: String::new(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let (tx, _rx) = mpsc::channel(256);
+        let result = crawl(
+            "127.0.0.2",
+            creds(),
+            CrawlOptions {
+                details,
+                ..options(port)
+            },
+            store,
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        (result.devices[0].details.clone(), asked_of(port, prompt))
+    };
+
+    let (d, asked) = crawl_it(Default::default()).await;
+    assert_eq!(
+        d.ports
+            .iter()
+            .map(|p| (
+                p.port.as_str(),
+                p.description.as_str(),
+                p.status.as_str(),
+                p.vlan.as_str(),
+                p.duplex.as_str(),
+                p.speed.as_str(),
+                p.media.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "Port 1",
+                "Front desk",
+                "connected",
+                "trunk",
+                "half",
+                "100",
+                "GE"
+            ),
+            // Its own number is no name, and a port that is down has no speed.
+            ("Port 2", "", "notconnect", "trunk", "", "", "GE"),
+            (
+                "Port 4",
+                "To distribution",
+                "connected",
+                "trunk",
+                "full",
+                "1000",
+                "GE"
+            ),
+            ("Port 8", "", "connected", "trunk", "full", "1000", "GE"),
+        ]
+    );
+    assert_eq!(
+        d.port_vlans
+            .iter()
+            .map(|p| (
+                p.port.as_str(),
+                p.mode.as_str(),
+                p.vlan,
+                p.trunk_vlans.as_slice()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("Port 1", "trunk", Some(30), &[1u16, 14, 30][..]),
+            ("Port 2", "trunk", Some(1), &[1, 14, 30][..]),
+            ("Port 4", "trunk", Some(1), &[1, 14, 30][..]),
+            ("Port 8", "trunk", Some(1), &[1, 14, 30][..]),
+        ]
+    );
+    assert_eq!(
+        d.vlans.iter().map(|v| v.id).collect::<Vec<_>>(),
+        [1, 14, 30]
+    );
+    assert_eq!(d.spanning_tree.len(), 1, "{:?}", d.spanning_tree);
+    let tree = &d.spanning_tree[0];
+    assert!(tree.is_root, "the root's MAC is its own: {tree:?}");
+    assert_eq!(tree.root_bridge.as_deref(), Some("02:5e:00:00:10:a8"));
+    assert_eq!(tree.bridge_address.as_deref(), Some("02:5e:00:00:10:a8"));
+    assert_eq!(tree.root_priority, Some(32768));
+    assert_eq!(tree.root_port, None);
+    assert_eq!(
+        tree.ports
+            .iter()
+            .map(|p| (p.port.as_str(), p.role.as_str(), p.state.as_str(), p.cost))
+            .collect::<Vec<_>>(),
+        [
+            ("Port 1", "Desg", "FWD", Some(200_000)),
+            ("Port 4", "Desg", "FWD", Some(20_000)),
+            ("Port 8", "Desg", "FWD", Some(20_000)),
+        ],
+        "a port with no link takes no part and is no blocked port"
+    );
+    assert!(!tree.ports.iter().any(|p| p.is_blocked()));
+    assert_eq!(
+        asked.iter().filter(|a| *a == config).count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|a| a.starts_with("swctrl poe")),
+        "nothing is kept of a port's power, so it is not asked: {asked:?}"
+    );
+
+    // A run that wants neither is asked for neither.
+    let (d, asked) = crawl_it(corelens_discover::crawl::DetailOptions {
+        vlans: false,
+        spanning_tree: false,
+        ..Default::default()
+    })
+    .await;
+    assert!(d.ports.is_empty() && d.port_vlans.is_empty() && d.vlans.is_empty());
+    assert!(d.spanning_tree.is_empty());
+    assert!(!asked.iter().any(|a| a == config), "{asked:?}");
 }
 
 /// A device that refuses every version spelling has said nothing about
