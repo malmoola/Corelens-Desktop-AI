@@ -14,6 +14,14 @@ use corelens_catalog::{verdict, Verdict};
 mod fake_switch;
 use fake_switch::{dev_sidecar, start_moving_on, start_tapped};
 
+/// The harness's own source, so that its unit tests (how replies are
+/// compared, what is never sent twice) run here. The example itself stays
+/// an ordinary example: built as a program beside the tests, which is
+/// what `harness()` starts.
+#[allow(dead_code)]
+#[path = "../examples/compare_engines.rs"]
+mod harness_source;
+
 /// The harness as built beside this test: in the profile's `examples/`,
 /// above the test binary however deep Cargo put it.
 fn harness() -> PathBuf {
