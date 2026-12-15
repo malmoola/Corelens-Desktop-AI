@@ -203,8 +203,11 @@ describe('renderDiagramSvg', () => {
   });
 
   it('gives two links between the same pair their own points and keeps them apart', () => {
-    const twin = (id: string): TopoEdge => ({ ...link, id, data: { ...link.data, pathType: 'straight' } }) as TopoEdge;
-    const svg = render([device('n1', 0, 0), device('n2', 0, 400)], [twin('a'), twin('b')]);
+    // Two cables, each on ports of its own: the same ports twice would be
+    // one cable written twice, which is drawn as one line.
+    const twin = (id: string, port: number): TopoEdge =>
+      ({ ...link, id, data: { ...link.data, pathType: 'straight', sourcePortLabel: `Gi1/0/${port}`, targetPortLabel: `Gi0/${port}` } }) as TopoEdge;
+    const svg = render([device('n1', 0, 0), device('n2', 0, 400)], [twin('a', 1), twin('b', 2)]);
     // Side by side on the facing sides, six either way of the middle — and
     // parallel, so they never touch.
     expect(svg).toContain('M82,96L82,400');

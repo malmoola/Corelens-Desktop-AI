@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { crossing, jumpPass, jumpsFor, runComparisons, shouldHop, straightRuns, withJumps } from './lineJumps';
+import { MAX_HOPS_PER_LINK, MAX_HOPS_PER_PAGE, crossing, jumpPass, jumpsFor, overPageLimit, runComparisons, shouldHop, straightRuns, withJumps } from './lineJumps';
 
 describe('straightRuns', () => {
   it('reads the straight parts of a path', () => {
@@ -278,5 +278,94 @@ describe('the hops of every link at once', () => {
   it('ignores a path it cannot read instead of stopping on it', () => {
     const paths = new Map([['a', 'M0,50L200,50'], ['b', 'M100,0L100,100'], ['bad', 'M0,0LInfinity,NaN'], ['empty', '']]);
     expect(whole(paths).jumpsOf('a')).toEqual([{ x: 100, y: 50 }]);
+  });
+});
+
+describe('lines that lie along one another', () => {
+  const whole = (paths: Iterable<[string, string]>) => {
+    const pass = jumpPass(paths);
+    pass.step(Infinity);
+    return pass;
+  };
+
+  it('are not a crossing: two runs a fraction of a degree apart do not hop', () => {
+    // Two long runs, one a tenth of a pixel across the other from end to
+    // end: one line to the eye, which pass through each other at 500.
+    expect(crossing({ x: 0, y: 0, x2: 1000, y2: 0 }, { x: 100, y: 0.05, x2: 900, y2: -0.05 })).toBeNull();
+    const pass = whole([['a', 'M0,0L1000,0'], ['b', 'M100,0.05L900,-0.05']]);
+    expect(pass.jumpsOf('a')).toEqual([]);
+    expect(pass.jumpsOf('b')).toEqual([]);
+    // Two curves between the same two places, their ends a hair apart.
+    const curves = whole([
+      ['c1', 'M0,0 C0,120 600,280 600,400'],
+      ['c2', 'M0.3,0 C0.3,120 599.7,280 599.7,400'],
+    ]);
+    expect(curves.jumpsOf('c1')).toEqual([]);
+    expect(curves.jumpsOf('c2')).toEqual([]);
+  });
+
+  it('while a crossing at a few degrees still hops', () => {
+    const at = crossing({ x: 0, y: 0, x2: 1000, y2: 0 }, { x: 100, y: 20, x2: 900, y2: -20 });
+    expect(at).not.toBeNull();
+    expect(at!.x).toBeCloseTo(500, 6);
+  });
+
+  it('searches links drawn along one path as one link, and hops over them once', () => {
+    // A cable across and a cable down, each written into the page twenty
+    // times over.
+    const paths: [string, string][] = [];
+    for (let i = 0; i < 20; i++) paths.push([`across-${String(i).padStart(2, '0')}`, 'M0,100L400,100'], [`down-${String(i).padStart(2, '0')}`, 'M200,0L200,300']);
+    const before = runComparisons();
+    const pass = whole(paths);
+    // One pair of runs compared, not four hundred.
+    expect(runComparisons() - before).toBe(1);
+    for (let i = 0; i < 20; i++) {
+      expect(pass.jumpsOf(`across-${String(i).padStart(2, '0')}`)).toEqual([{ x: 200, y: 100 }]);
+      expect(pass.jumpsOf(`down-${String(i).padStart(2, '0')}`)).toEqual([]);
+    }
+    // And between two copies both sloping, which of the two hops does not
+    // go by which copy is asked: every copy of one link hops, none of the other.
+    const sloping: [string, string][] = [['z-1', 'M0,0L400,300'], ['a-1', 'M0,300L400,0'], ['a-2', 'M0,300L400,0'], ['z-2', 'M0,0L400,300']];
+    const slope = whole(sloping);
+    expect(slope.jumpsOf('z-1')).toEqual(slope.jumpsOf('z-2'));
+    expect(slope.jumpsOf('a-1')).toEqual(slope.jumpsOf('a-2'));
+    expect(slope.jumpsOf('z-1').length + slope.jumpsOf('a-1').length).toBe(1);
+  });
+});
+
+describe('how many hops are drawn', () => {
+  it('stops at the most one link is drawn with, and says that it did', () => {
+    // One link across, and half as many again links down as it may hop over.
+    const count = Math.round(MAX_HOPS_PER_LINK * 1.5);
+    const paths: [string, string][] = [['across', `M-400,100L${count * 12 + 500},100`]];
+    for (let i = 0; i < count; i++) paths.push([`down-${i}`, `M${50 + i * 12},0L${50 + i * 12},300`]);
+    const pass = jumpPass(paths);
+    pass.step(Infinity);
+    expect(pass.cut).toBe(false);
+    expect(pass.jumpsOf('down-3')).toEqual([]);
+    expect(pass.cut).toBe(false);
+    expect(pass.jumpsOf('across')).toHaveLength(MAX_HOPS_PER_LINK);
+    expect(pass.cut).toBe(true);
+  });
+
+  it('leaves a link with as many as it may have alone', () => {
+    const paths: [string, string][] = [['across', `M-400,100L${MAX_HOPS_PER_LINK * 12 + 500},100`]];
+    for (let i = 0; i < MAX_HOPS_PER_LINK; i++) paths.push([`down-${i}`, `M${50 + i * 12},0L${50 + i * 12},300`]);
+    const pass = jumpPass(paths);
+    pass.step(Infinity);
+    expect(pass.jumpsOf('across')).toHaveLength(MAX_HOPS_PER_LINK);
+    expect(pass.cut).toBe(false);
+  });
+
+  it('keeps every hop of a page that is within its limit', () => {
+    expect(overPageLimit([['a', 100], ['b', MAX_HOPS_PER_PAGE - 100], ['c', 0]]).size).toBe(0);
+  });
+
+  it('past the page limit, the links with the fewest crossings keep their hops', () => {
+    const plain = overPageLimit([['busy', 60], ['quiet', 2], ['none', 0], ['middling', 30], ['busier', 61]], 95);
+    // 2 + 30 + 60 fit; the next does not, and nothing after it is taken.
+    expect([...plain]).toEqual(['busier']);
+    expect([...overPageLimit([['x', 50], ['y', 50], ['z', 50]], 100)]).toEqual(['z']);
+    expect([...overPageLimit([['x', 80], ['y', 30], ['z', 80]], 100)]).toEqual(['x', 'z']);
   });
 });

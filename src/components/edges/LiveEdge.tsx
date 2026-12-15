@@ -47,6 +47,7 @@ import {
   jumpPointsOf,
   rankOf,
   registerPath,
+  subscribeHopLimit,
   subscribeJumps,
   subscribePaths,
 } from './pathRegistry';
@@ -327,13 +328,17 @@ function LiveEdgeInner(props: EdgeProps) {
   const fold = (props.data as { fold?: { count: number; members: string[] } } | undefined)?.fold;
   const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
   const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
+  // The links that are this same cable written again: drawn as this line.
+  const laid = useLinkLayout(id);
+  const same = fold ? undefined : laid?.same;
+  const sameMembers = useMemo(() => (same ? [id, ...same] : undefined), [id, same]);
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
     sourceCrowded, targetCrowded, picked, fills, live,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
-    ...(fold ? { members: fold.members } : {}),
+    ...(fold ? { members: fold.members } : sameMembers ? { members: sameMembers } : {}),
   })));
 
   // Where each end meets its device is the page's decision, not this link's:
@@ -360,7 +365,6 @@ function LiveEdgeInner(props: EdgeProps) {
   // layout, which follows a device mid-drag; reading the drag here as well
   // re-rendered a moving link twice a frame.
 
-  const laid = useLinkLayout(id);
   // While an end is actively being dragged (see dragAnchorEnd below), it
   // follows the cursor — sliding round the ring of the device it is over —
   // and the document learns where it landed once, on release.
@@ -1055,6 +1059,17 @@ function LiveEdgeInner(props: EdgeProps) {
             {t('link.fold', { count: fold.count })}
           </button>
         )}
+        {sameMembers && (
+          <span
+            className="cv-link-fold is-same nodrag nopan"
+            data-edge={id}
+            data-status={status}
+            title={t('link.same.hint', { count: sameMembers.length })}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY + (data.label ? 16 : 0)}px)` }}
+          >
+            {t('link.fold', { count: sameMembers.length })}
+          </span>
+        )}
         {foldOpen && (
           <button
             type="button"
@@ -1349,4 +1364,26 @@ export function EdgeMarkerDefs() {
   );
 }
 
-export const LiveEdge = memo(LiveEdgeInner);
+/**
+ * A link that is the same cable as an earlier one on the page is not drawn:
+ * that one's line stands for both, with a count beside it. The link itself
+ * is kept as it was, in the project and in every list of links.
+ */
+function LiveEdgeOrSame(props: EdgeProps) {
+  const laid = useLinkLayout(props.id);
+  const fold = (props.data as { fold?: unknown } | undefined)?.fold;
+  if (laid?.under && fold === undefined) return null;
+  return <LiveEdgeInner {...props} />;
+}
+
+export const LiveEdge = memo(LiveEdgeOrSame);
+
+// Said in the status line when a page first has more crossings than are
+// drawn with hops; the register says it once for a page. After what the
+// line already says: it comes a moment after a layout, whose own line says
+// how to undo it.
+subscribeHopLimit(() => {
+  const { statusMessage, setStatusMessage } = useStore.getState();
+  const said = t('canvas.hopsLimited');
+  setStatusMessage(statusMessage && !statusMessage.includes(said) ? `${statusMessage} ${said}` : said);
+});

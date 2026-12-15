@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { forceLayout, orthogonalLayout, radialLayout, type LayoutEdge, type LayoutNode, type Positions } from './autoLayout';
+import { arrangementMark, forceLayout, orthogonalLayout, radialLayout, type LayoutEdge, type LayoutNode, type Positions } from './autoLayout';
 
 const node = (id: string, x = 0, y = 0, locked = false): LayoutNode => ({ id, x, y, width: 76, height: 76, locked });
 const link = (source: string, target: string): LayoutEdge => ({ source, target });
@@ -53,6 +53,105 @@ describe('radial layout', () => {
       const diff = Math.abs(((angle(`host${i}`) - angle(`acc${i}`) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
       expect(diff, `host${i}`).toBeLessThan(0.6);
     }
+  });
+});
+
+describe('radial layout of a crowded level', () => {
+  /** One switch with `count` devices on it, as placed on a lattice. */
+  const hub = (count: number) => {
+    const nodes = [node('hub', 0, 0)];
+    const edges: LayoutEdge[] = [];
+    for (let i = 0; i < count; i++) {
+      nodes.push(node(`leaf${String(i).padStart(3, '0')}`, (i % 20) * 200, 200 + Math.floor(i / 20) * 200));
+      edges.push(link('hub', `leaf${String(i).padStart(3, '0')}`));
+    }
+    return { nodes, edges };
+  };
+  const span = (p: Positions) => {
+    const xs = [...p.values()].map((v) => v.x);
+    const ys = [...p.values()].map((v) => v.y);
+    return { w: Math.max(...xs) - Math.min(...xs) + 76, h: Math.max(...ys) - Math.min(...ys) + 76 };
+  };
+  const radii = (p: Positions) => {
+    const c = centreOf(p, 'hub');
+    return [...p.keys()].filter((id) => id !== 'hub').map((id) => Math.round(Math.hypot(centreOf(p, id).x - c.x, centreOf(p, id).y - c.y)));
+  };
+
+  it('keeps as many devices as a ring holds on one ring, as it always has', () => {
+    for (const count of [6, 20, 64]) {
+      const { nodes, edges } = hub(count);
+      const p = radialLayout(nodes, edges, 180);
+      const r = radii(p);
+      const want = Math.max(180, (count * 180) / (2 * Math.PI));
+      // To the pixel a device is placed on.
+      for (const one of r) expect(Math.abs(one - want), `${count} devices`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('sets five hundred devices on one switch out on rings inside one another, not on one ring 28,000 px across', () => {
+    const { nodes, edges } = hub(500);
+    const p = radialLayout(nodes, edges, 180);
+    const { w, h } = span(p);
+    // Room for five hundred devices 180 px apart is a disc some 4,000 px
+    // across; one ring of them was 28,700.
+    expect(w, 'width').toBeLessThan(5500);
+    expect(h, 'height').toBeLessThan(5500);
+    expect(Math.max(w, h) / Math.min(w, h)).toBeLessThan(1.1);
+    expect(noOverlaps(p)).toBe(true);
+    // Rings a step apart, none holding more than fit round it a spacing apart.
+    const byRing = new Map<number, number>();
+    for (const r of radii(p)) {
+      const ring = Math.round(r / 180);
+      expect(Math.abs(r - ring * 180)).toBeLessThanOrEqual(1);
+      byRing.set(ring, (byRing.get(ring) ?? 0) + 1);
+    }
+    expect(byRing.size).toBeGreaterThan(5);
+    for (const [ring, held] of byRing) expect(held, `ring ${ring}`).toBeLessThanOrEqual(Math.floor(2 * Math.PI * ring));
+  });
+
+  it('keeps what hangs off one device in one sector of the band', () => {
+    // Four switches round a core, each with a hundred hosts.
+    const nodes = [node('core', 0, 0)];
+    const edges: LayoutEdge[] = [];
+    for (let s = 0; s < 4; s++) {
+      nodes.push(node(`sw${s}`, s * 300, 200));
+      edges.push(link('core', `sw${s}`));
+      for (let i = 0; i < 100; i++) {
+        nodes.push(node(`h${s}-${String(i).padStart(3, '0')}`, i * 10, 400 + s * 100));
+        edges.push(link(`sw${s}`, `h${s}-${String(i).padStart(3, '0')}`));
+      }
+    }
+    const p = radialLayout(nodes, edges, 180);
+    expect(noOverlaps(p)).toBe(true);
+    expect(span(p).w).toBeLessThan(5500);
+    const c = centreOf(p, 'core');
+    const angle = (id: string) => Math.atan2(centreOf(p, id).y - c.y, centreOf(p, id).x - c.x);
+    const turn = (a: number, b: number) => Math.abs(((a - b + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+    for (let s = 0; s < 4; s++) {
+      // Every host of a switch within the quarter turn its switch is in the
+      // middle of, give or take a place on the innermost ring, which holds
+      // few devices a long way round from each other.
+      const own = angle(`sw${s}`);
+      for (let i = 0; i < 100; i++) expect(turn(angle(`h${s}-${String(i).padStart(3, '0')}`), own), `h${s}-${i}`).toBeLessThan(Math.PI / 4 + 0.3);
+    }
+  });
+});
+
+describe('the mark of an arrangement', () => {
+  it('is the same for the same devices, places and links, however the links are written', () => {
+    const { nodes, edges } = star();
+    const turned = [...edges].reverse().map((e) => link(e.target, e.source));
+    expect(arrangementMark(nodes, edges)).toBe(arrangementMark(nodes, turned));
+  });
+
+  it('changes when a device moves, is locked, is added or loses a link', () => {
+    const { nodes, edges } = star();
+    const mark = arrangementMark(nodes, edges);
+    expect(arrangementMark(nodes.map((n) => (n.id === 'host3' ? { ...n, x: n.x + 1 } : n)), edges)).not.toBe(mark);
+    expect(arrangementMark(nodes.map((n) => (n.id === 'host3' ? { ...n, locked: true } : n)), edges)).not.toBe(mark);
+    expect(arrangementMark([...nodes, node('new', 5, 5)], edges)).not.toBe(mark);
+    expect(arrangementMark(nodes, edges.slice(1))).not.toBe(mark);
+    expect(arrangementMark(nodes, [...edges, link('host0', 'host1')])).not.toBe(mark);
   });
 });
 

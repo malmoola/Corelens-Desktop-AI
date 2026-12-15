@@ -761,3 +761,66 @@ describe('nextLayoutPass', () => {
     expect(frame.layout).toEqual(layoutLinks(movedB(), fewer, opts()));
   });
 });
+
+describe('a cable written into the page more than once', () => {
+  const ports = { sourcePortLabel: 'Port 8', targetPortLabel: 'internal2' };
+  const nodes = [glyph('sw', 0, 0), glyph('fw', 0, 400, 'firewall'), glyph('host', 400, 400, 'workstation')];
+
+  it('is laid out once: the first link takes the place a link alone would have, and the others are drawn as it', () => {
+    const alone = layout(nodes, [link('a', 'sw', 'fw', ports), link('h', 'sw', 'host', { sourcePortLabel: 'Port 3' })]);
+    const many = layout(nodes, [
+      link('a', 'sw', 'fw', ports),
+      link('h', 'sw', 'host', { sourcePortLabel: 'Port 3' }),
+      ...Array.from({ length: 19 }, (_, i) => link(`a${i}`, 'sw', 'fw', ports)),
+      ...Array.from({ length: 19 }, (_, i) => link(`h${i}`, 'sw', 'host', { sourcePortLabel: 'Port 3' })),
+    ]);
+    // Twenty of each cable leave the switch where one of each did: laid out
+    // each for itself they were forty ends squeezed along its lower side.
+    expect(many.get('a')!.s).toEqual(alone.get('a')!.s);
+    expect(many.get('a')!.t).toEqual(alone.get('a')!.t);
+    expect(many.get('a')!.points).toEqual(alone.get('a')!.points);
+    expect(many.get('h')!.s).toEqual(alone.get('h')!.s);
+    expect(many.get('a')!.same).toEqual(Array.from({ length: 19 }, (_, i) => `a${i}`));
+    expect(many.get('a')!.under).toBeUndefined();
+    for (let i = 0; i < 19; i++) {
+      const twin = many.get(`a${i}`)!;
+      expect(twin.under).toBe('a');
+      expect(twin.same).toBeUndefined();
+      expect(twin.s).toEqual(many.get('a')!.s);
+      expect(twin.t).toEqual(many.get('a')!.t);
+      expect(twin.points).toBe(many.get('a')!.points);
+    }
+    // And one path between them all.
+    const drawn = new Set(['a', ...Array.from({ length: 19 }, (_, i) => `a${i}`)].map((id) => linkPath('smoothstep', many.get(id)!, [], undefined).path));
+    expect(drawn.size).toBe(1);
+  });
+
+  it('has the ends of one written the other way round turned to its own devices', () => {
+    const out = layout(nodes, [link('a', 'sw', 'fw', ports), link('back', 'fw', 'sw', { sourcePortLabel: 'internal2', targetPortLabel: 'Port 8' })]);
+    expect(out.get('back')!.under).toBe('a');
+    expect(out.get('back')!.s).toEqual(out.get('a')!.t);
+    expect(out.get('back')!.t).toEqual(out.get('a')!.s);
+    expect(out.get('back')!.points).toEqual([...out.get('a')!.points!].reverse());
+    expect(out.get('back')!.sBottom).toBe(out.get('a')!.tBottom);
+  });
+
+  it('leaves two links that name no port side by side, as two cables', () => {
+    const out = layout(nodes, [link('a', 'sw', 'fw'), link('b', 'sw', 'fw')]);
+    expect(out.get('a')!.same).toBeUndefined();
+    expect(out.get('b')!.under).toBeUndefined();
+    expect(Math.abs(out.get('a')!.s.x - out.get('b')!.s.x)).toBeCloseTo(SLOT_GAP, 0);
+  });
+
+  it('follows a device as it is dragged, the copies with the first', () => {
+    const edges = [link('a', 'sw', 'fw', ports), link('b', 'sw', 'fw', ports), link('h', 'sw', 'host', { sourcePortLabel: 'Port 3' })];
+    const opts = { shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(nodes) };
+    const base = layoutLinks(nodes, edges, opts);
+    const dragged = nodes.map((n) => (n.id === 'fw' ? { ...n, position: { x: 200, y: 500 } } : n));
+    const after = layoutLinksAfterMove({ nodes, layout: base }, dragged, edges, opts);
+    const full = layoutLinks(dragged, edges, opts);
+    expect(after.get('a')).toEqual(full.get('a'));
+    expect(after.get('b')).toEqual(full.get('b'));
+    expect(after.get('b')!.under).toBe('a');
+    expect(after.get('b')!.t).toEqual(after.get('a')!.t);
+  });
+});

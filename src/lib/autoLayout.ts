@@ -30,6 +30,39 @@ export interface LayoutEdge {
 
 export type Positions = Map<string, { x: number; y: number }>;
 
+/**
+ * A mark of an arrangement: the same for the same devices in the same
+ * places, of the same sizes, held or free as they were, with the same links
+ * between them, and different (as good as always) once any of that changes.
+ * Whoever lays a page out keeps the mark of what the layout left, and asked
+ * for that layout again knows a page nothing has touched since.
+ */
+export function arrangementMark(nodes: readonly LayoutNode[], edges: readonly LayoutEdge[]): string {
+  const ids = new Set(nodes.map((n) => n.id));
+  const links = edges
+    .filter((e) => ids.has(e.source) && ids.has(e.target))
+    .map((e) => (e.source < e.target ? `${e.source}\u0001${e.target}` : `${e.target}\u0001${e.source}`))
+    .sort();
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  const take = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 0x01000193);
+      b = Math.imul(b + c, 0x5bd1e995) ^ (b >>> 13);
+    }
+    a = Math.imul(a ^ 0xff, 0x01000193);
+    b = Math.imul(b + 0xff, 0x5bd1e995) ^ (b >>> 13);
+  };
+  take(String(nodes.length));
+  for (const n of nodes) {
+    take(n.id);
+    take(`${Math.round(n.x)},${Math.round(n.y)},${Math.round(n.width)},${Math.round(n.height)},${n.locked ? 1 : 0}`);
+  }
+  for (const l of links) take(l);
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+
 function neighbours(nodes: readonly LayoutNode[], edges: readonly LayoutEdge[]): Map<string, string[]> {
   const ids = new Set(nodes.map((n) => n.id));
   const adj = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
@@ -130,10 +163,19 @@ function walkOrder(nodes: readonly LayoutNode[], adj: Map<string, string[]>): { 
   return { order, depth, parent };
 }
 
+/** The most devices set out on one ring. A level with more is set out on
+ *  several rings, one inside the next: sixty-four devices a spacing apart
+ *  are a ring some 3,700 px across, and a level of five hundred on one ring
+ *  was 28,000 px of circle round an empty middle. */
+const RING_MOST = 64;
+
 /**
  * Radial: the best-connected device in the middle — on a campus, the core —
  * and everything else on rings by how many links away it is, each placed near
- * the angle of what it hangs off.
+ * the angle of what it hangs off. A level of more devices than a ring holds
+ * fills as many rings as it needs, from one step beyond the level before, its
+ * devices dealt round them in order, so that what hangs off one device stays
+ * in one sector of the band.
  */
 export function radialLayout(nodes: readonly LayoutNode[], edges: readonly LayoutEdge[], spacing = 180): Positions {
   const movable = nodes.filter((n) => !n.locked);
@@ -157,9 +199,6 @@ export function radialLayout(nodes: readonly LayoutNode[], edges: readonly Layou
       angle.set(ring[0]!, 0);
       continue;
     }
-    // Far enough out that the ring holds its devices a `spacing` apart, and
-    // never nearer than one step beyond the last ring.
-    radius = Math.max(radius + spacing, (ring.length * spacing) / (2 * Math.PI));
     // Round the ring in the order of the angle each one's parent sits at, so
     // a branch stays together rather than crossing the diagram.
     const sorted = [...ring].sort((a, b) => {
@@ -167,11 +206,64 @@ export function radialLayout(nodes: readonly LayoutNode[], edges: readonly Layou
       const pb = angle.get(parent.get(b) ?? '') ?? 0;
       return pa - pb || (a < b ? -1 : 1);
     });
+    const round = (ids: readonly string[], r: number, turned = 0) => {
+      ids.forEach((id, i) => {
+        const t = (2 * Math.PI * i) / ids.length - Math.PI / 2 + turned;
+        angle.set(id, t);
+        centres.set(id, { x: centre.x + r * Math.cos(t), y: centre.y + r * Math.sin(t) });
+      });
+    };
+    if (sorted.length <= RING_MOST) {
+      // Far enough out that the ring holds its devices a `spacing` apart,
+      // and never nearer than one step beyond the last ring.
+      radius = Math.max(radius + spacing, (sorted.length * spacing) / (2 * Math.PI));
+      round(sorted, radius);
+      continue;
+    }
+    // More than a ring holds: rings a step apart from one step beyond the
+    // last, each holding what fits round it a `spacing` apart, as many as
+    // the level needs.
+    const holds: number[] = [];
+    let room = 0;
+    while (room < sorted.length) {
+      const fits = Math.max(1, Math.floor((2 * Math.PI * (radius + (holds.length + 1) * spacing)) / spacing));
+      holds.push(fits);
+      room += fits;
+    }
+    // Each ring its share of the level by what it holds, and the devices
+    // dealt in their order to whichever ring is furthest behind its share:
+    // every ring then goes the whole way round, and a device is at about the
+    // angle it would have had on one ring.
+    const rows: string[][] = holds.map(() => []);
     sorted.forEach((id, i) => {
-      const t = (2 * Math.PI * i) / sorted.length - Math.PI / 2;
-      angle.set(id, t);
-      centres.set(id, { x: centre.x + radius * Math.cos(t), y: centre.y + radius * Math.sin(t) });
+      let best = 0;
+      let behind = -Infinity;
+      for (let j = 0; j < holds.length; j++) {
+        const lag = ((i + 1) * holds[j]!) / room - rows[j]!.length;
+        if (rows[j]!.length < holds[j]! && lag > behind) {
+          behind = lag;
+          best = j;
+        }
+      }
+      rows[best]!.push(id);
     });
+    // The band turned so that each device's children are about it, and not
+    // all to one side of it: by how far, on average, a device would stand
+    // round from what it hangs off.
+    let sin = 0;
+    let cos = 0;
+    sorted.forEach((id, i) => {
+      const from = angle.get(parent.get(id) ?? '');
+      if (from === undefined) return;
+      const off = from - ((2 * Math.PI * i) / sorted.length - Math.PI / 2);
+      sin += Math.sin(off);
+      cos += Math.cos(off);
+    });
+    const turned = Math.hypot(sin, cos) > 1e-9 ? Math.atan2(sin, cos) : 0;
+    for (const row of rows) {
+      radius += spacing;
+      round(row, radius, turned);
+    }
   }
   return toPositions(nodes, centres);
 }

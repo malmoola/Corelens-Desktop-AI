@@ -8,6 +8,10 @@
 // back. And on a diagram of three hundred links crossing each other twenty
 // thousand times, every hop is drawn, the links learn of theirs over several
 // turns instead of in one, and hops switched off and on come back the same.
+// A page with more crossings than are drawn with hops draws no more than
+// its limit and says so once. And a page on which every cable was written
+// ten times over draws each cable as one line with its count, hops over
+// each once, and is arranged by every layout as the page with one of each is.
 // Invented names only.
 //
 //     npm run dev            # in another terminal
@@ -28,9 +32,9 @@ const device = (id, label, x, y, deviceType = "access-switch") => ({
   id, type: "device", position: { x, y }, width: SIZE, height: SIZE,
   data: { label, deviceType, tags: [], addresses: [], locked: false, maintenance: false, showDetails: false },
 });
-const link = (id, source, target, pathType = "bezier", ends = {}) => ({
+const link = (id, source, target, pathType = "bezier", ends = {}, ports = ["", ""]) => ({
   id, source, target, type: "live", ...ends,
-  data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType, direction: "none", width: 2,
+  data: { sourcePortLabel: ports[0], targetPortLabel: ports[1], label: "", pathType, direction: "none", width: 2,
     color: "#2fbf6b", enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" } },
 });
 const packageOf = (id, name, nodes, edges) => ({
@@ -172,12 +176,19 @@ const open = async (p) => {
   const second = await places();
   const e2 = extent(second);
   check("asked for again, it grows neither way", e2.w <= e1.w * 1.05 + 2 && e2.h <= e1.h * 1.05 + 2, JSON.stringify({ first: e1, second: e2 }));
-  const moved = Object.keys(second).filter((id) => Math.hypot(second[id].x - first[id].x, second[id].y - first[id].y) > 40);
-  check("and leaves the devices about where they were", moved.length === 0, moved.join(","));
+  const moved = Object.keys(second).filter((id) => second[id].x !== first[id].x || second[id].y !== first[id].y);
+  check("and leaves every device exactly where it was", moved.length === 0, moved.join(","));
   await menu("Lay out as a mesh");
   const third = await places();
-  const e3 = extent(third);
-  check("and again", e3.w <= e1.w * 1.05 + 2 && e3.h <= e1.h * 1.05 + 2 && overlaps(third) === 0, JSON.stringify({ first: e1, third: e3 }));
+  check("and again", JSON.stringify(third) === JSON.stringify(first) && overlaps(third) === 0);
+  // One device moved by hand: the page is not as the layout left it, and
+  // the layout is worked out again about the device, which stays.
+  await st((at) => window.__cvStore.getState().onNodesChange([{ type: "position", id: "a3", position: at, dragging: false }]), { x: first.a3.x + 700, y: first.a3.y + 500 });
+  await settle(page);
+  await menu("Lay out as a mesh");
+  const fourth = await places();
+  check("a device moved by hand stays where it was put", fourth.a3.x === first.a3.x + 700 && fourth.a3.y === first.a3.y + 500, JSON.stringify(fourth.a3));
+  check("and the rest are laid out about it", Object.keys(fourth).some((id) => id !== "a3" && (fourth[id].x !== first[id].x || fourth[id].y !== first[id].y)) && overlaps(fourth) === 0);
 
   // A sheet left far larger than the drawing by something earlier.
   const huge = { x: -60000, y: -60000, w: 120000, h: 120000 };
@@ -260,6 +271,135 @@ const open = async (p) => {
   // The hop that was over the eighth link down now ends 40 px further on.
   check("the hop is where the link now is", row.length === 3 && Math.abs(row[1] - row[0] - (STEP + 40)) < 1 && Math.abs(row[2] - row[1] - (STEP - 40)) < 1, JSON.stringify(row));
   await page.close();
+}
+
+// ------------------------------------------------- more than are drawn
+// A hundred and thirty links across a hundred and ninety down: 24,700
+// crossings, more than a page is drawn with hops for.
+{
+  const ROWS = 130, COLS = 190, STEP = 60, FIRST = 400;
+  const nodes = [];
+  const edges = [];
+  for (let i = 0; i < ROWS; i++) {
+    nodes.push(device(`rw${i}`, `ROW-W${i}`, 0, FIRST + i * STEP), device(`re${i}`, `ROW-E${i}`, FIRST + COLS * STEP + 400, FIRST + i * STEP));
+    edges.push(link(`row${i}`, `rw${i}`, `re${i}`, "straight", { sourceHandle: "r", targetHandle: "l" }));
+  }
+  for (let i = 0; i < COLS; i++) {
+    nodes.push(device(`cn${i}`, `COL-N${i}`, FIRST + i * STEP, 0), device(`cs${i}`, `COL-S${i}`, FIRST + i * STEP, FIRST + ROWS * STEP + 400));
+    edges.push(link(`col${i}`, `cn${i}`, `cs${i}`, "straight", { sourceHandle: "b", targetHandle: "t" }));
+  }
+  const page = await open(packageOf("limit", "Limit", nodes, edges));
+  const st = (fn, arg) => page.evaluate(fn, arg);
+  const SAID = "more crossings than are drawn with hops";
+  const drawn = () => st(() => {
+    const hops = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => ((e.getAttribute("d") ?? "").match(/A/g) ?? []).length);
+    return { links: hops.length, hops: hops.reduce((a, b) => a + b, 0), most: Math.max(0, ...hops), counts: [...new Set(hops)].sort((a, b) => a - b) };
+  });
+  await st(() => window.__cvStore.getState().requestFit());
+  await settle(page);
+  const all = await drawn();
+  check("every link of the crowded page is drawn", all.links === ROWS + COLS, JSON.stringify(all));
+  check("with no more hops than a page is drawn with", all.hops <= 24000 && all.hops > 24000 - COLS, JSON.stringify(all));
+  check("each link with all of its hops or with none", all.counts.every((n) => n === 0 || n === COLS), JSON.stringify(all.counts));
+  const said = await st(() => window.__cvStore.getState().statusMessage ?? "");
+  check("and the status line says that some crossings are drawn plain", said.includes(SAID), said);
+  // Said once: the page searched again, still over its limit, says nothing more.
+  await st(() => window.__cvStore.getState().setStatusMessage(null));
+  await st((x) => {
+    const s = window.__cvStore.getState();
+    const south = s.doc.pages[0].nodes.find((n) => n.id === "cs7").position.y;
+    s.onNodesChange([
+      { type: "position", id: "cn7", position: { x: x + 20, y: 0 }, dragging: false },
+      { type: "position", id: "cs7", position: { x: x + 20, y: south }, dragging: false },
+    ]);
+  }, FIRST + 7 * STEP);
+  await settle(page);
+  const after = await drawn();
+  check("a link moved, the page is still within its limit", after.hops <= 24000 && after.hops > 24000 - COLS, JSON.stringify(after));
+  check("and it is not said a second time", ((await st(() => window.__cvStore.getState().statusMessage)) ?? "") === "");
+  await page.close();
+}
+
+// --------------------------------------------- a cable written ten times
+// Two switches under a firewall, eight hosts on each, and a link from the
+// first switch's last host across to the second switch's first: every link
+// names its ports and is on the page ten times, as a discovery drawn onto
+// one page ten times left it. Beside it, the same page with one of each.
+{
+  const COPIES = 10;
+  const build = (copies) => {
+    const nodes = [device("fw", "FW-A", 1200, 0, "firewall")];
+    const edges = [];
+    const cable = (id, source, target, a, b) => {
+      for (let k = 0; k < copies; k++) edges.push(link(k === 0 ? id : `${id}~${k}`, source, target, "bezier", {}, [a, b]));
+    };
+    for (let s = 0; s < 2; s++) {
+      nodes.push(device(`sw${s}`, `SW-${s}`, 400 + s * 1600, 500, "access-switch"));
+      cable(`up${s}`, "fw", `sw${s}`, `internal${s + 1}`, "Port 24");
+      for (let h = 0; h < 8; h++) {
+        nodes.push(device(`h${s}${h}`, `HOST-${s}${h}`, s * 1700 + h * 190, 1100 + (h % 2) * 200, "workstation"));
+        cable(`a${s}${h}`, `sw${s}`, `h${s}${h}`, `Port ${h + 1}`, "");
+      }
+    }
+    // Across the first switch's fan to a host of the second, and back.
+    cable("x1", "sw0", "h17", "Port 20", "eth1");
+    cable("x2", "sw1", "h00", "Port 21", "eth1");
+    return { nodes, edges };
+  };
+  const once = build(1);
+  const many = build(COPIES);
+  const seen = async (p) => {
+    const page = await open(p);
+    const st = (fn, arg) => page.evaluate(fn, arg);
+    await st(() => window.__cvStore.getState().setSettings({ foldFans: false }));
+    await st(() => window.__cvStore.getState().requestFit());
+    await settle(page);
+    const drawn = () => st(() => {
+      const paths = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => e.getAttribute("d") ?? "");
+      return {
+        lines: paths.length,
+        hops: paths.reduce((sum, d) => sum + (d.match(/A/g) ?? []).length, 0),
+        counts: [...document.querySelectorAll(".cv-link-fold.is-same")].map((e) => e.textContent.trim()),
+        links: window.__cvStore.getState().doc.pages[0].edges.length,
+      };
+    });
+    const places = () => st(() => Object.fromEntries(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }])));
+    return { page, st, drawn, places };
+  };
+  const a = await seen(packageOf("once", "Once", once.nodes, once.edges));
+  const b = await seen(packageOf("many", "Many", many.nodes, many.edges));
+  const single = await a.drawn();
+  const tenfold = await b.drawn();
+  check("the page with one of each cable draws a line for each and counts none", single.lines === once.edges.length && single.counts.length === 0, JSON.stringify(single));
+  check("the page with ten of each keeps every link", tenfold.links === once.edges.length * COPIES, String(tenfold.links));
+  check("and draws one line for each cable", tenfold.lines === once.edges.length, JSON.stringify({ lines: tenfold.lines, cables: once.edges.length }));
+  check("each saying how many links it stands for", tenfold.counts.length === once.edges.length && tenfold.counts.every((c) => c === `${COPIES} links`), JSON.stringify(tenfold.counts.slice(0, 4)));
+  check("the lines cross, and hop, as on the page with one of each", single.hops > 0 && tenfold.hops === single.hops, JSON.stringify({ single: single.hops, tenfold: tenfold.hops }));
+
+  for (const [name, run] of [
+    ["Arrange by layer", () => window.__cvStore.getState().flowLayout()],
+    ["the radial layout", () => window.__cvStore.getState().autoLayout("radial")],
+    ["the mesh layout", () => window.__cvStore.getState().autoLayout("force")],
+    ["the grid layout", () => window.__cvStore.getState().autoLayout("orthogonal")],
+    ["Tidy", () => window.__cvStore.getState().tidyLayout()],
+  ]) {
+    await a.st(run);
+    await b.st(run);
+    await settle(a.page);
+    await settle(b.page);
+    const [pa, pb] = [await a.places(), await b.places()];
+    const [da, db] = [await a.drawn(), await b.drawn()];
+    check(`${name} puts the devices where it puts them with one of each cable`, JSON.stringify(pa) === JSON.stringify(pb));
+    check(`and draws the same lines and hops`, db.lines === da.lines && db.hops === da.hops && db.counts.length === once.edges.length, JSON.stringify({ once: da.hops, many: db.hops, lines: db.lines }));
+  }
+  // One of the copies deleted: the line stays, standing for one fewer.
+  await b.st(() => window.__cvStore.getState().onEdgesChange([{ type: "remove", id: "up0" }]));
+  await settle(b.page);
+  const fewer = await b.drawn();
+  check("with the first link of a cable deleted, the next is drawn in its place",
+    fewer.links === once.edges.length * COPIES - 1 && fewer.lines === once.edges.length && fewer.counts.includes(`${COPIES - 1} links`), JSON.stringify({ links: fewer.links, lines: fewer.lines, counts: fewer.counts.slice(0, 3) }));
+  await a.page.close();
+  await b.page.close();
 }
 
 await browser.close();

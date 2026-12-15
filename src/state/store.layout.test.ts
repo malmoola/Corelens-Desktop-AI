@@ -144,3 +144,120 @@ describe('the sheet after a layout', () => {
     });
   }
 });
+
+describe('a layout asked for again', () => {
+  const places = () => Object.fromEntries(useStore.getState().doc.pages[0]!.nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }]));
+  const clearMark = () =>
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, canvas: { ...p.canvas, sheetRect: undefined, arranged: undefined } } : p)) } }));
+  afterEach(clearMark);
+
+  /** Three switches in a ring, each with `hosts` devices on it, and two
+   *  devices linked to nothing, strewn as a discovery leaves them. */
+  const campus = (hosts: number) => {
+    const nodes = [dev('alone1', -3000, 900), dev('alone2', 5200, -700)];
+    const edges: unknown[] = [];
+    for (let s = 0; s < 3; s++) {
+      nodes.push(dev(`sw${s}`, s * 2600, 300 + s * 500, 'distribution-switch'));
+      edges.push(link(`ring${s}`, `sw${s}`, `sw${(s + 1) % 3}`));
+      for (let h = 0; h < hosts; h++) {
+        nodes.push(dev(`h${s}-${h}`, ((h * 37 + s * 11) % 60) * 190 - 2000, 1500 + ((h * 13) % 40) * 170, 'workstation'));
+        edges.push(link(`a${s}-${h}`, `sw${s}`, `h${s}-${h}`));
+      }
+    }
+    page(nodes, edges);
+  };
+
+  for (const hosts of [8, 60, 250]) {
+    it(`leaves a mesh of ${3 * hosts + 5} devices exactly where the first asking put it`, () => {
+      campus(hosts);
+      expect(useStore.getState().autoLayout('force').moved).toBeGreaterThan(0);
+      const first = places();
+      const again = useStore.getState().autoLayout('force');
+      expect(again.moved).toBe(0);
+      expect(again.already).toBe(true);
+      expect(places()).toEqual(first);
+      // Nor a third time.
+      expect(useStore.getState().autoLayout('force').moved).toBe(0);
+      expect(places()).toEqual(first);
+    });
+  }
+
+  it('and likewise the radial and the grid layout', () => {
+    for (const kind of ['radial', 'orthogonal'] as const) {
+      campus(60);
+      clearMark();
+      expect(useStore.getState().autoLayout(kind).moved).toBeGreaterThan(0);
+      const first = places();
+      expect(useStore.getState().autoLayout(kind)).toMatchObject({ moved: 0, already: true });
+      expect(places()).toEqual(first);
+    }
+  });
+
+  it('lays the page out afresh once something on it has changed', () => {
+    campus(60);
+    useStore.getState().autoLayout('force');
+    const first = places();
+    // A device dragged away by hand: it stays where it was put, and the
+    // rest are settled about it.
+    useStore.getState().onNodesChange([{ type: 'position', id: 'h1-7', position: { x: first['h1-7']!.x + 900, y: first['h1-7']!.y - 600 }, dragging: false }] as never);
+    expect(useStore.getState().autoLayout('force').already).toBeUndefined();
+    // Another layout in between: the mesh is not the page's arrangement any more.
+    campus(60);
+    clearMark();
+    useStore.getState().autoLayout('force');
+    const mesh = places();
+    useStore.getState().autoLayout('radial');
+    expect(useStore.getState().autoLayout('force').already).toBeUndefined();
+    // And an undo of the layout takes its mark back with it.
+    campus(8);
+    clearMark();
+    const before = places();
+    useStore.getState().autoLayout('force');
+    useStore.getState().undo();
+    expect(places()).toEqual(before);
+    expect(useStore.getState().autoLayout('force').moved).toBeGreaterThan(0);
+    void mesh;
+  });
+});
+
+describe('a cable written into the page many times', () => {
+  const places = () => Object.fromEntries(useStore.getState().doc.pages[0]!.nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }]));
+  const clearMark = () =>
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, canvas: { ...p.canvas, sheetRect: undefined, arranged: undefined } } : p)) } }));
+  afterEach(clearMark);
+
+  /** A firewall, two switches under it and six hosts on each, every link
+   *  naming its ports and written `copies` times. */
+  const network = (copies: number) => {
+    const nodes = [dev('fw', 900, 40, 'firewall')];
+    const edges: unknown[] = [];
+    const cable = (id: string, source: string, target: string, sourcePortLabel: string, targetPortLabel: string) => {
+      for (let k = 0; k < copies; k++) edges.push({ id: k === 0 ? id : `${id}~${k}`, source, target, type: 'live', data: { sourcePortLabel, targetPortLabel } });
+    };
+    for (let s = 0; s < 2; s++) {
+      nodes.push(dev(`sw${s}`, 300 + s * 1400, 700 - s * 260));
+      cable(`up${s}`, 'fw', `sw${s}`, `internal${s + 1}`, 'Port 24');
+      for (let h = 0; h < 6; h++) {
+        nodes.push(dev(`h${s}${h}`, 2400 - h * 310 - s * 90, 1300 + ((h * 7 + s) % 4) * 240, 'workstation'));
+        cable(`a${s}${h}`, `sw${s}`, `h${s}${h}`, `Port ${h + 1}`, '');
+      }
+    }
+    page(nodes, edges);
+  };
+
+  for (const [name, run] of [
+    ['the mesh layout', () => useStore.getState().autoLayout('force')],
+    ['Arrange by layer', () => useStore.getState().flowLayout()],
+    ['the radial layout', () => useStore.getState().autoLayout('radial')],
+  ] as const) {
+    it(`is one link to ${name}: twenty copies arrange as one does`, () => {
+      network(1);
+      run();
+      const once = places();
+      clearMark();
+      network(20);
+      run();
+      expect(places()).toEqual(once);
+    });
+  }
+});

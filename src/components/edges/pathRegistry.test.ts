@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { jumpsFor, runComparisons } from '../../lib/lineJumps';
+import { MAX_HOPS_PER_LINK, MAX_HOPS_PER_PAGE, jumpsFor, runComparisons } from '../../lib/lineJumps';
 import {
-  MAX_EDGES_FOR_JUMPS, allPaths, forgetPath, jumpPointsOf, jumpsPending, pathStart, pathVersion, rankAtStart, registerPath, resetPaths, subscribeJumps,
+  MAX_EDGES_FOR_JUMPS, allPaths, forgetPath, hopsLimited, jumpPointsOf, jumpsPending, pathStart, pathVersion, rankAtStart, registerPath, resetPaths, subscribeHopLimit, subscribeJumps,
 } from './pathRegistry';
 
 afterEach(() => {
@@ -54,7 +54,7 @@ describe('hops on a large diagram', () => {
       return [`${name}-${String(i).padStart(3, '0')}`, `M${hubX},${hubY} C${hubX},${hubY + 120} ${x},${y - 120} ${x},${y}`];
     });
 
-  it('finds every hop of a thousand links without comparing every link with every other', () => {
+  it('finds the hops of a thousand links without comparing every link with every other', () => {
     vi.useFakeTimers();
     const fans = [...fan('north', 0, 0, 300), ...fan('east', 9000, 0, 300), ...fan('south', 18000, 0, 300)];
     // A hundred links that do cross the fans: half straight across all three,
@@ -74,14 +74,19 @@ describe('hops on a large diagram', () => {
     // Each fan alone was 300 links against 300, every piece of one curve
     // against every piece of the other: some ninety million comparisons.
     expect(runComparisons() - before).toBeLessThan(5_000_000);
-    // And the hops are the ones a link finds by looking at every other link.
+    // And the hops are the ones a link finds by looking at every other link,
+    // as many of them as one link is drawn with.
     let hops = 0;
+    let most = 0;
     for (const [id, d] of through) {
       const want = jumpsFor(id, d, allPaths(), 10);
-      hops += want.length;
-      expect(found.get(id), id).toEqual(want);
+      most = Math.max(most, want.length);
+      hops += Math.min(want.length, MAX_HOPS_PER_LINK);
+      expect(found.get(id), id).toEqual(want.slice(0, MAX_HOPS_PER_LINK));
     }
+    expect(most).toBeGreaterThan(MAX_HOPS_PER_LINK);
     expect(hops).toBeGreaterThan(1000);
+    expect(hops).toBeLessThanOrEqual(MAX_HOPS_PER_PAGE);
   });
 });
 
@@ -183,10 +188,12 @@ describe('when a link learns of its hops', () => {
 
   it('does a large diagram a turn at a time, telling a few links in each, and keeps the old hops meanwhile', () => {
     vi.useFakeTimers();
-    // Four hundred links across four hundred: every one of the first crosses
-    // every one of the second, well clear of both links' ends.
+    // Four hundred links across sixty: every one of the first crosses every
+    // one of the second, well clear of both links' ends. As many hops as a
+    // page is drawn with.
     const rows: [string, string][] = Array.from({ length: 400 }, (_, i) => [`row-${i}`, `M-2000,${40 + i * 40}L18040,${40 + i * 40}`]);
-    const columns: [string, string][] = Array.from({ length: 400 }, (_, i) => [`column-${i}`, `M${40 + i * 40},-2000L${40 + i * 40},18040`]);
+    const columns: [string, string][] = Array.from({ length: 60 }, (_, i) => [`column-${i}`, `M${40 + i * 40},-2000L${40 + i * 40},18040`]);
+    expect(rows.length * columns.length).toBe(MAX_HOPS_PER_PAGE);
     let calls = 0;
     for (const [id] of rows) {
       subscribeJumps(id, () => { calls += 1; });
@@ -208,7 +215,7 @@ describe('when a link learns of its hops', () => {
     expect(turns).toBeGreaterThan(10);
     expect(calls).toBe(400);
     expect(most).toBeLessThanOrEqual(100);
-    expect(jumpPointsOf('row-399', 10)).toHaveLength(400);
+    expect(jumpPointsOf('row-399', 10)).toHaveLength(60);
 
     // One column moves a little: while that is searched for, every row keeps
     // the hops it has.
@@ -234,5 +241,84 @@ describe('when a link learns of its hops', () => {
     vi.runAllTimers();
     expect(jumpPointsOf('a', 10)).toEqual([]);
     expect(told).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a page with more crossings than are drawn with hops', () => {
+  /** `across` links over `down` links, every one of the first crossing every
+   *  one of the second. */
+  const grid = (across: number, down: number) => {
+    const ids: string[] = [];
+    for (let i = 0; i < across; i++) {
+      ids.push(`row-${i}`);
+      registerPath(`row-${i}`, `M0,${100 + i * 20}L${down * 20 + 200},${100 + i * 20}`);
+    }
+    for (let i = 0; i < down; i++) {
+      ids.push(`col-${i}`);
+      registerPath(`col-${i}`, `M${100 + i * 20},0L${100 + i * 20},${across * 20 + 200}`);
+    }
+    return ids;
+  };
+  const drawn = (ids: string[]) => ids.reduce((sum, id) => sum + jumpPointsOf(id, 10).length, 0);
+
+  it('draws every hop of a page within the limit and says nothing', () => {
+    vi.useFakeTimers();
+    const said = vi.fn();
+    const stop = subscribeHopLimit(said);
+    const ids = grid(150, 150);
+    for (const id of ids) jumpPointsOf(id, 10);
+    vi.runAllTimers();
+    expect(drawn(ids)).toBe(150 * 150);
+    expect(hopsLimited()).toBe(false);
+    expect(said).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('draws no more than the page limit, leaves the busiest links plain, and says so once', () => {
+    vi.useFakeTimers();
+    const said = vi.fn();
+    const stop = subscribeHopLimit(said);
+    // 130 links across 190: 24,700 crossings, 190 on each link across.
+    const ids = grid(130, 190);
+    for (const id of ids) jumpPointsOf(id, 10);
+    vi.runAllTimers();
+    expect(130 * 190).toBeGreaterThan(MAX_HOPS_PER_PAGE);
+    const total = drawn(ids);
+    expect(total).toBeLessThanOrEqual(MAX_HOPS_PER_PAGE);
+    expect(total).toBeGreaterThan(MAX_HOPS_PER_PAGE - 190);
+    // A link is drawn with all its hops or with none.
+    for (let i = 0; i < 130; i++) expect([0, 190]).toContain(jumpPointsOf(`row-${i}`, 10).length);
+    expect(hopsLimited()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
+    // Searched again with the page still over: not said again.
+    registerPath('col-0', 'M101,0L101,2800');
+    vi.runAllTimers();
+    expect(hopsLimited()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
+    // Back within the limit, and over it once more: said again.
+    for (let i = 0; i < 10; i++) forgetPath(`row-${i}`);
+    vi.runAllTimers();
+    expect(hopsLimited()).toBe(false);
+    expect(drawn(ids.filter((id) => !/^row-\d$/.test(id)))).toBe(120 * 190);
+    for (let i = 0; i < 10; i++) {
+      registerPath(`row-${i}`, `M0,${100 + i * 20}L4000,${100 + i * 20}`);
+      jumpPointsOf(`row-${i}`, 10);
+    }
+    vi.runAllTimers();
+    expect(said).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('says so too when one link has more crossings than a link is drawn with', () => {
+    vi.useFakeTimers();
+    const said = vi.fn();
+    const stop = subscribeHopLimit(said);
+    const ids = grid(1, MAX_HOPS_PER_LINK + 40);
+    for (const id of ids) jumpPointsOf(id, 10);
+    vi.runAllTimers();
+    expect(jumpPointsOf('row-0', 10)).toHaveLength(MAX_HOPS_PER_LINK);
+    expect(hopsLimited()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
+    stop();
   });
 });
