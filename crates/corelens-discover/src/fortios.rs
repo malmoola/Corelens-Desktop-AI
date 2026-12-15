@@ -965,7 +965,8 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
             .filter(|id| names_an_interface(id))
             .or_else(|| get("port description"))
             .map(str::to_string),
-        platform: get("sys description").map(str::to_string),
+        // The model, apart from the version the description gives with it.
+        platform: crate::lldp::platform_from_description(get("sys description")),
         capabilities: get("capability")
             .map(|c| c.split_whitespace().map(str::to_string).collect())
             .unwrap_or_default(),

@@ -2072,6 +2072,7 @@ fn target_of<'a>(address: &'a str, known: Option<&'a Neighbor>) -> crate::bindin
         address,
         hostname: known.map(|n| n.short_name.as_str()),
         platform: known.and_then(|n| n.platform.as_deref().or(n.vendor.as_deref())),
+        described: known.and_then(|n| n.version.as_deref()),
     }
 }
 

@@ -78,6 +78,10 @@ pub struct Target<'a> {
     pub hostname: Option<&'a str>,
     /// A neighbour's platform string or the vendor from its MAC.
     pub platform: Option<&'a str>,
+    /// What the device was heard to describe itself as, whole: a
+    /// neighbour's system description, which names the maker where the
+    /// platform is a model alone.
+    pub described: Option<&'a str>,
 }
 
 /// Whether `scope` covers `target`. Public so what a crawl offered each device
@@ -98,9 +102,10 @@ fn matches(scope: &Scope, target: &Target<'_>) -> bool {
             .address
             .parse::<Ipv4Addr>()
             .is_ok_and(|ip| cidr.contains(ip)),
-        Scope::Vendor(word) => target
-            .platform
-            .is_some_and(|p| p.to_ascii_lowercase().contains(word.as_str())),
+        Scope::Vendor(word) => [target.platform, target.described]
+            .into_iter()
+            .flatten()
+            .any(|p| p.to_ascii_lowercase().contains(word.as_str())),
     }
 }
 
@@ -187,6 +192,7 @@ mod tests {
             address: "192.0.2.130",
             hostname: Some("CORE-SW1"),
             platform: Some("FortiSwitch-248E"),
+            described: None,
         };
         assert_eq!(
             users(&ssh_order(&bindings, &target, &run)),
@@ -205,8 +211,25 @@ mod tests {
             address: "192.0.2.5",
             hostname: None,
             platform: Some("cisco WS-C2960CX"),
+            described: None,
         };
         assert_eq!(users(&ssh_order(&bindings, &target, &run)), ["everyone"]);
+        // A maker's rule still finds a neighbour whose platform is a model
+        // alone, by what it described itself as.
+        let heard = Target {
+            address: "192.0.2.6",
+            hostname: None,
+            platform: Some("C2960CX"),
+            described: Some("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V"),
+        };
+        assert_eq!(
+            users(&ssh_order(
+                &[bind("vendor", "cisco", "for-the-maker")],
+                &heard,
+                &run
+            )),
+            ["for-the-maker", "everyone"]
+        );
     }
 
     #[test]
