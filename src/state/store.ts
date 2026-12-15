@@ -4625,13 +4625,15 @@ export const useStore = create<Store>((set, get) => ({
     get().commit('Lay out');
     applyRearranged(get, set, (state) => {
       const frames = refitZones(activePage(state.doc).nodes, moved);
-      return withPage(state.doc, {
-        nodes: activePage(state.doc).nodes.map((n) => {
-          const at = moved.get(n.id);
-          // Signed by the layout, so a later hand move pins the device.
-          return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
-        }),
+      const nodes = activePage(state.doc).nodes.map((n) => {
+        const at = moved.get(n.id);
+        // Signed by the layout, so a later hand move pins the device.
+        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
       });
+      // The sheet follows, as after Arrange by layer: left alone it only
+      // ever grows, and stays the size of the widest arrangement tried,
+      // which is then what Fit view shows and what is printed.
+      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
     });
     return { moved: changed.length, scope, locked, pinned };
   },

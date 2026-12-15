@@ -10,6 +10,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { pageForContent } from '../lib/pageRect';
 import { useStore } from './store';
 
 const dev = (id: string, x: number, y: number, deviceType = 'access-switch', over: Record<string, unknown> = {}) =>
@@ -105,4 +106,41 @@ describe('a layout', () => {
     expect(at('core')).toEqual(before);
     expect(at('dmz')).not.toEqual(sectionAfter);
   });
+});
+
+describe('the sheet after a layout', () => {
+  const sheet = () => useStore.getState().doc.pages[0]!.canvas.sheetRect;
+  const setSheet = (sheetRect: { x: number; y: number; w: number; h: number } | undefined) =>
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, canvas: { ...p.canvas, sheetRect } } : p)) } }));
+  /** A core, four switches under it, three hosts on each, and two devices
+   *  linked to nothing, strewn over a sheet that an earlier arrangement left
+   *  far larger than any of them needs. */
+  const strewn = () => {
+    const nodes = [dev('core', 9000, 300, 'core-switch'), dev('spare1', -7000, 5200), dev('spare2', 6100, -3900)];
+    const edges: unknown[] = [];
+    for (let s = 0; s < 4; s++) {
+      nodes.push(dev(`sw${s}`, s * 2300 - 3000, 1700 + s * 900));
+      edges.push(link(`c${s}`, 'core', `sw${s}`));
+      for (let h = 0; h < 3; h++) {
+        nodes.push(dev(`h${s}${h}`, s * 1900 + h * 800 - 5000, 4000 - h * 1300, 'workstation'));
+        edges.push(link(`a${s}${h}`, `sw${s}`, `h${s}${h}`));
+      }
+    }
+    page(nodes, edges);
+    setSheet({ x: -40_000, y: -40_000, w: 80_000, h: 60_000 });
+  };
+
+  afterEach(() => setSheet(undefined));
+
+  for (const [name, kind] of [['the radial layout', 'radial'], ['the grid layout', 'orthogonal'], ['the mesh layout', 'force']] as const) {
+    it(`is the sheet the drawing needs after ${name}, as after Arrange by layer`, () => {
+      strewn();
+      expect(useStore.getState().autoLayout(kind).moved).toBeGreaterThan(0);
+      const fitted = pageForContent(useStore.getState().doc.pages[0]!.nodes);
+      expect(sheet()).toEqual(fitted);
+      // And the sheet it had comes back with the places, in one step.
+      useStore.getState().undo();
+      expect(sheet()).toEqual({ x: -40_000, y: -40_000, w: 80_000, h: 60_000 });
+    });
+  }
 });
