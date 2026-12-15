@@ -3736,6 +3736,12 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
   font-family: var(--mono); font-size: var(--text-sm); color: var(--text-dim);
   white-space: pre-wrap; margin: 0.61538462rem 0; max-height: 10.76923077rem; overflow: auto;
 }
+/* The same for the whole window, when nothing else is left to draw. */
+.cv-window-failed { align-items: center; justify-content: center; }
+.cv-window-failed .cv-boundary { max-width: 46rem; }
+.cv-window-failed-actions { display: flex; flex-wrap: wrap; gap: 0.61538462rem; }
+/* A page that started again, while the project it was in is opened. */
+.cv-reopening { align-items: center; justify-content: center; color: var(--text-dim); }
 
 /* --- the transition log under Recent status — when each state
    started, as a date-time group, newest first. --- */

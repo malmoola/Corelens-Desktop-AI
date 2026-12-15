@@ -35,7 +35,7 @@ import {
   BLUEPRINT, BLUEPRINT_THEME, DOWN_STYLE, EDGE_ROLE_STYLE, FILE_INK, WAN_BOLT_PATH, starMarkup, blueprintCaps, blueprintKind, blueprintStroke,
   type CanvasTheme, type LinkEnd,
 } from '../themes/blueprint-classic';
-import { jumpsFor, withJumps } from './lineJumps';
+import { jumpPass, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
 import { LABEL_LINE, centreLines, labelSize, placeLabels, sceneOf, spotOf, type LabelShift, type LabelSpot } from './linkLabels';
@@ -1125,12 +1125,16 @@ function renderInColour(input: DiagramInput): string {
       if (g) plainPaths.set(e.id, g.path);
     }
   }
+  const hopsDrawn = plainPaths.size > 0 && plainPaths.size <= MAX_EDGES_FOR_JUMPS;
+  // Every link's crossings found together, as the canvas finds them.
+  const crossings = jumpPass(hopsDrawn ? plainPaths : []);
+  crossings.step(Infinity);
   const hopFor = (e: TopoEdge): ((path: string) => string) | undefined => {
     const data = (e.data ?? {}) as LinkData;
-    if (plainPaths.size === 0 || plainPaths.size > MAX_EDGES_FOR_JUMPS || data.kind === 'leader') return undefined;
+    if (!hopsDrawn || data.kind === 'leader') return undefined;
     // Sized to the line, as on the canvas.
     const radius = Math.max(5, (data.width ?? 2) * 2.6);
-    return (path) => withJumps(path, jumpsFor(e.id, path, plainPaths, radius * 2), radius);
+    return (path) => withJumps(path, crossings.jumpsOf(e.id, radius * 2), radius);
   };
   const tag = (n: TopoNode, markup: string) => (input.tagNodes ? `<g data-node="${esc(n.id)}">${markup}</g>` : markup);
   // The same order as the canvas: sections and the shapes at the back of

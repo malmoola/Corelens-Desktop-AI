@@ -163,6 +163,37 @@ fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// A window whose web content process ended: one line in the log, and its
+/// page loaded again.
+///
+/// The lock is only tried, never waited for: this runs on the main thread,
+/// and a line saying less is better than a window that stays empty. The
+/// reload is asked for from another thread for the same reason: it then
+/// reaches the window as any other request does, in the event loop's own
+/// turn, instead of from inside whatever the loop was doing when the
+/// system reported the process gone.
+///
+/// Only macOS reports this, so only that build registers it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn reload_ended_page(webview: &tauri::Webview) {
+    let project_open = webview.try_state::<AppState>().is_some_and(|state| {
+        state
+            .open_project
+            .try_lock()
+            .is_ok_and(|open| open.is_some())
+    });
+    applog::web_content_ended(webview.label(), project_open);
+    let webview = webview.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = webview.reload() {
+            applog::warn(
+                "window",
+                &format!("the page could not be loaded again: {e}"),
+            );
+        }
+    });
+}
+
 fn fit_to_screen(app: &tauri::App) {
     use tauri::{LogicalSize, Manager};
 
@@ -404,6 +435,12 @@ fn main() {
     // Not in the Mac App Store's build, which the store updates.
     #[cfg(feature = "updater")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    // The system ends a web content process that crashes or takes too much
+    // memory. Said in the log, and the page loaded again, which is all the
+    // runtime does when nothing is registered here; the page that starts
+    // asks which project was open and opens it again.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(reload_ended_page);
     builder
         .manage(updater::Pending::default())
         .manage(mcp::McpState::default())
@@ -503,6 +540,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::list_projects,
             commands::set_open_project,
+            commands::get_open_project,
             vault_commands::delete_unowned_credentials,
             commands::save_project,
             commands::load_project,

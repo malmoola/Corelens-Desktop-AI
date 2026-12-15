@@ -1616,9 +1616,10 @@ function placePaste(set: (fn: (s: Store) => Partial<Store>) => void, fresh: Clip
  *
  * Edits are already saved for real 2.5 seconds after they stop, so the slot
  * here covers only the window that save can miss: the app dying mid-edit, or
- * the machine going down before the debounce fires. Written every minute and
- * on the way out, offered back only when it is newer than the last real save
- * — an old slot is stale, not a recovery.
+ * the machine going down before the debounce fires. Written every minute, on
+ * the way out, and before a rearrangement of the whole page is drawn (see
+ * `applyRearranged`); offered back only when it is newer than the last real
+ * save — an old slot is stale, not a recovery.
  */
 const recoveryKey = (id: string) => `corelens.recovery.${id}`;
 let recoveryTimer: ReturnType<typeof setInterval> | null = null;
@@ -1710,19 +1711,38 @@ async function watchLock(get: () => Store, set: (patch: Partial<Store>) => void,
   lockTimer = setInterval(() => void refresh(), 60_000);
 }
 
-function writeRecovery(get: () => Store): void {
+/** Writes the slot: the open document while it has unsaved work or, given
+ *  one, a document that is about to become the open one. */
+function writeRecovery(get: () => Store, about?: ProjectDocument): void {
   const { meta, doc, dirty, recovery } = get();
   // Unsaved work from before a crash is on offer and not yet answered:
   // the slot holds it, and is not written over until it is.
-  if (!meta || !dirty || recovery) return;
+  if (!meta || (!dirty && !about) || recovery) return;
   try {
     localStorage.setItem(
       recoveryKey(meta.id),
-      JSON.stringify({ savedAt: Date.now(), document: doc }),
+      JSON.stringify({ savedAt: Date.now(), document: about ?? doc }),
     );
   } catch {
     /* storage full or blocked — the debounced real save still runs */
   }
+}
+
+/**
+ * Applies a rearrangement of the whole page: an arrangement that moves
+ * every device, a re-routing that redraws every link.
+ *
+ * Drawing one is the heaviest thing the window does, every device and
+ * every link at once, and a window that does not survive it (the system
+ * ends a page that takes more memory than it allows) loses whatever was
+ * not yet saved; the slot's own timer can be a minute behind. So the
+ * result is in the slot before the page is told of it, whatever is
+ * driving the page: a later save clears it as it clears any other.
+ */
+function applyRearranged(get: () => Store, set: (patch: Partial<Store>) => void, rearranged: (state: Store) => ProjectDocument): void {
+  const doc = rearranged(get());
+  writeRecovery(get, doc);
+  set({ doc, dirty: true });
 }
 
 function clearRecovery(id: string): void {
@@ -4558,14 +4578,14 @@ export const useStore = create<Store>((set, get) => ({
     const locked = nodes.filter((n) => (n.data as { locked?: boolean }).locked).length;
     if (moved.size === 0) return { moved: 0, rows, locked };
     get().commit('Tidy layout');
-    set((state) => {
+    applyRearranged(get, set, (state) => {
       const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
         const at = moved.get(n.id);
         return at ? ({ ...n, position: at } as TopoNode) : withFrame(n, frames);
       });
       // The sheet follows, for the same reason it does after Arrange.
-      return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
+      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
     });
     return { moved: moved.size, rows, locked };
   },
@@ -4591,8 +4611,8 @@ export const useStore = create<Store>((set, get) => ({
     const links = page.edges.map((e) => ({ source: e.source, target: e.target }));
     const locked = chosen.filter((n) => (n.data as DeviceNodeData).locked).length;
     const pinned = chosen.filter((n) => !(n.data as DeviceNodeData).locked && (n.data as DeviceNodeData).placedBy === 'hand').length;
-    // Force-directed compares every pair on every pass: past this many it
-    // would hold the window for minutes. Refused rather than started.
+    // Force-directed makes hundreds of passes over the devices: past this
+    // many it would hold the window too long. Refused rather than started.
     if (kind === 'force' && input.length > FORCE_LAYOUT_LIMIT) {
       return { moved: 0, scope, locked: 0, pinned: 0, tooMany: FORCE_LAYOUT_LIMIT };
     }
@@ -4603,18 +4623,17 @@ export const useStore = create<Store>((set, get) => ({
     });
     if (changed.length === 0) return { moved: 0, scope, locked, pinned };
     get().commit('Lay out');
-    set((state) => {
+    applyRearranged(get, set, (state) => {
       const frames = refitZones(activePage(state.doc).nodes, moved);
-      return {
-        doc: withPage(state.doc, {
-          nodes: activePage(state.doc).nodes.map((n) => {
-            const at = moved.get(n.id);
-            // Signed by the layout, so a later hand move pins the device.
-            return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
-          }),
-        }),
-        dirty: true,
-      };
+      const nodes = activePage(state.doc).nodes.map((n) => {
+        const at = moved.get(n.id);
+        // Signed by the layout, so a later hand move pins the device.
+        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
+      });
+      // The sheet follows, as after Arrange by layer: left alone it only
+      // ever grows, and stays the size of the widest arrangement tried,
+      // which is then what Fit view shows and what is printed.
+      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
     });
     return { moved: changed.length, scope, locked, pinned };
   },
@@ -4669,7 +4688,7 @@ export const useStore = create<Store>((set, get) => ({
     );
     if (moved.size === 0) return { moved: 0, tiers, locked, pinned };
     get().commit('Arrange by layer');
-    set((state) => {
+    applyRearranged(get, set, (state) => {
       // Each section back round the devices that stood in it.
       const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
@@ -4687,7 +4706,7 @@ export const useStore = create<Store>((set, get) => ({
       // changed, and after a crawl places two hundred devices the sheet is
       // left far larger than the drawing, so the boundary means nothing and
       // an export crops.
-      return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
+      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
     });
     return { moved: moved.size, tiers, locked, pinned };
   },
@@ -4791,13 +4810,13 @@ export const useStore = create<Store>((set, get) => ({
       return { ...kept, moved: 0, outcome: 'noRoom' };
     }
     get().commit('Layered layout (ELK)');
-    set((state) => {
+    applyRearranged(get, set, (state) => {
       const nodes = activePage(state.doc).nodes.map((n) => {
         const at = moved.get(n.id);
         // Signed by the layout, so a later hand move pins the device.
         return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
       });
-      return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
+      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
     });
     return { ...kept, moved: moved.size, outcome: 'done' };
   },
@@ -4830,8 +4849,8 @@ export const useStore = create<Store>((set, get) => ({
     if (changed.length === 0) return 0;
     get().commit('Re-route links');
     const byId = new Map(changed.map((c) => [c.id, c]));
-    set((state) => ({
-      doc: withPage(state.doc, {
+    applyRearranged(get, set, (state) =>
+      withPage(state.doc, {
         edges: activePage(state.doc).edges.map((e) => {
           const want = byId.get(e.id);
           if (!want) return e;
@@ -4850,8 +4869,7 @@ export const useStore = create<Store>((set, get) => ({
           } as TopoEdge;
         }),
       }),
-      dirty: true,
-    }));
+    );
     return changed.length;
   },
 
@@ -6060,8 +6078,8 @@ export const useStore = create<Store>((set, get) => ({
     const ids = page.edges.filter((e) => (e.data as LinkData | undefined)?.kind !== 'leader').map((e) => e.id);
     if (ids.length === 0) return 0;
     get().commit('Re-route all links');
-    set((s) => ({
-      doc: withPage(s.doc, {
+    applyRearranged(get, set, (s) =>
+      withPage(s.doc, {
         edges: activePage(s.doc).edges.map((e) =>
           ids.includes(e.id)
             ? {
@@ -6082,8 +6100,7 @@ export const useStore = create<Store>((set, get) => ({
             : e,
         ),
       }),
-      dirty: true,
-    }));
+    );
     return ids.length;
   },
 

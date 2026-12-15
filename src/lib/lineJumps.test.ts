@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { crossing, jumpsFor, shouldHop, straightRuns, withJumps } from './lineJumps';
+import { crossing, jumpPass, jumpsFor, runComparisons, shouldHop, straightRuns, withJumps } from './lineJumps';
 
 describe('straightRuns', () => {
   it('reads the straight parts of a path', () => {
@@ -173,5 +173,110 @@ describe('crossings under a smoothstep link still hop', () => {
   it('a straight line with no crossing is returned untouched', () => {
     expect(withJumps(h, [], 5)).toBe(h);
     expect(withJumps(h, jumpsFor('h', h, []), 5)).toBe(h);
+  });
+});
+
+describe('the hops of every link at once', () => {
+  /** A repeatable stream of numbers in [0, 1). */
+  const stream = (seed: number) => () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+
+  /** Links of every shape the canvas draws, over one another: straight,
+   *  stepped with rounded corners, curved, and fans out of one point. Whole
+   *  numbers on a 96 px lattice among them, where runs cross exactly on the
+   *  lines the search divides the page along. */
+  const tangle = (seed: number, count: number, span: number): Map<string, string> => {
+    const next = stream(seed);
+    const at = () => Math.round(next() * span);
+    const lattice = () => Math.round((next() * span) / 96) * 96;
+    const paths = new Map<string, string>();
+    for (let i = 0; i < count; i++) {
+      const id = `l${String(i).padStart(4, '0')}`;
+      const kind = i % 5;
+      if (kind === 0) paths.set(id, `M${at()},${at()}L${at()},${at()}`);
+      else if (kind === 1) {
+        const [x1, y1, x2, y2] = [lattice(), lattice(), lattice(), lattice()];
+        paths.set(id, `M${x1},${y1}L${x2},${y1}L${x2},${y2}`);
+      } else if (kind === 2) {
+        const [x1, y1, x2, y2] = [at(), at(), at() + 40, at() + 40];
+        const mid = Math.round((y1 + y2) / 2);
+        paths.set(id, `M${x1},${y1}L${x1},${mid - 12}Q${x1},${mid} ${x1 + 12},${mid}L${x2 - 12},${mid}Q${x2},${mid} ${x2},${mid + 12}L${x2},${y2}`);
+      } else if (kind === 3) {
+        const [x1, y1, x2, y2] = [at(), at(), at(), at()];
+        paths.set(id, `M${x1},${y1} C${x1},${y1 + 120} ${x2},${y2 - 120} ${x2},${y2}`);
+      } else {
+        // One of a fan: every such link leaves the same point.
+        const [x2, y2] = [at(), at()];
+        paths.set(id, `M${span / 2},${span / 3} C${span / 2},${span / 3 + 90} ${x2},${y2 - 90} ${x2},${y2}`);
+      }
+    }
+    return paths;
+  };
+
+  const whole = (paths: Map<string, string>) => {
+    const pass = jumpPass(paths);
+    pass.step(Infinity);
+    return pass;
+  };
+
+  it('gives each link the hops it finds by looking at every other link', () => {
+    for (const [seed, count, span] of [[1, 60, 600], [2, 140, 2400], [3, 90, 40_000], [4, 200, 900]] as const) {
+      const paths = tangle(seed, count, span);
+      const pass = whole(paths);
+      let hops = 0;
+      for (const [id, d] of paths) {
+        for (const gap of [10, 26]) {
+          const want = jumpsFor(id, d, paths, gap);
+          hops += want.length;
+          expect(pass.jumpsOf(id, gap), `${id} of diagram ${seed}, hops ${gap} apart`).toEqual(want);
+        }
+      }
+      expect(hops, `diagram ${seed}`).toBeGreaterThan(count);
+    }
+  });
+
+  it('comes to the same hops however the work is cut up', () => {
+    const paths = tangle(5, 120, 1800);
+    const once = whole(paths);
+    const sliced = jumpPass(paths);
+    let slices = 0;
+    while (!sliced.step(500)) slices += 1;
+    expect(slices).toBeGreaterThan(20);
+    for (const id of paths.keys()) expect(sliced.jumpsOf(id), id).toEqual(once.jumpsOf(id));
+  });
+
+  it('says nothing until it is done, and nothing for a link it was not given', () => {
+    const paths = new Map([['a', 'M0,50L200,50'], ['b', 'M100,0L100,100']]);
+    const pass = jumpPass(paths);
+    expect(pass.done).toBe(false);
+    expect(pass.jumpsOf('a')).toEqual([]);
+    expect(pass.step(Infinity)).toBe(true);
+    expect(pass.jumpsOf('a')).toEqual([{ x: 100, y: 50 }]);
+    expect(pass.jumpsOf('b')).toEqual([]);
+    expect(pass.jumpsOf('c')).toEqual([]);
+  });
+
+  it('does not compare the links of one device piece by piece with each other', () => {
+    // Three hundred links curving out of one point: each lies in every
+    // other's rectangle, and few of them meet anywhere but at the device.
+    const paths = new Map<string, string>();
+    for (let i = 0; i < 300; i++) {
+      const x = ((i % 30) - 15) * 200;
+      const y = 400 + Math.floor(i / 30) * 170;
+      paths.set(`f${i}`, `M0,0 C0,120 ${x},${y - 120} ${x},${y}`);
+    }
+    // Every piece of each against every piece of each other is ninety
+    // million comparisons.
+    const before = runComparisons();
+    const pass = whole(paths);
+    expect(runComparisons() - before).toBeLessThan(3_000_000);
+    for (const [id, d] of [...paths].filter((_, i) => i % 7 === 0)) expect(pass.jumpsOf(id), id).toEqual(jumpsFor(id, d, paths));
+  });
+
+  it('ignores a path it cannot read instead of stopping on it', () => {
+    const paths = new Map([['a', 'M0,50L200,50'], ['b', 'M100,0L100,100'], ['bad', 'M0,0LInfinity,NaN'], ['empty', '']]);
+    expect(whole(paths).jumpsOf('a')).toEqual([{ x: 100, y: 50 }]);
   });
 });
