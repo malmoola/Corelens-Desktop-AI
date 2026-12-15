@@ -3683,6 +3683,8 @@ export const en = {
   'canvasTools.undoHint': 'Undo puts it back.',
   'canvasTools.laidOut': 'Laid out {devices} {where}.',
   'canvasTools.laidOutNothing': 'Nothing to lay out.',
+  'canvasTools.laidOutAlready': 'This page is already laid out this way. Nothing was moved.',
+  'canvasTools.laidOutAlreadySelection': 'The selection is already laid out this way. Nothing was moved.',
   'canvasTools.inSelection': 'in the selection',
   'canvasTools.onPage': 'on this page',
   'canvasTools.meshLimit': 'A mesh layout is limited to {limit} devices at once. Select part of the diagram and try again.',
