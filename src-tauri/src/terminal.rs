@@ -250,10 +250,19 @@ pub async fn ssh_open(
     }
 
     // The chosen login, then every other SSH login the project keeps, for
-    // a device that refuses it.
-    let chain = crate::vault_commands::ssh_login_chain(&state, &credential_id)?;
-    let logins: Vec<corelens_discover::ssh::Credentials> =
-        chain.iter().map(|(_, c)| c.clone()).collect();
+    // a device that refuses it: of those, the one it accepted last time,
+    // in any job, before the rest. The logins are offered to the device
+    // this machine connects to, which is the neighbour when there is one.
+    let offered_to = via.as_deref().unwrap_or(address.as_str());
+    let offer = crate::vault_commands::ssh_login_chain_for(
+        &state,
+        project.as_deref(),
+        &credential_id,
+        true,
+        offered_to,
+    )?;
+    let chain = &offer.logins;
+    let logins = offer.credentials();
     let store = crate::discovery::load_host_keys(&state)?;
 
     let options = SshOptions {
@@ -323,6 +332,13 @@ pub async fn ssh_open(
         Err(SshError::AuthFailed { .. }) => chain.len(),
         Err(_) => 1,
     };
+    // What it accepted is the first the next job offers it; one it has
+    // stopped accepting is forgotten.
+    match &opened {
+        Ok((_, taken)) => offer.accepted(&state, *taken, None),
+        Err(SshError::AuthFailed { .. }) => offer.refused_all(&state),
+        Err(_) => {}
+    }
     for (i, (id, _)) in chain.iter().take(sent).enumerate() {
         let what = match (&via, i) {
             (Some(via), 0) => format!("SSH session through {via}"),

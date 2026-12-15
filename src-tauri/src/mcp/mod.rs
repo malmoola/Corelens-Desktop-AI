@@ -249,8 +249,13 @@ pub(crate) fn login_for(
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
         return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
-    let first = Some(device.field("sshCredentialId").to_string())
-        .filter(|c| !c.is_empty() && crate::vault_commands::credential_exists(state, c))
+    // The device's own login stays first. With none, the project's logins
+    // are offered in their order, the one this device accepted last time,
+    // in any job, ahead of the others.
+    let own = Some(device.field("sshCredentialId").to_string())
+        .filter(|c| !c.is_empty() && crate::vault_commands::credential_exists(state, c));
+    let picked = own.is_some();
+    let first = own
         .or_else(|| {
             crate::vault_commands::project_login_order(state, &[], None)
                 .into_iter()
@@ -262,7 +267,14 @@ pub(crate) fn login_for(
                 device.label()
             )
         })?;
-    let chain = crate::vault_commands::ssh_login_chain(state, &first)?;
+    let chain = crate::vault_commands::ssh_login_chain_for(
+        state,
+        Some(project_id),
+        &first,
+        picked,
+        &address,
+    )?
+    .logins;
     Ok((device, address, chain))
 }
 

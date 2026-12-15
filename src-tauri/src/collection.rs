@@ -4649,6 +4649,31 @@ mod tests {
         devices
     }
 
+    /// A live check offers each device on the path the login picked for
+    /// the check, then the one that device accepted last time: a device
+    /// that takes the fourth of four logins is sent two, not four. Once a
+    /// device on the path has refused the picked login and taken another,
+    /// the devices after it are not sent the picked one first again.
+    #[test]
+    fn a_live_check_offers_a_device_its_remembered_login_before_the_other_fallbacks() {
+        use super::live_login_order as order;
+        // Nothing remembered: the list's own order.
+        assert_eq!(order(4, 0, None), [0, 1, 2, 3]);
+        // The device accepted the fourth last time.
+        let offered = order(4, 0, Some(3));
+        assert_eq!(offered, [0, 3, 1, 2]);
+        assert_eq!(offered.iter().position(|i| *i == 3), Some(1));
+        // The picked login is the remembered one: offered once.
+        assert_eq!(order(3, 0, Some(0)), [0, 1, 2]);
+        // An earlier device refused the picked login and took the second:
+        // this device's own remembered login leads, then that one.
+        assert_eq!(order(4, 1, Some(3)), [3, 1, 0, 2]);
+        assert_eq!(order(4, 1, None), [1, 0, 2, 3]);
+        // A remembered login that is not among those offered changes nothing.
+        assert_eq!(order(2, 0, Some(5)), [0, 1]);
+        assert!(order(0, 0, None).is_empty());
+    }
+
     /// A step's error is the application's own sentence: it keeps its
     /// words where they name a password or a community, loses every known
     /// secret, the longer of two that overlap first, and a configuration
@@ -8237,8 +8262,10 @@ pub async fn collection_live(
             .ok_or("A login is needed: pick a saved one or type one.")?,
     };
     // Then every other SSH login the project keeps, for a device that
-    // refuses the first.
+    // refuses the first. Each with the saved login it is, where it is one,
+    // so the login a device accepts can be noted by reference.
     let mut logins = vec![first];
+    let mut login_ids: Vec<Option<String>> = vec![chosen.map(str::to_string)];
     for id in &crate::vault_commands::project_login_order(&state, &[], chosen) {
         if !crate::vault_commands::credential_exists(&state, id) {
             continue;
@@ -8256,6 +8283,7 @@ pub async fn collection_live(
                 ),
             );
             logins.push(c);
+            login_ids.push(Some(id.clone()));
         }
     }
     let secrets: Vec<String> = logins.iter().flat_map(|c| c.secrets()).collect();
@@ -8304,8 +8332,18 @@ pub async fn collection_live(
         }),
         &secrets,
     )?;
+    // Which saved login each device accepted last time, in any job, and
+    // where this check notes the one each accepts now.
+    let memory =
+        crate::vault_commands::AcceptedLogins::load(&state, project.as_deref().unwrap_or_default());
+    let offered = LiveLogins {
+        auths: &auths,
+        ids: &login_ids,
+        memory: &memory,
+        state: &state,
+    };
     let report = live_hops(
-        &app, &net, &path, &input, &contexts, &catalogs, &location, &host_keys, &options, &auths,
+        &app, &net, &path, &input, &contexts, &catalogs, &location, &host_keys, &options, &offered,
         &secrets,
     )
     .await;
@@ -8330,6 +8368,45 @@ pub async fn collection_live(
     })
 }
 
+/// The logins a live check offers each device on the path, and what is
+/// remembered of which one each device accepts.
+struct LiveLogins<'a> {
+    auths: &'a [Auth],
+    /// The saved login each of `auths` is, by id; none for one typed.
+    ids: &'a [Option<String>],
+    /// Which saved login each device accepted last time, and where the
+    /// one each accepts now is noted.
+    memory: &'a crate::vault_commands::AcceptedLogins,
+    state: &'a AppState,
+}
+
+/// The order one device on the path is offered the check's logins in, by
+/// their place in the list. The first is the one picked for the check and
+/// stays first, with the login this device accepted last time, in any job,
+/// next. Once a device on the path has refused the picked login and taken
+/// another (`preferred`), the picked one is not sent first to the devices
+/// after it: this device's remembered login leads, then the one the last
+/// device took. The others follow in their own order, each login once.
+fn live_login_order(logins: usize, preferred: usize, remembered: Option<usize>) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(logins);
+    let mut offer = |i: usize| {
+        if i < logins && !order.contains(&i) {
+            order.push(i);
+        }
+    };
+    if preferred == 0 {
+        offer(0);
+    }
+    if let Some(r) = remembered {
+        offer(r);
+    }
+    offer(preferred);
+    for i in 0..logins {
+        offer(i);
+    }
+    order
+}
+
 /// Each device on the path asked in turn, through one sidecar.
 #[allow(clippy::too_many_arguments)]
 async fn live_hops(
@@ -8342,9 +8419,10 @@ async fn live_hops(
     location: &SidecarLocation,
     host_keys: &std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
     options: &RunOptions,
-    auths: &[Auth],
+    offered: &LiveLogins<'_>,
     secrets: &[String],
 ) -> CmdResult<Vec<LiveHop>> {
+    let auths = offered.auths;
     // The login the last device took is tried first on the next.
     let mut preferred = 0usize;
     let mut sidecar = Sidecar::spawn(location).await.map_err(|e| e.to_string())?;
@@ -8386,9 +8464,16 @@ async fn live_hops(
             vars.insert("vrf".into(), "default".into());
             vars.insert("vr".into(), "default".into());
         }
-        let order: Vec<usize> = std::iter::once(preferred)
-            .chain((0..auths.len()).filter(|i| *i != preferred))
-            .collect();
+        let remembered_at = offered
+            .memory
+            .of(&host_s, Some(hop.device.as_str()))
+            .and_then(|last| {
+                offered
+                    .ids
+                    .iter()
+                    .position(|id| id.as_deref() == Some(last.as_str()))
+            });
+        let order = live_login_order(auths.len(), preferred, remembered_at);
         let mut run = corelens_collect::live::ask(
             &mut sidecar,
             catalog,
@@ -8419,6 +8504,29 @@ async fn live_hops(
         }
         if run.failure.is_none() {
             preferred = taken;
+        }
+        // The saved login it took is the first the next job offers it; one
+        // that refused the login it took last time is no longer remembered
+        // as taking it. A device that did not answer changes nothing.
+        let refused_all = run.failure.as_deref() == Some("auth");
+        let tried = order.iter().position(|i| *i == taken).unwrap_or(0);
+        match offered.ids.get(taken).and_then(|id| id.as_deref()) {
+            Some(id) if run.failure.is_none() => {
+                offered
+                    .memory
+                    .note(offered.state, &host_s, Some(hop.device.as_str()), Some(id))
+            }
+            _ => {
+                let refused = if refused_all { tried + 1 } else { tried };
+                if remembered_at
+                    .and_then(|r| order.iter().position(|i| *i == r))
+                    .is_some_and(|at| at < refused)
+                {
+                    offered
+                        .memory
+                        .note(offered.state, &host_s, Some(hop.device.as_str()), None);
+                }
+            }
         }
         if let (true, Some(key)) = (run.host_key_first_seen, run.host_key.clone()) {
             if let Ok(mut k) = host_keys.lock() {

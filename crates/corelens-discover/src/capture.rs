@@ -128,6 +128,10 @@ pub struct BackupOptions {
     pub transport: crate::crawl::Transport,
     /// The port telnet is tried on.
     pub telnet_port: u16,
+    /// The login each device accepted last time, in any job: offered to it
+    /// ahead of the run's other logins, behind the one picked for the run;
+    /// and where the run says which login each device accepts now.
+    pub remembered_logins: crate::ssh::RememberedLogins,
 }
 
 /// A backup over SNMP: Cisco's configuration-copy table, and the SFTP
@@ -171,6 +175,7 @@ impl Default for BackupOptions {
             snmp_copy: None,
             transport: crate::crawl::Transport::Ssh,
             telnet_port: 23,
+            remembered_logins: Default::default(),
         }
     }
 }
@@ -979,12 +984,29 @@ async fn back_up_over_ssh(
             None
         };
         // The run's login first, then every other saved one, until the
-        // device accepts one.
-        let logins: Vec<Credentials> = std::iter::once(credentials.clone())
+        // device accepts one. Of the others, the one this device accepted
+        // last time goes ahead of the rest, so the ones it refused are
+        // not sent to it again on every run.
+        let all: Vec<Credentials> = std::iter::once(credentials.clone())
             .chain(options.fallback_credentials.iter().cloned())
             .collect();
+        let mut order: Vec<&Credentials> = all.iter().collect();
+        let offer = options.remembered_logins.offer(
+            &target.address,
+            Some(target.name.as_str()),
+            &mut order,
+            1,
+        );
+        if offer.remembered_first() {
+            crate::say!(
+                crate::debuglog::Area::Ssh,
+                "{}: the login it accepted last time is offered ahead of the run's other logins",
+                target.address
+            );
+        }
+        let logins: Vec<Credentials> = order.into_iter().cloned().collect();
         use crate::crawl::Transport;
-        let (device, taken) = match options.transport {
+        let reached = match options.transport {
             Transport::Telnet => telnet_first_accepted(&target.address, &logins, options).await,
             Transport::Ssh | Transport::SshThenTelnet => {
                 use crate::ssh::SshError;
@@ -1039,8 +1061,16 @@ async fn back_up_over_ssh(
                     }))
                 })
             }
+        };
+        // What the device accepted is the first the next job offers it; a
+        // device that refused every login is no longer remembered as
+        // accepting one. One that did not answer changes nothing.
+        match &reached {
+            Ok((device, taken)) => offer.accepted(device.hostname(), &logins[*taken]),
+            Err(crate::ssh::SshError::AuthFailed { .. }) => offer.refused(),
+            Err(_) => {}
         }
-        .map_err(|e| e.to_string())?;
+        let (device, taken) = reached.map_err(|e| e.to_string())?;
         crate::say!(
             crate::debuglog::Area::Ssh,
             "{}: backing up over {}",
