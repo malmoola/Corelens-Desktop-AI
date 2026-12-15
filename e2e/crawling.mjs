@@ -228,6 +228,11 @@ check("and sends nothing: no crawl, sweep or lookup is asked for", newCalls.ever
 const seedLines = await dry.locator("li[data-kind]").allTextContents();
 check("each seed says what would happen to it", seedLines.length === 3 && /192\.0\.2\.10 — would be dialled with Core login \(192\.0\.2\.0\/25\), then Core login \(if a neighbour reports FortiSwitch\), then reader \(typed above\)/.test(seedLines[0]) &&
   /198\.51\.100\.0\/30 — 2 of 2 addresses/.test(seedLines[2]), JSON.stringify(seedLines));
+check("it says the listed logins are the order for a device met for the first time", /accepted a saved login on an earlier run of this project is offered that login first/.test((await dry.locator('[data-region="dry-run-logins-note"]').textContent()) ?? ""));
+{
+  const unifi = (await dry.locator('[data-region="dry-run-unifi-commands"]').textContent()) ?? "";
+  check("and lists what a UniFi switch is asked instead", /^mca-cli-op info · mca-dump · swctrl lldp show · swctrl mac show/.test(unifi), unifi);
+}
 await dry.getByLabel("Close the dry run").click();
 await panel.locator("label", { hasText: "At once" }).locator("select").selectOption("8");
 await panel.locator("label", { hasText: "Retries" }).locator("select").selectOption("2");

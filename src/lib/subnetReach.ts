@@ -7,6 +7,7 @@
  * routers included. The ranges below are the ones both engines hold to
  * when they decide whether a neighbour is followed.
  */
+import { t } from '../i18n';
 import { parseCidr } from './ipam';
 
 type Block = { network: number; prefix: number };
@@ -44,3 +45,12 @@ export function subnetReach(cidr: string): SubnetReach | null {
 
 /** Whether listing the range lets a crawl log in to public addresses. */
 export const isPublicRange = (cidr: string): boolean => subnetReach(cidr) === 'public';
+
+/** What a range among the limits says under its row when it holds public
+ *  addresses: a crawl logs in to those only where a listed range names
+ *  them, so the row is permission rather than a boundary. Under the
+ *  collector the permission is for a neighbour there, and not for an
+ *  address that only answered a scan of the range; the classic crawler
+ *  logs in to what answers its scan. */
+export const publicRangeNote = (subnet: string, engine: 'collector' | 'classic'): string | null =>
+  (isPublicRange(subnet) ? t(engine === 'collector' ? 'discover.publicRangeNoteCollector' : 'discover.publicRangeNote') : null);

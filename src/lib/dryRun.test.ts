@@ -90,6 +90,55 @@ describe('a crawl dry run', () => {
     expect(dryRun({ ...base, subnets: [] }, label, 'x').limits.some((l) => /public range/.test(l))).toBe(false);
   });
 
+  // A UniFi switch has none of the commands listed for the others; the dry
+  // run listed those alone. Held against the crawler's own constants.
+  it('lists what a UniFi switch is asked, the commands the crawler sends it', () => {
+    const source = readText(fileURLToPath(new URL('../../crates/corelens-discover/src/unifi.rs', import.meta.url)));
+    const sent = (name: string) => {
+      const found = new RegExp(`^pub const ${name}: &str = "(.*)";$`, 'm').exec(source);
+      expect(found, name).not.toBeNull();
+      return found![1]!;
+    };
+    const always = ['INFO', 'DUMP', 'LLDP', 'MACS'].map(sent);
+    expect(always).toEqual(['mca-cli-op info', 'mca-dump', 'swctrl lldp show', 'swctrl mac show']);
+    const details = { routes: true, spanningTree: true, vlans: true, vrfs: false, overlay: false };
+    expect(dryRun({ ...base, details }, label, 'x').unifiCommands).toEqual([...always, sent('CONFIG')]);
+    // Its ports and VLANs are one more command, asked only with VLANs ticked.
+    expect(dryRun({ ...base, details: { ...details, vlans: false } }, label, 'x').unifiCommands).toEqual(always);
+    // The collector's commands are each catalog's: it lists none of its own.
+    expect(dryRun({ ...base, engine: 'collector' }, label, 'x').unifiCommands).toBeUndefined();
+  });
+
+  // The login a device accepted on an earlier run is offered first, which
+  // the lists per seed cannot know: both engines say so.
+  it('says the listed order is for a device met for the first time', () => {
+    const note = t('dryRun.rememberedLogin');
+    expect(note).toMatch(/accepted a saved login on an earlier run of this project/);
+    expect(note).toMatch(/after a login saved for the device itself/);
+    expect(dryRun(base, label, 'x').loginsNote).toBe(note);
+    expect(dryRun({ ...base, engine: 'collector' }, label, 'x').loginsNote).toBe(note);
+  });
+
+  // A listed public range lets a neighbour there be logged in to. What only
+  // answered a scan of it is another matter, and the two engines differ.
+  it('says what a scan of a public range leads to under each engine', () => {
+    const subnets = ['10.20.0.0/16', '198.51.100.0/30'];
+    const collector = dryRun({ ...base, engine: 'collector', subnets }, label, 'x').limits;
+    const line = t('dryRun.collectorPublicScan', { count: 1, ranges: '198.51.100.0/30' });
+    expect(line).toMatch(/only answered the scan is listed as not visited and not logged in to/);
+    expect(collector).toContain(line);
+    expect(collector.indexOf(line)).toBe(collector.indexOf(t('dryRun.publicRanges', { count: 1, ranges: '198.51.100.0/30' })) + 1);
+    const classic = dryRun({ ...base, subnets }, label, 'x').limits;
+    expect(classic).not.toContain(line);
+    expect(classic).toContain(t('dryRun.classicPublicScan', { count: 1, ranges: '198.51.100.0/30' }));
+    // Neither says anything of it where no listed range is public.
+    for (const engine of ['collector', 'classic'] as const) {
+      expect(dryRun({ ...base, engine, subnets: ['10.20.0.0/16'] }, label, 'x').limits.some((l) => /answered the scan/.test(l))).toBe(false);
+    }
+    // And the first sentence no longer says a listing is the only reason anything there is logged in to.
+    expect(t('dryRun.publicRanges', { count: 1, ranges: '198.51.100.0/30' })).toMatch(/a neighbour there is logged in to only because the range is listed/);
+  });
+
   it('orders credentials the way the crawl does: device, narrowest subnet, vendor, then the run', () => {
     expect(credentialOrder('192.0.2.200', [
       { scope: 'subnet', value: '192.0.2.0/24', credentialId: 'site' },

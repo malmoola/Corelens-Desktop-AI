@@ -1005,7 +1005,12 @@ subnets you list only add public ranges the crawl may enter. With no
 subnets listed the crawl has no boundary either way, and the dry run says
 so. A public address is never logged in to unless a subnet you list names
 it or it is one of the seeds, so a public range in the list is permission
-rather than a boundary; its row says so, and so does the dry run. (With no
+rather than a boundary; its row says so, and so does the dry run. The
+permission is for a neighbour there. Under the collector, an address there
+that only answered a scan of the range (its **Scan** box) is listed as not
+visited and is not logged in to: name it as a seed, singly or inside a
+range, to collect it. The classic crawler logs in to whatever answers its
+scan, on a public range as on a private one. (With no
 subnets listed at all, the classic crawler alone still follows a CDP or
 LLDP neighbour of a ticked kind onto a public address: list the estate's
 subnets, or use the collector, where that matters.) Even inside a listed
@@ -1069,6 +1074,14 @@ collector's alone, it says so:
   controller manages, a computer or a printer in a firewall's device
   list), is listed as not visited and left alone. A seed named singly is
   always logged in to.
+- **A scan of a public range names nobody.** Under the collector, a public
+  address that only answered the scan of a listed subnet is listed as not
+  visited, with that reason, and no login is offered to it. A login goes to
+  a public address only where you named it as a seed, singly or inside a
+  range, or where a collected device names it as its neighbour inside a
+  public range you listed. Private answers are collected as before. The
+  classic crawler makes no such difference: it logs in to every address
+  that answers its scan.
 - **A followed neighbour is tried once.** A neighbour the collector follows
   for the first time gets one connection attempt, however many
   **Retries** the run has: it may be an address that was never there to
@@ -1350,11 +1363,20 @@ checks from a device — a device that refuses the chosen login is offered
 every other SSH login saved in this project, in turn, before it is given up
 on. Only a refused login moves on to the next: a device that does not answer,
 or whose host key has changed, is reported at once rather than tried once per
-login. A refused password is submitted once. The login a device accepted is
-remembered by its vault reference, never its password, and is the first one
-that device is offered the next time, under either engine, so a device is
-not shown a run of wrong passwords on every crawl. Each login offered is
-listed under **Where they were used**.
+login. A refused password is submitted once. The saved login a device
+accepted is remembered for this project, by its vault reference and never
+its username or password, under the device's address and the name it gave
+itself. The next time, under either engine, that device is offered it
+first, after a login saved for the device itself (a saved-login rule that
+names the device) and ahead of the subnet and vendor rules and the run's
+own logins, so a device is not shown a run of wrong passwords on every
+crawl. Where one device is asked by itself (**Get device info** and the
+like) the login chosen for the job is tried first and the remembered one
+next. If the device refuses the remembered login,
+the usual order follows, and the login it accepts instead is the one
+remembered from then on. A login typed for one run has no vault reference
+and is never remembered. Each login offered is listed under **Where they
+were used**.
 
 **Starting too often.** A crawl, sweep, backup or validation started many times
 within a minute is refused with how long to wait. A person never meets this; it
@@ -1669,8 +1691,14 @@ handed to somebody else.
 
 **Before and after.** **Dry run** shows what a run would do — seeds, logins,
 limits, commands — without sending anything. It names each public range
-among the subnets and says that the way out is still not followed there,
+among the subnets, says that the way out is still not followed there and
+what a scan of such a range leads to under the engine chosen,
 says where the SNMP login is not sent, and which addresses are tried once.
+The logins it lists for a seed are in the order for a device met for the
+first time: it does not know which login a device accepted on an earlier
+run, which is offered first (see *Every saved login is tried*), and says
+so under the seeds. For the classic crawler it lists the commands most
+devices are asked and, apart, the ones a UniFi switch is asked instead.
 Under the collector it lists each
 seed's logins in the order the collector offers them, says that a range is
 collected after the seeds named singly, mentions the limit of 8 at once only
@@ -1686,8 +1714,9 @@ subnets and saved logins) is sent once more, and when the new run ends the
 two are compared. With a saved login and private subnets only, one press
 does it. Where the run's login was typed at the time, or its subnets
 include a public range, nothing is sent yet: the form holds what the run
-was pointed at, names the range and says that devices there are logged in
-to only because it is listed. **Start collection** then collects it as it
+was pointed at, names the range and says that a neighbour there is logged
+in to only because it is listed and that an address that only answered a
+scan of it is not. **Start collection** then collects it as it
 was; **Leave it out** drops the public range first, and the run is then
 compared only with a run of those same limits.
 

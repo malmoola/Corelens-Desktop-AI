@@ -43,7 +43,7 @@ import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComple
 import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
-import { isPublicRange } from '../lib/subnetReach';
+import { publicRangeNote } from '../lib/subnetReach';
 import { forbidOlderSshFromSetting, forbidOlderSshToSetting, olderSshForRun } from '../lib/olderSsh';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
@@ -78,12 +78,6 @@ const LEFT_OUT_SHOWN = 200;
 /** The most devices the collector takes at once while any OS goes through
  *  the Python sidecar, a process per device; `at_once_for` in collection.rs. */
 const COLLECTOR_SIDECAR_AT_ONCE = 8;
-
-/** What a range among the limits says under its row when it holds public
- *  addresses: a crawl logs in to those only where a listed range names
- *  them, so the row is permission rather than a boundary. */
-const publicRangeNote = (subnet: string): string | null =>
-  (isPublicRange(subnet) ? t('discover.publicRangeNote') : null);
 
 /** Everything that can be ticked as somewhere to log in to. Phones, printers
  *  and cameras are on the list because someone may genuinely want to, not
@@ -949,7 +943,7 @@ export function CrawlPanel({
       </div>
       <SubnetList label="Stay inside these subnets" subnets={subnets} onChange={setSubnets}
         disabled={running} placeholder="10.1.0.0/16" scanned={sweep} onScannedChange={setSweep}
-        noteFor={publicRangeNote} />
+        noteFor={(subnet) => publicRangeNote(subnet, engine)} />
       {/* Off, the subnets are a boundary: a neighbour outside them is drawn
           and never dialled, so a survey of one site stays on that site. On,
           the chips below are the only gate and the crawl maps the estate. */}
@@ -2023,12 +2017,19 @@ function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
           </li>
         ))}
       </ul>
+      <p className="cv-help" data-region="dry-run-logins-note">{plan.loginsNote}</p>
       <h4>Limits</h4>
       <ul>{plan.limits.map((l) => <li key={l}>{l}</li>)}</ul>
       <h4>Asked of each device</h4>
       {plan.commandsNote
         ? <p className="cv-help" data-region="dry-run-commands-note">{plan.commandsNote}</p>
         : <p className="cv-mono cv-dry-run-commands">{plan.commands.join(' · ')}</p>}
+      {plan.unifiCommands && (
+        <>
+          <p className="cv-help">{t('dryRun.unifiCommands')}</p>
+          <p className="cv-mono cv-dry-run-commands" data-region="dry-run-unifi-commands">{plan.unifiCommands.join(' · ')}</p>
+        </>
+      )}
       <p className="cv-help">{plan.snmp}. Neighbours found along the way are dialled within the same limits; who they are is only known once the run starts.</p>
       {onPreview && (
         <p className="cv-dry-run-preview">

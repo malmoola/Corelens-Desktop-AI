@@ -890,6 +890,7 @@ export const en = {
   },
   'discover.fillPublicMore': { one: ' and {count} more', other: ' and {count} more' },
   'discover.publicRangeNote': 'Public range: devices here are logged in to only because it is listed.',
+  'discover.publicRangeNoteCollector': 'Public range: a neighbour here is logged in to only because it is listed. An address that only answered a scan of it is not: name it as a seed to collect it.',
   'discover.followAnywhere': 'Discover everything',
   'discover.followAnywhereHelp': 'Ticked, the crawl follows every neighbour of a kind ticked under Log in to, wherever its address is; the subnets above then only name public ranges it may enter. Unticked, nothing outside those subnets is logged in to: a neighbour outside is drawn from what its neighbour said and left alone, so its own neighbours are never seen. With no subnets listed the crawl has no boundary either way.',
   'discover.engineHelp': "The collector reads each device with its own OS's commands and follows CDP/LLDP neighbours, the default route and the ARP table, never onto a public address you neither listed nor named; the classic crawler is the older one, kept while the new one meets the rest of your estate.",
@@ -931,6 +932,16 @@ export const en = {
     one: '{ranges} is a public range: a neighbour there is logged in to only because the range is listed. The next hop of a default route there is still not followed: it is drawn as the way out, and logged in to only when it is itself a seed',
     other: '{ranges} are public ranges: a neighbour there is logged in to only because its range is listed. The next hop of a default route there is still not followed: it is drawn as the way out, and logged in to only when it is itself a seed',
   },
+  'dryRun.collectorPublicScan': {
+    one: 'With the Scan box of {ranges} ticked, an address there that only answered the scan is listed as not visited and not logged in to. Name it as a seed, singly or inside a range, to collect it',
+    other: 'With the Scan box of one of {ranges} ticked, an address there that only answered the scan is listed as not visited and not logged in to. Name it as a seed, singly or inside a range, to collect it',
+  },
+  'dryRun.classicPublicScan': {
+    one: 'With the Scan box of {ranges} ticked, the classic crawler logs in to every address there that answers on the login port, as it does on a private subnet. The collector does not',
+    other: 'With the Scan box of one of {ranges} ticked, the classic crawler logs in to every address there that answers on the login port, as it does on a private subnet. The collector does not',
+  },
+  'dryRun.rememberedLogin': 'The logins listed are in the order for a device met for the first time. A device that accepted a saved login on an earlier run of this project is offered that login first, after a login saved for the device itself; if it refuses it, the order listed follows. A login typed for one run is never remembered.',
+  'dryRun.unifiCommands': 'A UniFi switch has none of those commands and is asked these instead:',
   'dryRun.collectorGiveUp': {
     one: 'Give up on a device after {minutes} min; retry a seed, a scan answer or a device collected before that does not answer {count} time. A neighbour followed for the first time is tried once',
     other: 'Give up on a device after {minutes} min; retry a seed, a scan answer or a device collected before that does not answer {count} times. A neighbour followed for the first time is tried once',
@@ -2257,8 +2268,8 @@ export const en = {
   'collect.again.heldForPublic': 'The form holds what run {run} was pointed at. Its subnets include a public range, so nothing was sent: read the note beside Start collection, then press it.',
   'collect.again.alsoPublic': 'Its subnets include a public range: read the note beside Start collection first.',
   'collect.again.public': {
-    one: 'Run {run} was let into {ranges}, a public range: devices there are logged in to only because it is listed. Start collection collects the run as it was.',
-    other: 'Run {run} was let into {ranges}, public ranges: devices there are logged in to only because they are listed. Start collection collects the run as it was.',
+    one: 'Run {run} was let into {ranges}, a public range: a neighbour there is logged in to only because it is listed, and an address that only answered a scan of it is not. Start collection collects the run as it was.',
+    other: 'Run {run} was let into {ranges}, public ranges: a neighbour there is logged in to only because they are listed, and an address that only answered a scan of one is not. Start collection collects the run as it was.',
   },
   'collect.again.leavePublic': { one: 'Leave it out', other: 'Leave them out' },
   'collect.again.publicLeft': 'Left out {ranges}: the next Start collection stays inside the other subnets of run {run}, and is compared only with a run of those same limits.',

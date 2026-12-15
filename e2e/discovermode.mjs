@@ -522,7 +522,7 @@ await reopen();
   const noteOf = async (i) => ((await rows.nth(i).locator('[data-note="subnet"]').count()) ? (await rows.nth(i).locator('[data-note="subnet"]').textContent()) : null);
   check("a remembered scan's subnets are all restored, the public one included", JSON.stringify(await values()) === JSON.stringify(["10.20.0.0/24", "203.0.113.0/24"]), JSON.stringify(await values()));
   check("the private row carries no note", (await noteOf(0)) === null, String(await noteOf(0)));
-  check("the public row says devices there are logged in to only because it is listed", /Public range: devices here are logged in to only because it is listed/.test((await noteOf(1)) ?? ""), String(await noteOf(1)));
+  check("the public row says a neighbour there is logged in to only because it is listed, and a scan's answer is not", /Public range: a neighbour here is logged in to only because it is listed\. An address that only answered a scan of it is not/.test((await noteOf(1)) ?? ""), String(await noteOf(1)));
   check("and is not marked as a mistake", (await rows.nth(1).locator(".cv-subnet-problem").count()) === 0 && (await rows.nth(1).locator("input.is-bad").count()) === 0);
 }
 await st(() => localStorage.removeItem("harness.scanSubnets"));
