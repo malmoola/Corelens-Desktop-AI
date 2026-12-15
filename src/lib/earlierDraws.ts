@@ -136,12 +136,14 @@ export function foldEarlierDraws(page: { nodes: readonly TopoNode[]; edges: read
   const byId = new Map(page.nodes.map((n) => [n.id, n]));
   /** Whether discovery wrote a link: it says so in its notes, it is one
    *  of the two relations only a draw makes, it hung off a copy that was
-   *  folded, or it is the plain cable a draw hangs a silent device by. */
+   *  folded, or it is the plain cable a draw hangs a silent device by,
+   *  which follows the health of the device it hangs off as no link drawn
+   *  by hand does. */
   const discovered = (e: TopoEdge, moved: boolean): boolean => {
     const d = (e.data ?? {}) as Partial<LinkData>;
     if (moved || d.relation === 'managed' || d.relation === 'wayOut') return true;
     if ((d.notes ?? '').startsWith('Discovered:')) return true;
-    return !d.notes && !d.label && !d.layer3 && !d.overlay && d.kind !== 'leader' && tagsOf(byId.get(e.target)).includes('attached');
+    return !d.notes && !d.label && !d.layer3 && !d.overlay && d.kind !== 'leader' && d.healthRule?.type === 'follow-source' && tagsOf(byId.get(e.target)).includes('attached');
   };
 
   let links = 0;

@@ -112,13 +112,16 @@ describe('a page an earlier import drew three times', () => {
         link('bent', 'sw1', 'sw2', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi0/2', notes: 'Discovered: GigabitEthernet0/1 ↔ GigabitEthernet0/2', waypoints: [{ x: 600, y: 80 }] }),
         // The same cable on other ports is another cable.
         link('second-cable', 'sw1', 'sw2', { sourcePortLabel: 'Gi0/3', targetPortLabel: 'Gi0/4', notes: 'Discovered: GigabitEthernet0/3 ↔ GigabitEthernet0/4' }),
+        // Two plain links somebody drew to a host: hand-drawn links are judged by hand.
+        link('hand-host-1', 'sw2', 'h1', { healthRule: { type: 'manual' } }),
+        link('hand-host-2', 'sw2', 'h1', { healthRule: { type: 'manual' } }),
         link('to-other', 'sw1', 'other', { sourcePortLabel: 'Gi0/7', healthRule: { type: 'follow-source' } }),
         link('to-renamed', 'sw1', 'renamed', { sourcePortLabel: 'Gi0/5', healthRule: { type: 'follow-source' } }),
       ],
     };
     const f = foldEarlierDraws(more);
     for (const id of ['other', 'renamed']) expect(ids(f.nodes)).toContain(id);
-    for (const id of ['hand-1', 'hand-2', 'coloured', 'bent', 'second-cable', 'to-other', 'to-renamed']) expect(ids(f.edges)).toContain(id);
+    for (const id of ['hand-1', 'hand-2', 'hand-host-1', 'hand-host-2', 'coloured', 'bent', 'second-cable', 'to-other', 'to-renamed']) expect(ids(f.edges)).toContain(id);
     expect([f.devices, f.links]).toEqual([2, 10]);
   });
 
