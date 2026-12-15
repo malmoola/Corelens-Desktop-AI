@@ -36,7 +36,8 @@ pub struct TraceHop {
 }
 
 /// The traceroute command for a platform, or `None` where the platform has
-/// no traceroute this reads — Gaia's clish, RouterOS's live tool, AireOS.
+/// no traceroute this reads — Gaia's clish, RouterOS's live tool, AireOS,
+/// and a UniFi switch, whose shell has not been seen to run one.
 pub fn traceroute_command(family: Family, target: Ipv4Addr) -> Option<String> {
     use Family::*;
     Some(match family {
@@ -46,7 +47,7 @@ pub fn traceroute_command(family: Family, target: Ipv4Addr) -> Option<String> {
         Comware | HuaweiVrp => format!("tracert {target}"),
         // Linux's own, numeric, in the layout read below.
         Cumulus | Sonic => format!("traceroute -n {target}"),
-        Gaia | RouterOs | AireOs => return None,
+        Gaia | RouterOs | AireOs | Unifi => return None,
         CiscoIos | CiscoNxOs | AristaEos | ArubaOsSwitch | ArubaOsCx | Dell | CiscoAsa | Vyatta
         | ArubaController | Generic => format!("traceroute {target}"),
     })

@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::filter::DiscoveryFilter;
 use crate::hostkeys::HostKeyStore;
 use crate::interfaces::addresses_from;
-use crate::snmp::{classify_identity, identify, SnmpAuth};
+use crate::snmp::{classify_identity, SnmpAuth};
 use crate::ssh::{Credentials, Device, Secret, SshError, SshOptions, SshProgress};
 use crate::types::{AddressPreference, DeviceAddress, DeviceClass, Evidence, Neighbor};
 
@@ -76,6 +76,8 @@ pub struct CrawlOptions {
     /// `snmp_is_off_unless_asked_for`.
     pub snmp: Vec<SnmpAuth>,
     pub snmp_timeout: Duration,
+    /// The UDP port SNMP is asked on: 161, unless an agent listens elsewhere.
+    pub snmp_port: u16,
     /// The extra tables to read from each command line.
     pub details: DetailOptions,
     /// How long one device may take, login and every command, before
@@ -156,6 +158,7 @@ impl Default for CrawlOptions {
             vdom: "root".to_string(),
             snmp: Vec::new(),
             snmp_timeout: Duration::from_secs(5),
+            snmp_port: 161,
             details: DetailOptions::default(),
             bindings: Vec::new(),
             per_host_timeout: Duration::from_secs(300),
@@ -289,6 +292,13 @@ pub struct DeviceDetails {
     /// it is. Filled from a collection's P2 graph; a crawl leaves it empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ha: Option<HaMembership>,
+    /// Devices this one administers over the network — a FortiGate's
+    /// FortiLink switches, a wireless controller's access points — where
+    /// nothing it said names a port at either end. A relation, not a
+    /// cable: the device may be plugged in anywhere. One whose ports are
+    /// known is among `neighbors` instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub managed: Vec<Neighbor>,
 }
 
 /// The pair or cluster a box is one of, as two or more boxes drawn apart.
@@ -362,6 +372,28 @@ pub struct AttachedDevice {
     /// Unambiguous for an access port; empty on a device that
     /// announced itself over a discovery protocol instead.
     pub vlan: Option<String>,
+    /// What kind of place `port` names.
+    pub port_kind: PortKind,
+}
+
+/// What kind of place something was seen at.
+///
+/// A switch's MAC table places a MAC on a socket. A firewall or a router
+/// knows a host by the interface whose network it is in, and a wireless
+/// controller by the wireless network it joined: both say that the host
+/// exists, what it is called and its address, and neither says what it is
+/// plugged into. A count of the MACs at such a place is the size of a
+/// network, never a sign of a switch behind a port.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortKind {
+    /// A port of a switch, from its MAC table.
+    #[default]
+    SwitchPort,
+    /// A layer-3 interface of a firewall or router: the network behind it.
+    L3Interface,
+    /// A wireless network.
+    Ssid,
 }
 
 /// Why a device could not be reached.
@@ -613,6 +645,9 @@ pub struct FirstSeenKey {
 /// Everything one device contributes, so the visiting step is independent of
 /// the scheduling step and can be tested on its own.
 struct Visit {
+    /// The platform family the device answered as, which decides how it
+    /// would be asked to reach the next device.
+    family: crate::dialect::Family,
     device: CrawledDevice,
     neighbors: Vec<Neighbor>,
     /// Every address each MAC in its ARP table answered for, so a
@@ -763,10 +798,6 @@ async fn telnet_session(
     .map(|d| Session::Telnet(Box::new(d)))
 }
 
-/// Crawls from a seed address.
-///
-/// Never returns an error: a crawl that dies because one device misbehaved is
-/// worse than one that reports what it managed. Failures are in the result.
 /// The default gateway to visit next, if it should be.
 ///
 /// The crawl follows what CDP and LLDP report, and a firewall at the edge
@@ -775,41 +806,67 @@ async fn telnet_session(
 /// just named its address. It is visited like a neighbour: within the hop
 /// limit, inside the allowed subnets, and not already tried. Then SSH and each
 /// SNMP credential are tried on it, like everything else.
+#[cfg(test)]
 fn gateway_to_visit<'a>(
     next_hop: Option<&'a str>,
     hops: usize,
     options: &CrawlOptions,
     tried: &HashSet<String>,
+    seeds: &[String],
 ) -> Option<&'a str> {
-    let hop = next_hop?.trim();
-    if hop.is_empty() || hops + 1 > options.max_hops || tried.contains(hop) {
-        return None;
-    }
-    // (as the collector does): a public next hop is the provider's
-    // router. With no subnet limit to name it, it is not logged in to.
-    if options.filter.subnets.is_empty() {
-        if let Ok(ip) = hop.parse::<std::net::IpAddr>() {
-            let inside = match ip {
-                std::net::IpAddr::V4(a) => {
-                    a.is_private()
-                        || a.is_loopback()
-                        || a.is_link_local()
-                        || (a.octets()[0] == 100 && (a.octets()[1] & 0xc0) == 64)
-                }
-                std::net::IpAddr::V6(a) => {
-                    (a.segments()[0] & 0xfe00) == 0xfc00
-                        || (a.segments()[0] & 0xffc0) == 0xfe80
-                        || a.is_loopback()
-                }
-            };
-            if !inside {
-                return None;
-            }
-        }
-    }
-    options.filter.allows_address(hop).then_some(hop)
+    gateway_decision(next_hop, hops, options, tried, seeds).ok()
 }
 
+/// [`gateway_to_visit`] with its reason: the address to dial, or why it is
+/// not dialled — `None` where there is nothing to say, because the device
+/// has no default route or its next hop was tried already. One set of
+/// rules, so the debug log's reason cannot drift from the decision.
+fn gateway_decision<'a>(
+    next_hop: Option<&'a str>,
+    hops: usize,
+    options: &CrawlOptions,
+    tried: &HashSet<String>,
+    seeds: &[String],
+) -> Result<&'a str, Option<String>> {
+    let hop = next_hop.map(str::trim).unwrap_or("");
+    if hop.is_empty() || tried.contains(hop) {
+        return Err(None);
+    }
+    // A public next hop is the provider's router, whatever the subnet limit
+    // holds: a limit filled in from a firewall's connected networks names
+    // its outside block too, and that was never a wish to offer the
+    // provider a saved login. Only an address given as a seed was asked
+    // for by name.
+    if is_the_providers(hop, seeds) {
+        return Err(Some(
+            "a public address is the provider's router, which is not logged in to".into(),
+        ));
+    }
+    if hops + 1 > options.max_hops {
+        return Err(Some(format!(
+            "it would be hop {}, past the limit of {}",
+            hops + 1,
+            options.max_hops
+        )));
+    }
+    if !options.filter.allows_address(hop) {
+        return Err(Some(
+            "its address is outside the subnet limit, excluded, or not an IPv4 address".into(),
+        ));
+    }
+    Ok(hop)
+}
+
+/// Whether a default route's next hop is a provider's router: a public
+/// address that was not given as a seed.
+fn is_the_providers(hop: &str, seeds: &[String]) -> bool {
+    crate::filter::is_public_ip(hop) && !seeds.iter().any(|s| s.trim() == hop)
+}
+
+/// Crawls from a seed address.
+///
+/// Never returns an error: a crawl that dies because one device misbehaved is
+/// worse than one that reports what it managed. Failures are in the result.
 pub async fn crawl(
     seed: &str,
     credentials: Credentials,
@@ -926,6 +983,13 @@ pub async fn crawl_from(
     // finish, and one run reads the same as the next.
     let mut order_of: HashMap<String, usize> = HashMap::new();
 
+    // The addresses queued because a default route named them and nothing
+    // else has: no neighbour described them.
+    let mut route_named: HashSet<String> = HashSet::new();
+    // What each visit under way holds that outlasts the run being stopped
+    // under it, by its dispatch.
+    let mut in_flight: HashMap<usize, InFlight> = HashMap::new();
+
     // What has been announced as waiting, so each is announced once.
     let mut announced: HashSet<String> = HashSet::new();
     loop {
@@ -983,9 +1047,18 @@ pub async fn crawl_from(
                     hops,
                 })
                 .await;
+            // A gateway only a route named is an address and nothing more:
+            // no name, no class, no word that anything there takes a login.
+            // One connection try says whether it does.
+            let retries = if known.is_none() && route_named.contains(&address) {
+                0
+            } else {
+                options.retries
+            };
+            let held: HeldSlot = Arc::default();
             let job = VisitJob {
                 address: address.clone(),
-                known,
+                known: known.clone(),
                 hops,
                 chain: Arc::clone(&chain),
                 credentials: Arc::clone(&credentials),
@@ -994,9 +1067,20 @@ pub async fn crawl_from(
                 events: events.clone(),
                 auth_gate: Arc::clone(&auth_gate),
                 serialise: Arc::clone(&serialise),
+                retries,
+                held: Arc::clone(&held),
             };
             let index = dispatched;
             dispatched += 1;
+            in_flight.insert(
+                index,
+                InFlight {
+                    address: address.clone(),
+                    hops,
+                    known,
+                    held,
+                },
+            );
             // Boxed deliberately. Every awaited call inside `visit` — the SSH
             // handshake, the command reads, the SNMP fallback — is inlined
             // into one state machine, and it grew past the stack a thread is
@@ -1065,8 +1149,86 @@ pub async fn crawl_from(
         let joined = tokio::select! {
             _ = cancel.cancelled() => {
                 // Stop now, not after the slowest device: nothing half-read
-                // from a visit that was cut off is reported.
+                // from a login that was cut off is reported. What a visit
+                // had already settled is kept: a login that had failed is a
+                // failure, and a device SNMP had identified is that device,
+                // with the tables read by then.
                 running.abort_all();
+                let mut kept: Vec<(usize, Option<CrawledDevice>, Option<CrawlFailure>)> =
+                    Vec::new();
+                // The visits end at their next step; one that had finished
+                // hands over what it finished with.
+                let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                    while let Some(done) = running.join_next().await {
+                        let Ok((index, _, _, _, outcome)) = done else {
+                            continue;
+                        };
+                        in_flight.remove(&index);
+                        match outcome {
+                            Outcome::Failed(failure) => kept.push((index, None, Some(failure))),
+                            Outcome::Snmp { device, failure } => {
+                                kept.push((index, Some(*device), Some(failure)))
+                            }
+                            Outcome::Visited(_) => {}
+                        }
+                    }
+                })
+                .await;
+                for (index, visit) in in_flight.drain() {
+                    let held = visit
+                        .held
+                        .lock()
+                        .map(|mut h| std::mem::take(&mut *h))
+                        .unwrap_or_default();
+                    let device = held.identity.and_then(|identity| {
+                        device_from_snmp(
+                            &visit.address,
+                            visit.hops,
+                            identity,
+                            held.topology,
+                            &HashMap::new(),
+                            visit.known.as_ref(),
+                        )
+                    });
+                    if device.is_some() || held.failure.is_some() {
+                        kept.push((index, device, held.failure));
+                    }
+                }
+                kept.sort_by_key(|(index, _, _)| *index);
+                for (index, device, failure) in kept {
+                    let device = device.filter(|d| {
+                        reached.insert(&d.hostname, d.serial.as_deref(), own_addresses(d))
+                    });
+                    match (device, failure) {
+                        (Some(device), _) => {
+                            crate::say!(
+                                crate::debuglog::Area::Crawl,
+                                "{}: the run was stopped while it was being read over SNMP — kept as {} with what was read by then, {} neighbour(s)",
+                                device.address,
+                                device.hostname,
+                                device.neighbors.len(),
+                            );
+                            for neighbor in &device.neighbors {
+                                let key = pending_key(&pending_neighbors, neighbor);
+                                pending_neighbors
+                                    .entry(key)
+                                    .or_insert_with(|| neighbor.clone());
+                            }
+                            let _ = events.send(CrawlEvent::Reached(Box::new(device.clone()))).await;
+                            order_of.insert(device.hostname.clone(), index);
+                            result.devices.push(device);
+                        }
+                        (None, Some(failure)) => {
+                            let _ = events
+                                .send(CrawlEvent::Failed {
+                                    failure: failure.clone(),
+                                })
+                                .await;
+                            result.failures.push(failure);
+                        }
+                        (None, None) => {}
+                    }
+                }
                 result.cancelled = true;
                 break;
             }
@@ -1075,6 +1237,7 @@ pub async fn crawl_from(
         let Some(Ok((index, _address, hops, reached_via, outcome))) = joined else {
             continue;
         };
+        in_flight.remove(&index);
 
         match outcome {
             Outcome::Failed(failure) => {
@@ -1185,24 +1348,21 @@ pub async fn crawl_from(
                 // run hops and this device has an ssh client form. A device
                 // with none (a wireless controller) leaves its neighbours to
                 // be reached directly.
-                let child_chain: Arc<Vec<HopLink>> =
-                    if options.reach.hops_through_devices() {
-                        match visit.device.version.as_deref().and_then(|v| {
-                            crate::dialect::hop_dialect_for(crate::dialect::family_of(v))
-                        }) {
-                            Some(dialect) => {
-                                let mut c = (*reached_via).clone();
-                                c.push(HopLink {
-                                    address: visit.device.address.clone(),
-                                    dialect,
-                                });
-                                Arc::new(c)
-                            }
-                            None => Arc::clone(&empty_chain),
+                let child_chain: Arc<Vec<HopLink>> = if options.reach.hops_through_devices() {
+                    match crate::dialect::hop_dialect_for(visit.family) {
+                        Some(dialect) => {
+                            let mut c = (*reached_via).clone();
+                            c.push(HopLink {
+                                address: visit.device.address.clone(),
+                                dialect,
+                            });
+                            Arc::new(c)
                         }
-                    } else {
-                        Arc::clone(&empty_chain)
-                    };
+                        None => Arc::clone(&empty_chain),
+                    }
+                } else {
+                    Arc::clone(&empty_chain)
+                };
 
                 for neighbor in &visit.neighbors {
                     let key = pending_key(&pending_neighbors, neighbor);
@@ -1222,19 +1382,39 @@ pub async fn crawl_from(
                 }
 
                 // The way out, which no neighbour table names.
-                if let Some(gateway) = gateway_to_visit(
+                match gateway_decision(
                     visit.device.default_next_hop.as_deref(),
                     hops,
                     &options,
                     &tried_addresses,
+                    seeds,
                 ) {
-                    crate::say!(
-                        crate::debuglog::Area::Crawl,
-                        "{}: following the default route to {gateway}, hop {}",
-                        visit.device.hostname,
-                        hops + 1,
-                    );
-                    queue.push_back((gateway.to_string(), hops + 1, Arc::clone(&child_chain)));
+                    Ok(gateway) => {
+                        crate::say!(
+                            crate::debuglog::Area::Crawl,
+                            "{}: following the default route to {gateway}, hop {}",
+                            visit.device.hostname,
+                            hops + 1,
+                        );
+                        if !seeds.iter().any(|s| s.trim() == gateway) {
+                            route_named.insert(gateway.to_string());
+                        }
+                        queue.push_back((gateway.to_string(), hops + 1, Arc::clone(&child_chain)));
+                    }
+                    Err(Some(why)) => {
+                        let gateway = visit
+                            .device
+                            .default_next_hop
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim();
+                        crate::say!(
+                            crate::debuglog::Area::Crawl,
+                            "{}: not following the default route to {gateway} — {why}",
+                            visit.device.hostname,
+                        );
+                    }
+                    Err(None) => {}
                 }
 
                 // A neighbour this device heard with no address that no ARP
@@ -1361,6 +1541,13 @@ pub async fn crawl_from(
             |ip| options.filter.allows_address(&ip.to_string()),
         );
     }
+    // Where each device's traffic leaves for a provider: on the diagram as
+    // the way out, and listed with what was seen and not logged in to.
+    for way_out in name_the_ways_out(&mut result.devices, seeds, &arp_book) {
+        let key = pending_key(&pending_neighbors, &way_out);
+        pending_neighbors.entry(key).or_insert(way_out);
+    }
+    forget_failures_of_described_devices(&mut result.failures, &result.devices);
     let mut pending: Vec<Neighbor> = pending_neighbors.into_values().collect();
     fill_from_arp(
         &mut pending,
@@ -1375,6 +1562,7 @@ pub async fn crawl_from(
     result
         .not_visited
         .sort_by(|a, b| a.short_name.cmp(&b.short_name));
+    forget_known_devices_among_hosts(&mut result.devices, &result.not_visited);
 
     crate::say!(
         crate::debuglog::Area::Crawl,
@@ -1516,6 +1704,31 @@ struct VisitJob {
     events: mpsc::Sender<CrawlEvent>,
     auth_gate: Arc<Mutex<()>>,
     serialise: Arc<std::sync::atomic::AtomicBool>,
+    /// How many more times to try when nothing answered.
+    retries: u32,
+    /// Where what this visit has settled is put as it goes.
+    held: HeldSlot,
+}
+
+/// What a visit has settled before it ends: the login that failed, and the
+/// device as SNMP has described it so far. A run stopped under the visit
+/// reports these; before this was kept, a device identified seconds before
+/// Stop was in neither the reached list nor the failed one.
+#[derive(Default)]
+struct Held {
+    failure: Option<CrawlFailure>,
+    identity: Option<crate::snmp::SnmpIdentity>,
+    topology: crate::snmp_topology::SnmpTopology,
+}
+
+type HeldSlot = Arc<std::sync::Mutex<Held>>;
+
+/// A visit under way, as the scheduler knows it.
+struct InFlight {
+    address: String,
+    hops: usize,
+    known: Option<Neighbor>,
+    held: HeldSlot,
 }
 
 /// A failure worth trying again: nothing answered. Everything else — a
@@ -1583,7 +1796,7 @@ impl VisitJob {
             .await;
             match visited {
                 Ok(Ok(v)) => return Outcome::Visited(Box::new(v)),
-                Ok(Err(e)) if worth_retrying(&e) && attempt < self.options.retries => {
+                Ok(Err(e)) if worth_retrying(&e) && attempt < self.retries => {
                     attempt += 1;
                     let _ = self
                         .events
@@ -1634,6 +1847,9 @@ impl VisitJob {
             failure.reason,
         );
         failure.transcript = taken(&transcript);
+        if let Ok(mut held) = self.held.lock() {
+            held.failure = Some(failure.clone());
+        }
         // SSH would not have it. Before writing the device off, ask whether it
         // will identify itself over SNMP — a device that answers is worth
         // drawing, even without its neighbours. What a neighbour already said
@@ -1645,6 +1861,7 @@ impl VisitJob {
             self.hops,
             options,
             self.known.as_ref(),
+            &self.held,
         ))
         .await
         {
@@ -1672,12 +1889,20 @@ fn target_of<'a>(address: &'a str, known: Option<&'a Neighbor>) -> crate::bindin
 /// Returns `None` when SNMP is not configured or the device does not answer,
 /// so the caller falls through to recording the original SSH failure — which
 /// is the more useful error of the two.
+///
+/// Everything read after the device has named itself — its inventory, its
+/// forwarding and LLDP tables, its ARP table — shares the time one device
+/// may take, as a login and its commands do; what was read by then is the
+/// device. `held` is given the identity and each group of tables as they
+/// arrive.
 async fn identify_over_snmp(
     address: &str,
     hops: usize,
     options: &CrawlOptions,
     known: Option<&Neighbor>,
+    held: &HeldSlot,
 ) -> Option<CrawledDevice> {
+    let deadline = tokio::time::Instant::now() + options.per_host_timeout;
     // Each credential in turn until one answers. SNMPv3 reports a wrong
     // password and a wrong algorithm identically, so there is no way to tell
     // "not this credential" from "not SNMP at all" except by trying.
@@ -1686,20 +1911,45 @@ async fn identify_over_snmp(
     for auth in
         crate::bindings::snmp_order(&options.bindings, &target_of(address, known), &options.snmp)
     {
-        if let Ok(found) = identify(address, 161, auth, options.snmp_timeout).await {
+        let named = |identity: &crate::snmp::SnmpIdentity| {
+            if let Ok(mut held) = held.lock() {
+                held.identity = Some(identity.clone());
+            }
+        };
+        if let Ok(found) = Box::pin(crate::snmp::identify_until(
+            address,
+            options.snmp_port,
+            auth,
+            options.snmp_timeout,
+            deadline,
+            &named,
+        ))
+        .await
+        {
             identity = Some((found, auth));
             break;
         }
     }
     let (identity, auth) = identity?;
+    if let Ok(mut held) = held.lock() {
+        held.identity = Some(identity.clone());
+    }
 
     // Its links and what is plugged into it, over the credential that
     // just worked. Best effort: a device that identifies but will not give its
     // tables is still drawn, as before.
-    let topology = Box::pin(crate::snmp_topology::read_topology(
+    let read = |topology: &crate::snmp_topology::SnmpTopology| {
+        if let Ok(mut held) = held.lock() {
+            held.topology = topology.clone();
+        }
+    };
+    let topology = Box::pin(crate::snmp_topology::read_topology_watched(
         address,
+        options.snmp_port,
         auth,
         options.snmp_timeout,
+        Some(deadline),
+        &read,
     ))
     .await
     .unwrap_or_default();
@@ -1708,19 +1958,32 @@ async fn identify_over_snmp(
     let arp: HashMap<String, String> = if topology.mac_entries.is_empty() {
         HashMap::new()
     } else {
-        Box::pin(crate::snmp::arp_table(
-            address,
-            161,
-            auth,
-            options.snmp_timeout,
-        ))
+        match tokio::time::timeout_at(
+            deadline,
+            Box::pin(crate::snmp::arp_table(
+                address,
+                options.snmp_port,
+                auth,
+                options.snmp_timeout,
+            )),
+        )
         .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(|e| (e.mac.replace(':', ""), e.ip.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
+        {
+            Ok(rows) => rows
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|e| (e.mac.replace(':', ""), e.ip.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(_) => {
+                crate::say!(
+                    crate::debuglog::Area::Snmp,
+                    "{address}: the time one device may take ran out before its ARP table was read — attached devices have no addresses",
+                );
+                HashMap::new()
+            }
+        }
     };
     device_from_snmp(address, hops, identity, topology, &arp, known)
 }
@@ -2009,7 +2272,7 @@ async fn visit(
     // better to find out now than at backup time.
     let _ = device.enable(credentials.enable_password.as_ref()).await;
 
-    let hostname = device.hostname().to_string();
+    let prompt_name = device.hostname().to_string();
 
     // The banner first, because the dialect it names decides how
     // every table below is asked. It used to be read after the neighbours,
@@ -2018,20 +2281,43 @@ async fn visit(
     // `show version` is one spelling. The others are tried only when
     // it was refused, and FortiOS — known from its refusal alone — stops the
     // list at once, so nothing a Cisco, Aruba, Dell or Fortinet device is
-    // asked has changed.
-    let mut version = String::new();
-    for command in crate::dialect::VERSION_COMMANDS {
-        let out = device.run(command).await.unwrap_or_default();
-        if version.is_empty() {
-            version = out.clone();
-        }
-        if crate::dialect::identifies(&out) {
-            version = out;
-            break;
-        }
+    // asked has changed. A shell that has no such program is asked only
+    // the spellings a shell runs. When every spelling was refused the
+    // banner is empty: a refusal is not what the device is.
+    let mut probe = crate::dialect::VersionProbe::new();
+    while let Some(command) = probe.next_command() {
+        probe.answered(device.run(command).await.unwrap_or_default());
     }
+    let version_via = probe.command();
+    let version = probe.into_banner();
     // One reading of the banner decides every command.
     let dialect = crate::dialect::dialect_for(&version);
+    // FortiOS is known by how it refuses `show version`, and its own status
+    // is asked at once: it says whether this is a FortiGate or a
+    // FortiSwitch, which share a command language and refuse each other's
+    // questions, before any of those is sent.
+    let forti_refusal = crate::fortios::rejected_command(&version);
+    let forti_status = if forti_refusal {
+        // A FIPS-CC FortiGate holds a banner open and reads the next command
+        // as the answer to it. Nothing else works until it is accepted, and
+        // on a box with no banner this sends nothing.
+        if crate::fortios::fips_banner_pending(&version) {
+            let _ = device.run("a").await;
+        }
+        Some(crate::fortios::parse_system_status(
+            &device.run(FORTI_STATUS).await.unwrap_or_default(),
+        ))
+    } else {
+        None
+    };
+    // A device that refuses the way FortiOS does and then states neither a
+    // version nor a serial may be something else: it is still walked
+    // through the tables every unrecognised device is asked for.
+    let unconfirmed = forti_status
+        .as_ref()
+        .is_some_and(|s| s.version.is_none() && s.serial.is_none());
+    let generic = unconfirmed.then(|| crate::dialect::dialect_for(""));
+    let tables: &dyn crate::dialect::Dialect = generic.as_deref().unwrap_or(dialect.as_ref());
     // Paging, the platform's own way, once the platform is known.
     // The two spellings `connect` already tried are not sent again.
     if let Some(paging) = dialect.paging_off() {
@@ -2050,6 +2336,37 @@ async fn visit(
         identity_answers.push(device.run(command).await.unwrap_or_default());
     }
     let identity = dialect.identity(&version, &identity_answers);
+    // The device's own name where it states one apart from its prompt.
+    let hostname = identity.hostname.clone().unwrap_or(prompt_name);
+    // A UniFi switch, read with its own commands: what it reports to its
+    // controller is already in hand from the identity, and it is asked
+    // only for its neighbours' names and its MAC table besides. A
+    // neighbour's name is in one reply and its address in the other.
+    let unifi = if dialect.family() == crate::dialect::Family::Unifi {
+        let dump = identity_answers.first().map(String::as_str).unwrap_or("");
+        let names = device.run(crate::unifi::LLDP).await.unwrap_or_default();
+        let macs = device.run(crate::unifi::MACS).await.unwrap_or_default();
+        Some(UnifiFacts {
+            identity: crate::unifi::identity(&version, dump),
+            addresses: crate::unifi::addresses(&version, dump, address),
+            neighbors: crate::unifi::neighbours(dump, &names),
+            learned: crate::unifi::mac_entries(&macs),
+            bindings: {
+                let mut seen = crate::unifi::bindings(&macs);
+                // Its gateway, by the MAC and address the switch states.
+                if let Some((mac, ip)) = crate::unifi::gateway_binding(dump) {
+                    match seen.iter_mut().find(|(m, _)| *m == mac) {
+                        Some((_, ips)) if ips.contains(&ip) => {}
+                        Some((_, ips)) => ips.push(ip),
+                        None => seen.push((mac, vec![ip])),
+                    }
+                }
+                seen
+            },
+        })
+    } else {
+        None
+    };
     // Cumulus 5's `nv show system` opens with a table header, not a
     // version; its release is in `nv show system version`.
     let nvue_banner = (dialect.family() == crate::dialect::Family::Cumulus
@@ -2071,15 +2388,19 @@ async fn visit(
     // silent hole in the map. Each is asked the dialect's way: the Cisco form
     // first, and the other spellings only when it produced nothing
     // — the sequence is written down in `dialect.rs`, not here.
-    let (cdp_found, cdp_via) = read_first(&mut device, dialect.cdp_readings()).await;
-    let (lldp_found, lldp_via) = read_first(&mut device, dialect.lldp_readings()).await;
+    let (cdp_found, cdp_via) = read_first(&mut device, tables.cdp_readings()).await;
+    let (mut lldp_found, mut lldp_via) = read_first(&mut device, tables.lldp_readings()).await;
+    if let Some(u) = &unifi {
+        lldp_found = u.neighbors.clone();
+        lldp_via = Some(crate::unifi::LLDP);
+    }
     // On a wireless controller, the access points it manages, as
     // neighbours it reported. Nothing on anything else.
     let (access_points, _) = read_first(&mut device, dialect.ap_readings()).await;
     // The interface table, the dialect's way; a family whose table
     // has no parser yet is asked nothing and keeps the address that answered.
     let (mut interfaces, interfaces_via) =
-        read_first(&mut device, dialect.interface_readings()).await;
+        read_first(&mut device, tables.interface_readings()).await;
     // LLDP does not require a device to advertise a management address, and
     // plenty do not — a FortiSwitch on the network this was built against is
     // named and classified correctly and has nowhere to connect. The switch
@@ -2099,7 +2420,7 @@ async fn visit(
     // Every address each MAC answered for, for a neighbour that advertised
     // none: the one chosen and the others beside it.
     let mut arp_all: HashMap<String, Vec<std::net::Ipv4Addr>> = HashMap::new();
-    for command in dialect.arp_commands() {
+    for command in tables.arp_commands() {
         let text = device.run(command).await.unwrap_or_default();
         arp = read_arp(&text);
         if !arp.is_empty() {
@@ -2111,11 +2432,11 @@ async fn visit(
     // devices that speak them; a printer or a workstation announces nothing,
     // and on a real diagram those are most of what is plugged in. Cisco's
     // spelling, then Aruba's, then Dell's, as the dialect lists them.
-    let (mut learned, _) = read_first(&mut device, dialect.mac_table_readings()).await;
+    let (mut learned, _) = read_first(&mut device, tables.mac_table_readings()).await;
     // What is aggregated: Cisco's summary, and `show trunks` on an
     // ArubaOS-Switch or `show port-channel summary` on a Dell
     // when that produced nothing.
-    let (port_channels, _) = read_first(&mut device, dialect.port_channel_readings()).await;
+    let (port_channels, _) = read_first(&mut device, tables.port_channel_readings()).await;
     // ArubaOS-Switch. Its `show version` never says "Aruba", so the
     // arms keyed on that word missed it; the image stamp is its signature.
     // Asked by platform rather than by result here, because a Cisco with no
@@ -2176,61 +2497,57 @@ async fn visit(
     // same session. Asked only of a platform whose output has been captured
     // and parsed — FortiOS answers none of these commands, so it is served by
     // its own arm below instead, rather than by a misreading here.
-    let details = if crate::fortios::rejected_command(&version) {
+    let details = if forti_refusal {
         DeviceDetails::default()
     } else {
         read_details(&mut device, &version, options.details).await
     };
     let mut details = details;
 
-    // FortiSwitch and FortiGate answer SSH and then reject all of the above
-    // with a parse error. Without this the crawl logs in, takes the hostname
-    // off the prompt and learns nothing else — on hardware that is common in
-    // exactly the networks this is for. Asked second because IOS is the usual
-    // case and this costs a round trip.
-    let forti = if crate::fortios::rejected_command(&version) {
-        // A FIPS-CC FortiGate holds a banner open and reads the next command
-        // as the answer to it. Nothing else works until it is accepted, and
-        // on a box with no banner this sends nothing.
-        if crate::fortios::fips_banner_pending(&version) {
-            let _ = device.run("a").await;
-        }
-        let status = device.run("get system status").await.unwrap_or_default();
-        let status = crate::fortios::parse_system_status(&status);
+    // FortiSwitch and FortiGate answer SSH and then reject every other
+    // platform's command with a parse error. Without this the crawl logs in,
+    // takes the hostname off the prompt and learns nothing else — on
+    // hardware that is common in exactly the networks this is for.
+    let forti = if let Some(status) = forti_status {
         // The one detail FortiOS states plainly. `get system status`
         // carries the version and the serial and no uptime at all; the uptime
         // is on `get system performance status`, which is why every FortiOS
         // device in the lab reported none. Nothing else about FortiOS details
         // is claimed here — that decision stands, above.
-        details.uptime_seconds = crate::uptime::parse_uptime(
-            &device
-                .run("get system performance status")
-                .await
-                .unwrap_or_default(),
-        );
+        details.uptime_seconds =
+            crate::uptime::parse_uptime(&device.run(FORTI_PERFORMANCE).await.unwrap_or_default());
         // On a VDOM-enabled FortiGate the interesting tables live inside a
         // VDOM, and asking outside one answers for the wrong network.
         if status.vdoms_enabled {
             let _ = device.run("config vdom").await;
             let _ = device.run(&format!("edit {}", options.vdom)).await;
         }
-        let ifaces = device.run("get system interface").await.unwrap_or_default();
-        let neighbours = device
-            .run("get switch lldp neighbors-summary")
-            .await
-            .unwrap_or_default();
-        // And the detail form, which carries what the summary cannot —
-        // the neighbour's chassis MAC and management address, the two keys
-        // that join a neighbour to a host a sweep already drew.
-        let detail = crate::fortios::parse_lldp_detail(
-            &device
-                .run("get switch lldp neighbors-detail")
+        let ifaces = device.run(FORTI_INTERFACES).await.unwrap_or_default();
+        // A FortiSwitch's own LLDP: the summary, and the detail form, which
+        // carries what the summary cannot — the neighbour's chassis MAC and
+        // management address, the two keys that join a neighbour to a host a
+        // sweep already drew. A FortiGate has neither command and is not
+        // asked; a device whose status named no model may be either.
+        let may_be_a_switch = is_fortiswitch(&status) || status.model.is_none();
+        let (neighbours, detail) = if may_be_a_switch {
+            let summary = device
+                .run("get switch lldp neighbors-summary")
                 .await
-                .unwrap_or_default(),
-        );
-        // A FortiGate rejects the FortiSwitch LLDP command and, on a
-        // non-super_admin account, every `diagnose`. The switches it manages
-        // are still in its configuration, and that is a certain link.
+                .unwrap_or_default();
+            let detail = crate::fortios::parse_lldp_detail(
+                &device
+                    .run("get switch lldp neighbors-detail")
+                    .await
+                    .unwrap_or_default(),
+            );
+            (summary, detail)
+        } else {
+            (String::new(), Vec::new())
+        };
+        // A FortiGate has no LLDP table to ask for and, on a
+        // non-super_admin account, refuses every `diagnose`. The switches
+        // it manages are still in its configuration: that each exists and
+        // is its own is certain, where each is plugged in is not said.
         let managed = crate::fortios::parse_managed_switches(
             &device
                 .run("show switch-controller managed-switch")
@@ -2247,7 +2564,8 @@ async fn visit(
                 .unwrap_or_default(),
         );
         // A FortiGate's own ARP table, which a FortiSwitch does not have.
-        let forti_arp = read_arp(&device.run("get system arp").await.unwrap_or_default());
+        let arp_text = device.run("get system arp").await.unwrap_or_default();
+        let forti_arp = read_arp(&arp_text);
         // And what a FortiSwitch has learned on each port, which is
         // every endpoint that announces nothing about itself — most of what is
         // plugged into a switch. Asked only of a FortiSwitch: it is not a
@@ -2321,6 +2639,7 @@ async fn visit(
             addresses: crate::fortios::parse_system_interface(&ifaces),
             neighbors: forti_neighbors,
             arp: forti_arp,
+            arp_all: crate::arp::parse_arp_table_all(&arp_text),
             endpoints,
             access_points,
             learned: forti_learned,
@@ -2333,6 +2652,25 @@ async fn visit(
     device.close().await;
     drop(pump);
 
+    if let Some(u) = &unifi {
+        // The address the switch saw each MAC use is what an ARP table is
+        // on a device that routes: of several for one MAC, the same choice
+        // as from any ARP table.
+        for (mac, ips) in &u.bindings {
+            if let Some((chosen, _)) = crate::arp::choose_address(ips, near, inside) {
+                arp.insert(mac.clone(), chosen.to_string());
+            }
+            arp_all.insert(mac.clone(), ips.clone());
+        }
+        learned.extend(u.learned.iter().cloned());
+        // It routes nothing; its gateway is where it sends the rest.
+        if default_next_hop.is_none() {
+            default_next_hop = u.identity.gateway.clone();
+        }
+        if details.uptime_seconds.is_none() {
+            details.uptime_seconds = u.identity.uptime_seconds;
+        }
+    }
     if let Some(f) = &forti {
         arp.extend(f.arp.iter().map(|(k, v)| (k.clone(), v.clone())));
         for (mac, ip) in &f.arp {
@@ -2352,16 +2690,29 @@ async fn visit(
 
     // `show ip interface brief` is rejected there; `show ip` has the
     // same answer in its own table.
+    let mut addresses_via = interfaces_via;
     if interfaces.is_empty() && aruba_switch {
         interfaces = crate::arubasw::parse_show_ip(&aruba_ip);
+        addresses_via = Some("show ip");
     }
     let mut addresses = addresses_from(&interfaces, address);
     if let Some(f) = &forti {
-        if addresses.is_empty() {
+        if addresses.is_empty() && !f.addresses.is_empty() {
             addresses = f.addresses.clone();
+            // The address it answered on is its management address,
+            // whatever the interface it is on is called.
+            mark_reached_on(&mut addresses, address);
+            addresses_via = Some(FORTI_INTERFACES);
+        }
+    }
+    if let Some(u) = &unifi {
+        if addresses.is_empty() && !u.addresses.is_empty() {
+            addresses = u.addresses.clone();
+            addresses_via = Some(crate::unifi::DUMP);
         }
     }
     if addresses.is_empty() {
+        addresses_via = None;
         // A platform whose interface table this parser does not understand.
         // The address that worked is still a fact worth keeping.
         addresses.push(DeviceAddress {
@@ -2389,20 +2740,33 @@ async fn visit(
         crate::debuglog::Area::Crawl,
         "{address}: CDP gave {} neighbour(s){}, LLDP gave {}{}; ARP {} entr(ies), MAC table {} entr(ies) on {} port(s)",
         cdp_found.len(),
-        via(cdp_via, dialect.cdp_readings()),
+        via(cdp_via, tables.cdp_readings()),
         lldp_found.len(),
-        via(lldp_via, dialect.lldp_readings()),
+        via(lldp_via, tables.lldp_readings()),
         arp.len(),
         learned.len(),
         crate::mac_table::count_by_port(&learned).len(),
     );
-    let mut neighbors = merge_neighbors(cdp_found, lldp_found);
+    // What is on the far end of this device's ports, and what was only
+    // heard through a switch that is.
+    let Heard {
+        cabled: mut neighbors,
+        mut beyond,
+    } = sort_heard(cdp_found, lldp_found);
+    for n in &beyond {
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{address}: {} was heard over CDP through the switch LLDP names on the same port: known, not cabled here",
+            n.short_name,
+        );
+    }
     neighbors.extend(access_points);
 
     // Fill in an address for anything that did not advertise one. Only where
     // there is none: an address a device advertised about itself beats one
     // inferred from a MAC.
     fill_from_arp(&mut neighbors, |m| arp_all.get(m).cloned(), near, inside);
+    fill_from_arp(&mut beyond, |m| arp_all.get(m).cloned(), near, inside);
 
     // The other way round, for a neighbour whose chassis id is a name rather
     // than a MAC. The switch learned exactly one address on that port, so the
@@ -2448,12 +2812,13 @@ async fn visit(
             neighbors = f.neighbors.clone();
         }
     }
-    let probe_target = options
-        .address_preference
-        .choose(&addresses)
-        .map(|a| a.ip.clone())
-        .unwrap_or_else(|| address.to_string());
+    let probe_target = probe_address(&options.address_preference, &addresses, address);
 
+    // What the version text says of the device. FortiOS is known by how it
+    // refuses `show version`, and a refusal names no model, no software
+    // and no serial: where `get system status` did not either, there is
+    // none.
+    let said = crate::dialect::describes(&version);
     // "FortiSwitch-224E" classifies where an IOS version banner would.
     let forti_status = forti.as_ref().map(|f| &f.status);
     let platform = match forti_status {
@@ -2471,12 +2836,14 @@ async fn visit(
         }
         // The platform's own reading of its model, where it has one.
         _ if identity.model.is_some() => identity.model.clone(),
-        _ => platform_from_version(&version),
+        _ => platform_from_version(said),
     };
     let version_line = match forti_status {
         Some(s) if s.version.is_some() => s.version.as_deref(),
         _ if nvue_banner.is_some() => nvue_banner.as_deref(),
-        _ => first_line(&version),
+        // The platform's own reading of its release, where it has one.
+        _ if identity.software.is_some() => identity.software.as_deref(),
+        _ => first_line(said),
     };
     let class = match crate::classify::classify(platform.as_deref(), &[], version_line) {
         // A family that is only ever a switch says so when its
@@ -2521,17 +2888,58 @@ async fn visit(
             mac: entry.mac.clone(),
             port: entry.port.clone(),
             hostname: None,
-            class: None,
+            // A virtual router's address is a router's, and nobody made it.
+            class: crate::arp::is_virtual_router_mac(&entry.mac).then_some(DeviceClass::Router),
             vlan: entry.vlan.clone(),
+            port_kind: PortKind::SwitchPort,
         });
+    }
+    for a in &mut attached {
+        if crate::arp::is_virtual_router_mac(&a.mac) {
+            a.vendor = None;
+        }
     }
 
     // A FortiGate already knows what is on the network by name. Merging it
     // here rather than beside it means the attached-device filter, the vendor
     // counts and the drawing all work on one list.
     if let Some(f) = &forti {
-        merge_endpoints(&mut attached, &f.endpoints);
+        // The routers it forwards through are in its list too, each under
+        // its MAC with the address of some host beyond it: not hosts here.
+        let next_hops: Vec<&str> = default_next_hop
+            .as_deref()
+            .into_iter()
+            .chain(
+                details
+                    .routes
+                    .iter()
+                    .flat_map(|r| r.next_hops.iter().map(String::as_str)),
+            )
+            .collect();
+        let hosts: Vec<crate::fortios::Endpoint> = f
+            .endpoints
+            .iter()
+            .filter(|e| !seen_through_a_router(e, &f.arp_all, &next_hops))
+            .cloned()
+            .collect();
+        merge_endpoints(&mut attached, &hosts);
     }
+    // The device itself is not attached to itself: a firewall's own list
+    // holds its own name, and a table its own addresses.
+    attached.retain(|a| {
+        !(a.address
+            .as_deref()
+            .is_some_and(|ip| ip == address || addresses.iter().any(|own| own.ip == ip))
+            || a.hostname
+                .as_deref()
+                .is_some_and(|name| same_first_label(name, &hostname)))
+    });
+
+    // A device this one administers with no port named at either end is a
+    // relation, kept apart from the cables.
+    let (managed, neighbors): (Vec<Neighbor>, Vec<Neighbor>) =
+        neighbors.into_iter().partition(is_managed_without_a_port);
+    details.managed = managed.clone();
 
     let reported = forti
         .as_ref()
@@ -2542,29 +2950,68 @@ async fn visit(
     // version banner said what it is and what it runs; the interface table
     // gave its addresses; `show version` (or the FortiOS status) its uptime.
     let mut evidence = crate::types::EvidenceMap::new();
-    evidence.insert("hostname".into(), Evidence::now("prompt").saying(&hostname));
+    // The command that said what it is: the version spelling that
+    // answered, `show version` where none did.
+    let version_source = format!("ssh:{}", version_via.unwrap_or("show version"));
+    // FortiOS says what it is and what it runs in its status, and how long
+    // it has been up beside its performance figures.
+    let said_in_status = forti_status.is_some_and(|s| s.model.is_some() || s.version.is_some());
+    let identity_source = if said_in_status {
+        format!("ssh:{FORTI_STATUS}")
+    } else {
+        version_source.clone()
+    };
+    evidence.insert(
+        "hostname".into(),
+        if identity.hostname.is_some() {
+            Evidence::now(&version_source).saying(&hostname)
+        } else {
+            Evidence::now("prompt").saying(&hostname)
+        },
+    );
     evidence.insert(
         "class".into(),
-        Evidence::now("ssh:show version").saying(version_line.unwrap_or("")),
+        Evidence::now(&identity_source).saying(version_line.unwrap_or("")),
     );
     if platform.is_some() {
         evidence.insert(
             "platform".into(),
-            Evidence::now("ssh:show version").saying(version_line.unwrap_or("")),
+            Evidence::now(&identity_source).saying(version_line.unwrap_or("")),
         );
     }
     evidence.insert(
         "addresses".into(),
-        Evidence::now(&format!(
-            "ssh:{}",
-            interfaces_via.unwrap_or("show ip interface brief")
-        )),
+        match addresses_via {
+            Some(command) => Evidence::now(&format!("ssh:{command}")),
+            // No table of its own was read: the address is the one it
+            // answered on.
+            None => Evidence::now("ssh:reached-on"),
+        },
     );
     if details.uptime_seconds.is_some() {
-        evidence.insert("uptime".into(), Evidence::now("ssh:show version"));
+        evidence.insert(
+            "uptime".into(),
+            if forti.is_some() {
+                Evidence::now(&format!("ssh:{FORTI_PERFORMANCE}"))
+            } else {
+                Evidence::now(&version_source)
+            },
+        );
     }
+    // What it runs: the platform's own reading where it has one.
+    let version = forti_status
+        .and_then(|s| s.version.clone())
+        .or_else(|| nvue_banner.clone())
+        .or_else(|| identity.software.clone())
+        .or_else(|| first_line(said).map(str::to_string));
+    // Everything the crawl goes on from: the cables, what this device
+    // administers, and what it heard through another switch.
+    let mut known = neighbors.clone();
+    known.extend(managed);
+    known.extend(beyond);
 
     Ok(Visit {
+        family: dialect.family(),
         arp: arp_all,
         reported,
         device: CrawledDevice {
@@ -2583,12 +3030,10 @@ async fn visit(
             } else if !identity.serials.is_empty() {
                 serial_field(&identity.serials)
             } else {
-                serial_field(&serials_in_version(&version))
+                serial_field(&serials_in_version(said))
             },
-            version: nvue_banner
-                .clone()
-                .or_else(|| first_line(&version).map(str::to_string)),
-            neighbors: neighbors.clone(),
+            version,
+            neighbors,
             hops,
             reached_by: ReachedBy::Ssh,
             attached,
@@ -2600,8 +3045,297 @@ async fn visit(
             location: None,
             evidence,
         },
-        neighbors,
+        neighbors: known,
     })
+}
+
+/// FortiOS's own commands, by name where more than one place needs them.
+const FORTI_STATUS: &str = "get system status";
+const FORTI_PERFORMANCE: &str = "get system performance status";
+const FORTI_INTERFACES: &str = "get system interface";
+
+/// Marks the address a device answered on as its management address, where
+/// it is one of the device's own. An address list read off interface names
+/// guesses at which one that is; the one that answered is known.
+fn mark_reached_on(addresses: &mut [DeviceAddress], reached_on: &str) {
+    if addresses.iter().any(|a| a.ip == reached_on) {
+        for a in addresses {
+            a.is_management = a.ip == reached_on;
+        }
+    }
+}
+
+/// The address a probe aims at: of the kind the run prefers where the
+/// device has one, and otherwise the address it answered on. Never
+/// whichever happens to be listed first — on a firewall that is the
+/// outside interface.
+fn probe_address(
+    preference: &crate::types::AddressPreference,
+    addresses: &[DeviceAddress],
+    reached_on: &str,
+) -> String {
+    preference
+        .choose_of_its_kind(addresses)
+        .map(|a| a.ip.clone())
+        .unwrap_or_else(|| reached_on.to_string())
+}
+
+/// Whether an entry in a firewall's device list is something seen through
+/// a router rather than a host on the firewall's own networks.
+///
+/// A firewall learns a MAC from the frames that reach it, and the frames
+/// from everything beyond a router carry the router's MAC: the entry under
+/// that MAC then holds the address of some host out there. So an entry is
+/// not a host here when its MAC is a virtual router's, or when its MAC
+/// answers ARP for an address this device forwards to and the entry's own
+/// address is none of those the MAC answers for. A router whose entry
+/// gives its own address is what it says it is, and stays.
+fn seen_through_a_router(
+    entry: &crate::fortios::Endpoint,
+    arp: &HashMap<String, Vec<std::net::Ipv4Addr>>,
+    next_hops: &[&str],
+) -> bool {
+    if crate::arp::is_virtual_router_mac(&entry.mac) {
+        return true;
+    }
+    let Some(answers_for) = arp.get(&entry.mac) else {
+        return false;
+    };
+    answers_for
+        .iter()
+        .any(|ip| next_hops.iter().any(|hop| hop.parse() == Ok(*ip)))
+        && !entry
+            .address
+            .as_deref()
+            .and_then(|a| a.parse::<std::net::Ipv4Addr>().ok())
+            .is_some_and(|a| answers_for.contains(&a))
+}
+
+/// Whether two names are one once a domain is taken off either:
+/// `FW1.example.net` and `fw1`.
+fn same_first_label(a: &str, b: &str) -> bool {
+    let label = |s: &str| {
+        s.trim()
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    !label(a).is_empty() && label(a) == label(b)
+}
+
+/// Whether a neighbour is one a controller named with no port at either
+/// end: a FortiGate's managed switch, a wireless controller's access
+/// point. That it exists and whose it is are certain; nothing says what it
+/// is plugged into, so it is not a cable from the controller.
+fn is_managed_without_a_port(n: &Neighbor) -> bool {
+    matches!(
+        n.discovered_by,
+        crate::types::Protocol::FortiLink | crate::types::Protocol::Controller
+    ) && n.local_interface.is_none()
+        && n.remote_interface.is_none()
+}
+
+/// Puts on each device, as a neighbour, the provider's router its default
+/// route leaves by, and returns those neighbours.
+///
+/// A public next hop is never logged in to, and nothing else would put it
+/// on the diagram: no CDP or LLDP crosses a provider's hand-off. It is
+/// known by its address alone, a router by what a default route is, on the
+/// interface the device's own tables place it at, where they do. Every
+/// next hop of the default route is one, where the routing table was read.
+/// One a reached device owns is that device, and one a neighbour is
+/// already known at — by its address, or by the MAC an ARP table (`arp`,
+/// each MAC with its addresses) has for it — is that neighbour: neither is
+/// added again.
+fn name_the_ways_out(
+    devices: &mut [CrawledDevice],
+    seeds: &[String],
+    arp: &std::collections::BTreeMap<String, Vec<std::net::Ipv4Addr>>,
+) -> Vec<Neighbor> {
+    let owned: HashSet<String> = devices
+        .iter()
+        .flat_map(|d| own_addresses(d).map(str::to_string))
+        .collect();
+    let mut named = Vec::new();
+    for d in devices.iter_mut() {
+        let default_routes: Vec<&crate::routes::Route> = d
+            .details
+            .routes
+            .iter()
+            .filter(|r| r.prefix == "0.0.0.0/0")
+            .collect();
+        let mut hops: Vec<String> = Vec::new();
+        for hop in d
+            .default_next_hop
+            .iter()
+            .chain(default_routes.iter().flat_map(|r| r.next_hops.iter()))
+        {
+            let hop = hop.trim();
+            if !is_the_providers(hop, seeds) || owned.contains(hop) || hops.iter().any(|h| h == hop)
+            {
+                continue;
+            }
+            // The MACs that answer for the address, in any table read.
+            let its_macs: Vec<String> = hop
+                .parse::<std::net::Ipv4Addr>()
+                .ok()
+                .map(|ip| {
+                    arp.iter()
+                        .filter(|(_, ips)| ips.contains(&ip))
+                        .map(|(mac, _)| mac.to_ascii_lowercase())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_a_neighbour = d.neighbors.iter().chain(&d.details.managed).any(|n| {
+                n.addresses.iter().any(|a| a.ip == hop)
+                    || [n.chassis_id.as_deref(), n.peer_mac.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(crate::arp::normalise_mac)
+                        .any(|m| its_macs.contains(&m))
+            });
+            if !is_a_neighbour {
+                hops.push(hop.to_string());
+            }
+        }
+        for hop in hops {
+            // Where the device itself places the address: the interface its
+            // ARP entry is on, else the interface of a default route that
+            // has this next hop and no other.
+            let seen = d
+                .attached
+                .iter()
+                .find(|a| a.address.as_deref() == Some(hop.as_str()));
+            let local_interface = seen
+                .filter(|a| a.port_kind == PortKind::L3Interface)
+                .map(|a| a.port.clone())
+                .or_else(|| {
+                    default_routes
+                        .iter()
+                        .find(|r| r.next_hops.len() == 1 && r.next_hops[0].trim() == hop)
+                        .and_then(|r| r.interface.clone())
+                });
+            let way_out = Neighbor {
+                device_id: hop.clone(),
+                short_name: hop.clone(),
+                addresses: vec![DeviceAddress::new(hop.clone())],
+                local_interface,
+                remote_interface: None,
+                platform: None,
+                capabilities: Vec::new(),
+                version: None,
+                class: DeviceClass::Router,
+                discovered_by: crate::types::Protocol::DefaultRoute,
+                serial: None,
+                chassis_id: seen.map(|a| a.mac.clone()),
+                peer_mac: None,
+                address_source: None,
+                vendor: seen.and_then(|a| a.vendor.clone()),
+            };
+            crate::say!(
+                crate::debuglog::Area::Crawl,
+                "{}: its default route leaves by {hop}{} — drawn as the way out, not logged in to",
+                d.hostname,
+                way_out
+                    .local_interface
+                    .as_deref()
+                    .map(|i| format!(" on {i}"))
+                    .unwrap_or_default(),
+            );
+            d.neighbors.push(way_out.clone());
+            named.push(way_out);
+        }
+    }
+    named
+}
+
+/// Takes out of the failures the addresses of devices a controller
+/// described, where the failure only says that nothing there takes a login.
+///
+/// A controller-managed access point offers no login of its own. Dialled
+/// because a switch heard it, it was listed as a device the crawl failed to
+/// reach beside its own entry as a device the crawl knows. A login it
+/// rejected, or one that broke part way, is still a failure: that is about
+/// the login, and worth seeing.
+fn forget_failures_of_described_devices(
+    failures: &mut Vec<CrawlFailure>,
+    devices: &[CrawledDevice],
+) {
+    failures.retain(|f| {
+        if !matches!(
+            f.kind,
+            FailureKind::Refused | FailureKind::Unreachable | FailureKind::ReachableNoSsh
+        ) {
+            return true;
+        }
+        let Some(described) = devices.iter().find(|d| {
+            d.reached_by == ReachedBy::Reported && own_addresses(d).any(|a| a == f.address)
+        }) else {
+            return true;
+        };
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{}: took no login, and is {}, which its controller described — not counted as failed",
+            f.address,
+            described.hostname,
+        );
+        false
+    });
+}
+
+/// Takes out of every device's attached list the sightings that are of a
+/// device the crawl knows as a device: one it reached, one a controller
+/// described, or one heard as a neighbour — by MAC, by address or by name.
+///
+/// Only sightings that name no socket go: a firewall's list of the hosts
+/// behind an interface or on a wireless network holds every switch and
+/// access point on that network too, and says nothing of where they are. A
+/// switch port a known device's MAC was learned on stays, because it is
+/// evidence of where that device is plugged in.
+fn forget_known_devices_among_hosts(devices: &mut [CrawledDevice], not_visited: &[Neighbor]) {
+    let label = |s: &str| {
+        s.trim()
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let mut names: HashSet<String> = HashSet::new();
+    let mut addresses: HashSet<String> = HashSet::new();
+    let mut macs: HashSet<String> = HashSet::new();
+    let mut note = |n: &Neighbor| {
+        names.insert(label(&n.short_name));
+        addresses.extend(n.addresses.iter().map(|a| a.ip.clone()));
+        macs.extend(
+            [n.chassis_id.as_deref(), n.peer_mac.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(crate::arp::normalise_mac),
+        );
+    };
+    for d in devices.iter() {
+        d.neighbors.iter().for_each(&mut note);
+        d.details.managed.iter().for_each(&mut note);
+    }
+    not_visited.iter().for_each(&mut note);
+    for d in devices.iter() {
+        names.insert(label(&d.hostname));
+        addresses.extend(own_addresses(d).map(str::to_string));
+    }
+    names.remove("");
+    for d in devices.iter_mut() {
+        d.attached.retain(|a| {
+            a.port_kind == PortKind::SwitchPort
+                || !(macs.contains(&a.mac)
+                    || a.address
+                        .as_deref()
+                        .is_some_and(|ip| addresses.contains(ip))
+                    || a.hostname
+                        .as_deref()
+                        .is_some_and(|name| names.contains(&label(name))))
+        });
+    }
 }
 
 /// The first of several spellings whose answer reads to something.
@@ -2812,6 +3546,11 @@ async fn read_details(device: &mut Session, version: &str, wanted: DetailOptions
         read_arubacx_details(device, wanted, &mut details).await;
         return details;
     }
+    // A UniFi switch's shell has none of the commands below, in any
+    // spelling: what `crawl::visit` reads of it is all it is asked.
+    if platform.family() == crate::dialect::Family::Unifi {
+        return details;
+    }
     if wanted.routes {
         for command in platform.route_commands() {
             let out = device.run(command).await.unwrap_or_default();
@@ -2971,6 +3710,17 @@ async fn read_details(device: &mut Session, version: &str, wanted: DetailOptions
     details
 }
 
+/// What a UniFi switch's own commands said: the two replies that hold its
+/// neighbours read together, its MAC table, and the address it saw each
+/// MAC use.
+struct UnifiFacts {
+    identity: crate::unifi::Identity,
+    addresses: Vec<DeviceAddress>,
+    neighbors: Vec<Neighbor>,
+    learned: Vec<crate::mac_table::MacEntry>,
+    bindings: Vec<(String, Vec<std::net::Ipv4Addr>)>,
+}
+
 /// Whether this is a FortiSwitch rather than a FortiGate.
 ///
 /// The two share a command language and disagree about most of it: a
@@ -2989,6 +3739,8 @@ struct FortiFacts {
     addresses: Vec<DeviceAddress>,
     neighbors: Vec<Neighbor>,
     arp: std::collections::HashMap<String, String>,
+    /// Every address each MAC answered for, to tell whose MAC a router's is.
+    arp_all: HashMap<String, Vec<std::net::Ipv4Addr>>,
     endpoints: Vec<crate::fortios::Endpoint>,
     access_points: Vec<crate::fortios::AccessPoint>,
     /// MACs a FortiSwitch has learned on its ports, which is the same
@@ -2997,19 +3749,15 @@ struct FortiFacts {
     learned: Vec<crate::mac_table::MacEntry>,
 }
 
-/// How many times to answer the pager before giving up.
-///
-/// A large FortiGate holds thousands of devices, and each page is a round
-/// trip. The cap is here so a device that answers the pager with the pager
-/// cannot hold a crawl open forever; hitting it costs a truncated list, which
-/// is worth more than a crawl that never ends.
-const MAX_DEVICE_STORE_PAGES: usize = 200;
-
 /// Everything the FortiGate knows about what is on the network.
 ///
 /// This is the one command that turns a MAC address into a named device with
 /// an operating system and a hardware type, which is what an accurate diagram
 /// of endpoints needs and what an OUI lookup alone cannot give.
+///
+/// The list comes a page at a time with a question between pages. A session
+/// that answers the question returns the whole list; only where it returned
+/// at the question is the next page asked for.
 async fn read_device_store(device: &mut Session) -> Vec<crate::fortios::Endpoint> {
     let Ok(first) = device
         .run("diagnose user-device-store device memory list")
@@ -3017,18 +3765,11 @@ async fn read_device_store(device: &mut Session) -> Vec<crate::fortios::Endpoint
     else {
         return Vec::new();
     };
-    let mut out = first;
-    let mut pages = 0;
-    while crate::fortios::pagination_pending(&out) && pages < MAX_DEVICE_STORE_PAGES {
-        pages += 1;
-        match device.run("y").await {
-            Ok(next) if !next.is_empty() => out.push_str(&next),
-            // Nothing more is coming; keep what was collected rather than
-            // spinning on an unchanging answer.
-            _ => break,
-        }
+    let mut list = crate::fortios::PagedList::new(first);
+    while list.wants_next() {
+        list.page(device.run("y").await.ok());
     }
-    crate::fortios::parse_device_store(&out)
+    crate::fortios::parse_device_store(&list.into_text())
 }
 
 /// Turns the access points a FortiGate manages into devices for the diagram.
@@ -3181,6 +3922,13 @@ fn merge_endpoints(attached: &mut Vec<AttachedDevice>, endpoints: &[crate::forti
             // port count and must not be read as one.
             port_population: 0,
             vlan: None,
+            // The wireless network it joined, or the interface whose
+            // network it is in: neither is a socket.
+            port_kind: if e.fortiap_ssid.is_some() {
+                PortKind::Ssid
+            } else {
+                PortKind::L3Interface
+            },
         });
     }
 }
@@ -3222,6 +3970,84 @@ pub fn merge_neighbors(cdp: Vec<Neighbor>, lldp: Vec<Neighbor>) -> Vec<Neighbor>
         merged.push(n);
     }
     merged
+}
+
+/// What a device's two neighbour tables amount to.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Heard {
+    /// What is on the far end of this device's own ports, one entry per
+    /// adjacency ([`merge_neighbors`]).
+    pub cabled: Vec<Neighbor>,
+    /// What was heard on a port through the switch that is plugged into
+    /// it. Each is a device worth knowing and following, and none is on
+    /// the far end of a cable from here, so none keeps the port it was
+    /// heard on.
+    pub beyond: Vec<Neighbor>,
+}
+
+/// Sorts what CDP and LLDP reported into what is cabled to this device and
+/// what was only heard through another switch.
+///
+/// A switch that does not speak CDP forwards CDP frames like any other
+/// multicast, so a CDP speaker behind it is heard on the port the switch is
+/// on. LLDP frames are not forwarded by a bridge: the LLDP neighbour on a
+/// port is the box on the far end of the cable. So where LLDP names a
+/// bridge on a port and CDP names a different box there, the CDP box is
+/// behind the bridge.
+///
+/// Only where the evidence is whole: the bridge was not itself heard over
+/// CDP on that port (one that speaks CDP does not pass another's on), and
+/// the CDP box was not also heard over LLDP there (its LLDP frames arriving
+/// means nothing in between stops them).
+pub fn sort_heard(cdp: Vec<Neighbor>, lldp: Vec<Neighbor>) -> Heard {
+    let on_one_port = |a: &Neighbor, b: &Neighbor| match (
+        a.local_interface.as_deref(),
+        b.local_interface.as_deref(),
+    ) {
+        (Some(x), Some(y)) => same_interface(x, y),
+        _ => false,
+    };
+    let one_box = |a: &Neighbor, b: &Neighbor| {
+        let mac = |n: &Neighbor| n.chassis_id.as_deref().and_then(crate::arp::normalise_mac);
+        a.short_name.eq_ignore_ascii_case(&b.short_name)
+            || matches!((mac(a), mac(b)), (Some(x), Some(y)) if x == y)
+            || a.addresses
+                .iter()
+                .any(|x| can_name_a_box(&x.ip) && b.addresses.iter().any(|y| x.ip == y.ip))
+    };
+    let is_bridge = |n: &Neighbor| {
+        n.capabilities
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case("b") || c.eq_ignore_ascii_case("bridge"))
+    };
+    let through_a_bridge = |heard: &Neighbor| {
+        !lldp
+            .iter()
+            .any(|l| on_one_port(l, heard) && one_box(l, heard))
+            && lldp.iter().any(|bridge| {
+                on_one_port(bridge, heard)
+                    && is_bridge(bridge)
+                    && !cdp
+                        .iter()
+                        .any(|c| on_one_port(c, bridge) && one_box(c, bridge))
+            })
+    };
+    let behind: Vec<bool> = cdp.iter().map(through_a_bridge).collect();
+    let mut direct = Vec::new();
+    let mut beyond = Vec::new();
+    for (mut n, behind) in cdp.into_iter().zip(behind) {
+        if behind {
+            n.addresses.retain(|a| can_name_a_box(&a.ip));
+            n.local_interface = None;
+            beyond.push(n);
+        } else {
+            direct.push(n);
+        }
+    }
+    Heard {
+        cabled: merge_neighbors(direct, lldp),
+        beyond,
+    }
 }
 
 /// A neighbour heard with no address, waiting for an ARP table that has
@@ -3850,6 +4676,164 @@ mod tests {
         assert_eq!(merged[0].addresses[0].ip, "10.1.1.2");
     }
 
+    fn bridge(name: &str, local: &str, chassis: &str) -> Neighbor {
+        Neighbor {
+            capabilities: vec!["B".into()],
+            chassis_id: Some(chassis.into()),
+            ..neighbor(name, local, Protocol::Lldp)
+        }
+    }
+
+    /// CDP hears an access point on the port LLDP hears a switch on. The
+    /// switch is on the far end of the cable; the access point is behind it.
+    #[test]
+    fn a_cdp_neighbour_on_a_port_lldp_names_a_bridge_on_is_behind_the_bridge() {
+        let mut ap = neighbor("AP-1", "GigabitEthernet0/1", Protocol::Cdp);
+        ap.addresses = vec![DeviceAddress::management("192.0.2.21")];
+        ap.remote_interface = Some("eth1".into());
+        let heard = sort_heard(vec![ap], vec![bridge("EDGE-SW", "Gi0/1", "0200.5e10.0001")]);
+        assert_eq!(heard.cabled.len(), 1, "{:?}", heard.cabled);
+        assert_eq!(heard.cabled[0].short_name, "EDGE-SW");
+        assert_eq!(heard.cabled[0].local_interface.as_deref(), Some("Gi0/1"));
+        assert_eq!(heard.beyond.len(), 1);
+        assert_eq!(heard.beyond[0].short_name, "AP-1");
+        assert_eq!(heard.beyond[0].local_interface, None);
+        assert_eq!(heard.beyond[0].remote_interface.as_deref(), Some("eth1"));
+        assert_eq!(heard.beyond[0].addresses[0].ip, "192.0.2.21");
+    }
+
+    /// Where the evidence is not whole, a neighbour stays where it was
+    /// heard: on another port, beside something that is no bridge, beside
+    /// a bridge that speaks CDP itself, or when LLDP heard it there too.
+    #[test]
+    fn a_cdp_neighbour_stays_on_its_port_unless_a_silent_bridge_is_on_it() {
+        let ap = || neighbor("AP-1", "GigabitEthernet0/1", Protocol::Cdp);
+        // Another port.
+        let heard = sort_heard(
+            vec![ap()],
+            vec![bridge("EDGE-SW", "Gi0/2", "0200.5e10.0001")],
+        );
+        assert!(heard.beyond.is_empty());
+        assert_eq!(heard.cabled.len(), 2);
+        // A telephone that bridges nothing.
+        let mut phone = neighbor("PHONE-1", "Gi0/1", Protocol::Lldp);
+        phone.capabilities = vec!["T".into()];
+        let heard = sort_heard(vec![ap()], vec![phone]);
+        assert!(heard.beyond.is_empty());
+        // A bridge that was heard over CDP on the port as well: it speaks
+        // CDP and passes nobody else's on.
+        let heard = sort_heard(
+            vec![
+                ap(),
+                neighbor("EDGE-SW", "GigabitEthernet0/1", Protocol::Cdp),
+            ],
+            vec![bridge("EDGE-SW", "Gi0/1", "0200.5e10.0001")],
+        );
+        assert!(heard.beyond.is_empty(), "{:?}", heard.beyond);
+        // The same box under both protocols, which also bridges.
+        let heard = sort_heard(vec![ap()], vec![bridge("AP-1", "Gi0/1", "0200.5e10.0002")]);
+        assert!(heard.beyond.is_empty());
+        assert_eq!(heard.cabled.len(), 1);
+        // Heard over LLDP on the port too, beside the bridge.
+        let heard = sort_heard(
+            vec![ap()],
+            vec![
+                bridge("EDGE-SW", "Gi0/1", "0200.5e10.0001"),
+                neighbor("AP-1", "Gi0/1", Protocol::Lldp),
+            ],
+        );
+        assert!(heard.beyond.is_empty());
+        // One box under two names: its addresses say so.
+        let mut named = ap();
+        named.addresses = vec![DeviceAddress::management("192.0.2.9")];
+        let mut same = bridge("EDGE-SW", "Gi0/1", "0200.5e10.0001");
+        same.addresses = vec![DeviceAddress::management("192.0.2.9")];
+        assert!(sort_heard(vec![named], vec![same]).beyond.is_empty());
+    }
+
+    /// A relation a controller states with no port at either end is not a
+    /// cable; one with a port is.
+    #[test]
+    fn a_managed_device_with_no_port_named_is_a_relation_not_a_cable() {
+        let managed = crate::fortios::parse_managed_switches(
+            "config switch-controller managed-switch\n    edit \"S000FAKESWITCH01\"\n    next\nend\n",
+        );
+        assert!(is_managed_without_a_port(&managed[0]));
+        let mut with_port = managed[0].clone();
+        with_port.local_interface = Some("port5".into());
+        assert!(!is_managed_without_a_port(&with_port));
+        let mut ap = neighbor("AP-LOBBY", "x", Protocol::Controller);
+        ap.local_interface = None;
+        ap.remote_interface = None;
+        assert!(is_managed_without_a_port(&ap));
+        // What a discovery protocol heard is never one, port or no port.
+        let mut heard = neighbor("SW2", "Gi0/1", Protocol::Lldp);
+        heard.local_interface = None;
+        heard.remote_interface = None;
+        assert!(!is_managed_without_a_port(&heard));
+    }
+
+    /// The address a probe aims at is of the kind preferred where the
+    /// device has one, and otherwise the one it answered on.
+    #[test]
+    fn a_probe_aims_at_the_address_that_answered_not_the_first_listed() {
+        use crate::types::AddressPreference;
+        let mut addresses = vec![
+            DeviceAddress::new("203.0.113.5").on("wan1"),
+            DeviceAddress::new("192.0.2.1").on("lan"),
+            DeviceAddress::management("198.51.100.1").on("mgmt"),
+        ];
+        // The interface called `mgmt` was a guess; the one that answered is
+        // known.
+        mark_reached_on(&mut addresses, "192.0.2.1");
+        assert_eq!(
+            addresses
+                .iter()
+                .map(|a| a.is_management)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        for preference in [AddressPreference::Loopback, AddressPreference::Management] {
+            assert_eq!(
+                probe_address(&preference, &addresses, "192.0.2.1"),
+                "192.0.2.1"
+            );
+        }
+        // An address that is none of its own (a translated one) leaves the
+        // guess standing, and is what a device with nothing better is
+        // probed on.
+        let mut translated = vec![
+            DeviceAddress::new("203.0.113.5").on("wan1"),
+            DeviceAddress::new("192.0.2.1").on("lan"),
+        ];
+        mark_reached_on(&mut translated, "198.51.100.77");
+        assert!(translated.iter().all(|a| !a.is_management));
+        assert_eq!(
+            probe_address(&AddressPreference::Loopback, &translated, "198.51.100.77"),
+            "198.51.100.77"
+        );
+        // What the person chose still decides.
+        addresses.push(DeviceAddress::new("192.0.2.255").on("Loopback0"));
+        assert_eq!(
+            probe_address(&AddressPreference::Loopback, &addresses, "192.0.2.1"),
+            "192.0.2.255"
+        );
+        assert_eq!(
+            probe_address(
+                &AddressPreference::Interface {
+                    name: "wan1".into()
+                },
+                &addresses,
+                "192.0.2.1"
+            ),
+            "203.0.113.5"
+        );
+        assert_eq!(
+            probe_address(&AddressPreference::First, &addresses, "192.0.2.1"),
+            "203.0.113.5"
+        );
+    }
+
     /// A camera that advertises 0.0.0.0, a host that advertises a
     /// link-local or broadcast address: none of those is where the
     /// neighbour is, so none is kept, followed, or shared by two neighbours
@@ -4193,6 +5177,7 @@ mod endpoint_merge_tests {
 
     fn switch_saw(mac: &str, port: &str) -> AttachedDevice {
         AttachedDevice {
+            port_kind: PortKind::SwitchPort,
             mac: mac.to_string(),
             port: port.to_string(),
             address: None,
@@ -4326,6 +5311,224 @@ mod endpoint_merge_tests {
     }
 
     #[test]
+    fn a_fortigates_sighting_names_an_interface_or_a_wireless_network() {
+        let mut attached = vec![switch_saw("aa:bb:cc:dd:ee:01", "port5")];
+        let wireless = Endpoint {
+            mac: "aa:bb:cc:dd:ee:03".to_string(),
+            interface: Some("guest-wifi".to_string()),
+            fortiap_ssid: Some("GUEST-NET".to_string()),
+            ..Endpoint::default()
+        };
+        merge_endpoints(
+            &mut attached,
+            &[
+                // The switch has this one on a port, and that stays its place.
+                fortigate_knows("aa:bb:cc:dd:ee:01", "HPLJ-3rdfloor", "Printer"),
+                fortigate_knows("aa:bb:cc:dd:ee:02", "DESKTOP-QA1", "Computer"),
+                wireless,
+            ],
+        );
+        assert_eq!(
+            attached
+                .iter()
+                .map(|a| (a.port.as_str(), a.port_kind))
+                .collect::<Vec<_>>(),
+            [
+                ("port5", PortKind::SwitchPort),
+                ("internal3", PortKind::L3Interface),
+                ("guest-wifi", PortKind::Ssid),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&attached[1]).unwrap()["portKind"],
+            "l3_interface"
+        );
+    }
+
+    /// The entry under the MAC of the router a firewall forwards to holds
+    /// the address of a host beyond it, and is no host here. A router whose
+    /// entry gives its own address stays, and so does every host.
+    #[test]
+    fn an_entry_seen_through_a_router_is_not_a_host() {
+        let arp: HashMap<String, Vec<std::net::Ipv4Addr>> = HashMap::from([
+            (
+                "025e00000001".to_string(),
+                vec!["203.0.113.1".parse().unwrap()],
+            ),
+            (
+                "025e00000016".to_string(),
+                vec!["192.0.2.22".parse().unwrap()],
+            ),
+            (
+                "025e00000031".to_string(),
+                vec!["192.0.2.31".parse().unwrap()],
+            ),
+        ]);
+        let next_hops = ["203.0.113.1", "192.0.2.22"];
+        let entry = |mac: &str, address: Option<&str>| Endpoint {
+            mac: mac.to_string(),
+            address: address.map(str::to_string),
+            ..Endpoint::default()
+        };
+        // The way out, under the address of something beyond it, or none.
+        assert!(seen_through_a_router(
+            &entry("025e00000001", Some("203.0.113.77")),
+            &arp,
+            &next_hops
+        ));
+        assert!(seen_through_a_router(
+            &entry("025e00000001", None),
+            &arp,
+            &next_hops
+        ));
+        // A router inside, under its own address.
+        assert!(!seen_through_a_router(
+            &entry("025e00000016", Some("192.0.2.22")),
+            &arp,
+            &next_hops
+        ));
+        // A host, and a MAC no ARP entry has.
+        assert!(!seen_through_a_router(
+            &entry("025e00000031", Some("192.0.2.31")),
+            &arp,
+            &next_hops
+        ));
+        assert!(!seen_through_a_router(
+            &entry("025e00000099", Some("192.0.2.99")),
+            &arp,
+            &next_hops
+        ));
+        // A virtual router's address is nobody's own.
+        assert!(seen_through_a_router(
+            &entry("00005e00016b", Some("192.0.2.1")),
+            &arp,
+            &[]
+        ));
+    }
+
+    fn reached(name: &str, address: &str, attached: Vec<AttachedDevice>) -> CrawledDevice {
+        CrawledDevice {
+            hostname: name.into(),
+            address: address.into(),
+            addresses: vec![DeviceAddress::management(address)],
+            probe_target: address.into(),
+            class: DeviceClass::Switch,
+            platform: None,
+            serial: None,
+            version: None,
+            neighbors: Vec::new(),
+            hops: 0,
+            reached_by: ReachedBy::Ssh,
+            attached,
+            port_channels: Vec::new(),
+            default_next_hop: None,
+            stack: None,
+            details: DeviceDetails::default(),
+            dns_name: None,
+            location: None,
+            evidence: Default::default(),
+        }
+    }
+
+    fn sighting(
+        mac: &str,
+        address: Option<&str>,
+        name: Option<&str>,
+        kind: PortKind,
+    ) -> AttachedDevice {
+        AttachedDevice {
+            mac: mac.into(),
+            port: if kind == PortKind::SwitchPort {
+                "Gi0/2"
+            } else {
+                "lan"
+            }
+            .into(),
+            address: address.map(str::to_string),
+            vendor: None,
+            hostname: name.map(str::to_string),
+            class: None,
+            port_population: usize::from(kind == PortKind::SwitchPort),
+            vlan: None,
+            port_kind: kind,
+        }
+    }
+
+    /// A firewall's list of the hosts behind an interface holds the
+    /// switches and access points on that network too. Those are devices
+    /// already; a switch port one of them was learned on is where it is.
+    #[test]
+    fn a_known_device_is_not_a_host_behind_an_interface_but_keeps_its_switch_port() {
+        let l3 = PortKind::L3Interface;
+        let fw = reached(
+            "FW1",
+            "192.0.2.1",
+            vec![
+                sighting(
+                    "025e00000007",
+                    Some("192.0.2.7"),
+                    Some("SW1.example.net"),
+                    l3,
+                ),
+                // Another of the switch's addresses, under no name.
+                sighting("025e00000008", Some("192.0.2.8"), None, l3),
+                // A neighbour by its MAC alone.
+                sighting("025e00000050", None, None, l3),
+                // A neighbour nobody logged into, by name.
+                sighting("025e00000060", None, Some("ap-yard"), PortKind::Ssid),
+                sighting("025e00000031", Some("192.0.2.31"), Some("desk-pc-1"), l3),
+            ],
+        );
+        let mut sw = reached(
+            "SW1",
+            "192.0.2.7",
+            vec![sighting(
+                "025e00000001",
+                Some("192.0.2.1"),
+                None,
+                PortKind::SwitchPort,
+            )],
+        );
+        sw.addresses
+            .push(DeviceAddress::new("192.0.2.8").on("Vlan20"));
+        let mut edge = Neighbor {
+            serial: None,
+            device_id: "EDGE-SW".into(),
+            short_name: "EDGE-SW".into(),
+            addresses: vec![],
+            local_interface: Some("Gi0/1".into()),
+            remote_interface: None,
+            platform: None,
+            capabilities: vec![],
+            version: None,
+            class: DeviceClass::Switch,
+            discovered_by: crate::types::Protocol::Lldp,
+            chassis_id: Some("025e.0000.0050".into()),
+            peer_mac: None,
+            address_source: None,
+            vendor: None,
+        };
+        sw.neighbors.push(edge.clone());
+        edge.short_name = "AP-YARD".into();
+        edge.chassis_id = None;
+        let mut devices = vec![fw, sw];
+        forget_known_devices_among_hosts(&mut devices, &[edge]);
+        assert_eq!(
+            devices[0]
+                .attached
+                .iter()
+                .map(|a| a.mac.as_str())
+                .collect::<Vec<_>>(),
+            ["025e00000031"]
+        );
+        assert_eq!(
+            devices[1].attached.len(),
+            1,
+            "the firewall's MAC on Gi0/2 stays"
+        );
+    }
+
+    #[test]
     fn nothing_from_the_fortigate_changes_nothing() {
         let mut attached = vec![switch_saw("aa:bb:cc:dd:ee:ff", "port5")];
         merge_endpoints(&mut attached, &[]);
@@ -4343,7 +5546,7 @@ mod endpoint_merge_tests {
     fn a_default_gateway_is_queued_like_a_neighbour() {
         let options = CrawlOptions::default();
         assert_eq!(
-            gateway_to_visit(Some("10.0.2.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("10.0.2.1"), 0, &options, &tried(&[]), &[]),
             Some("10.0.2.1")
         );
     }
@@ -4351,8 +5554,11 @@ mod endpoint_merge_tests {
     #[test]
     fn no_route_means_nothing_to_visit() {
         let options = CrawlOptions::default();
-        assert_eq!(gateway_to_visit(None, 0, &options, &tried(&[])), None);
-        assert_eq!(gateway_to_visit(Some("  "), 0, &options, &tried(&[])), None);
+        assert_eq!(gateway_to_visit(None, 0, &options, &tried(&[]), &[]), None);
+        assert_eq!(
+            gateway_to_visit(Some("  "), 0, &options, &tried(&[]), &[]),
+            None
+        );
     }
 
     #[test]
@@ -4360,44 +5566,169 @@ mod endpoint_merge_tests {
         let mut options = CrawlOptions::default();
         options.filter.subnets = vec![corelens_probe::sweep::parse_cidr("192.0.2.0/24").unwrap()];
         assert_eq!(
-            gateway_to_visit(Some("198.51.100.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("198.51.100.1"), 0, &options, &tried(&[]), &[]),
             None
         );
         options.filter.exclude_subnets =
             vec![corelens_probe::sweep::parse_cidr("192.0.2.1/32").unwrap()];
         assert_eq!(
-            gateway_to_visit(Some("192.0.2.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("192.0.2.1"), 0, &options, &tried(&[]), &[]),
             None,
             "excluded wins"
         );
     }
 
-    /// The collector's rule, learned. A default route out to the
-    /// internet points at the provider's router, and a crawl with no subnet
-    /// limit would log in to it with the operator's credentials. A public
-    /// next hop is followed only when a subnet limit names it.
+    /// A default route out to the internet points at the provider's router.
+    /// It is not logged in to with the run's credentials, with no
+    /// subnet limit and with one that holds its block: a limit filled in
+    /// from a firewall's connected networks names the outside block too.
+    /// Only naming the address as a seed makes it one to dial.
     #[test]
-    fn a_public_default_gateway_is_not_dialled_unless_a_subnet_names_it() {
+    fn a_public_default_gateway_is_the_providers_whatever_the_subnet_limit_says() {
         let mut options = CrawlOptions::default();
         assert_eq!(
-            gateway_to_visit(Some("203.0.113.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("203.0.113.1"), 0, &options, &tried(&[]), &[]),
             None,
             "the provider's router"
         );
         assert_eq!(
-            gateway_to_visit(Some("10.0.0.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("10.0.0.1"), 0, &options, &tried(&[]), &[]),
             Some("10.0.0.1")
         );
         assert_eq!(
-            gateway_to_visit(Some("100.64.0.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("100.64.0.1"), 0, &options, &tried(&[]), &[]),
             Some("100.64.0.1"),
             "carrier-grade NAT is inside"
         );
-        options.filter.subnets = vec![corelens_probe::sweep::parse_cidr("203.0.113.0/24").unwrap()];
+        options.filter.subnets = vec![
+            corelens_probe::sweep::parse_cidr("192.0.2.0/24").unwrap(),
+            corelens_probe::sweep::parse_cidr("203.0.113.0/24").unwrap(),
+        ];
         assert_eq!(
-            gateway_to_visit(Some("203.0.113.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("203.0.113.1"), 0, &options, &tried(&[]), &[]),
+            None,
+            "in the limit, and still the provider's"
+        );
+        options.filter.follow_anywhere = true;
+        assert_eq!(
+            gateway_to_visit(Some("203.0.113.1"), 0, &options, &tried(&[]), &[]),
+            None,
+            "following neighbours anywhere is not following a route out"
+        );
+        let seeds = ["192.0.2.10".to_string(), "203.0.113.1".to_string()];
+        assert_eq!(
+            gateway_to_visit(Some("203.0.113.1"), 0, &options, &tried(&[]), &seeds),
             Some("203.0.113.1"),
-            "named, so followed"
+            "a seed is an address asked for by name"
+        );
+        assert_eq!(
+            gateway_decision(Some("203.0.113.1"), 0, &options, &tried(&[]), &[]),
+            Err(Some(
+                "a public address is the provider's router, which is not logged in to".into()
+            )),
+            "and the log says why"
+        );
+    }
+
+    /// The way out is a neighbour of the device whose default route names
+    /// it: by its address, on the interface the device's ARP entry for it
+    /// is on, with that entry's MAC. A private next hop is the estate's own
+    /// and is left to be found; a public one a reached device owns, or a
+    /// neighbour already has, is not named twice.
+    #[test]
+    fn a_providers_router_is_named_as_the_way_out_once() {
+        let attached = |mac: &str, port: &str, ip: &str| AttachedDevice {
+            mac: mac.into(),
+            port: port.into(),
+            address: Some(ip.into()),
+            vendor: Some("Invented Maker".into()),
+            hostname: None,
+            class: None,
+            port_population: 1,
+            vlan: None,
+            port_kind: PortKind::L3Interface,
+        };
+        let mut edge = reached("EDGE-FW", "192.0.2.1", Vec::new());
+        edge.default_next_hop = Some("203.0.113.1".into());
+        edge.attached = vec![attached("02:5e:00:00:00:01", "wan1", "203.0.113.1")];
+        let mut core = reached("CORE-SW", "192.0.2.2", Vec::new());
+        core.default_next_hop = Some("192.0.2.1".into());
+        let mut inner = reached("INNER-FW", "10.0.0.1", Vec::new());
+        inner.default_next_hop = Some("10.0.0.254".into());
+        let mut devices = vec![edge, core, inner];
+        let no_arp = std::collections::BTreeMap::new();
+        let named = name_the_ways_out(&mut devices, &[], &no_arp);
+        assert_eq!(named.len(), 1, "{named:?}");
+        let out = &devices[0].neighbors[0];
+        assert_eq!(out.short_name, "203.0.113.1");
+        assert_eq!(out.address(), Some("203.0.113.1"));
+        assert_eq!(out.class, DeviceClass::Router);
+        assert_eq!(out.discovered_by, crate::types::Protocol::DefaultRoute);
+        assert_eq!(out.local_interface.as_deref(), Some("wan1"));
+        assert_eq!(out.chassis_id.as_deref(), Some("02:5e:00:00:00:01"));
+        assert!(devices[1].neighbors.is_empty(), "its next hop is EDGE-FW");
+        assert!(devices[2].neighbors.is_empty(), "a private next hop");
+        // Asked again, nothing is added: the neighbour is there.
+        assert!(name_the_ways_out(&mut devices, &[], &no_arp).is_empty());
+        // A seed is a device asked for by name, not a provider's.
+        let mut asked = reached("EDGE-2", "192.0.2.3", Vec::new());
+        asked.default_next_hop = Some("198.51.100.1".into());
+        let mut devices = vec![asked];
+        assert!(name_the_ways_out(&mut devices, &["198.51.100.1".to_string()], &no_arp).is_empty());
+        // A neighbour heard under the MAC that answers for the next hop is
+        // the next hop: one box, already named.
+        let mut behind = reached("EDGE-3", "192.0.2.4", Vec::new());
+        behind.default_next_hop = Some("198.51.100.1".into());
+        behind.neighbors = vec![Neighbor {
+            device_id: "PROVIDER-CE".into(),
+            short_name: "PROVIDER-CE".into(),
+            addresses: Vec::new(),
+            local_interface: Some("wan1".into()),
+            remote_interface: None,
+            platform: None,
+            capabilities: Vec::new(),
+            version: None,
+            class: DeviceClass::Router,
+            discovered_by: crate::types::Protocol::Lldp,
+            serial: None,
+            chassis_id: Some("025e.0000.0009".into()),
+            peer_mac: None,
+            address_source: None,
+            vendor: None,
+        }];
+        let arp = std::collections::BTreeMap::from([(
+            "025e00000009".to_string(),
+            vec![std::net::Ipv4Addr::new(198, 51, 100, 1)],
+        )]);
+        let mut devices = vec![behind];
+        assert!(name_the_ways_out(&mut devices, &[], &arp).is_empty());
+        assert_eq!(devices[0].neighbors.len(), 1);
+    }
+
+    /// An address that took no login and belongs to a device its controller
+    /// described is not a failure; one that rejected the login still is,
+    /// and so is an address nothing described.
+    #[test]
+    fn a_described_devices_address_that_took_no_login_is_not_a_failure() {
+        let mut ap = reached("AP-LOBBY", "192.0.2.41", Vec::new());
+        ap.reached_by = ReachedBy::Reported;
+        let mut ap2 = reached("AP-YARD", "192.0.2.43", Vec::new());
+        ap2.reached_by = ReachedBy::Reported;
+        let sw = reached("SW-A", "192.0.2.2", Vec::new());
+        let failed = |address: &str, kind| CrawlFailure::new(address.into(), String::new(), kind);
+        let mut failures = vec![
+            failed("192.0.2.41", FailureKind::Refused),
+            failed("192.0.2.43", FailureKind::AuthRejected),
+            failed("192.0.2.2", FailureKind::Refused),
+            failed("192.0.2.99", FailureKind::Unreachable),
+        ];
+        forget_failures_of_described_devices(&mut failures, &[ap, ap2, sw]);
+        assert_eq!(
+            failures
+                .iter()
+                .map(|f| f.address.as_str())
+                .collect::<Vec<_>>(),
+            ["192.0.2.43", "192.0.2.2", "192.0.2.99"]
         );
     }
 
@@ -4408,16 +5739,16 @@ mod endpoint_merge_tests {
             ..Default::default()
         };
         assert_eq!(
-            gateway_to_visit(Some("10.0.2.1"), 1, &options, &tried(&[])),
+            gateway_to_visit(Some("10.0.2.1"), 1, &options, &tried(&[]), &[]),
             None,
             "one hop too far"
         );
         assert_eq!(
-            gateway_to_visit(Some("10.0.2.1"), 0, &options, &tried(&[])),
+            gateway_to_visit(Some("10.0.2.1"), 0, &options, &tried(&[]), &[]),
             Some("10.0.2.1")
         );
         assert_eq!(
-            gateway_to_visit(Some("10.0.2.1"), 0, &options, &tried(&["10.0.2.1"])),
+            gateway_to_visit(Some("10.0.2.1"), 0, &options, &tried(&["10.0.2.1"]), &[]),
             None,
             "already tried"
         );

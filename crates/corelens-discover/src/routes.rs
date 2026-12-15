@@ -79,6 +79,9 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
     } else if ["aireos", "aruba controller"].iter().any(|h| p.contains(h)) {
         // The documentation-built families whose table parsers have not been written.
         &[]
+    } else if p.contains("unifi") {
+        // A UniFi switch routes nothing: it has a gateway, and says which.
+        &[]
     } else if p.contains("cisco asa") || p.contains("gaia") {
         // ASA and Gaia spell it `show route`, in a table this parser reads.
         &["show route"]

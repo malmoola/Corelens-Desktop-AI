@@ -209,6 +209,29 @@ pub fn is_private_ip(ip: &str) -> bool {
     }
 }
 
+/// A public address: one that is neither private estate space nor the
+/// machine's or the link's own. A default route to one leaves the estate
+/// for a provider's router, which is nobody's here to log in to. An
+/// address that does not parse is not called public.
+pub fn is_public_ip(ip: &str) -> bool {
+    match ip.trim().parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => {
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || (a.octets()[0] == 100 && (a.octets()[1] & 0xc0) == 64))
+        }
+        Ok(std::net::IpAddr::V6(a)) => {
+            !((a.segments()[0] & 0xfe00) == 0xfc00
+                || (a.segments()[0] & 0xffc0) == 0xfe80
+                || a.is_loopback()
+                || a.is_unspecified())
+        }
+        Err(_) => false,
+    }
+}
+
 /// A count of what a discovery run found, by class.
 ///
 /// The filter UI needs this to say "Switch (12)" beside each checkbox, and it

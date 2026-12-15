@@ -1,0 +1,8 @@
+guest-wifi
+  IP		MAC-Address		Hostname            VCI                 SSID                AP                  SERVER-ID           Expiry
+  198.51.100.21	02:5e:00:00:00:21	phone-1             android-dhcp-14     GUEST-NET           FP231FFAKE00001     22                  Tue Dec 15 04:10:08 2026
+  198.51.100.22	02:5e:00:00:00:22	                                        GUEST-NET           FP231FFAKE00001     22                  Tue Dec 15 04:10:08 2026
+lan
+  IP		MAC-Address		Hostname            VCI                 SSID                AP                  SERVER-ID           Expiry
+  192.0.2.31	02:5e:00:00:00:31	desk-pc-1           MSFT 5.0                                                    1                   Tue Dec 15 04:10:08 2026
+  192.0.2.32	02:5e:00:00:00:32	printer-2                                                                       1                   Tue Dec 15 04:10:08 2026

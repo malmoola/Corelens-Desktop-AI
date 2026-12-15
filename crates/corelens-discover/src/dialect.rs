@@ -38,7 +38,10 @@
 //!
 //! **What is still in the crawler.** The FortiOS branch — `get system …`,
 //! the switch-controller tables — and ArubaOS-Switch's own `show ip` and
-//! `show system` are asked in `crawl::visit` by platform, as before.
+//! `show system` are asked in `crawl::visit` by platform, as before. So
+//! are a UniFi switch's neighbours and MAC table: a neighbour's name is in
+//! one reply and its address in another, which no list of alternatives
+//! to try in turn describes.
 
 use crate::dell::DellOs;
 use crate::etherchannel::PortChannel;
@@ -88,6 +91,8 @@ pub enum Family {
     Cumulus,
     /// SONiC, community or Enterprise.
     Sonic,
+    /// A UniFi switch, in the BusyBox shell it answers SSH with.
+    Unifi,
     /// Nothing recognised: the Cisco commands are tried, because they are the
     /// ones most other vendors imitate, and a refusal is reported as one.
     Generic,
@@ -108,7 +113,119 @@ pub const VERSION_COMMANDS: &[&str] = &[
     // Cumulus 5 removed NCLU; NVUE's `product-name` (or `build`)
     // says `Cumulus Linux`.
     crate::nvue::SYSTEM,
+    // A UniFi switch's shell has none of the above; this is the program
+    // that says what the switch is.
+    crate::unifi::INFO,
 ];
+
+/// Whether a version spelling is a program a Unix shell runs, where the
+/// others are a network operating system's own words.
+fn runs_in_a_shell(command: &str) -> bool {
+    command == "net show system" || command == crate::nvue::SYSTEM || command == crate::unifi::INFO
+}
+
+/// The version spellings asked one at a time, and what came of them.
+///
+/// Every spelling in [`VERSION_COMMANDS`] is tried in order until one
+/// identifies the platform, with one exception: once a Unix shell has said
+/// it has no such program, only the spellings a shell runs are still worth
+/// asking, and the one its kind of shell is known to have goes first. A
+/// BusyBox shell is asked `mca-cli-op info` next, not five more network
+/// commands it will refuse.
+///
+/// **A refusal is not a banner.** When nothing identified the platform,
+/// [`VersionProbe::banner`] is empty: what a device said in refusing a
+/// command is not its model, its software or its name. A refusal that
+/// names the family by itself (FortiOS's) is kept, because that is all the
+/// identification there is; [`describes`] is what stops it being read as
+/// anything more.
+#[derive(Debug, Default)]
+pub struct VersionProbe {
+    asked: Vec<&'static str>,
+    shell: Option<crate::cli::Shell>,
+    identified: Option<(&'static str, String)>,
+}
+
+impl VersionProbe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next spelling to send, or `None` once one identified the
+    /// platform or all worth asking were refused. Each call is one
+    /// question: its answer goes to [`VersionProbe::answered`].
+    pub fn next_command(&mut self) -> Option<&'static str> {
+        if self.identified.is_some() {
+            return None;
+        }
+        let unasked = |c: &&&'static str| !self.asked.contains(*c);
+        let next = match self.shell {
+            None => VERSION_COMMANDS.iter().find(unasked),
+            Some(shell) => {
+                let its_own = |c: &&&'static str| {
+                    (**c == crate::unifi::INFO) == (shell == crate::cli::Shell::BusyBox)
+                };
+                let in_a_shell = || VERSION_COMMANDS.iter().filter(|c| runs_in_a_shell(c));
+                in_a_shell()
+                    .filter(its_own)
+                    .find(unasked)
+                    .or_else(|| in_a_shell().find(unasked))
+            }
+        }
+        .copied()?;
+        self.asked.push(next);
+        Some(next)
+    }
+
+    /// What the device answered to the spelling last handed out.
+    pub fn answered(&mut self, output: String) {
+        let Some(command) = self.asked.last().copied() else {
+            return;
+        };
+        if identifies(&output) {
+            self.identified = Some((command, output));
+        } else if self.shell.is_none() {
+            self.shell = crate::cli::shell_without_the_program(&output);
+        }
+    }
+
+    /// Every spelling sent so far, in order.
+    pub fn asked(&self) -> &[&'static str] {
+        &self.asked
+    }
+
+    /// The spelling that identified the platform, if one did.
+    pub fn command(&self) -> Option<&'static str> {
+        self.identified.as_ref().map(|(command, _)| *command)
+    }
+
+    /// The answer that identified the platform; empty when none did.
+    pub fn banner(&self) -> &str {
+        self.identified
+            .as_ref()
+            .map(|(_, banner)| banner.as_str())
+            .unwrap_or("")
+    }
+
+    /// [`VersionProbe::banner`], owned.
+    pub fn into_banner(self) -> String {
+        self.identified
+            .map(|(_, banner)| banner)
+            .unwrap_or_default()
+    }
+}
+
+/// The part of a version reply that describes the device: all of it, or
+/// nothing where the reply is a refusal. FortiOS is recognised by how it
+/// refuses `show version`, and that text says which family it is and
+/// nothing else about the box.
+pub fn describes(version: &str) -> &str {
+    if crate::cli::command_was_rejected(version).is_some() {
+        ""
+    } else {
+        version
+    }
+}
 
 /// What a platform says about itself, read the platform's way.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -118,6 +235,12 @@ pub struct Identity {
     pub model: Option<String>,
     /// Chassis serials, in order; empty where the ordinary reader should try.
     pub serials: Vec<String>,
+    /// The device's own name, where its prompt is not it: a UniFi switch's
+    /// prompt follows the name with a model code and the firmware.
+    pub hostname: Option<String>,
+    /// The software release, where the version text's first line is not
+    /// it.
+    pub software: Option<String>,
 }
 
 /// Whether an answer to one of [`VERSION_COMMANDS`] is the one to keep: the
@@ -611,7 +734,9 @@ impl Dialect for Chosen {
         use Family::*;
         match self.known.family {
             Junos | AristaEos | PanOs | CiscoAsa | Gaia | Comware | HuaweiVrp | RouterOs
-            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx => NO_NEIGHBOURS,
+            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx | Unifi | FortiOs => {
+                NO_NEIGHBOURS
+            }
             _ => CDP,
         }
     }
@@ -628,7 +753,15 @@ impl Dialect for Chosen {
             Vyatta => LLDP_VYATTA,
             Cumulus => LLDP_CUMULUS,
             Sonic => LLDP_SONIC,
-            CiscoAsa | Gaia | AireOs | ArubaController => NO_NEIGHBOURS,
+            // A UniFi switch's neighbours are in two replies that are read
+            // together (`crate::unifi::neighbours`), not in one of a list.
+            CiscoAsa | Gaia | AireOs | ArubaController | Unifi => NO_NEIGHBOURS,
+            // FortiOS has none of these tables under another platform's
+            // name. What it has — a FortiSwitch's LLDP, a FortiGate's
+            // managed switches and access points, its interfaces, ARP and
+            // MAC tables — is read with its own commands once `get system
+            // status` has said which of the two it is.
+            FortiOs => NO_NEIGHBOURS,
             _ if self.dell.is_some() => LLDP_DELL,
             _ => LLDP,
         }
@@ -646,7 +779,9 @@ impl Dialect for Chosen {
             RouterOs => ARP_ROUTEROS,
             Cumulus => ARP_LINUX,
             Sonic => ARP_SONIC,
-            AireOs | ArubaController => &[],
+            // A UniFi switch routes nothing; the addresses it saw each MAC
+            // use come with its MAC table.
+            AireOs | ArubaController | Unifi | FortiOs => &[],
             _ => ARP,
         }
     }
@@ -659,7 +794,9 @@ impl Dialect for Chosen {
             (RouterOs, _) => MAC_ROUTEROS,
             (Cumulus, _) => MAC_CUMULUS,
             (Sonic, _) => MAC_SONIC,
-            (PanOs | CiscoAsa | Gaia | Vyatta | AireOs | ArubaController, _) => NO_MACS,
+            (PanOs | CiscoAsa | Gaia | Vyatta | AireOs | ArubaController | Unifi | FortiOs, _) => {
+                NO_MACS
+            }
             (_, Some(DellOs::Os9)) => MAC_DELL_OS9,
             (_, Some(_)) => MAC_DELL,
             _ => MAC,
@@ -677,9 +814,8 @@ impl Dialect for Chosen {
             Sonic => PORT_CHANNELS_SONIC,
             // AOS-CX's LAGs are in `show interface`.
             ArubaOsCx => PORT_CHANNELS_ARUBACX,
-            PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController => {
-                NO_PORT_CHANNELS
-            }
+            PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController | Unifi
+            | FortiOs => NO_PORT_CHANNELS,
             _ if self.aruba_switch => PORT_CHANNELS_ARUBA,
             _ if self.dell.is_some() => PORT_CHANNELS_DELL,
             _ => PORT_CHANNELS,
@@ -716,6 +852,8 @@ impl Dialect for Chosen {
             // and the release in the version; Cumulus 4 refuses both, at the
             // cost of two lines.
             Cumulus => &["nv show platform", "nv show system version"],
+            // The serial is in what the switch reports to its controller.
+            Unifi => &[crate::unifi::DUMP],
             _ => &[],
         }
     }
@@ -726,50 +864,65 @@ impl Dialect for Chosen {
             Junos => Identity {
                 model: crate::junos::model_of(version),
                 serials: crate::junos::serials_of(first),
+                ..Identity::default()
             },
             ArubaOsCx => Identity {
                 model: crate::arubacx::model_of(first),
                 serials: crate::arubacx::serials_of(first),
+                ..Identity::default()
             },
             AristaEos => Identity {
                 model: crate::arista::model_of(version),
                 serials: Vec::new(),
+                ..Identity::default()
             },
             PanOs => Identity {
                 model: crate::panos::model_of(version),
                 serials: crate::panos::serials_of(version),
+                ..Identity::default()
             },
             CiscoAsa => Identity {
                 model: crate::asa::model_of(version),
                 serials: Vec::new(),
+                ..Identity::default()
             },
             Gaia => Identity {
                 model: crate::gaia::model_of(first),
                 serials: crate::gaia::serials_of(first),
+                ..Identity::default()
             },
             Comware => Identity {
                 model: crate::comware::model_of(version),
                 serials: crate::comware::serials_of(first),
+                ..Identity::default()
             },
             HuaweiVrp => Identity {
                 model: crate::huawei::model_of(version),
                 serials: crate::huawei::serials_of(first),
+                ..Identity::default()
             },
             RouterOs => Identity {
                 model: crate::routeros::model_of(first, version),
                 serials: crate::routeros::serials_of(first),
+                ..Identity::default()
             },
             Vyatta => Identity {
                 model: crate::vyatta::model_of(version),
                 serials: Vec::new(),
+                ..Identity::default()
             },
             AireOs => {
                 let (model, serials) = crate::wlc::inventory_identity(first);
-                Identity { model, serials }
+                Identity {
+                    model,
+                    serials,
+                    ..Identity::default()
+                }
             }
             ArubaController => Identity {
                 model: crate::wlc::aruba_model_of(version),
                 serials: crate::wlc::aruba_serials_of(first),
+                ..Identity::default()
             },
             // The version *is* `net show system` on Cumulus 4;
             // On 5, NVUE's platform and version say it.
@@ -777,6 +930,7 @@ impl Dialect for Chosen {
                 Some(model) => Identity {
                     model: Some(model),
                     serials: crate::cumulus::serials_of(version),
+                    ..Identity::default()
                 },
                 None => {
                     let mut replies = vec![version];
@@ -785,13 +939,25 @@ impl Dialect for Chosen {
                     Identity {
                         model: id.model.map(|m| m.to_ascii_uppercase()),
                         serials: id.serial.into_iter().collect(),
+                        ..Identity::default()
                     }
                 }
             },
             Sonic => Identity {
                 model: crate::sonic::model_of(version),
                 serials: crate::sonic::serials_of(version),
+                ..Identity::default()
             },
+            // `mca-cli-op info` is the version; `mca-dump` has the serial.
+            Unifi => {
+                let id = crate::unifi::identity(version, first);
+                Identity {
+                    model: id.model,
+                    serials: id.serial.into_iter().collect(),
+                    hostname: id.hostname,
+                    software: id.version,
+                }
+            }
             _ => Identity::default(),
         }
     }
@@ -814,7 +980,7 @@ impl Dialect for Chosen {
     fn default_class(&self) -> Option<crate::types::DeviceClass> {
         match self.known.family {
             // Every one of these is a switch whatever its SKU says.
-            Family::Cumulus | Family::Sonic | Family::ArubaOsCx => {
+            Family::Cumulus | Family::Sonic | Family::ArubaOsCx | Family::Unifi => {
                 Some(crate::types::DeviceClass::Switch)
             }
             _ => None,
@@ -866,7 +1032,7 @@ static DIALECTS: &[Known] = &[
         hint: "fortios",
         verified: true,
         paging_off: None,
-        interfaces: INTERFACES_BRIEF,
+        interfaces: NO_INTERFACES,
     },
     Known {
         family: Family::ArubaOsSwitch,
@@ -982,6 +1148,18 @@ static DIALECTS: &[Known] = &[
         paging_off: Some("export PAGER=cat VTYSH_PAGER=cat"),
         interfaces: INTERFACES_SONIC,
     },
+    // Read with the commands and the readers the catalog collector reads it
+    // with, written against a USW-Lite-8-PoE's replies. Its shell does not
+    // page. Its neighbours, MAC table and addresses are asked in
+    // `crawl::visit`, by platform, as FortiOS's are.
+    Known {
+        family: Family::Unifi,
+        name: "UniFi switch",
+        hint: "unifi",
+        verified: true,
+        paging_off: None,
+        interfaces: NO_INTERFACES,
+    },
     Known {
         family: Family::Generic,
         name: "unrecognised (Cisco commands tried)",
@@ -1026,9 +1204,14 @@ fn names_ios_in(v: &str) -> bool {
 /// between them, in one place.
 pub fn family_of(version: &str) -> Family {
     let v = without_own_name(version);
-    // First: a SONiC on Dell or Mellanox hardware names the
+    // A UniFi switch's `mca-cli-op info` is a short list of labels with the
+    // switch's own name among them, and a name can hold any vendor's word:
+    // known by its shape before any word is looked for.
+    if crate::unifi::is_switch_info(version) {
+        Family::Unifi
+    // Then: a SONiC on Dell or Mellanox hardware names the
     // hardware maker in its SKU, and must not be taken for that maker's OS.
-    if v.contains("sonic software version") || v.contains("sonic.") && v.contains("hwsku") {
+    } else if v.contains("sonic software version") || v.contains("sonic.") && v.contains("hwsku") {
         Family::Sonic
     // IOS and IOS XE say what they are in as many words, and are believed
     // before another vendor's word is looked for anywhere in the reply.
@@ -1337,6 +1520,37 @@ mod tests {
         readings.iter().map(|r| r.command).collect()
     }
 
+    /// FortiOS is known from one refusal, and has none of another
+    /// platform's tables: its neighbours, addresses, ARP and MAC tables are
+    /// read with its own commands by the crawl's FortiOS arm, so the lists
+    /// every other family is walked through are empty for it. Nothing
+    /// reads its stack command's answer, so the crawl does not send it.
+    #[test]
+    fn fortios_is_asked_none_of_another_platforms_tables() {
+        for refusal in [
+            "command parse error before 'version'\nCommand fail. Return code -61",
+            "Unknown action 0",
+        ] {
+            let d = dialect_for(refusal);
+            assert_eq!(d.family(), Family::FortiOs, "{refusal}");
+            assert!(d.cdp_readings().is_empty(), "cdp");
+            assert!(d.lldp_readings().is_empty(), "lldp");
+            assert!(d.arp_commands().is_empty(), "arp");
+            assert!(d.mac_table_readings().is_empty(), "mac table");
+            assert!(d.port_channel_readings().is_empty(), "port channels");
+            assert!(d.interface_readings().is_empty(), "interfaces");
+            assert!(d.stack_commands().is_empty(), "stack");
+            // Its own way out is still asked.
+            assert_eq!(
+                d.default_route_commands(),
+                [
+                    "get router info routing-table details 0.0.0.0",
+                    "get router info routing-table all"
+                ]
+            );
+        }
+    }
+
     /// The same bar for the identity half: for every banner, the
     /// sequence the dialect hands back is the one `crawl::visit` used to
     /// build inline from `dell::detect` and `arubasw::is_arubaos_switch`,
@@ -1362,7 +1576,6 @@ mod tests {
                 d.family(),
                 Family::CiscoIos
                     | Family::CiscoNxOs
-                    | Family::FortiOs
                     | Family::ArubaOsSwitch
                     | Family::Dell
                     | Family::Generic
@@ -1667,6 +1880,122 @@ mod tests {
             a.port_channel_readings()[1].parse as usize,
             crate::arubasw::parse_trunks as *const () as usize
         );
+    }
+
+    const UNIFI_INFO: &str = "\nModel:       USW-Lite-8-PoE\nVersion:     7.6.11.17272\nMAC Address: 02:5e:00:00:10:a8\nIP Address:  192.0.2.12\nHostname:    LAB-CISCO-CLOSET\nUptime:      1817665 seconds\nNTP:         Synchronized\n\nStatus:      Connected (http://unifi.example.net:8080/inform)\n";
+
+    /// A UniFi switch is known by what `mca-cli-op info` prints, whatever
+    /// word its own name holds, and is asked nothing it has no program
+    /// for: no Cisco table, no route, no stack.
+    #[test]
+    fn a_unifi_switch_is_a_family_of_its_own_and_is_asked_no_network_command() {
+        assert_eq!(family_of(UNIFI_INFO), Family::Unifi);
+        assert!(identifies(UNIFI_INFO));
+        assert!(
+            !identifies("-sh: show: not found"),
+            "a shell's refusal is not an identity"
+        );
+        let d = dialect_for(UNIFI_INFO);
+        assert_eq!(d.name(), "UniFi switch");
+        assert_eq!(d.identity_commands(), ["mca-dump"]);
+        assert_eq!(d.paging_off(), None);
+        assert_eq!(d.default_class(), Some(crate::types::DeviceClass::Switch));
+        assert!(!d.reads_cisco_details());
+        let mut sent: Vec<&str> = Vec::new();
+        sent.extend(d.cdp_readings().iter().map(|r| r.command));
+        sent.extend(d.lldp_readings().iter().map(|r| r.command));
+        sent.extend(d.ap_readings().iter().map(|r| r.command));
+        sent.extend(d.mac_table_readings().iter().map(|r| r.command));
+        sent.extend(d.port_channel_readings().iter().map(|r| r.command));
+        sent.extend(d.interface_readings().iter().map(|r| r.command));
+        sent.extend(d.policy_route_readings().iter().map(|r| r.command));
+        sent.extend(d.arp_commands());
+        sent.extend(d.route_commands());
+        sent.extend(d.stack_commands());
+        sent.extend(d.default_route_commands());
+        assert!(sent.is_empty(), "{sent:?}");
+        let id = d.identity(UNIFI_INFO, &[r#"{"serial": "025E000010A8"}"#.to_string()]);
+        assert_eq!(
+            id,
+            Identity {
+                model: Some("USW-Lite-8-PoE".into()),
+                serials: vec!["025E000010A8".into()],
+                hostname: Some("LAB-CISCO-CLOSET".into()),
+                software: Some("7.6.11.17272".into()),
+            }
+        );
+    }
+
+    /// The version spellings are asked in order until one answers, and a
+    /// Unix shell that has no `show` is asked only the spellings a shell
+    /// runs, its own kind's first. When every spelling was refused there is
+    /// no banner: a refusal is not what the device is.
+    #[test]
+    fn a_shell_is_asked_only_what_a_shell_runs_and_a_refusal_is_no_banner() {
+        fn ask(answer: impl Fn(&str) -> &'static str) -> (Vec<&'static str>, VersionProbe) {
+            let mut probe = VersionProbe::new();
+            while let Some(command) = probe.next_command() {
+                probe.answered(answer(command).to_string());
+            }
+            (probe.asked().to_vec(), probe)
+        }
+
+        // BusyBox: its own program next.
+        let (asked, probe) = ask(|c| match c {
+            "mca-cli-op info" => UNIFI_INFO,
+            _ => "-sh: show: not found",
+        });
+        assert_eq!(asked, ["show version", "mca-cli-op info"]);
+        assert_eq!(probe.command(), Some("mca-cli-op info"));
+        assert_eq!(family_of(probe.banner()), Family::Unifi);
+
+        // bash: Cumulus's two, then the last program there is.
+        let (asked, probe) = ask(|c| match c {
+            "nv show system" => "product-name  Cumulus Linux",
+            _ => "-bash: show: command not found",
+        });
+        assert_eq!(asked, ["show version", "net show system", "nv show system"]);
+        assert_eq!(family_of(probe.banner()), Family::Cumulus);
+        let (asked, probe) = ask(|_| "-bash: show: command not found");
+        assert_eq!(
+            asked,
+            [
+                "show version",
+                "net show system",
+                "nv show system",
+                "mca-cli-op info"
+            ]
+        );
+        assert_eq!(probe.banner(), "");
+        assert_eq!(probe.command(), None);
+
+        // A network operating system that refuses is asked every spelling,
+        // in order, as before.
+        let (asked, probe) = ask(|_| "% Invalid input detected at '^' marker.");
+        assert_eq!(asked, VERSION_COMMANDS);
+        assert_eq!(probe.into_banner(), "", "its refusal is not its banner");
+        let (asked, probe) = ask(|c| match c {
+            "display version" => "HPE Comware Software, Version 7.1.070",
+            _ => "% Unrecognized command found at '^' position.",
+        });
+        assert_eq!(asked, ["show version", "display version"]);
+        assert_eq!(probe.command(), Some("display version"));
+
+        // FortiOS is known from its refusal, at the first spelling; and
+        // that refusal says which family and nothing about the box.
+        let (asked, probe) = ask(|_| "Unknown action 0");
+        assert_eq!(asked, ["show version"]);
+        assert_eq!(family_of(probe.banner()), Family::FortiOs);
+        assert_eq!(describes(probe.banner()), "");
+        assert_eq!(
+            describes("Cisco IOS Software, Version 15.2"),
+            "Cisco IOS Software, Version 15.2"
+        );
+
+        // A device that says nothing at all is asked every spelling too.
+        let (asked, probe) = ask(|_| "");
+        assert_eq!(asked, VERSION_COMMANDS);
+        assert_eq!(probe.banner(), "");
     }
 
     /// Held in one place: the dialects that have not met a

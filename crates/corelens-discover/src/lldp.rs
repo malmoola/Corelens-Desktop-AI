@@ -11,7 +11,7 @@
 //! platform.
 
 use crate::classify::classify;
-use crate::types::{DeviceAddress, Neighbor, Protocol};
+use crate::types::{DeviceAddress, DeviceClass, Neighbor, Protocol};
 
 /// Splits `show lldp neighbors detail` into entries and parses each.
 ///
@@ -69,6 +69,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let mut description: Option<String> = None;
     let mut capabilities: Vec<String> = Vec::new();
     let mut addresses: Vec<DeviceAddress> = Vec::new();
+    let mut med_device_type: Option<String> = None;
     let mut in_description = false;
 
     for line in block.lines() {
@@ -113,6 +114,9 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             field(line, "Enabled Capabilities").or_else(|| field(line, "System Capabilities"))
         {
             capabilities = split_capabilities(v);
+        } else if let Some(v) = field(line, "Device type") {
+            // Under `MED Information`: what an LLDP-MED device says it is.
+            med_device_type = non_empty(v);
         } else if let Some(ip) = management_address(line) {
             // LLDP's management address is exactly that, so it is marked as
             // such and an AddressPreference::Management can find it.
@@ -127,7 +131,23 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let short_name = crate::cdp::short_name(&device_id);
 
     let platform = platform_from_description(description.as_deref());
-    let class = classify(platform.as_deref(), &capabilities, description.as_deref());
+    // A device that advertises no capabilities and no description can
+    // still have said what it is, in LLDP-MED.
+    let class = match classify(platform.as_deref(), &capabilities, description.as_deref()) {
+        DeviceClass::Unknown => med_device_type
+            .as_deref()
+            .and_then(class_from_med_device_type)
+            .unwrap_or(DeviceClass::Unknown),
+        known => known,
+    };
+    // A port ID that is a bare MAC is the port's address, not its name: on
+    // a link's end it reads as a port called `025e.0000.0007`. With no
+    // description to prefer, the neighbour's port has no name; the MAC is
+    // kept as one an ARP table may know the neighbour by.
+    if port_description.is_none() && remote_interface.as_deref().is_some_and(is_bare_mac) {
+        let mac = remote_interface.take();
+        peer_mac = peer_mac.or(mac);
+    }
 
     Some(Neighbor {
         // FortiOS and LLDP do not advertise one.
@@ -152,6 +172,31 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         peer_mac,
         address_source: None,
     })
+}
+
+/// The class an LLDP-MED device type names. `Endpoint Class I` is from a
+/// Catalyst's captured output for a workstation. The rest follows
+/// ANSI/TIA-1057's definitions, not a capture: class II is a media
+/// endpoint, class III a communication device, which is a phone, and
+/// `Network Connectivity` a switch, an access point or a bridge, which the
+/// type alone does not tell apart.
+fn class_from_med_device_type(device_type: &str) -> Option<DeviceClass> {
+    let t = device_type.trim().to_ascii_lowercase();
+    let class = t.strip_prefix("endpoint class")?.trim();
+    match class {
+        "iii" | "3" => Some(DeviceClass::Phone),
+        "i" | "ii" | "1" | "2" => Some(DeviceClass::Endpoint),
+        _ => None,
+    }
+}
+
+/// Whether a port ID is a MAC address and nothing else, in any of the
+/// ways one is written.
+fn is_bare_mac(port_id: &str) -> bool {
+    port_id
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '-'))
+        && crate::arp::normalise_mac(port_id).is_some()
 }
 
 fn non_empty(v: &str) -> Option<String> {
@@ -222,7 +267,6 @@ pub(crate) fn platform_from_description(desc: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::DeviceClass;
 
     /// Cisco IOS `show lldp neighbors detail`.
     const IOS: &str = r#"
@@ -398,6 +442,61 @@ Total entries displayed: 1
         assert_eq!(n.peer_mac.as_deref(), Some("0200.5e00.53f7"));
         assert_eq!(n.local_interface.as_deref(), Some("Te1/0/9"));
         assert_eq!(n.remote_interface.as_deref(), Some("xe-0/1/0"));
+    }
+
+    /// A Catalyst's entry for a workstation that speaks LLDP-MED and
+    /// advertises next to nothing else: no system name, no capabilities, no
+    /// port description, and its own MAC as its port ID.
+    const MED_ENDPOINT: &str = "\
+------------------------------------------------
+Local Intf: Gi0/7
+Chassis id: DESK-PC-07
+Port id: 025e.0000.0007
+Port Description - not advertised
+System Name - not advertised
+System Description - not advertised
+
+Time remaining: 3253 seconds
+System Capabilities - not advertised
+Enabled Capabilities - not advertised
+Management Addresses - not advertised
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+
+MED Information:
+
+    MED Codes:
+          (NP) Network Policy, (LI) Location Identification
+          (PS) Power Source Entity, (PD) Power Device
+          (IN) Inventory
+
+    Inventory information - not advertised
+    Capabilities: 
+    Device type: Endpoint Class I
+    Network Policies - not advertised
+    Power requirements - not advertised
+    Location - not advertised
+
+Total entries displayed: 1
+";
+
+    #[test]
+    fn an_lldp_med_endpoint_is_an_endpoint_and_its_mac_is_not_a_port_name() {
+        let all = parse_lldp_detail(MED_ENDPOINT);
+        assert_eq!(all.len(), 1, "{all:?}");
+        let n = &all[0];
+        assert_eq!(n.short_name, "DESK-PC-07");
+        assert_eq!(n.class, DeviceClass::Endpoint, "it said what it is");
+        assert_eq!(n.remote_interface, None, "a MAC is not a port's name");
+        assert_eq!(
+            n.peer_mac.as_deref(),
+            Some("025e.0000.0007"),
+            "kept, as what an ARP table knows it by"
+        );
+        assert!(n.capabilities.is_empty(), "{:?}", n.capabilities);
     }
 
     #[test]
