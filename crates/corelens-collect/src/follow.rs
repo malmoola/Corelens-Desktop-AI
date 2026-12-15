@@ -7,8 +7,10 @@
 //! FortiGate reached on its LAN side is not collected a second time on its
 //! DMZ address because a switch there names it.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::IpAddr;
+
+use corelens_discover::types::DeviceClass;
 
 use crate::run::DeviceRun;
 use crate::tables::{rows_for_step, rows_of};
@@ -31,7 +33,7 @@ pub struct Limits {
     /// "Log in to" chips say; empty means the infrastructure kinds. A
     /// neighbour whose platform and capabilities classify as another kind
     /// is listed, not followed — before any connection is made to it.
-    pub login_classes: Vec<corelens_discover::types::DeviceClass>,
+    pub login_classes: Vec<DeviceClass>,
 }
 
 /// `192.0.2.0/24` → the network and its length.
@@ -138,6 +140,14 @@ fn inside(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
     }
 }
 
+/// Whether `host` is an address outside the private ranges. A name is
+/// not: nothing can be said of where it is.
+pub fn is_public_address(host: &str) -> bool {
+    host.trim()
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| !is_private(ip))
+}
+
 /// RFC 1918, the shared range (100.64/10) and IPv6 unique-local: the
 /// user's own estate, as far as an address can say.
 fn is_private(ip: IpAddr) -> bool {
@@ -166,6 +176,29 @@ fn followable(ip: IpAddr) -> bool {
     }
 }
 
+/// How an address came to be in a run's queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Origin {
+    /// The person named this address as a target.
+    Named,
+    /// It answered a sweep, of a range among the targets or of a ticked subnet.
+    Swept,
+    /// A collected device named it: a neighbour, or a route's next hop.
+    #[default]
+    Followed,
+}
+
+/// Who said what kind of device an address is, the weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SaidBy {
+    /// A device list's guess from the traffic it saw: an OS, a type.
+    DeviceList,
+    /// The device itself, in what it advertises to a neighbour.
+    Neighbour,
+    /// The controller that manages it.
+    Controller,
+}
+
 /// The queue of devices still to collect, and everything already seen.
 #[derive(Debug)]
 pub struct Frontier {
@@ -175,6 +208,17 @@ pub struct Frontier {
     /// Neighbours the hop limit set aside. Seen, so not listed twice, and
     /// still to be collected if a ticked subnet's scan finds one answering.
     beyond_hops: BTreeSet<String>,
+    /// Neighbours set aside for where they are: outside the subnet limit,
+    /// or public and unasked for. Still to be collected if a range the
+    /// person named among the targets holds one and finds it answering.
+    outside: BTreeSet<String>,
+    /// Every address handed out to be collected.
+    dialled: BTreeSet<String>,
+    /// Every address a collected device said is its own.
+    owned: BTreeSet<String>,
+    /// Every address a collected device named as a neighbour's or as a
+    /// route's next hop.
+    pointed_at: BTreeSet<String>,
     /// The device limit ended the run with addresses still to visit.
     cut_short: bool,
     taken: usize,
@@ -182,12 +226,23 @@ pub struct Frontier {
     /// "not visited" list.
     pub not_followed: Vec<(String, String)>,
     /// Every address each MAC answered for in the ARP tables read so far.
-    arp_book: std::collections::BTreeMap<String, Vec<IpAddr>>,
+    arp_book: BTreeMap<String, Vec<IpAddr>>,
+    /// The same book read the other way: the MACs each address answered with.
+    macs_of: BTreeMap<IpAddr, Vec<String>>,
     /// Neighbours heard with no address that no ARP table has yet, with
     /// the hop they were heard at and the hearing device's own subnets.
     waiting: Vec<Heard>,
     /// Every collected device's own subnets.
     subnets_seen: Vec<(IpAddr, u8)>,
+    /// The addresses the person named and the ones a sweep found; any
+    /// other was followed.
+    origin: BTreeMap<String, Origin>,
+    /// What the devices collected so far say each address (`192.0.2.1`)
+    /// or MAC (`mac:` and twelve hex digits) is, and who said it.
+    kinds: BTreeMap<String, (DeviceClass, SaidBy)>,
+    /// The addresses of every device that answered, each with the address
+    /// that device was dialled on.
+    answered: BTreeMap<String, String>,
 }
 
 impl Frontier {
@@ -197,15 +252,24 @@ impl Frontier {
             queue: VecDeque::new(),
             seen: BTreeSet::new(),
             beyond_hops: BTreeSet::new(),
+            outside: BTreeSet::new(),
+            dialled: BTreeSet::new(),
+            owned: BTreeSet::new(),
+            pointed_at: BTreeSet::new(),
             cut_short: false,
             taken: 0,
             not_followed: Vec::new(),
-            arp_book: std::collections::BTreeMap::new(),
+            arp_book: BTreeMap::new(),
+            macs_of: BTreeMap::new(),
             waiting: Vec::new(),
             subnets_seen: Vec::new(),
+            origin: BTreeMap::new(),
+            kinds: BTreeMap::new(),
+            answered: BTreeMap::new(),
         };
         for s in seeds {
             if f.seen.insert(s.trim().to_string()) {
+                f.origin.insert(s.trim().to_string(), Origin::Named);
                 f.queue.push_back((s.trim().to_string(), 0));
             }
         }
@@ -214,14 +278,138 @@ impl Frontier {
 
     /// The next device to collect and its hop, until the device limit.
     pub fn next_device(&mut self) -> Option<(String, u32)> {
-        self.next_device_where(|_| true)
+        self.next_device_where(|_, _| true)
+    }
+
+    /// How `host` came into the queue. A sweep's answers are hop 0 like
+    /// the targets, and are not targets: nobody named them.
+    pub fn origin_of(&self, host: &str) -> Origin {
+        self.origin.get(host.trim()).copied().unwrap_or_default()
+    }
+
+    /// The kind of device the devices collected so far say `host` is;
+    /// `Unknown` when none says.
+    pub fn class_of(&self, host: &str) -> DeviceClass {
+        self.kind_of(host)
+            .map_or(DeviceClass::Unknown, |(class, _)| class)
+    }
+
+    /// The other addresses of the device at `host`, as far as an ARP table
+    /// says: every address answered for by a MAC that answers for this one.
+    /// One MAC is one device, except a virtual router's, which every pair
+    /// using the same group number shares.
+    pub fn aliases_of(&self, host: &str) -> Vec<String> {
+        let Ok(ip) = host.trim().parse::<IpAddr>() else {
+            return Vec::new();
+        };
+        let mut out = BTreeSet::new();
+        for mac in self.macs_of.get(&ip).into_iter().flatten() {
+            for other in self.arp_book.get(mac).into_iter().flatten() {
+                if *other != ip {
+                    out.insert(*other);
+                }
+            }
+        }
+        out.iter().map(IpAddr::to_string).collect()
+    }
+
+    /// What an ARP table says, as (MAC, address) pairs: a collected
+    /// device's, or this machine's own for the addresses a sweep reached.
+    /// A MAC that stands for no one device is not kept.
+    pub fn learn_arp(&mut self, pairs: &[(String, String)]) {
+        for (mac, ip) in pairs {
+            let mac = mac_key(mac);
+            let Ok(ip) = ip.trim().parse::<IpAddr>() else {
+                continue;
+            };
+            if !one_device(&mac) {
+                continue;
+            }
+            let ips = self.arp_book.entry(mac.clone()).or_default();
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+            let macs = self.macs_of.entry(ip).or_default();
+            if !macs.contains(&mac) {
+                macs.push(mac);
+            }
+        }
+    }
+
+    /// What is said of `host`, by its address or by a MAC it answers
+    /// with; the strongest word where two differ.
+    fn kind_of(&self, host: &str) -> Option<(DeviceClass, SaidBy)> {
+        let host = host.trim();
+        let by_mac = host
+            .parse::<IpAddr>()
+            .ok()
+            .and_then(|ip| self.macs_of.get(&ip))
+            .into_iter()
+            .flatten()
+            .filter_map(|mac| self.kinds.get(&format!("mac:{mac}")));
+        self.kinds
+            .get(host)
+            .into_iter()
+            .chain(by_mac)
+            .copied()
+            .max_by_key(|(_, by)| *by)
+    }
+
+    fn note_kind(&mut self, key: String, class: DeviceClass, by: SaidBy) {
+        if class == DeviceClass::Unknown {
+            return;
+        }
+        // The first word of a rank stands; only a stronger one replaces it.
+        if self.kinds.get(&key).is_none_or(|(_, had)| *had < by) {
+            self.kinds.insert(key, (class, by));
+        }
+    }
+
+    /// Why `host` is not logged in to, from what is said of it: a kind not
+    /// ticked under "Log in to". A target the person named is never set
+    /// aside. A device list's guess decides only a sweep's answer that no
+    /// device names: a route or a neighbour naming the address is better
+    /// evidence that it is a network device than a guess at its operating
+    /// system is that it is not.
+    fn set_aside(&self, host: &str, origin: Origin) -> Option<String> {
+        if origin == Origin::Named {
+            return None;
+        }
+        let (class, by) = self.kind_of(host)?;
+        if by == SaidBy::DeviceList && (origin != Origin::Swept || self.pointed_at.contains(host)) {
+            return None;
+        }
+        not_logged_into(&self.limits.login_classes, class)
+    }
+
+    /// Why `host` is not dialled, if it is not: a kind not logged in to
+    /// (`set_aside`), or another address (`aliases`) of a device that has
+    /// already answered. That holds for a target the person named as
+    /// well: the same device would be sent the same logins again, and the
+    /// not-visited list says which address it was taken for.
+    fn why_not(&self, host: &str, origin: Origin, aliases: &[String]) -> Option<String> {
+        self.set_aside(host, origin).or_else(|| {
+            aliases
+                .iter()
+                .find_map(|a| self.answered.get(a))
+                .map(|first| format!("another address of {first}: one MAC answers for both"))
+        })
     }
 
     /// The first device in the queue that `ok` accepts, taken out of it,
     /// and its hop, until the device limit; the ones before it keep their
-    /// places. `None` when none is accepted now, and the queue is left
-    /// as it was.
-    pub fn next_device_where(&mut self, mut ok: impl FnMut(&str) -> bool) -> Option<(String, u32)> {
+    /// places. `ok` is given the address and the device's other addresses
+    /// (`aliases_of`), so a device with a session on it can be told from
+    /// one that is free. `None` when none is accepted now.
+    ///
+    /// What was learned since an address was queued is applied first: one
+    /// a device has since described as a kind not logged in to, and one
+    /// that is another address of a device that has answered, leave the
+    /// queue for the not-visited list instead of being dialled.
+    pub fn next_device_where(
+        &mut self,
+        mut ok: impl FnMut(&str, &[String]) -> bool,
+    ) -> Option<(String, u32)> {
         if self.limits.max_devices > 0 && self.taken >= self.limits.max_devices {
             while let Some((host, _)) = self.queue.pop_front() {
                 self.cut_short = true;
@@ -235,35 +423,88 @@ impl Frontier {
             }
             return None;
         }
-        let at = self.queue.iter().position(|(host, _)| ok(host))?;
-        let next = self.queue.remove(at)?;
-        self.taken += 1;
-        Some(next)
+        let mut at = 0;
+        while at < self.queue.len() {
+            let host = self.queue[at].0.clone();
+            let aliases = self.aliases_of(&host);
+            if let Some(why) = self.why_not(&host, self.origin_of(&host), &aliases) {
+                self.queue.remove(at);
+                self.not_followed.push((host, why));
+                continue;
+            }
+            if ok(&host, &aliases) {
+                let next = self.queue.remove(at)?;
+                self.dialled.insert(next.0.clone());
+                self.taken += 1;
+                return Some(next);
+            }
+            at += 1;
+        }
+        None
     }
 
-    /// Addresses a ticked subnet's scan found, queued as seeds once
-    /// the neighbours have run out; one already collected or queued is not
-    /// queued again. Returns how many were new.
+    /// Addresses a sweep found answering on the login port, queued at hop
+    /// 0 behind what is already waiting; one already collected or queued is
+    /// not queued again. Returns how many were new. An address a device
+    /// named that was never one to follow (a loopback, say) answered all
+    /// the same, and is queued.
     ///
     /// One that a neighbour named and the hop limit set aside is queued:
     /// the subnet was ticked to be scanned in full, and the address answers.
     /// It comes off the not-visited list, since it is now visited. Anything
-    /// set aside for another reason stays so: a kind of device not ticked
-    /// under "Log in to" is not logged in to because a scan found its port
-    /// open.
+    /// set aside for another reason stays so, and an answer a collected
+    /// device describes as a kind not ticked under "Log in to" is listed,
+    /// not queued: such a device is not logged in to because a scan found
+    /// its port open.
     pub fn add_scanned(&mut self, addresses: &[String]) -> usize {
+        self.add_swept(addresses, false)
+    }
+
+    /// What answered in a range the person named among the targets,
+    /// queued as `add_scanned` queues a ticked subnet's answers. The range
+    /// is named, so an answer in it that a neighbour had named and the
+    /// subnet limit (or its being a public address) had set aside is queued
+    /// as well, as an address named singly would be. A kind not logged in
+    /// to stays set aside here too.
+    pub fn add_range_answers(&mut self, addresses: &[String]) -> usize {
+        self.add_swept(addresses, true)
+    }
+
+    fn add_swept(&mut self, addresses: &[String], named_range: bool) -> usize {
         let mut added = 0;
         for a in addresses {
             let a = a.trim().to_string();
-            let fresh = self.seen.insert(a.clone());
-            let set_aside = self.beyond_hops.remove(&a);
-            if set_aside {
+            // Collected, being collected or waiting its turn already.
+            if self.dialled.contains(&a)
+                || self.owned.contains(&a)
+                || self.queue.iter().any(|(host, _)| *host == a)
+            {
+                continue;
+            }
+            // Set aside and listed: only what this sweep overrides comes back.
+            let listed = self.not_followed.iter().any(|(host, _)| *host == a);
+            let revived =
+                self.beyond_hops.contains(&a) || (named_range && self.outside.contains(&a));
+            if listed && !revived {
+                continue;
+            }
+            let aliases = self.aliases_of(&a);
+            if let Some(why) = self.why_not(&a, Origin::Swept, &aliases) {
+                self.seen.insert(a.clone());
+                if !listed {
+                    self.not_followed.push((a, why));
+                }
+                continue;
+            }
+            self.seen.insert(a.clone());
+            if revived {
+                self.beyond_hops.remove(&a);
+                self.outside.remove(&a);
                 self.not_followed.retain(|(host, _)| *host != a);
             }
-            if fresh || set_aside {
-                self.queue.push_back((a, 0));
-                added += 1;
-            }
+            self.origin.insert(a.clone(), Origin::Swept);
+            self.queue.push_back((a, 0));
+            added += 1;
         }
         added
     }
@@ -284,10 +525,12 @@ impl Frontier {
     pub fn learn(&mut self, hop: u32, own: &[String], neighbours: &[String]) {
         for a in own {
             self.seen.insert(a.clone());
+            self.owned.insert(a.clone());
             self.queue.retain(|(h, _)| h != a);
             // Another address of a device already collected is not one
             // still to visit.
             self.beyond_hops.remove(a);
+            self.outside.remove(a);
         }
         for n in neighbours {
             if self.seen.contains(n) {
@@ -321,11 +564,13 @@ impl Frontier {
                     .iter()
                     .map(|(a, l)| format!("{a}/{l}"))
                     .collect();
+                self.outside.insert(n.clone());
                 self.not_followed
                     .push((n.clone(), format!("outside {}", nets.join(", "))));
             } else if !is_private(ip) && !named {
-                // An edge firewall's default route points at the
-                // provider; the login must not be offered there unasked.
+                self.outside.insert(n.clone());
+                // A public address is the estate's own only where the
+                // person says so; the login must not be offered there unasked.
                 self.not_followed.push((
                     n.clone(),
                     "outside the private ranges; a subnet limit naming it would allow it".into(),
@@ -336,28 +581,98 @@ impl Frontier {
         }
     }
 
+    /// Whether what was collected says `host` is a device this run logs
+    /// in to: a collected device names it as its neighbour or as a
+    /// route's next hop and nothing describes it as another kind, or a
+    /// device describes it as a kind that is ticked. An address nothing
+    /// names and nothing describes is not known to be one.
+    pub fn known_to_be_logged_into(&self, host: &str) -> bool {
+        let host = host.trim();
+        if self.pointed_at.contains(host) {
+            return self.set_aside(host, Origin::Followed).is_none();
+        }
+        let class = self.class_of(host);
+        class != DeviceClass::Unknown
+            && not_logged_into(&self.limits.login_classes, class).is_none()
+    }
+
+    /// What one collected device knows, for a run that does not follow
+    /// its neighbours: its own addresses, which are not dialled again;
+    /// what it says other devices are; and which MAC answers for which
+    /// address. A sweep's answers are judged by these as a followed
+    /// neighbour is.
+    pub fn learn_known(&mut self, found: &Found) {
+        self.note(found);
+        self.learn(0, &found.own, &[]);
+    }
+
+    /// What `found` says other devices are, which MAC answers for which
+    /// address, and that its device answered.
+    fn note(&mut self, found: &Found) {
+        for (address, class) in &found.classes {
+            self.note_kind(address.clone(), *class, SaidBy::Neighbour);
+        }
+        for w in &found.waiting {
+            self.note_kind(format!("mac:{}", w.mac), w.class, SaidBy::Neighbour);
+        }
+        for d in &found.described {
+            if let Some(address) = &d.address {
+                self.note_kind(address.clone(), d.class, d.by);
+            }
+            if let Some(mac) = &d.mac {
+                self.note_kind(format!("mac:{mac}"), d.class, d.by);
+            }
+        }
+        for (mac, ips) in &found.arp {
+            let pairs: Vec<(String, String)> =
+                ips.iter().map(|ip| (mac.clone(), ip.clone())).collect();
+            self.learn_arp(&pairs);
+        }
+        // A device that answered is known by the address it was dialled on
+        // and by every address it says is its own.
+        if let (Some(host), true) = (&found.host, found.answered) {
+            for a in found.own.iter().chain(std::iter::once(host)) {
+                self.answered
+                    .entry(a.clone())
+                    .or_insert_with(|| host.clone());
+            }
+        }
+    }
+
     /// Everything one collected device told the frontier (a
     /// neighbour with no address is listed, not dropped). A neighbour heard
     /// with no address that this device's ARP table, or a later one's,
     /// has is followed as if the device that heard it had named that
     /// address; what was said of each such address is returned.
     pub fn learn_found(&mut self, hop: u32, found: &Found) -> Vec<(String, Said)> {
+        // What it knows first, so that what it names is judged by it.
+        self.note(found);
+        self.pointed_at.extend(found.next.iter().cloned());
         // A neighbour of a kind not ticked is listed, never reached.
         // One that said nothing of what it is (no platform, no capabilities)
         // is still tried: the fingerprint will say, and the classic crawler
         // never had the chance to ask.
         let mut next = Vec::new();
         for n in &found.next {
-            match found
-                .classes
-                .get(n)
-                .filter(|c| **c != corelens_discover::types::DeviceClass::Unknown)
-                .and_then(|c| not_logged_into(&self.limits.login_classes, *c))
-            {
+            if self.seen.contains(n) {
+                continue;
+            }
+            let public = n.parse::<IpAddr>().is_ok_and(|ip| !is_private(ip));
+            let why = if public && found.default_hops.contains(n) {
+                // An edge device's default route points at the provider.
+                // A subnet limit that happens to hold the address (a WAN
+                // subnet) is not a request to offer a login there.
+                Some(DEFAULT_HOP.to_string())
+            } else {
+                self.set_aside(n, Origin::Followed)
+            };
+            match why {
                 Some(why) => {
-                    if self.seen.insert(n.clone()) {
-                        self.not_followed.push((n.clone(), why));
+                    self.seen.insert(n.clone());
+                    if why == DEFAULT_HOP {
+                        self.outside.insert(n.clone());
                     }
+                    self.not_followed.push((n.clone(), why));
                 }
                 None => next.push(n.clone()),
             }
@@ -377,14 +692,6 @@ impl Frontier {
         for s in &found.subnets {
             if !self.subnets_seen.contains(s) {
                 self.subnets_seen.push(*s);
-            }
-        }
-        for (mac, ips) in &found.arp {
-            let known = self.arp_book.entry(mac.clone()).or_default();
-            for ip in ips.iter().filter_map(|i| i.parse::<IpAddr>().ok()) {
-                if !known.contains(&ip) {
-                    known.push(ip);
-                }
             }
         }
         self.waiting.extend(found.waiting.iter().map(|w| Heard {
@@ -407,10 +714,7 @@ impl Frontier {
             self.not_followed
                 .retain(|(n, why)| !(n == &w.name && why == NO_ADDRESS));
             said.push((ip.clone(), w.said.clone()));
-            match Some(w.class)
-                .filter(|c| *c != corelens_discover::types::DeviceClass::Unknown)
-                .and_then(|c| not_logged_into(&self.limits.login_classes, c))
-            {
+            match self.set_aside(&ip, Origin::Followed) {
                 Some(why) => {
                     if self.seen.insert(ip.clone()) {
                         self.not_followed.push((ip, why));
@@ -423,6 +727,27 @@ impl Frontier {
     }
 }
 
+/// Whether a MAC stands for one device: not the empty entry of an address
+/// nobody answered for, not a group address, and not a virtual router's
+/// (VRRP's 00:00:5e:00:01 and :02, HSRP's 00:00:0c:07:ac, 00:00:0c:9f:f
+/// and 00:05:73:a0:0, GLBP's 00:07:b4:00), which is the same on every pair
+/// of routers that uses the group number.
+fn one_device(mac: &str) -> bool {
+    const VIRTUAL: [&str; 6] = [
+        "00005e0001",
+        "00005e0002",
+        "00000c07ac",
+        "00000c9ff",
+        "000573a00",
+        "0007b400",
+    ];
+    let group = u8::from_str_radix(mac.get(..2).unwrap_or("01"), 16).map_or(true, |b| b & 1 == 1);
+    mac.len() == 12
+        && !group
+        && mac.chars().any(|c| c != '0')
+        && !VIRTUAL.iter().any(|v| mac.starts_with(v))
+}
+
 /// The devices a run has a session on right now, as the device itself or
 /// as a device a session goes through. A device carries at most one of a
 /// run's sessions at a time: two addresses of one switch are not logged in
@@ -430,7 +755,8 @@ impl Frontier {
 /// one after another, so a run never takes two of a device's login lines
 /// or trips its login-rate protection.
 ///
-/// A device is known by the address it is dialled on and, where a
+/// A device is known by the address it is dialled on, by every other
+/// address its MAC answers for in an ARP table read so far, and, where a
 /// neighbour said what it is called, by that name without its domain and
 /// case: two addresses a neighbour named alike are taken for one device.
 /// Two devices left with one default name are then taken in turn as well,
@@ -443,6 +769,17 @@ pub struct InFlight {
 /// What one device's sessions occupy while it is collected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hold(BTreeSet<String>);
+
+impl Hold {
+    /// The same hold over the device's other addresses as well
+    /// (`Frontier::aliases_of`), so none of them is dialled meanwhile.
+    pub fn with_addresses(mut self, addresses: &[String]) -> Hold {
+        for a in addresses {
+            self.0.insert(format!("address:{}", a.trim()));
+        }
+        self
+    }
+}
 
 impl InFlight {
     /// What a session to `host` occupies: the device, by its address and
@@ -498,12 +835,9 @@ impl InFlight {
 /// Whether a neighbour of this kind is logged into under `allowed`
 /// (empty: the infrastructure kinds), and why not when it is not — the
 /// classic crawler's rule, word for word.
-pub fn not_logged_into(
-    allowed: &[corelens_discover::types::DeviceClass],
-    class: corelens_discover::types::DeviceClass,
-) -> Option<String> {
-    let allowed: Vec<corelens_discover::types::DeviceClass> = if allowed.is_empty() {
-        corelens_discover::types::DeviceClass::INFRASTRUCTURE.to_vec()
+pub fn not_logged_into(allowed: &[DeviceClass], class: DeviceClass) -> Option<String> {
+    let allowed: Vec<DeviceClass> = if allowed.is_empty() {
+        DeviceClass::INFRASTRUCTURE.to_vec()
     } else {
         allowed.to_vec()
     };
@@ -528,18 +862,42 @@ pub struct Found {
     pub unreachable: Vec<String>,
     /// What each next address advertised itself as, by its
     /// platform and capabilities, where a neighbour row said.
-    pub classes: std::collections::BTreeMap<String, corelens_discover::types::DeviceClass>,
+    pub classes: BTreeMap<String, DeviceClass>,
     /// What a neighbour row said each next address is called and is: all
     /// that is known of a device before it is dialled, and what a
     /// saved-login rule by name or by vendor is judged on.
-    pub said: std::collections::BTreeMap<String, Said>,
+    pub said: BTreeMap<String, Said>,
     /// Every address each MAC answered for in its ARP table, as listed.
-    pub arp: std::collections::BTreeMap<String, Vec<String>>,
+    pub arp: BTreeMap<String, Vec<String>>,
     /// Neighbours with no address its own ARP table had either: another
     /// device's may.
     pub waiting: Vec<Waiting>,
     /// Its own subnets, from its interfaces' addresses and lengths.
     pub subnets: Vec<(IpAddr, u8)>,
+    /// The next addresses that are a default route's next hop and that
+    /// no neighbour names.
+    pub default_hops: Vec<String>,
+    /// What its own tables say other devices are: the access points it
+    /// manages, and the devices its device list has identified.
+    pub described: Vec<Described>,
+    /// The address it was dialled on, when this is a run's account of a
+    /// device and not only rows.
+    pub host: Option<String>,
+    /// Whether it answered: it was collected, or its server took a login
+    /// or otherwise spoke. A device that answered is not opened again on
+    /// another address its MAC answers for; one whose port stayed silent
+    /// was sent nothing, and may be reached on another.
+    pub answered: bool,
+}
+
+/// What a collected device's own tables say another device is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Described {
+    pub address: Option<String>,
+    /// Twelve lower-case hex digits.
+    pub mac: Option<String>,
+    pub class: DeviceClass,
+    pub by: SaidBy,
 }
 
 /// A neighbour heard with no address, by the MAC an ARP table may have.
@@ -548,7 +906,7 @@ pub struct Waiting {
     pub name: String,
     /// Its chassis MAC, twelve lower-case hex digits.
     pub mac: String,
-    pub class: corelens_discover::types::DeviceClass,
+    pub class: DeviceClass,
     pub said: Said,
 }
 
@@ -563,6 +921,10 @@ struct Heard {
 
 /// Why a neighbour is listed and not followed when nothing gives an address.
 const NO_ADDRESS: &str = "no address to reach it on";
+
+/// Why a default route's public next hop is listed and not followed.
+const DEFAULT_HOP: &str =
+    "the next hop of a default route, outside the private ranges; naming it as a target would collect it";
 
 /// Of the addresses one MAC answered for, the one to follow: on the
 /// hearing device's own subnet, then on any collected device's, then the
@@ -597,6 +959,16 @@ pub fn found_of_run(run: &DeviceRun) -> Found {
     if !found.own.contains(&run.host) {
         found.own.push(run.host.clone());
     }
+    found.host = Some(run.host.clone());
+    // It answered when it was identified, when its server showed a key,
+    // or when the session ended on something only a device that is there
+    // can say. A port that stayed silent was sent no login.
+    found.answered = run.os.is_some()
+        || run.host_key.is_some()
+        || matches!(
+            run.failure.as_deref(),
+            Some("auth" | "host_key" | "unrecognised")
+        );
     found
 }
 
@@ -619,6 +991,74 @@ fn addresses_in(v: &str) -> impl Iterator<Item = &str> {
         .filter(|a| a.parse::<IpAddr>().is_ok())
 }
 
+/// A prefix length as a table writes it: `24`, `/24`, or a dotted mask
+/// (`255.255.255.0`), which FortiOS and a UniFi switch give. A mask with
+/// a hole in it is no length.
+fn prefix_len(text: &str) -> Option<u8> {
+    let t = text.trim().trim_start_matches('/');
+    if let Ok(n) = t.parse::<u8>() {
+        return Some(n);
+    }
+    let mask = u32::from(t.parse::<std::net::Ipv4Addr>().ok()?);
+    (mask.leading_ones() + mask.trailing_zeros() == 32).then(|| mask.leading_ones() as u8)
+}
+
+/// Whether a route row is a default route: `0.0.0.0/0`, `::/0`, the
+/// unspecified address with a length or mask of zero or none beside it,
+/// or the word.
+fn is_default_route(n: &crate::tables::Normalised) -> bool {
+    let prefix = n.columns.get("prefix").map_or("", |p| p.trim());
+    let (net, len) = match prefix.split_once('/') {
+        Some((net, len)) => (net, Some(len)),
+        None => (prefix, n.columns.get("mask").map(String::as_str)),
+    };
+    net.eq_ignore_ascii_case("default")
+        || (net.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
+            && len
+                .filter(|l| !l.trim().is_empty())
+                .is_none_or(|l| prefix_len(l) == Some(0)))
+}
+
+/// What a device list's row says a device is: the platform and type as a
+/// neighbour's would be read, then the types and operating systems a
+/// FortiGate's list gives the things on a network that are not part of it.
+fn class_from_device_list(n: &crate::tables::Normalised) -> DeviceClass {
+    let text = |column: &str| {
+        n.columns
+            .get(column)
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+    };
+    let kind: Vec<String> = text("capabilities")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let class =
+        corelens_discover::classify::classify(text("platform"), &kind, text("system_description"));
+    if class != DeviceClass::Unknown {
+        return class;
+    }
+    match text("capabilities")
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "computer" | "laptop" | "game console" | "smart device" | "voice control" => {
+            return DeviceClass::Endpoint
+        }
+        "printer" => return DeviceClass::Printer,
+        _ => {}
+    }
+    // As written, case and all: `iOS` is a telephone's, `IOS` a router's.
+    const ENDPOINT_OS: [&str; 7] = [
+        "Windows", "iOS", "macOS", "Android", "ChromeOS", "Fire OS", "Orbis OS",
+    ];
+    if text("system_description").is_some_and(|os| ENDPOINT_OS.iter().any(|p| os.starts_with(p))) {
+        return DeviceClass::Endpoint;
+    }
+    DeviceClass::Unknown
+}
+
 /// From one device's rows: its own addresses, and where to go next —
 /// each CDP/LLDP neighbour's management address, or, where the neighbour
 /// advertises none (a FortiSwitch does not), the address this device's
@@ -630,15 +1070,109 @@ pub fn addresses_from_rows(rows: &[crate::tables::Normalised]) -> (Vec<String>, 
     (f.own, f.next)
 }
 
+/// One neighbour, from every row that speaks of it. Two commands on one
+/// device describe a neighbour between them (one gives its chassis and
+/// management address, another the same chassis and its name), and a row
+/// taken alone is then an address with no name and a name with no address.
+#[derive(Debug, Default)]
+struct Neighbour {
+    local_if: Option<String>,
+    port_id: Option<String>,
+    /// Twelve lower-case hex digits.
+    chassis: Option<String>,
+    addresses: Vec<String>,
+    name: Option<String>,
+    platform: Option<String>,
+    caps: Vec<String>,
+}
+
+impl Neighbour {
+    fn of(n: &crate::tables::Normalised) -> Neighbour {
+        let text = |column: &str| {
+            n.columns
+                .get(column)
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+        };
+        Neighbour {
+            local_if: text("local_if"),
+            port_id: text("rem_port_id"),
+            chassis: n
+                .columns
+                .get("rem_chassis_id")
+                .map(|c| mac_key(c))
+                .filter(|m| m.len() == 12),
+            addresses: n
+                .columns
+                .get("rem_mgmt_ip")
+                .into_iter()
+                .flat_map(|v| addresses_in(v))
+                .map(str::to_string)
+                .collect(),
+            name: text("rem_sysname"),
+            platform: text("rem_platform"),
+            caps: n
+                .columns
+                .get("rem_caps")
+                .map(|c| {
+                    c.split([',', ' ', ';'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether `other` speaks of the same neighbour: the same chassis; or,
+    /// where one of the two gives no chassis, the same local port and the
+    /// same name, or, where one gives no name either, the same port at the
+    /// far end. Two devices behind one port differ in chassis or in name.
+    fn same_as(&self, other: &Neighbour) -> bool {
+        let short = |name: &str| name.split('.').next().unwrap_or("").to_ascii_lowercase();
+        match (&self.chassis, &other.chassis) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                self.local_if.is_some()
+                    && self.local_if == other.local_if
+                    && match (&self.name, &other.name) {
+                        (Some(a), Some(b)) => short(a) == short(b),
+                        _ => self.port_id.is_some() && self.port_id == other.port_id,
+                    }
+            }
+        }
+    }
+
+    /// Everything `other` adds: what this one has stands.
+    fn take_in(&mut self, other: Neighbour) {
+        self.local_if = self.local_if.take().or(other.local_if);
+        self.port_id = self.port_id.take().or(other.port_id);
+        self.chassis = self.chassis.take().or(other.chassis);
+        self.name = self.name.take().or(other.name);
+        self.platform = self.platform.take().or(other.platform);
+        for a in other.addresses {
+            if !self.addresses.contains(&a) {
+                self.addresses.push(a);
+            }
+        }
+        for c in other.caps {
+            if !self.caps.contains(&c) {
+                self.caps.push(c);
+            }
+        }
+    }
+}
+
 /// `addresses_from_rows`, with the neighbours no address reaches.
 pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
     let mut own = BTreeSet::new();
     let mut next = BTreeSet::new();
     let mut unreachable = BTreeSet::new();
-    let mut classes = std::collections::BTreeMap::new();
-    let mut said = std::collections::BTreeMap::new();
+    let mut classes = BTreeMap::new();
+    let mut said = BTreeMap::new();
     // Every address each MAC answered for, in the order listed.
-    let mut arp: std::collections::BTreeMap<String, Vec<IpAddr>> = Default::default();
+    let mut arp: BTreeMap<String, Vec<IpAddr>> = Default::default();
     for (m, ip) in rows
         .iter()
         .filter(|n| n.table == "arp")
@@ -658,28 +1192,83 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
             ips.push(ip);
         }
     }
-    // Its own subnets, which say which of a MAC's addresses is on its network.
+    // Its own subnets, which say which of a MAC's addresses is on its
+    // network. A port with no address (0.0.0.0 and a mask of 0.0.0.0, as
+    // FortiOS lists one) is no subnet: every address would be inside it.
     let mut subnets: Vec<(IpAddr, u8)> = Vec::new();
     for n in rows.iter().filter(|n| n.table == "ip_address") {
-        let len = n
-            .columns
-            .get("prefixlen")
-            .and_then(|l| l.trim().parse::<u8>().ok());
+        let len = n.columns.get("prefixlen").and_then(|l| prefix_len(l));
         for v in n.columns.get("ip").into_iter() {
             for a in v.split([',', ' ']).map(str::trim).filter(|a| !a.is_empty()) {
                 let (ip, l) = match a.split_once('/') {
-                    Some((ip, l)) => (ip, l.parse::<u8>().ok()),
+                    Some((ip, l)) => (ip, prefix_len(l)),
                     None => (a, len),
                 };
-                if let (Ok(ip), Some(l)) = (ip.parse::<IpAddr>(), l) {
-                    if !subnets.contains(&(ip, l)) {
-                        subnets.push((ip, l));
-                    }
+                let (Ok(ip), Some(l)) = (ip.parse::<IpAddr>(), l) else {
+                    continue;
+                };
+                let longest = if ip.is_ipv4() { 32 } else { 128 };
+                if ip.is_unspecified() || l == 0 || l > longest {
+                    continue;
+                }
+                if !subnets.contains(&(ip, l)) {
+                    subnets.push((ip, l));
                 }
             }
         }
     }
+    // Its neighbours, each from every row that speaks of it.
+    let mut neighbours: Vec<Neighbour> = Vec::new();
+    for n in rows.iter().filter(|n| n.table == "neighbor") {
+        let heard = Neighbour::of(n);
+        match neighbours.iter_mut().find(|known| known.same_as(&heard)) {
+            Some(known) => known.take_in(heard),
+            None => neighbours.push(heard),
+        }
+    }
     let mut waiting = Vec::new();
+    for n in neighbours {
+        let mut named = n.addresses.clone();
+        if named.is_empty() {
+            named.extend(
+                n.chassis
+                    .as_ref()
+                    .and_then(|m| arp.get(m))
+                    .and_then(|ips| choose_address(ips, &subnets, &[]))
+                    .map(|ip| ip.to_string()),
+            );
+        }
+        // What the neighbour says it is, from its platform and capabilities.
+        let class = corelens_discover::classify::classify(n.platform.as_deref(), &n.caps, None);
+        let what = Said {
+            name: n.name.clone(),
+            platform: n.platform.clone(),
+        };
+        if named.is_empty() {
+            if let Some(name) = n.name {
+                unreachable.insert(name.clone());
+                if let Some(mac) = n.chassis {
+                    waiting.push(Waiting {
+                        name,
+                        mac,
+                        class,
+                        said: what,
+                    });
+                }
+            }
+            continue;
+        }
+        for a in &named {
+            classes.entry(a.clone()).or_insert(class);
+            said.entry(a.clone()).or_insert_with(|| what.clone());
+        }
+        next.extend(named);
+    }
+    // Next hops by the routes that name them: a default route's is where
+    // the device sends everything it has no route for.
+    let mut default_hops = BTreeSet::new();
+    let mut other_hops = BTreeSet::new();
+    let mut described = Vec::new();
     for n in rows {
         match n.table.as_str() {
             "ip_address" => own.extend(
@@ -687,94 +1276,68 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
                     .get("ip")
                     .into_iter()
                     .flat_map(|v| addresses_in(v))
+                    .filter(|a| a.parse::<IpAddr>().is_ok_and(|ip| !ip.is_unspecified()))
                     .map(str::to_string),
             ),
-            "neighbor" => {
-                let mut named: Vec<String> = n
+            "route" => {
+                let hops = n
                     .columns
-                    .get("rem_mgmt_ip")
-                    .into_iter()
-                    .flat_map(|v| addresses_in(v))
-                    .map(str::to_string)
-                    .collect();
-                let chassis = n
-                    .columns
-                    .get("rem_chassis_id")
-                    .map(|c| mac_key(c))
-                    .filter(|m| m.len() == 12);
-                if named.is_empty() {
-                    named.extend(
-                        chassis
-                            .as_ref()
-                            .and_then(|m| arp.get(m))
-                            .and_then(|ips| choose_address(ips, &subnets, &[]))
-                            .map(|ip| ip.to_string()),
-                    );
-                }
-                let unnamed = named.is_empty();
-                if unnamed {
-                    unreachable.extend(
-                        n.columns
-                            .get("rem_sysname")
-                            .map(|x| x.trim().to_string())
-                            .filter(|x| !x.is_empty()),
-                    );
-                }
-                // What the neighbour says it is, from its platform and capabilities.
-                let caps: Vec<String> = n
-                    .columns
-                    .get("rem_caps")
-                    .map(|c| {
-                        c.split([',', ' ', ';'])
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let class = corelens_discover::classify::classify(
-                    n.columns.get("rem_platform").map(String::as_str),
-                    &caps,
-                    None,
-                );
-                let text = |column: &str| {
-                    n.columns
-                        .get(column)
-                        .map(|x| x.trim().to_string())
-                        .filter(|x| !x.is_empty())
-                };
-                for a in &named {
-                    classes.entry(a.clone()).or_insert(class);
-                    said.entry(a.clone()).or_insert_with(|| Said {
-                        name: text("rem_sysname"),
-                        platform: text("rem_platform"),
-                    });
-                }
-                if unnamed {
-                    if let (Some(mac), Some(name)) = (chassis, text("rem_sysname")) {
-                        waiting.push(Waiting {
-                            name,
-                            mac,
-                            class,
-                            said: Said {
-                                name: text("rem_sysname"),
-                                platform: text("rem_platform"),
-                            },
-                        });
-                    }
-                }
-                next.extend(named);
-            }
-            "route" => next.extend(
-                n.columns
                     .get("next_hop")
                     .into_iter()
                     .flat_map(|v| addresses_in(v))
-                    .map(str::to_string),
-            ),
+                    .map(str::to_string);
+                if is_default_route(n) {
+                    default_hops.extend(hops);
+                } else {
+                    other_hops.extend(hops);
+                }
+            }
+            // The access points a controller manages are its own to
+            // describe, whatever else names their addresses.
+            "ap" => {
+                let address = n
+                    .columns
+                    .get("ap_ip")
+                    .and_then(|v| addresses_in(v).next())
+                    .map(str::to_string);
+                let mac = n
+                    .columns
+                    .get("ap_mac")
+                    .map(|m| mac_key(m))
+                    .filter(|m| m.len() == 12);
+                if address.is_some() || mac.is_some() {
+                    described.push(Described {
+                        address,
+                        mac,
+                        class: DeviceClass::AccessPoint,
+                        by: SaidBy::Controller,
+                    });
+                }
+            }
+            "endpoint_profile" => {
+                let mac = n
+                    .columns
+                    .get("mac")
+                    .map(|m| mac_key(m))
+                    .filter(|m| m.len() == 12);
+                let class = class_from_device_list(n);
+                if mac.is_some() && class != DeviceClass::Unknown {
+                    described.push(Described {
+                        address: None,
+                        mac,
+                        class,
+                        by: SaidBy::DeviceList,
+                    });
+                }
+            }
             _ => {}
         }
     }
+    // A neighbour that names the address itself is evidence of its own;
+    // another route through the same next hop is not.
+    default_hops.retain(|a| !next.contains(a));
+    next.extend(default_hops.iter().cloned());
+    next.extend(other_hops);
     for a in &own {
         next.remove(a);
     }
@@ -790,6 +1353,10 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
             .collect(),
         waiting,
         subnets,
+        default_hops: default_hops.into_iter().collect(),
+        described,
+        host: None,
+        answered: false,
     }
 }
 
@@ -1122,9 +1689,9 @@ mod tests {
         assert_eq!(next, vec!["192.0.2.1", "192.0.2.112", "192.0.2.203"]);
     }
 
-    /// A next hop outside the private ranges — an edge firewall's
-    /// default route is the provider's router — is followed only when a
-    /// subnet limit the operator typed includes it.
+    /// A neighbour outside the private ranges is followed only when a
+    /// subnet limit includes it. (A default route's next hop there is
+    /// not followed even then: see the test of that name.)
     #[test]
     fn a_public_next_hop_is_not_followed_unless_a_subnet_limit_names_it() {
         let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 10, None));
@@ -1431,5 +1998,697 @@ mod tests {
             "{:?}",
             f.not_followed
         );
+    }
+    /// A FortiGate and a UniFi switch give an interface's mask dotted, and
+    /// a port with no address as 0.0.0.0 with a mask of 0.0.0.0. The mask
+    /// is the subnet's length all the same, and the empty port is neither
+    /// an address of the device nor a subnet every address is inside.
+    #[test]
+    fn a_dotted_mask_says_which_of_a_macs_addresses_is_on_the_hearing_devices_subnet() {
+        let found = found_in_rows(&[
+            row(
+                "ip_address",
+                &[
+                    ("interface", "vlan1"),
+                    ("ip", "198.51.100.112"),
+                    ("prefixlen", "255.255.255.0"),
+                ],
+            ),
+            row(
+                "ip_address",
+                &[
+                    ("interface", "port9"),
+                    ("ip", "0.0.0.0"),
+                    ("prefixlen", "0.0.0.0"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 8"),
+                    ("rem_chassis_id", "02:5e:00:00:00:01"),
+                    ("rem_sysname", "edge-fw.example.test"),
+                ],
+            ),
+            row("arp", &[("ip", "192.0.2.1"), ("mac", "02:5e:00:00:00:01")]),
+            row(
+                "arp",
+                &[("ip", "198.51.100.1"), ("mac", "02:5e:00:00:00:01")],
+            ),
+        ]);
+        assert_eq!(found.subnets, vec![("198.51.100.112".parse().unwrap(), 24)]);
+        assert_eq!(found.own, vec!["198.51.100.112"]);
+        assert_eq!(found.next, vec!["198.51.100.1"]);
+    }
+
+    /// One command gives a neighbour's chassis and management address, a
+    /// second the same chassis and its name: one neighbour, with its
+    /// address and its name, and not also a name with no address.
+    #[test]
+    fn a_neighbour_heard_twice_is_one_neighbour_with_its_address_and_its_name() {
+        let found = found_in_rows(&[
+            row(
+                "ip_address",
+                &[("ip", "198.51.100.112"), ("prefixlen", "24")],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 4"),
+                    ("rem_chassis_id", "02:5e:00:00:00:80"),
+                    ("rem_mgmt_ip", "198.51.100.7"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 4"),
+                    ("rem_chassis_id", "02:5e:00:00:00:80"),
+                    ("rem_sysname", "core-sw.example.test"),
+                    ("rem_caps", "Bridge"),
+                ],
+            ),
+            // The address answers ARP with another of the switch's MACs.
+            row(
+                "arp",
+                &[("ip", "198.51.100.7"), ("mac", "02:5e:00:00:00:c0")],
+            ),
+            // A neighbour with no chassis, heard by CDP with its address
+            // and by LLDP with its name, on one port under one port id.
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 5"),
+                    ("rem_port_id", "Gi0/1"),
+                    ("rem_mgmt_ip", "198.51.100.8"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 5"),
+                    ("rem_port_id", "Gi0/1"),
+                    ("rem_sysname", "acc-sw"),
+                ],
+            ),
+            // Two devices behind one port are two neighbours.
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 6"),
+                    ("rem_port_id", "eth0"),
+                    ("rem_sysname", "desk-a"),
+                    ("rem_mgmt_ip", "198.51.100.20"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 6"),
+                    ("rem_port_id", "eth0"),
+                    ("rem_sysname", "desk-b"),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            found.next,
+            vec!["198.51.100.20", "198.51.100.7", "198.51.100.8"]
+        );
+        assert_eq!(found.unreachable, vec!["desk-b"]);
+        assert!(found.waiting.is_empty(), "{:?}", found.waiting);
+        assert_eq!(
+            found.said["198.51.100.7"].name.as_deref(),
+            Some("core-sw.example.test")
+        );
+        assert_eq!(found.said["198.51.100.8"].name.as_deref(), Some("acc-sw"));
+        assert_eq!(found.said["198.51.100.20"].name.as_deref(), Some("desk-a"));
+        assert_eq!(
+            found.classes.get("198.51.100.7"),
+            Some(&corelens_discover::types::DeviceClass::Switch),
+            "what the second reply said it is"
+        );
+    }
+
+    /// An edge firewall's default route points at the provider's router.
+    /// A subnet limit that happens to hold that address (a WAN subnet) is
+    /// not the person asking for a login to be offered there: only naming
+    /// the address as a target is. Another route's next hop, and a private
+    /// one, are followed as before.
+    #[test]
+    fn a_public_next_hop_of_a_default_route_is_followed_only_as_a_named_target() {
+        let why = "the next hop of a default route, outside the private ranges; naming it as a target would collect it";
+        for default in [
+            vec![("prefix", "0.0.0.0/0")],
+            vec![("prefix", "0.0.0.0"), ("mask", "0")],
+            vec![("prefix", "0.0.0.0"), ("mask", "0.0.0.0")],
+            vec![("prefix", "default")],
+        ] {
+            let mut route = default.clone();
+            route.push(("next_hop", "203.0.113.1"));
+            let found = found_in_rows(&[
+                row("ip_address", &[("ip", "10.0.0.1"), ("prefixlen", "24")]),
+                row(
+                    "ip_address",
+                    &[("ip", "203.0.113.2"), ("prefixlen", "255.255.255.0")],
+                ),
+                row("route", &route),
+                row(
+                    "route",
+                    &[("prefix", "198.51.100.0/24"), ("next_hop", "10.0.0.2")],
+                ),
+                row(
+                    "route",
+                    &[("prefix", "192.0.2.0/24"), ("next_hop", "203.0.113.9")],
+                ),
+            ]);
+            let mut l = limits(3, 10, Some("10.0.0.0/24"));
+            l.subnets.push(parse_subnet("203.0.113.0/24").unwrap());
+            let mut f = Frontier::new(&["10.0.0.1".into()], l.clone());
+            f.next_device();
+            f.learn_found(0, &found);
+            assert_eq!(f.next_device(), Some(("10.0.0.2".into(), 1)), "{default:?}");
+            assert_eq!(
+                f.next_device(),
+                Some(("203.0.113.9".into(), 1)),
+                "another route's next hop, inside a subnet the limit names"
+            );
+            assert_eq!(f.next_device(), None, "{default:?}");
+            assert_eq!(
+                f.not_followed,
+                vec![("203.0.113.1".into(), why.into())],
+                "{default:?}"
+            );
+            // Named as a target, it is collected.
+            let mut f = Frontier::new(&["10.0.0.1".into(), "203.0.113.1".into()], l);
+            f.next_device();
+            f.learn_found(0, &found);
+            assert_eq!(f.next_device(), Some(("203.0.113.1".into(), 0)));
+            assert!(f.not_followed.is_empty());
+        }
+        // A private next hop of a default route is the estate's own router.
+        let found = found_in_rows(&[
+            row("ip_address", &[("ip", "10.0.0.7"), ("prefixlen", "24")]),
+            row(
+                "route",
+                &[("prefix", "0.0.0.0/0"), ("next_hop", "10.0.0.1")],
+            ),
+        ]);
+        let mut f = Frontier::new(&["10.0.0.7".into()], limits(3, 10, None));
+        f.next_device();
+        f.learn_found(0, &found);
+        assert_eq!(f.next_device(), Some(("10.0.0.1".into(), 1)));
+    }
+
+    /// The next device no session is on, as a run takes it: held by its
+    /// address and by every other address its MAC answers for.
+    fn take(f: &mut Frontier, flying: &mut InFlight) -> Option<(String, Hold)> {
+        let (host, _) = f.next_device_where(|h, same| {
+            flying.is_free(&InFlight::hold_for(h, None, &[]).with_addresses(same))
+        })?;
+        let hold =
+            flying.take(InFlight::hold_for(&host, None, &[]).with_addresses(&f.aliases_of(&host)));
+        Some((host, hold))
+    }
+
+    /// What a device that was dialled on `host` tells the frontier.
+    fn finished(host: &str, answered: bool, rows: &[crate::tables::Normalised]) -> Found {
+        let mut found = found_in_rows(rows);
+        if !found.own.iter().any(|a| a == host) {
+            found.own.push(host.to_string());
+        }
+        found.host = Some(host.to_string());
+        found.answered = answered;
+        found
+    }
+
+    /// A switch that finishes first names the firewall by its chassis,
+    /// and its ARP table has that MAC on two addresses: the one the firewall
+    /// is being collected on and the one on the switch's own subnet.
+    fn switch_that_hears_the_firewall() -> Vec<crate::tables::Normalised> {
+        vec![
+            row(
+                "ip_address",
+                &[("ip", "198.51.100.112"), ("prefixlen", "24")],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Port 8"),
+                    ("rem_chassis_id", "02:5e:00:00:00:01"),
+                    ("rem_sysname", "edge-fw"),
+                ],
+            ),
+            row(
+                "arp",
+                &[("ip", "198.51.100.1"), ("mac", "02:5e:00:00:00:01")],
+            ),
+            row("arp", &[("ip", "192.0.2.1"), ("mac", "02:5e:00:00:00:01")]),
+        ]
+    }
+
+    fn two_subnets() -> Limits {
+        let mut l = limits(3, 10, Some("198.51.100.0/24"));
+        l.subnets.push(parse_subnet("192.0.2.0/24").unwrap());
+        l
+    }
+
+    /// A device with a session on it is not opened again on another of its
+    /// addresses: the other address waits, and is gone from the queue once
+    /// the device has said the address is its own.
+    #[test]
+    fn another_address_of_a_device_in_flight_waits_and_is_then_dropped() {
+        let mut f = Frontier::new(
+            &["192.0.2.1".into(), "198.51.100.112".into()],
+            two_subnets(),
+        );
+        let mut flying = InFlight::default();
+        let (firewall, firewall_hold) = take(&mut f, &mut flying).unwrap();
+        let (switch, switch_hold) = take(&mut f, &mut flying).unwrap();
+        assert_eq!(
+            (firewall.as_str(), switch.as_str()),
+            ("192.0.2.1", "198.51.100.112")
+        );
+        flying.release(&switch_hold);
+        f.learn_found(
+            0,
+            &finished(&switch, true, &switch_that_hears_the_firewall()),
+        );
+        assert_eq!(f.waiting(), 1, "the firewall's other address is queued");
+        assert_eq!(
+            take(&mut f, &mut flying),
+            None,
+            "a second session on the firewall while its first is open"
+        );
+        flying.release(&firewall_hold);
+        f.learn_found(
+            0,
+            &finished(
+                &firewall,
+                true,
+                &[
+                    row("ip_address", &[("ip", "192.0.2.1"), ("prefixlen", "24")]),
+                    row("ip_address", &[("ip", "198.51.100.1"), ("prefixlen", "24")]),
+                ],
+            ),
+        );
+        assert_eq!(take(&mut f, &mut flying), None);
+        assert!(f.not_followed.is_empty(), "{:?}", f.not_followed);
+    }
+
+    /// A device that answered and did not list the other address (its
+    /// logins were refused, or its own table is short) is still one device
+    /// by its MAC: the other address is listed, not dialled. One whose port
+    /// never answered was sent no login, and may answer on the other.
+    #[test]
+    fn another_address_of_a_device_that_answered_is_listed_and_not_dialled() {
+        for answered in [true, false] {
+            let mut f = Frontier::new(
+                &["192.0.2.1".into(), "198.51.100.112".into()],
+                two_subnets(),
+            );
+            let mut flying = InFlight::default();
+            let (firewall, firewall_hold) = take(&mut f, &mut flying).unwrap();
+            let (switch, switch_hold) = take(&mut f, &mut flying).unwrap();
+            flying.release(&switch_hold);
+            f.learn_found(
+                0,
+                &finished(&switch, true, &switch_that_hears_the_firewall()),
+            );
+            flying.release(&firewall_hold);
+            f.learn_found(0, &finished(&firewall, answered, &[]));
+            if answered {
+                assert_eq!(take(&mut f, &mut flying), None);
+                assert_eq!(
+                    f.not_followed,
+                    vec![(
+                        "198.51.100.1".into(),
+                        "another address of 192.0.2.1: one MAC answers for both".into()
+                    )]
+                );
+            } else {
+                assert_eq!(
+                    take(&mut f, &mut flying).map(|(h, _)| h).as_deref(),
+                    Some("198.51.100.1")
+                );
+            }
+        }
+    }
+
+    /// Two addresses that answered a sweep with one MAC, as this machine's
+    /// own neighbour table has them, are one device: one session, then the
+    /// other address listed. A virtual router's MAC (the same on every pair
+    /// that uses the group number) ties nothing together.
+    #[test]
+    fn two_sweep_answers_with_one_mac_are_one_device() {
+        let mut f = Frontier::new(&[], limits(3, 10, None));
+        f.learn_arp(&[
+            ("02:5e:00:00:00:01".into(), "10.1.1.1".into()),
+            ("02:5e:00:00:00:01".into(), "10.1.1.129".into()),
+            ("00:00:5e:00:01:01".into(), "10.1.2.1".into()),
+            ("00:00:5e:00:01:01".into(), "10.1.3.1".into()),
+            ("00:00:0c:07:ac:01".into(), "10.1.4.1".into()),
+            ("00:00:0c:07:ac:01".into(), "10.1.5.1".into()),
+            ("00:00:00:00:00:00".into(), "10.1.6.1".into()),
+            ("00:00:00:00:00:00".into(), "10.1.7.1".into()),
+        ]);
+        assert_eq!(f.aliases_of("10.1.1.1"), vec!["10.1.1.129"]);
+        for other in ["10.1.2.1", "10.1.4.1", "10.1.6.1"] {
+            assert!(f.aliases_of(other).is_empty(), "{other}");
+        }
+        assert_eq!(f.add_scanned(&["10.1.1.1".into(), "10.1.1.129".into()]), 2);
+        let mut flying = InFlight::default();
+        let (first, hold) = take(&mut f, &mut flying).unwrap();
+        assert_eq!(first, "10.1.1.1");
+        assert_eq!(take(&mut f, &mut flying), None);
+        flying.release(&hold);
+        f.learn_found(0, &finished(&first, true, &[]));
+        assert_eq!(take(&mut f, &mut flying), None);
+        assert_eq!(f.not_followed.len(), 1);
+        assert_eq!(f.not_followed[0].0, "10.1.1.129");
+
+        // Named as targets, the two are one device all the same.
+        let named = ["10.1.1.1".to_string(), "10.1.1.129".to_string()];
+        let mut f = Frontier::new(&named, limits(3, 10, None));
+        f.learn_arp(&[
+            ("02:5e:00:00:00:01".into(), "10.1.1.1".into()),
+            ("02:5e:00:00:00:01".into(), "10.1.1.129".into()),
+        ]);
+        let mut flying = InFlight::default();
+        let (first, hold) = take(&mut f, &mut flying).unwrap();
+        assert_eq!(take(&mut f, &mut flying), None, "not both at once");
+        flying.release(&hold);
+        f.learn_found(0, &finished(&first, true, &[]));
+        assert_eq!(take(&mut f, &mut flying), None);
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "10.1.1.129".into(),
+                "another address of 10.1.1.1: one MAC answers for both".into()
+            )]
+        );
+    }
+
+    /// What a collected device already says of an address decides whether
+    /// it is logged in to, under the kinds ticked: the controller's own
+    /// access points, however they were come by, and a sweep answer its
+    /// device list calls a workstation. A device list's guess does not hold
+    /// back an address a route names, and nothing holds back a target.
+    #[test]
+    fn a_scan_answer_a_collected_device_calls_a_workstation_is_listed_not_dialled() {
+        use corelens_discover::types::DeviceClass;
+        let mut l = limits(3, 20, Some("192.0.2.0/24"));
+        l.login_classes = vec![
+            DeviceClass::Switch,
+            DeviceClass::Router,
+            DeviceClass::Firewall,
+        ];
+        let mut f = Frontier::new(&["192.0.2.1".into(), "192.0.2.130".into()], l);
+        f.next_device();
+        let found = finished(
+            "192.0.2.1",
+            true,
+            &[
+                row("ip_address", &[("ip", "192.0.2.1"), ("prefixlen", "24")]),
+                row(
+                    "arp",
+                    &[("ip", "192.0.2.129"), ("mac", "02:5e:00:00:00:81")],
+                ),
+                row(
+                    "arp",
+                    &[("ip", "192.0.2.130"), ("mac", "02:5e:00:00:00:82")],
+                ),
+                row("arp", &[("ip", "192.0.2.2"), ("mac", "02:5e:00:00:00:02")]),
+                row("arp", &[("ip", "192.0.2.22"), ("mac", "02:5e:00:00:00:16")]),
+                row(
+                    "endpoint_profile",
+                    &[
+                        ("mac", "02:5e:00:00:00:81"),
+                        ("system_description", "Windows 11 Pro"),
+                    ],
+                ),
+                row(
+                    "endpoint_profile",
+                    &[("mac", "02:5e:00:00:00:82"), ("capabilities", "Computer")],
+                ),
+                // The device list's guess at a small router a route goes through.
+                row(
+                    "endpoint_profile",
+                    &[
+                        ("mac", "02:5e:00:00:00:02"),
+                        ("system_description", "Windows"),
+                    ],
+                ),
+                row(
+                    "ap",
+                    &[
+                        ("ap_name", "ap-hall"),
+                        ("ap_ip", "192.0.2.21"),
+                        ("ap_mac", "02:5e:00:00:00:15"),
+                    ],
+                ),
+                // An access point the controller lists by its MAC alone.
+                row(
+                    "ap",
+                    &[("ap_name", "ap-yard"), ("ap_mac", "02:5e:00:00:00:16")],
+                ),
+                row(
+                    "route",
+                    &[("prefix", "198.51.100.0/24"), ("next_hop", "192.0.2.21")],
+                ),
+                row(
+                    "route",
+                    &[("prefix", "203.0.113.0/24"), ("next_hop", "192.0.2.2")],
+                ),
+            ],
+        );
+        f.learn_found(0, &found);
+        assert_eq!(
+            f.add_scanned(&[
+                "192.0.2.129".into(),
+                "192.0.2.22".into(),
+                "192.0.2.50".into()
+            ]),
+            1,
+            "only the answer nothing describes is queued"
+        );
+        let mut dialled = Vec::new();
+        while let Some((host, _)) = f.next_device() {
+            dialled.push(host);
+        }
+        assert_eq!(
+            dialled,
+            vec!["192.0.2.130", "192.0.2.2", "192.0.2.50"],
+            "the named target, the route's next hop and the unknown answer"
+        );
+        let listed = |address: &str| {
+            f.not_followed
+                .iter()
+                .find(|(a, _)| a == address)
+                .map(|(_, why)| why.as_str())
+        };
+        assert_eq!(
+            listed("192.0.2.129"),
+            Some("an endpoint is not a kind this run logs into")
+        );
+        for ap in ["192.0.2.21", "192.0.2.22"] {
+            assert_eq!(
+                listed(ap),
+                Some("an access point is not a kind this run logs into"),
+                "{ap}"
+            );
+        }
+        assert_eq!(f.not_followed.len(), 3, "{:?}", f.not_followed);
+    }
+
+    /// What a later device says of an address already queued is heard
+    /// before the address is dialled.
+    #[test]
+    fn a_queued_address_a_later_device_describes_is_not_dialled() {
+        let mut f = Frontier::new(
+            &["192.0.2.7".into(), "192.0.2.1".into()],
+            limits(3, 20, Some("192.0.2.0/24")),
+        );
+        f.next_device();
+        f.next_device();
+        f.learn_found(
+            0,
+            &finished(
+                "192.0.2.7",
+                true,
+                &[row(
+                    "route",
+                    &[("prefix", "198.51.100.0/24"), ("next_hop", "192.0.2.21")],
+                )],
+            ),
+        );
+        assert_eq!(f.waiting(), 1);
+        f.learn_found(
+            0,
+            &finished(
+                "192.0.2.1",
+                true,
+                &[row(
+                    "ap",
+                    &[("ap_name", "ap-hall"), ("ap_ip", "192.0.2.21")],
+                )],
+            ),
+        );
+        assert_eq!(f.next_device(), None);
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "192.0.2.21".into(),
+                "an access point is not a kind this run logs into".into()
+            )]
+        );
+    }
+
+    /// A target the person named, an address that answered a sweep and a
+    /// neighbour a device named are told apart, whatever their hop.
+    #[test]
+    fn a_sweep_answer_is_not_a_named_target() {
+        let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 10, None));
+        f.add_scanned(&["192.0.2.1".into(), "192.0.2.50".into()]);
+        f.learn(0, &[], &["10.0.0.60".into()]);
+        assert_eq!(f.origin_of("192.0.2.1"), Origin::Named);
+        assert_eq!(f.origin_of("192.0.2.50"), Origin::Swept);
+        assert_eq!(f.origin_of("10.0.0.60"), Origin::Followed);
+        assert_eq!(f.next_device(), Some(("192.0.2.1".into(), 0)));
+        assert_eq!(f.next_device(), Some(("192.0.2.50".into(), 0)));
+    }
+    /// A run that follows no neighbours still hears what its devices know:
+    /// a sweep's answer one of them owns or describes is not dialled, and
+    /// nothing a device names is queued or listed.
+    #[test]
+    fn a_run_that_does_not_follow_still_judges_a_sweep_by_what_is_known() {
+        let mut f = Frontier::new(&["192.0.2.1".into()], limits(0, 50, None));
+        f.next_device();
+        f.learn_known(&finished(
+            "192.0.2.1",
+            true,
+            &[
+                row("ip_address", &[("ip", "192.0.2.1"), ("prefixlen", "24")]),
+                row("ip_address", &[("ip", "192.0.2.129"), ("prefixlen", "25")]),
+                row("ap", &[("ap_name", "ap-hall"), ("ap_ip", "192.0.2.21")]),
+                row(
+                    "neighbor",
+                    &[("rem_sysname", "sw-2"), ("rem_mgmt_ip", "192.0.2.7")],
+                ),
+            ],
+        ));
+        assert!(f.not_followed.is_empty(), "{:?}", f.not_followed);
+        assert_eq!(
+            f.add_scanned(&[
+                "192.0.2.129".into(),
+                "192.0.2.21".into(),
+                "192.0.2.7".into()
+            ]),
+            1
+        );
+        assert_eq!(f.next_device(), Some(("192.0.2.7".into(), 0)));
+        assert_eq!(f.next_device(), None);
+        assert!(!f.known_to_be_logged_into("192.0.2.21"));
+        assert!(!f.known_to_be_logged_into("192.0.2.7"), "nothing says");
+    }
+
+    /// A sweep's answer is known to be a device the run logs in to when a
+    /// collected device describes it as a kind ticked, or names it as its
+    /// neighbour or a route's next hop with nothing describing it as
+    /// another kind; a device list's guess at an operating system does not
+    /// outweigh a route through it.
+    #[test]
+    fn a_sweep_answer_a_device_names_or_describes_is_known_for_what_it_is() {
+        let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 50, None));
+        f.next_device();
+        f.add_scanned(&[
+            "192.0.2.7".into(),
+            "192.0.2.8".into(),
+            "192.0.2.9".into(),
+            "192.0.2.2".into(),
+            "192.0.2.50".into(),
+        ]);
+        f.learn_found(
+            0,
+            &finished(
+                "192.0.2.1",
+                true,
+                &[
+                    row(
+                        "neighbor",
+                        &[("rem_sysname", "sw-7"), ("rem_mgmt_ip", "192.0.2.7")],
+                    ),
+                    row(
+                        "neighbor",
+                        &[
+                            ("rem_sysname", "phone-8"),
+                            ("rem_mgmt_ip", "192.0.2.8"),
+                            ("rem_caps", "Telephone"),
+                        ],
+                    ),
+                    row("arp", &[("ip", "192.0.2.9"), ("mac", "02:5e:00:00:00:09")]),
+                    row("arp", &[("ip", "192.0.2.2"), ("mac", "02:5e:00:00:00:02")]),
+                    row(
+                        "endpoint_profile",
+                        &[("mac", "02:5e:00:00:00:09"), ("capabilities", "Switch")],
+                    ),
+                    row(
+                        "endpoint_profile",
+                        &[("mac", "02:5e:00:00:00:02"), ("capabilities", "Computer")],
+                    ),
+                    row(
+                        "route",
+                        &[("prefix", "198.51.100.0/24"), ("next_hop", "192.0.2.2")],
+                    ),
+                ],
+            ),
+        );
+        for (host, known) in [
+            ("192.0.2.7", true),
+            ("192.0.2.8", false),
+            ("192.0.2.9", true),
+            ("192.0.2.2", true),
+            ("192.0.2.50", false),
+        ] {
+            assert_eq!(f.known_to_be_logged_into(host), known, "{host}");
+        }
+    }
+    /// A range named among the targets is named: an answer in it that a
+    /// neighbour had named and the subnet limit had set aside is collected,
+    /// where a ticked subnet's scan leaves it set aside. An access point
+    /// the controller describes is left alone by both.
+    #[test]
+    fn a_named_range_s_answer_the_subnet_limit_set_aside_is_collected() {
+        let mut f = Frontier::new(&["10.1.1.1".into()], limits(3, 50, Some("192.0.2.0/24")));
+        f.next_device();
+        f.learn_found(
+            0,
+            &finished(
+                "10.1.1.1",
+                true,
+                &[
+                    row(
+                        "neighbor",
+                        &[("rem_sysname", "dist-1"), ("rem_mgmt_ip", "10.1.1.11")],
+                    ),
+                    row(
+                        "neighbor",
+                        &[("rem_sysname", "dist-2"), ("rem_mgmt_ip", "10.1.1.12")],
+                    ),
+                    row("ap", &[("ap_name", "ap-hall"), ("ap_ip", "10.1.1.21")]),
+                ],
+            ),
+        );
+        assert_eq!(f.next_device(), None);
+        assert_eq!(f.not_followed.len(), 2);
+        assert_eq!(f.add_scanned(&["10.1.1.11".into()]), 0);
+        assert_eq!(
+            f.add_range_answers(&["10.1.1.11".into(), "10.1.1.21".into(), "10.1.1.1".into()]),
+            1
+        );
+        assert_eq!(f.next_device(), Some(("10.1.1.11".into(), 0)));
+        assert_eq!(f.origin_of("10.1.1.11"), Origin::Swept);
+        assert_eq!(f.next_device(), None);
+        let listed: Vec<&str> = f.not_followed.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(listed, ["10.1.1.12", "10.1.1.21"]);
     }
 }

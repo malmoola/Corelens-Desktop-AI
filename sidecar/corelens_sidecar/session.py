@@ -30,6 +30,28 @@ from scrapli_community.cisco.asa.sync_driver import read_only_sync_on_open as _a
 from .allowlist import verdict
 
 
+# What a session opened as `ssh` leaves out of its offer and one opened as
+# `ssh_legacy` adds after the newer ones: SHA-1 key exchanges, CBC ciphers,
+# SHA-1 and MD5 MACs and DSA host keys. The Rust session engine draws the
+# same line (`network_device_algorithms` against `modern_device_algorithms`).
+OLDER_ALGORITHMS = {
+    "kex": ("diffie-hellman-group-exchange-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group1-sha1"),
+    "ciphers": ("aes128-cbc", "aes192-cbc", "aes256-cbc", "3des-cbc"),
+    "macs": ("hmac-sha1", "hmac-md5", "hmac-sha1-96", "hmac-md5-96"),
+    "keys": ("ssh-dss",),
+}
+
+# The terminal a session asks for: the one the Rust session engine asks
+# for, so a device that fits its output to the terminal, or pages by its
+# height, prints the same for both.
+TERMINAL = ("vt100", 200, 200)
+
+# How long a reply's last line that is only shaped like a prompt is waited
+# on for more before it is believed to be one: the Rust session engine's
+# PROMPT_SETTLE.
+PROMPT_SETTLE = 1.5
+
+
 class _PatientTransport(_ParamikoTransport):
     """paramiko waits 15 s for the SSH banner, and a PA-220's
     management plane took up to 15.3 s in the lab. The wait is set per
@@ -39,13 +61,33 @@ class _PatientTransport(_ParamikoTransport):
     without limit for the shell. One device that answers the handshake and
     then nothing would hold this single-threaded loop, and every session
     behind it, until Rust replaced the process. The channel is opened with
-    the same bound, and the shell request below is bounded too."""
+    the same bound, and the shell request below is bounded too.
+
+    The session about to open also says here whether only the newer
+    algorithms are offered (`newer_only`) and how long a login may go
+    unanswered (`auth_wait`; paramiko's own is 30 s whatever the caller
+    asked for). What the device offers is kept as it arrives, for an open
+    that agrees on nothing to name it."""
 
     banner_wait = 30.0
+    newer_only = False
+    auth_wait: Optional[float] = None
 
     def __init__(self, sock, *args, **kwargs):
+        if self.newer_only and not kwargs.get("disabled_algorithms"):
+            kwargs["disabled_algorithms"] = {kind: list(names) for kind, names in OLDER_ALGORITHMS.items()}
         super().__init__(sock, *args, **kwargs)
         self.banner_timeout = self.banner_wait
+        if self.auth_wait:
+            self.auth_timeout = self.auth_wait
+        self.peer_offers: Optional[dict] = None
+
+    def _really_parse_kex_init(self, m, ignore_first_byte=False):
+        parsed = super()._really_parse_kex_init(m, ignore_first_byte=ignore_first_byte)
+        if not ignore_first_byte:
+            # The device's own lists; the other call reads ours back.
+            self.peer_offers = parsed
+        return parsed
 
     def open_session(self, window_size=None, max_packet_size=None, timeout=None):
         return super().open_session(window_size=window_size, max_packet_size=max_packet_size, timeout=timeout if timeout is not None else self.banner_wait)
@@ -66,6 +108,8 @@ def _bounded_wait_for_event(self):
 
 
 from paramiko.channel import Channel as _ParamikoChannel  # noqa: E402
+from paramiko.ssh_exception import AuthenticationException as _paramiko_auth_exception  # noqa: E402
+from paramiko.ssh_exception import IncompatiblePeer as _paramiko_incompatible_peer  # noqa: E402
 from paramiko.ssh_exception import SSHException as _paramiko_ssh_exception  # noqa: E402
 
 _ParamikoChannel._wait_for_event = _bounded_wait_for_event
@@ -202,6 +246,10 @@ def fingerprint_of(key) -> str:
 
 # Defined beside the hop module, which raises it too; re-exported here.
 from .session_errors import SessionError  # noqa: E402
+
+# The setting that offers the older SSH algorithms to a device at once, as
+# the discovery form names it (the Rust session engine's OLDER_SSH_SETTING).
+OLDER_SSH_SETTING = "Older SSH algorithms for these devices only"
 from .hop import DESCRIBE as _HOP_DESCRIBE, Hop as _Hop, check_hop_command, readable as _readable  # noqa: E402
 
 
@@ -235,7 +283,7 @@ class Session:
             if not isinstance(link, dict) or not isinstance(link.get("host"), str):
                 raise SessionError("error", "each device to go through needs a host")
             check_hop_command(link.get("hop_command"))
-        if self.via and transport != "ssh":
+        if self.via and transport not in ("ssh", "ssh_legacy"):
             raise SessionError("error", "a hop starts with an SSH session")
         # The same login goes on to the far device, as the classic crawler sends it.
         self._hop_password = auth.get("password") or ""
@@ -243,11 +291,23 @@ class Session:
             host = self.via[0]["host"]
             port = int(self.via[0].get("port") or 22)
             known_key = self.via[0].get("known_host_key")
-        # "ssh" (paramiko) or "telnet" — Rust decides, per its policy;
-        # telnet has no host key to verify and sends everything in clear.
-        if transport not in ("ssh", "telnet"):
+        # "ssh" (paramiko, the newer algorithms only), "ssh_legacy" (the
+        # older ones offered after them) or "telnet": Rust decides, per its
+        # policy; telnet has no host key to verify and sends everything in clear.
+        if transport not in ("ssh", "ssh_legacy", "telnet"):
             raise SessionError("error", f"unknown transport {transport!r}")
+        self._newer_only = transport == "ssh"
+        if transport == "ssh_legacy":
+            transport = "ssh"
         self.transport_kind = transport
+        # The device this process's own connection is made to.
+        self._at = host
+        # Set once the key exchange with it has completed: an SSH server
+        # answered, whatever stops the session after that.
+        self._ssh_answered = False
+        # The prompts the device has drawn at the end of a reply: a paged
+        # reply ends at once only on one of them.
+        self._own_prompts: set[str] = set()
         self.os = os_name
         self.spec = spec or {}
         self.emit = emit
@@ -263,6 +323,7 @@ class Session:
         connect_s = max(1, int(timeouts.get("connect_ms", 8000))) / 1000
         auth_s = max(1, int(timeouts.get("auth_ms", 20000))) / 1000
         self._hop_wait = connect_s + auth_s
+        self._auth_s = auth_s
         _PatientTransport.banner_wait = max(30.0, auth_s)
         # Scrapli takes the key as a file path and would name an
         # unresolved "path" — the key itself — in its error. Only a path to
@@ -329,6 +390,8 @@ class Session:
             self.generic = False
         if transport == "ssh":
             self.conn.transport._verify_key = self._verify_key
+            self.conn.transport._authenticate_password = self._authenticate_password
+            self.conn.transport._open_channel = self._open_channel
 
     # ------------------------------------------------------------- host key
 
@@ -336,6 +399,7 @@ class Session:
         """Called by the transport after the key exchange and before any
         credential is sent. A key that is not the one Corelens remembers stops
         the session here, so the password never reaches the device."""
+        self._ssh_answered = True
         key = self.conn.transport.session.get_remote_server_key()
         self.presented_key = fingerprint_of(key)
         if self.known_key and self.known_key != self.presented_key:
@@ -345,9 +409,100 @@ class Session:
                 f"(remembered {self.known_key}, presented {self.presented_key}). Nothing was sent.",
             )
 
+    def _authenticate_password(self) -> None:
+        """The password, offered once. One the device refuses leaves the
+        session unauthenticated, which the transport then reports; one it
+        does not answer within the login wait is a timeout, not a refusal:
+        the next saved login is not sent after it."""
+        t = self.conn.transport
+        try:
+            t.session.auth_password(username=t.plugin_transport_args.auth_username, password=t.plugin_transport_args.auth_password)
+        except _paramiko_auth_exception as e:
+            if "timeout" in str(e).lower():
+                raise SessionError("timeout", f"authentication to {self._at} was not completed within {self._auth_s:.0f}s — if this was a Duo push, it was not approved in time") from None
+
+    def _open_channel(self) -> None:
+        """The session channel, a terminal of the size the Rust session
+        engine asks for, and the shell."""
+        t = self.conn.transport
+        t.session_channel = t.session.open_session()
+        t._set_timeout(t._base_transport_args.timeout_transport)
+        term, width, height = TERMINAL
+        t.session_channel.get_pty(term=term, width=width, height=height)
+        t.session_channel.invoke_shell()
+
+    def _algorithms(self) -> dict:
+        """The algorithms the key exchange agreed on, as the Rust session
+        engine's open reply names them: names only."""
+        session = getattr(getattr(self.conn, "transport", None), "session", None)
+        offers = getattr(session, "peer_offers", None)
+        if session is None or not offers:
+            return {}
+        kex = next((k for k in session.preferred_kex if k in offers["kex_algo_list"]), None)
+        cipher, mac, key = getattr(session, "local_cipher", None), getattr(session, "local_mac", None), getattr(session, "host_key_type", None)
+        if not (kex and cipher and key):
+            return {}
+        # A cipher that carries its own integrity has no MAC.
+        mac = "none" if cipher.endswith("-gcm@openssh.com") or not mac else mac
+        older = kex in OLDER_ALGORITHMS["kex"] or cipher in OLDER_ALGORITHMS["ciphers"] or mac in OLDER_ALGORITHMS["macs"] or key in OLDER_ALGORITHMS["keys"]
+        names = f"key exchange {kex}, host key {key}, cipher {cipher}, MAC {mac}" + (" (older algorithms)" if older else "")
+        return {"ssh_algorithms": names, "ssh_older_algorithms": older}
+
+    def _agreed_on_nothing(self, cause: BaseException) -> SessionError:
+        """The open's answer for a device that agreed on none of the
+        algorithms offered: said in the Rust session engine's words, marked,
+        and with what the device offers where nothing was agreed."""
+        extra: dict[str, Any] = {"ssh_no_common_algorithm": True, "ssh_answered": True}
+        said = str(cause)
+        kind, ours, what = next(
+            ((k, o, w) for marker, k, o, w in (
+                ("kex", "kex_algo_list", "preferred_kex", "key exchange"),
+                ("host key", "server_key_algo_list", "preferred_keys", "host key"),
+                ("cipher", "server_encrypt_algo_list", "preferred_ciphers", "cipher"),
+                ("mac", "server_mac_algo_list", "preferred_macs", "MAC"),
+            ) if marker in said),
+            (None, None, None),
+        )
+        offers = getattr(getattr(self.conn.transport, "session", None), "peer_offers", None)
+        if kind and offers:
+            names = [n for n in offers.get(kind) or [] if not n.startswith(("ext-info-", "kex-strict-"))]
+            extra["ssh_device_offers"] = f"for the {what} it offers {', '.join(names)}"
+        if self._newer_only:
+            why = f"{self._at} answered SSH but agreed on none of the algorithms offered; it may need its address in \"{OLDER_SSH_SETTING}\": {said}"
+        else:
+            why = f"{self._at} answered SSH but agreed on none of the algorithms offered, those allowed for it included: {said}"
+        return SessionError("error", why, **extra)
+
     # ------------------------------------------------------------- lifecycle
 
     def open(self) -> dict:
+        """Open the session. One that does not open says, where the device's
+        own SSH server had answered, that it had (`ssh_answered`): the
+        caller then sends its login no other way."""
+        try:
+            return self._open()
+        except SessionError as e:
+            if self._ssh_answered and not self.via:
+                e.extra.setdefault("ssh_answered", True)
+            self._drop()
+            raise
+
+    def _drop(self) -> None:
+        """Close the SSH connection of a session that did not open: the
+        transport closes its socket only once it has a channel, and the
+        device's line and this process's thread would stay until the end."""
+        if self.transport_kind != "ssh":
+            return
+        try:
+            connection = getattr(self.conn.transport, "session", None)
+            if connection is not None:
+                connection.close()
+        except Exception:  # noqa: BLE001 (already gone)
+            pass
+
+    def _open(self) -> dict:
+        _PatientTransport.newer_only = self._newer_only
+        _PatientTransport.auth_wait = self._auth_s
         try:
             self.conn.open()
             if self.via:
@@ -359,15 +514,19 @@ class Session:
                     self.conn.comms_prompt_pattern = pattern
         except SessionError:
             raise
-        except ScrapliAuthenticationFailed as e:
-            raise SessionError("auth", str(e)) from None
+        except ScrapliAuthenticationFailed:
+            # In the Rust session engine's words, whatever the transport's were.
+            raise SessionError("auth", f"{self._at} rejected the credentials") from None
         except ScrapliTimeout as e:
             raise SessionError("timeout", str(e)) from None
         except ScrapliConnectionNotOpened as e:
             # Scrapli's own words ("connection not opened … call
             # open()?") hide the reason; the handshake's error is it.
             cause = e.__cause__ or e
-            raise SessionError("error", f"the SSH handshake failed: {cause or type(cause).__name__}") from None
+            if isinstance(cause, _paramiko_incompatible_peer):
+                raise self._agreed_on_nothing(cause) from None
+            # An exception with no words of its own is named by its type.
+            raise SessionError("error", f"the SSH handshake failed: {str(cause) or type(cause).__name__}") from None
         except (ScrapliConnectionError, OSError) as e:
             raise SessionError(_lost_or_late(e), str(e)) from None
         except _paramiko_ssh_exception as e:
@@ -392,9 +551,10 @@ class Session:
             # client, not here, so there is none to report or remember; the
             # first jump's is, for that device.
             return {
-                "prompt": self._prompt(),
+                "prompt": self._note_prompt(),
                 "contexts": self.contexts,
                 "context_kind": self.context_kind,
+                **self._algorithms(),
                 "host_key": None,
                 "host_key_first_seen": False,
                 "via": [link["host"] for link in self.via],
@@ -402,11 +562,12 @@ class Session:
                 "via_host_key_first_seen": not self.known_key,
             }
         return {
-            "prompt": self._prompt(),
+            "prompt": self._note_prompt(),
             "contexts": self.contexts,
             "context_kind": self.context_kind,
             "host_key": self.presented_key,
             "host_key_first_seen": not self.known_key,
+            **self._algorithms(),
         }
 
     def _hop(self, link: dict) -> None:
@@ -447,6 +608,7 @@ class Session:
 
     def _prepare(self) -> None:
         """Everything after the SSH session is up: paging, privilege, contexts."""
+        self._patient_for(30)
         if self.generic:
             if self.os == "generic":
                 # The pass that recognises a device knows nothing of it
@@ -458,6 +620,9 @@ class Session:
                 except Exception:  # noqa: BLE001 — a device that does not know it is still recognised
                     pass
             self._generic_on_open()
+        if self._answers_more():
+            # The prompt before the first reply is read page by page.
+            self._note_prompt()
         self._detect_contexts()
         self._disable_paging()
 
@@ -480,12 +645,34 @@ class Session:
         except Exception:  # noqa: BLE001
             return ""
 
+    def _note_prompt(self) -> str:
+        """The prompt the device draws now, kept as one of the session's
+        own: a reply read page by page ends at once on it."""
+        prompt = self._prompt()
+        if prompt.strip():
+            self._own_prompts.add(prompt.strip())
+        return prompt
+
+    def _patient_for(self, wait: float) -> None:
+        """Let the channel stay silent as long as a command may take. The
+        channel's read timeout is the login's, and a command that prints
+        nothing for longer than that (a large configuration being built)
+        was reported as a lost connection, whatever its own timeout."""
+        setter = getattr(getattr(self.conn, "transport", None), "_set_timeout", None)
+        if self.transport_kind != "ssh" or setter is None:
+            return
+        try:
+            setter(max(self._auth_s, wait) + 5)
+        except Exception:  # noqa: BLE001 (a channel already gone says so on the next read)
+            pass
+
     # ---------------------------------------------------------------- steps
 
     def _step(self, step: str, timeout: float = 15) -> str:
         """Send one session step from the catalog; refuse anything outside the vocabulary."""
         if not SESSION_STEP.match(step):
             raise SessionError("refused", f"session step {step!r} is outside the session vocabulary")
+        self._patient_for(timeout)
         r = self.conn.send_command(step, timeout_ops=timeout)
         return r.result
 
@@ -602,6 +789,9 @@ class Session:
         for step in (self.spec.get("contexts") or {}).get("enter_global") or []:
             self._step(step)
         self._current_context = "global"
+        if self._answers_more():
+            # The prompt there is the session's own while it is there.
+            self._note_prompt()
 
     def _leave_context(self) -> None:
         ctx = self.spec.get("contexts") or {}
@@ -634,8 +824,9 @@ class Session:
         for step in ctx.get("enter") or []:
             self._step(_fill(step, name, ctx.get("kind", "context")))
         self._current_context = name
-        if ctx.get("reprompt"):
-            self._prompt()
+        # The context's prompt is the session's own from here.
+        if ctx.get("reprompt") or self._answers_more():
+            self._note_prompt()
         return {"context": name}
 
     # ------------------------------------------------------------- commands
@@ -657,24 +848,39 @@ class Session:
         prompt is answered with a space as it arrives, its marker and the
         erasing that follows it are taken out, and the reply ends at the
         prompt; otherwise scrapli sends it."""
+        self._patient_for(timeout)
         if not self._answers_more():
             r = self.conn.send_command(cmd, timeout_ops=timeout, failed_when_contains=failed_when) if failed_when is not None else self.conn.send_command(cmd, timeout_ops=timeout)
             return r.result, bool(r.failed)
         ch = self.conn.channel
         prompt = re.compile(self.conn.comms_prompt_pattern, re.M | re.I)
+        # Whether anything has arrived, where the transport can say: a read
+        # with nothing to read blocks until the channel's own timeout.
+        ssh_channel = getattr(getattr(self.conn, "transport", None), "session_channel", None)
+        ready = getattr(ssh_channel, "recv_ready", None)
         deadline = time.monotonic() + timeout
+        # Until when a last line only shaped like a prompt is waited on.
+        settled_at: Optional[float] = None
         buf = ""
         with ch._channel_lock():
             ch.write(cmd)
             ch._read_until_input(cmd.encode())
             ch.send_return()
             while True:
-                if time.monotonic() > deadline:
+                now = time.monotonic()
+                if now > deadline:
                     raise ScrapliTimeout(f"no prompt after {cmd!r}")
-                chunk = ch.read()
+                chunk = b""
+                if ready is None or ready():
+                    chunk = ch.read()
+                elif ssh_channel.closed or ssh_channel.eof_received:
+                    raise ScrapliConnectionError("the device closed the session")
                 if not chunk:
+                    if settled_at is not None and now >= settled_at:
+                        break
                     time.sleep(0.02)
                     continue
+                settled_at = None
                 buf += _ANSI_BUT_ERASE.sub("", chunk.decode(errors="replace"))
                 if _MORE.search(buf[-80:]):
                     buf = _MORE.sub(lambda m: f"\x00{len(m.group())}\x00", buf)
@@ -682,13 +888,22 @@ class Session:
                     continue
                 last = buf.rstrip("\r\n").rsplit("\n", 1)[-1].replace("\r", "")
                 if prompt.search(last):
-                    break
+                    # The prompt the device has drawn before ends the reply
+                    # at once. Any other line shaped like one (a description
+                    # ending in `#`, at the end of what has arrived so far)
+                    # is a prompt only if nothing follows it.
+                    if last.strip() in self._own_prompts:
+                        break
+                    settled_at = time.monotonic() + PROMPT_SETTLE
         text = _ANSI.sub("", _WIPE.sub(_unwipe, buf)).replace("\r\n", "\n").replace("\r", "")
         lines = text.split("\n")
         # The echo's line end comes first; the prompt is last.
         if lines and not lines[0].strip():
             lines = lines[1:]
         if lines and prompt.search(lines[-1]):
+            # The prompt the reply ended on is the session's own from here.
+            if lines[-1].strip():
+                self._own_prompts.add(lines[-1].strip())
             lines = lines[:-1]
         out = "\n".join(lines).strip("\n")
         failed = any(m in out for m in (failed_when if failed_when is not None else self._failed_when()))
@@ -709,16 +924,18 @@ class Session:
         started = time.monotonic()
         try:
             result, failed = self._send(cmd, max(1, timeout_ms) / 1000, failed_when=self._failed_when())
-        except ScrapliTimeout:
-            # Scrapli has closed the transport; say so from now on.
+        except (ScrapliTimeout, ScrapliConnectionError, OSError) as e:
+            # A read that ran out of time is a timeout, not a connection lost.
+            if not isinstance(e, ScrapliTimeout) and _lost_or_late(e) != "timeout":
+                raise SessionError("error", f"connection lost: {e}") from None
+            # Scrapli has closed the transport, or the reply is still on
+            # its way and the session out of step; say so from now on.
             self.dead = f"the session closed after {cmd!r} timed out"
             try:
                 self.conn.close()
             except Exception:  # noqa: BLE001 — already gone
                 pass
             return "timeout", "", int((time.monotonic() - started) * 1000)
-        except (ScrapliConnectionError, OSError) as e:
-            raise SessionError("error", f"connection lost: {e}") from None
         ms = int((time.monotonic() - started) * 1000)
         status = "unsupported" if failed else "ok"
         return status, result, ms

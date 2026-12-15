@@ -109,6 +109,29 @@ mod tests {
         }
     }
 
+    /// The FortiOS status probe reads its flags from the reply's text and
+    /// asks for no template: the template of its name ends in an error on
+    /// any line it does not know, and a newer release prints such lines
+    /// (`IPS-MLDB:` here), so the probe opened every run with a parse error.
+    #[test]
+    fn the_fortios_status_probe_reads_its_flags_from_the_text_alone() {
+        let c = catalog("fortios");
+        let probe = c
+            .caps_probe
+            .iter()
+            .find(|p| p.id == "get_system_status")
+            .unwrap();
+        assert_eq!(probe.parser, None);
+        let reply = "Version: FortiGate-60F v7.6.1,build0001,250101 (GA.M)\n\
+                     IPS-MLDB: 0.00000(2001-01-01 00:00)\n\
+                     Virtual domain configuration: multiple\n\
+                     Current HA mode: a-p, primary\n";
+        let mut facts = initial_facts(&c, reply, None);
+        let mut set = apply_probe(&c, "get_system_status", reply, &mut facts);
+        set.sort();
+        assert_eq!(set, ["ha", "vdom"]);
+    }
+
     #[test]
     fn a_catalyst_is_a_switch_and_a_router_answer_makes_it_route() {
         let c = catalog("cisco_ios");

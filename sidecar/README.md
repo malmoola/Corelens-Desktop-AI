@@ -46,6 +46,27 @@ ntc-templates' own `.raw`/`.yml` pairs under `resources/templates/tests`
 — several hundred captures — and is the set the Phase-2 Rust engine must
 pass in full.
 
+## Comparing it with the Rust session engine
+
+`crates/corelens-collect/examples/compare_engines.rs` collects one lab
+device twice, through the Rust session engine and then through this
+sidecar, one session after the other, and reports where the two differ:
+
+```
+CORELENS_CAPTURE_PASSWORD=… cargo run -p corelens-collect --example compare_engines -- \
+    --host 192.0.2.10 --user reader [--port 22] [--os cisco_ios] [--enable] [--out <dir>]
+```
+
+It prints each session opened and the SSH algorithms agreed on, a line
+per command with each engine's status, reply size in lines, rows and
+time, the totals per table, and `engines agree` or
+`engines differ: N commands`. A difference is named by its line number,
+never by the reply's text. It sends what a collection sends, read-only,
+and a login the device refuses is not sent a second time. Nothing is
+written unless `--out` is given, and what is written is scrubbed. The
+example's own comment has the rest; `examples/fake_switch.rs` is a
+device to try it on.
+
 ## Packaging (Windows)
 
 `build/windows.ps1` lays an embeddable CPython and the pinned

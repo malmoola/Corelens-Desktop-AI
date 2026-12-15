@@ -127,6 +127,21 @@ async fn the_rust_session_logs_into_the_fake_switch_and_gives_the_sidecar_s_rows
     )
     .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
+    // No sidecar had any part in this run, and no reply says one had:
+    // the probes and the commands read as text alone included.
+    assert!(!run.probes.is_empty());
+    for (cmd, outcome) in run
+        .probes
+        .iter()
+        .map(|p| (&p.cmd, &p.outcome))
+        .chain(run.results.iter().map(|r| (&r.step.cmd, &r.outcome)))
+    {
+        assert_eq!(
+            outcome.engine.as_deref(),
+            Some("rust"),
+            "`{cmd}` names another engine"
+        );
+    }
     assert_eq!(run.os.as_deref(), Some("cisco_ios"));
     assert_eq!(run.identified_by.as_deref(), Some("show version"));
     assert!(run.prompt.contains("SW1#"), "{:?}", run.prompt);
@@ -468,5 +483,86 @@ async fn secrets_and_device_output_never_reach_the_log() {
                 "{canary} in the run's log"
             );
         }
+    }
+}
+
+/// A login the switch refuses is submitted to it once, by either engine:
+/// the password method refused, with that method still on offer, is not
+/// followed by the same password under keyboard-interactive. Each
+/// submission is a failed login on the account. Both engines answer `auth`
+/// in the same words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_password_is_submitted_once_by_either_engine() {
+    let (port, tap) = start_tapped().await;
+    let catalogs = catalogs();
+    let spec = serde_json::to_value(
+        &catalogs
+            .iter()
+            .find(|c| c.os == "cisco_ios")
+            .unwrap()
+            .session,
+    )
+    .unwrap();
+    let wrong = Auth {
+        password: "wrong-password-fixture".into(),
+        ..auth()
+    };
+    let mut rust = engine().await;
+    let by_rust = rust
+        .open(
+            "r",
+            "127.0.0.1",
+            port,
+            "cisco_ios",
+            &wrong,
+            &spec,
+            5000,
+            5000,
+            None,
+            "ssh",
+            &[],
+        )
+        .await
+        .unwrap();
+    rust.quit().await;
+    assert_eq!(by_rust.status, "auth", "{:?}", by_rust.error);
+    assert_eq!(
+        by_rust.error.as_deref(),
+        Some("127.0.0.1 rejected the credentials")
+    );
+    assert_eq!(tap.offered(), 1, "the refused password was submitted again");
+
+    let Some(location) = dev_sidecar() else {
+        eprintln!("the sidecar's half skipped: no development sidecar");
+        return;
+    };
+    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let by_sidecar = sidecar
+        .open(
+            "s",
+            "127.0.0.1",
+            port,
+            "cisco_ios",
+            &wrong,
+            &spec,
+            5000,
+            5000,
+            None,
+            "ssh",
+            &[],
+        )
+        .await
+        .unwrap();
+    sidecar.quit().await;
+    assert_eq!(by_sidecar.status, "auth", "{:?}", by_sidecar.error);
+    assert_eq!(by_sidecar.error, by_rust.error);
+    assert_eq!(tap.offered(), 2, "the sidecar submitted it more than once");
+    for answered in [&by_rust, &by_sidecar] {
+        assert_eq!(
+            answered.extra.get("ssh_answered"),
+            Some(&Value::Bool(true)),
+            "{:?}",
+            answered.extra
+        );
     }
 }

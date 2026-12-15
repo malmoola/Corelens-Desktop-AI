@@ -106,11 +106,18 @@ pub struct CollectionInput {
     /// login port, and what answers collected after the neighbours.
     #[serde(default)]
     pub scan_subnets: Vec<String>,
-    /// The devices, by address, the person allowed the older SSH
-    /// algorithms for. Only the Rust session engine tells them apart; no
-    /// device is offered them otherwise.
+    /// The devices, by address, the person named for the older SSH
+    /// algorithms: each is offered them, after the newer ones, on its first
+    /// connection.
     #[serde(default)]
     pub legacy_ssh_hosts: Vec<String>,
+    /// Never connect a second time, with the older SSH algorithms, to a
+    /// device that agreed on none of the newer ones. Absent or false, such
+    /// a device is connected to once more with the older ones offered
+    /// after the newer, and its log says so; a device that agrees on
+    /// something newer is never offered them either way.
+    #[serde(default)]
+    pub forbid_older_ssh: bool,
     /// The saved-login rules: a device, a subnet or a vendor, and the
     /// saved login to offer there first. A device's own login arrives as a
     /// rule for that device. Only vault ids travel.
@@ -729,7 +736,7 @@ pub(crate) struct Rule {
     pub binding: corelens_discover::bindings::Binding,
 }
 
-pub(crate) use corelens_collect::follow::Said;
+pub(crate) use corelens_collect::follow::{Origin, Said};
 
 /// One login a device is offered, and the rule's saved login it came
 /// from when a rule put it there.
@@ -860,6 +867,67 @@ fn direct_reads(target: &Target, run: &DeviceRun, catalogs: &[Catalog]) -> (bool
 
 fn snmp_eligible(run: &DeviceRun) -> bool {
     matches!(run.failure.as_deref(), Some("auth" | "timeout" | "error")) && run.os.is_none()
+}
+
+/// Why the SNMP login is not sent to a device whose session could not be
+/// opened, if it is not. A community travels in clear text and a v3 user
+/// is still a login: neither goes to a public address the person did not
+/// name (a provider's router at the end of a route, or whatever answered a
+/// sweep there), nor to a sweep's answer that nothing collected says is a
+/// network device, which is a workstation or a server more often than not.
+/// `identified`: what was collected says it is a device this run logs in
+/// to (`Frontier::known_to_be_logged_into`).
+fn snmp_withheld(host: &str, origin: Origin, identified: bool) -> Option<String> {
+    match origin {
+        Origin::Named => None,
+        _ if corelens_collect::follow::is_public_address(host) => Some(format!(
+            "{host} is outside the private ranges and was not named as a target"
+        )),
+        Origin::Swept if !identified => Some(format!(
+            "{host} answered a sweep and nothing collected says it is a network device"
+        )),
+        _ => None,
+    }
+}
+
+/// How many more times a device's silent login port is dialled: what the
+/// run asked for, for a target the person named, a sweep's answer and a
+/// device an earlier run collected; none for a neighbour that was only
+/// followed, which may be an address that was never there to answer.
+fn retries_for(asked: u32, origin: Origin, collected_before: bool) -> u32 {
+    if origin == Origin::Followed && !collected_before {
+        0
+    } else {
+        asked
+    }
+}
+
+/// What a device's log says of the Rust session engine carrying its
+/// session. `met`: the catalog records a real device for this OS's
+/// session. A session that ran to its end says nothing more; one that
+/// stopped early says the catalog has no such record, since the session's
+/// own dialogue is then among the things to suspect.
+fn rust_engine_note(met: bool, completed: bool) -> String {
+    if met || completed {
+        "the session went through the Rust session engine".into()
+    } else {
+        "the session went through the Rust session engine; the catalog does not yet record a real device for this OS's session, so the session itself may be why it stopped".into()
+    }
+}
+
+/// One of the application's own lines as it is kept and shown: every
+/// known secret replaced, and configuration secrets scrubbed where a line
+/// quotes a device. A device's reply is also cut at any word that names a
+/// secret; the application's own sentences are not, because they use those
+/// words to say what to check ("check the community or v3 user").
+fn own_words(text: &str, secrets: &[String]) -> String {
+    let mut out = corelens_collect::scrub::scrub(text);
+    for s in secrets {
+        if !s.is_empty() {
+            out = out.replace(s.as_str(), "[redacted]");
+        }
+    }
+    out.trim_end().to_string()
 }
 
 /// The SNMP tables appended to the device's run as steps, stored and
@@ -1115,6 +1183,134 @@ mod snmp_fallback_tests {
             .iter()
             .any(|l| l.contains("SNMP did not answer either")));
     }
+
+    /// The SNMP login goes to a target the person named, wherever it is,
+    /// and to a private neighbour. It does not go to a public address that
+    /// was only followed (a provider's router at the end of a default
+    /// route) or swept, nor to a sweep's answer that nothing collected
+    /// describes as a network device. The reason is one the log can say.
+    #[test]
+    fn the_snmp_login_is_not_sent_to_a_followed_public_address() {
+        assert_eq!(snmp_withheld("203.0.113.1", Origin::Named, false), None);
+        assert_eq!(
+            snmp_withheld("edge.example.test", Origin::Named, false),
+            None
+        );
+        assert_eq!(snmp_withheld("10.0.0.9", Origin::Followed, false), None);
+        assert_eq!(
+            snmp_withheld("203.0.113.1", Origin::Followed, true).as_deref(),
+            Some("203.0.113.1 is outside the private ranges and was not named as a target")
+        );
+        assert!(snmp_withheld("203.0.113.1", Origin::Swept, true).is_some());
+        assert_eq!(
+            snmp_withheld("10.0.0.50", Origin::Swept, false).as_deref(),
+            Some("10.0.0.50 answered a sweep and nothing collected says it is a network device")
+        );
+        assert_eq!(snmp_withheld("10.0.0.50", Origin::Swept, true), None);
+    }
+
+    /// A neighbour that was only followed is dialled once; the retries of
+    /// a silent port are kept for a target, a sweep's answer and a device
+    /// an earlier run collected.
+    #[test]
+    fn a_followed_neighbour_whose_port_is_silent_is_dialled_once() {
+        assert_eq!(retries_for(3, Origin::Followed, false), 0);
+        assert_eq!(retries_for(3, Origin::Followed, true), 3);
+        assert_eq!(retries_for(3, Origin::Named, false), 3);
+        assert_eq!(retries_for(3, Origin::Swept, false), 3);
+        assert_eq!(retries_for(0, Origin::Named, false), 0);
+    }
+
+    /// The OS hint and the role override are the named targets': an
+    /// address that answered a sweep is hop 0 as they are, and is
+    /// fingerprinted like a neighbour.
+    #[test]
+    fn a_scan_answer_is_fingerprinted_whatever_os_the_seed_was_given() {
+        let mut frontier = corelens_collect::follow::Frontier::new(
+            &["192.0.2.1".to_string()],
+            corelens_collect::follow::Limits {
+                max_devices: 10,
+                ..Default::default()
+            },
+        );
+        frontier.add_scanned(&["192.0.2.50".to_string()]);
+        let hint = Some("fortios".to_string());
+        let mut given = Vec::new();
+        while let Some((host, hop)) = frontier.next_device() {
+            assert_eq!(hop, 0);
+            given.push((host.clone(), for_named(frontier.origin_of(&host), &hint)));
+        }
+        assert_eq!(
+            given,
+            vec![
+                ("192.0.2.1".to_string(), Some("fortios".to_string())),
+                ("192.0.2.50".to_string(), None),
+            ]
+        );
+    }
+
+    /// A session the Rust engine carried to its end says only that; the
+    /// remark that the catalog records no real device for the OS's session
+    /// is for a session that stopped early, where it bears on why.
+    #[test]
+    fn a_complete_run_is_not_told_its_session_has_met_no_device() {
+        let through = "the session went through the Rust session engine";
+        assert_eq!(rust_engine_note(false, true), through);
+        assert_eq!(rust_engine_note(true, false), through);
+        let stopped = rust_engine_note(false, false);
+        assert!(stopped.starts_with(through), "{stopped}");
+        assert!(
+            stopped.contains("does not yet record a real device"),
+            "{stopped}"
+        );
+    }
+
+    /// The log kept with a run, and written beside a kept capture, says
+    /// why SNMP did not answer: the application's own sentence names the
+    /// community as a thing to check and is not cut there as a line of a
+    /// device's configuration would be. A known secret is still removed.
+    #[test]
+    fn the_device_log_keeps_why_snmp_did_not_answer() {
+        let mut run = DeviceRun {
+            host: "192.0.2.9".into(),
+            failure: Some("timeout".into()),
+            ..Default::default()
+        };
+        apply_snmp_fallback(
+            &mut run,
+            Err(corelens_discover::snmp::SnmpError::Timeout {
+                host: "192.0.2.9".into(),
+                timeout: std::time::Duration::from_secs(5),
+            }),
+            &Quiet,
+        );
+        run.log
+            .push("the device said: login obviously-fake-value refused".into());
+        let secrets = vec!["obviously-fake-value".to_string()];
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("log.db")).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.9", false, None, "live").unwrap();
+        let kept = dir.path().join("capture");
+        persist_device_in(&conn, "run-1", &run, Some(&kept), &secrets).unwrap();
+        let file = std::fs::read_to_string(kept.join("192.0.2.9/device-log.txt")).unwrap();
+        let stored: String = conn
+            .query_row("SELECT log FROM collection_devices", [], |r| r.get(0))
+            .unwrap();
+        for kept in [&file, &stored] {
+            assert!(
+                kept.contains("did not answer SNMP within 5s")
+                    && kept.contains("check the community or v3 user"),
+                "{kept}"
+            );
+            assert!(!kept.contains("obviously-fake-value"), "{kept}");
+            assert!(kept.contains("login [redacted] refused"), "{kept}");
+        }
+    }
 }
 
 /// Write one device's run: the device, its command log and its rows; raw
@@ -1138,13 +1334,11 @@ fn persist_device(
 /// The device's own account of a run, beside its replies in a kept
 /// diagnostic: whether and why it stopped, its log, and each command's
 /// status, time and engine. A device that answered nothing still gets one,
-/// so a diagnostic says why its folder is empty. Redacted like the replies.
+/// so a diagnostic says why its folder is empty. The application's own
+/// words keep their sense (`own_words`); what a device sent is redacted
+/// like the replies.
 fn write_device_log(dir: &Path, run: &DeviceRun, log: &[String], secrets: &[String]) {
-    let clean = |t: &str| {
-        corelens_discover::support::redact(&corelens_collect::scrub::scrub(t), secrets)
-            .trim_end()
-            .replace('\n', " ")
-    };
+    let clean = |t: &str| own_words(t, secrets).replace('\n', " ");
     let mut out = String::new();
     out.push_str(&format!(
         "os: {}\n",
@@ -1220,17 +1414,9 @@ fn persist_device_in(
         .plan
         .as_ref()
         .map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
-    // The device's log is kept and shown, so it is redacted like every
-    // other line that is: a failure's text can quote what was sent.
-    let log: Vec<String> = run
-        .log
-        .iter()
-        .map(|l| {
-            corelens_discover::support::redact(l, secrets)
-                .trim_end()
-                .to_string()
-        })
-        .collect();
+    // The device's log is kept and shown, so no secret stays in it: a
+    // failure's text can quote what was sent.
+    let log: Vec<String> = run.log.iter().map(|l| own_words(l, secrets)).collect();
     if let Some(dir) = diagnostic {
         write_device_log(dir, run, &log, secrets);
     }
@@ -1456,29 +1642,52 @@ fn range_key(text: &str) -> Option<String> {
         .map(|c| format!("{}/{}", c.network(), c.prefix()))
 }
 
-/// The seeds a run dials: its targets in the order named, each range
-/// replaced by the addresses in it that answered on the login port.
-fn seeds_from_ranges(
+/// What a run dials from its targets: the addresses named singly, in
+/// the order named, and after them what answered on the login port in the
+/// ranges among them, each address once and none that is also named. The
+/// answers wait until the named targets and what they lead to are done,
+/// so that what those devices own and describe is known before an answer
+/// is dialled.
+fn seeds_and_range_answers(
     targets: &[String],
     scans: &[corelens_discover::subnetscan::SubnetScan],
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for t in targets {
-        let found: Vec<String> = if t.contains('/') {
-            range_key(t)
-                .and_then(|key| scans.iter().find(|s| s.subnet == key))
-                .map(|s| s.answered.clone())
-                .unwrap_or_default()
-        } else {
-            vec![t.clone()]
-        };
+) -> (Vec<String>, Vec<String>) {
+    let mut named: Vec<String> = Vec::new();
+    for t in targets.iter().filter(|t| !t.contains('/')) {
+        if !named.contains(t) {
+            named.push(t.clone());
+        }
+    }
+    let mut answers: Vec<String> = Vec::new();
+    for t in targets.iter().filter(|t| t.contains('/')) {
+        let found = range_key(t)
+            .and_then(|key| scans.iter().find(|s| s.subnet == key))
+            .map(|s| s.answered.clone())
+            .unwrap_or_default();
         for a in found {
-            if !out.contains(&a) {
-                out.push(a);
+            if !named.contains(&a) && !answers.contains(&a) {
+                answers.push(a);
             }
         }
     }
-    out
+    (named, answers)
+}
+
+/// The MAC this machine's own neighbour table has for each address a
+/// sweep reached, as (MAC, address): the sweep's connection made the
+/// entry, and it is there only for an address on this machine's segment.
+/// Two answers with one MAC are one device, known before either is dialled.
+async fn macs_of_swept(answered: &[String]) -> Vec<(String, String)> {
+    let table = tokio::task::spawn_blocking(corelens_probe::neighbour::read_table)
+        .await
+        .unwrap_or_default();
+    answered
+        .iter()
+        .filter_map(|a| {
+            let ip = a.parse::<std::net::Ipv4Addr>().ok()?;
+            Some((table.mac_for(&ip)?.to_string(), a.clone()))
+        })
+        .collect()
 }
 
 /// One sweep per login port, as one per range: what answered on any of
@@ -1570,6 +1779,10 @@ struct CollectJob {
     target: Target,
     logins: Vec<Offered>,
     known: Said,
+    /// How it came into the queue: named, swept or followed.
+    origin: Origin,
+    /// What was collected by then says it is a device this run logs in to.
+    identified: bool,
     /// The device, and the devices its session goes through, held while
     /// it is collected.
     hold: corelens_collect::follow::Hold,
@@ -1647,7 +1860,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         // While the jump server's key is not known, a device that may go
         // through it waits for the one session already doing so.
         let jump_unknown = self.jump.filter(|j| j.key_unknown(self.host_keys));
-        let Some((host, hop)) = self.frontier.next_device_where(|h| {
+        let Some((host, hop)) = self.frontier.next_device_where(|h, same_device| {
             let mut via = via_hosts(hop_through, found_by, reached, h);
             if let Some(j) = jump_unknown.filter(|j| {
                 j.reach.covers(h)
@@ -1658,11 +1871,16 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             }) {
                 via.push(j.hold_key());
             }
-            in_flight.is_free(&corelens_collect::follow::InFlight::hold_for(
-                h,
-                said.get(h).and_then(|s| s.name.as_deref()),
-                &via,
-            ))
+            // Another address of a device with a session on it waits: one
+            // MAC answers for both, so it is the same device.
+            in_flight.is_free(
+                &corelens_collect::follow::InFlight::hold_for(
+                    h,
+                    said.get(h).and_then(|s| s.name.as_deref()),
+                    &via,
+                )
+                .with_addresses(same_device),
+            )
         }) else {
             return Next::Wait;
         };
@@ -1742,23 +1960,28 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
                 *first = j.hop(self.host_keys);
             }
         }
-        // The hint and the role override are for what the operator named, not what was followed.
+        // The hint and the role override are for the targets the person
+        // named: a neighbour that was followed and an address that answered
+        // a sweep are identified by what they say themselves.
+        let origin = self.frontier.origin_of(&host);
         let target = Target {
             host: host.clone(),
             port: self.port,
-            os_hint: (hop == 0).then(|| self.os_hint.clone()).flatten(),
-            role_override: (hop == 0).then(|| self.role_override.clone()).flatten(),
+            os_hint: for_named(origin, self.os_hint),
+            role_override: for_named(origin, self.role_override),
             known_host_key,
             transport: self.transport,
             via,
         };
-        let hold = self
-            .in_flight
-            .take(corelens_collect::follow::InFlight::hold_for(
+        let hold = self.in_flight.take(
+            corelens_collect::follow::InFlight::hold_for(
                 &host,
                 known.name.as_deref(),
                 &held_via(&target.via),
-            ));
+            )
+            .with_addresses(&self.frontier.aliases_of(&host)),
+        );
+        let identified = self.frontier.known_to_be_logged_into(&host);
         self.flying += 1;
         Next::Job(CollectJob {
             host,
@@ -1767,6 +1990,8 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             target,
             logins,
             known,
+            origin,
+            identified,
             hold,
         })
     }
@@ -1830,9 +2055,15 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
                     0
                 }
             };
+        // What the device owns and what it says of others is heard whether
+        // or not its neighbours are followed: a sweep's answers are judged
+        // by it, and no device is opened again on another of its addresses.
+        let found = corelens_collect::follow::found_of_run(&run);
+        if !self.following {
+            self.frontier.learn_known(&found);
+        }
         if self.following {
             // Neighbours with no address to reach them on are listed, not dropped.
-            let found = corelens_collect::follow::found_of_run(&run);
             let resolved = self.frontier.learn_found(job.hop, &found);
             for (address, what) in found
                 .said
@@ -1873,6 +2104,12 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         });
         true
     }
+}
+
+/// A run's OS hint or role override, for a target the person named and
+/// for nothing else.
+fn for_named(origin: Origin, value: &Option<String>) -> Option<String> {
+    (origin == Origin::Named).then(|| value.clone()).flatten()
 }
 
 /// The devices a session to `host` would go through, as `Collecting::next`
@@ -2165,11 +2402,13 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         }
     };
     // A range among the targets is swept for the login port before the
-    // first device is dialled; what answers stands where the range was
-    // named, as seeds of hop 0. A range is named, so the subnet limit does
-    // not hold its answers back, as it does not hold back an address named.
-    let targets = if ranges.is_empty() {
-        targets
+    // first device is dialled. What answers is queued at hop 0 once the
+    // targets named singly, and what they lead to, are done. A range is
+    // named, so the subnet limit does not hold its answers back, as it
+    // does not hold back an address named; what a collected device owns or
+    // describes as a kind not logged in to is still not dialled.
+    let (targets, range_answers) = if ranges.is_empty() {
+        (targets, Vec::new())
     } else {
         // The ports its devices are logged in on: telnet's alone, for a
         // run over telnet, and SSH's and telnet's when telnet follows SSH.
@@ -2207,8 +2446,9 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 answered: scan.answered.len(),
             });
         }
-        seeds_from_ranges(&targets, &scans)
+        seeds_and_range_answers(&targets, &scans)
     };
+    let mut range_answers = (!range_answers.is_empty()).then_some(range_answers);
     let at_once = at_once_for(at_once, location.is_rust(), session_shadow.is_some());
     let mut slots = vec![corelens_collect::collector::EngineSlot::started(
         location.clone(),
@@ -2301,6 +2541,19 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 device_id: job.device_id.clone(),
                 host: host.clone(),
             };
+            // A neighbour that was only followed is dialled once: the
+            // retries are for what was named, what answered a sweep and
+            // what an earlier run collected.
+            let asked = options;
+            let own_options = RunOptions {
+                retries: retries_for(
+                    asked.retries,
+                    job.origin,
+                    asked.remembered_os.contains_key(host),
+                ),
+                ..asked.clone()
+            };
+            let options = &own_options;
             // The device's time runs from here, its logins tried in turn included.
             let started = tokio::time::Instant::now();
             let first_login = &job.logins[0];
@@ -2334,6 +2587,12 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     },
                 );
             };
+            if asked.retries > options.retries && run.failure.as_deref() == Some("timeout") {
+                run.log.push(
+                    "a neighbour that was followed is dialled once; a silent port is dialled again only for a target, a sweep's answer or a device collected before"
+                        .into(),
+                );
+            }
             // The login the device accepted, by its place in the list.
             let mut used = 0usize;
             // A login the device refused is tried again with
@@ -2421,22 +2680,16 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     },
                 );
             }
-            // The Rust session engine says so in the device's log, and
-            // whether its session for this OS has met a real device.
+            // The Rust session engine says so in the device's log; a session
+            // that stopped early also says when the catalog records no real
+            // device for this OS's session.
             if let Some(os) = run.os.clone() {
                 if slot.engine_for(&os, &job.target.via) == corelens_collect::engine::Kind::Rust {
                     let met = catalogs
                         .iter()
                         .find(|c| c.os == os)
                         .is_some_and(|c| c.rust_session_met_hardware());
-                    run.log.push(format!(
-                        "the session went through the Rust session engine{}",
-                        if met {
-                            ""
-                        } else {
-                            "; its session for this OS has not met a real device yet"
-                        }
-                    ));
+                    run.log.push(rust_engine_note(met, run.failure.is_none()));
                 }
             }
             // The two engines compared: a second session through the other
@@ -2518,6 +2771,23 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     }
                     let snmp_here = snmp_here.filter(|_| snmp_from_here);
                     let api_login = api_login.as_ref().filter(|_| api_from_here);
+                    // The device's log says whether SNMP was tried, and
+                    // why not when it was not.
+                    let withheld = snmp_withheld(host, job.origin, job.identified);
+                    if snmp_eligible(&run) && snmp_from_here {
+                        match (snmp_here, &withheld) {
+                            (None, _) => run
+                                .log
+                                .push("SNMP was not tried: this run has no SNMP login".into()),
+                            (Some(_), Some(why)) => {
+                                run.log.push(format!("SNMP was not tried: {why}"))
+                            }
+                            (Some(_), None) => run.log.push(format!(
+                                "no session could be opened, so the SNMP login was sent to {host}"
+                            )),
+                        }
+                    }
+                    let snmp_here = snmp_here.filter(|_| withheld.is_none());
                     if let (Some(snmp), true) = (snmp_here, snmp_eligible(&run)) {
                         if let Some((id, _)) = bound_snmp {
                             crate::vault_commands::note_use(
@@ -2588,6 +2858,14 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         if run.cancelled || run.lost.is_some() {
             break;
         }
+        // The ranges' answers first, then the ticked subnets' as their
+        // sweep ends; each is told apart from the others by the MAC this
+        // machine has for it, where it has one.
+        if let Some(answers) = range_answers.take() {
+            run.frontier.learn_arp(&macs_of_swept(&answers).await);
+            run.frontier.add_range_answers(&answers);
+            continue;
+        }
         let Some(handle) = sweep.take() else { break };
         let scans = tokio::select! {
             s = handle => s.unwrap_or_default(),
@@ -2604,6 +2882,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 tried: scan.tried,
                 answered: scan.answered.len(),
             });
+            run.frontier.learn_arp(&macs_of_swept(&scan.answered).await);
             added += run.frontier.add_scanned(&scan.answered);
         }
         if added == 0 {
@@ -2976,6 +3255,7 @@ pub async fn start_collection(
         remembered_os,
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
+        forbid_older_ssh: input.forbid_older_ssh,
         // A push factor: one login waits on a person at a time.
         login_gate: input
             .second_factor
@@ -2985,6 +3265,7 @@ pub async fn start_collection(
             .map(|s| std::time::Duration::from_secs(s.clamp(30, 1_800))),
         retries: input.retries.unwrap_or(0).min(3),
         dial: corelens_collect::run::dial_tcp(),
+        keeps_capture: diagnostic.is_some(),
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.
@@ -3020,7 +3301,8 @@ pub async fn start_collection(
                 500
             },
             subnets: Vec::new(),
-            login_classes: Vec::new(),
+            // What a sweep finds is logged in to under the same kinds.
+            login_classes: crate::discovery::parse_classes(&input.login_classes),
             follow_anywhere: false,
         },
     };
@@ -4195,12 +4477,12 @@ mod tests {
     }
 
     /// A range among the targets is swept for the login port before any
-    /// device is dialled, and the addresses that answer are seeds in its
-    /// place, in the order the targets were named: collected first here,
-    /// before the address named after it. The silent addresses of the
-    /// range are never dialled. A subnet limit that leaves the range out
-    /// does not hold its answers back, since the range was named, as an
-    /// address named outside the limit is still dialled.
+    /// device is dialled, and the addresses that answer are collected at
+    /// hop 0 after the targets named singly: here after the one address,
+    /// which names two of them as its neighbours. The silent addresses of
+    /// the range are never dialled. A subnet limit that leaves the range
+    /// out does not hold its answers back, since the range was named, as
+    /// an address named outside the limit is still dialled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_range_among_the_targets_is_swept_and_what_answers_is_collected_in_its_place() {
         use std::sync::Mutex;
@@ -4263,13 +4545,13 @@ mod tests {
         assert_eq!(
             order,
             [
+                "127.31.1.21",
                 "127.31.1.1",
                 "127.31.1.2",
                 "127.31.1.11",
-                "127.31.1.12",
-                "127.31.1.21"
+                "127.31.1.12"
             ],
-            "the range's answers in its place, then the address named after it"
+            "the address named singly, then the range's answers"
         );
         // Nothing was logged in to on an address that did not answer, and
         // the two access switches outside the range and unnamed were left alone.
@@ -4377,7 +4659,7 @@ mod tests {
     }
 
     #[test]
-    fn a_range_is_replaced_by_its_answers_where_it_was_named() {
+    fn a_range_s_answers_come_after_the_targets_named_singly() {
         let targets: Vec<String> = ["192.0.2.9", "198.51.100.0/29", "192.0.2.0/30", "192.0.2.1"]
             .map(String::from)
             .to_vec();
@@ -4393,9 +4675,22 @@ mod tests {
                 answered: Vec::new(),
             },
         ];
+        let scans = [
+            scans,
+            vec![corelens_discover::subnetscan::SubnetScan {
+                subnet: "192.0.2.8/30".into(),
+                tried: 2,
+                answered: vec!["192.0.2.9".into(), "192.0.2.10".into()],
+            }],
+        ]
+        .concat();
+        let targets = [targets, vec!["192.0.2.8/30".to_string()]].concat();
+        let (named, answers) = seeds_and_range_answers(&targets, &scans);
+        assert_eq!(named, ["192.0.2.9", "192.0.2.1"]);
         assert_eq!(
-            seeds_from_ranges(&targets, &scans),
-            ["192.0.2.9", "198.51.100.2", "198.51.100.5", "192.0.2.1"]
+            answers,
+            ["198.51.100.2", "198.51.100.5", "192.0.2.10"],
+            "after the named targets, and no named target twice"
         );
         // The topology's hop 0: a range stands for what was collected in it.
         assert_eq!(

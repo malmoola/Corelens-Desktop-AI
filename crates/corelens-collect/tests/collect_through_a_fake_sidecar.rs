@@ -161,6 +161,43 @@ fn catalyst_script() -> serde_json::Value {
     })
 }
 
+/// A capability probe whose reply no parser could make rows of still sets
+/// its flags: they are read from the reply's text, which arrived whole.
+/// Without them the commands the flags gate were silently left out.
+#[tokio::test]
+async fn a_probe_whose_rows_could_not_be_read_still_sets_its_flags() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut script = catalyst_script();
+    script["show ip protocols"]["status"] = json!("parse_error");
+    script["show ip protocols"]["error"] = json!("textfsm: State Error raised. Rule Line: 12.");
+    let loc = fake_location(&script, "[]");
+    let mut sidecar = start(&loc).await;
+    let target = Target {
+        host: "192.0.2.10".into(),
+        port: 22,
+        ..Default::default()
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let probe = run
+        .probes
+        .iter()
+        .find(|p| p.id == "show_ip_protocols")
+        .unwrap();
+    assert_eq!(probe.outcome.status, "parse_error");
+    assert_eq!(probe.flags_set, vec!["ospf", "routing"]);
+    let cmds: Vec<&str> = run.results.iter().map(|r| r.step.cmd.as_str()).collect();
+    assert!(cmds.contains(&"show ip ospf neighbor"), "{cmds:?}");
+}
+
 #[tokio::test]
 async fn a_catalyst_is_recognised_probed_planned_and_run_light_first() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
