@@ -70,13 +70,9 @@ impl Prefix {
         let w = width(ip.is_ipv6());
         let len = match len {
             None => w,
-            Some(l) => l.parse::<u8>().ok().filter(|l| *l <= w).or_else(|| {
-                if ip.is_ipv4() {
-                    mask_len(l)
-                } else {
-                    None
-                }
-            })?,
+            // A number or a dotted mask; a mask is an IPv4 one.
+            Some(l) => corelens_topology::identity::prefix_len(l)
+                .filter(|len| *len <= w && (ip.is_ipv4() || l.parse::<Ipv4Addr>().is_err()))?,
         };
         Some(Prefix::new(ip, len))
     }
@@ -117,13 +113,6 @@ pub fn link_local(ip: IpAddr) -> bool {
         IpAddr::V6(a) => (a.segments()[0] & 0xffc0) == 0xfe80,
         IpAddr::V4(a) => a.is_link_local(),
     }
-}
-
-/// A dotted IPv4 mask as a prefix length.
-pub fn mask_len(m: &str) -> Option<u8> {
-    let m: Ipv4Addr = m.trim().parse().ok()?;
-    let bits = u32::from(m);
-    (bits.leading_ones() + bits.trailing_zeros() == 32).then(|| bits.leading_ones() as u8)
 }
 
 /// Whether two addresses are of one family and `a <= x <= z`.

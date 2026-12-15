@@ -1215,18 +1215,22 @@ fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
 /// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
     if let Some((a, p)) = ip.split_once('/') {
-        return (a.trim().to_string(), p.trim().parse().ok());
+        return (a.trim().to_string(), prefix_len(p));
     }
-    let plen = len.and_then(|l| {
-        let l = l.trim().trim_start_matches('/');
-        l.parse::<u8>().ok().or_else(|| mask_len(l))
-    });
-    (ip.trim().to_string(), plen)
+    (ip.trim().to_string(), len.and_then(prefix_len))
 }
 
-fn mask_len(mask: &str) -> Option<u8> {
-    let m: std::net::Ipv4Addr = mask.parse().ok()?;
-    let bits = u32::from(m);
+/// A prefix length as a table writes it: a number (`24`), a number after
+/// a slash (`/24`), or a dotted IPv4 mask (`255.255.255.0`). A mask with a
+/// hole in it is no length, and neither is a number past an IPv6
+/// address's 128 bits. The one reading of the three forms: the builder,
+/// the path model and the collection's own subnets go through it.
+pub fn prefix_len(text: &str) -> Option<u8> {
+    let t = text.trim().trim_start_matches('/').trim();
+    if let Ok(n) = t.parse::<u8>() {
+        return (n <= 128).then_some(n);
+    }
+    let bits = u32::from(t.parse::<std::net::Ipv4Addr>().ok()?);
     (bits.leading_ones() + bits.trailing_zeros() == 32).then(|| bits.leading_ones() as u8)
 }
 
@@ -1466,6 +1470,44 @@ mod tests {
             split_prefix("192.0.2.1", Some("255.0.255.0")),
             ("192.0.2.1".into(), None)
         );
+    }
+
+    /// An address written with its mask after the slash has that mask's
+    /// length, as one with the length in a column of its own has.
+    #[test]
+    fn an_address_s_length_is_read_in_every_form_it_is_written() {
+        for (ip, len) in [
+            ("192.0.2.1/24", None),
+            ("192.0.2.1/255.255.255.0", None),
+            ("192.0.2.1", Some("24")),
+            ("192.0.2.1", Some("/24")),
+            ("192.0.2.1", Some("255.255.255.0")),
+        ] {
+            assert_eq!(
+                split_prefix(ip, len),
+                ("192.0.2.1".to_string(), Some(24)),
+                "{ip} {len:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prefix_length_is_a_number_a_slash_and_a_number_or_a_mask() {
+        for (text, len) in [
+            ("24", Some(24)),
+            ("/24", Some(24)),
+            (" 255.255.255.0 ", Some(24)),
+            ("0", Some(0)),
+            ("0.0.0.0", Some(0)),
+            ("255.255.255.255", Some(32)),
+            ("128", Some(128)),
+            ("129", None),
+            ("255.0.255.0", None),
+            ("", None),
+            ("up", None),
+        ] {
+            assert_eq!(prefix_len(text), len, "{text:?}");
+        }
     }
 
     #[test]
