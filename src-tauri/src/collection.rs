@@ -4629,9 +4629,6 @@ mod tests {
         // Logged in to, recognised and planned: the logins are what is
         // looked at here, not what the switch is then asked.
         plan.options.plan_only = true;
-        // The sidecar waits this long on a refusal of this fake switch's,
-        // which names no other way to log in.
-        plan.options.auth_ms = 5_000;
         plan.engines = engines;
         plan.saved = vec![
             ("cred-a".into(), first.clone()),
@@ -4910,6 +4907,7 @@ mod tests {
             };
 
             // Nothing is remembered yet: the usual order, two refusals.
+            let started = std::time::Instant::now();
             let log = collect_with_three_logins(
                 &state,
                 location.clone(),
@@ -4919,6 +4917,16 @@ mod tests {
             )
             .await;
             assert_eq!(offered_since(0), ["alpha", "beta", "reader"], "{engine}");
+            // Each refusal is known when the switch refuses, whichever
+            // engine asked: this switch's refusal no longer lists the
+            // password method, and a session that then waited out the
+            // login wait took two of them here.
+            let login_wait = std::time::Duration::from_millis(RunOptions::default().auth_ms);
+            assert!(
+                started.elapsed() < login_wait,
+                "{engine}: two refused logins took {:?}, with a login wait of {login_wait:?}",
+                started.elapsed()
+            );
             assert!(!said_first(&log), "{engine}: {log:?}");
             let kept = remembered();
             assert_eq!(
