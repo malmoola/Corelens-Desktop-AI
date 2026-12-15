@@ -902,6 +902,23 @@ pub async fn crawl_from(
         })
         .await;
     let began = std::time::Instant::now();
+    // Every secret this run was given, so that none can reach the log
+    // inside an error or a name somebody else worded.
+    if crate::debuglog::is_on() {
+        crate::debuglog::keep_out(
+            std::iter::once(&credentials)
+                .chain(&options.fallback_credentials)
+                .chain(options.bindings.iter().filter_map(|b| b.ssh.as_ref()))
+                .flat_map(|c| c.secrets())
+                .chain(
+                    options
+                        .snmp
+                        .iter()
+                        .chain(options.bindings.iter().filter_map(|b| b.snmp.as_ref()))
+                        .flat_map(|a| a.secrets()),
+                ),
+        );
+    }
     crate::say!(
         crate::debuglog::Area::Crawl,
         "started from {} — at most {} hop(s) and {} device(s), {} at once, {}s per device; subnet limit: {}{}",
@@ -945,6 +962,8 @@ pub async fn crawl_from(
     for seed in seeds {
         queue.push_back((seed.clone(), 0, Arc::clone(&empty_chain)));
     }
+    // The addresses dialled only because a scan found them answering.
+    let mut swept: HashSet<String> = HashSet::new();
 
     // Two visited sets, because a device has two kinds of identity and both
     // cause duplicate work if ignored. Addresses stop us dialling the same
@@ -1050,11 +1069,21 @@ pub async fn crawl_from(
             // A gateway only a route named is an address and nothing more:
             // no name, no class, no word that anything there takes a login.
             // One connection try says whether it does.
-            let retries = if known.is_none() && route_named.contains(&address) {
-                0
+            let route_only = known.is_none() && route_named.contains(&address);
+            let retries = if route_only { 0 } else { options.retries };
+            // How the address came to be dialled, and whether anything
+            // heard says a network device is there: what decides whether an
+            // SNMP login may follow a session that could not be opened.
+            let origin = if seeds.iter().any(|s| *s == address) {
+                Origin::Named
+            } else if swept.contains(&address) {
+                Origin::Swept
             } else {
-                options.retries
+                Origin::Followed
             };
+            let identified = known.as_ref().is_some_and(|n| {
+                n.class.is_infrastructure() || n.class == DeviceClass::AccessPoint
+            });
             let held: HeldSlot = Arc::default();
             let job = VisitJob {
                 address: address.clone(),
@@ -1069,6 +1098,10 @@ pub async fn crawl_from(
                 serialise: Arc::clone(&serialise),
                 retries,
                 held: Arc::clone(&held),
+                ssh_answered: Arc::default(),
+                origin,
+                identified,
+                route_only,
             };
             let index = dispatched;
             dispatched += 1;
@@ -1131,6 +1164,7 @@ pub async fn crawl_from(
                     for a in &scan.answered {
                         if !tried_addresses.contains(a) && !queue.iter().any(|(q, _, _)| q == a) {
                             queue.push_back((a.clone(), 0, Arc::clone(&empty_chain)));
+                            swept.insert(a.clone());
                             added += 1;
                         }
                     }
@@ -1708,6 +1742,61 @@ struct VisitJob {
     retries: u32,
     /// Where what this visit has settled is put as it goes.
     held: HeldSlot,
+    /// Set once this device's own SSH server has answered, and kept across
+    /// every login and every retry of the visit.
+    ssh_answered: Arc<std::sync::atomic::AtomicBool>,
+    /// How the address came to be dialled.
+    origin: Origin,
+    /// Whether a neighbour described what is there as a network device.
+    identified: bool,
+    /// Whether the address is a gateway only a route named.
+    route_only: bool,
+}
+
+/// How an address came to be dialled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The person named it as a place to start.
+    Named,
+    /// A neighbour or a route led to it.
+    Followed,
+    /// It answered a scan of a ticked subnet, and nothing led to it.
+    Swept,
+}
+
+/// Why no SNMP login is sent to an address no session could be opened to,
+/// or `None` where one may be. The same rule the catalog collector applies.
+///
+/// A community goes in clear text and a v3 user is disclosed to whatever
+/// answers, so a login is sent only where there is reason to think the
+/// estate's own device is there: an address the person named, always;
+/// never a public address that was only followed or scanned; and never a
+/// scan's answer that nothing describes as a network device, which is as
+/// likely a server or a workstation.
+fn snmp_withheld(address: &str, origin: Origin, identified: bool) -> Option<String> {
+    match origin {
+        Origin::Named => None,
+        _ if crate::filter::is_public_ip(address) => Some(format!(
+            "{address} is outside the private ranges and was not named as a target"
+        )),
+        Origin::Swept if !identified => Some(format!(
+            "{address} answered a scan and nothing heard says it is a network device"
+        )),
+        _ => None,
+    }
+}
+
+/// How many of the SNMP logins that apply are tried at an address no
+/// session could be opened to. All of them, except at a gateway only a
+/// route named where nothing answered at all, neither a connection nor a
+/// ping: that is an address and nothing more, it had its one connection
+/// try, and it has one SNMP try, with the first login.
+fn snmp_logins_tried(route_only: bool, failed_as: FailureKind, apply: usize) -> usize {
+    if route_only && failed_as == FailureKind::Unreachable {
+        apply.min(1)
+    } else {
+        apply
+    }
 }
 
 /// What a visit has settled before it ends: the login that failed, and the
@@ -1729,6 +1818,71 @@ struct InFlight {
     hops: usize,
     known: Option<Neighbor>,
     held: HeldSlot,
+}
+
+/// Whether a failed attempt shows that the SSH server at `address` itself
+/// answered: the key exchange finished, or was refused for want of a common
+/// algorithm, and what failed came after it. A connection that was never
+/// made says nothing, and neither does a protocol error that may have come
+/// before the key exchange; for those the progress the session reported
+/// decides (see [`visit`]). Through another device, only what the far
+/// device itself did counts: it rejected the login, or showed a host key.
+fn ssh_answered(address: &str, error: &SshError) -> bool {
+    match error {
+        SshError::HostKeyChanged(_)
+        | SshError::AuthFailed { .. }
+        | SshError::AuthTimeout { .. }
+        | SshError::NoPrompt { .. }
+        | SshError::CommandTimeout { .. }
+        | SshError::ClosedMidCommand { .. }
+        | SshError::OutputTooLarge { .. }
+        | SshError::StillAnswering { .. } => true,
+        SshError::Hop { host, reason, .. } => {
+            host == address
+                && [
+                    crate::hop::HopError::Rejected,
+                    crate::hop::HopError::HostKey,
+                ]
+                .iter()
+                .any(|e| e.describe() == reason)
+        }
+        SshError::Connect { .. }
+        | SshError::ConnectTimeout { .. }
+        | SshError::Unanswered { .. } => false,
+        SshError::Protocol { .. } => error.no_common_algorithm(),
+    }
+}
+
+/// What follows an SSH attempt that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterSsh {
+    /// Nothing listens for SSH there and the run allows telnet.
+    Telnet,
+    /// The run allows telnet and the device has an SSH server: a login is
+    /// not sent in clear text to a device that offers better.
+    TelnetWithheld,
+    /// The failure stands as it is.
+    Fail,
+}
+
+/// Whether telnet follows a failed SSH attempt. `answered` is whether the
+/// device's SSH server has answered at any time in this visit: on an
+/// earlier login, on an earlier try, or through another device. Once it
+/// has, no later failure sends a login over telnet, however the later
+/// connection failed. The same rule the catalog collector applies.
+fn after_ssh_failed(transport: Transport, error: &SshError, answered: bool) -> AfterSsh {
+    if transport != Transport::SshThenTelnet {
+        AfterSsh::Fail
+    } else if answered {
+        AfterSsh::TelnetWithheld
+    } else if matches!(
+        error,
+        SshError::Connect { .. } | SshError::ConnectTimeout { .. }
+    ) {
+        AfterSsh::Telnet
+    } else {
+        AfterSsh::Fail
+    }
 }
 
 /// A failure worth trying again: nothing answered. Everything else — a
@@ -1791,6 +1945,7 @@ impl VisitJob {
                     &self.events,
                     Arc::clone(&self.auth_gate),
                     Arc::clone(&self.serialise),
+                    Arc::clone(&self.ssh_answered),
                 )),
             )
             .await;
@@ -1856,12 +2011,48 @@ impl VisitJob {
         // about it is passed along: SNMP often cannot tell a device's role,
         // and throwing that away would make a device change kind depending on
         // which protocol reached it.
+        let apply = crate::bindings::snmp_order(
+            &options.bindings,
+            &target_of(&self.address, self.known.as_ref()),
+            &options.snmp,
+        )
+        .len();
+        let logins = snmp_logins_tried(self.route_only, failure.kind, apply);
+        if apply == 0 {
+            crate::say!(
+                crate::debuglog::Area::Crawl,
+                "{}: SNMP was not tried: this run has no SNMP login",
+                self.address,
+            );
+            return Outcome::Failed(failure);
+        }
+        if let Some(why) = snmp_withheld(&self.address, self.origin, self.identified) {
+            crate::say!(
+                crate::debuglog::Area::Crawl,
+                "{}: SNMP was not tried: {why}",
+                self.address,
+            );
+            return Outcome::Failed(failure);
+        }
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{}: no session could be opened, so SNMP is tried with {}",
+            self.address,
+            if logins < apply {
+                format!(
+                    "the first of {apply} saved logins only: nothing answered there and only a route named it"
+                )
+            } else {
+                format!("{logins} saved login(s)")
+            },
+        );
         match Box::pin(identify_over_snmp(
             &self.address,
             self.hops,
             options,
             self.known.as_ref(),
             &self.held,
+            logins,
         ))
         .await
         {
@@ -1901,6 +2092,7 @@ async fn identify_over_snmp(
     options: &CrawlOptions,
     known: Option<&Neighbor>,
     held: &HeldSlot,
+    logins: usize,
 ) -> Option<CrawledDevice> {
     let deadline = tokio::time::Instant::now() + options.per_host_timeout;
     // Each credential in turn until one answers. SNMPv3 reports a wrong
@@ -1908,9 +2100,18 @@ async fn identify_over_snmp(
     // "not this credential" from "not SNMP at all" except by trying.
     let mut identity = None;
     // Credentials bound to this device come first.
-    for auth in
-        crate::bindings::snmp_order(&options.bindings, &target_of(address, known), &options.snmp)
-    {
+    let order =
+        crate::bindings::snmp_order(&options.bindings, &target_of(address, known), &options.snmp);
+    for (position, auth) in order.iter().copied().take(logins).enumerate() {
+        // Which login is said by its place in the order, never by its
+        // community or its user name.
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{address}: SNMP login {} of {}, {}",
+            position + 1,
+            order.len(),
+            auth.in_words(),
+        );
         let named = |identity: &crate::snmp::SnmpIdentity| {
             if let Ok(mut held) = held.lock() {
                 held.identity = Some(identity.clone());
@@ -2143,12 +2344,19 @@ async fn visit(
     events: &mpsc::Sender<CrawlEvent>,
     auth_gate: Arc<Mutex<()>>,
     serialise: Arc<std::sync::atomic::AtomicBool>,
+    answered: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Visit, SshError> {
     let (tx, mut rx) = mpsc::channel::<SshProgress>(32);
     let forward = events.clone();
     let flag = Arc::clone(&serialise);
+    let (this_host, heard) = (address.to_string(), Arc::clone(&answered));
     let pump = tokio::spawn(async move {
         while let Some(p) = rx.recv().await {
+            // A login is begun only with a server that finished the key
+            // exchange, or with a far device that asked for a password.
+            if matches!(&p, SshProgress::Authenticating { host } if *host == this_host) {
+                heard.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             // A push seen once means every later login must wait its turn,
             // even if the run started assuming otherwise.
             if matches!(p, SshProgress::AwaitingSecondFactor { .. }) {
@@ -2187,6 +2395,9 @@ async fn visit(
             match hop_through(chain, address, way, last, options, Arc::clone(&store), &tx).await {
                 Ok(session) => Some((session, order[0])),
                 Err(e) => {
+                    if ssh_answered(address, &e) {
+                        answered.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     if options.reach == ReachMode::ThroughParentThenDirect {
                         crate::say!(
                             crate::debuglog::Area::Crawl,
@@ -2232,19 +2443,35 @@ async fn visit(
                     .map(|d| Session::Ssh(Box::new(d)));
                     match ssh {
                         // Nothing listening on 22, and the run said telnet is
-                        // acceptable. Not after a rejected password: the
-                        // account exists and the credentials are wrong, and
-                        // sending them again in clear text would be worse
-                        // than failing.
-                        // Nor after an earlier login was refused: that device
-                        // has an SSH server.
-                        Err(SshError::Connect { .. } | SshError::ConnectTimeout { .. })
-                            if options.transport == Transport::SshThenTelnet
-                                && rejected.is_none() =>
-                        {
-                            telnet_session(address, cred, options).await
+                        // acceptable. Never once the device's SSH server
+                        // has answered, whether on this login, an earlier
+                        // one or an earlier try: the account is one that
+                        // server knows, and sending a login again in clear
+                        // text would be worse than failing.
+                        Err(e) => {
+                            if ssh_answered(address, &e) {
+                                answered.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            let heard = answered.load(std::sync::atomic::Ordering::Relaxed);
+                            match after_ssh_failed(options.transport, &e, heard) {
+                                AfterSsh::Telnet => {
+                                    crate::say!(
+                                        crate::debuglog::Area::Crawl,
+                                        "SSH on {address} did not answer ({e}); trying telnet on port 23"
+                                    );
+                                    telnet_session(address, cred, options).await
+                                }
+                                AfterSsh::TelnetWithheld => {
+                                    crate::say!(
+                                        crate::debuglog::Area::Crawl,
+                                        "SSH on {address} answered, so telnet was not tried ({e})"
+                                    );
+                                    Err(e)
+                                }
+                                AfterSsh::Fail => Err(e),
+                            }
                         }
-                        other => other,
+                        ok => ok,
                     }
                 }
             };
@@ -4441,6 +4668,144 @@ Configuration register is 0x2102
 
 #[cfg(test)]
 mod tests {
+    /// Once a device's SSH server has answered, no later failure sends a
+    /// login over telnet: not a later login's, not a later try's, not after
+    /// a hop the device itself refused. A device nothing listens for SSH on
+    /// still gets telnet where the run allows it, each login in turn.
+    #[test]
+    fn telnet_never_follows_an_ssh_server_that_answered() {
+        let host = "192.0.2.10";
+        let timed_out = SshError::ConnectTimeout {
+            host: host.into(),
+            timeout: Duration::from_secs(5),
+        };
+        let refused = SshError::Connect {
+            host: host.into(),
+            port: 22,
+            source: std::io::ErrorKind::ConnectionRefused.into(),
+        };
+        let rejected = SshError::AuthFailed { host: host.into() };
+        // What shows the server answered, and what does not.
+        assert!(ssh_answered(host, &rejected));
+        assert!(ssh_answered(
+            host,
+            &SshError::HostKeyChanged("changed".into())
+        ));
+        assert!(ssh_answered(
+            host,
+            &SshError::NoPrompt { host: host.into() }
+        ));
+        assert!(ssh_answered(
+            host,
+            &SshError::Hop {
+                host: host.into(),
+                via: "192.0.2.1".into(),
+                reason: crate::hop::HopError::Rejected.describe().into(),
+            }
+        ));
+        for silent in [&timed_out, &refused] {
+            assert!(!ssh_answered(host, silent), "{silent}");
+        }
+        // A hop that never reached it, and a hop to another device.
+        for (to, reason) in [
+            (host, crate::hop::HopError::Unreachable),
+            (host, crate::hop::HopError::NoClient),
+            ("192.0.2.11", crate::hop::HopError::Rejected),
+        ] {
+            assert!(!ssh_answered(
+                host,
+                &SshError::Hop {
+                    host: to.into(),
+                    via: "192.0.2.1".into(),
+                    reason: reason.describe().into(),
+                }
+            ));
+        }
+
+        use Transport::{Ssh, SshThenTelnet, Telnet};
+        // Nothing listening, and the run allows telnet.
+        assert_eq!(
+            after_ssh_failed(SshThenTelnet, &timed_out, false),
+            AfterSsh::Telnet
+        );
+        assert_eq!(
+            after_ssh_failed(SshThenTelnet, &refused, false),
+            AfterSsh::Telnet
+        );
+        // The same failures once the server has answered: an earlier login
+        // it rejected, then a connection that timed out on the next try.
+        assert_eq!(
+            after_ssh_failed(SshThenTelnet, &timed_out, true),
+            AfterSsh::TelnetWithheld
+        );
+        assert_eq!(
+            after_ssh_failed(SshThenTelnet, &refused, true),
+            AfterSsh::TelnetWithheld
+        );
+        assert_eq!(
+            after_ssh_failed(SshThenTelnet, &rejected, true),
+            AfterSsh::TelnetWithheld
+        );
+        // A failure that says nothing either way is not a reason for telnet.
+        assert_eq!(
+            after_ssh_failed(
+                SshThenTelnet,
+                &SshError::Unanswered {
+                    host: host.into(),
+                    what: "the SSH banner and key exchange",
+                    wait: Duration::from_secs(5),
+                },
+                false
+            ),
+            AfterSsh::Fail
+        );
+        // A run that did not allow telnet never gets it.
+        for transport in [Ssh, Telnet] {
+            assert_eq!(
+                after_ssh_failed(transport, &timed_out, false),
+                AfterSsh::Fail
+            );
+        }
+    }
+
+    /// An SNMP login goes where the person pointed, and to a private
+    /// address something led to. It does not go to a public address that
+    /// was only followed or scanned, nor to a scan's answer nothing
+    /// describes as a network device.
+    #[test]
+    fn an_snmp_login_is_sent_only_where_there_is_reason_to() {
+        // Named: always, public or not.
+        assert_eq!(snmp_withheld("203.0.113.9", Origin::Named, false), None);
+        assert_eq!(snmp_withheld("10.0.0.9", Origin::Named, false), None);
+        // Public and not named: never, whatever a neighbour called it.
+        for origin in [Origin::Followed, Origin::Swept] {
+            for identified in [false, true] {
+                let why = snmp_withheld("203.0.113.9", origin, identified)
+                    .expect("a public address is withheld");
+                assert!(why.contains("outside the private ranges"), "{why}");
+            }
+        }
+        // Private and followed: a neighbour or a route led there.
+        assert_eq!(snmp_withheld("10.0.0.9", Origin::Followed, false), None);
+        // A scan's answer: only where something says what it is.
+        let why = snmp_withheld("10.0.0.9", Origin::Swept, false).expect("withheld");
+        assert!(why.contains("answered a scan"), "{why}");
+        assert_eq!(snmp_withheld("10.0.0.9", Origin::Swept, true), None);
+    }
+
+    /// A gateway only a route named, where nothing answered at all, has
+    /// one SNMP try as it had one connection try. Anything else is tried
+    /// with every login that applies.
+    #[test]
+    fn a_route_named_gateway_nothing_answers_on_has_one_snmp_try() {
+        assert_eq!(snmp_logins_tried(true, FailureKind::Unreachable, 4), 1);
+        assert_eq!(snmp_logins_tried(true, FailureKind::Unreachable, 0), 0);
+        // It answers something: it is there, and worth every login.
+        assert_eq!(snmp_logins_tried(true, FailureKind::ReachableNoSsh, 4), 4);
+        assert_eq!(snmp_logins_tried(true, FailureKind::Refused, 4), 4);
+        // A device a neighbour described, or a seed.
+        assert_eq!(snmp_logins_tried(false, FailureKind::Unreachable, 4), 4);
+    }
 
     /// Found on a Catalyst 2960CX reached over SNMP v3, which printed
     /// `uptime Nones` while `snmp_probe` read 537,977,440 ticks from the same
