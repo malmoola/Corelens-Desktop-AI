@@ -2040,6 +2040,47 @@ fn a_way_out_that_appears_or_goes_is_worded_as_the_way_out() {
     );
 }
 
+/// A collected firewall whose interface MAC a switch learned on a port is
+/// placed on that port, its own interface named: the switch lists the
+/// firewall there, and the firewall does not list the switch as a host on
+/// its own interface.
+#[test]
+fn a_box_placed_by_its_interface_mac_does_not_list_its_finder_as_a_host() {
+    let fw = firewall(
+        None,
+        vec![(
+            "interface",
+            vec![row(
+                "get_system_interface",
+                &[("name", "lan2"), ("mac", "02:00:00:00:a0:49")],
+            )],
+        )],
+    );
+    let sw = switch(
+        vec![],
+        vec![("mac_table", vec![learned("Port 5", "02:00:00:00:a0:49")])],
+    );
+    let g = build_in_every_order(vec![fw, sw]);
+    let l = link(&g, "SW-B", "FW-A").expect("placed by its MAC");
+    assert_eq!(l.kind, LinkKind::InferredMac);
+    assert_eq!(
+        (
+            port_towards(&g, "SW-B", "FW-A").as_deref(),
+            port_towards(&g, "FW-A", "SW-B").as_deref()
+        ),
+        (Some("Port 5"), Some("lan2"))
+    );
+    let v = crawl_view::view(&g);
+    let of = |name: &str| v.devices.iter().find(|d| d.hostname == name).unwrap();
+    let on_switch: Vec<_> = of("SW-B")
+        .attached
+        .iter()
+        .map(|a| (a.hostname.as_deref(), a.port.as_str()))
+        .collect();
+    assert_eq!(on_switch, vec![(Some("FW-A"), "Port 5")]);
+    assert!(of("FW-A").attached.is_empty(), "{:?}", of("FW-A").attached);
+}
+
 /// A forwarding table that writes a port short (`XGE1/0/1`) means the
 /// port the interface table writes in full: what is learned there on the
 /// way to the next switch is in transit, not a host on the uplink, and a

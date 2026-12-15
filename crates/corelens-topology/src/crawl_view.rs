@@ -464,9 +464,15 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 continue;
             }
             if l.kind == LinkKind::InferredMac {
-                // Only the switch side carries it; an unknown switch is drawn
-                // by the page from the crowd of endpoints on that port.
-                if me.port.is_none() || other_node.kind == NodeKind::UnknownSwitch {
+                // Only the side whose table learned the MAC carries it,
+                // which is the link's first end: the box found there does
+                // not list its finder as a host on its own port. An unknown
+                // switch is drawn by the page from the crowd of endpoints
+                // on that port.
+                if l.a.node != node.id
+                    || me.port.is_none()
+                    || other_node.kind == NodeKind::UnknownSwitch
+                {
                     continue;
                 }
                 attached.push(AttachedDevice {
