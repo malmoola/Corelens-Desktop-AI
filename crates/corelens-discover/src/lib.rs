@@ -91,6 +91,7 @@ pub mod support;
 pub mod telnet;
 pub mod trace;
 pub mod types;
+pub mod unifi;
 pub mod uptime;
 pub mod vault;
 pub mod vlans;
