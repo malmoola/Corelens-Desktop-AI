@@ -327,7 +327,29 @@ pub struct Managed {
     pub evidence: Vec<Evidence>,
 }
 
-/// An endpoint on an access port: one MAC, no neighbour.
+/// How a host came to be placed where it is, which says what kind of
+/// place its `port` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Sighting {
+    /// By a forwarding table: a switch port, a socket something is plugged
+    /// into. Also a host behind a neighbour nobody collected, which the
+    /// forwarding tables on the way there learned and whose port is not
+    /// known.
+    #[default]
+    MacTable,
+    /// By an ARP table: the interface whose network the host is in (a
+    /// routed port, a VLAN interface, a firewall's zone interface), which
+    /// says that the host exists and nothing about what it is plugged into.
+    Arp,
+    /// As a wireless client, by a controller's or an access point's own
+    /// list: on the access point it is associated with, on the interface
+    /// its network is behind, or behind a neighbour nobody collected. The
+    /// port is the wireless network or that interface, never a socket.
+    Wireless,
+}
+
+/// A host that announced nothing about itself, at the place it was seen.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Endpoint {
     pub switch: String,
@@ -341,6 +363,9 @@ pub struct Endpoint {
     /// is: placed where it is seen, but it says nothing about which device
     /// it is, and the next run may see another.
     pub randomized: bool,
+    /// How it was placed here. A graph serialised before this was
+    /// recorded leaves it out, which a reader takes as a forwarding table.
+    pub source: Sighting,
 }
 
 /// A MAC a switch learned only on ports that lead to other collected

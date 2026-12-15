@@ -251,14 +251,20 @@ fn print_graph(graph: &Graph) {
     for line in managed {
         println!("{line}");
     }
-    let mut per_port: BTreeMap<String, usize> = BTreeMap::new();
+    // By the place and by the kind of table that placed them there.
+    let mut per_port: BTreeMap<(String, Sighting), usize> = BTreeMap::new();
     for e in &graph.endpoints {
         *per_port
-            .entry(format!("{} {}", name(&e.switch), e.port))
+            .entry((format!("{} {}", name(&e.switch), e.port), e.source))
             .or_default() += 1;
     }
-    for (port, count) in per_port {
-        println!("  endpoints on {}: {count}", port.trim_end());
+    for ((port, source), count) in per_port {
+        let from = match source {
+            Sighting::MacTable => "a forwarding table",
+            Sighting::Arp => "an ARP table",
+            Sighting::Wireless => "a list of wireless clients",
+        };
+        println!("  endpoints on {} from {from}: {count}", port.trim_end());
     }
     let mut unplaced: Vec<String> = graph
         .unplaced

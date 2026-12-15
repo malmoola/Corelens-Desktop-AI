@@ -4,7 +4,10 @@
 //! the one with the fewest MACs behind it is its own (the others are
 //! transit), and the link is drawn as inferred at 0.6 with the MAC-table row
 //! as its evidence. A port with a crowd behind it and nobody announcing is an
-//! unknown switch; a port with exactly one stranger is an endpoint.
+//! unknown switch; a port with exactly one stranger is an endpoint. Each
+//! endpoint says how it was placed (`Sighting`): by a forwarding table on
+//! a switch port, by an ARP table on the interface whose network it is in,
+//! or as a wireless client where a controller's own list says it is one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -506,6 +509,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                 ip: ip_of.get(*m).cloned(),
                 vlan: s.vlan.clone(),
                 randomized: locally_administered(m),
+                source: Sighting::MacTable,
             });
         }
         // A crowd behind a port that no end system announces is something
@@ -575,6 +579,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
         graph.nodes.push(n);
         graph.links.push(l);
     }
+    let wireless = wireless_macs(devices);
     // A MAC learned only where one switch leads to another. Where one of
     // those ports leads to a neighbour nobody collected, it is behind that
     // neighbour (the farthest of them), on a port nobody read. Where one
@@ -594,13 +599,21 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             Some(n) => {
                 let randomized = locally_administered(&m);
                 let vlan = transit_vlan.get(&m).cloned().flatten();
+                // Which of the neighbour's ports is not known. A host a
+                // controller's own list has on a wireless network is
+                // there, by that network's name where the list gives it.
+                let (port, source) = match wireless.get(&m) {
+                    Some(network) => (network.clone().unwrap_or_default(), Sighting::Wireless),
+                    None => (String::new(), Sighting::MacTable),
+                };
                 graph.endpoints.push(Endpoint {
                     switch: n,
-                    port: String::new(),
+                    port,
                     ip: ip_of.get(&m).cloned(),
                     mac: m,
                     vlan,
                     randomized,
+                    source,
                 });
             }
             None => {
@@ -618,6 +631,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                     Some((router, iface)) => {
                         let randomized = locally_administered(&m);
                         let vlan = transit_vlan.get(&m).cloned().flatten();
+                        let source = by_arp(&wireless, &m);
                         graph.endpoints.push(Endpoint {
                             switch: router,
                             port: iface,
@@ -625,6 +639,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                             mac: m,
                             vlan,
                             randomized,
+                            source,
                         });
                     }
                     None => graph.unplaced.push(Unplaced {
@@ -637,7 +652,51 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
         }
     }
     wireless_clients(devices, graph, ids, &ip_of);
-    behind_routers(devices, graph, ids);
+    behind_routers(devices, graph, ids, &wireless);
+}
+
+/// The MACs a collected device's own list of hosts has on a wireless
+/// network, each with the network's name where a row gives it: a row that
+/// says it was seen over wireless, or that names the network (`ssid`) the
+/// host joined, as a firewall's lease list does for the clients of the
+/// access points it runs. Of two names for one MAC, the first device's.
+fn wireless_macs(devices: &[&DeviceIn]) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for d in devices {
+        for r in d.rows("endpoint") {
+            let network = r
+                .extra
+                .get("ssid")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let over_wireless = r
+                .get("seen_via")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("wireless"));
+            if !(over_wireless || network.is_some()) {
+                continue;
+            }
+            let Some(m) = r.get("mac").and_then(mac) else {
+                continue;
+            };
+            let known = out.entry(m).or_default();
+            if known.is_none() {
+                *known = network.map(str::to_string);
+            }
+        }
+    }
+    out
+}
+
+/// How a host that an ARP table has on an interface was placed: by that
+/// table, unless a controller's own list has the MAC on a wireless
+/// network, which the interface is then the network of.
+fn by_arp(wireless: &BTreeMap<String, Option<String>>, m: &str) -> Sighting {
+    if wireless.contains_key(m) {
+        Sighting::Wireless
+    } else {
+        Sighting::Arp
+    }
 }
 
 /// A neighbour that ends the network rather than carrying it on: a
@@ -789,6 +848,7 @@ fn wireless_clients(
                 ip,
                 vlan: r.get("vlan").map(str::to_string),
                 randomized,
+                source: Sighting::Wireless,
             });
         }
     }
@@ -803,7 +863,12 @@ fn wireless_clients(
 /// next hop of one of the box's own routes is the router it sends to, and
 /// any other address under that router's MAC is the router again or a
 /// host beyond it.
-fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
+fn behind_routers(
+    devices: &[&DeviceIn],
+    graph: &mut Graph,
+    ids: &Identities,
+    wireless: &BTreeMap<String, Option<String>>,
+) {
     let mut placed: BTreeSet<String> = graph
         .endpoints
         .iter()
@@ -848,6 +913,7 @@ fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
                 continue;
             }
             let randomized = locally_administered(&m);
+            let source = by_arp(wireless, &m);
             graph.endpoints.push(Endpoint {
                 switch: node.clone(),
                 port: iface.to_string(),
@@ -855,6 +921,7 @@ fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
                 ip: r.get("ip").map(str::to_string),
                 vlan: None,
                 randomized,
+                source,
             });
         }
     }
