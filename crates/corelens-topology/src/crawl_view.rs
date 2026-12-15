@@ -101,7 +101,7 @@ fn hops_from_seeds(graph: &Graph, seeds: &[String]) -> BTreeMap<String, usize> {
             graph
                 .links
                 .iter()
-                .filter(|l| l.kind != LinkKind::DefaultRoute)
+                .filter(|l| l.kind.is_cable())
                 .filter(|l| l.a.node == id || l.b.node == id)
                 .count()
         };
@@ -401,7 +401,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     let cabled: BTreeSet<&str> = graph
         .links
         .iter()
-        .filter(|l| l.kind != LinkKind::DefaultRoute)
+        .filter(|l| l.kind.is_cable())
         .flat_map(|l| [l.a.node.as_str(), l.b.node.as_str()])
         .collect();
     // A device nobody logged into but whose cable to another

@@ -62,7 +62,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
     for l in &graph.links {
         // The way out is no cable anyone heard: it leaves its device's
         // port as it was, and is itself placed nowhere by its MAC.
-        if l.kind == LinkKind::DefaultRoute {
+        if !l.kind.is_cable() {
             has_link.insert(l.b.node.clone());
             continue;
         }
@@ -397,11 +397,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
         }
     }
     let mut cabled: BTreeSet<(String, String)> = linked.clone();
-    for l in graph
-        .links
-        .iter()
-        .filter(|l| l.kind != LinkKind::DefaultRoute)
-    {
+    for l in graph.links.iter().filter(|l| l.kind.is_cable()) {
         for e in [&l.a, &l.b] {
             if let Some(p) = &e.port {
                 cabled.insert((e.node.clone(), key(p)));

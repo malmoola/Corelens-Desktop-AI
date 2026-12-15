@@ -169,6 +169,31 @@ pub enum LinkKind {
     DefaultRoute,
 }
 
+impl LinkKind {
+    /// Whether a link of this kind is a cable between its two ends: a
+    /// thing plugged into a port, however it was learned. A default
+    /// route's way out is not: it says where traffic leaves and by which
+    /// interface, and nothing about what that interface is plugged into,
+    /// so it takes no port, hides nothing learned on one, and is no hop of
+    /// a layer-2 path. What a controller manages with no port named is not
+    /// a link at all (`Graph::managed`).
+    pub fn is_cable(self) -> bool {
+        match self {
+            LinkKind::Cdp
+            | LinkKind::Lldp
+            | LinkKind::Api
+            | LinkKind::InferredMac
+            | LinkKind::Stp
+            | LinkKind::Lacp
+            | LinkKind::Heartbeat
+            | LinkKind::Fdb
+            | LinkKind::Description
+            | LinkKind::Manual => true,
+            LinkKind::DefaultRoute => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Evidence {
     /// The collected device whose table said so.
@@ -348,7 +373,31 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
-    use super::Row;
+    use super::{LinkKind, Row};
+
+    /// Every kind of link is a cable except the way out a default route
+    /// names; the kinds serialise under the names the store and the page
+    /// know them by.
+    #[test]
+    fn every_link_kind_is_a_cable_but_the_way_out() {
+        let kinds = [
+            (LinkKind::Cdp, "cdp", true),
+            (LinkKind::Lldp, "lldp", true),
+            (LinkKind::Api, "api", true),
+            (LinkKind::InferredMac, "inferred_mac", true),
+            (LinkKind::Stp, "stp", true),
+            (LinkKind::Lacp, "lacp", true),
+            (LinkKind::Heartbeat, "heartbeat", true),
+            (LinkKind::Fdb, "fdb", true),
+            (LinkKind::Description, "description", true),
+            (LinkKind::Manual, "manual", true),
+            (LinkKind::DefaultRoute, "default_route", false),
+        ];
+        for (kind, name, cable) in kinds {
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            assert_eq!(kind.is_cable(), cable, "{name}");
+        }
+    }
 
     fn row(v: &str) -> Row {
         let mut r = Row::default();

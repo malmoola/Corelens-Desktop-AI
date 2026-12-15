@@ -2076,3 +2076,84 @@ fn a_banner_cut_before_its_version_still_gives_its_model() {
     let nexus = "Cisco Nexus Operating System (NX-OS) Software";
     assert_eq!(described(nexus), (nexus.to_string(), None));
 }
+
+/// The way out a default route names is no cable, so it holds no port: a
+/// link entered by hand on the interface the route leaves by, and one
+/// read from another such interface's description, are drawn beside it,
+/// and it stays what it was.
+#[test]
+fn a_way_out_holds_no_port_against_a_link_entered_or_described() {
+    use corelens_discover::types::Protocol;
+    let default = |hop: &str, iface: &str| {
+        row(
+            "get_router_info_routing_table_all",
+            &[
+                ("prefix", "0.0.0.0/0"),
+                ("next_hop", hop),
+                ("interface", iface),
+                ("proto", "S"),
+            ],
+        )
+    };
+    let fw = firewall(
+        None,
+        vec![
+            (
+                "route",
+                vec![
+                    default("203.0.113.1", "wan1"),
+                    default("198.51.100.1", "wan2"),
+                ],
+            ),
+            (
+                "interface",
+                vec![row(
+                    "get_system_interface",
+                    &[("name", "wan2"), ("descr", "TO SW-B Port 6")],
+                )],
+            ),
+        ],
+    );
+    let options = BuildOptions {
+        description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>.+)$".into()),
+        manual_links: vec![ManualLink {
+            a: "FW-A".into(),
+            a_port: "wan1".into(),
+            b: "SW-B".into(),
+            b_port: "Port 7".into(),
+        }],
+    };
+    let g = build_with(&[fw, switch(vec![], vec![])], &options);
+    let mut drawn: Vec<(LinkKind, Option<&str>, &str)> = g
+        .links
+        .iter()
+        .map(|l| {
+            (
+                l.kind,
+                l.a.port.as_deref(),
+                g.node(&l.b.node).map(|n| n.name.as_str()).unwrap_or(""),
+            )
+        })
+        .collect();
+    drawn.sort();
+    assert_eq!(
+        drawn,
+        vec![
+            (LinkKind::Description, Some("wan2"), "SW-B"),
+            (LinkKind::Manual, Some("wan1"), "SW-B"),
+            (LinkKind::DefaultRoute, Some("wan1"), "203.0.113.1"),
+            (LinkKind::DefaultRoute, Some("wan2"), "198.51.100.1"),
+        ],
+        "{:#?}",
+        g.links
+    );
+    let v = crawl_view::view(&g);
+    assert!(
+        v.not_visited
+            .iter()
+            .all(|n| n.discovered_by == Protocol::DefaultRoute),
+        "{:#?}",
+        v.not_visited
+    );
+    assert_eq!(v.not_visited.len(), 2);
+}
