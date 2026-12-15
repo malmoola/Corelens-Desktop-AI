@@ -1285,53 +1285,19 @@ fn column_value(row: &str, columns: &[(String, usize)], name: &str) -> Option<St
 /// chip in it. Where it says nothing useful, this says nothing rather than
 /// guessing, and the OUI classifier keeps its turn.
 ///
-/// The type and operating system are judged by
-/// [`crate::classify::class_from_device_list`], the one reading of a device
-/// list every engine shares. Where that settles nothing, the words this
-/// has always known still count: a type that contains a kind of device
-/// without being exactly it, and the DHCP vendor class a lease carries in
-/// place of an operating system.
+/// The type and operating system (for a lease, the DHCP vendor class in
+/// its place) are judged by [`crate::classify::class_from_device_list`]
+/// and by nothing else: the one reading of a device list every engine
+/// shares, so a row is the same kind of device whichever engine read it.
 pub fn endpoint_class(e: &Endpoint) -> Option<DeviceClass> {
     let os = match (e.os_name.as_deref(), e.os_version.as_deref()) {
         (Some(name), Some(version)) => Some(format!("{name} {version}")),
         (Some(name), None) => Some(name.to_string()),
         _ => None,
     };
-    let shared =
+    let class =
         crate::classify::class_from_device_list(None, e.hardware_type.as_deref(), os.as_deref());
-    if shared != DeviceClass::Unknown {
-        return Some(shared);
-    }
-    let hint = format!(
-        "{} {}",
-        e.hardware_type.as_deref().unwrap_or(""),
-        e.os_name.as_deref().unwrap_or("")
-    )
-    .to_ascii_lowercase();
-    if hint.contains("printer") {
-        Some(DeviceClass::Printer)
-    } else if hint.contains("server") {
-        Some(DeviceClass::Server)
-    } else if hint.contains("phone") || hint.contains("ip-phone") {
-        Some(DeviceClass::Phone)
-    } else if hint.contains("firewall") {
-        Some(DeviceClass::Firewall)
-    } else if hint.contains("router") {
-        Some(DeviceClass::Router)
-    } else if hint.contains("switch") {
-        Some(DeviceClass::Switch)
-    } else if hint.contains("windows")
-        || hint.contains("mac os")
-        || hint.contains("linux")
-        // DHCP vendor class identifiers, which are what a lease list carries:
-        // "MSFT 5.0" is every Windows machine, "android-dhcp-14" every Android.
-        || hint.contains("msft")
-        || hint.contains("android")
-    {
-        Some(DeviceClass::Endpoint)
-    } else {
-        None
-    }
+    (class != DeviceClass::Unknown).then_some(class)
 }
 
 #[cfg(test)]
@@ -1483,6 +1449,23 @@ Record #3:
             endpoint_class(&entry(None, Some("MSFT 5.0"))),
             Some(DeviceClass::Endpoint)
         );
+        // Linux alone names no kind: a switch and an access point run it.
+        assert_eq!(endpoint_class(&entry(None, Some("Linux"))), None);
+        // And every row is what the shared judgment says, nothing more.
+        for (kind, os) in [
+            (Some("Server"), Some("Debian")),
+            (None, Some("android-dhcp-14")),
+            (Some("Network"), Some("Linux")),
+            (Some("Home & Office"), None),
+            (Some("Printer"), None),
+        ] {
+            let shared = crate::classify::class_from_device_list(None, kind, os);
+            assert_eq!(
+                endpoint_class(&entry(kind, os)),
+                (shared != DeviceClass::Unknown).then_some(shared),
+                "{kind:?} {os:?}"
+            );
+        }
     }
 
     #[test]
