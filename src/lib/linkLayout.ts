@@ -41,6 +41,7 @@ import { type Rect, routeAround, simplify } from './avoidRoute';
 import { type Anchor, type Box, anchorPoint, bearingAnchor } from './floatingAnchor';
 import { anchorSide, portAnchor, portCountOf, portFromLabel, portedOf, sideToward } from './portPoints';
 import type { Side } from './routeLinks';
+import { sameLinks } from './sameLinks';
 import { type DeviceNodeData, type LinkData, SHAPE_DEVICE_TYPES } from '../types/domain';
 
 export interface Pt {
@@ -100,6 +101,14 @@ export interface LinkLayout {
    *  labels can keep clear of it without the link watching the device. */
   sBottom: number;
   tBottom: number;
+  /** The other links that are this same cable, written into the page again
+   *  (`sameLinks`): they are drawn as this one line and have no place of
+   *  their own. */
+  same?: readonly string[];
+  /** On a link drawn as another of the same cable: that link. Its ends and
+   *  corners are that link's, turned round where it is written the other
+   *  way. */
+  under?: string;
 }
 
 /** How far outside a glyph's box its ring is drawn. The stylesheet's
@@ -807,7 +816,14 @@ export function layoutLinks(
     return null;
   };
 
+  // A cable written into the page more than once is laid out once: the
+  // first of its links takes the slot, the track and the route, and the
+  // others are given its place at the end. Each laid out for itself, twenty
+  // copies of every link were twenty ends for every one, squeezed onto the
+  // same side of each device.
+  const drawnAs = sameLinks(edges);
   for (const edge of edges) {
+    if (drawnAs.has(edge.id)) continue;
     const sNode = byId.get(edge.source);
     const tNode = byId.get(edge.target);
     if (!sNode || !tNode) continue;
@@ -1018,6 +1034,7 @@ export function layoutLinks(
             if (hit) rectOf.set(n.id, hit);
           }
           for (const e of edges) {
+            if (drawnAs.has(e.id)) continue;
             const key = e.source < e.target ? `${e.source}\u0000${e.target}` : `${e.target}\u0000${e.source}`;
             const list = pairs.get(key);
             if (list) list.push(e.id);
@@ -1084,6 +1101,24 @@ export function layoutLinks(
     const sShape = shapeOf(p.sNode);
     const tShape = shapeOf(p.tNode);
     out.set(p.edge.id, { s, t, points, sBottom: sShape.y + sShape.h, tBottom: tShape.y + tShape.h });
+  }
+  if (drawnAs.size > 0) {
+    const drawnWith = new Map<string, string[]>();
+    for (const edge of edges) {
+      const as = drawnAs.get(edge.id);
+      const lead = as && out.get(as.lead);
+      if (!as || !lead) continue;
+      out.set(
+        edge.id,
+        as.flipped
+          ? { s: lead.t, t: lead.s, points: lead.points ? [...lead.points].reverse() : null, sBottom: lead.tBottom, tBottom: lead.sBottom, under: as.lead }
+          : { s: lead.s, t: lead.t, points: lead.points, sBottom: lead.sBottom, tBottom: lead.tBottom, under: as.lead },
+      );
+      const list = drawnWith.get(as.lead);
+      if (list) list.push(edge.id);
+      else drawnWith.set(as.lead, [edge.id]);
+    }
+    for (const [id, same] of drawnWith) out.set(id, { ...out.get(id)!, same });
   }
   return out;
 
@@ -1160,6 +1195,8 @@ export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined)
   if (a.t.x !== b.t.x || a.t.y !== b.t.y || a.t.side !== b.t.side) return false;
   if (a.s.n?.x !== b.s.n?.x || a.s.n?.y !== b.s.n?.y || a.t.n?.x !== b.t.n?.x || a.t.n?.y !== b.t.n?.y) return false;
   if (a.sBottom !== b.sBottom || a.tBottom !== b.tBottom) return false;
+  if (a.under !== b.under) return false;
+  if (a.same !== b.same && (a.same?.length !== b.same?.length || a.same!.some((id, i) => id !== b.same![i]))) return false;
   if (a.points === null || b.points === null) return a.points === b.points;
   if (a.points.length !== b.points.length) return false;
   for (let i = 0; i < a.points.length; i++) {

@@ -84,6 +84,7 @@ export const en = {
   'link.fold': { one: '{count} link', other: '{count} links' },
   'link.fold.aria': { one: '{count} link between {a} and {b}, folded into one line', other: '{count} links between {a} and {b}, folded into one line' },
   'link.fold.hint': 'Parallel links folded into one line, in the colour of the worst of them. Click to draw each.',
+  'link.same.hint': { one: '{count} link between these two ports.', other: '{count} links between these two ports, drawn as one line in the colour of the worst of them. Each is kept in the project.' },
   'canvas.hopsLimited': 'This page has more crossings than are drawn with hops: the links with the most cross the others plainly.',
   'link.foldBack': 'Fold',
   'link.foldBack.hint': 'Draw these parallel links as one line again',
