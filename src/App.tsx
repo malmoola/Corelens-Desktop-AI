@@ -246,14 +246,14 @@ export default function App() {
           </div>
         )}
         {/* A crash report written since the last start, offered once. */}
-        <CrashBanner />
-        <ProjectScreen />
+        <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.startScreen')}><ProjectScreen /></ErrorBoundary>
         {/* A kept project changed here and in the folder: which to open. */}
-        <CopyQuestion />
+        <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
         {/* The window's own question, here too: the application's Settings
             are on this screen, and turning an AI feature on asks first. */}
-        <AskDialog />
-        {whatsNew && <WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} />}
+        <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
+        {whatsNew && <ErrorBoundary what={t('errorBoundary.whatsNew')}><WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} /></ErrorBoundary>}
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
       </div>
     );
@@ -271,12 +271,12 @@ export default function App() {
         <div className="cv-shell">
         <ErrorBoundary what="The toolbar"><TopBar onExit={() => undefined} /></ErrorBoundary>
         {/* Who else has a kept project open, while they do. */}
-        <SharedNotice />
-        <CrashBanner />
+        <ErrorBoundary what={t('errorBoundary.sharedNotice')}><SharedNotice /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
         {/* A save refused because another window saved this project. */}
-        <SaveConflict />
-        <CopyQuestion />
-        {whatsNew && <WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} />}
+        <ErrorBoundary what={t('errorBoundary.saveConflict')}><SaveConflict /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
+        {whatsNew && <ErrorBoundary what={t('errorBoundary.whatsNew')}><WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} /></ErrorBoundary>}
         {/* A device or a finding, at a width the rail cannot give. */}
         <ErrorBoundary what="The drawer"><DrawerHost /></ErrorBoundary>
         {/* The register takes the whole workspace when it is open. The
@@ -349,12 +349,14 @@ export default function App() {
             {inspectorShown ? '›' : '‹'}
           </button>
         </div>
+        <ErrorBoundary what={t('errorBoundary.dock')}>
         <DockHost
           appClass={`cv-app ${highContrast ? 'is-contrast' : ''} ${ground === 'light' ? 'is-light' : ''} ${reduceMotion ? 'is-reduce-motion' : ''}`}
           inPlace={!registerOpen && !helpOpen && !toolsOpen}
         >
           <ErrorBoundary what="The monitoring panel"><StatusPanel /></ErrorBoundary>
         </DockHost>
+        </ErrorBoundary>
         </div>
         </div>
         {/* Ask AI, and where a change or an investigation it proposes is
@@ -364,9 +366,9 @@ export default function App() {
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
-        <AskDialog />
+        <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
-        <StatusLine />
+        <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine /></ErrorBoundary>
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
       </div>
     </ReactFlowProvider>

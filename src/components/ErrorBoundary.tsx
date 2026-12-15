@@ -14,11 +14,21 @@ import { reportBoundaryError } from '../lib/unhandled';
  * So a fault is caught here and reported where it happened: the rest of the
  * interface keeps working, the error text is shown rather than swallowed, and
  * "Try again" re-renders the subtree once the cause is gone.
+ *
+ * One of these stands round the whole application, as the last resort
+ * (`wholeWindow`): what fails outside every panel's own boundary (the frame
+ * the panels stand in, a strip, a banner) is caught there. Nothing of the
+ * interface is left to keep working then, so it says that instead, and
+ * that the project is not gone: the document lives in the store, outside
+ * what is drawn. It offers the same "Try again", and a reload of the page,
+ * which comes back in the open project with unsaved work on offer.
  */
 interface Props {
   children: ReactNode;
   /** What broke, in the user's terms — "The backups panel". */
   what: string;
+  /** The boundary round the whole application. */
+  wholeWindow?: boolean;
 }
 
 interface State {
@@ -43,6 +53,25 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
+    if (this.props.wholeWindow) {
+      return (
+        <div className="cv-app cv-window-failed">
+          <div className="cv-boundary" role="alert" data-region="window-failed">
+            <strong>{t('errorBoundary.windowTitle')}</strong>
+            <p className="cv-help">{t('errorBoundary.windowBody')}</p>
+            <pre className="cv-boundary-detail">{error.message}</pre>
+            <div className="cv-window-failed-actions">
+              <button type="button" className="cv-btn" data-action="window-retry" onClick={() => this.setState({ error: null })}>
+                {t('errorBoundary.tryAgain')}
+              </button>
+              <button type="button" className="cv-btn" data-action="window-reload" onClick={() => window.location.reload()}>
+                {t('errorBoundary.reload')}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="cv-boundary" role="alert">
         <strong>{this.props.what} stopped working.</strong>
