@@ -1763,9 +1763,13 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
-  /** The devices, by address, offered the older SSH algorithms at the
-   *  first connection. Only the Rust session engine reads the list. */
+  /** The devices, by address, offered the older SSH algorithms, after the
+   *  newer ones, at the first connection. Both session engines read it. */
   legacySshHosts?: string[];
+  /** Never connect a second time, with the older SSH algorithms, to a
+   *  device that agreed on none of the newer ones; absent or false, such a
+   *  device is connected to once more with them and its log says so. */
+  forbidOlderSsh?: boolean;
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
   bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
@@ -2988,6 +2992,9 @@ export type StoredSettings = Partial<{
   scanTransport: string;
   scanHopThrough: string;
   scanSecondFactor: string;
+  /** "true" when a device that agrees on none of the newer SSH algorithms
+   *  is not to be connected to a second time with the older ones. */
+  scanForbidOlderSsh: string;
   /** The SNMP credentials' *shape* as JSON: version, v3 user name,
    *  algorithms and any saved-credential id. Never a community string and
    *  never a passphrase — those are secrets and live in the vault. */

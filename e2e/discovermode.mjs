@@ -2,8 +2,9 @@
 // how to log in, what to read and keep, Advanced), the engine's own view (the
 // old Collect tab) folded under Advanced, Ping sweep as Discover's second tab,
 // and the Discover button at the end; which controls belong to which
-// engine; the older SSH algorithms, offered wherever an OS is on the Rust
-// session engine; with the Rust session engine allowed in Settings, the
+// engine; the older SSH algorithms, offered with the collector whichever
+// session engine carries a session, and the tick that forbids them for
+// devices not named; with the Rust session engine allowed in Settings, the
 // session engine for one run; and the subnets a crawl stays inside, filled
 // from the project without its public ranges. Stubbed backend; nothing is
 // sent to a network.
@@ -313,7 +314,7 @@ await page.locator('.cv-panel button[role="tab"]', { hasText: "Discover devices"
 await settle(page);
 check("Advanced stays as it was left across a tab change", (await adv.evaluate((el) => el.open)) === true);
 
-// ------------------------------------------------------------- older SSH algorithms, wherever an OS is on the Rust session engine
+// ------------------------------------------------------------- older SSH algorithms, with the collector, whichever session engine
 
 const reopen = async () => {
   await page.reload({ waitUntil: "networkidle" });
@@ -336,7 +337,7 @@ await openDiscover();
 {
   const legacy = page.locator('[data-region="legacy-ssh"]');
   check("as shipped, a field names the devices offered the older SSH algorithms",
-    (await legacy.count()) === 1 && /Older SSH algorithms for these devices only/.test(await legacy.textContent()), await legacy.textContent().catch(() => ""));
+    (await legacy.count()) === 1 && /Offer the older SSH algorithms at once to these devices/.test(await legacy.textContent()), await legacy.textContent().catch(() => ""));
   const said = (await legacy.textContent().catch(() => "")) ?? "";
   check("empty by default", (await legacy.locator("input").inputValue()) === "");
   check("it says a device that agrees on nothing newer is connected to again with the older ones, and that its log says so",
@@ -344,7 +345,13 @@ await openDiscover();
   check("and that an address named is offered them at once, saving the first refused connection",
     /An address named here is offered the older ones at once, which saves that first refused connection/.test(said), said);
   check("it no longer says the older ones are never chosen without the list", !/never picks them by itself/.test(said) && !/only to the addresses named here/.test(said), said);
-  check("with every OS on the Rust engine it has nothing to say about the sidecar", (await legacy.locator('[data-hint="legacy-ssh-switch"]').count()) === 0);
+  check("it no longer says the list is one engine's alone", (await legacy.locator('[data-hint="legacy-ssh-switch"]').count()) === 0 && !/Only the Rust session engine reads/.test(said) && /Both session engines do the same/.test(said), said);
+  check("and says the tick below can forbid the second connection", /unless the tick below forbids it/.test(said), said);
+  const forbid = page.locator('[data-region="forbid-older-ssh"]');
+  check("beside it, a tick forbids a second connection with the older algorithms, off by default",
+    (await forbid.count()) === 1 && /Never connect a second time with the older SSH algorithms/.test(await forbid.textContent()) && !(await forbid.locator("input").isChecked()), await forbid.textContent().catch(() => ""));
+  check("its title says what it does, and that a device named is still offered them",
+    /is not connected to a second time with the older ones/.test((await forbid.getAttribute("title")) ?? "") && /still offered them at once/.test((await forbid.getAttribute("title")) ?? ""), (await forbid.getAttribute("title")) ?? "");
   await legacy.locator("input").fill("192.0.2.12, 192.0.2.13");
   check("it takes addresses", (await legacy.locator("input").inputValue()) === "192.0.2.12, 192.0.2.13");
   await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10");
@@ -358,24 +365,52 @@ await openDiscover();
   const input = await lastStart();
   check("with the switch off, Discover sends the addresses named, and no run engine or jump server",
     after === before + 1 && JSON.stringify(input?.legacySshHosts) === JSON.stringify(["192.0.2.12", "192.0.2.13"]) && !("sessionEngineOverride" in (input ?? {})) && !("jumpServer" in (input ?? {})), JSON.stringify(input));
+  check("and, the tick left alone, that the second connection is not forbidden", input?.forbidOlderSsh === false, JSON.stringify(input?.forbidOlderSsh));
   await st(() => window.__cvStore.getState().setDiscoverRun(null));
   await settle(page);
+  await forbid.locator("input").check();
+  await settle(page);
+  check("ticked, it is kept with the scan's settings", await page.evaluate(() => window.__calls.some((c) => c.cmd === "set_setting" && c.args.key === "scanForbidOlderSsh" && c.args.value === "true")));
+  const again = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
+  await settle(page);
+  const forbidden = await lastStart();
+  check("and Discover sends it with the run, the addresses named still named",
+    (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length)) === again + 1 && forbidden?.forbidOlderSsh === true && JSON.stringify(forbidden?.legacySshHosts) === JSON.stringify(["192.0.2.12", "192.0.2.13"]), JSON.stringify(forbidden));
+  await st(() => window.__cvStore.getState().setDiscoverRun(null));
+  await settle(page);
+  // The Collect form under Advanced collects with the same engines, so the
+  // tick and the addresses hold for its runs too.
+  {
+    const collect = page.locator('[data-region="collect"]');
+    await collect.locator('[data-field="collect-targets"]').fill("192.0.2.20");
+    await collect.locator("label", { hasText: "Username" }).locator("input").fill("reader");
+    await collect.getByRole("button", { name: "Preview plan" }).click();
+    await settle(page);
+    const fromCollect = await lastStart();
+    check("the Collect form's runs carry the tick and the addresses as well", fromCollect?.planOnly === true && fromCollect?.forbidOlderSsh === true && JSON.stringify(fromCollect?.legacySshHosts) === JSON.stringify(["192.0.2.12", "192.0.2.13"]), JSON.stringify(fromCollect));
+    await st(() => window.__cvStore.getState().setCollectionRun({ busy: false }));
+    await settle(page);
+  }
+  await forbid.locator("input").uncheck();
+  await settle(page);
+  check("unticked, nothing of it is kept", await page.evaluate(() => { const w = window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "scanForbidOlderSsh").pop(); return w !== undefined && (w.args.value === null || w.args.value === undefined); }));
   await page.locator('[data-field="discover-engine"]').selectOption("classic");
   await settle(page);
-  check("and is not shown for the classic crawler", (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
+  check("and neither is shown for the classic crawler", (await page.locator('[data-region="legacy-ssh"]').count()) === 0 && (await page.locator('[data-region="forbid-older-ssh"]').count()) === 0);
   await page.locator('[data-field="discover-engine"]').selectOption("collector");
   await settle(page);
 }
 
-// One OS on the Python sidecar, the switch still off: the field stays for
-// the OS on the Rust engine and says who reads it; the sidecar's limit on
-// how many at once applies again.
+// One OS on the Python sidecar, the switch still off: the field stays,
+// since both engines read it; the sidecar's limit on how many at once
+// applies again.
 await st(() => localStorage.setItem("harness.catalogEngines", "mixed"));
 await openDiscover();
 {
   const legacy = page.locator('[data-region="legacy-ssh"]');
   check("with one OS on the sidecar the field is still offered", (await legacy.count()) === 1);
-  check("and says only the Rust session engine reads the list", /Only the Rust session engine reads this list/.test(await legacy.locator('[data-hint="legacy-ssh-switch"]').textContent().catch(() => "")));
+  check("and says nothing of one engine reading the list alone", (await legacy.locator('[data-hint="legacy-ssh-switch"]').count()) === 0 && !/Only the Rust session engine/.test((await legacy.textContent()) ?? ""));
   const atOnce = step("options").locator("label", { hasText: "At once" });
   await atOnce.locator("select").selectOption("16");
   await settle(page);
@@ -385,25 +420,23 @@ await openDiscover();
   await settle(page);
 }
 
-// No OS on the Rust engine and the switch off: nothing would read the list.
+// No OS on the Rust engine and the switch off: the Python sidecar reads
+// the list and the tick as the Rust engine does, so both are still offered.
 await st(() => localStorage.setItem("harness.catalogEngines", "sidecar"));
 await openDiscover();
-check("with no OS on the Rust session engine and the switch off, no field for older SSH algorithms", (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
+check("with every OS on the Python sidecar and the switch off, the field and the tick for older SSH algorithms are offered all the same",
+  (await page.locator('[data-region="legacy-ssh"]').count()) === 1 && (await page.locator('[data-region="forbid-older-ssh"]').count()) === 1);
 
 // ------------------------------------------------------------- the session engine for one run
 
-// The Settings switch on, every OS still on the sidecar: Settings or this
-// run can put an OS on the Rust engine, so the field for older SSH
-// algorithms is offered and its addresses sent.
+// The Settings switch on, every OS still on the sidecar: the field for
+// older SSH algorithms is offered as before and its addresses sent.
 await st(() => localStorage.setItem("harness.switch", "on"));
 await openDiscover();
 {
   const legacy = page.locator('[data-region="legacy-ssh"]');
   check("with the switch on in Settings, the field for older SSH algorithms is offered though no OS is on the Rust engine yet", (await legacy.count()) === 1, String(await legacy.count()));
-  if (await legacy.count()) {
-    check("and says only the Rust session engine reads it", /Rust session engine/.test(await legacy.locator('[data-hint="legacy-ssh-switch"]').textContent().catch(() => "")));
-    await legacy.locator("input").fill("192.0.2.12 192.0.2.13");
-  }
+  if (await legacy.count()) await legacy.locator("input").fill("192.0.2.12 192.0.2.13");
   const runEngine = page.locator('[data-field="run-session-engine"]');
   check("with the switch on, Advanced offers the session engine for this run", (await runEngine.count()) === 1 && (await runEngine.isVisible()));
   if (await runEngine.count()) {
@@ -427,7 +460,6 @@ await openDiscover();
     await runEngine.selectOption("rust");
     await settle(page);
     check("the Rust engine for every device says the first identification goes through it too, and that it is not kept", /first identification/.test(await hint()) && /Not kept/.test(await hint()), await hint());
-    check("and with every device of the run on the Rust engine, the older SSH field has nothing to say about the sidecar", (await legacy.locator('[data-hint="legacy-ssh-switch"]').count()) === 0);
     await collect.getByRole("button", { name: "Preview plan" }).click();
     await settle(page);
     input = await lastStart();
@@ -474,7 +506,7 @@ await openDiscover();
 check("opened again, the session engine for the run is back to as in Settings", (await page.locator('[data-field="run-session-engine"]').inputValue().catch(() => "")) === "settings");
 await st(() => { localStorage.removeItem("harness.switch"); localStorage.removeItem("harness.jumpLogin"); });
 await openDiscover();
-check("with the switch off again and no OS on the Rust engine, no run engine and no older SSH field", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
+check("with the switch off again and no OS on the Rust engine, no run engine; the older SSH field stays", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 1);
 check("and no jump server", (await page.locator('[data-region="jump-server"]').count()) === 0);
 await st(() => localStorage.removeItem("harness.catalogEngines"));
 

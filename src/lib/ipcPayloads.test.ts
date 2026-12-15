@@ -51,7 +51,7 @@ const payloads: Record<string, unknown> = {
     runId: 'col-1', credentialId: 'cred-ssh', port: 22, path: 0, ...extra,
     request: { from: '192.0.2.50', to: '203.0.113.50', vrf: 'default', protocol: 'tcp', port: 443, sourcePort: 50000, downDevices: [], downLinks: [{ device: 'ACC1', interface: 'Gi1/0/50', ...extra }], traceroute: null, noReverse: true, ...extra },
   }),
-  collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], legacySshHosts: ['192.0.2.12'], bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], sessionShadow: true, sessionEngineOverride: 'rust', secondFactor: true, atOnce: 8, perHostTimeoutSecs: 300, retries: 1, jumpServer: { host: '192.0.2.5', port: 2222, credentialId: 'cred-ssh-jump', reach: '198.51.100.0/24', ...extra }, ...extra }),
+  collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], legacySshHosts: ['192.0.2.12'], forbidOlderSsh: true, bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], sessionShadow: true, sessionEngineOverride: 'rust', secondFactor: true, atOnce: 8, perHostTimeoutSecs: 300, retries: 1, jumpServer: { host: '192.0.2.5', port: 2222, credentialId: 'cred-ssh-jump', reach: '198.51.100.0/24', ...extra }, ...extra }),
   save_credential: saveCredential({ id: 'cred-ssh', label: 'Read-only', kind: 'ssh', username: 'reader', secret: 'not-a-real-password', secondSecret: 'not-a-real-enable', detail: '', forWorkspace: false, ...extra }),
   check: backupCheck({ id: 'check-1', name: 'NTP synchronised', command: 'show ntp status', expect: 'contains', pattern: 'synchronized', ignoreCase: true, block: 'line vty', severity: 'critical', roles: ['router'], ...extra }),
   baseline_input: baselineInput({ id: 'baseline-1', name: 'Access switches', groupKind: 'role', groupValue: 'access', ignore: ['^snmp-server location '], text: 'hostname {{host}}\nntp server 192.0.2.123\n', ...extra }),
@@ -99,6 +99,14 @@ describe('what the backend is sent', () => {
   it('sends the saved-login rules with a collection, ids only', () => {
     const out = collectionInput({ projectId: 'project-1', targets: '192.0.2.1', bindings: [{ scope: 'vendor', value: 'fabrikam', credentialId: 'cred-ssh-vendor', password: 'not-sent' }] }) as { bindings: unknown[] };
     expect(out.bindings).toEqual([{ scope: 'vendor', value: 'fabrikam', credentialId: 'cred-ssh-vendor' }]);
+  });
+
+  // The tick that forbids a second connection with the older SSH
+  // algorithms was not among the fields sent, so a run could not be told.
+  it('sends the tick that forbids the older SSH algorithms for devices not named', () => {
+    const out = collectionInput({ projectId: 'project-1', targets: '192.0.2.1', legacySshHosts: ['192.0.2.12'], forbidOlderSsh: true }) as { legacySshHosts: string[]; forbidOlderSsh: boolean };
+    expect(out.forbidOlderSsh).toBe(true);
+    expect(out.legacySshHosts).toEqual(['192.0.2.12']);
   });
 
   // A jump server travels as its address, its reach and its own saved

@@ -31,6 +31,7 @@ import { RunTimeline } from './RunTimeline';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { useSessionEngineSwitch } from '../lib/sessionEngineSwitch';
+import { olderSshForRun, type OlderSshChoice } from '../lib/olderSsh';
 import { SavedCredentialSelect } from './CredentialPicker';
 import { LastResortLinks } from './LastResortLinks';
 
@@ -38,10 +39,15 @@ import { LastResortLinks } from './LastResortLinks';
 const PLATFORMS = ['cisco_ios', 'cisco_nxos', 'cisco_iosxr', 'arista_eos', 'juniper_junos', 'fortios', 'panos', 'aoscx', 'aoss', 'cisco_asa', 'cisco_wlc_aireos', 'hosts', 'esxi', 'windows'];
 const ROLES = ['switch', 'router', 'firewall', 'wlc', 'host'];
 
+/** Nothing named and nothing forbidden: the form used by itself. */
+const NO_OLDER_SSH: OlderSshChoice = { addresses: '', forbidOthers: false };
+
 /** `sessionEngineOverride`: the session engine for this run that Discover's
  *  Advanced step offers, sent with this form's runs too, so one choice
- *  governs both. */
-export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverride?: 'rust' | 'sidecar' } = {}) {
+ *  governs both. `olderSsh`: the Discover form's addresses offered the
+ *  older SSH algorithms at once and its tick that forbids them for every
+ *  other device, which hold for this form's runs as well. */
+export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH }: { sessionEngineOverride?: 'rust' | 'sidecar'; olderSsh?: OlderSshChoice } = {}) {
   const meta = useStore((s) => s.meta);
   const [targets, setTargets] = useState('');
   const [port, setPort] = useState(22);
@@ -185,7 +191,7 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
   const start = (planOnly: boolean) => {
     if (!meta) { setProblem(t('collect.needProject')); return; }
     if (!credentialId && !username.trim()) { setProblem(t('collect.needLogin')); return; }
-    const form: CollectionInput = { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined };
+    const form: CollectionInput = { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined, ...olderSshForRun(olderSsh, againScope?.scope) };
     // Collecting again: what the form cannot show (how far to follow, the
     // subnets, the saved-login rules) comes from the earlier run's scope.
     const input = againScope ? { ...againScope.scope, ...form } : form;
@@ -224,7 +230,7 @@ export function CollectionPanel({ sessionEngineOverride }: { sessionEngineOverri
     }
     setAgainScope(null);
     setAgainNote(null);
-    launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
+    launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), ...olderSshForRun(olderSsh, s), sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
   };
 
   /** The public ranges the scope waiting for Start collection would let the run into. */

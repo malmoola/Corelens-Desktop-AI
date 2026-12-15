@@ -36,6 +36,7 @@
   "legacySshHosts": [
     "192.0.2.12"
   ],
+  "forbidOlderSsh": true,
   "sessionShadow": true,
   "sessionEngineOverride": "rust",
   "secondFactor": true,

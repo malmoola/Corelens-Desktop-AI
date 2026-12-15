@@ -43,6 +43,7 @@ import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
 import { isPublicRange } from '../lib/subnetReach';
+import { forbidOlderSshFromSetting, forbidOlderSshToSetting, olderSshForRun } from '../lib/olderSsh';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
 import { buildTopology } from '../lib/topology';
@@ -314,15 +315,16 @@ export function CrawlPanel({
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
-  // The devices offered the older SSH algorithms at the first connection,
-  // by address. Only the Rust session engine reads the list, so the field
-  // is offered wherever an OS is or can be on it: an OS on it as the
-  // backend has each OS now (its catalog's engine, which is the Rust one
-  // for every OS as shipped, or Settings' choice), or the switch that
-  // lets this run choose its own engine. Which OS is on which engine is
-  // read again when the run starts, so the list is sent whenever the
-  // field is offered; the sidecar ignores it.
+  // The older SSH algorithms, which both session engines treat alike: a
+  // device that agrees on none of the newer ones is connected to once
+  // more with the older ones offered after them. The addresses named here
+  // are offered them at the first connection, and the tick forbids the
+  // second connection for every device not named. Offered with the
+  // collector, whichever engine carries a session; the classic crawler
+  // reads neither.
   const [legacySsh, setLegacySsh] = useState('');
+  const [forbidOlderSsh, setForbidOlderSsh] = useState(false);
+  const olderSsh = useMemo(() => ({ addresses: legacySsh, forbidOthers: forbidOlderSsh }), [legacySsh, forbidOlderSsh]);
   const engineSwitch = useSessionEngineSwitchState();
   const enginesOn = engineSwitch.on;
   const engines = useEnginesInUse(enginesOn);
@@ -334,7 +336,7 @@ export function CrawlPanel({
   // Whether every session of this run goes through the Rust engine: the
   // run's own engine where one is chosen, otherwise each OS's.
   const everyRust = sessionEngineOverride === 'rust' || (sessionEngineOverride !== 'sidecar' && engines.everyRust);
-  const legacyOffered = collectorChosen && (engines.anyRust || enginesOn);
+  const legacyOffered = collectorChosen;
   // A jump server the devices are reached through, by an SSH tunnel it
   // opens. A run is refused one unless the switch that lets the Rust
   // session engine be chosen is on, so it is offered only then. Its login
@@ -423,6 +425,7 @@ export function CrawlPanel({
         if (keptTransport) setTransport(keptTransport);
         if (st.scanHopThrough) setHopThrough(st.scanHopThrough === 'true');
         if (st.scanSecondFactor) setSecondFactor(st.scanSecondFactor === 'true');
+        if (forbidOlderSshFromSetting(st.scanForbidOlderSsh)) setForbidOlderSsh(true);
 
         if (st.scanSnmpRows) {
           const restored = restoreSnmpRows(st.scanSnmpRows);
@@ -459,9 +462,10 @@ export function CrawlPanel({
       ['scanTransport', transport === 'ssh' ? null : transport],
       ['scanHopThrough', hopThrough ? 'true' : null],
       ['scanSecondFactor', secondFactor ? 'true' : null],
+      ['scanForbidOlderSsh', forbidOlderSshToSetting(forbidOlderSsh)],
     ];
     for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
-  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor]);
+  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh]);
 
   // Whether the form could start a run, for the first-crawl tour: the
   // same two conditions the Discover button is enabled on.
@@ -565,7 +569,9 @@ export function CrawlPanel({
             loginClasses,
             transport,
             hopThrough,
-            legacySshHosts: legacyOffered ? legacySsh.split(/[\s,]+/).filter(Boolean) : undefined,
+            // The addresses offered the older SSH algorithms at once, and
+            // whether any other device may be connected to again with them.
+            ...olderSshForRun(olderSsh),
             sessionEngineOverride,
             apiCredentialId: apiCredentialId || undefined,
             snmpCredentialId: snmpSaved || undefined,
@@ -1075,7 +1081,12 @@ export function CrawlPanel({
             onChange={(e) => setLegacySsh(e.target.value)}
           />
           <span className="cv-help">{t('discover.legacySshHelp')}</span>
-          {!everyRust && <span className="cv-help" data-hint="legacy-ssh-switch">{t('discover.legacySshSwitchHint')}</span>}
+        </label>
+      )}
+      {legacyOffered && (
+        <label className="cv-check" data-region="forbid-older-ssh" title={t('discover.forbidOlderSshTitle')}>
+          <input type="checkbox" checked={forbidOlderSsh} disabled={running} onChange={(e) => setForbidOlderSsh(e.target.checked)} />
+          {t('discover.forbidOlderSsh')}
         </label>
       )}
 
@@ -1529,7 +1540,7 @@ export function CrawlPanel({
         </div>
         <p className="cv-engine-uses-foot">{t('discover.uses.why')}</p>
       </div>
-        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} />}
+        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} olderSsh={olderSsh} />}
       </details>
 
 <div className="cv-discover-run">

@@ -2398,15 +2398,22 @@ otherwise.
   the Corelens collector, and the Collect form under it) and is never kept;
   with the Rust engine, the first identification of each device goes
   through it too.
-- With the Corelens collector chosen, the Discover form offers **Older
-  SSH algorithms for these devices only** whenever a kind of device is on
-  the Rust session engine, which every kind is by default; the switch does
-  not have to be on. A device that agrees on none of the newer SSH
-  algorithms is connected to again with the older ones, and its log says
-  so. An address named in the field is offered the older ones at once,
-  which saves that first refused connection. Only the Rust session engine
-  reads the list; it changes nothing for a kind of device on the Python
-  collector.
+- With the Corelens collector chosen, the Discover form offers **Offer the
+  older SSH algorithms at once to these devices**, whichever engine carries
+  a session; the switch does not have to be on. Both engines treat the
+  older algorithms (SHA-1 key exchange, CBC ciphers, SHA-1 MACs) alike:
+  every device is offered the newer ones first, and one that agrees on none
+  of them is connected to once more with the older ones offered after
+  them. Its log says so, and names what the device offers and what was
+  agreed. An address named in the field is offered the older ones on its
+  first connection, which saves that refused connection. Tick **Never
+  connect a second time with the older SSH algorithms** under it and a
+  device that is not named is left at the refusal: it is listed as not
+  reached and its log says why. The tick is off by default and is
+  remembered with the rest of the scan. Both hold for the Collect form
+  under Advanced as well. The classic crawler reads neither: it offers
+  every device the older algorithms after the newer ones on its first
+  connection.
 - **Compare period** lists, per kind of device, the runs that compared the
   two engines. It stays readable, with **Export** and **Clear**, whether the
   switch is on or off.
