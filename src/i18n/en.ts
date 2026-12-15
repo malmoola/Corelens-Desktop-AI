@@ -4359,6 +4359,7 @@ export const en = {
   'pageRestart.shells': { one: '{count} terminal session', other: '{count} terminal sessions' },
   'pageRestart.failed': 'The page stopped and was started again, and the project that was open could not be opened again: {why}',
   'pageRestart.opening': 'Opening the project again…',
+  'pageRestart.notAgain': 'The page stopped again soon after the project was opened again, so it was not opened again this time. Open it from the list when you are ready; the work that was not saved is offered back when you do.',
   'textReport.crashTitle': 'Crash report',
   'textReport.problemTitle': 'Problem report',
   'textReport.problemLead': 'The version, edition and system, the names of this computer’s settings without their values, the last lines of the log and the newest crash reports.',

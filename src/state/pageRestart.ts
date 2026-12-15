@@ -53,6 +53,33 @@ function within<T>(asked: Promise<T>, ms: number, otherwise: T): Promise<T> {
   });
 }
 
+/** How long after a project was opened again a page that goes once more
+ *  is left on the start screen. */
+export const AGAIN_MS = 60_000;
+const LAST_REOPEN = 'corelens.pageRestart.lastReopen';
+
+/** Whether this project was opened again by a page that started less than
+ *  `AGAIN_MS` ago and then ended without leaving; records this reopening
+ *  otherwise. Kept in the window's storage, which a page that starts again
+ *  finds as the last one left it. */
+function reopenedLately(id: string): boolean {
+  try {
+    const last = JSON.parse(localStorage.getItem(LAST_REOPEN) ?? 'null') as { id?: string; at?: number } | null;
+    const now = Date.now();
+    if (last?.id === id && typeof last.at === 'number' && now - last.at >= 0 && now - last.at < AGAIN_MS) {
+      localStorage.removeItem(LAST_REOPEN);
+      return true;
+    }
+    localStorage.setItem(LAST_REOPEN, JSON.stringify({ id, at: now }));
+    // A page left on purpose (reloaded, closed) says so as it goes; one
+    // whose process ended says nothing, and only that one is held back.
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', () => localStorage.removeItem(LAST_REOPEN), { once: true });
+  } catch {
+    // No storage: nothing to go by, and the project is opened again.
+  }
+  return false;
+}
+
 /** What was stopped with the page that went. */
 export interface StoppedWithThePage {
   monitoring: boolean;
@@ -87,6 +114,15 @@ export function restartMessage(stopped: StoppedWithThePage, unsaved: boolean): s
 export async function reopenAfterRestart(found?: () => void): Promise<boolean> {
   const id = await within(projectOpenInBackend(), ANSWER_MS, null).catch(() => null);
   if (!id) return false;
+  // A page that went again within a minute of opening it is not sent back
+  // into it: a project whose drawing ends the page would otherwise keep the
+  // window starting over. It stays on the start screen, from where the
+  // project can be opened by hand.
+  if (reopenedLately(id)) {
+    await setCurrentProject(null).catch(() => undefined);
+    useStore.getState().setStatusMessage(t('pageRestart.notAgain'));
+    return false;
+  }
   found?.();
   const store = useStore.getState;
   try {

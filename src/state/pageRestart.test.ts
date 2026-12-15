@@ -10,6 +10,21 @@ vi.mock('../lib/ipc', async (original) => ({
   setCurrentProject: vi.fn(async () => undefined),
 }));
 
+/** The window's storage, which this test environment does not have. */
+if (typeof globalThis.localStorage === 'undefined') {
+  const kept = new Map<string, string>();
+  globalThis.localStorage = {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+    clear: () => kept.clear(),
+    key: (i: number) => [...kept.keys()][i] ?? null,
+    get length() {
+      return kept.size;
+    },
+  } as Storage;
+}
+
 import { ipc, projectOpenInBackend, setCurrentProject, type JobSnapshot } from '../lib/ipc';
 import { ANSWER_MS, reopenAfterRestart, restartMessage } from './pageRestart';
 import { useStore } from './store';
@@ -52,6 +67,7 @@ afterEach(() => {
   vi.mocked(projectOpenInBackend).mockReset();
   vi.mocked(setCurrentProject).mockClear();
   useStore.setState({ ...real, meta: null, recovery: null, statusMessage: null });
+  localStorage.clear();
 });
 
 describe('the status line of a project opened again', () => {
@@ -171,5 +187,22 @@ describe('a page that starts', () => {
     expect(await reopenAfterRestart()).toBe(false);
     expect(vi.mocked(setCurrentProject)).toHaveBeenCalledWith(null);
     expect(useStore.getState().statusMessage).toMatch(/could not be opened again: the database is locked/);
+  });
+});
+
+describe('a page that starts again soon after it reopened a project', () => {
+  it('does not open that project a second time, so a project whose drawing ends the page cannot keep it starting over', async () => {
+    localStorage.clear();
+    const calls = backend({ project: 'p-restart' });
+    opens(calls);
+    expect(await reopenAfterRestart()).toBe(true);
+    useStore.setState({ meta: null });
+    const again = backend({ project: 'p-restart' });
+    opens(again);
+    expect(await reopenAfterRestart()).toBe(false);
+    expect(again).not.toContain('openProject p-restart');
+    expect(setCurrentProject).toHaveBeenCalledWith(null);
+    expect(useStore.getState().statusMessage).toMatch(/not opened again/);
+    localStorage.clear();
   });
 });
