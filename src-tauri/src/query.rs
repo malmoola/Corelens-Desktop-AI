@@ -53,11 +53,13 @@ fn run_of(
     }
 }
 
-/// The run's links, between devices by name.
+/// The run's cables, between devices by name: what a question compares
+/// the two ends of. The way out is none of them; its far end is a
+/// provider's address, with no port and nothing collected to compare.
 fn links_of(conn: &Connection, run: &str) -> Result<Vec<TopoLink>, String> {
-    let mut st = conn.prepare("SELECT a_dev, COALESCE(a_if, ''), b_dev, COALESCE(b_if, '') FROM d_link WHERE run_id = ?1 ORDER BY a_dev, a_if, b_dev, b_if").map_err(|e| e.to_string())?;
+    let mut st = conn.prepare("SELECT a_dev, COALESCE(a_if, ''), b_dev, COALESCE(b_if, '') FROM d_link WHERE run_id = ?1 AND kind != ?2 ORDER BY a_dev, a_if, b_dev, b_if").map_err(|e| e.to_string())?;
     let rows = st
-        .query_map(params![run], |r| {
+        .query_map(params![run, crate::cite::WAY_OUT_KIND], |r| {
             Ok(TopoLink {
                 a: r.get(0)?,
                 a_port: r.get(1)?,
@@ -340,6 +342,36 @@ mod tests {
     fn json_of(out: &corelens_mcp::Outcome) -> Value {
         assert!(!out.is_error, "{}", out.text);
         serde_json::from_str(&out.text).unwrap_or_else(|e| panic!("{e}: {}", out.text))
+    }
+
+    /// The links a question is asked of are cables, each with a device
+    /// at both ends to compare. The way out has a provider's address at
+    /// its far end and is none of them.
+    #[test]
+    fn the_way_out_is_not_among_the_cables_a_question_is_asked_of() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        cdb::open_run(&c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        for (far, far_port, kind) in [
+            ("SW-B", Some("Gi1/0/2"), "cdp"),
+            ("203.0.113.1", None, "default_route"),
+        ] {
+            c.execute(
+                "INSERT INTO d_link (run_id, a_dev, a_if, b_dev, b_if, kind, confidence, both_directions) VALUES ('col-1', 'SW-A', 'Gi1/0/1', ?1, ?2, ?3, 1.0, 0)",
+                params![far, far_port, kind],
+            )
+            .unwrap();
+        }
+        let links = links_of(&c, "col-1").unwrap();
+        assert_eq!(links.len(), 1, "{}", links.len());
+        assert_eq!(
+            (
+                links[0].a.as_str(),
+                links[0].b.as_str(),
+                links[0].b_port.as_str()
+            ),
+            ("SW-A", "SW-B", "Gi1/0/2")
+        );
     }
 
     /// Asked through the chat, a host's MAC is answered with the rows of
