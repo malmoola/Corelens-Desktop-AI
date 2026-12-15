@@ -76,7 +76,16 @@ pub fn build(devices: &[DeviceIn]) -> Graph {
 /// Build the graph for one run's devices, with what the user added: links
 /// read from descriptions only where nothing else cabled the ports, links
 /// entered by hand over whatever discovery drew.
+///
+/// The graph does not depend on the order the devices are given in: they
+/// are read in the order of their ids, so which of two devices that report
+/// one cable is its first end, the order of a link's evidence, and which
+/// of two rows that disagree is believed are the same for the same run
+/// however it is listed.
 pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
+    let mut ordered: Vec<&DeviceIn> = devices.iter().collect();
+    ordered.sort_by(|a, b| (&a.device_id, &a.host).cmp(&(&b.device_id, &b.host)));
+    let devices = &ordered[..];
     let mut graph = Graph::default();
     let mut ids = identity::Identities::default();
     identity::collected_nodes(devices, &mut graph, &mut ids);

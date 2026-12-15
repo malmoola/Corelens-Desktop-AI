@@ -54,7 +54,7 @@ fn nameif_port(d: &DeviceIn, name: &str) -> Option<String> {
 /// How many distinct MACs make a crowd rather than a device.
 pub const CROWD: usize = 3;
 
-pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     // Ports that already carry a CDP/LLDP link: their MACs are the far side's world.
     let mut linked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut has_link: BTreeSet<String> = BTreeSet::new();
@@ -189,6 +189,51 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
             }
         }
     }
+    // A port that leads to a collected router or firewall whose own
+    // forwarding table was not read (it has none, or bridges nothing): what
+    // is learned only there is on that box's side of the cable, at the
+    // interface its ARP table has the MAC on.
+    // router node → MAC → the interface its ARP table names.
+    let mut arp_of_router: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for d in devices {
+        if !matches!(d.role.as_deref(), Some("firewall") | Some("router"))
+            || !d.rows("mac_table").is_empty()
+        {
+            continue;
+        }
+        let Some(node) = ids.of_device.get(&d.device_id).cloned() else {
+            continue;
+        };
+        let arp = arp_of_router.entry(node).or_default();
+        for r in d.rows("arp") {
+            if let (Some(m), Some(i)) = (r.get("mac").and_then(mac), r.get("interface")) {
+                arp.entry(m).or_insert_with(|| i.to_string());
+            }
+        }
+    }
+    let mut towards_router: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for l in &graph.links {
+        for (me, far) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            if !arp_of_router.contains_key(&far.node) {
+                continue;
+            }
+            let mine = me.port.iter().cloned().chain(l.bundle.iter().flat_map(|b| {
+                b.members.iter().map(|(x, y)| {
+                    if me.node == l.a.node {
+                        x.clone()
+                    } else {
+                        y.clone()
+                    }
+                })
+            }));
+            for p in mine {
+                towards_router
+                    .entry((me.node.clone(), key(&p)))
+                    .or_default()
+                    .insert(far.node.clone());
+            }
+        }
+    }
     let mut behind: BTreeMap<(String, String), BTreeMap<String, Seen>> = BTreeMap::new();
     // Where a MAC was learned on a port that leads to another switch, and
     // its VLAN there.
@@ -200,10 +245,10 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
         };
         let own: BTreeSet<String> = graph.node(&sw).map(|n| n.macs.clone()).unwrap_or_default();
         for r in d.rows("mac_table") {
-            let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.get("interface")) else {
+            let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.first("interface")) else {
                 continue;
             };
-            let port = port.split([',', ' ']).next().unwrap_or(port);
+            let port = port.as_str();
             // A MAC shared by design (a virtual router's, a cluster's, a vPC
             // domain's) is whichever box is active: it names no host.
             if not_a_cable(port) || own.contains(&m) || crate::identity::never_identifies(&m) {
@@ -494,9 +539,10 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
     }
     // A MAC learned only where one switch leads to another. Where one of
     // those ports leads to a neighbour nobody collected, it is behind that
-    // neighbour (the farthest of them), on a port nobody read; otherwise the
-    // switch it hangs off did not report it, and the way there is not where
-    // it is.
+    // neighbour (the farthest of them), on a port nobody read. Where one
+    // leads to a collected router or firewall that has the MAC in its ARP
+    // table, it is on that box's interface. Otherwise the switch it hangs
+    // off did not report it, and the way there is not where it is.
     for (m, seen_on) in transit {
         if place.contains_key(&m) || ids.by_mac(&m).is_some() {
             continue;
@@ -519,11 +565,37 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                     randomized,
                 });
             }
-            None => graph.unplaced.push(Unplaced {
-                ip: ip_of.get(&m).cloned(),
-                mac: m,
-                seen_on,
-            }),
+            None => {
+                // The same answer whichever switch's table was read first.
+                let routed = seen_on
+                    .iter()
+                    .filter_map(|(sw, p)| towards_router.get(&(sw.clone(), key(p))))
+                    .flatten()
+                    .filter_map(|router| {
+                        let iface = arp_of_router.get(router)?.get(&m)?;
+                        Some((router.clone(), iface.clone()))
+                    })
+                    .min();
+                match routed {
+                    Some((router, iface)) => {
+                        let randomized = locally_administered(&m);
+                        let vlan = transit_vlan.get(&m).cloned().flatten();
+                        graph.endpoints.push(Endpoint {
+                            switch: router,
+                            port: iface,
+                            ip: ip_of.get(&m).cloned(),
+                            mac: m,
+                            vlan,
+                            randomized,
+                        });
+                    }
+                    None => graph.unplaced.push(Unplaced {
+                        ip: ip_of.get(&m).cloned(),
+                        mac: m,
+                        seen_on,
+                    }),
+                }
+            }
         }
     }
     wireless_clients(devices, graph, ids, &ip_of);
@@ -531,15 +603,26 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
 }
 
 /// A neighbour that ends the network rather than carrying it on: a
-/// hypervisor, a phone, a host. A switch, router or access point is not.
+/// hypervisor, a phone, a host. A switch, router or access point is not,
+/// whatever it calls itself: an access point that tells CDP it is a
+/// `Switch Host` still has its clients behind it.
 fn is_end_system(n: &Node) -> bool {
     let p = n.platform.as_deref().unwrap_or("").to_ascii_lowercase();
     if is_hypervisor_platform(&p) {
         return true;
     }
+    if matches!(
+        n.role.as_deref(),
+        Some("ap" | "switch" | "access_switch" | "l3_switch" | "router" | "firewall" | "wlc")
+    ) {
+        return false;
+    }
+    // CDP prints its capabilities as words with spaces between, and the
+    // row keeps them as one item: each word is a capability.
     let caps: Vec<String> = n
         .capabilities
         .iter()
+        .flat_map(|c| c.split_whitespace())
         .map(|c| c.to_ascii_lowercase())
         .collect();
     !caps.is_empty()
@@ -582,7 +665,7 @@ pub fn locally_administered(m: &str) -> bool {
 /// Each node's distance over the links from the spanning-tree root —
 /// the switch whose own MAC the rows name as root — or, where no row names
 /// one, from the collected routers and firewalls.
-fn depths(devices: &[DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<String, usize> {
+fn depths(devices: &[&DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<String, usize> {
     let mut roots: BTreeSet<String> = BTreeSet::new();
     for d in devices {
         for r in d.rows("stp") {
@@ -631,7 +714,7 @@ fn depths(devices: &[DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<Str
 /// associated with. A wired placement of the same MAC is where the
 /// controller's uplink learned it, not where the client is, and gives way.
 fn wireless_clients(
-    devices: &[DeviceIn],
+    devices: &[&DeviceIn],
     graph: &mut Graph,
     ids: &Identities,
     ip_of: &BTreeMap<String, String>,
@@ -677,8 +760,10 @@ fn wireless_clients(
 /// the hosts of a Wi-Fi or IoT network behind a FortiGate — hangs off the
 /// interface the router knows it on. A host a switch placed on a port of
 /// its own or behind a neighbour stays there, one a switch learned only in
-/// transit is unplaced, and a known box is not an endpoint.
-fn behind_routers(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+/// transit is unplaced, and a known box is not an endpoint. Nor is a
+/// gateway: a virtual router's MAC is whichever router is active, and the
+/// next hop of one of the box's own routes is the router it sends to.
+fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut placed: BTreeSet<String> = graph
         .endpoints
         .iter()
@@ -692,13 +777,22 @@ fn behind_routers(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
         let Some(node) = ids.of_device.get(&d.device_id).cloned() else {
             continue;
         };
+        let next_hops: BTreeSet<String> = graph
+            .node(&node)
+            .into_iter()
+            .flat_map(|n| n.routes.iter())
+            .flat_map(|r| r.next_hops.iter().cloned())
+            .collect();
         for r in d.rows("arp") {
             let (Some(m), Some(iface)) = (r.get("mac").and_then(mac), r.get("interface")) else {
                 continue;
             };
             // A box the graph knows by MAC or by this address is not an endpoint.
             if ids.by_mac(&m).is_some()
-                || r.get("ip").is_some_and(|ip| ids.by_ip(ip.trim()).is_some())
+                || crate::identity::never_identifies(&m)
+                || r.get("ip").is_some_and(|ip| {
+                    ids.by_ip(ip.trim()).is_some() || next_hops.contains(ip.trim())
+                })
                 || !placed.insert(m.clone())
             {
                 continue;

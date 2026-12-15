@@ -28,6 +28,12 @@ impl Row {
     pub fn list(&self, column: &str) -> Vec<String> {
         self.get(column).map(split_list).unwrap_or_default()
     }
+    /// The first item of a column that may hold a list: a port a table
+    /// names with others beside it, whole where its name has a space in it
+    /// (`Port 3`).
+    pub fn first(&self, column: &str) -> Option<String> {
+        self.list(column).into_iter().next()
+    }
 }
 
 /// A joined list's items. Commas separate; a bare space separates only
@@ -346,5 +352,21 @@ mod tests {
             vec!["ge-0/0/0.0", "ge-0/0/1.0"]
         );
         assert!(row("  ").list("x").is_empty());
+    }
+
+    /// A port named with a space is one port, and the first of several
+    /// ports is the first whole name.
+    #[test]
+    fn the_first_item_of_a_list_is_a_whole_name() {
+        assert_eq!(row("Port 3").first("x").as_deref(), Some("Port 3"));
+        assert_eq!(
+            row("Gi1/0/1 Gi1/0/2").first("x").as_deref(),
+            Some("Gi1/0/1")
+        );
+        assert_eq!(
+            row("Gi1/0/1,Gi1/0/2").first("x").as_deref(),
+            Some("Gi1/0/1")
+        );
+        assert_eq!(row(" ").first("x"), None);
     }
 }

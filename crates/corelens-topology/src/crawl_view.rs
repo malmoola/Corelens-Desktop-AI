@@ -194,7 +194,9 @@ fn neighbor_record(
             .collect(),
         local_interface: local,
         remote_interface: remote,
-        platform: other.platform.clone().or_else(|| other.model.clone()),
+        // The model where one is known: a placeholder's platform is its
+        // whole system description, version text and all.
+        platform: other.model.clone().or_else(|| other.platform.clone()),
         capabilities: other.capabilities.clone(),
         version: other.version.clone(),
         class: class_of(other),
@@ -205,6 +207,18 @@ fn neighbor_record(
         address_source: from_arp.then(|| "arp".to_string()),
         vendor: None,
     }
+}
+
+/// Which way is out: the next hop of the global table's IPv4 default route,
+/// of several the one with the lowest administrative distance and then the
+/// lowest metric, and of its next hops the first, as a crawl reads it. A
+/// default route out of an interface with no next hop says no address.
+fn default_next_hop(node: &Node) -> Option<String> {
+    node.routes
+        .iter()
+        .filter(|r| r.vrf.is_none() && r.prefix == "0.0.0.0/0" && !r.next_hops.is_empty())
+        .min_by_key(|r| (r.ad.unwrap_or(u32::MAX), r.metric.unwrap_or(u32::MAX)))
+        .and_then(|r| r.next_hops.first().cloned())
 }
 
 /// The routing table in the crawl's form; VRF tables apart, as the crawl keeps them.
@@ -539,7 +553,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             },
             attached,
             port_channels,
-            default_next_hop: None,
+            default_next_hop: default_next_hop(node),
             stack: if opts.collapse_stacks {
                 stack_of(node)
             } else {

@@ -6,8 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::filters::{dialects, usable_address};
-use crate::identity::{name_key, serial_in_name, Identities};
+use crate::filters::dialects;
+use crate::identity::{
+    name_key, never_identifies, reached_on, serial_in_name, shown_name, stand_in_name, told_by,
+    Heard, Identities, Told, UNNAMED,
+};
 use crate::ifname::{canonical, canonical_in, key, mac, parse, port_id, Dialect, PortId};
 use crate::model::*;
 
@@ -72,7 +75,7 @@ fn ifindex_of(r: &Row) -> Option<u32> {
 }
 
 /// node id → its ports' aliases, from each collected device's interface table.
-fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
+fn aliases_of(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
     let mut out: BTreeMap<String, Aliases> = BTreeMap::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else {
@@ -149,13 +152,29 @@ fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliase
 pub(crate) struct Ports(BTreeMap<String, Aliases>);
 
 impl Ports {
-    pub(crate) fn of(devices: &[DeviceIn], ids: &Identities) -> Ports {
+    pub(crate) fn of(devices: &[&DeviceIn], ids: &Identities) -> Ports {
         Ports(aliases_of(devices, ids))
     }
     /// The node's port that `name` spells, in its own long form; `None`
     /// when the node has no such port or no interface table.
     pub(crate) fn find(&self, node: &str, name: &str) -> Option<String> {
         self.0.get(node).and_then(|a| a.named(name))
+    }
+    /// The node's one port that carries this description.
+    pub(crate) fn described(&self, node: &str, descr: &str) -> Option<String> {
+        self.0.get(node).and_then(|a| a.described(descr))
+    }
+    /// Whether the node's interfaces were read.
+    pub(crate) fn known(&self, node: &str) -> bool {
+        self.0.get(node).is_some_and(|a| !a.by_key.is_empty())
+    }
+    /// A port as one of the node's own tables prints it, in the name its
+    /// interface table has for it: a forwarding table's `XGE1/0/49` is the
+    /// `Ten-GigabitEthernet1/0/49` a neighbour was heard on. A name that
+    /// is none of the node's ports is kept, in its long form.
+    pub(crate) fn spelled(&self, node: &str, name: &str) -> String {
+        self.find_or_take(node, name)
+            .unwrap_or_else(|| canonical(name))
     }
     /// The node's port `name` spells; where its interfaces were not read,
     /// the name as its OS writes it in full.
@@ -178,7 +197,7 @@ fn lacp_number(s: &str) -> Option<u32> {
 }
 
 /// LACP system ID → the collected node that reports it as its own.
-fn lacp_owners(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, String> {
+fn lacp_owners(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else {
@@ -266,15 +285,18 @@ struct Claim {
     evidence: Evidence,
 }
 
-pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     let aliases = aliases_of(devices, ids);
     let dialect = dialects(devices, ids);
     let lacp = lacp_owners(devices, ids);
+    let heard = Heard::gather(devices);
     let mut claims: Vec<Claim> = Vec::new();
     let mut findings: Vec<Finding> = Vec::new();
     let mut heard_self: BTreeSet<(String, String)> = BTreeSet::new();
     let mut mac_named: BTreeSet<String> = BTreeSet::new();
-    let reached: BTreeSet<&str> = devices.iter().map(|d| d.host.trim()).collect();
+    // (placeholder, its own port's MAC), as LLDP port IDs gave them.
+    let mut port_macs: BTreeSet<(String, String)> = BTreeSet::new();
+    let reached = reached_on(devices);
     for d in devices {
         let Some(from) = ids.of_device.get(&d.device_id).cloned() else {
             continue;
@@ -292,16 +314,12 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
             // A system name that is a MAC (lldpd with no host name) names a
             // box only through that MAC, never as a name.
             let name_mac = r.get("rem_sysname").and_then(mac);
-            let name = r.get("rem_sysname").filter(|_| name_mac.is_none());
+            // What the row says of its far end, and what it leaves out as
+            // the other rows about that box give it.
+            let own = told_by(r, &reached);
+            let told = heard.complete(own.clone());
+            let name = told.name.as_deref();
             let serial = name.and_then(serial_in_name);
-            // 0.0.0.0, the loopback or a link-local address names nobody,
-            // unless a collection reached a device on it; the first address
-            // in the list that can name one is taken.
-            let ip = r.get("rem_mgmt_ip").and_then(|s| {
-                s.split([',', ' ']).map(str::trim).find_map(|a| {
-                    usable_address(a).or_else(|| reached.contains(a).then(|| a.to_string()))
-                })
-            });
             let chassis = r.get("rem_chassis_id");
             let proto = r.get("proto").unwrap_or("lldp");
             // An LACP partner is a system ID and a port number: the switch
@@ -338,14 +356,22 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                 continue;
             }
             let found = ids
-                .find(chassis, ip.as_deref(), name, serial.as_deref())
+                .find(
+                    told.chassis.as_deref(),
+                    told.ip.as_deref(),
+                    name,
+                    serial.as_deref(),
+                )
                 .or_else(|| {
                     name_mac
                         .as_deref()
                         .and_then(|m| ids.find(Some(m), None, None, None))
                 });
             let to = match found {
-                Some(t) => t,
+                Some(t) => {
+                    learn(graph, ids, &heard, &t, r, &told);
+                    t
+                }
                 None if name_mac.is_some() => {
                     let m = r.get("rem_sysname").unwrap_or("");
                     if mac_named.insert(name_mac.clone().unwrap_or_default()) {
@@ -357,7 +383,7 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                     }
                     continue;
                 }
-                None => placeholder(graph, ids, r, name, chassis, ip.as_deref(), serial),
+                None => placeholder(graph, ids, r, &told, serial),
             };
             if to == from {
                 // A box that hears itself: two of its own ports cabled
@@ -374,6 +400,10 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                     });
                 }
                 continue;
+            }
+            // The far port's own MAC is the far box's, never a host behind it.
+            if let PortId::Mac(m) = port_id(r.get("rem_port_id").unwrap_or("")) {
+                port_macs.insert((to.clone(), m));
             }
             let far_dialect = dialect.get(&to).copied().unwrap_or_else(|| {
                 r.get("rem_platform")
@@ -406,10 +436,20 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                         r.get("rem_sysname").unwrap_or("a neighbour"),
                         local,
                         r.get("rem_port_id").unwrap_or("an unnamed port"),
-                        ip.as_deref().map(|i| format!(" ({i})")).unwrap_or_default()
+                        own.ip
+                            .as_deref()
+                            .map(|i| format!(" ({i})"))
+                            .unwrap_or_default()
                     ),
                 },
             });
+        }
+    }
+    // After every row has found its node, so that a port's MAC decides
+    // nothing about which node a row means.
+    for (id, m) in port_macs {
+        if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
+            ids.note_port_mac(n, &m);
         }
     }
     let claims = lldp_before_cdp(claims, graph, &mut findings);
@@ -784,27 +824,136 @@ fn order(a: (String, String), b: (String, String)) -> ((String, String), (String
     }
 }
 
+/// What a row adds to the node it was matched to. A collected box that
+/// names no MAC of its own, matched by its name, takes the chassis the row
+/// gives where the rows agree that name and that chassis are one box, so
+/// its MAC in a forwarding table is known for its own. A placeholder known
+/// by a MAC or an address takes the name, a placeholder matched by its
+/// address or name takes the chassis, and each what else it lacked.
+fn learn(graph: &mut Graph, ids: &mut Identities, heard: &Heard, to: &str, r: &Row, told: &Told) {
+    let Some(n) = graph.nodes.iter_mut().find(|n| n.id == to) else {
+        return;
+    };
+    match n.kind {
+        NodeKind::Collected => {
+            let (Some(m), Some(name)) = (&told.chassis, &told.name) else {
+                return;
+            };
+            if n.macs.is_empty()
+                && name_key(name) == name_key(&n.name)
+                && ids.by_mac(m).is_none()
+                && !never_identifies(m)
+                && heard.one_box(name, m)
+            {
+                n.macs.insert(m.clone());
+                let known = n.clone();
+                ids.index(&known);
+                ids.note_chassis(to, &known.macs);
+            }
+        }
+        NodeKind::Neighbor => {
+            if let Some(name) = told.name.as_deref().filter(|_| stand_in_name(&n.name)) {
+                ids.rename(n, name);
+            }
+            if let Some(m) = told
+                .chassis
+                .as_ref()
+                .filter(|m| ids.by_mac(m).is_none() && !never_identifies(m))
+            {
+                n.macs.insert(m.clone());
+                let known = n.clone();
+                ids.index(&known);
+            }
+            if n.platform.is_none() {
+                if let Some(p) = r.get("rem_platform") {
+                    let (model, version) = model_and_version(p);
+                    n.platform = Some(p.to_string());
+                    n.model = n.model.take().or(Some(model));
+                    n.version = n.version.take().or(version);
+                }
+            }
+            if n.capabilities.is_empty() {
+                n.capabilities = r.list("rem_caps");
+            }
+            if n.mgmt_ip.is_none() && n.addresses.is_empty() {
+                if let Some(ip) = told.ip.as_deref().filter(|ip| ids.by_ip(ip).is_none()) {
+                    n.mgmt_ip = Some(ip.to_string());
+                    n.addresses.push((ip.to_string(), None, None, true));
+                    let known = n.clone();
+                    ids.index(&known);
+                }
+            }
+        }
+        NodeKind::UnknownSwitch => {}
+    }
+}
+
+/// A system description as a model and, where it says one, a version.
+/// `FortiSwitch-124F v7.4.3,build0830,240305 (GA)` is one word and a
+/// version: a `FortiSwitch-124F` on `v7.4.3,build0830,240305 (GA)`. An IOS
+/// banner, `Cisco IOS Software, C3560CX Software (...), Version 15.2(7)E4,
+/// RELEASE SOFTWARE (fc2)`, gives its version in a clause of its own, and
+/// what stands before that clause is what it is; a description cut off
+/// inside the word (`..., V`, as a controller that keeps a fixed length
+/// relays it) ends before that clause too, with no version. Anything
+/// else, a CDP platform among it, is left whole.
+pub(crate) fn model_and_version(descr: &str) -> (String, Option<String>) {
+    let t = descr.trim();
+    if let Some((word, rest)) = t.split_once(char::is_whitespace) {
+        let rest = rest.trim();
+        let number = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+        let first = number.split([' ', ',']).next().unwrap_or("");
+        if first.starts_with(|c: char| c.is_ascii_digit()) && first.contains('.') {
+            return (
+                word.trim_end_matches([',', ';']).to_string(),
+                Some(rest.to_string()),
+            );
+        }
+    }
+    let clauses: Vec<&str> = t.split(',').collect();
+    for (i, clause) in clauses.iter().enumerate().skip(1) {
+        let version = clause
+            .trim()
+            .strip_prefix("Version ")
+            .map(|v| v.split_whitespace().next().unwrap_or(""))
+            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+        if let Some(v) = version {
+            return (
+                clauses[..i].join(",").trim().to_string(),
+                Some(v.to_string()),
+            );
+        }
+        let cut_off = i + 1 == clauses.len()
+            && !clause.trim().is_empty()
+            && "Version".starts_with(clause.trim());
+        if cut_off {
+            return (clauses[..i].join(",").trim().to_string(), None);
+        }
+    }
+    (t.to_string(), None)
+}
+
 /// A neighbour nobody collected: drawn from what its neighbour said of it.
 fn placeholder(
     graph: &mut Graph,
     ids: &mut Identities,
     r: &Row,
-    name: Option<&str>,
-    chassis: Option<&str>,
-    ip: Option<&str>,
+    told: &Told,
     serial: Option<String>,
 ) -> String {
+    let (name, ip) = (told.name.as_deref(), told.ip.as_deref());
+    // With no name and no address, the chassis as the device wrote it.
     let label = name
-        .map(|n| n.split('(').next().unwrap_or(n).trim().to_string())
+        .map(shown_name)
         .or_else(|| ip.map(str::to_string))
-        .or_else(|| chassis.map(str::to_string))
-        .unwrap_or_else(|| "unnamed neighbour".into());
+        .or_else(|| r.get("rem_chassis_id").map(str::to_string))
+        .unwrap_or_else(|| UNNAMED.into());
     // The chassis first — two `ap1.<site>` names share a first label
     // and are two devices — then the address, then the name.
     let id = format!(
         "p-{}",
-        chassis
-            .and_then(mac)
+        told.chassis
+            .clone()
             .or_else(|| ip.map(str::to_string))
             .or_else(|| name.map(name_key).filter(|k| !k.is_empty()))
             .unwrap_or_else(|| label.clone())
@@ -812,16 +961,17 @@ fn placeholder(
     if graph.nodes.iter().any(|n| n.id == id) {
         return id;
     }
+    let described = r.get("rem_platform").map(model_and_version);
     let node = Node {
         id: id.clone(),
         name: label,
         kind: NodeKind::Neighbor,
         os: None,
         role: None,
-        model: r.get("rem_platform").map(str::to_string),
-        version: None,
+        model: described.as_ref().map(|(model, _)| model.clone()),
+        version: described.and_then(|(_, version)| version),
         serials: serial.into_iter().collect(),
-        macs: chassis.and_then(mac).into_iter().collect(),
+        macs: told.chassis.iter().cloned().collect(),
         addresses: ip
             .map(|i| vec![(i.to_string(), None, None, true)])
             .unwrap_or_default(),
@@ -863,7 +1013,7 @@ fn members_of(r: &Row) -> Vec<String> {
     out
 }
 
-pub fn collapse_bundles(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn collapse_bundles(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     // node → member port key → (bundle name, all member keys)
     let mut bundle_of: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> = BTreeMap::new();
     for d in devices {

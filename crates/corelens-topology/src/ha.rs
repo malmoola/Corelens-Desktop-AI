@@ -28,7 +28,7 @@ fn close(a: u64, b: u64) -> bool {
     m > 0.0 && (a as f64 - b as f64).abs() <= m * SKEW
 }
 
-pub fn heartbeat_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn heartbeat_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     // serial → (port → what its member reported)
     let mut by_serial: BTreeMap<String, BTreeMap<String, Port>> = BTreeMap::new();
     for d in devices {

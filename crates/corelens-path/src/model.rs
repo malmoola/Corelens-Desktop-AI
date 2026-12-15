@@ -10,7 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use corelens_topology::identity::name_key;
 use corelens_topology::ifname::{key, mac};
-use corelens_topology::{DeviceIn, Graph, LinkKind, NodeKind, Row};
+use corelens_topology::{split_list, DeviceIn, Graph, LinkKind, NodeKind, Row};
 
 /// A prefix, IPv4 or IPv6, its bits held in a `u128`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1043,7 +1043,13 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             .get("remote_ip")
             .and_then(serde_json::Value::as_str)
             .and_then(ip);
-        for p in p.split([',', ' ']).map(str::trim).filter(|p| real_port(p)) {
+        // Several ports in one row are several entries; a port whose name
+        // has a space in it (`Port 3`) is one.
+        for p in split_list(p)
+            .iter()
+            .map(String::as_str)
+            .filter(|p| real_port(p))
+        {
             // `nve1(192.0.2.12)`: the VTEP in the port's parentheses.
             let (iface, vtep) = match p.split_once('(') {
                 Some((i, rest)) if is_vtep_iface(i) => {
@@ -1637,6 +1643,52 @@ fn expand_policies(b: &mut Box_) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A switch that names its ports `Port N` learns a MAC on one port,
+    /// not on a port called `Port` and another called `3`; several ports in
+    /// one row are still several.
+    #[test]
+    fn a_mac_learned_on_a_port_named_with_a_space_is_on_that_port() {
+        let learned = |iface: &str, m: &str| Row {
+            command: "swctrl_mac_show".into(),
+            columns: [("interface", iface), ("mac", m), ("vlan", "1")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Row::default()
+        };
+        let d = DeviceIn {
+            device_id: "sw".into(),
+            host: "192.0.2.112".into(),
+            tables: [(
+                "mac_table".to_string(),
+                vec![
+                    learned("Port 3", "02:00:00:00:e0:03"),
+                    learned("Gi1/0/1 Gi1/0/2", "02:00:00:00:e0:04"),
+                    learned("nve1(192.0.2.12)", "02:00:00:00:e0:05"),
+                ],
+            )]
+            .into(),
+            ..DeviceIn::default()
+        };
+        let mut b = Box_::default();
+        read_device(&d, &mut b);
+        let on: Vec<(&str, &str)> = b
+            .macs
+            .iter()
+            .map(|m| (m.mac.as_str(), m.iface.as_str()))
+            .collect();
+        assert_eq!(
+            on,
+            vec![
+                ("02000000e003", "Port 3"),
+                ("02000000e004", "Gi1/0/1"),
+                ("02000000e004", "Gi1/0/2"),
+                ("02000000e005", "nve1"),
+            ]
+        );
+        assert_eq!(b.macs[3].vtep, "192.0.2.12".parse().ok());
+    }
 
     #[test]
     fn an_asa_port_goes_by_its_interface_and_its_nameif() {

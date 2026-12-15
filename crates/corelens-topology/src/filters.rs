@@ -63,7 +63,7 @@ pub fn usable_address(ip: &str) -> Option<String> {
 }
 
 /// Each collected node's naming rules, from the OS its device was collected as.
-pub fn dialects(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Dialect> {
+pub fn dialects(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Dialect> {
     let mut out = BTreeMap::new();
     for d in devices {
         if let Some(n) = ids.of_device.get(&d.device_id) {
@@ -84,7 +84,7 @@ fn name_of(graph: &Graph, id: &str) -> String {
 /// A cable one end reports by CDP or LLDP while the other end, collected
 /// and running the same protocol, says nothing of it: unidirectional, as
 /// a port that receives but does not send, or a filtered direction, leaves it.
-pub fn unidirectional(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn unidirectional(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut speaks: BTreeMap<String, BTreeSet<LinkKind>> = BTreeMap::new();
     for d in devices {
         let Some(n) = ids.of_device.get(&d.device_id) else {
@@ -143,13 +143,20 @@ pub fn unidirectional(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
     graph.findings.extend(found);
 }
 
-/// The neighbours CDP, LLDP or a controller named that were not collected.
+/// The neighbours CDP, LLDP or a controller named that were not collected,
+/// each with the address it is known at, which is where to collect it.
 pub fn not_collected(graph: &mut Graph) {
     let mut names: Vec<(String, String)> = graph
         .nodes
         .iter()
         .filter(|n| n.kind == NodeKind::Neighbor)
-        .map(|n| (n.name.clone(), n.id.clone()))
+        .map(|n| {
+            let shown = match n.mgmt_ip.as_deref().filter(|ip| *ip != n.name) {
+                Some(ip) => format!("{} ({ip})", n.name),
+                None => n.name.clone(),
+            };
+            (shown, n.id.clone())
+        })
         .collect();
     if names.is_empty() {
         return;
@@ -177,7 +184,7 @@ pub fn not_collected(graph: &mut Graph) {
 /// loopback is an anycast gateway or address, a virtual router's or a
 /// cluster's MAC is shared by design, and the members of an HA pair share
 /// both: none of those is reported.
-pub fn duplicates(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn duplicates(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let dialect = dialects(devices, ids);
     let mut ha: BTreeSet<String> = BTreeSet::new();
     let mut vips: BTreeSet<String> = BTreeSet::new();
@@ -302,7 +309,7 @@ pub const TABLES_APART_MS: i64 = 5 * 60_000;
 
 /// Forwarding tables read far apart in time: a MAC that moved or aged out
 /// between them is in two places or none, so the graph says when they were.
-pub fn tables_apart(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn tables_apart(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut at: Vec<(i64, &str)> = devices
         .iter()
         .filter_map(|d| {
