@@ -607,13 +607,12 @@ impl Coordinator for Crawl {
     type Done = Job;
     fn next(&mut self) -> Next<Job> {
         let (in_flight, said, found_by) = (&self.in_flight, &self.said, &self.found_by);
-        let pick = self.frontier.next_device_where(|h| {
+        let pick = self.frontier.next_device_where(|h, same_device| {
             let via: Vec<String> = found_by.get(h).cloned().into_iter().collect();
-            in_flight.is_free(&InFlight::hold_for(
-                h,
-                said.get(h).map(String::as_str),
-                &via,
-            ))
+            in_flight.is_free(
+                &InFlight::hold_for(h, said.get(h).map(String::as_str), &via)
+                    .with_addresses(same_device),
+            )
         });
         let Some((host, _)) = pick else {
             return Next::Wait;

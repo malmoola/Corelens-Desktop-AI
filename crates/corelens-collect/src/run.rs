@@ -644,6 +644,9 @@ pub struct RunOptions {
     /// How the login port is dialled before a device's first session: a
     /// TCP connection, closed at once, outside tests.
     pub dial: Dialer,
+    /// The run keeps its replies as a capture. A command whose parser has
+    /// met no capture yet then says its reply is in this one.
+    pub keeps_capture: bool,
 }
 
 /// Dials `host:port` within `timeout` and says whether it answered.
@@ -704,6 +707,7 @@ impl Default for RunOptions {
             device_budget: None,
             retries: 0,
             dial: dial_tcp(),
+            keeps_capture: false,
         }
     }
 }
@@ -1825,7 +1829,7 @@ async fn wait_for_the_port(
             if target.transport == Transport::SshThenTelnet {
                 return Ok(());
             }
-            run.log.push("no login was sent to it".into());
+            run.log.push("no login was sent to it on that port".into());
             return Err("timeout".into());
         }
         attempt += 1;
@@ -1880,6 +1884,17 @@ fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::
             run.host_key_first_seen = target.known_host_key.is_none();
         }
         run.host_key = Some(k.to_string());
+    }
+}
+
+/// What the log says of a reply whose parser has met no capture yet: a
+/// run that keeps its replies holds the capture that can verify it, and
+/// does not ask for one to be kept.
+fn answered_unverified(cmd: &str, keeps_capture: bool) -> String {
+    if keeps_capture {
+        format!("{cmd}: answered; its reply is in this run's capture, which is what can verify its parser")
+    } else {
+        format!("{cmd}: answered; unverified until a capture is kept")
     }
 }
 
@@ -2121,10 +2136,8 @@ async fn run_steps<S: CollectorSession>(
             outcome.raw = scrub(&outcome.raw);
         }
         if step.verified == Verified::Unverified && outcome.status == "ok" {
-            run.log.push(format!(
-                "{}: answered; unverified until a capture is kept",
-                step.cmd
-            ));
+            run.log
+                .push(answered_unverified(&step.cmd, options.keeps_capture));
         }
         ran.insert(step_key(step));
         let sr = StepResult {
@@ -2282,5 +2295,18 @@ mod tests {
             stall.summary(),
             "the reply was still arriving when the command's overall limit ran out; 40000 bytes arrived, the last of them 4000 ms before the limit"
         );
+    }
+    /// A command with no capture behind its parser says so; in a run that
+    /// keeps its replies, it says the reply is in that capture and does
+    /// not ask for one to be kept.
+    #[test]
+    fn a_run_that_keeps_its_capture_does_not_ask_for_one() {
+        assert_eq!(
+            answered_unverified("get system arp", false),
+            "get system arp: answered; unverified until a capture is kept"
+        );
+        let kept = answered_unverified("get system arp", true);
+        assert!(kept.contains("in this run's capture"), "{kept}");
+        assert!(!kept.contains("until a capture is kept"), "{kept}");
     }
 }
