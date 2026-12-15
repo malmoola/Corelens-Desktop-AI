@@ -289,6 +289,13 @@ pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> Strin
         return match lower.as_str() {
             "show" => render(&parse(&s.running)).iter().map(|l| format!("{l}\r\n")).collect(),
             "get system status" => STATUS.into(),
+            // The interface block of the running configuration, as `show`
+            // prints a block of its own.
+            "show system interface" => {
+                let mut root = parse(&s.running);
+                root.children.retain(|n| n.head == "config system interface");
+                render(&root).iter().map(|l| format!("{l}\r\n")).collect()
+            }
             "get system interface physical" => include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface-physical.txt").replace('\n', "\r\n"),
             "get system interface" => include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface.txt").replace('\n', "\r\n"),
             "execute config-transaction commit" => match sess.txn.take() {
