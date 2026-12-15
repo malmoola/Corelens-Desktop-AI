@@ -428,6 +428,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     class: Some(class_of(other_node)),
                     port_population: 1,
                     vlan: None,
+                    port_kind: corelens_discover::crawl::PortKind::SwitchPort,
                 });
                 continue;
             }
@@ -509,6 +510,13 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 .unwrap_or(1)
                 >= crate::inferred::CROWD
         };
+        // What a router or a firewall has behind an interface is a network,
+        // never a crowd on a switch port.
+        let port_kind = if matches!(node.role.as_deref(), Some("firewall" | "router")) {
+            corelens_discover::crawl::PortKind::L3Interface
+        } else {
+            corelens_discover::crawl::PortKind::SwitchPort
+        };
         for e in graph.endpoints.iter().filter(|e| e.switch == node.id) {
             if opts.min_confidence > 0.6 || (!opts.placeholders && crowd(e)) {
                 continue;
@@ -531,6 +539,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     .copied()
                     .unwrap_or(1),
                 vlan: e.vlan.clone(),
+                port_kind,
             });
         }
         let addresses = addresses_of(node);
