@@ -327,6 +327,13 @@ pub trait Dialect: Send + Sync {
     fn reads_cisco_details(&self) -> bool {
         true
     }
+    /// The spellings of the listing that states each of the device's own
+    /// interfaces' MAC addresses, tried until one gives any. None for a
+    /// family whose command line has no such listing under either name: it
+    /// would be asked two commands it can only refuse.
+    fn own_interface_listings(&self) -> &'static [&'static str] {
+        crate::devicelinks::INTERFACE_LISTINGS
+    }
     /// Whether this is a device that is asked nothing once it is known
     /// for what it is: none of the lists above holds a command, and the
     /// tables a run asked for are left unread.
@@ -403,6 +410,9 @@ impl Dialect for UnrecognisedShell {
     }
     fn reads_cisco_details(&self) -> bool {
         false
+    }
+    fn own_interface_listings(&self) -> &'static [&'static str] {
+        &[]
     }
     fn asks_nothing(&self) -> bool {
         true
@@ -1071,6 +1081,17 @@ impl Dialect for Chosen {
             self.known.family,
             CiscoIos | CiscoNxOs | AristaEos | ArubaOsSwitch | Dell | Generic
         )
+    }
+    fn own_interface_listings(&self) -> &'static [&'static str] {
+        use Family::*;
+        match self.known.family {
+            // None of these has a `show interface`: a shell runs programs
+            // and has no `show`, Comware and VRP say `display`, RouterOS
+            // a path, and FortiOS's `show` takes a part of its
+            // configuration and nothing else.
+            Unifi | Cumulus | Comware | HuaweiVrp | RouterOs | FortiOs => &[],
+            _ => crate::devicelinks::INTERFACE_LISTINGS,
+        }
     }
     fn default_class(&self) -> Option<crate::types::DeviceClass> {
         match self.known.family {

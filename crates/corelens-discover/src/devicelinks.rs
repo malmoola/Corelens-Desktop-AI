@@ -19,7 +19,12 @@
 //!
 //! No reader here is new: the dialect's own CDP and LLDP spellings, merged
 //! the way a crawl merges them, each as verified as its dialect says.
-use crate::dialect::dialect_for;
+//!
+//! A UniFi switch is asked its own three questions instead, as a crawl
+//! asks them: its neighbours are in two replies read together, and its
+//! shell has none of the other commands. And no family is asked for an
+//! interface listing its command line does not have.
+use crate::dialect::{dialect_for, Dialect, Family};
 use crate::ssh::Device;
 use crate::types::Neighbor;
 
@@ -66,32 +71,97 @@ pub struct PortMedia {
 /// The device's own port table, as this family spells it — asked only of
 /// the families that answer it Cisco's way.
 pub fn port_question(version: &str) -> Option<&'static str> {
-    let dialect = dialect_for(version);
+    port_question_of(dialect_for(version).as_ref())
+}
+
+fn port_question_of(dialect: &dyn Dialect) -> Option<&'static str> {
     dialect
         .reads_cisco_details()
         .then(|| crate::vlans::commands_for(dialect.family())[2])
 }
 
+/// A UniFi switch's questions: what it reports to its controller (each
+/// neighbour's port and address, and what each of its own ports is made
+/// of), each neighbour's name, and its MAC table.
+const UNIFI_QUESTIONS: [&str; 3] = [crate::unifi::DUMP, crate::unifi::LLDP, crate::unifi::MACS];
+
 /// Every command that may be sent after the version: this family's
 /// spellings of its two neighbour tables. A later spelling is sent only
 /// when the one before it read as nothing.
 pub fn questions(version: &str) -> Vec<String> {
-    let dialect = dialect_for(version);
+    questions_of(dialect_for(version).as_ref())
+}
+
+fn questions_of(dialect: &dyn Dialect) -> Vec<String> {
+    if dialect.family() == Family::Unifi {
+        return UNIFI_QUESTIONS.iter().map(|c| c.to_string()).collect();
+    }
     let mut asked: Vec<String> = dialect
         .cdp_readings()
         .iter()
         .chain(dialect.lldp_readings())
         .map(|r| r.command.to_string())
         .collect();
-    asked.extend(port_question(version).map(str::to_string));
+    asked.extend(port_question_of(dialect).map(str::to_string));
     asked.extend(
         dialect
             .mac_table_readings()
             .iter()
             .map(|r| r.command.to_string()),
     );
-    asked.extend(INTERFACE_LISTINGS.iter().map(|c| c.to_string()));
+    asked.extend(
+        dialect
+            .own_interface_listings()
+            .iter()
+            .map(|c| c.to_string()),
+    );
     asked
+}
+
+/// A UniFi switch, asked its own way: the two replies that hold its
+/// neighbours read as one list, its MAC table on the same port names, and
+/// each port's medium and speed from the reply already in hand. It has no
+/// interface listing, and a switch's own addresses place no cable.
+async fn read_unifi(device: &mut Device, info: &str, mut commands: Vec<String>) -> DeviceLinks {
+    let mut ask = |command: &'static str| {
+        commands.push(command.to_string());
+        command
+    };
+    let dump = device
+        .run(ask(crate::unifi::DUMP))
+        .await
+        .unwrap_or_default();
+    let names = device
+        .run(ask(crate::unifi::LLDP))
+        .await
+        .unwrap_or_default();
+    let macs = device
+        .run(ask(crate::unifi::MACS))
+        .await
+        .unwrap_or_default();
+    let identity = crate::unifi::identity(info, &dump);
+    let dialect = dialect_for(info);
+    DeviceLinks {
+        // Its prompt follows its name with a model code and its firmware.
+        hostname: identity
+            .hostname
+            .unwrap_or_else(|| device.hostname().to_string()),
+        family: dialect.name().to_string(),
+        serials: identity.serial.into_iter().collect(),
+        neighbors: crate::unifi::neighbours(&dump, &names),
+        ports: crate::unifi::ports(&dump, "")
+            .into_iter()
+            .map(|p| PortMedia {
+                port: p.port,
+                media: p.media,
+                speed: p.speed,
+            })
+            .collect(),
+        macs: crate::unifi::mac_entries(&macs),
+        own: Vec::new(),
+        commands,
+        unverified: !dialect.verified_against_hardware(),
+    }
 }
 
 /// Asks `device` who is on its ports. The session is left open for the
@@ -104,8 +174,15 @@ pub async fn read(device: &mut Device) -> DeviceLinks {
         probe.answered(device.run(command).await.unwrap_or_default());
     }
     let mut commands: Vec<String> = probe.asked().iter().map(|c| c.to_string()).collect();
+    // The dialect the version spellings came to, which for a shell that
+    // had none of them is the one that asks nothing more: read off an
+    // empty banner again it would be the unrecognised one, whose commands
+    // such a shell refuses one by one.
+    let dialect = probe.dialect();
     let version = probe.into_banner();
-    let dialect = dialect_for(&version);
+    if dialect.family() == Family::Unifi {
+        return read_unifi(device, &version, commands).await;
+    }
     let mut tables: Vec<Vec<Neighbor>> = Vec::new();
     for readings in [dialect.cdp_readings(), dialect.lldp_readings()] {
         let mut found = Vec::new();
@@ -122,7 +199,7 @@ pub async fn read(device: &mut Device) -> DeviceLinks {
     // What each port is made of. A device that refuses the table has still
     // answered for its neighbours.
     let mut ports = Vec::new();
-    if let Some(command) = port_question(&version) {
+    if let Some(command) = port_question_of(dialect.as_ref()) {
         commands.push(command.to_string());
         let out = device.run(command).await.unwrap_or_default();
         ports = crate::vlans::parse_interface_status(&out)
@@ -151,7 +228,7 @@ pub async fn read(device: &mut Device) -> DeviceLinks {
     // answer for an address, so what it says of whose a MAC address is
     // cannot be relied on; a device's own interface listing can.
     let mut own = Vec::new();
-    for command in INTERFACE_LISTINGS {
+    for command in dialect.own_interface_listings() {
         commands.push(command.to_string());
         let out = device.run(command).await.unwrap_or_default();
         own = crate::ifmacs::parse_interface_macs(&out);
@@ -208,7 +285,7 @@ mod tests {
             // its ARP table, and nothing that is not a read.
             let mut asked = neighbours.clone();
             asked.extend(d.mac_table_readings().iter().map(|r| r.command));
-            asked.extend(INTERFACE_LISTINGS);
+            asked.extend(d.own_interface_listings());
             let mut never: Vec<&str> = Vec::new();
             never.extend(d.route_commands());
             never.extend(d.arp_commands());
@@ -242,6 +319,53 @@ mod tests {
             }
         }
         assert!(checked > 40, "only {checked} commands were checked");
+    }
+
+    /// A UniFi switch is asked its own three reads, and a family whose
+    /// command line has no `show interface` is not asked for one.
+    #[test]
+    fn a_family_is_asked_only_what_its_command_line_has() {
+        let unifi = questions(
+            "Model:       USW-Lite-8-PoE\nMAC Address: 02:5e:00:00:10:a8\nHostname:    LAB-USW\n",
+        );
+        assert_eq!(unifi, ["mca-dump", "swctrl lldp show", "swctrl mac show"]);
+        // Each a read the collection's catalog lists for the switch.
+        let catalog = include_str!("../../../resources/catalog/unifi.yaml");
+        for c in &unifi {
+            assert!(
+                catalog.lines().any(|l| l.trim() == format!("cmd: {c}")),
+                "`{c}` is not in the catalog"
+            );
+        }
+        for dialect in crate::dialect::all() {
+            let d: &dyn Dialect = dialect.as_ref();
+            let has_none = matches!(
+                d.family(),
+                Family::Unifi
+                    | Family::Cumulus
+                    | Family::Comware
+                    | Family::HuaweiVrp
+                    | Family::RouterOs
+                    | Family::FortiOs
+            );
+            assert_eq!(
+                d.own_interface_listings().is_empty(),
+                has_none,
+                "{}",
+                d.name()
+            );
+            if d.family() != Family::Unifi {
+                let asked = questions_of(d);
+                assert_eq!(
+                    asked
+                        .iter()
+                        .any(|c| c.starts_with("show interface") && !c.ends_with("status")),
+                    !has_none,
+                    "{}: {asked:?}",
+                    d.name()
+                );
+            }
+        }
     }
 
     #[test]

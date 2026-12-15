@@ -2659,6 +2659,104 @@ async fn a_unifi_switch_s_ports_vlans_and_spanning_tree_are_read() {
     assert!(!asked.iter().any(|a| a == config), "{asked:?}");
 }
 
+/// Filling a drawn link in from its devices asked a UniFi switch for no
+/// neighbour and no MAC table, and for two interface listings its shell
+/// has not got. It is asked what a crawl asks it: the two replies that
+/// hold its neighbours, read as one list, and its MAC table.
+#[tokio::test]
+async fn a_unifi_switch_says_who_is_on_its_ports_when_a_drawn_link_is_checked() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    let prompt = "LAB-USW-US.7.6.11";
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Unifi,
+            hostname: prompt.into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut device = corelens_discover::ssh::Device::connect(
+        "127.0.0.2",
+        &creds(),
+        options(port).ssh,
+        store,
+        None,
+    )
+    .await
+    .expect("the switch takes the login");
+    let links = corelens_discover::devicelinks::read(&mut device).await;
+    device.close().await;
+
+    assert_eq!(links.hostname, "LAB-USW", "its name, not its prompt");
+    assert_eq!(links.family, "UniFi switch");
+    assert_eq!(links.serials, ["025E000010A8"]);
+    assert_eq!(
+        links
+            .neighbors
+            .iter()
+            .map(|n| (
+                n.short_name.as_str(),
+                n.local_interface.as_deref(),
+                n.remote_interface.as_deref(),
+                n.address()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("AP-LOBBY", Some("Port 3"), Some("eth0"), Some("192.0.2.22")),
+            ("DIST-SW", Some("Port 4"), Some("Gi0/1"), Some("192.0.2.7")),
+            ("CORE-FW", Some("Port 8"), Some("lan2"), None),
+        ],
+        "each neighbour once, its name from one reply and its port and address from the other"
+    );
+    assert_eq!(links.macs.len(), 6, "{:?}", links.macs);
+    assert!(
+        links
+            .macs
+            .iter()
+            .any(|m| m.mac == "025e0050000c" && m.port == "Port 1"),
+        "{:?}",
+        links.macs
+    );
+    assert_eq!(
+        links
+            .ports
+            .iter()
+            .map(|p| (p.port.as_str(), p.media.as_str(), p.speed.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Port 1", "GE", "100"),
+            ("Port 2", "GE", ""),
+            ("Port 4", "GE", "1000"),
+            ("Port 8", "GE", "1000"),
+        ]
+    );
+    assert!(links.own.is_empty());
+    // One refusal found the shell; after it, only what the switch answers.
+    assert_eq!(
+        links.commands,
+        [
+            "show version",
+            "mca-cli-op info",
+            "mca-dump",
+            "swctrl lldp show",
+            "swctrl mac show",
+        ]
+    );
+    let asked = asked_of(port, prompt);
+    assert!(
+        !asked.iter().any(|a| a.starts_with("show interface")),
+        "{asked:?}"
+    );
+}
+
 /// A device that refuses every version spelling has said nothing about
 /// what it is. The first refusal was kept as its banner, so a box with a
 /// BusyBox shell was a model called `-sh: show: not found` running software
