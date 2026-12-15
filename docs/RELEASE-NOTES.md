@@ -2,6 +2,66 @@
 
 Newest first.
 
+## 2.30.0 — 2026-12-15
+
+Both discovery engines do the same work and draw the same network; a crawl
+started at a firewall reaches the switches behind it; laying out a large or
+much-redrawn diagram no longer stalls the window.
+
+**Changed**
+- **The two discovery engines agree.** The classic crawler and the
+  catalog collection now follow the same rules, read a UniFi switch and a
+  FortiGate through the same parsers, and hand the diagram the same
+  devices, cables, managed relations, hosts and way out. The Rust and
+  Python session engines connect, log in and read replies alike.
+- **The login a device accepted last time is offered to it first**, by
+  every job that logs in: a crawl, a collection, a single-device read,
+  the terminal, a backup and the live check. A device's own login still
+  comes first. Only a reference to the saved login is kept, per project,
+  never a secret; a login typed for one run is never remembered.
+- **Older SSH algorithms**: a device that agrees on none of the newer ones
+  is connected to once more with the older ones offered after them, by
+  either engine, and later sessions to it open with them at once. A tick
+  under the older-SSH field forbids the second connection.
+- **A crawl started at a firewall reaches the switches behind it**: the
+  switch an access point names as its uplink is followed and logged in to
+  (the access point itself still is not).
+- A FortiGate is read for its own port MACs, so a switch's sighting of
+  the firewall is the firewall and not a stray host.
+- The classic crawler reads a UniFi switch's ports, VLANs, spanning tree,
+  neighbours and MAC table.
+
+**Fixed**
+- Changing the layout of a diagram drawn several times could hold the
+  window for many seconds: each draw of a crawl added every link and
+  "Unmanaged switch" again. A draw no longer duplicates anything, and the
+  copies an earlier version left are folded on the next draw, in the same
+  undo step. Line hops are bounded (200 per link, 24,000 per page), lines
+  that lie along one another do not hop, and a cable written into a page
+  several times is drawn and laid out once with its count.
+- If the window's page restarts (macOS reloads it when its content
+  process ends), the app comes back in the project it was in instead of
+  the start screen, and offers back an arrangement the window did not
+  survive drawing. Should the page end again within a minute, it stays on
+  the start screen rather than reopen the project once more. A failure
+  outside every panel shows what failed instead of an empty window.
+- A FortiGate is no longer sent 200 `y` after its device list, nor other
+  platforms' commands; a UniFi switch is no longer sent Cisco commands.
+- The provider's routers are not logged in to: a public default next hop
+  is drawn as the way out, including when another switch hears it. No SNMP login is sent to a public address or to
+  a scan answer nothing identifies, and no login goes to telnet once SSH
+  has answered. A refused password is submitted once.
+- A device reached on two addresses is collected once; a FortiGate's VLAN
+  address is no longer dialled as a new device.
+- A neighbour heard twice is one device, not a stray node named by its MAC;
+  "Port 3" is no longer cut to "Port"; access points are on the switch
+  port they name; a firewall's interfaces and wireless networks are no
+  longer drawn as "Unmanaged switch".
+- The Python engine no longer loses a command that is silent for long, nor
+  ends a paged reply early; FortiOS refusals are recognised as refusals.
+- Pressing mesh, radial or grid again on an untouched page moves nothing;
+  radial keeps a crowded level within a sensible width.
+
 ## 2.29.0 — 2026-12-15
 
 UniFi switches, and more of what a FortiSwitch and a FortiGate know.
