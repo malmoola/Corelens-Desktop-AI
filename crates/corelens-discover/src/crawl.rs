@@ -2517,9 +2517,17 @@ async fn visit(
         probe.answered(device.run(command).await.unwrap_or_default());
     }
     let version_via = probe.command();
+    // One reading of what the version spellings came to decides every
+    // command: the banner's dialect, or, for a shell that had none of
+    // them, the one that asks nothing more.
+    let dialect = probe.dialect();
     let version = probe.into_banner();
-    // One reading of the banner decides every command.
-    let dialect = crate::dialect::dialect_for(&version);
+    if dialect.asks_nothing() {
+        crate::say!(
+            crate::debuglog::Area::Crawl,
+            "{address}: a Unix shell with none of the version commands; it is asked nothing further"
+        );
+    }
     // FortiOS is known by how it refuses `show version`, and its own status
     // is asked at once: it says whether this is a FortiGate or a
     // FortiSwitch, which share a command language and refuse each other's
@@ -2728,7 +2736,7 @@ async fn visit(
     let details = if forti_refusal {
         DeviceDetails::default()
     } else {
-        read_details(&mut device, &version, options.details).await
+        read_details(&mut device, dialect.as_ref(), &version, options.details).await
     };
     let mut details = details;
 
@@ -3755,13 +3763,24 @@ async fn read_arubacx_details(
 
 /// Reads the tables a run asked for. Every command is best effort: a platform
 /// that rejects one gives an empty part, never a failed visit.
-async fn read_details(device: &mut Session, version: &str, wanted: DetailOptions) -> DeviceDetails {
+///
+/// `platform` is the dialect the visit settled on. It is not read off
+/// `version` again here: a shell that named no platform has no banner, and
+/// an empty banner read a second time is the unrecognised dialect, whose
+/// every command that shell refuses.
+async fn read_details(
+    device: &mut Session,
+    platform: &dyn crate::dialect::Dialect,
+    version: &str,
+    wanted: DetailOptions,
+) -> DeviceDetails {
     let mut details = DeviceDetails {
         uptime_seconds: crate::uptime::parse_uptime(version),
         ..DeviceDetails::default()
     };
-    // The platform, read once, asked for every command below.
-    let platform = crate::dialect::dialect_for(version);
+    if platform.asks_nothing() {
+        return details;
+    }
     // Cumulus is read its own way, NVUE first; nothing below is a
     // spelling it answers.
     if platform.family() == crate::dialect::Family::Cumulus {

@@ -2508,6 +2508,61 @@ async fn a_device_that_refuses_every_version_command_has_no_model_or_software() 
     }
 }
 
+/// A host with a Unix shell that is no platform read through one is asked
+/// its version, in the spellings a shell runs, and nothing after: not the
+/// neighbour, table and routing commands of a network operating system,
+/// every one of which it would refuse.
+#[tokio::test]
+async fn an_unrecognised_shell_is_asked_nothing_after_its_version() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::BusyBox,
+            hostname: "LAB-HOST".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
+    assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
+    assert_eq!(result.devices[0].hostname, "LAB-HOST");
+    let asked = asked_of(port, "LAB-HOST");
+    let version_spellings = [
+        "show version",
+        "mca-cli-op info",
+        "net show system",
+        "nv show system",
+    ];
+    let after: Vec<&String> = asked
+        .iter()
+        .filter(|c| {
+            !version_spellings.contains(&c.as_str())
+                && ["show ", "get ", "display ", "ip ", "net ", "nv "]
+                    .iter()
+                    .any(|start| c.starts_with(start))
+        })
+        .collect();
+    assert!(after.is_empty(), "asked after its version: {after:?}");
+}
+
 /// An SN2010 on Cumulus 5. NCLU is gone,
 /// so `net show system` is refused like every Cisco spelling; the crawl must
 /// find it at `nv show system`, name it from NVUE's platform and version,
