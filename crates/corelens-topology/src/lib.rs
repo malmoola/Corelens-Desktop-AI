@@ -27,7 +27,11 @@
 //! by each OS's own rules (`ifname`).
 //! Shared subnets are layer-3 adjacencies, a larger subnet with three or
 //! more routers one segment, confirmed by a routing neighbour or ARP
-//! (`l3`); tunnels and VXLAN peers are overlays (`overlay`). `crawl_view`
+//! (`l3`); tunnels and VXLAN peers are overlays (`overlay`). A default
+//! route's public next hop is the provider's router, a node of its own kind
+//! linked on the interface the route leaves by (`wayout`); what a
+//! controller administers with no port named is a relation and no cable
+//! (`Graph::managed`). `crawl_view`
 //! turns the graph into the crawl result the review screen and the diagram
 //! already draw.
 
@@ -46,6 +50,7 @@ pub mod links;
 pub mod model;
 pub mod stp;
 pub mod unreached;
+pub mod wayout;
 
 pub use model::*;
 
@@ -98,6 +103,7 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     aps::access_points(devices, &mut graph, &mut ids);
     identity::addresses_from_arp(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
+    wayout::ways_out(devices, &mut graph, &mut ids);
     lastresort::manual_links(devices, &mut graph, &ids, &options.manual_links);
     inferred::mac_placements(devices, &mut graph, &mut ids);
     // After the forwarding tables have placed what they can: a description

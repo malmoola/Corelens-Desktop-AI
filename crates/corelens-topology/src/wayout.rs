@@ -1,0 +1,179 @@
+//! The way out. A default route whose next hop is a public address leaves
+//! the network for a provider's router: nobody's here to collect, heard by
+//! no neighbour protocol (none crosses a provider's hand-off), and so on no
+//! diagram unless the route itself puts it there. It is a node of its own
+//! kind, known by its address alone, linked to the device whose default
+//! route names it on the interface that device's own ARP table has the
+//! address on, or, where no ARP entry says, on the interface of a default
+//! route that has this next hop and no other.
+//!
+//! The same rule a crawl draws its ways out by, so the two agree: a next
+//! hop a collected device owns is that device, and one a neighbour is
+//! already known at, by its address or by the MAC an ARP table has for
+//! it, is that neighbour; neither is drawn again. The IPv4 default route
+//! only, of every routing table the device has.
+
+use std::collections::BTreeSet;
+
+use crate::identity::{never_identifies, written_mac, Identities};
+use crate::ifname::mac;
+use crate::links::Ports;
+use crate::model::*;
+
+/// Whether an address is a provider's: public, as a crawl judges it.
+pub fn is_the_providers(address: &str) -> bool {
+    corelens_discover::filter::is_public_ip(address)
+}
+
+pub fn ways_out(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+    let ports = Ports::of(devices, ids);
+    // Every MAC any ARP table has for an address.
+    let macs_at = |address: &str| -> BTreeSet<String> {
+        devices
+            .iter()
+            .flat_map(|d| d.rows("arp"))
+            .filter(|r| r.get("ip").map(str::trim) == Some(address))
+            .filter_map(|r| r.get("mac").and_then(mac))
+            .collect()
+    };
+    for d in devices {
+        let Some(from) = ids.of_device.get(&d.device_id).cloned() else {
+            continue;
+        };
+        let defaults: Vec<(NodeRoute, String)> = d
+            .rows("route")
+            .iter()
+            .filter_map(|r| Some((crate::identity::route_of(r)?, r.command.clone())))
+            .filter(|(r, _)| r.prefix == "0.0.0.0/0")
+            .collect();
+        let mut seen_hops: BTreeSet<String> = BTreeSet::new();
+        for (route, command) in &defaults {
+            for hop in &route.next_hops {
+                let hop = hop.trim();
+                if !is_the_providers(hop) || !seen_hops.insert(hop.to_string()) {
+                    continue;
+                }
+                let macs = macs_at(hop);
+                // A device of the run, or a neighbour one of its rows
+                // already drew, at this address or under its MAC.
+                let is_a_way_out =
+                    |id: &String| graph.node(id).is_some_and(|n| n.kind == NodeKind::WayOut);
+                let known = ids.by_ip(hop).filter(|id| !is_a_way_out(id)).is_some()
+                    || macs
+                        .iter()
+                        .filter_map(|m| ids.by_mac(m))
+                        .any(|id| !is_a_way_out(id));
+                if known {
+                    continue;
+                }
+                // Where the device itself has the address: its ARP entry.
+                let entry = d
+                    .rows("arp")
+                    .iter()
+                    .find(|r| r.get("ip").map(str::trim) == Some(hop));
+                let arp_interface = entry.and_then(|r| r.get("interface")).map(|i| {
+                    // An ASA's ARP table names the port by its nameif.
+                    crate::inferred::nameif_port(d, i).unwrap_or_else(|| i.to_string())
+                });
+                let interface = arp_interface
+                    .clone()
+                    .or_else(|| {
+                        defaults
+                            .iter()
+                            .find(|(r, _)| r.next_hops.len() == 1 && r.next_hops[0].trim() == hop)
+                            .and_then(|(r, _)| r.interface.clone())
+                    })
+                    .map(|i| ports.spelled(&from, &i));
+                let id = format!("w-{hop}");
+                // A virtual router's MAC is whichever router is active,
+                // and a MAC another node has is that node's.
+                let own_macs: BTreeSet<String> = macs
+                    .iter()
+                    .filter(|m| !never_identifies(m) && ids.by_mac(m).is_none())
+                    .cloned()
+                    .collect();
+                match graph.nodes.iter_mut().find(|n| n.id == id) {
+                    Some(n) => {
+                        n.macs.extend(own_macs);
+                        let known = n.clone();
+                        ids.index(&known);
+                    }
+                    None => {
+                        let node = Node {
+                            id: id.clone(),
+                            name: hop.to_string(),
+                            kind: NodeKind::WayOut,
+                            os: None,
+                            role: Some("router".into()),
+                            model: None,
+                            version: None,
+                            serials: BTreeSet::new(),
+                            macs: own_macs,
+                            addresses: vec![(hop.to_string(), None, None, true)],
+                            mgmt_ip: Some(hop.to_string()),
+                            stack_kind: None,
+                            members: Vec::new(),
+                            pair: None,
+                            device_ids: Vec::new(),
+                            platform: None,
+                            capabilities: Vec::new(),
+                            routes: Vec::new(),
+                        };
+                        ids.index(&node);
+                        graph.nodes.push(node);
+                    }
+                }
+                let name = graph
+                    .node(&from)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_else(|| d.device_id.clone());
+                let mut evidence = vec![Evidence {
+                    device: d.device_id.clone(),
+                    command: command.clone(),
+                    note: format!(
+                        "The default route of {name} leaves by {hop}{}, a public address: the provider's router, drawn as the way out and not collected",
+                        interface
+                            .as_deref()
+                            .map(|i| format!(" on {i}"))
+                            .unwrap_or_default()
+                    ),
+                }];
+                if let (Some(r), Some(i)) = (entry, arp_interface.as_deref()) {
+                    evidence.push(Evidence {
+                        device: d.device_id.clone(),
+                        command: r.command.clone(),
+                        note: format!(
+                            "The ARP table of {name} has {hop} on {i}{}",
+                            r.get("mac")
+                                .map(|m| format!(" at {}", written_mac(m)))
+                                .unwrap_or_default()
+                        ),
+                    });
+                }
+                match graph.links.iter_mut().find(|l| {
+                    l.kind == LinkKind::DefaultRoute && l.a.node == from && l.b.node == id
+                }) {
+                    Some(l) => {
+                        l.a.port = l.a.port.take().or(interface);
+                        l.evidence.extend(evidence);
+                    }
+                    None => graph.links.push(Link {
+                        a: End {
+                            node: from.clone(),
+                            port: interface,
+                        },
+                        b: End {
+                            node: id,
+                            port: None,
+                        },
+                        kind: LinkKind::DefaultRoute,
+                        confidence: 0.7,
+                        both_directions: false,
+                        bundle: None,
+                        evidence,
+                    }),
+                }
+            }
+        }
+    }
+}

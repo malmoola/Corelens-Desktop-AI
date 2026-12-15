@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identity::Identities;
 use crate::ifname::{canonical, key, mac};
+use crate::links::Ports;
 use crate::model::*;
 
 /// Ports whose MACs are not a device plugged in: the CPU, the router, a VLAN
@@ -32,7 +33,7 @@ fn not_a_cable(port: &str) -> bool {
 
 /// The physical port an ASA's `nameif` stands for, from its `show nameif`
 /// rows (`inside` → `GigabitEthernet1/2`); `None` when `name` is no nameif.
-fn nameif_port(d: &DeviceIn, name: &str) -> Option<String> {
+pub(crate) fn nameif_port(d: &DeviceIn, name: &str) -> Option<String> {
     if d.rows("interface")
         .iter()
         .any(|r| r.get("name").is_some_and(|n| key(n) == key(name)))
@@ -59,6 +60,12 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
     let mut linked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut has_link: BTreeSet<String> = BTreeSet::new();
     for l in &graph.links {
+        // The way out is no cable anyone heard: it leaves its device's
+        // port as it was, and is itself placed nowhere by its MAC.
+        if l.kind == LinkKind::DefaultRoute {
+            has_link.insert(l.b.node.clone());
+            continue;
+        }
         for e in [&l.a, &l.b] {
             has_link.insert(e.node.clone());
             if let Some(p) = &e.port {
@@ -72,15 +79,37 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             }
         }
     }
-    // Every ARP table, for putting an address to a MAC.
+    // Every ARP table, for putting an address to a MAC: the first address
+    // listed for it, unless one of its addresses is where a collected
+    // device sends traffic on to. That MAC is a router's, and whatever
+    // other address is seen under it is a host beyond the router, whose
+    // frames arrive with the router's MAC.
+    let next_hops: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .flat_map(|n| n.routes.iter())
+        .flat_map(|r| r.next_hops.iter().map(String::as_str))
+        .collect();
     let mut ip_of: BTreeMap<String, String> = BTreeMap::new();
     for d in devices {
         for r in d.rows("arp") {
             if let (Some(m), Some(ip)) = (r.get("mac").and_then(mac), r.get("ip")) {
-                ip_of.entry(m).or_insert_with(|| ip.to_string());
+                let ip = ip.trim();
+                match ip_of.get(&m) {
+                    None => {
+                        ip_of.insert(m, ip.to_string());
+                    }
+                    Some(known)
+                        if next_hops.contains(ip) && !next_hops.contains(known.as_str()) =>
+                    {
+                        ip_of.insert(m, ip.to_string());
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
+    let ports = Ports::of(devices, ids);
     // A MAC that is one interface's own, on one collected box: (node, port).
     // A MAC a box uses on several interfaces (a router's one MAC) names the
     // box but no port.
@@ -248,6 +277,14 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.first("interface")) else {
                 continue;
             };
+            if not_a_cable(&port) {
+                continue;
+            }
+            // The port by the name the device's own interface table has
+            // for it: a forwarding table abbreviates (`XGE1/0/1`) what a
+            // neighbour protocol writes in full, and the cabled port is
+            // known by the full name.
+            let port = ports.spelled(&sw, &port);
             let port = port.as_str();
             // A MAC shared by design (a virtual router's, a cluster's, a vPC
             // domain's) is whichever box is active: it names no host.
@@ -263,7 +300,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                     .entry(m.clone())
                     .or_insert_with(|| r.get("vlan").map(str::to_string));
                 let seen = transit.entry(m).or_default();
-                let at = (sw.clone(), canonical(port));
+                let at = (sw.clone(), port.to_string());
                 if !seen.contains(&at) {
                     seen.push(at);
                 }
@@ -274,7 +311,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                 .or_default()
                 .entry(m)
                 .or_insert(Seen {
-                    port: canonical(port),
+                    port: port.to_string(),
                     vlan: r.get("vlan").map(str::to_string),
                     command: r.command.clone(),
                     device: d.device_id.clone(),
@@ -352,15 +389,19 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                 continue;
             }
             let physical = nameif_port(d, iface);
-            let iface = physical.as_deref().unwrap_or(iface);
+            let iface = ports.spelled(me, physical.as_deref().unwrap_or(iface));
             neighbours_on
-                .entry((me.clone(), key(iface)))
+                .entry((me.clone(), key(&iface)))
                 .or_default()
                 .insert(m);
         }
     }
     let mut cabled: BTreeSet<(String, String)> = linked.clone();
-    for l in &graph.links {
+    for l in graph
+        .links
+        .iter()
+        .filter(|l| l.kind != LinkKind::DefaultRoute)
+    {
         for e in [&l.a, &l.b] {
             if let Some(p) = &e.port {
                 cabled.insert((e.node.clone(), key(p)));
@@ -392,21 +433,23 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             let Some(Some((far, far_if))) = owner_port.get(&m).cloned() else {
                 continue;
             };
+            // The port by the device's own name for it, as the cables are.
+            let named = ports.spelled(&me, iface);
             if far == me
-                || cabled.contains(&(me.clone(), key(iface)))
+                || cabled.contains(&(me.clone(), key(&named)))
                 || cabled.contains(&(far.clone(), key(&far_if)))
                 || neighbours_on
-                    .get(&(me.clone(), key(iface)))
+                    .get(&(me.clone(), key(&named)))
                     .is_some_and(|n| n.len() > 1)
             {
                 continue;
             }
-            cabled.insert((me.clone(), key(iface)));
+            cabled.insert((me.clone(), key(&named)));
             cabled.insert((far.clone(), key(&far_if)));
             graph.links.push(Link {
                 a: End {
                     node: me.clone(),
-                    port: Some(canonical(iface)),
+                    port: Some(named.clone()),
                 },
                 b: End {
                     node: far.clone(),
@@ -420,8 +463,7 @@ pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                     device: d.device_id.clone(),
                     command: r.command.clone(),
                     note: format!(
-                        "ARP on routed port {}: {} is {m}, the MAC of {} {far_if}",
-                        canonical(iface),
+                        "ARP on routed port {named}: {} is {m}, the MAC of {} {far_if}",
                         r.get("ip").unwrap_or("?"),
                         name(graph, &far)
                     ),
@@ -761,8 +803,10 @@ fn wireless_clients(
 /// interface the router knows it on. A host a switch placed on a port of
 /// its own or behind a neighbour stays there, one a switch learned only in
 /// transit is unplaced, and a known box is not an endpoint. Nor is a
-/// gateway: a virtual router's MAC is whichever router is active, and the
-/// next hop of one of the box's own routes is the router it sends to.
+/// gateway: a virtual router's MAC is whichever router is active, the
+/// next hop of one of the box's own routes is the router it sends to, and
+/// any other address under that router's MAC is the router again or a
+/// host beyond it.
 fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut placed: BTreeSet<String> = graph
         .endpoints
@@ -783,6 +827,15 @@ fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
             .flat_map(|n| n.routes.iter())
             .flat_map(|r| r.next_hops.iter().cloned())
             .collect();
+        // The MACs that answer for an address this box sends traffic on
+        // to: routers. Whatever other address is listed under one is the
+        // same router's, or a host beyond it, and no host here.
+        let routers: BTreeSet<String> = d
+            .rows("arp")
+            .iter()
+            .filter(|r| r.get("ip").is_some_and(|ip| next_hops.contains(ip.trim())))
+            .filter_map(|r| r.get("mac").and_then(mac))
+            .collect();
         for r in d.rows("arp") {
             let (Some(m), Some(iface)) = (r.get("mac").and_then(mac), r.get("interface")) else {
                 continue;
@@ -790,6 +843,7 @@ fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
             // A box the graph knows by MAC or by this address is not an endpoint.
             if ids.by_mac(&m).is_some()
                 || crate::identity::never_identifies(&m)
+                || routers.contains(&m)
                 || r.get("ip").is_some_and(|ip| {
                     ids.by_ip(ip.trim()).is_some() || next_hops.contains(ip.trim())
                 })

@@ -258,6 +258,51 @@ pub struct Heard {
     ips_of_mac: BTreeMap<String, BTreeSet<String>>,
     macs_of_ip: BTreeMap<String, BTreeSet<String>>,
     macs_of_name: BTreeMap<String, BTreeSet<String>>,
+    /// (device, index of its neighbour row) → what that device's rows
+    /// about the one neighbour say between them.
+    on_device: BTreeMap<(String, usize), Told>,
+}
+
+/// One neighbour as one device's rows speak of it. A device often
+/// answers twice about a neighbour (two commands, or CDP and LLDP), and
+/// neither reply need be whole: one gives the chassis and the far port,
+/// the next the name and the far port. They are one neighbour where they
+/// give the same chassis; or, where one of the two gives no chassis, the
+/// same local port and the same name, or, where one gives no name either,
+/// the same port at the far end. Two devices behind one port differ in
+/// chassis or in name. The collection decides which neighbours to follow
+/// by the same rule, so both see one neighbour where there is one.
+struct HeardOnce {
+    local: Option<String>,
+    far_port: Option<String>,
+    told: Told,
+    rows: Vec<usize>,
+}
+
+impl HeardOnce {
+    fn same_as(&self, other: &HeardOnce) -> bool {
+        match (&self.told.chassis, &other.told.chassis) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                self.local.is_some()
+                    && self.local == other.local
+                    && match (&self.told.name, &other.told.name) {
+                        (Some(a), Some(b)) => name_key(a) == name_key(b),
+                        _ => self.far_port.is_some() && self.far_port == other.far_port,
+                    }
+            }
+        }
+    }
+
+    /// Everything `other` adds: what this one has stands.
+    fn take_in(&mut self, other: HeardOnce) {
+        self.local = self.local.take().or(other.local);
+        self.far_port = self.far_port.take().or(other.far_port);
+        self.told.chassis = self.told.chassis.take().or(other.told.chassis);
+        self.told.ip = self.told.ip.take().or(other.told.ip);
+        self.told.name = self.told.name.take().or(other.told.name);
+        self.rows.extend(other.rows);
+    }
 }
 
 impl Heard {
@@ -265,13 +310,33 @@ impl Heard {
         let reached = reached_on(devices);
         let mut h = Heard::default();
         for d in devices {
-            for r in d.rows("neighbor") {
+            let dialect = Dialect::of(d.os.as_deref());
+            let mut neighbours: Vec<HeardOnce> = Vec::new();
+            for (i, r) in d.rows("neighbor").iter().enumerate() {
                 if r.get("proto") == Some("lacp") {
                     continue;
                 }
-                let t = told_by(r, &reached);
+                let heard = HeardOnce {
+                    // One port in any of the device's spellings of it.
+                    local: r
+                        .get("local_if")
+                        .map(|p| crate::ifname::parse(dialect, p).key()),
+                    far_port: r.get("rem_port_id").map(|p| p.trim().to_ascii_lowercase()),
+                    told: told_by(r, &reached),
+                    rows: vec![i],
+                };
+                match neighbours.iter_mut().find(|known| known.same_as(&heard)) {
+                    Some(known) => known.take_in(heard),
+                    None => neighbours.push(heard),
+                }
+            }
+            for n in neighbours {
+                let t = &n.told;
                 h.named(t.chassis.as_ref(), t.ip.as_ref(), t.name.as_deref());
                 h.chassis(t.chassis.as_ref(), t.ip.as_ref(), t.name.as_deref());
+                for i in n.rows {
+                    h.on_device.insert((d.device_id.clone(), i), n.told.clone());
+                }
             }
             for r in d.rows("ap") {
                 h.named(
@@ -389,6 +454,18 @@ impl Heard {
                 },
             );
         Told { chassis, ip, name }
+    }
+
+    /// What `device`'s neighbour row `index` says of its far end together
+    /// with that device's other rows about the same neighbour, each fact
+    /// still lacking taken from the rows of the run that agree on it.
+    pub fn told(&self, device: &str, index: usize, own: Told) -> Told {
+        let together = self
+            .on_device
+            .get(&(device.to_string(), index))
+            .cloned()
+            .unwrap_or(own);
+        self.complete(together)
     }
 
     /// Whether this name and this chassis are one box's in every row: no
@@ -548,6 +625,9 @@ struct Reading {
     serials: BTreeSet<String>,
     base_macs: BTreeSet<String>,
     macs: BTreeSet<String>,
+    /// MACs of its own that are no interface's in its replies: its own in
+    /// every table, and no key two collections are joined by.
+    other_macs: BTreeSet<String>,
     addresses: Vec<Address>,
     /// Its own addresses that can name it: not a virtual router's address.
     owned: BTreeSet<String>,
@@ -601,15 +681,28 @@ fn reading(d: &DeviceIn) -> Reading {
             macs.insert(m);
         }
     }
+    // A second MAC the box answers on that its replies give no interface
+    // for (a UniFi switch's `service_mac`, one above its base MAC, which
+    // the switch upstream learns on the port facing it). The collection
+    // keeps it beside the device row's columns. It is the box's own, so a
+    // table that learned it has learned this box; it joins no collections.
+    let other_macs: BTreeSet<String> = dev
+        .iter()
+        .filter_map(|r| r.extra.get("service_mac"))
+        .filter_map(|v| v.as_str())
+        .filter_map(mac)
+        .collect();
     let dialect = Dialect::of(d.os.as_deref());
     let mut addresses = Vec::new();
     for r in d.rows("ip_address") {
         let Some(ip) = r.get("ip") else { continue };
         let (ip, plen) = split_prefix(ip, r.get("prefixlen"));
-        // An interface with no address prints 0.0.0.0, or a word.
+        // An interface with no address prints 0.0.0.0, or a word; and an
+        // address in the loopback range (an ASA's `Virtual0` has
+        // 127.1.0.1) is the same on every box and reaches none.
         if !ip
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|a| !a.is_unspecified())
+            .is_ok_and(|a| !a.is_unspecified() && !a.is_loopback())
         {
             continue;
         }
@@ -657,6 +750,7 @@ fn reading(d: &DeviceIn) -> Reading {
         serials,
         base_macs,
         macs,
+        other_macs,
         addresses,
         owned,
     }
@@ -798,6 +892,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
                 n.device_ids.push(d.device_id.clone());
                 n.serials.extend(r.serials);
                 n.macs.extend(r.macs);
+                n.macs.extend(r.other_macs);
                 let dialect = Dialect::of(d.os.as_deref());
                 for a in r.addresses {
                     note_address(&mut n.addresses, dialect, a);
@@ -826,7 +921,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             }),
             version: first(dev, "os_version").map(str::to_string),
             serials: r.serials,
-            macs: r.macs,
+            macs: r.macs.into_iter().chain(r.other_macs).collect(),
             addresses: r.addresses,
             mgmt_ip: Some(d.host.clone()).filter(|h| h.parse::<std::net::IpAddr>().is_ok()),
             stack_kind: None,
@@ -1093,53 +1188,55 @@ fn within(ip: std::net::IpAddr, (net, len): (std::net::IpAddr, u8)) -> bool {
 
 /// The routing table's rows as routes: a prefix in CIDR form, its next hops.
 fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
-    let mut out = Vec::new();
-    for r in d.rows("route") {
-        let Some(p) = r.get("prefix") else { continue };
-        // Iproute2 and esxcli write the default route as `default`.
-        let p = if p.eq_ignore_ascii_case("default") {
-            if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) {
-                "::/0"
-            } else {
-                "0.0.0.0/0"
-            }
+    d.rows("route").iter().filter_map(route_of).collect()
+}
+
+/// One routing-table row as a route; `None` for a row that names no
+/// prefix a route can be read from.
+pub(crate) fn route_of(r: &Row) -> Option<NodeRoute> {
+    let p = r.get("prefix")?;
+    // Iproute2 and esxcli write the default route as `default`.
+    let p = if p.eq_ignore_ascii_case("default") {
+        if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) {
+            "::/0"
         } else {
-            p
-        };
-        let (net, plen) = split_prefix(p, r.get("mask"));
-        let prefix = match plen {
-            Some(l) => format!("{net}/{l}"),
-            None if p.contains('/') => p.to_string(),
-            // The kernel's route to one host, printed without its length.
-            None if r.command.starts_with("ip_j_route")
-                && net
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|a| !a.is_unspecified()) =>
-            {
-                format!("{net}/{}", if net.contains(':') { 128 } else { 32 })
-            }
-            None => continue,
-        };
-        let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());
-        out.push(NodeRoute {
-            vrf: r.get("vrf").map(str::to_string).filter(|v| v != "default"),
-            prefix,
-            proto: r.get("proto").unwrap_or("").to_string(),
-            next_hops: r
-                .list("next_hop")
-                .into_iter()
-                .filter(|h| {
-                    h.parse::<std::net::IpAddr>()
-                        .map(|a| !a.is_unspecified())
-                        .unwrap_or(false)
-                })
-                .collect(),
-            interface: r.list("interface").into_iter().next(),
-            ad: num("ad"),
-            metric: num("metric"),
-        });
-    }
-    out
+            "0.0.0.0/0"
+        }
+    } else {
+        p
+    };
+    let (net, plen) = split_prefix(p, r.get("mask"));
+    let prefix = match plen {
+        Some(l) => format!("{net}/{l}"),
+        None if p.contains('/') => p.to_string(),
+        // The kernel's route to one host, printed without its length.
+        None if r.command.starts_with("ip_j_route")
+            && net
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|a| !a.is_unspecified()) =>
+        {
+            format!("{net}/{}", if net.contains(':') { 128 } else { 32 })
+        }
+        None => return None,
+    };
+    let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());
+    Some(NodeRoute {
+        vrf: r.get("vrf").map(str::to_string).filter(|v| v != "default"),
+        prefix,
+        proto: r.get("proto").unwrap_or("").to_string(),
+        next_hops: r
+            .list("next_hop")
+            .into_iter()
+            .filter(|h| {
+                h.parse::<std::net::IpAddr>()
+                    .map(|a| !a.is_unspecified())
+                    .unwrap_or(false)
+            })
+            .collect(),
+        interface: r.list("interface").into_iter().next(),
+        ad: num("ad"),
+        metric: num("metric"),
+    })
 }
 
 /// One address of a box: the address, its interface, its prefix length,
@@ -1215,18 +1312,22 @@ fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
 /// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
     if let Some((a, p)) = ip.split_once('/') {
-        return (a.trim().to_string(), p.trim().parse().ok());
+        return (a.trim().to_string(), prefix_len(p));
     }
-    let plen = len.and_then(|l| {
-        let l = l.trim().trim_start_matches('/');
-        l.parse::<u8>().ok().or_else(|| mask_len(l))
-    });
-    (ip.trim().to_string(), plen)
+    (ip.trim().to_string(), len.and_then(prefix_len))
 }
 
-fn mask_len(mask: &str) -> Option<u8> {
-    let m: std::net::Ipv4Addr = mask.parse().ok()?;
-    let bits = u32::from(m);
+/// A prefix length as a table writes it: a number (`24`), a number after
+/// a slash (`/24`), or a dotted IPv4 mask (`255.255.255.0`). A mask with a
+/// hole in it is no length, and neither is a number past an IPv6
+/// address's 128 bits. The one reading of the three forms: the builder,
+/// the path model and the collection's own subnets go through it.
+pub fn prefix_len(text: &str) -> Option<u8> {
+    let t = text.trim().trim_start_matches('/').trim();
+    if let Ok(n) = t.parse::<u8>() {
+        return (n <= 128).then_some(n);
+    }
+    let bits = u32::from(t.parse::<std::net::Ipv4Addr>().ok()?);
     (bits.leading_ones() + bits.trailing_zeros() == 32).then(|| bits.leading_ones() as u8)
 }
 
@@ -1466,6 +1567,44 @@ mod tests {
             split_prefix("192.0.2.1", Some("255.0.255.0")),
             ("192.0.2.1".into(), None)
         );
+    }
+
+    /// An address written with its mask after the slash has that mask's
+    /// length, as one with the length in a column of its own has.
+    #[test]
+    fn an_address_s_length_is_read_in_every_form_it_is_written() {
+        for (ip, len) in [
+            ("192.0.2.1/24", None),
+            ("192.0.2.1/255.255.255.0", None),
+            ("192.0.2.1", Some("24")),
+            ("192.0.2.1", Some("/24")),
+            ("192.0.2.1", Some("255.255.255.0")),
+        ] {
+            assert_eq!(
+                split_prefix(ip, len),
+                ("192.0.2.1".to_string(), Some(24)),
+                "{ip} {len:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prefix_length_is_a_number_a_slash_and_a_number_or_a_mask() {
+        for (text, len) in [
+            ("24", Some(24)),
+            ("/24", Some(24)),
+            (" 255.255.255.0 ", Some(24)),
+            ("0", Some(0)),
+            ("0.0.0.0", Some(0)),
+            ("255.255.255.255", Some(32)),
+            ("128", Some(128)),
+            ("129", None),
+            ("255.0.255.0", None),
+            ("", None),
+            ("up", None),
+        ] {
+            assert_eq!(prefix_len(text), len, "{text:?}");
+        }
     }
 
     #[test]

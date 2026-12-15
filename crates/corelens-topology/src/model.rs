@@ -87,6 +87,10 @@ pub enum NodeKind {
     Neighbor,
     /// A port with many MACs and no neighbour: something unmanaged is there.
     UnknownSwitch,
+    /// The next hop of a default route at a public address: the provider's
+    /// router, the way out of the network. Known by its address alone,
+    /// never collected, and no neighbour any protocol heard.
+    WayOut,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -160,6 +164,9 @@ pub enum LinkKind {
     Description,
     /// Entered by hand. It replaces whatever discovery drew on its ports.
     Manual,
+    /// A device's default route names the far end as its next hop: the way
+    /// out, on the interface the device's own ARP table has it on.
+    DefaultRoute,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -247,6 +254,22 @@ pub struct Finding {
     pub nodes: Vec<String>,
 }
 
+/// A device another one administers, as the controller's own list says
+/// it: a firewall's managed switch, a controller's access point. That it
+/// exists and whose it is are certain; where it is plugged in is not
+/// said, so it is a relation and no cable.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Managed {
+    pub controller: String,
+    pub node: String,
+    /// `fortilink` for a switch a FortiGate manages, `controller` otherwise.
+    pub kind: String,
+    /// The controller's interface the management runs over, where it says
+    /// one: a logical interface, not the port a cable is on.
+    pub via: Option<String>,
+    pub evidence: Vec<Evidence>,
+}
+
 /// An endpoint on an access port: one MAC, no neighbour.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Endpoint {
@@ -309,6 +332,8 @@ pub struct Graph {
     pub endpoints: Vec<Endpoint>,
     pub unplaced: Vec<Unplaced>,
     pub groups: Vec<Group>,
+    /// What each controller administers with no port named at either end.
+    pub managed: Vec<Managed>,
     pub findings: Vec<Finding>,
     /// Neighbours that advertised no address and were given one from an
     /// ARP table, by node id: which device's table and which MAC said so.

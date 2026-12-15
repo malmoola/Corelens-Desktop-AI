@@ -7,7 +7,7 @@
 //! the switch was collected. A switch nobody collected takes its model and
 //! version from the description the AP heard, where no other row gave one.
 //! The controller's tunnel to an AP is control, not a wire, and is not
-//! drawn as a link.
+//! drawn as a link: it is kept as what the controller manages.
 
 use std::collections::BTreeSet;
 
@@ -107,6 +107,15 @@ pub fn access_points(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identit
                 n.serials.extend(serial.clone());
                 let clone = n.clone();
                 ids.index(&clone);
+            }
+            // The controller runs it, over a tunnel that is no cable.
+            if id != controller {
+                let evidence = Evidence {
+                    device: d.device_id.clone(),
+                    command: r.command.clone(),
+                    note: format!("{name} is an access point this controller manages"),
+                };
+                crate::links::note_managed(graph, &controller, &id, "controller", None, evidence);
             }
             // The AP's own LLDP: the switch port it is plugged into.
             let Some(sw_name) = r.get("nbr_switch") else {

@@ -5,8 +5,13 @@
 //! is how the page folds a LAG), whose `attached` are the devices and
 //! endpoints placed on its ports by MAC (which is how the page draws what is
 //! inferred, and how it finds a crowd behind a port), and whose `stack` holds
-//! its members. A neighbour nobody collected is in `not_visited`. The types
-//! are the crawl's own, so the stored run is exactly what a crawl stores.
+//! its members. A neighbour nobody collected is in `not_visited`. What a
+//! device administers with no port named is in its `details.managed`, a
+//! relation and not a neighbour, and the provider's router its default
+//! route leaves by is a neighbour found by `DefaultRoute` and listed in
+//! `not_visited`: both as a crawl hands them over, so the page reads the
+//! two alike. The types are the crawl's own, so the stored run is exactly
+//! what a crawl stores.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -90,13 +95,22 @@ fn hops_from_seeds(graph: &Graph, seeds: &[String]) -> BTreeMap<String, usize> {
         .map(|n| n.id.as_str())
         .collect();
     if starts.is_empty() {
-        // No seed named: the best-connected collected device is the middle of the picture.
+        // No seed named: the best-connected collected device is the middle
+        // of the picture, by its cables. The way out is not one of them.
+        let cables = |id: &str| {
+            graph
+                .links
+                .iter()
+                .filter(|l| l.kind != LinkKind::DefaultRoute)
+                .filter(|l| l.a.node == id || l.b.node == id)
+                .count()
+        };
         starts.extend(
             graph
                 .nodes
                 .iter()
                 .filter(|n| n.kind == NodeKind::Collected)
-                .max_by_key(|n| adjacent.get(n.id.as_str()).map(Vec::len).unwrap_or(0))
+                .max_by_key(|n| cables(&n.id))
                 .map(|n| n.id.as_str()),
         );
     }
@@ -172,6 +186,7 @@ fn protocol_of(kind: LinkKind) -> Protocol {
         LinkKind::Api => Protocol::Controller,
         LinkKind::Description => Protocol::Description,
         LinkKind::Manual => Protocol::Manual,
+        LinkKind::DefaultRoute => Protocol::DefaultRoute,
         _ => Protocol::Lldp,
     }
 }
@@ -205,7 +220,22 @@ fn neighbor_record(
         chassis_id: other.macs.iter().next().cloned(),
         peer_mac: None,
         address_source: from_arp.then(|| "arp".to_string()),
-        vendor: None,
+        // The way out is known by an address and the MAC ARP has for it:
+        // the maker that MAC's prefix is registered to is all else there is.
+        vendor: (other.kind == NodeKind::WayOut)
+            .then(|| other.macs.iter().next())
+            .flatten()
+            .and_then(|m| corelens_discover::oui::vendor(m))
+            .map(str::to_string),
+    }
+}
+
+/// The protocol a managed relation is handed over under.
+fn relation_protocol(m: &Managed) -> Protocol {
+    if m.kind == "fortilink" {
+        Protocol::FortiLink
+    } else {
+        Protocol::Controller
     }
 }
 
@@ -367,6 +397,13 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     }
     let hops = hops_from_seeds(graph, &opts.seeds);
     let by_arp = |id: &str| graph.arp_addresses.contains_key(id);
+    // The nodes a cable reaches, whoever said so.
+    let cabled: BTreeSet<&str> = graph
+        .links
+        .iter()
+        .filter(|l| l.kind != LinkKind::DefaultRoute)
+        .flat_map(|l| [l.a.node.as_str(), l.b.node.as_str()])
+        .collect();
     // A device nobody logged into but whose cable to another
     // uncollected device the graph holds — a controller's AP and the switch
     // it reports hanging off — is drawn as a device of its own,
@@ -542,6 +579,28 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 port_kind,
             });
         }
+        // What this device administers and names no port of: a relation,
+        // kept apart from its cables. A switch managed over FortiLink is
+        // listed whatever else hears it; an access point is listed where
+        // nothing but its controller knows it, and drawn by its own cable
+        // where one is known.
+        let managed: Vec<Neighbor> = graph
+            .managed
+            .iter()
+            .filter(|m| m.controller == node.id)
+            .filter_map(|m| {
+                let other = by_id.get(m.node.as_str())?;
+                if !opts.placeholders && other.kind != NodeKind::Collected {
+                    return None;
+                }
+                if m.kind != "fortilink" && cabled.contains(other.id.as_str()) {
+                    return None;
+                }
+                let mut n = neighbor_record(other, None, None, LinkKind::Api, by_arp(&other.id));
+                n.discovered_by = relation_protocol(m);
+                Some(n)
+            })
+            .collect();
         let addresses = addresses_of(node);
         let address = addresses.first().map(|a| a.ip.clone()).unwrap_or_default();
         devices.push(CrawledDevice {
@@ -586,6 +645,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     })
                     .collect(),
                 ha: ha_of(graph, node, &by_id),
+                managed,
                 ..details_of(node, opts.vrf.as_deref())
             },
             dns_name: None,
@@ -597,16 +657,25 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
         .nodes
         .iter()
         .filter(|n| {
-            opts.placeholders && n.kind == NodeKind::Neighbor && !promoted.contains(n.id.as_str())
+            opts.placeholders
+                && ((n.kind == NodeKind::Neighbor && !promoted.contains(n.id.as_str()))
+                    || n.kind == NodeKind::WayOut)
         })
         .map(|n| {
-            let kind = graph
+            let link = graph
                 .links
                 .iter()
                 .find(|l| l.a.node == n.id || l.b.node == n.id)
-                .map(|l| l.kind)
-                .unwrap_or(LinkKind::Lldp);
-            neighbor_record(n, None, None, kind, by_arp(&n.id))
+                .map(|l| l.kind);
+            let mut seen =
+                neighbor_record(n, None, None, link.unwrap_or(LinkKind::Lldp), by_arp(&n.id));
+            // Known by no cable: by the controller that manages it.
+            if link.is_none() {
+                if let Some(m) = graph.managed.iter().find(|m| m.node == n.id) {
+                    seen.discovered_by = relation_protocol(m);
+                }
+            }
+            seen
         })
         .collect();
     CrawlView {
