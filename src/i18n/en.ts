@@ -1539,6 +1539,7 @@ export const en = {
   'sweep.snmpModel': 'Said by the host over SNMP',
   'sweep.snmpModelSerial': 'Said by the host over SNMP, serial {serial}',
   'sweep.snmpVendor': 'From the maker\'s number in its SNMP sysObjectID',
+  'sweep.virtualRouterMac': 'This MAC is a virtual router\'s, shared by the routers of its group: its prefix belongs to the protocol and names no maker',
   'sweep.handedOver': { one: '{count} address handed to Discover devices. Choose the login and press Collect.', other: '{count} addresses handed to Discover devices. Choose the login and press Collect.' },
   'sweep.machineSubnets': 'This machine\'s subnets',
   'sweep.machineSubnetsHint': 'Fills the list with the subnets this machine is on: {list}. Read from this machine; nothing is sent until Sweep is pressed.',
