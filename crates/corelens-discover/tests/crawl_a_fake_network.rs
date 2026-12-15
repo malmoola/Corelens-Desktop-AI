@@ -1874,6 +1874,65 @@ async fn a_public_default_gateway_is_not_logged_in_to_and_is_still_the_way_out()
     );
 }
 
+/// A firewall with two providers at equal cost has two next hops on its
+/// default route, each on its own interface. Both are kept beside the one
+/// the device is known by, which stays the first, and each way out is on
+/// the interface its own line of the table names.
+#[tokio::test]
+async fn each_next_hop_of_an_equal_cost_default_route_is_kept_with_its_interface() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGate76,
+            hostname: "LAB-FGT-TWO-WAYS".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 0;
+    let result = crawl("127.0.0.2", creds(), o, store, tx, CancellationToken::new()).await;
+    let fgt = device(&result, "LAB-FGT-TWO-WAYS");
+    assert_eq!(fgt.default_next_hop.as_deref(), Some("203.0.113.1"));
+    let json = serde_json::to_value(fgt).unwrap();
+    assert_eq!(
+        json["defaultNextHops"],
+        serde_json::json!([
+            { "address": "203.0.113.1", "interface": "wan2" },
+            { "address": "198.51.100.1", "interface": "wan1" },
+        ]),
+        "every next hop, the device's one default next hop first"
+    );
+    // The way out is on the interface its own line names, which a route
+    // with two next hops and one interface could not say. The second next
+    // hop is an address this firewall has on an interface of its own, and
+    // a device is not its own way out.
+    let way_out = fgt
+        .neighbors
+        .iter()
+        .find(|n| n.address() == Some("203.0.113.1"))
+        .expect("the provider's router is a way out");
+    assert_eq!(way_out.local_interface.as_deref(), Some("wan2"));
+    assert!(!fgt
+        .neighbors
+        .iter()
+        .any(|n| n.address() == Some("198.51.100.1")));
+    assert!(
+        result.failures.is_empty(),
+        "a provider's router was dialled: {:?}",
+        result.failures
+    );
+}
+
 /// A gateway nothing but a route named is one address with no name, class
 /// or neighbour behind it: it gets one connection try, whatever the run's
 /// retries are. The address is one in the carrier-grade NAT block, which is

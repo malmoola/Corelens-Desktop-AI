@@ -299,6 +299,12 @@ pub struct DeviceDetails {
     /// known is among `neighbors` instead.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub managed: Vec<Neighbor>,
+    /// Every next hop of the default route, each with the interface the
+    /// device says it leaves by: two providers at equal cost are two.
+    /// Where the device has a `default_next_hop`, that one is first. Empty
+    /// where it has no default route, or where nothing read named one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub default_next_hops: Vec<crate::defaultroute::DefaultNextHop>,
 }
 
 /// The pair or cluster a box is one of, as two or more boxes drawn apart.
@@ -1476,7 +1482,9 @@ pub async fn crawl_from(
                     }
                 }
 
-                // The way out, which no neighbour table names.
+                // The way out, which no neighbour table names. Where the
+                // default route has several next hops the first is the one
+                // followed; the others are drawn and not logged in to.
                 match gateway_decision(
                     visit.device.default_next_hop.as_deref(),
                     hops,
@@ -2882,10 +2890,15 @@ async fn visit(
     // `version` is the platform hint because it is already in hand and says
     // "Cisco IOS Software", "FortiOS" or the like.
     let mut default_next_hop = None;
+    // Every next hop the reply lists: two providers at equal cost are two,
+    // each on its own interface. The first is the one above.
+    let mut default_paths = Vec::new();
     for command in dialect.default_route_commands() {
         let out = device.run(command).await.unwrap_or_default();
-        if let Some(hop) = crate::defaultroute::parse_default_route(&out) {
-            default_next_hop = Some(hop.to_string());
+        let paths = crate::defaultroute::parse_default_routes(&out);
+        if let Some(first) = paths.first() {
+            default_next_hop = Some(first.address.clone());
+            default_paths = paths;
             break;
         }
     }
@@ -3048,9 +3061,11 @@ async fn visit(
         // asked for. A VDOM'd FortiGate answers for the VDOM the login lands in.
         if options.details.routes {
             for command in crate::routes::commands_for("fortios") {
-                details.routes.extend(crate::routes::parse_routes(
-                    &device.run(command).await.unwrap_or_default(),
-                ));
+                let out = device.run(command).await.unwrap_or_default();
+                details.routes.extend(crate::routes::parse_routes(&out));
+                details
+                    .default_next_hops
+                    .extend(crate::defaultroute::table_next_hops(&out));
             }
         }
         Some(FortiFacts {
@@ -3109,6 +3124,15 @@ async fn visit(
         // without knowing which platform they came from.
         learned.extend(f.learned.iter().cloned());
     }
+
+    // Every next hop of the default route, from all that was read of it:
+    // the one the device is known by first.
+    details.default_next_hops = crate::defaultroute::all_next_hops(
+        default_next_hop.as_deref(),
+        default_paths,
+        std::mem::take(&mut details.default_next_hops),
+        &details.routes,
+    );
 
     // `show ip interface brief` is rejected there; `show ip` has the
     // same answer in its own table.
@@ -3329,9 +3353,10 @@ async fn visit(
     if let Some(f) = &forti {
         // The routers it forwards through are in its list too, each under
         // its MAC with the address of some host beyond it: not hosts here.
-        let next_hops: Vec<&str> = default_next_hop
-            .as_deref()
-            .into_iter()
+        let next_hops: Vec<&str> = details
+            .default_next_hops
+            .iter()
+            .map(|h| h.address.as_str())
             .chain(
                 details
                     .routes
@@ -3597,6 +3622,7 @@ fn name_the_ways_out(
         for hop in d
             .default_next_hop
             .iter()
+            .chain(d.details.default_next_hops.iter().map(|h| &h.address))
             .chain(default_routes.iter().flat_map(|r| r.next_hops.iter()))
         {
             let hop = hop.trim();
@@ -3629,8 +3655,9 @@ fn name_the_ways_out(
         }
         for hop in hops {
             // Where the device itself places the address: the interface its
-            // ARP entry is on, else the interface of a default route that
-            // has this next hop and no other.
+            // ARP entry is on, else the interface its default route names
+            // for this next hop, else that of a default route that has
+            // this next hop and no other.
             let seen = d
                 .attached
                 .iter()
@@ -3638,6 +3665,13 @@ fn name_the_ways_out(
             let local_interface = seen
                 .filter(|a| a.port_kind == PortKind::L3Interface)
                 .map(|a| a.port.clone())
+                .or_else(|| {
+                    d.details
+                        .default_next_hops
+                        .iter()
+                        .find(|h| h.address == hop)
+                        .and_then(|h| h.interface.clone())
+                })
                 .or_else(|| {
                     default_routes
                         .iter()
@@ -4018,6 +4052,11 @@ async fn read_details(
         for command in platform.route_commands() {
             let out = device.run(command).await.unwrap_or_default();
             details.routes.extend(crate::routes::parse_routes(&out));
+            // The default route's paths, each with its own interface,
+            // which a route's one interface cannot hold.
+            details
+                .default_next_hops
+                .extend(crate::defaultroute::table_next_hops(&out));
         }
         // And where a policy would be consulted before that table.
         for reading in platform.policy_route_readings() {
