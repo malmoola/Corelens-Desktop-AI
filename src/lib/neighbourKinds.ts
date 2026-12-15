@@ -24,3 +24,15 @@ export function cabledNeighbours(d: Pick<CrawledDevice, 'neighbors'>): Neighbor[
 export function namedBy(d: Pick<CrawledDevice, 'neighbors' | 'managed'>): Neighbor[] {
   return [...(d.neighbors ?? []), ...(d.managed ?? [])];
 }
+
+/** Every address a device's default route names as its next hop, each
+ *  once, the device's one default next hop first: two providers at equal
+ *  cost are two. A result kept from before a run listed them has the one. */
+export function defaultNextHops(d: Pick<CrawledDevice, 'defaultNextHop' | 'defaultNextHops'>): string[] {
+  const out: string[] = [];
+  for (const hop of [d.defaultNextHop, ...(d.defaultNextHops ?? []).map((h) => h.address)]) {
+    const address = hop?.trim();
+    if (address && !out.includes(address)) out.push(address);
+  }
+  return out;
+}

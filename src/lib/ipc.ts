@@ -1527,9 +1527,10 @@ export type AttachedDevice = {
   vlan?: string | null;
   /** Distinct addresses sharing that port. One means something is plugged in;
    *  many means the port leads to another switch. A count only on a switch
-   *  port: on an interface or a wireless network it is the size of a
-   *  network, sent as zero by one engine and counted by the other, and it
-   *  says nothing about cabling either way. */
+   *  port: for a sighting on an interface or a wireless network both
+   *  engines send zero. A result kept from before they agreed may carry
+   *  the size of the network there instead, which says nothing about
+   *  cabling. */
   portPopulation: number;
 };
 
@@ -1630,6 +1631,11 @@ export type CrawledDevice = {
    *  builder, which is what turns it into a direction on a link. Null where
    *  it has no default route or nothing answered: never a guess. */
   defaultNextHop?: string | null;
+  /** Every next hop of the default route, each with the interface the
+   *  device says it leaves by: two providers at equal cost are two ways
+   *  out. The first is `defaultNextHop`. Absent where the device has no
+   *  default route, and in a result kept from before a run listed them. */
+  defaultNextHops?: { address: string; interface: string | null }[];
   /** Whether this is one switch or several. Null means nothing
    *  reported a stack, which for most devices is the truth. */
   stack?: StackInfo | null;
@@ -1868,6 +1874,24 @@ export type TopologyNode = { id: string; name: string; kind: 'collected' | 'neig
  *  the controller's logical interface the management runs over, where it
  *  names one. */
 export type TopologyManaged = { controller: string; node: string; kind: 'fortilink' | 'controller'; via: string | null; evidence: TopologyEvidence[] };
+/** How a host was placed where it is listed: by a forwarding table, by an
+ *  ARP table, as a wireless client by a controller's or an access point's
+ *  own list, or from a firewall's list of the devices it knows. */
+export type EndpointSource = 'mac_table' | 'arp' | 'wireless' | 'device_list';
+/** A host the graph places on a device. `port` is a switch port for a
+ *  forwarding table's sighting, the interface for an ARP table's, and for
+ *  a wireless client the interface or the wireless network's name; empty
+ *  where the host is behind a neighbour nobody collected. `source` is
+ *  absent in a graph kept from before it was said, which reads as a
+ *  forwarding table; a word this version does not know is kept as it came
+ *  and read through `endpointSource`. */
+export type TopologyEndpoint = {
+  switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean;
+  source?: EndpointSource | (string & {});
+};
+/** Where a neighbour that advertised no address got one: which device's
+ *  table, by which command, in words, and which kind of table it was. */
+export type TopologyTableAddress = TopologyEvidence & { source: 'arp' | 'mac_table' };
 export type TopologyGraph = {
   nodes: TopologyNode[];
   links: TopologyLink[];
@@ -1877,12 +1901,14 @@ export type TopologyGraph = {
   /** A subnet with three or more routers on it: one segment they all join. */
   l3_segments?: { vrf: string | null; subnet: string; members: { node: string; iface: string | null; ip: string }[] }[];
   overlays: { a: string; b: string | null; kind: string; name: string | null; local_ip: string | null; remote_ip: string | null }[];
-  endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean }[];
+  endpoints: TopologyEndpoint[];
   /** MACs learned only where one switch leads to another: not placed. */
   unplaced?: { mac: string; ip: string | null; seen_on: [string, string][] }[];
   /** Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind. */
   groups?: { kind: 'stack' | 'ha_cluster' | 'mlag'; name: string | null; nodes: string[]; members: string[] }[];
   findings: { kind: string; note: string; nodes: string[] }[];
+  /** Neighbours given an address from a table, by node id. */
+  arp_addresses?: Record<string, TopologyTableAddress>;
 };
 /** A cable entered by hand: each end a device by its name and a port. */
 export type ManualLink = { a: string; aPort: string; b: string; bPort: string };

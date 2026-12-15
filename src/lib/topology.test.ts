@@ -1368,6 +1368,32 @@ describe('direction comes from the default route', () => {
   });
 });
 
+describe('a default route with two next hops', () => {
+  const hops = [{ address: '192.0.2.1', interface: 'Gi0/23' }, { address: '192.0.2.5', interface: 'Gi0/24' }];
+  const edge = (other: string) => neighbor(other, other === 'EDGE-A' ? 'Gi0/23' : 'Gi0/24', 'Gi0/0', { class: 'router', addresses: [{ ip: other === 'EDGE-A' ? '192.0.2.1' : '192.0.2.5', interface: null, isManagement: true }] });
+
+  it('points each link the way the device forwards, the second way out as well as the first', () => {
+    const t = buildTopology(
+      { devices: [device('CORE-SW', '192.0.2.2', [edge('EDGE-A'), edge('EDGE-B')], { defaultNextHop: '192.0.2.1', defaultNextHops: hops })], notVisited: [] },
+      'p',
+    );
+    const label = (id: string) => (t.nodes.find((n) => n.id === id)!.data as DeviceNodeData).label;
+    expect(t.edges.map((e) => [label(e.source), label(e.target), (e.data as Partial<LinkData>).direction]).sort()).toEqual([
+      ['CORE-SW', 'EDGE-A', 'forward'],
+      ['CORE-SW', 'EDGE-B', 'forward'],
+    ]);
+  });
+
+  it('calls a silent host at either next hop the gateway', () => {
+    const seen = [
+      { device: attached('02:5e:00:00:70:01', 'Gi0/23', { address: '192.0.2.1' }), host: 'CORE-SW' },
+      { device: attached('02:5e:00:00:70:02', 'Gi0/24', { address: '192.0.2.5' }), host: 'CORE-SW' },
+    ];
+    const t = buildTopology({ devices: [device('CORE-SW', '192.0.2.2', [], { defaultNextHop: '192.0.2.1', defaultNextHops: hops })], notVisited: [] }, 'p', { attached: seen });
+    expect(labels(t)).toEqual(['CORE-SW', 'Gateway on Gi0/23', 'Gateway on Gi0/24']);
+  });
+});
+
 describe('a device a run read in part', () => {
   const cut = { reason: 'time-limit' as const, notRead: ['routes', 'MAC table'] };
   const port = (p: string) => ({ port: p, description: '', status: 'connected', vlan: '1', duplex: '', speed: '', media: '' });
