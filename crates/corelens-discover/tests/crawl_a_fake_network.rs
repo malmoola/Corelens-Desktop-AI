@@ -2622,7 +2622,9 @@ async fn a_unifi_switch_in_its_busybox_shell_is_identified_and_read() {
     assert_eq!(fw.local_interface.as_deref(), Some("Port 8"));
     assert_eq!(fw.remote_interface.as_deref(), Some("lan2"));
     assert_eq!(fw.addresses[0].ip, "127.0.0.9");
-    assert_eq!(fw.address_source.as_deref(), Some("arp"));
+    // From the switch's forwarding table, which lists the address each MAC
+    // was seen using: it has no ARP table, and does not say it had.
+    assert_eq!(fw.address_source.as_deref(), Some("mac_table"));
     assert!(
         fw.addresses.iter().any(|a| a.ip == "198.51.100.1"),
         "and the other beside it: {:?}",

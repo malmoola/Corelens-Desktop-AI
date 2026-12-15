@@ -677,6 +677,9 @@ struct Visit {
     /// Every address each MAC in its ARP table answered for, so a
     /// neighbour another device heard with no address can be found here.
     arp: HashMap<String, Vec<std::net::Ipv4Addr>>,
+    /// The MACs among `arp` whose addresses came from a forwarding table
+    /// that lists them, where the device's ARP table had none for them.
+    arp_from_mac_table: HashSet<String>,
     /// Devices this one described well enough to place on a diagram, without
     /// the crawl ever connecting to them.
     reported: Vec<CrawledDevice>,
@@ -1004,6 +1007,8 @@ pub async fn crawl_from(
     // chain, so it is followed as if that device had named the address.
     let mut arp_book: std::collections::BTreeMap<String, Vec<std::net::Ipv4Addr>> =
         std::collections::BTreeMap::new();
+    // The MACs in it that only a forwarding table gave an address.
+    let mut only_forwarding: HashSet<String> = HashSet::new();
     let mut unresolved: Vec<Unresolved> = Vec::new();
     // What each box is, as the devices read so far have said, and the
     // neighbours heard at an address by a device that could not say what
@@ -1276,14 +1281,7 @@ pub async fn crawl_from(
                             .entry(key)
                             .or_insert_with(|| neighbor.clone());
                     }
-                    for (mac, ips) in &visit.arp {
-                        let known = arp_book.entry(mac.clone()).or_default();
-                        for ip in ips {
-                            if !known.contains(ip) {
-                                known.push(*ip);
-                            }
-                        }
-                    }
+                    add_to_arp_book(&mut arp_book, &mut only_forwarding, &visit);
                     let _ = events
                         .send(CrawlEvent::Reached(Box::new(visit.device.clone())))
                         .await;
@@ -1631,20 +1629,18 @@ pub async fn crawl_from(
                         Arc::clone(&child_chain),
                     ));
                 }
-                for (mac, ips) in &visit.arp {
-                    let known = arp_book.entry(mac.clone()).or_default();
-                    for ip in ips {
-                        if !known.contains(ip) {
-                            known.push(*ip);
-                        }
-                    }
-                }
+                add_to_arp_book(&mut arp_book, &mut only_forwarding, &visit);
                 let mut waiting = Vec::new();
                 for (mut neighbor, from, from_address, at, chain) in std::mem::take(&mut unresolved)
                 {
                     let filled = fill_from_arp(
                         std::slice::from_mut(&mut neighbor),
-                        |m| arp_book.get(m).cloned(),
+                        |m| {
+                            arp_book
+                                .get(m)
+                                .cloned()
+                                .map(|ips| (ips, table_of(&only_forwarding, m)))
+                        },
                         from_address.parse().ok(),
                         |ip| options.filter.allows_address(&ip.to_string()),
                     );
@@ -1748,7 +1744,12 @@ pub async fn crawl_from(
     for d in &mut result.devices {
         fill_from_arp(
             &mut d.neighbors,
-            |m| arp_book.get(m).cloned(),
+            |m| {
+                arp_book
+                    .get(m)
+                    .cloned()
+                    .map(|ips| (ips, table_of(&only_forwarding, m)))
+            },
             d.address.parse().ok(),
             |ip| options.filter.allows_address(&ip.to_string()),
         );
@@ -1783,7 +1784,12 @@ pub async fn crawl_from(
     let mut pending: Vec<Neighbor> = pending_neighbors.into_values().collect();
     fill_from_arp(
         &mut pending,
-        |m| arp_book.get(m).cloned(),
+        |m| {
+            arp_book
+                .get(m)
+                .cloned()
+                .map(|ips| (ips, table_of(&only_forwarding, m)))
+        },
         None,
         |ip| options.filter.allows_address(&ip.to_string()),
     );
@@ -2472,7 +2478,7 @@ pub fn device_from_snmp(
                     k.eq_ignore_ascii_case(m) || crate::arp::normalise_mac(k).as_deref() == Some(m)
                 })
                 .and_then(|(_, ip)| ip.parse().ok())
-                .map(|ip| vec![ip])
+                .map(|ip| (vec![ip], FROM_ARP))
         },
         address.parse().ok(),
         |_| false,
@@ -2959,6 +2965,9 @@ async fn visit(
     // Every address each MAC answered for, for a neighbour that advertised
     // none: the one chosen and the others beside it.
     let mut arp_all: HashMap<String, Vec<std::net::Ipv4Addr>> = HashMap::new();
+    // The MACs among them that a forwarding table gave an address, where
+    // the device's ARP table had none.
+    let mut arp_from_mac_table: HashSet<String> = HashSet::new();
     for command in tables.arp_commands() {
         let text = device.run(command).await.unwrap_or_default();
         arp = read_arp(&text);
@@ -3210,6 +3219,11 @@ async fn visit(
             if let Some((chosen, _)) = crate::arp::choose_address(ips, near, inside) {
                 arp.insert(mac.clone(), chosen.to_string());
             }
+            // An address the device's own ARP table has for the MAC is
+            // known from ARP; this is the forwarding table's word.
+            if !arp_all.contains_key(mac) {
+                arp_from_mac_table.insert(mac.clone());
+            }
             arp_all.insert(mac.clone(), ips.clone());
         }
         learned.extend(u.learned.iter().cloned());
@@ -3228,6 +3242,7 @@ async fn visit(
     if let Some(f) = &forti {
         arp.extend(f.arp.iter().map(|(k, v)| (k.clone(), v.clone())));
         for (mac, ip) in &f.arp {
+            arp_from_mac_table.remove(mac);
             if let Ok(ip) = ip.parse() {
                 let ips = arp_all.entry(mac.clone()).or_default();
                 if !ips.contains(&ip) {
@@ -3328,8 +3343,14 @@ async fn visit(
     // Fill in an address for anything that did not advertise one. Only where
     // there is none: an address a device advertised about itself beats one
     // inferred from a MAC.
-    fill_from_arp(&mut neighbors, |m| arp_all.get(m).cloned(), near, inside);
-    fill_from_arp(&mut beyond, |m| arp_all.get(m).cloned(), near, inside);
+    let own_table = |m: &str| {
+        arp_all
+            .get(m)
+            .cloned()
+            .map(|ips| (ips, table_of(&arp_from_mac_table, m)))
+    };
+    fill_from_arp(&mut neighbors, own_table, near, inside);
+    fill_from_arp(&mut beyond, own_table, near, inside);
 
     // The other way round, for a neighbour whose chassis id is a name rather
     // than a MAC. The switch learned exactly one address on that port, so the
@@ -3597,6 +3618,7 @@ async fn visit(
     Ok(Visit {
         family: dialect.family(),
         arp: arp_all,
+        arp_from_mac_table,
         reported,
         device: CrawledDevice {
             hostname,
@@ -4838,15 +4860,56 @@ pub fn sort_heard(cdp: Vec<Neighbor>, lldp: Vec<Neighbor>) -> Heard {
 /// that device's hop, and the chain to reach what is behind it.
 type Unresolved = (Neighbor, String, String, usize, Arc<Vec<HopLink>>);
 
-/// Fills in the addresses of each neighbour that advertised none, from an
-/// ARP table: by its chassis MAC, then by the MAC its frames came from.
-/// Of several addresses for one MAC the one [`crate::arp::choose_address`]
-/// picks is the management address and the others are kept beside it, and
-/// the neighbour says its address came from ARP. Returns how many were
-/// filled.
+/// The kind of table that gave a MAC its addresses, as a neighbour's
+/// `address_source` says it: an ARP table.
+pub const FROM_ARP: &str = "arp";
+/// A forwarding table that lists the address each MAC was seen using.
+pub const FROM_MAC_TABLE: &str = "mac_table";
+
+/// Which kind of table gave `mac` its addresses, given the MACs only a
+/// forwarding table gave any.
+fn table_of(only_forwarding: &HashSet<String>, mac: &str) -> &'static str {
+    if only_forwarding.contains(mac) {
+        FROM_MAC_TABLE
+    } else {
+        FROM_ARP
+    }
+}
+
+/// Adds one device's table of MACs and addresses to the run's, and keeps
+/// which MACs only a forwarding table has given an address: one an ARP
+/// table has too is known from ARP.
+fn add_to_arp_book(
+    book: &mut std::collections::BTreeMap<String, Vec<std::net::Ipv4Addr>>,
+    only_forwarding: &mut HashSet<String>,
+    visit: &Visit,
+) {
+    for (mac, ips) in &visit.arp {
+        if !visit.arp_from_mac_table.contains(mac) {
+            only_forwarding.remove(mac);
+        } else if !book.contains_key(mac) {
+            only_forwarding.insert(mac.clone());
+        }
+        let known = book.entry(mac.clone()).or_default();
+        for ip in ips {
+            if !known.contains(ip) {
+                known.push(*ip);
+            }
+        }
+    }
+}
+
+/// Fills in the addresses of each neighbour that advertised none, from a
+/// table of MACs and addresses: by its chassis MAC, then by the MAC its
+/// frames came from. `lookup` gives a MAC's addresses and the kind of
+/// table they came from, [`FROM_ARP`] or [`FROM_MAC_TABLE`]. Of several
+/// addresses for one MAC the one [`crate::arp::choose_address`] picks is
+/// the management address and the others are kept beside it, and the
+/// neighbour says which kind of table its address came from. Returns how
+/// many were filled.
 pub fn fill_from_arp(
     neighbors: &mut [Neighbor],
-    lookup: impl Fn(&str) -> Option<Vec<std::net::Ipv4Addr>>,
+    lookup: impl Fn(&str) -> Option<(Vec<std::net::Ipv4Addr>, &'static str)>,
     near: Option<std::net::Ipv4Addr>,
     inside: impl Fn(std::net::Ipv4Addr) -> bool,
 ) -> usize {
@@ -4856,18 +4919,18 @@ pub fn fill_from_arp(
             .into_iter()
             .flatten()
             .filter_map(crate::arp::normalise_mac)
-            .find_map(|m| lookup(&m).filter(|ips| !ips.is_empty()));
-        let Some((chosen, rest)) = found
-            .as_deref()
-            .and_then(|ips| crate::arp::choose_address(ips, near, &inside))
-        else {
+            .find_map(|m| lookup(&m).filter(|(ips, _)| !ips.is_empty()));
+        let Some((ips, table)) = found else {
+            continue;
+        };
+        let Some((chosen, rest)) = crate::arp::choose_address(&ips, near, &inside) else {
             continue;
         };
         n.addresses
             .push(DeviceAddress::management(chosen.to_string()));
         n.addresses
             .extend(rest.iter().map(|ip| DeviceAddress::new(ip.to_string())));
-        n.address_source = Some("arp".into());
+        n.address_source = Some(table.into());
         filled += 1;
     }
     filled

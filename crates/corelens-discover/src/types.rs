@@ -360,8 +360,10 @@ pub struct Neighbor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_mac: Option<String>,
     /// Where the first address came from when the neighbour did not
-    /// advertise it: `arp` when an ARP table gave it for the neighbour's MAC.
-    /// `None` for an address the neighbour advertised itself.
+    /// advertise it: `arp` when an ARP table gave it for the neighbour's
+    /// MAC, `mac_table` when a forwarding table that lists the address
+    /// each MAC was seen using did. `None` for an address the neighbour
+    /// advertised itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_source: Option<String>,
     /// Who registered the chassis id's MAC prefix, where there is one.
