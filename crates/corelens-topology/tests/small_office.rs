@@ -839,10 +839,7 @@ fn a_placeholder_s_model_is_not_its_system_description() {
     assert_eq!(n.version.as_deref(), Some("v7.4.3,build0830,240305 (GA)"));
     let n = node(&g, "SW-E");
     assert_eq!(n.version.as_deref(), Some("15.2(7)E4"));
-    assert_eq!(
-        n.model.as_deref(),
-        Some("Cisco IOS Software, C3560CX Software (C3560CX-UNIVERSALK9-M)")
-    );
+    assert_eq!(n.model.as_deref(), Some("C3560CX"));
     // A platform that is a model already is left as it is.
     let n = node(&g, "SW-F");
     assert_eq!(n.model.as_deref(), Some("cisco WS-C2960X-24TS-L"));
@@ -1240,10 +1237,7 @@ fn a_switch_an_access_point_describes_shows_its_model() {
     let cut_off = "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V";
     let g = build_in_every_order(vec![controller(cut_off), heard]);
     let n = described(&g);
-    assert_eq!(
-        n.model.as_deref(),
-        Some("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M)")
-    );
+    assert_eq!(n.model.as_deref(), Some("C2960CX"));
     assert_eq!(n.version, None);
     assert_eq!(n.platform.as_deref(), Some(cut_off));
 }
@@ -1345,4 +1339,50 @@ fn findings_name_devices_and_tables_as_they_are() {
         "{}",
         from.note
     );
+}
+
+/// A neighbour described only by a software banner that was cut before
+/// its version shows the model the banner names, not the banner. A
+/// description that names no model is left as it is.
+#[test]
+fn a_banner_cut_before_its_version_still_gives_its_model() {
+    let described = |text: &str| {
+        let g = build(&[catalyst(vec![(
+            "neighbor",
+            vec![row(
+                "show_lldp_neighbors_detail",
+                &[
+                    ("local_if", "Gi0/2"),
+                    ("proto", "lldp"),
+                    ("rem_sysname", "SW-E"),
+                    ("rem_chassis_id", "0200.0000.e080"),
+                    ("rem_platform", text),
+                    ("rem_port_id", "Gi0/1"),
+                ],
+            )],
+        )])]);
+        let n = node(&g, "SW-E").clone();
+        assert_eq!(n.platform.as_deref(), Some(text));
+        (n.model.unwrap_or_default(), n.version)
+    };
+    assert_eq!(
+        described("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M)"),
+        ("C2960CX".to_string(), None)
+    );
+    // Cut inside the image name.
+    assert_eq!(
+        described("Cisco IOS Software, C2960CX Software (C2960CX-UNIV"),
+        ("C2960CX".to_string(), None)
+    );
+    assert_eq!(
+        described(
+            "Cisco IOS Software, C3560CX Software (C3560CX-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)"
+        ),
+        ("C3560CX".to_string(), Some("15.2(7)E4".to_string()))
+    );
+    // The software's own name is no model.
+    let named_none = "Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE)";
+    assert_eq!(described(named_none), (named_none.to_string(), None));
+    let nexus = "Cisco Nexus Operating System (NX-OS) Software";
+    assert_eq!(described(nexus), (nexus.to_string(), None));
 }

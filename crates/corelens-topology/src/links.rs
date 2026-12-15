@@ -895,9 +895,36 @@ fn learn(graph: &mut Graph, ids: &mut Identities, heard: &Heard, to: &str, r: &R
 /// RELEASE SOFTWARE (fc2)`, gives its version in a clause of its own, and
 /// what stands before that clause is what it is; a description cut off
 /// inside the word (`..., V`, as a controller that keeps a fixed length
-/// relays it) ends before that clause too, with no version. Anything
-/// else, a CDP platform among it, is left whole.
+/// relays it) ends before that clause too, with no version. Such a banner
+/// names its model in a clause of its own, the word before `Software
+/// (<image>)`: `C3560CX`, and that word is the model, with the version
+/// clause or without it. Anything else, a CDP platform among it, is left
+/// whole.
 pub(crate) fn model_and_version(descr: &str) -> (String, Option<String>) {
+    let (text, version) = described(descr);
+    (model_in_banner(&text).unwrap_or(text), version)
+}
+
+/// The model a software banner names: in `Cisco IOS Software, C2960CX
+/// Software (C2960CX-UNIVERSALK9-M)`, the word that stands alone before
+/// `Software` in a clause of its own. A model has a number in it and is
+/// longer than three characters, which is what tells it from the
+/// software's name (`IOS-XE Software`, `Catalyst L3 Switch Software`): the
+/// rule a crawl reads a `show version` banner by. A text with no such
+/// clause names none.
+fn model_in_banner(text: &str) -> Option<String> {
+    text.split(',').map(str::trim).find_map(|clause| {
+        let (word, rest) = clause.split_once(' ')?;
+        let rest = rest.trim_start();
+        let is_software = rest == "Software" || rest.starts_with("Software (");
+        (is_software && word.len() > 3 && word.chars().any(|c| c.is_ascii_digit()))
+            .then(|| word.to_string())
+    })
+}
+
+/// A description's text and, where it says one, its version: see
+/// [`model_and_version`].
+fn described(descr: &str) -> (String, Option<String>) {
     let t = descr.trim();
     if let Some((word, rest)) = t.split_once(char::is_whitespace) {
         let rest = rest.trim();
