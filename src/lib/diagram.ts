@@ -35,7 +35,7 @@ import {
   BLUEPRINT, BLUEPRINT_THEME, DOWN_STYLE, EDGE_ROLE_STYLE, FILE_INK, WAN_BOLT_PATH, starMarkup, blueprintCaps, blueprintKind, blueprintStroke,
   type CanvasTheme, type LinkEnd,
 } from '../themes/blueprint-classic';
-import { jumpPass, withJumps } from './lineJumps';
+import { type Point, jumpPass, overPageLimit, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
 import { LABEL_LINE, centreLines, labelSize, placeLabels, sceneOf, spotOf, type LabelShift, type LabelSpot } from './linkLabels';
@@ -1129,12 +1129,23 @@ function renderInColour(input: DiagramInput): string {
   // Every link's crossings found together, as the canvas finds them.
   const crossings = jumpPass(hopsDrawn ? plainPaths : []);
   crossings.step(Infinity);
+  // Sized to the line, as on the canvas.
+  const hopRadius = (e: TopoEdge) => Math.max(5, (((e.data ?? {}) as LinkData).width ?? 2) * 2.6);
+  // And no more of them than the canvas draws on a page: past that, the
+  // links with the most crossings are drawn plain.
+  const hopsOf = new Map<string, Point[]>();
+  if (hopsDrawn) {
+    for (const e of edges) {
+      if (((e.data ?? {}) as LinkData).kind === 'leader' || !plainPaths.has(e.id)) continue;
+      hopsOf.set(e.id, crossings.jumpsOf(e.id, hopRadius(e) * 2));
+    }
+    for (const id of overPageLimit([...hopsOf].map(([id, points]) => [id, points.length] as const))) hopsOf.delete(id);
+  }
   const hopFor = (e: TopoEdge): ((path: string) => string) | undefined => {
-    const data = (e.data ?? {}) as LinkData;
-    if (!hopsDrawn || data.kind === 'leader') return undefined;
-    // Sized to the line, as on the canvas.
-    const radius = Math.max(5, (data.width ?? 2) * 2.6);
-    return (path) => withJumps(path, crossings.jumpsOf(e.id, radius * 2), radius);
+    const points = hopsOf.get(e.id);
+    if (!points) return undefined;
+    const radius = hopRadius(e);
+    return (path) => withJumps(path, points, radius);
   };
   const tag = (n: TopoNode, markup: string) => (input.tagNodes ? `<g data-node="${esc(n.id)}">${markup}</g>` : markup);
   // The same order as the canvas: sections and the shapes at the back of

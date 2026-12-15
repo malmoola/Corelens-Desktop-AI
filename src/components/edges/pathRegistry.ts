@@ -24,7 +24,7 @@
  *  dense enough that the reader is using the highlight-on-hover instead. */
 export const MAX_EDGES_FOR_JUMPS = 1200;
 
-import { type JumpPass, type Point, jumpPass } from '../../lib/lineJumps';
+import { type JumpPass, type Point, MAX_HOPS_PER_PAGE, jumpPass, overPageLimit } from '../../lib/lineJumps';
 
 const paths = new Map<string, string>();
 const listeners = new Set<() => void>();
@@ -39,6 +39,9 @@ function scheduleNotify(): void {
   if (timer) clearTimeout(timer);
   // Hops being worked out are for paths that have since moved.
   stopJumps();
+  // A page with no link left on it has been left: the next one is told of
+  // its own limit.
+  if (paths.size === 0) limited = false;
   timer = setTimeout(() => {
     timer = null;
     version += 1;
@@ -167,6 +170,12 @@ const asked = new Map<string, number>();
 /** The spacing each registered link last asked with, asking still or not. */
 const spacings = new Map<string, number>();
 const hopListeners = new Map<string, Set<() => void>>();
+/** How many hops the links are drawn with, of the last search. */
+let hopsDrawn = 0;
+/** Whether the last search left crossings plain: a link with more than a
+ *  link is drawn with, or a page with more than a page is. */
+let limited = false;
+const limitListeners = new Set<() => void>();
 /** Links whose hops changed and have not been told yet. */
 const untold = new Set<string>();
 let tellTimer: ReturnType<typeof setTimeout> | null = null;
@@ -220,14 +229,43 @@ function turn(): void {
     searchTimer = setTimeout(turn, 0);
     return;
   }
+  // The page's limit: the links with the most crossings go plain.
+  const plain = overPageLimit([...sharing.found].map(([id, has]) => [id, has.points.length] as const));
+  hopsDrawn = 0;
+  for (const [id, has] of sharing.found) {
+    if (plain.has(id)) sharing.found.set(id, { gap: has.gap, points: NO_JUMPS });
+    else hopsDrawn += has.points.length;
+  }
   const was = hops;
   hops = sharing.found;
   search = null;
   sharing = null;
   finished = pass;
   hopsAt = searchFor;
+  setLimited(pass.cut || plain.size > 0);
   for (const [id, has] of hops) if (has.points !== (was.get(id)?.points ?? NO_JUMPS)) untold.add(id);
   tell();
+}
+
+/** Says so, once, when a page goes from every crossing hopped to some left
+ *  plain; a page that stays over its limit is not said again each time it
+ *  is searched. */
+function setLimited(now: boolean): void {
+  if (now === limited) return;
+  limited = now;
+  if (now) for (const l of limitListeners) l();
+}
+
+/** Whether some crossings of the page are drawn plain because a link, or the
+ *  page, has more than are drawn with hops. */
+export function hopsLimited(): boolean {
+  return limited;
+}
+
+/** Tells `listener` when the page first has crossings left plain. */
+export function subscribeHopLimit(listener: () => void): () => void {
+  limitListeners.add(listener);
+  return () => limitListeners.delete(listener);
 }
 
 /** The array a link already has when its hops have not moved, so that only a
@@ -280,7 +318,13 @@ export function jumpPointsOf(id: string, minGap: number): readonly Point[] {
   // hops a different distance apart because its line was made wider: nothing
   // has moved, so the finished search still holds its crossings.
   if (hopsAt !== version || !finished) return hit ? hit.points : NO_JUMPS;
-  const points = settled(finished.jumpsOf(id, minGap), hit?.points);
+  const found = finished.jumpsOf(id, minGap);
+  let points = settled(found, hit?.points);
+  // Within what the page has left of its limit, or drawn plain.
+  const had = hit?.points.length ?? 0;
+  if (hopsDrawn - had + points.length > MAX_HOPS_PER_PAGE) points = NO_JUMPS;
+  hopsDrawn += points.length - had;
+  if (finished.cut || points.length < found.length) setLimited(true);
   hops.set(id, { gap: minGap, points });
   return points;
 }
@@ -335,4 +379,6 @@ export function resetPaths(): void {
   spacings.clear();
   hopListeners.clear();
   untold.clear();
+  hopsDrawn = 0;
+  limited = false;
 }

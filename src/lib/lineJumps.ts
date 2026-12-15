@@ -133,6 +133,10 @@ export function runComparisons(): number {
  *  fraction of the run. */
 const MARGIN = 0.02;
 
+/** The sine of the angle under which two runs are taken to lie along one
+ *  another instead of crossing: one degree. */
+const ALONG = 0.01745;
+
 /** How far along the second run the last crossing `meet` found lies. */
 let alongOther = 0;
 
@@ -152,6 +156,12 @@ function meet(a: Segment, b: Segment): number {
   // Parallel, including two runs lying along one another. A hop on a line
   // that shares its whole length with another says nothing useful.
   if (!(Math.abs(denom) >= 1e-6)) return NaN;
+  // And two runs within a degree of one direction: they are one line for as
+  // far as they are within a line's width of each other, which is many
+  // times a hop's width, and where exactly they pass through each other is
+  // an accident of rounding. Two copies of one link a hair apart, or two
+  // links sharing a stretch, crossed each other at such points all along.
+  if (denom * denom < ALONG * ALONG * (rx * rx + ry * ry) * (sx * sx + sy * sy)) return NaN;
   const t = ((b.x - a.x) * sy - (b.y - a.y) * sx) / denom;
   const u = ((b.x - a.x) * ry - (b.y - a.y) * rx) / denom;
   // Strictly inside both, with a margin: a crossing right at an endpoint is
@@ -282,6 +292,45 @@ export function jumpsFor(
   return points;
 }
 
+/**
+ * The most hops one link is drawn with. Past it the link's remaining
+ * crossings are drawn plain: a link hopping every few pixels of its length
+ * is a scalloped line that says nothing a plain one does not, and each hop
+ * is an arc cut into its path.
+ */
+export const MAX_HOPS_PER_LINK = 200;
+/**
+ * The most hops one page is drawn with. A diagram arranged in layers or on
+ * a grid stays under it at a thousand devices; one that goes over is a
+ * tangle in which every link crosses dozens of others, where the hops are
+ * what the window spends its time and memory drawing. The links with the
+ * fewest crossings keep their hops, the rest are drawn plain.
+ */
+export const MAX_HOPS_PER_PAGE = 24_000;
+
+/**
+ * The links that give up their hops for a page to stay within `most`: none
+ * while the page's hops fit. Otherwise links keep theirs in order of how few
+ * they have, a hop on a link with three crossings saying more than one on a
+ * link with three hundred, until the next would go over; that one and those
+ * with more are returned. Among links with as many hops, the order given
+ * decides.
+ */
+export function overPageLimit(counts: readonly (readonly [string, number])[], most = MAX_HOPS_PER_PAGE): Set<string> {
+  let total = 0;
+  for (const [, n] of counts) total += n;
+  const plain = new Set<string>();
+  if (total <= most) return plain;
+  const order = counts.map(([id, n], i) => ({ id, n, i })).sort((a, b) => a.n - b.n || a.i - b.i);
+  let kept = 0;
+  for (const { id, n } of order) {
+    if (n === 0) continue;
+    if (plain.size === 0 && kept + n <= most) kept += n;
+    else plain.add(id);
+  }
+  return plain;
+}
+
 /** One crossing a link hops at, and where it comes in that link's own order
  *  of looking: the other link's place among the paths, then that link's run,
  *  then this link's. */
@@ -303,9 +352,14 @@ export interface JumpPass {
    *  compared) and returns true once every hop is known. */
   step(budget: number): boolean;
   readonly done: boolean;
-  /** The points this link hops at, exactly as `jumpsFor` gives them for it
-   *  against all the others. Empty until the pass is done. */
+  /** The points this link hops at, as `jumpsFor` gives them for it against
+   *  all the others, up to `MAX_HOPS_PER_LINK` of them. A link whose path
+   *  is another's, point for point, has that link's hops. Empty until the
+   *  pass is done. */
   jumpsOf(id: string, minGap?: number): Point[];
+  /** Whether a link asked about so far had more crossings than it is drawn
+   *  with hops. */
+  readonly cut: boolean;
 }
 
 /** The smallest square of the grid the runs are sorted into: below this the
@@ -337,13 +391,30 @@ const READ_COST = 400;
  * The answer is `jumpsFor`'s, point for point and in its order: the same
  * comparison, the same rule for which link hops, the same closeness to a
  * link's end and to an earlier hop.
+ *
+ * Links drawn along exactly the same path are one line to look at, and are
+ * searched as one: the first of them stands for all, the others are given
+ * its hops, and a link crossing them hops once. Searched each for itself,
+ * twenty copies of every link made four hundred crossings of every one, and
+ * which copy hopped over which went by their ids.
  */
 export function jumpPass(paths: Iterable<[string, string]>): JumpPass {
   // By id, as the register holds them: a later path of one id replaces it.
-  const entries = [...new Map(paths)];
-  const count = entries.length;
   const order = new Map<string, number>();
-  entries.forEach(([id], i) => order.set(id, i));
+  const entries: [string, string][] = [];
+  const firstWith = new Map<string, number>();
+  for (const [id, d] of new Map(paths)) {
+    const first = firstWith.get(d);
+    if (first !== undefined) {
+      order.set(id, first);
+      continue;
+    }
+    firstWith.set(d, entries.length);
+    order.set(id, entries.length);
+    entries.push([id, d]);
+  }
+  firstWith.clear();
+  const count = entries.length;
 
   const runs: Segment[] = [];
   /** Which link each run belongs to, and where that link's runs start. */
@@ -507,6 +578,7 @@ export function jumpPass(paths: Iterable<[string, string]>): JumpPass {
     return phase === 'done';
   };
 
+  let cut = false;
   return {
     step,
     get done() {
@@ -515,7 +587,14 @@ export function jumpPass(paths: Iterable<[string, string]>): JumpPass {
     jumpsOf(id, minGap = 10) {
       const i = order.get(id);
       if (phase !== 'done' || i === undefined) return [];
-      return apart(found[i]!, minGap);
+      const points = apart(found[i]!, minGap, MAX_HOPS_PER_LINK + 1);
+      if (points.length <= MAX_HOPS_PER_LINK) return points;
+      cut = true;
+      points.length = MAX_HOPS_PER_LINK;
+      return points;
+    },
+    get cut() {
+      return cut;
     },
   };
 }
@@ -531,12 +610,14 @@ const WALK_LIMIT = 24;
 /**
  * The crossings a link keeps, in order: one that falls within a hop's width
  * of one already kept is dropped. Two links crossing the same run that close
- * would draw overlapping arcs; one hop reads better than a scallop.
+ * would draw overlapping arcs; one hop reads better than a scallop. No more
+ * than `most` are kept.
  */
-function apart(list: readonly Point[], minGap: number): Point[] {
+function apart(list: readonly Point[], minGap: number, most = Infinity): Point[] {
   const points: Point[] = [];
   if (list.length <= WALK_LIMIT || !(minGap > 0)) {
     for (const at of list) {
+      if (points.length >= most) break;
       if (points.some((p) => Math.hypot(p.x - at.x, p.y - at.y) < minGap)) continue;
       points.push({ x: at.x, y: at.y });
     }
@@ -546,6 +627,7 @@ function apart(list: readonly Point[], minGap: number): Point[] {
   // are in: anything closer than that is in the same square or one beside it.
   const kept = new Map<number, Point[]>();
   for (const at of list) {
+    if (points.length >= most) break;
     const cx = clampSquare(Math.floor(at.x / minGap));
     const cy = clampSquare(Math.floor(at.y / minGap));
     let close = false;

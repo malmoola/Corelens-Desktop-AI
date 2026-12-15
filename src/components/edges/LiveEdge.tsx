@@ -47,6 +47,7 @@ import {
   jumpPointsOf,
   rankOf,
   registerPath,
+  subscribeHopLimit,
   subscribeJumps,
   subscribePaths,
 } from './pathRegistry';
@@ -1350,3 +1351,13 @@ export function EdgeMarkerDefs() {
 }
 
 export const LiveEdge = memo(LiveEdgeInner);
+
+// Said in the status line when a page first has more crossings than are
+// drawn with hops; the register says it once for a page. After what the
+// line already says: it comes a moment after a layout, whose own line says
+// how to undo it.
+subscribeHopLimit(() => {
+  const { statusMessage, setStatusMessage } = useStore.getState();
+  const said = t('canvas.hopsLimited');
+  setStatusMessage(statusMessage && !statusMessage.includes(said) ? `${statusMessage} ${said}` : said);
+});
