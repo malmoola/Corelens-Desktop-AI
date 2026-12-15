@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { distinctLinks, sameLinks } from './sameLinks';
+import { anySelected, distinctLinks, sameLinks } from './sameLinks';
 
 const link = (id: string, source: string, target: string, data: Record<string, unknown> = {}) => ({ id, source, target, data });
 
@@ -51,5 +51,37 @@ describe('links that are one cable written more than once', () => {
       link('loop2', 'r1', 'r1', ports),
     ];
     expect(sameLinks(edges).size).toBe(0);
+  });
+});
+
+describe('whether a line is drawn selected for a link it stands for', () => {
+  const cable = { sourcePortLabel: 'Port 8', targetPortLabel: 'internal2' };
+  const page = (chosen: string[]) => [
+    { ...link('a', 'sw', 'fw', cable), selected: chosen.includes('a') },
+    { ...link('b', 'sw', 'fw', cable), selected: chosen.includes('b') },
+    { ...link('c', 'sw', 'fw', cable), selected: chosen.includes('c') },
+    { ...link('other', 'sw', 'fw', { sourcePortLabel: 'Port 9' }), selected: chosen.includes('other') },
+  ];
+
+  it('is so when any of them is part of the selection', () => {
+    expect(anySelected(page(['c']), ['b', 'c'], null)).toBe(true);
+    expect(anySelected(page(['b', 'other']), ['b', 'c'], null)).toBe(true);
+  });
+
+  it('or is the one link whose details are shown', () => {
+    expect(anySelected(page([]), ['b', 'c'], 'c')).toBe(true);
+  });
+
+  it('and not for another link, or with nothing selected', () => {
+    expect(anySelected(page(['other']), ['b', 'c'], 'other')).toBe(false);
+    expect(anySelected(page([]), ['b', 'c'], null)).toBe(false);
+    expect(anySelected(page(['a', 'b', 'c']), [], 'a')).toBe(false);
+  });
+
+  it('follows the page as its selection changes', () => {
+    const before = page(['b']);
+    expect(anySelected(before, ['b', 'c'], null)).toBe(true);
+    expect(anySelected(before, ['b', 'c'], null)).toBe(true);
+    expect(anySelected(page([]), ['b', 'c'], null)).toBe(false);
   });
 });

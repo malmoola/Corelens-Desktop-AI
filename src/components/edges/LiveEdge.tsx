@@ -35,6 +35,7 @@ import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
+import { anySelected } from '../../lib/sameLinks';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
@@ -310,12 +311,12 @@ function LiveEdgeInner(props: EdgeProps) {
     targetY: rawTargetY,
     sourcePosition: rawSourcePosition,
     targetPosition: rawTargetPosition,
-    selected,
+    selected: ownSelected,
   } = props;
   const data = (props.data ?? {}) as LinkData;
   // The handles a link is edited by show only for one selected by itself.
   const several = useContext(ManyLinksSelected);
-  const alone = Boolean(selected) && !several;
+  const alone = Boolean(ownSelected) && !several;
   // Live while the curve handle is dragged; the store learns the
   // final value on release.
   const [curveDrag, setCurveDrag] = useState<number | null>(null);
@@ -334,6 +335,11 @@ function LiveEdgeInner(props: EdgeProps) {
   const laid = useLinkLayout(id);
   const same = fold ? undefined : laid?.same;
   const sameMembers = useMemo(() => (same ? [id, ...same] : undefined), [id, same]);
+  // Each of them is still listed wherever links are, and can be chosen
+  // there: this line is the only place on the page to show that, so it is
+  // drawn selected when any of them is. Its handles stay this link's own.
+  const standsForSelected = useStore((s) => (sameMembers ? anySelected(activePage(s.doc).edges, sameMembers, s.selectedEdgeId) : false));
+  const selected = Boolean(ownSelected) || standsForSelected;
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
