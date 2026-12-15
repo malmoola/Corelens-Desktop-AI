@@ -413,6 +413,9 @@ fn link_key(names: &Names, l: &Link) -> (String, String) {
     }
 }
 
+/// A link in words: its two ends with their ports. The way out is no
+/// cable and is worded as what it is: the device, the interface it leaves
+/// by, and the next hop of its default route.
 fn link_words(names: &Names, l: &Link) -> String {
     let end = |e: &End| {
         format!(
@@ -424,6 +427,9 @@ fn link_words(names: &Names, l: &Link) -> String {
                 .unwrap_or_default()
         )
     };
+    if l.kind == LinkKind::DefaultRoute {
+        return format!("{}: the way out by {}", end(&l.a), names.get(&l.b.node));
+    }
     format!("{} — {}", end(&l.a), end(&l.b))
 }
 
@@ -431,7 +437,12 @@ fn link_ends(names: &Names, l: &Link) -> Vec<String> {
     vec![names.get(&l.a.node), names.get(&l.b.node)]
 }
 
+/// How a link is known: its kind and confidence. The way out is known by
+/// a route, which is said in words and has no confidence to compare.
 fn how_seen(l: &Link) -> String {
+    if l.kind == LinkKind::DefaultRoute {
+        return "the next hop of its default route".to_string();
+    }
     let kind = serde_json::to_value(l.kind)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))

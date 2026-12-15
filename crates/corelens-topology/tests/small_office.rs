@@ -1638,8 +1638,9 @@ fn a_switch_a_firewall_manages_with_no_port_named_is_a_relation_and_no_cable() {
     assert_eq!(port_towards(&g, "FW-A", "FSW-D").as_deref(), Some("lan2"));
     assert_eq!(g.managed.len(), 1);
     assert_eq!(g.managed[0].node, node(&g, "FSW-D").id);
-    // An access point only its controller knows is a relation too; one
-    // whose own LLDP names a switch port is drawn by that cable.
+    // An access point is a relation too, whether only its controller
+    // knows it or its own LLDP names the switch port its cable is on: the
+    // cable is the switch's, and the controller lists both.
     let ap = |name: &str, ip: &str, mac: &str, uplink: Option<&str>| {
         let mut cols = vec![("ap_name", name), ("ap_ip", ip), ("ap_mac", mac)];
         if let Some(sw) = uplink {
@@ -1668,8 +1669,12 @@ fn a_switch_a_firewall_manages_with_no_port_named_is_a_relation_and_no_cable() {
             .iter()
             .map(|n| (n.device_id.as_str(), n.discovered_by))
             .collect::<Vec<_>>(),
-        vec![("AP-EAST", Protocol::Controller)]
+        vec![
+            ("AP-EAST", Protocol::Controller),
+            ("AP-WEST", Protocol::Controller)
+        ]
     );
+    assert!(link(&g, "SW-C", "AP-WEST").is_some_and(|l| l.kind.is_cable()));
 }
 
 /// A CDP neighbour on a port where LLDP names a different bridge is
@@ -1945,6 +1950,18 @@ fn a_public_default_next_hop_is_the_way_out() {
     assert_eq!(out.addresses[0].ip, "203.0.113.1");
     assert_eq!(out.chassis_id.as_deref(), Some("020000009901"));
     assert!(fw.attached.iter().all(|a| a.mac != "020000009901"));
+    // Every next hop of the default route, the device's one default next
+    // hop first, each on the interface its own route names.
+    assert_eq!(fw.default_next_hop.as_deref(), Some("203.0.113.1"));
+    assert_eq!(
+        serde_json::to_value(fw).unwrap()["defaultNextHops"],
+        serde_json::json!([
+            { "address": "203.0.113.1", "interface": "wan2" },
+            { "address": "198.51.100.1", "interface": "wan2" },
+            { "address": "192.0.2.112", "interface": "lan" },
+            { "address": "10.9.9.1", "interface": "lan2" },
+        ])
+    );
     assert_eq!(v.devices.len(), 2, "the way out is no device of the run");
     let mut listed: Vec<(&str, Protocol)> = v
         .not_visited
@@ -1959,6 +1976,340 @@ fn a_public_default_next_hop_is_the_way_out() {
             ("203.0.113.1", Protocol::DefaultRoute)
         ]
     );
+}
+
+/// A way out that appears between two runs is worded as the way out: the
+/// device, the interface it leaves by and the next hop, known by the
+/// default route. It is no cable and is not worded as one with a
+/// confidence.
+#[test]
+fn a_way_out_that_appears_or_goes_is_worded_as_the_way_out() {
+    let with_route = || {
+        firewall(
+            None,
+            vec![(
+                "route",
+                vec![row(
+                    "get_router_info_routing_table_all",
+                    &[
+                        ("prefix", "0.0.0.0/0"),
+                        ("next_hop", "203.0.113.1"),
+                        ("interface", "wan1"),
+                        ("proto", "S"),
+                    ],
+                )],
+            )],
+        )
+    };
+    let (before_devices, after_devices) = (vec![firewall(None, vec![])], vec![with_route()]);
+    let (before, after) = (build(&before_devices), build(&after_devices));
+    let side = |graph, devices| diff::Side { graph, devices };
+    let appeared = diff::diff(side(&before, &before_devices), side(&after, &after_devices));
+    let links: Vec<_> = appeared
+        .changes
+        .iter()
+        .filter(|c| c.kind == "link")
+        .map(|c| {
+            (
+                c.change.as_str(),
+                c.subject.as_str(),
+                c.before.as_str(),
+                c.after.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        links,
+        vec![(
+            "new",
+            "FW-A wan1: the way out by 203.0.113.1",
+            "",
+            "the next hop of its default route"
+        )]
+    );
+    let gone = diff::diff(side(&after, &after_devices), side(&before, &before_devices));
+    let links: Vec<_> = gone
+        .changes
+        .iter()
+        .filter(|c| c.kind == "link")
+        .map(|c| {
+            (
+                c.change.as_str(),
+                c.subject.as_str(),
+                c.before.as_str(),
+                c.after.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        links,
+        vec![(
+            "lost",
+            "FW-A wan1: the way out by 203.0.113.1",
+            "the next hop of its default route",
+            ""
+        )]
+    );
+}
+
+/// What a firewall's own lists know and no table has: a host is on the
+/// interface the list has it on, marked as known by the list; a wireless
+/// client is on its network, with the access point it is on by the name
+/// that access point's node carries, whether the list names the access
+/// point or a lease gives its serial. A row that names no place places
+/// nothing; a MAC a forwarding table placed stays where that put it; a MAC
+/// the ARP table has is left to the ARP table's own rules; and a device
+/// the graph knows by the name the list gives it is no host.
+#[test]
+fn hosts_only_a_firewalls_own_lists_know_are_on_the_interface_the_list_names() {
+    let listed = |mac: &str, cols: &[(&str, &str)], extra: serde_json::Value| {
+        let mut columns = vec![("mac", mac)];
+        columns.extend_from_slice(cols);
+        let mut r = row("diagnose_user_device_list", &columns);
+        r.extra = extra.as_object().cloned().unwrap_or_default();
+        r
+    };
+    let none = || serde_json::json!({});
+    let mut access_point = row(
+        "get_wireless_controller_wtp_status",
+        &[
+            ("ap_name", "AP-NORTH"),
+            ("ap_ip", "192.0.2.21"),
+            ("ap_mac", "02:00:00:00:c0:a2"),
+        ],
+    );
+    access_point
+        .extra
+        .insert("serial".into(), serde_json::json!("FAKEAP000001"));
+    let fw = firewall(
+        None,
+        vec![
+            ("ap", vec![access_point]),
+            (
+                "arp",
+                vec![row(
+                    "get_system_arp",
+                    &[
+                        ("ip", "192.0.2.254"),
+                        ("mac", "02:00:00:00:e0:fe"),
+                        ("interface", "lan"),
+                    ],
+                )],
+            ),
+            (
+                "route",
+                vec![row(
+                    "get_router_info_routing_table_all",
+                    &[
+                        ("prefix", "10.20.0.0/16"),
+                        ("next_hop", "192.0.2.254"),
+                        ("interface", "lan"),
+                        ("proto", "S"),
+                    ],
+                )],
+            ),
+            (
+                "endpoint",
+                vec![
+                    // In a list alone, on an interface.
+                    listed(
+                        "02:00:00:00:e1:01",
+                        &[
+                            ("port", "lan"),
+                            ("ip", "192.0.2.61"),
+                            ("seen_via", "device list"),
+                        ],
+                        none(),
+                    ),
+                    // A wireless client the list names the access point of.
+                    listed(
+                        "02:00:00:00:e1:02",
+                        &[
+                            ("port", "guest"),
+                            ("ip", "192.0.2.62"),
+                            ("seen_via", "device list"),
+                            ("switch", "AP-NORTH"),
+                        ],
+                        serde_json::json!({ "ssid": "GUEST-NET" }),
+                    ),
+                    // A wireless lease that gives the access point's serial.
+                    listed(
+                        "02:00:00:00:e1:03",
+                        &[
+                            ("port", "guest"),
+                            ("ip", "192.0.2.63"),
+                            ("seen_via", "dhcp"),
+                        ],
+                        serde_json::json!({ "ssid": "GUEST-NET", "ap_serial": "FAKEAP000001" }),
+                    ),
+                    // A wireless lease that names no interface: on its network.
+                    listed(
+                        "02:00:00:00:e1:04",
+                        &[("seen_via", "dhcp")],
+                        serde_json::json!({ "ssid": "GUEST-NET" }),
+                    ),
+                    // Names no place.
+                    listed("02:00:00:00:e1:05", &[("seen_via", "device list")], none()),
+                    // The switch's forwarding table has it on a port.
+                    listed(
+                        "02:00:00:00:e1:06",
+                        &[("port", "lan"), ("seen_via", "device list")],
+                        none(),
+                    ),
+                    // The ARP table has it: the router a route sends to.
+                    listed(
+                        "02:00:00:00:e0:fe",
+                        &[
+                            ("port", "lan"),
+                            ("ip", "192.0.2.254"),
+                            ("seen_via", "device list"),
+                        ],
+                        none(),
+                    ),
+                    // The switch itself, by the name the list gives it.
+                    listed(
+                        "02:00:00:00:b0:a9",
+                        &[("port", "lan"), ("seen_via", "device list")],
+                        none(),
+                    ),
+                ],
+            ),
+            (
+                "endpoint_profile",
+                vec![row(
+                    "diagnose_user_device_list",
+                    &[
+                        ("mac", "02:00:00:00:b0:a9"),
+                        ("host_name", "SW-B.example.net"),
+                    ],
+                )],
+            ),
+        ],
+    );
+    let sw = switch(
+        vec![],
+        vec![("mac_table", vec![learned("Port 3", "02:00:00:00:e1:06")])],
+    );
+    let g = build_in_every_order(vec![fw, sw]);
+    let v = crawl_view::view(&g);
+    let fw =
+        serde_json::to_value(v.devices.iter().find(|d| d.hostname == "FW-A").unwrap()).unwrap();
+    let mut on_firewall: Vec<_> = fw["attached"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["mac"].as_str().unwrap().to_string(),
+                a["port"].as_str().unwrap().to_string(),
+                a["portKind"].as_str().unwrap().to_string(),
+                a["address"].as_str().map(str::to_string),
+                a.get("accessPoint")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            )
+        })
+        .collect();
+    on_firewall.sort();
+    let host = |mac: &str, port: &str, kind: &str, ip: Option<&str>, ap: Option<&str>| {
+        (
+            mac.to_string(),
+            port.to_string(),
+            kind.to_string(),
+            ip.map(str::to_string),
+            ap.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        on_firewall,
+        vec![
+            host(
+                "02000000e101",
+                "lan",
+                "l3_interface",
+                Some("192.0.2.61"),
+                None
+            ),
+            host(
+                "02000000e102",
+                "guest",
+                "ssid",
+                Some("192.0.2.62"),
+                Some("AP-NORTH")
+            ),
+            host(
+                "02000000e103",
+                "guest",
+                "ssid",
+                Some("192.0.2.63"),
+                Some("AP-NORTH")
+            ),
+            host("02000000e104", "GUEST-NET", "ssid", None, None),
+        ]
+    );
+    // Each says how it was placed.
+    let source = |mac: &str| {
+        g.endpoints
+            .iter()
+            .find(|e| e.mac == mac)
+            .map(|e| (e.source, node_name(&g, &e.switch), e.port.clone()))
+    };
+    assert_eq!(
+        source("02000000e101"),
+        Some((Sighting::DeviceList, "FW-A".to_string(), "lan".to_string()))
+    );
+    assert_eq!(
+        source("02000000e106"),
+        Some((Sighting::MacTable, "SW-B".to_string(), "Port 3".to_string()))
+    );
+    assert_eq!(
+        serde_json::to_value(Sighting::DeviceList).unwrap(),
+        "device_list"
+    );
+    for nowhere in ["02000000e105", "02000000e0fe", "02000000b0a9"] {
+        assert_eq!(source(nowhere), None, "{nowhere}");
+    }
+}
+
+/// A collected firewall whose interface MAC a switch learned on a port is
+/// placed on that port, its own interface named: the switch lists the
+/// firewall there, and the firewall does not list the switch as a host on
+/// its own interface.
+#[test]
+fn a_box_placed_by_its_interface_mac_does_not_list_its_finder_as_a_host() {
+    let fw = firewall(
+        None,
+        vec![(
+            "interface",
+            vec![row(
+                "get_system_interface",
+                &[("name", "lan2"), ("mac", "02:00:00:00:a0:49")],
+            )],
+        )],
+    );
+    let sw = switch(
+        vec![],
+        vec![("mac_table", vec![learned("Port 5", "02:00:00:00:a0:49")])],
+    );
+    let g = build_in_every_order(vec![fw, sw]);
+    let l = link(&g, "SW-B", "FW-A").expect("placed by its MAC");
+    assert_eq!(l.kind, LinkKind::InferredMac);
+    assert_eq!(
+        (
+            port_towards(&g, "SW-B", "FW-A").as_deref(),
+            port_towards(&g, "FW-A", "SW-B").as_deref()
+        ),
+        (Some("Port 5"), Some("lan2"))
+    );
+    let v = crawl_view::view(&g);
+    let of = |name: &str| v.devices.iter().find(|d| d.hostname == name).unwrap();
+    let on_switch: Vec<_> = of("SW-B")
+        .attached
+        .iter()
+        .map(|a| (a.hostname.as_deref(), a.port.as_str()))
+        .collect();
+    assert_eq!(on_switch, vec![(Some("FW-A"), "Port 5")]);
+    assert!(of("FW-A").attached.is_empty(), "{:?}", of("FW-A").attached);
 }
 
 /// A forwarding table that writes a port short (`XGE1/0/1`) means the

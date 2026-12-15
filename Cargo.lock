@@ -1443,9 +1443,13 @@ dependencies = [
  "corelens-catalog",
  "corelens-collect",
  "corelens-discover",
+ "corelens-probe",
+ "corelens-sim",
  "regex",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

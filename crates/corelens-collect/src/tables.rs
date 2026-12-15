@@ -2255,6 +2255,11 @@ pub fn tag_context(kind: &str, name: &str, n: &mut Normalised) {
         }
         return;
     }
+    // A step asked about one thing the device listed (a NIC): the name is
+    // a word in the command, no context the rows were read inside.
+    if crate::run::is_item_kind(kind) {
+        return;
+    }
     let routed = n.table == "route"
         || n.table == "fib"
         || n.table == "arp"
@@ -3265,6 +3270,22 @@ mod tests {
         let mut vrf = normalise("route", &json!({"network": "0.0.0.0/0", "vrf": "BLUE"}));
         tag_context("vrf", "RED", &mut vrf);
         assert_eq!(vrf.columns.get("vrf").map(String::as_str), Some("BLUE"));
+    }
+
+    /// A step sent once for each NIC a device listed puts the NIC's name
+    /// into the command and enters nothing: its rows are read at the same
+    /// prompt as any other and say no context.
+    #[test]
+    fn a_row_read_for_one_listed_item_says_no_context() {
+        let mut nic = normalise("interface", &json!({"name": "port1", "speed": "1000"}));
+        tag_context("nic", "port1", &mut nic);
+        assert!(!nic.extra.contains_key("_context"), "{:?}", nic.extra);
+        assert!(!nic.columns.contains_key("vrf"));
+        // An AAA server's rows still take the server they were asked about.
+        let mut server = normalise("aaa_server", &json!({"state": "up"}));
+        tag_context("radius_server", "192.0.2.9", &mut server);
+        assert_eq!(server.columns["address"], "192.0.2.9");
+        assert!(!server.extra.contains_key("_context"));
     }
 
     /// PAN-OS says `disabled: yes` of a rule that is off. Stored as

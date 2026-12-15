@@ -524,7 +524,9 @@ fn controller(os: &str, role: &str, name: &str, replies: Vec<(String, Row)>) -> 
 /// crawl hands a wireless controller's over: among what the controller
 /// manages, found by the controller, with no port at either end, and no
 /// cable drawn to it from anywhere. One whose own LLDP names a switch port
-/// is drawn by that cable, port and all, and is not listed as managed.
+/// is drawn by that cable, port and all, and is listed as managed all the
+/// same: the relation holds whether or not a cable is known, and it is
+/// never a cable of the controller's.
 ///
 /// A firewall's list of the access points it runs is the reply of the
 /// crawl's test site, with the second access point's LLDP block taken out;
@@ -532,7 +534,7 @@ fn controller(os: &str, role: &str, name: &str, replies: Vec<(String, Row)>) -> 
 /// built from (the vendor's documentation, not a capture), invented names
 /// and documentation addresses.
 #[test]
-fn an_access_point_only_its_controller_knows_is_managed_and_not_cabled() {
+fn an_access_point_is_managed_by_its_controller_with_or_without_a_known_cable() {
     use corelens_discover::types::{DeviceClass, Protocol};
     let site = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
         "../corelens-discover/fixtures/fortigate_site/get_wireless_controller_wtp_status.txt",
@@ -621,25 +623,38 @@ fn an_access_point_only_its_controller_knows_is_managed_and_not_cabled() {
         .find(|d| d.hostname == "LAB-FGT-HQ")
         .unwrap();
     assert!(firewall.neighbors.is_empty(), "{:#?}", firewall.neighbors);
-    assert_eq!(firewall.details.managed.len(), 1);
-    let m = &firewall.details.managed[0];
-    assert_eq!(
+    let mut listed: Vec<_> = firewall
+        .details
+        .managed
+        .iter()
+        .map(|m| {
+            (
+                m.short_name.as_str(),
+                m.discovered_by,
+                m.class,
+                m.local_interface.as_deref(),
+                m.remote_interface.as_deref(),
+                m.addresses[0].ip.as_str(),
+            )
+        })
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(b.0));
+    let ap = |name: &'static str, ip: &'static str| {
         (
-            m.short_name.as_str(),
-            m.discovered_by,
-            m.class,
-            &m.local_interface,
-            &m.remote_interface,
-            m.addresses[0].ip.as_str(),
-        ),
-        (
-            "LAB-AP-YARD",
+            name,
             Protocol::Controller,
             DeviceClass::AccessPoint,
-            &None,
-            &None,
-            "192.0.2.43"
+            None,
+            None,
+            ip,
         )
+    };
+    assert_eq!(
+        listed,
+        vec![
+            ap("LAB-AP-LOBBY", "192.0.2.41"),
+            ap("LAB-AP-YARD", "192.0.2.43")
+        ]
     );
     let listed = v
         .not_visited

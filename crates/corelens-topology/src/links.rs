@@ -6,6 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+// A system description as a model and, where it says one, a version: read
+// by the rule a crawl reads it by, so one description is one model
+// whichever engine heard it.
+pub(crate) use corelens_discover::lldp::model_and_version;
+
 use crate::filters::dialects;
 use crate::identity::{
     name_key, never_identifies, reached_on, serial_in_name, shown_name, stand_in_name, told_by,
@@ -1059,78 +1064,6 @@ pub(crate) fn note_managed(
             evidence: vec![evidence],
         }),
     }
-}
-
-/// A system description as a model and, where it says one, a version.
-/// `FortiSwitch-124F v7.4.3,build0830,240305 (GA)` is one word and a
-/// version: a `FortiSwitch-124F` on `v7.4.3,build0830,240305 (GA)`. An IOS
-/// banner, `Cisco IOS Software, C3560CX Software (...), Version 15.2(7)E4,
-/// RELEASE SOFTWARE (fc2)`, gives its version in a clause of its own, and
-/// what stands before that clause is what it is; a description cut off
-/// inside the word (`..., V`, as a controller that keeps a fixed length
-/// relays it) ends before that clause too, with no version. Such a banner
-/// names its model in a clause of its own, the word before `Software
-/// (<image>)`: `C3560CX`, and that word is the model, with the version
-/// clause or without it. Anything else, a CDP platform among it, is left
-/// whole.
-pub(crate) fn model_and_version(descr: &str) -> (String, Option<String>) {
-    let (text, version) = described(descr);
-    (model_in_banner(&text).unwrap_or(text), version)
-}
-
-/// The model a software banner names: in `Cisco IOS Software, C2960CX
-/// Software (C2960CX-UNIVERSALK9-M)`, the word that stands alone before
-/// `Software` in a clause of its own. A model has a number in it and is
-/// longer than three characters, which is what tells it from the
-/// software's name (`IOS-XE Software`, `Catalyst L3 Switch Software`): the
-/// rule a crawl reads a `show version` banner by. A text with no such
-/// clause names none.
-fn model_in_banner(text: &str) -> Option<String> {
-    text.split(',').map(str::trim).find_map(|clause| {
-        let (word, rest) = clause.split_once(' ')?;
-        let rest = rest.trim_start();
-        let is_software = rest == "Software" || rest.starts_with("Software (");
-        (is_software && word.len() > 3 && word.chars().any(|c| c.is_ascii_digit()))
-            .then(|| word.to_string())
-    })
-}
-
-/// A description's text and, where it says one, its version: see
-/// [`model_and_version`].
-fn described(descr: &str) -> (String, Option<String>) {
-    let t = descr.trim();
-    if let Some((word, rest)) = t.split_once(char::is_whitespace) {
-        let rest = rest.trim();
-        let number = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
-        let first = number.split([' ', ',']).next().unwrap_or("");
-        if first.starts_with(|c: char| c.is_ascii_digit()) && first.contains('.') {
-            return (
-                word.trim_end_matches([',', ';']).to_string(),
-                Some(rest.to_string()),
-            );
-        }
-    }
-    let clauses: Vec<&str> = t.split(',').collect();
-    for (i, clause) in clauses.iter().enumerate().skip(1) {
-        let version = clause
-            .trim()
-            .strip_prefix("Version ")
-            .map(|v| v.split_whitespace().next().unwrap_or(""))
-            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()));
-        if let Some(v) = version {
-            return (
-                clauses[..i].join(",").trim().to_string(),
-                Some(v.to_string()),
-            );
-        }
-        let cut_off = i + 1 == clauses.len()
-            && !clause.trim().is_empty()
-            && "Version".starts_with(clause.trim());
-        if cut_off {
-            return (clauses[..i].join(",").trim().to_string(), None);
-        }
-    }
-    (t.to_string(), None)
 }
 
 /// A neighbour nobody collected: drawn from what its neighbour said of it.

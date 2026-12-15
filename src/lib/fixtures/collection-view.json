@@ -19,6 +19,12 @@
       "class": "firewall",
       "counters": [],
       "defaultNextHop": "203.0.113.1",
+      "defaultNextHops": [
+        {
+          "address": "203.0.113.1",
+          "interface": "wan1"
+        }
+      ],
       "dnsName": null,
       "evidence": {},
       "hops": 0,
@@ -95,7 +101,7 @@
             {
               "interface": null,
               "ip": "203.0.113.1",
-              "isManagement": true
+              "isManagement": false
             }
           ],
           "capabilities": [],
@@ -511,7 +517,7 @@
         {
           "interface": null,
           "ip": "203.0.113.1",
-          "isManagement": true
+          "isManagement": false
         }
       ],
       "capabilities": [],
@@ -519,7 +525,7 @@
       "class": "router",
       "deviceId": "203.0.113.1",
       "discoveredBy": "defaultRoute",
-      "localInterface": null,
+      "localInterface": "wan1",
       "platform": null,
       "remoteInterface": null,
       "serial": null,
