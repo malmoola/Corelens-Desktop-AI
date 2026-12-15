@@ -1064,44 +1064,15 @@ fn is_default_route(n: &crate::tables::Normalised) -> bool {
                 .is_none_or(|l| prefix_len(l) == Some(0)))
 }
 
-/// What a device list's row says a device is: the platform and type as a
-/// neighbour's would be read, then the types and operating systems a
-/// FortiGate's list gives the things on a network that are not part of it.
+/// What a device list's row says a device is: the judgment every engine
+/// that reads such a list shares, over this row's columns.
 fn class_from_device_list(n: &crate::tables::Normalised) -> DeviceClass {
-    let text = |column: &str| {
-        n.columns
-            .get(column)
-            .map(|x| x.trim())
-            .filter(|x| !x.is_empty())
-    };
-    let kind: Vec<String> = text("capabilities")
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    let class =
-        corelens_discover::classify::classify(text("platform"), &kind, text("system_description"));
-    if class != DeviceClass::Unknown {
-        return class;
-    }
-    match text("capabilities")
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "computer" | "laptop" | "game console" | "smart device" | "voice control" => {
-            return DeviceClass::Endpoint
-        }
-        "printer" => return DeviceClass::Printer,
-        _ => {}
-    }
-    // As written, case and all: `iOS` is a telephone's, `IOS` a router's.
-    const ENDPOINT_OS: [&str; 7] = [
-        "Windows", "iOS", "macOS", "Android", "ChromeOS", "Fire OS", "Orbis OS",
-    ];
-    if text("system_description").is_some_and(|os| ENDPOINT_OS.iter().any(|p| os.starts_with(p))) {
-        return DeviceClass::Endpoint;
-    }
-    DeviceClass::Unknown
+    let text = |column: &str| n.columns.get(column).map(String::as_str);
+    corelens_discover::classify::class_from_device_list(
+        text("platform"),
+        text("capabilities"),
+        text("system_description"),
+    )
 }
 
 /// From one device's rows: its own addresses, and where to go next —

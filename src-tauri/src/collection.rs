@@ -1035,13 +1035,9 @@ fn rust_engine_note(met: bool, completed: bool) -> String {
 /// secret; the application's own sentences are not, because they use those
 /// words to say what to check ("check the community or v3 user").
 fn own_words(text: &str, secrets: &[String]) -> String {
-    let mut out = corelens_collect::scrub::scrub(text);
-    for s in secrets {
-        if !s.is_empty() {
-            out = out.replace(s.as_str(), "[redacted]");
-        }
-    }
-    out.trim_end().to_string()
+    corelens_discover::support::own_words(&corelens_collect::scrub::scrub(text), secrets)
+        .trim_end()
+        .to_string()
 }
 
 /// The SNMP tables appended to the device's run as steps, stored and
@@ -1641,21 +1637,18 @@ fn persist_device_in(
             duration_ms: r.outcome.duration_ms as i64,
             rows: rows.len() as i64,
             raw_ref,
-            // A parse error quotes the line it stopped on, and the shadow detail a value.
-            error: r.outcome.error.as_deref().map(|e| {
-                corelens_discover::support::redact(&corelens_collect::scrub::scrub(e), secrets)
-                    .trim_end()
-                    .to_string()
-            }),
+            // A parse error quotes the line it stopped on, and the shadow
+            // detail a value: configuration secrets are scrubbed and every
+            // known secret replaced. The sentence itself is the
+            // application's, and keeps its words.
+            error: r.outcome.error.as_deref().map(|e| own_words(e, secrets)),
             verified: Some(format!("{:?}", r.step.verified).to_lowercase()),
             shadow: r.outcome.shadow.as_ref().map(|s| s.verdict.clone()),
-            shadow_detail: r.outcome.shadow.as_ref().and_then(|s| {
-                s.detail.as_deref().map(|d| {
-                    corelens_discover::support::redact(&corelens_collect::scrub::scrub(d), secrets)
-                        .trim_end()
-                        .to_string()
-                })
-            }),
+            shadow_detail: r
+                .outcome
+                .shadow
+                .as_ref()
+                .and_then(|s| s.detail.as_deref().map(|d| own_words(d, secrets))),
             engine: r.outcome.engine.clone(),
             ran_at: (r.outcome.finished_ms > 0).then_some(r.outcome.finished_ms as i64),
         };
@@ -4654,6 +4647,72 @@ mod tests {
         let devices = cdb::list_devices(&state.db.lock().unwrap(), run_id).unwrap();
         assert_eq!(devices.len(), 1, "{devices:?}");
         devices
+    }
+
+    /// A step's error is the application's own sentence: it keeps its
+    /// words where they name a password or a community, loses every known
+    /// secret, the longer of two that overlap first, and a configuration
+    /// line it quotes is scrubbed.
+    #[test]
+    fn a_step_s_error_keeps_its_words_and_loses_every_secret() {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-1",
+            "p1",
+            "192.0.2.1",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let step = corelens_catalog::Step {
+            id: "show_version".into(),
+            cmd: "show version".into(),
+            gate: "always".into(),
+            because: vec![],
+            parser: "raw".into(),
+            feeds: vec![],
+            weight: corelens_catalog::Weight::Light,
+            timeout: 60,
+            verified: corelens_catalog::Verified::Docs,
+            context: None,
+            scope: None,
+        };
+        let run = corelens_collect::run::DeviceRun {
+            host: "192.0.2.1".into(),
+            results: vec![corelens_collect::run::StepResult {
+                step,
+                outcome: corelens_collect::run::CommandOutcome {
+                    status: "error".into(),
+                    error: Some(
+                        "no prompt after the enable password was sent (fixture-secret-long)\nsnmp-server community fake-community-string RO"
+                            .into(),
+                    ),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let secrets = [
+            "fixture-secret".to_string(),
+            "fixture-secret-long".to_string(),
+        ];
+        super::persist_device(&state, "run-1", &run, None, &secrets).unwrap();
+        let log = cdb::list_log(&state.db.lock().unwrap(), "run-1", None).unwrap();
+        let error = log[0].error.clone().expect("the step's error is kept");
+        assert!(
+            error.starts_with("no prompt after the enable password was sent ([redacted])"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("fake-community-string") && !error.contains("fixture-secret"),
+            "{error}"
+        );
+        assert_eq!(
+            super::own_words("login fixture-secret-long refused", &secrets),
+            "login [redacted] refused"
+        );
     }
 
     /// A switch that agrees on none of the newer SSH algorithms is refused
