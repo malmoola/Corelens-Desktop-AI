@@ -3780,6 +3780,72 @@ async fn a_neighbour_with_no_address_is_found_in_any_arp_table_and_crawled() {
     assert_eq!(aps.len(), 3, "{:#?}", result.not_visited);
 }
 
+/// A neighbour on a public address is the estate's own only where the
+/// person says so. With no subnet listed at all it is still not offered a
+/// login: it is on the device that heard it and among what was seen and
+/// not logged in to, and nothing was dialled, so nothing failed.
+#[tokio::test]
+async fn a_neighbour_on_a_public_address_is_not_dialled_when_no_subnet_is_listed() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "EDGE-SW-PUB".into(),
+            cdp: concat!(
+                "-------------------------\r\n",
+                "Device ID: PROVIDER-RTR\r\n",
+                "Entry address(es): \r\n",
+                "  IP address: 203.0.113.9\r\n",
+                "Platform: cisco ISR4331/K9,  Capabilities: Router \r\n",
+                "Interface: GigabitEthernet0/1,  Port ID (outgoing port): GigabitEthernet0/0/0\r\n",
+                "Holdtime : 150 sec\r\n\r\n",
+                "Version :\r\n",
+                "Cisco IOS Software [Invented], ISR Software (X86_64_LINUX_IOSD-UNIVERSALK9-M), Version 17.9.4a, RELEASE SOFTWARE (fc3)\r\n\r\n",
+                "advertisement version: 2\r\n\r\n",
+                "Total cdp entries displayed : 1\r\n",
+            )
+            .into(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 0;
+    // No subnet limit at all.
+    o.filter.subnets.clear();
+    let result = corelens_discover::crawl::crawl_from(
+        &["127.0.0.2".to_string()],
+        creds(),
+        o,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(result.failures.is_empty(), "{:?}", result.failures);
+    let heard = &device(&result, "EDGE-SW-PUB").neighbors;
+    assert!(
+        heard.iter().any(|n| n.short_name == "PROVIDER-RTR"),
+        "{heard:?}"
+    );
+    assert_eq!(
+        result
+            .not_visited
+            .iter()
+            .map(|n| n.short_name.as_str())
+            .collect::<Vec<_>>(),
+        ["PROVIDER-RTR"]
+    );
+}
+
 /// A FortiGate with a site behind it and the switch its access point is
 /// plugged into, both crawled: the FortiGate at 127.0.0.2, the switch at
 /// 127.0.0.5. The switch hears three things: the FortiGate's managed switch

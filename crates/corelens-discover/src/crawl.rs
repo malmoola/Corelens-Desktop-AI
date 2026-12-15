@@ -1967,7 +1967,19 @@ fn next_to_follow<'a>(
         );
         return None;
     }
-    let Some(next) = neighbor.probe_target(&options.address_preference) else {
+    let Some(next) = neighbor
+        .probe_target(&options.address_preference)
+        // Of several addresses, never a public one no subnet or range
+        // lists: the login goes to one of the others.
+        .filter(|preferred| !options.filter.is_unlisted_public(preferred))
+        .or_else(|| {
+            neighbor
+                .addresses
+                .iter()
+                .map(|a| a.ip.as_str())
+                .find(|ip| !options.filter.is_unlisted_public(ip))
+        })
+    else {
         crate::say!(
             crate::debuglog::Area::Crawl,
             "{from}: not following {name} — none of its addresses suits the address preference",
@@ -5945,6 +5957,41 @@ mod tests {
         heard.local_interface = None;
         heard.remote_interface = None;
         assert!(!is_managed_without_a_port(&heard));
+    }
+
+    /// Of a neighbour's several addresses, a login never goes to a public
+    /// one no subnet lists, whatever the address preference would pick.
+    #[test]
+    fn a_login_is_not_sent_to_a_neighbours_public_address_nobody_listed() {
+        let mut n = neighbor("WAN-EDGE", "Gi0/1", Protocol::Cdp);
+        n.class = DeviceClass::Router;
+        n.addresses = vec![
+            DeviceAddress::management("203.0.113.9"),
+            DeviceAddress::new("10.1.1.9"),
+        ];
+        let reached = crate::reached::Reached::default();
+        let tried = HashSet::new();
+        let options = CrawlOptions::default();
+        assert_eq!(
+            next_to_follow(&n, "SW1", 0, &options, &reached, &tried),
+            Some("10.1.1.9")
+        );
+        // A range that names the public one makes it the estate's.
+        let mut listed = CrawlOptions::default();
+        listed.filter.subnets = vec![
+            corelens_probe::sweep::parse_cidr("203.0.113.0/24").unwrap(),
+            corelens_probe::sweep::parse_cidr("10.0.0.0/8").unwrap(),
+        ];
+        assert_eq!(
+            next_to_follow(&n, "SW1", 0, &listed, &reached, &tried),
+            Some("203.0.113.9")
+        );
+        // With no other address it is not followed at all.
+        n.addresses.truncate(1);
+        assert_eq!(
+            next_to_follow(&n, "SW1", 0, &options, &reached, &tried),
+            None
+        );
     }
 
     /// The address a probe aims at is of the kind preferred where the
