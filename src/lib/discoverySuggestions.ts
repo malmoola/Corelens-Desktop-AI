@@ -1,7 +1,7 @@
 /**
  * What to put in the discovery form, from what the project already knows
  *
- * "I need it to auto populate the fileds in discovery please." A scan of an
+ * A scan of an
  * estate that is already drawn should not start on an empty form: the project
  * holds the subnets (the register) and the addresses of the devices on
  * the diagram, and between them they are a better first guess than anything
@@ -11,8 +11,10 @@
  * behind a button. A scan reaches out to real equipment and stays something
  * the operator starts deliberately — nothing here begins one.
  */
+import { t } from '../i18n';
 import { buildIpam, type IpamState } from './ipam';
 import { allNodes } from './pages';
+import { subnetReach } from './subnetReach';
 import type { ProjectDocument, TopoNode } from '../state/store';
 import type { DeviceNodeData, DeviceType } from '../types/domain';
 
@@ -42,8 +44,12 @@ const rank = (type: DeviceType | undefined): number => {
 export interface DiscoverySuggestion {
   /** Addresses to start from, best first. */
   seeds: string[];
-  /** Subnets the crawl should stay inside. */
+  /** Subnets the crawl should stay inside: the project's private ranges. */
   subnets: string[];
+  /** The project's public ranges, which are not proposed: in the limits a
+   *  public range is not a boundary but leave to log in to whatever is
+   *  there. Named so the form can say what it left out. */
+  publicSubnets: string[];
   /** Devices with an address that is not IPv4, or none at all — said out loud
    *  so a short list of seeds does not look like a mistake. */
   skipped: number;
@@ -58,8 +64,18 @@ export function discoverySuggestions(doc: ProjectDocument, most = MOST_SEEDS): D
 
   // Subnets: what the register holds, which is the declared ones plus every
   // block a connected route or an address implies. In address order, as the
-  // register shows them.
-  const subnets = model.blocks.map((b) => b.cidr);
+  // register shows them. An edge firewall's WAN ports are connected routes
+  // too, and a crawl follows a public address only where a listed subnet
+  // names it: proposing those would offer the estate's login to the
+  // provider's routers. A range nothing is ever followed in (link-local,
+  // loopback, multicast) limits nothing and is left out as well.
+  const subnets: string[] = [];
+  const publicSubnets: string[] = [];
+  for (const b of model.blocks) {
+    const reach = subnetReach(b.cidr);
+    if (reach === 'private') subnets.push(b.cidr);
+    else if (reach === 'public') publicSubnets.push(b.cidr);
+  }
 
   const candidates: { address: string; rank: number; crawled: boolean; label: string }[] = [];
   let skipped = 0;
@@ -95,5 +111,28 @@ export function discoverySuggestions(doc: ProjectDocument, most = MOST_SEEDS): D
     if (seeds.length >= most) break;
   }
 
-  return { seeds, subnets, skipped };
+  return { seeds, subnets, publicSubnets, skipped };
+}
+
+/** The most left-out ranges a status line names before it counts the rest. */
+const MOST_NAMED = 3;
+
+/**
+ * What the form says after filling itself from `found`: what went in, and
+ * the public ranges that did not, by name, with the way to add one. A
+ * public range already among `listed` (the form's subnets before the fill)
+ * was put there by hand and is not reported as left out.
+ */
+export function fillSummary(found: DiscoverySuggestion, listed: readonly string[] = []): string {
+  const leftOut = found.publicSubnets.filter((c) => !listed.includes(c));
+  const more = leftOut.length - MOST_NAMED;
+  const ranges = leftOut.slice(0, MOST_NAMED).join(', ') + (more > 0 ? t('discover.fillPublicMore', { count: more }) : '');
+  const publicNote = leftOut.length ? ` ${t('discover.fillPublicLeftOut', { count: leftOut.length, ranges })}` : '';
+  if (!found.seeds.length && !found.subnets.length) {
+    return (leftOut.length ? t('discover.fillNothingPrivate') : t('discover.fillNothing')) + publicNote;
+  }
+  return t('discover.fillDone', {
+    seeds: t('plural.seed', { count: found.seeds.length }),
+    subnets: t('plural.subnet', { count: found.subnets.length }),
+  }) + publicNote;
 }

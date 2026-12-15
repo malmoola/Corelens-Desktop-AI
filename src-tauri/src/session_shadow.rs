@@ -1,9 +1,10 @@
 //! Which session engine each OS's sessions go through, and what session
 //! shadows found.
 //!
-//! **The engine per OS.** Every OS goes through the Python sidecar unless
-//! its catalog says `session_engine: rust` (none does as shipped) or a
-//! person chose the Rust engine for it here, in Settings, with the switch on
+//! **The engine per OS.** Every OS goes through the engine its catalog
+//! names, `session_engine: rust` for every OS as shipped and the Python
+//! sidecar for one that says nothing, unless a person chose the other
+//! engine for it here, in Settings, with the switch on
 //! (a person's "Let me use the Rust session engine" in Settings, kept as
 //! `sessionEngineSwitch`, or the start-up variable). The choice is kept
 //! on this computer as one setting, `sessionEngines`, which only
@@ -307,7 +308,7 @@ pub struct OsEngine {
     pub os: String,
     pub vendor: String,
     pub name: String,
-    /// What its catalog says: `sidecar` for every OS as shipped.
+    /// What its catalog says: `rust` for every OS as shipped.
     pub catalog: &'static str,
     /// What a person chose here, if anything.
     pub chosen: Option<String>,
@@ -446,7 +447,7 @@ pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
     if switch.is_on() {
         Ok(())
     } else {
-        Err(format!("{what} is off on this copy: the Python sidecar carries every session. Turn on “Let me use the Rust session engine” in Settings → Session engines to use it."))
+        Err(format!("{what} is off on this copy: every OS uses its catalog's own session engine. Turn on “Let me use the Rust session engine” in Settings → Session engines to use it."))
     }
 }
 

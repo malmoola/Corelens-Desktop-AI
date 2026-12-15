@@ -31,7 +31,7 @@ import {
 import { useKept } from '../lib/keptState';
 import { uid } from '../lib/id';
 import { seedsFromCsv } from '../lib/seeds';
-import { discoverySuggestions } from '../lib/discoverySuggestions';
+import { discoverySuggestions, fillSummary } from '../lib/discoverySuggestions';
 import { dryRun, inCidr, ipToInt, parseCidr, type DryRunPlan } from '../lib/dryRun';
 import { reconcile, type Change } from '../lib/reconcile';
 import { keptIdentities, reviewable } from '../lib/reviewFilter';
@@ -42,6 +42,7 @@ import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComple
 import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
+import { isPublicRange } from '../lib/subnetReach';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
 import { buildTopology } from '../lib/topology';
@@ -52,7 +53,7 @@ import { activePage } from '../lib/pages';
 import { loginKindsFromSetting, loginKindsToSetting, oneOf } from '../lib/scanMemory';
 
 import { ChromeIcon } from './chromeIcons';
-import { useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
+import { useEnginesInUse, useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
 const CLASS_LABEL: Record<DeviceClassName, string> = {
   router: 'Router',
   switch: 'Switch',
@@ -75,6 +76,12 @@ const LEFT_OUT_SHOWN = 200;
 /** The most devices the collector takes at once while any OS goes through
  *  the Python sidecar, a process per device; `at_once_for` in collection.rs. */
 const COLLECTOR_SIDECAR_AT_ONCE = 8;
+
+/** What a range among the limits says under its row when it holds public
+ *  addresses: a crawl logs in to those only where a listed range names
+ *  them, so the row is permission rather than a boundary. */
+const publicRangeNote = (subnet: string): string | null =>
+  (isPublicRange(subnet) ? t('discover.publicRangeNote') : null);
 
 /** Everything that can be ticked as somewhere to log in to. Phones, printers
  *  and cameras are on the list because someone may genuinely want to, not
@@ -307,35 +314,39 @@ export function CrawlPanel({
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
-  // The devices the older SSH algorithms are allowed for, by address. Only
-  // the Rust session engine tells them apart, so the field is offered
-  // wherever an OS can be on it: the start-up variable, or the switch in
-  // Settings (an OS chosen there, or this run's own engine). Which OS is
-  // on which engine is read when the run starts, so the list is sent
-  // whenever the field is offered; the sidecar ignores it.
+  // The devices offered the older SSH algorithms at the first connection,
+  // by address. Only the Rust session engine reads the list, so the field
+  // is offered wherever an OS is or can be on it: an OS on it as the
+  // backend has each OS now (its catalog's engine, which is the Rust one
+  // for every OS as shipped, or Settings' choice), or the switch that
+  // lets this run choose its own engine. Which OS is on which engine is
+  // read again when the run starts, so the list is sent whenever the
+  // field is offered; the sidecar ignores it.
   const [legacySsh, setLegacySsh] = useState('');
-  const [rustSessions, setRustSessions] = useState(false);
-  useEffect(() => {
-    void ipc.appInfo().then((i) => setRustSessions(i.sessionEngine === 'rust')).catch(() => setRustSessions(false));
-  }, []);
   const engineSwitch = useSessionEngineSwitchState();
   const enginesOn = engineSwitch.on;
+  const engines = useEnginesInUse(enginesOn);
   // One session engine for every device on this run, or as Settings has
   // each OS. Never saved: a run that tests the Rust engine is not the
   // next run's default.
   const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
   const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
-  const legacyOffered = collectorChosen && (rustSessions || enginesOn);
+  // Whether every session of this run goes through the Rust engine: the
+  // run's own engine where one is chosen, otherwise each OS's.
+  const everyRust = sessionEngineOverride === 'rust' || (sessionEngineOverride !== 'sidecar' && engines.everyRust);
+  const legacyOffered = collectorChosen && (engines.anyRust || enginesOn);
   // A jump server the devices are reached through, by an SSH tunnel it
-  // opens. Only the Rust session engine opens one, so it is offered where
-  // the older-algorithms field is. Its login is a saved one of its own,
-  // never the devices' and never offered to a device in turn.
+  // opens. A run is refused one unless the switch that lets the Rust
+  // session engine be chosen is on, so it is offered only then. Its login
+  // is a saved one of its own, never the devices' and never offered to a
+  // device in turn.
+  const jumpOffered = collectorChosen && enginesOn;
   const [jumpOn, setJumpOn] = useState(false);
   const [jumpHost, setJumpHost] = useState('');
   const [jumpPort, setJumpPort] = useState(22);
   const [jumpCredentialId, setJumpCredentialId] = useState<string | undefined>(undefined);
   const [jumpReach, setJumpReach] = useState('');
-  const jumpServer = legacyOffered && jumpOn
+  const jumpServer = jumpOffered && jumpOn
     ? { host: jumpHost.trim(), port: jumpPort, credentialId: jumpCredentialId ?? '', reach: jumpReach.trim() }
     : undefined;
   // A jump server ticked without its address or its own login cannot be
@@ -891,24 +902,20 @@ export function CrawlPanel({
             a scan reaches out to real equipment and stays something the
             user starts. */}
         <button type="button" className="cv-btn cv-btn-small cv-fill-from-project" disabled={running}
-          title="Put this project's switches and routers in the seeds, and its subnets in the limits"
+          title={t('discover.fillTitle')}
           onClick={() => {
+            // Only the project's private ranges go into the limits: a
+            // public one there is leave to log in to whatever answers in
+            // it. Those are named in the status line instead, and one
+            // typed by hand stays.
             const found = discoverySuggestions(useStore.getState().doc);
-            if (!found.seeds.length && !found.subnets.length) {
-              useStore.getState().setStatusMessage(
-                'Nothing to fill in yet: this project has no addressed switches or routers, and no subnets in the register.',
-              );
-              return;
-            }
             if (found.seeds.length) {
               setSeed((was) => [...new Set([...was.split(/[\s,;]+/).filter(Boolean), ...found.seeds])].join(', '));
             }
             if (found.subnets.length) setSubnets((was) => [...new Set([...was, ...found.subnets])]);
-            useStore.getState().setStatusMessage(
-              `Filled in ${t('plural.seed', { count: found.seeds.length })} and ${t('plural.subnet', { count: found.subnets.length })} from this project. Change anything before you scan.`,
-            );
+            useStore.getState().setStatusMessage(fillSummary(found, subnets));
           }}>
-          Fill from this project
+          {t('discover.fill')}
         </button>
       </div>
       <div className="cv-discover-form">
@@ -934,7 +941,8 @@ export function CrawlPanel({
         </label>
       </div>
       <SubnetList label="Stay inside these subnets" subnets={subnets} onChange={setSubnets}
-        disabled={running} placeholder="10.1.0.0/16" scanned={sweep} onScannedChange={setSweep} />
+        disabled={running} placeholder="10.1.0.0/16" scanned={sweep} onScannedChange={setSweep}
+        noteFor={publicRangeNote} />
       {/* Off, the subnets are a boundary: a neighbour outside them is drawn
           and never dialled, so a survey of one site stays on that site. On,
           the chips below are the only gate and the crawl maps the estate. */}
@@ -1067,11 +1075,11 @@ export function CrawlPanel({
             onChange={(e) => setLegacySsh(e.target.value)}
           />
           <span className="cv-help">{t('discover.legacySshHelp')}</span>
-          {!rustSessions && <span className="cv-help" data-hint="legacy-ssh-switch">{t('discover.legacySshSwitchHint')}</span>}
+          {!everyRust && <span className="cv-help" data-hint="legacy-ssh-switch">{t('discover.legacySshSwitchHint')}</span>}
         </label>
       )}
 
-      {legacyOffered && (
+      {jumpOffered && (
         <div data-region="jump-server">
           <label className="cv-check">
             <input type="checkbox" checked={jumpOn} disabled={running} onChange={(e) => setJumpOn(e.target.checked)} />
@@ -1321,8 +1329,8 @@ export function CrawlPanel({
           </select>
         </label>
       </div>
-      {/* The collector's sidecar is a process per device: the run is held to its limit, and says so. */}
-      {collectorChosen && concurrency > COLLECTOR_SIDECAR_AT_ONCE && !(sessionEngineOverride === 'rust' || (rustSessions && sessionEngineOverride !== 'sidecar')) && (
+      {/* The collector's sidecar is a process per device: while any OS of this run goes through it, the run is held to its limit, and says so. */}
+      {collectorChosen && concurrency > COLLECTOR_SIDECAR_AT_ONCE && !everyRust && (
         <p className="cv-help" data-region="at-once-cap">{t('discover.atOnceCap', { most: COLLECTOR_SIDECAR_AT_ONCE })}</p>
       )}
       <fieldset className="cv-crawl-details" disabled={running || collectorChosen}>

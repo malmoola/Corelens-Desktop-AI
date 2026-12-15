@@ -1734,8 +1734,8 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
-  /** The devices, by address, the older SSH algorithms are allowed for.
-   *  Only the Rust session engine tells them apart. */
+  /** The devices, by address, offered the older SSH algorithms at the
+   *  first connection. Only the Rust session engine reads the list. */
   legacySshHosts?: string[];
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
@@ -3532,9 +3532,11 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  /** `sessionEngine`: which engine carries a collection's sessions;
-   *  `sessionEngines`: whether the switch lets the Rust session engine be
-   *  chosen or compared at all. */
+  /** `sessionEngine`: `rust` only where the start-up variable puts every
+   *  OS on the Rust session engine; the engine each OS's sessions go
+   *  through is what `sessionEngines()` lists.
+   *  `sessionEngines`: whether the start-up variable turns on the switch
+   *  that lets the session engine be chosen or compared. */
   async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };

@@ -30,6 +30,7 @@ export function SubnetList({
   showCounts = false,
   scanned,
   onScannedChange,
+  noteFor,
 }: {
   label: string;
   subnets: string[];
@@ -41,6 +42,11 @@ export function SubnetList({
    *  `onScannedChange`, each row has the box. */
   scanned?: string[];
   onScannedChange?: (scanned: string[]) => void;
+  /** Something to say under a row that is valid as typed, from what the
+   *  list is for: a crawl's limit says which of its ranges are public. It
+   *  is read from the row's text, so a row restored from an earlier scan
+   *  carries it like one just typed. */
+  noteFor?: (subnet: string) => string | null;
 }) {
   const [rows, setRows] = useState<Row[]>(
     subnets.length ? subnets.map((s) => blank(s)) : [blank()],
@@ -119,8 +125,10 @@ export function SubnetList({
   return (
     <div className="cv-subnets">
       <span className="cv-subnets-label">{label}</span>
-      {rows.map((r, i) => (
-        <div className="cv-subnet-row" key={i}>
+      {rows.map((r, i) => {
+        const note = r.problem || isRepeat(i) || !r.value.trim() ? null : noteFor?.(r.value.trim()) ?? null;
+        return (
+        <div className={`cv-subnet-row${note ? ' has-note' : ''}`} key={i}>
           <input
             className={`cv-input${r.problem ? ' is-bad' : ''}`}
             value={r.value}
@@ -164,8 +172,10 @@ export function SubnetList({
               {r.info.hosts.toLocaleString()} addresses · {r.info.network}–{r.info.broadcast}
             </span>
           ) : null}
+          {note && <span className="cv-help cv-subnet-note" data-note="subnet">{note}</span>}
         </div>
-      ))}
+        );
+      })}
       <div className="cv-subnet-actions">
         <button type="button" className="cv-btn cv-btn-small" onClick={add} disabled={disabled}>
           {t('subnetList.addSubnet')}
