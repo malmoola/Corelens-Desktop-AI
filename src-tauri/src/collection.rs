@@ -3861,13 +3861,14 @@ fn files_for(files: &[(String, PathBuf)], cmd: &str) -> Vec<(Option<String>, Pat
 
 /// VRFs from the file names of any {vrf}-shaped command. A file name
 /// holds a server's address only as a slug, so the per-server commands are
-/// not imported and their files name no VRF.
+/// not imported and their files name no VRF; nor does the file of a
+/// command asked once for each name the device listed.
 fn vrfs_from_files(catalog: &Catalog, files: &[(String, PathBuf)]) -> Vec<String> {
     let mut vrfs: Vec<String> = Vec::new();
     for c in catalog.commands.iter().filter(|c| {
         c.foreach
             .as_deref()
-            .is_some_and(|k| !corelens_collect::run::is_server_kind(k))
+            .is_some_and(|k| !corelens_collect::run::is_item_kind(k))
     }) {
         for (name, _) in files_for(files, &c.cmd) {
             if let Some(n) = name {
@@ -3953,25 +3954,45 @@ fn import_one(
             }
         }
     }
-    let p = plan(catalog, &facts);
-    run.plan = Some(p.clone());
-    for step in &p.steps {
-        let Some((_, path)) = files_for(files, &step.cmd).into_iter().next() else {
-            continue;
-        };
-        // A capture's reply was answered whenever it was captured, which
-        // the file does not say: `finished_ms` stays 0 rather than the
-        // time of the import.
-        let mut outcome =
-            corelens_collect::reply::outcome_from_capture(step, &read(&path), catalog, options);
-        // A configuration is scrubbed as a live run scrubs it.
-        if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
-            outcome.raw = corelens_collect::scrub::scrub(&outcome.raw);
+    // Twice, as a live run plans: what the device listed in one reply (its
+    // NICs) names the files of the command asked once for each.
+    let mut read_already: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
+    for _pass in 0..2 {
+        let p = plan(catalog, &facts);
+        run.plan = Some(p.clone());
+        for step in &p.steps {
+            if read_already.contains(&(step.id.clone(), step.cmd.clone())) {
+                continue;
+            }
+            let Some((_, path)) = files_for(files, &step.cmd).into_iter().next() else {
+                continue;
+            };
+            read_already.insert((step.id.clone(), step.cmd.clone()));
+            // A capture's reply was answered whenever it was captured, which
+            // the file does not say: `finished_ms` stays 0 rather than the
+            // time of the import.
+            let mut outcome =
+                corelens_collect::reply::outcome_from_capture(step, &read(&path), catalog, options);
+            // A configuration is scrubbed as a live run scrubs it.
+            if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
+                outcome.raw = corelens_collect::scrub::scrub(&outcome.raw);
+            }
+            run.results.push(StepResult {
+                step: step.clone(),
+                outcome,
+            });
         }
-        run.results.push(StepResult {
-            step: step.clone(),
-            outcome,
-        });
+        let mut learned = false;
+        for (kind, (names, _)) in corelens_collect::run::listed_found(catalog, &run.results) {
+            if facts.contexts.get(&kind) != Some(&names) {
+                facts.contexts.insert(kind, names);
+                learned = true;
+            }
+        }
+        if !learned {
+            break;
+        }
     }
     run.role = facts.role.clone();
     run.caps = facts.caps.iter().cloned().collect();
@@ -7065,6 +7086,57 @@ mod tests {
         .map(|f| (f.to_string(), PathBuf::from(format!("{f}.txt"))))
         .collect();
         assert_eq!(vrfs_from_files(nxos, &files), ["erp"]);
+    }
+
+    /// An imported FortiGate folder: the NIC list names the files of the
+    /// command asked once for each NIC, each read into that NIC's row under
+    /// the name the device listed; and a NIC's file names no VRF.
+    #[test]
+    fn an_imported_folder_s_nic_files_are_read_by_the_names_the_device_listed() {
+        let catalogs = corelens_catalog::load_dir(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog"),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let nic = |mac: &str| {
+            format!("Description         :FortiASIC NP6XLITE Adapter\nBoard               :60F\nCurrent_HWaddr       {mac}\nPermanent_HWaddr     {mac}\n========== Link Status ==========\nAdmin               :up\n")
+        };
+        for (file, text) in [
+            (
+                "001-get-system-status.txt",
+                "Version: FortiGate-60F v7.6.4,build3596,250820 (GA.M)\nVirtual domain configuration: disable\nCurrent HA mode: standalone\n".to_string(),
+            ),
+            (
+                "002-get-hardware-nic.txt",
+                "The following NICs are available:\n\twan1\n\tnpu0_vlink0\n\tdmz\n".to_string(),
+            ),
+            ("003-get-hardware-nic-wan1.txt", nic("02:5e:00:00:00:01")),
+            ("004-get-hardware-nic-npu0-vlink0.txt", nic("02:5e:00:00:00:02")),
+            // Not in the device's list: never read as a NIC.
+            ("005-get-hardware-nic-other.txt", nic("02:5e:00:00:00:03")),
+        ] {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let files = capture_files(dir.path());
+        let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
+        assert!(vrfs_from_files(fortios, &files).is_empty());
+        let run = import_one(&catalogs, "192.0.2.1", &files, &RunOptions::default());
+        assert_eq!(run.os.as_deref(), Some("fortios"), "{:?}", run.log);
+        let nics: Vec<(String, String)> = run
+            .results
+            .iter()
+            .filter(|r| r.step.id == "get_hardware_nic_each")
+            .flat_map(|r| corelens_collect::tables::rows_for_step(&r.step, &r.outcome.rows))
+            .filter(|n| n.table == "interface")
+            .map(|n| (n.columns["name"].clone(), n.columns["mac"].clone()))
+            .collect();
+        assert_eq!(
+            nics,
+            [
+                ("wan1".to_string(), "02:5e:00:00:00:01".to_string()),
+                ("npu0_vlink0".to_string(), "02:5e:00:00:00:02".to_string()),
+            ]
+        );
     }
 
     #[test]

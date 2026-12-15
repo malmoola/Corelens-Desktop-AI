@@ -199,6 +199,36 @@ commands:
     verified: lab
     evidence: ntc-templates tests (4 captures); Corelens fortios reader
     corelens_reader: true
+  # Each NIC's own MAC. A switch plugged into a port learns that port's
+  # MAC, which is not the one a neighbour hears the firewall named by, and
+  # no other command gives it: the list, then one question for each name
+  # the list gave.
+  - id: get_hardware_nic
+    cmd: get hardware nic
+    gate: always
+    context: global
+    parser: reader:fortios_nic_list
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate reader, in the layout a FortiGate 60F on FortiOS 7.6 prints
+    corelens_reader: true
+  - id: get_hardware_nic_each
+    cmd: get hardware nic {nic}
+    gate: always
+    foreach: nic
+    names_from: get_hardware_nic
+    context: global
+    parser: reader:fortios_nic
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate reader, in the layout a FortiGate 60F on FortiOS 7.6 prints
+    corelens_reader: true
   - id: show_system_interface
     cmd: show system interface
     gate: always

@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::allowlist::{verdict, Verdict};
 use crate::gate::Gate;
-use crate::schema::{Catalog, Parser, FLAGS, TABLES};
+use crate::schema::{Catalog, Parser, FLAGS, FOREACH_KINDS, LISTED_KINDS, TABLES};
 
 #[derive(Debug, Error)]
 pub enum CatalogError {
@@ -309,18 +309,12 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
                 out.push(format!("{os}: {kind} {}: {:?} has a placeholder but no foreach, so it would be sent with the braces in", c.id, c.cmd));
             }
             if let Some(f) = &c.foreach {
-                if ![
-                    "vrf",
-                    "vdom",
-                    "vsys",
-                    "context",
-                    "instance",
-                    "radius_server",
-                    "tacacs_server",
-                ]
-                .contains(&f.as_str())
-                {
-                    out.push(format!("{os}: {kind} {}: foreach {f:?} is not vrf|vdom|vsys|context|instance|radius_server|tacacs_server", c.id));
+                if !FOREACH_KINDS.contains(&f.as_str()) {
+                    out.push(format!(
+                        "{os}: {kind} {}: foreach {f:?} is not {}",
+                        c.id,
+                        FOREACH_KINDS.join("|")
+                    ));
                 }
                 if !c.cmd.contains(&format!("{{{f}}}"))
                     && !c.cmd.contains("{vr}")
@@ -333,6 +327,36 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
                         c.id
                     ));
                 }
+            }
+            // What a device lists itself is listed by one command, asked
+            // once, before the command that is asked for each.
+            let listed = c
+                .foreach
+                .as_deref()
+                .is_some_and(|f| LISTED_KINDS.contains(&f));
+            match (&c.names_from, listed) {
+                (Some(from), true) => match catalog.commands.iter().find(|o| &o.id == from) {
+                    None => out.push(format!(
+                        "{os}: {kind} {}: names_from {from:?} is no command of this catalog",
+                        c.id
+                    )),
+                    Some(o) if o.foreach.is_some() || o.id == c.id => out.push(format!(
+                        "{os}: {kind} {}: names_from {from:?} is itself asked once for each of something",
+                        c.id
+                    )),
+                    Some(_) => {}
+                },
+                (None, true) => out.push(format!(
+                    "{os}: {kind} {}: foreach {} needs names_from, the command whose reply lists them",
+                    c.id,
+                    c.foreach.as_deref().unwrap_or_default()
+                )),
+                (Some(_), false) => out.push(format!(
+                    "{os}: {kind} {}: names_from without a foreach over what a device lists ({})",
+                    c.id,
+                    LISTED_KINDS.join("|")
+                )),
+                (None, false) => {}
             }
             if c.verified == crate::schema::Verified::Unverified
                 && c.parser != "none"
@@ -629,6 +653,66 @@ commands:
         assert!(
             p.iter()
                 .any(|m| m.contains("a_path: cli_parser on a command that is no CLI command")),
+            "{p:?}"
+        );
+    }
+
+    /// A command asked once for each thing a device lists names the
+    /// command that lists them, and only such a command names one.
+    #[test]
+    fn a_command_asked_for_each_listed_name_says_which_command_lists_them() {
+        let text = r#"
+vendor: T
+os: t
+name: T
+phase: 1
+session: {}
+commands:
+  - { id: list, cmd: get hardware nic, gate: always, parser: none, feeds: [interface], verified: docs }
+  - { id: each, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, names_from: list, parser: none, feeds: [interface], verified: docs }
+  - { id: unlisted, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, parser: none, feeds: [interface], verified: docs }
+  - { id: nowhere, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, names_from: absent, parser: none, feeds: [interface], verified: docs }
+  - { id: circular, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, names_from: each, parser: none, feeds: [interface], verified: docs }
+  - { id: per_vrf, cmd: 'show ip route vrf {vrf}', gate: always, foreach: vrf, names_from: list, parser: none, feeds: [route], verified: docs }
+  - { id: braces, cmd: get hardware nic, gate: always, foreach: nic, names_from: list, parser: none, feeds: [interface], verified: docs }
+"#;
+        let c = load_str(text).unwrap();
+        let p = problems(&c, None);
+        let about = |id: &str| -> Vec<&String> {
+            p.iter()
+                .filter(|m| m.contains(&format!(" {id}:")))
+                .collect()
+        };
+        assert!(about("list").is_empty(), "{p:?}");
+        assert!(about("each").is_empty(), "{p:?}");
+        assert!(
+            about("unlisted")
+                .iter()
+                .any(|m| m.contains("needs names_from")),
+            "{p:?}"
+        );
+        assert!(
+            about("nowhere")
+                .iter()
+                .any(|m| m.contains("is no command of this catalog")),
+            "{p:?}"
+        );
+        assert!(
+            about("circular")
+                .iter()
+                .any(|m| m.contains("is itself asked once for each")),
+            "{p:?}"
+        );
+        assert!(
+            about("per_vrf")
+                .iter()
+                .any(|m| m.contains("names_from without a foreach over what a device lists")),
+            "{p:?}"
+        );
+        assert!(
+            about("braces")
+                .iter()
+                .any(|m| m.contains("has no {nic} placeholder")),
             "{p:?}"
         );
     }

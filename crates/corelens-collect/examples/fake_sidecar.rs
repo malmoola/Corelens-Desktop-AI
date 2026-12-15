@@ -15,7 +15,7 @@
 //! and answers it like any entry after that.
 //!
 //! Every request is noted, as it arrives, in a file beside the script
-//! (`.requests`, one `op` or `run <cmd>` a line), by a thread that reads
+//! (`.requests`, one `op`, `run <cmd>` or `switch <context>` a line), by a thread that reads
 //! them even while a stalled command holds the one that answers. A test can
 //! then tell what the client asked of a sidecar stuck on a command.
 
@@ -47,6 +47,13 @@ fn main() {
                 let op = req["op"].as_str().unwrap_or("");
                 let noted = match req["cmd"].as_str() {
                     Some(cmd) if op == "run" => format!("run {cmd}\n"),
+                    // Which context was entered; `-` is the way back out.
+                    _ if op == "switch" => {
+                        format!(
+                            "switch {}\n",
+                            req["context"]["name"].as_str().unwrap_or("-")
+                        )
+                    }
                     _ => format!("{op}\n"),
                 };
                 if let Ok(mut file) = std::fs::OpenOptions::new()

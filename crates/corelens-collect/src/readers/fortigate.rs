@@ -1,5 +1,5 @@
-//! FortiGate replies about the hosts it serves and the switches it
-//! manages, which no template reads.
+//! FortiGate replies about the hosts it serves, the switches it manages
+//! and its own NICs, which no template reads.
 //!
 //! **Written against a real capture**: a FortiGate 60F on FortiOS 7.6.8.
 //! The test fixtures keep each reply's layout exactly, spacing and tabs
@@ -289,9 +289,129 @@ pub fn switch_conn_status(raw: &str) -> Vec<Value> {
     out
 }
 
+/// `get hardware nic` with no name: a line `The following NICs are
+/// available:` and then each NIC on a line of its own behind a tab. A row
+/// per NIC with its `name`, which is what `get hardware nic <name>` is
+/// then asked with. A line that is not one indented word under that
+/// heading (a refusal, a notice) names nothing.
+///
+/// The layout is the one a FortiGate 60F on FortiOS 7.6 prints.
+pub fn hardware_nic_list(raw: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut listing = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            listing = t.ends_with(':') && t.contains("NIC");
+            continue;
+        }
+        if listing && !t.contains(char::is_whitespace) && !out.iter().any(|r| r["name"] == t) {
+            out.push(json!({"name": t}));
+        }
+    }
+    out
+}
+
+/// A MAC address as six pairs of hexadecimal digits with colons, in
+/// lower case; `None` for anything else.
+fn colon_mac(s: &str) -> Option<String> {
+    let s = s.trim();
+    let pairs: Vec<&str> = s.split(':').collect();
+    (pairs.len() == 6
+        && pairs
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit())))
+    .then(|| s.to_ascii_lowercase())
+}
+
+/// `get hardware nic <name>`: lines of `Key<spaces>:value` about one NIC,
+/// among them two with no colon after the key, `Current_HWaddr` (the MAC
+/// the port answers with) and `Permanent_HWaddr` (the one it was made
+/// with). One row with `mac`, and `permanent_mac` where that differs. The
+/// reply does not name the NIC; the row is given the name it was asked
+/// with by the run. A reply with no `Current_HWaddr` (a name that is no
+/// NIC is refused) is no row.
+///
+/// The layout is the one a FortiGate 60F on FortiOS 7.6 prints.
+pub fn hardware_nic(raw: &str) -> Vec<Value> {
+    let value = |key: &str| -> Option<String> {
+        raw.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix(key)?;
+            if !rest.starts_with(char::is_whitespace) && !rest.starts_with(':') {
+                return None;
+            }
+            colon_mac(rest.trim_start().trim_start_matches(':'))
+        })
+    };
+    let Some(mac) = value("Current_HWaddr") else {
+        return Vec::new();
+    };
+    let mut row = json!({"mac": mac});
+    if let Some(permanent) = value("Permanent_HWaddr").filter(|p| *p != mac) {
+        row["permanent_mac"] = json!(permanent);
+    }
+    vec![row]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list as the device prints it: a heading and a tab before each
+    /// name. Every name is invented.
+    #[test]
+    fn the_nic_list_gives_each_name_once() {
+        let raw =
+            "The following NICs are available:\n\ta\n\tb\n\tdmz\n\tinternal\n\tinternal1\n\twan1\n";
+        let names: Vec<String> = hardware_nic_list(raw)
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["a", "b", "dmz", "internal", "internal1", "wan1"]);
+        // A refusal lists nothing, and neither does a line of several words.
+        assert!(hardware_nic_list("Command fail. Return code -1\n").is_empty());
+        assert!(
+            hardware_nic_list("The following NICs are available:\n\tno such thing\n").is_empty()
+        );
+        assert!(hardware_nic_list("\twan1\n").is_empty());
+    }
+
+    /// One NIC as the device prints it, the two address lines without a
+    /// colon. Every value is invented.
+    #[test]
+    fn a_nic_s_current_address_is_its_mac() {
+        let raw = "Description         :FortiASIC NP6XLITE Adapter
+Driver Name         :FortiASIC NP6XLITE Driver
+Board               :60F
+lif id              :4
+Current_HWaddr       02:5E:00:00:00:01
+Permanent_HWaddr     02:5e:00:00:00:01
+========== Link Status ==========
+Admin               :up
+netdev status       :up
+Speed               :1000
+Duplex              :Full
+link_status         :Up
+============ Counters ===========
+Rx Pkts             :1234
+";
+        assert_eq!(hardware_nic(raw), vec![json!({"mac": "02:5e:00:00:00:01"})]);
+        // A port given another address keeps the one it was made with beside it.
+        let changed = raw.replace(
+            "Permanent_HWaddr     02:5e:00:00:00:01",
+            "Permanent_HWaddr     02:5e:00:00:00:09",
+        );
+        assert_eq!(
+            hardware_nic(&changed),
+            vec![json!({"mac": "02:5e:00:00:00:01", "permanent_mac": "02:5e:00:00:00:09"})]
+        );
+        // A name that is no NIC is refused, and is no row.
+        assert!(hardware_nic("Command fail. Return code -27\n").is_empty());
+        assert!(hardware_nic("Current_HWaddr       not-an-address\n").is_empty());
+    }
 
     #[test]
     fn a_lease_s_blank_cells_stay_blank_and_a_vendor_class_keeps_its_spaces() {
