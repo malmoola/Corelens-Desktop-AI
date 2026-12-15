@@ -2659,6 +2659,9 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .cv-subnet-row .cv-input { flex: 0 1 20rem; }
 .cv-subnet-row .cv-input.is-bad { border-color: var(--down); }
 .cv-subnet-problem { font-size: var(--text-md); color: var(--down); }
+/* A row's note goes under it, at the row's full width. */
+.cv-subnet-row.has-note { flex-wrap: wrap; }
+.cv-subnet-note { flex: 1 0 100%; }
 .cv-subnet-actions { display: flex; align-items: center; gap: 0.76923077rem; margin-top: 0.15384615rem; }
 
 /* The credential half of an imported package: a distinct block, because it is

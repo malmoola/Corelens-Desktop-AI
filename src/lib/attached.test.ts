@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { attachedRows, behindInferred, bestSighting, inferredSwitches, matchesFilter, selectAttached, sightingsByMac, sortAttachedRows, vendorCounts } from './attached';
+import { attachedRows, behindInferred, bestSighting, inferredSwitches, matchesFilter, selectAttached, sightingsByMac, sortAttachedRows, vendorCounts, virtualRouterOf } from './attached';
 import type { AttachedDevice, CrawledDevice } from './ipc';
 
 const thing = (over: Partial<AttachedDevice> = {}): AttachedDevice => ({
@@ -280,3 +280,115 @@ describe('the attached devices as rows', () => {
   });
 });
 
+
+describe('a crowd is a switch only on a switch port', () => {
+  let next = 0;
+  const some = (n: number, port: string, over: Partial<AttachedDevice> = {}) =>
+    Array.from({ length: n }, () => {
+      next += 1;
+      return thing({ mac: `02:5e:00:00:10:${next.toString(16).padStart(2, '0')}`, port, portPopulation: n, address: `198.51.100.${next}`, ...over });
+    });
+  const firewall = (attached: AttachedDevice[], over: Partial<CrawledDevice> = {}): CrawledDevice => ({
+    ...host('FW1', attached),
+    address: '192.0.2.1',
+    class: 'firewall',
+    addresses: [
+      { ip: '192.0.2.1', interface: 'lan', isManagement: true },
+      { ip: '192.0.2.129', interface: 'staff-wifi', isManagement: false },
+    ],
+    ...over,
+  });
+
+  it('places a device on the switch port that has it, and keeps what the firewall knew about it', () => {
+    const mac = '02:5e:00:00:00:01';
+    const devices = [
+      firewall([thing({ mac, port: 'lan', portPopulation: 0, address: '192.0.2.40', hostname: 'cam-lobby', class: 'camera' })]),
+      host('SW1', [thing({ mac, port: 'Gi0/4', portPopulation: 2, address: null, vendor: null })]),
+    ];
+    expect(bestSighting(sightingsByMac(devices).get(mac)!).host).toBe('SW1');
+    const chosen = selectAttached(devices, {});
+    expect(chosen).toHaveLength(1);
+    expect(chosen[0]!.host).toBe('SW1');
+    expect(chosen[0]!.device).toMatchObject({ port: 'Gi0/4', portPopulation: 2, address: '192.0.2.40', hostname: 'cam-lobby', class: 'camera' });
+  });
+
+  it('makes none of a firewall interface, an SSID, a VLAN interface or an access point', () => {
+    const devices = [
+      // One engine marks these with a count of zero; the other counts them.
+      firewall([...some(5, 'lan', { portPopulation: 0 }), ...some(5, 'guest-ssid', { portPopulation: 0 }), ...some(4, 'staff-wifi')]),
+      // The interface a firewall is managed on, which its address list does not name.
+      firewall(some(4, 'internal'), { hostname: 'FW3', address: '192.0.2.5', addresses: [{ ip: '192.0.2.5', interface: null, isManagement: true }, { ip: '192.0.2.193', interface: 'dmz', isManagement: false }] }),
+      // A firewall whose interfaces were not read at all.
+      firewall(some(4, 'port3'), { hostname: 'FW2', address: '192.0.2.2', addresses: [{ ip: '192.0.2.2', interface: null, isManagement: true }] }),
+      // A routed switch: its VLAN interface, a port it says is routed, a port it has an address on.
+      {
+        ...host('L3-SW', [...some(4, 'Vlan20'), ...some(3, 'Gi1/0/48'), ...some(3, 'Te1/1/1')]),
+        address: '192.0.2.3',
+        addresses: [{ ip: '192.0.2.3', interface: null, isManagement: true }, { ip: '192.0.2.225', interface: 'TenGigabitEthernet1/1/1', isManagement: false }],
+        portVlans: [{ port: 'GigabitEthernet1/0/48', mode: 'routed', vlan: null, trunkVlans: [] }],
+      } as CrawledDevice,
+      // An access point's clients, by radio and with no port named.
+      { ...host('AP-1', [...some(4, 'wireless'), ...some(3, '')]), address: '192.0.2.21', class: 'access-point', reachedBy: 'reported' } as CrawledDevice,
+      // A switch nobody logged in to, with hosts known to be behind it.
+      { ...host('SW-FAR', some(4, '')), address: '192.0.2.4', reachedBy: 'reported' } as CrawledDevice,
+    ];
+    const chosen = selectAttached(devices, {});
+    expect(chosen).toHaveLength(43);
+    expect(inferredSwitches(chosen)).toEqual([]);
+  });
+
+  it('still makes one of a crowd on a switch port, on a firewall too where it says the port is one', () => {
+    const devices = [
+      firewall(some(3, 'internal5'), { portVlans: [{ port: 'internal5', mode: 'access', vlan: 10, trunkVlans: [] }] }),
+      host('SW1', some(4, 'Gi0/11')),
+    ];
+    expect(inferredSwitches(selectAttached(devices, {})).map((s) => `${s.host} ${s.port}`)).toEqual(['SW1 Gi0/11', 'FW1 internal5']);
+  });
+
+  it('puts a crowd behind the device its port leads to, whichever end said so', () => {
+    const neighbour = (name: string, local: string, remote: string, ip: string) => ({
+      deviceId: name, shortName: name, addresses: [{ ip, interface: null, isManagement: true }], localInterface: local, remoteInterface: remote,
+      platform: null, serial: null, capabilities: [], version: null, class: 'access-point', discoveredBy: 'lldp', chassisId: null, vendor: null,
+    });
+    const devices = [
+      // The switch heard nothing on Port 3; the access point says that is where it is plugged in.
+      { ...host('SW1', [...some(4, 'Port 3'), ...some(3, 'Gi0/2')]), address: '192.0.2.7', neighbors: [neighbour('AP-2', 'GigabitEthernet0/2', 'eth0', '192.0.2.22')] } as CrawledDevice,
+      { ...host('AP-1', []), address: '192.0.2.21', class: 'access-point', reachedBy: 'reported', neighbors: [neighbour('SW1', 'eth0', 'Port 3', '192.0.2.7')] } as CrawledDevice,
+    ];
+    const chosen = selectAttached(devices, {});
+    expect(inferredSwitches(chosen)).toEqual([]);
+    const behind = (port: string) => [...new Set(chosen.filter((c) => c.device.port === port).map((c) => c.behind?.host))];
+    expect(behind('Port 3')).toEqual(['AP-1']);
+    expect(behind('Gi0/2')).toEqual(['AP-2']);
+    // Where it was learned is still what the row says.
+    expect(chosen.every((c) => c.host === 'SW1')).toBe(true);
+  });
+
+  it('lists no device the crawl knows, the firewall itself included, and nothing a firewall saw on no interface', () => {
+    const devices = [
+      firewall([
+        thing({ mac: '02:5e:00:00:20:01', port: 'lan', portPopulation: 0, address: '192.0.2.1', hostname: 'FW1.example.net' }),
+        thing({ mac: '02:5e:00:00:20:07', port: 'lan', portPopulation: 0, address: '192.0.2.7', hostname: null }),
+        thing({ mac: '02:5e:00:00:20:99', port: 'lan', portPopulation: 0, address: '192.0.2.99', hostname: 'sw1.example.net' }),
+        thing({ mac: '02:5e:00:00:20:50', port: 'lan', portPopulation: 0, address: '192.0.2.50', hostname: 'printer-2f' }),
+        thing({ mac: '02:5e:00:00:20:77', port: '', portPopulation: 0, address: '203.0.113.77', hostname: null }),
+      ]),
+      { ...host('SW1', []), address: '192.0.2.7' } as CrawledDevice,
+    ];
+    expect(selectAttached(devices, {}).map((c) => c.device.hostname)).toEqual(['printer-2f']);
+    expect(vendorCounts(devices)).toEqual([{ vendor: 'Ubiquiti', count: 1 }]);
+  });
+});
+
+describe('a virtual-router address', () => {
+  it('is read as the protocol and group it belongs to', () => {
+    expect(virtualRouterOf('00:00:5e:00:01:2a')).toEqual({ protocol: 'VRRP', group: 42 });
+    expect(virtualRouterOf('0000.5e00.0201')).toEqual({ protocol: 'VRRP', group: 1 });
+    expect(virtualRouterOf('00-00-0C-07-AC-0A')).toEqual({ protocol: 'HSRP', group: 10 });
+    expect(virtualRouterOf('0000.0c9f.f12c')).toEqual({ protocol: 'HSRP', group: 300 });
+    expect(virtualRouterOf('0007.b400.0a02')).toEqual({ protocol: 'GLBP', group: 10 });
+    expect(virtualRouterOf('02:5e:00:00:00:01')).toBeNull();
+    // The documentation block is the registry's too, and no protocol's.
+    expect(virtualRouterOf('00:00:5e:00:53:01')).toBeNull();
+  });
+});

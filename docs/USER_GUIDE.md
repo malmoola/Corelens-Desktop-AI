@@ -1000,7 +1000,12 @@ everything** to map an estate instead: every neighbour of a kind ticked
 under Log in to is then followed wherever its private address is, and the
 subnets you list only add public ranges the crawl may enter. With no
 subnets listed the crawl has no boundary either way, and the dry run says
-so. With either engine the **Log in to** chips decide what is logged into —
+so. A public address is never logged in to unless a subnet you list names
+it, so a public range in the list is permission rather than a boundary, and
+its row says so. **Fill from this project** therefore puts only the
+project's private subnets in the list and names the public ranges it left
+out; type one in if the crawl should go there. With either engine the
+**Log in to** chips decide what is logged into —
 a neighbour of a kind not ticked is drawn from what its neighbour said
 and never connected to — **Reach devices over** can fall back to telnet
 when SSH does not answer (never after a rejected password), and where a
@@ -2361,9 +2366,15 @@ otherwise.
   the Corelens collector, and the Collect form under it) and is never kept;
   with the Rust engine, the first identification of each device goes
   through it too.
-- On, the Discover form offers **Older SSH algorithms for these devices
-  only** whenever the collector is chosen. Only devices whose kind is on
-  the Rust session engine use it; the Python collector ignores it.
+- With the Corelens collector chosen, the Discover form offers **Older
+  SSH algorithms for these devices only** whenever a kind of device is on
+  the Rust session engine, which every kind is by default; the switch does
+  not have to be on. A device that agrees on none of the newer SSH
+  algorithms is connected to again with the older ones, and its log says
+  so. An address named in the field is offered the older ones at once,
+  which saves that first refused connection. Only the Rust session engine
+  reads the list; it changes nothing for a kind of device on the Python
+  collector.
 - **Compare period** lists, per kind of device, the runs that compared the
   two engines. It stays readable, with **Export** and **Clear**, whether the
   switch is on or off.
