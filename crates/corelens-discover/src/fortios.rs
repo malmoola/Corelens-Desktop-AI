@@ -1182,7 +1182,24 @@ fn column_value(row: &str, columns: &[(String, usize)], name: &str) -> Option<St
 /// fact about the device, where "Hewlett Packard" is a fact about who made the
 /// chip in it. Where it says nothing useful, this says nothing rather than
 /// guessing, and the OUI classifier keeps its turn.
+///
+/// The type and operating system are judged by
+/// [`crate::classify::class_from_device_list`], the one reading of a device
+/// list every engine shares. Where that settles nothing, the words this
+/// has always known still count: a type that contains a kind of device
+/// without being exactly it, and the DHCP vendor class a lease carries in
+/// place of an operating system.
 pub fn endpoint_class(e: &Endpoint) -> Option<DeviceClass> {
+    let os = match (e.os_name.as_deref(), e.os_version.as_deref()) {
+        (Some(name), Some(version)) => Some(format!("{name} {version}")),
+        (Some(name), None) => Some(name.to_string()),
+        _ => None,
+    };
+    let shared =
+        crate::classify::class_from_device_list(None, e.hardware_type.as_deref(), os.as_deref());
+    if shared != DeviceClass::Unknown {
+        return Some(shared);
+    }
     let hint = format!(
         "{} {}",
         e.hardware_type.as_deref().unwrap_or(""),
@@ -1323,6 +1340,47 @@ Record #3:
         let found = parse_device_store(DEVICE_STORE);
         assert_eq!(endpoint_class(&found[0]), Some(DeviceClass::Endpoint));
         assert_eq!(endpoint_class(&found[1]), Some(DeviceClass::Printer));
+    }
+
+    /// The types and systems a device list gives the things that use a
+    /// network are read as the shared judgment reads them: a tablet by its
+    /// system, a console by its type. A router's `IOS` is not a
+    /// telephone's `iOS`.
+    #[test]
+    fn a_device_store_entry_is_judged_as_every_engine_judges_a_device_list() {
+        let entry = |kind: Option<&str>, os: Option<&str>| Endpoint {
+            mac: "025e00000001".into(),
+            hardware_type: kind.map(str::to_string),
+            os_name: os.map(str::to_string),
+            ..Endpoint::default()
+        };
+        for (kind, os) in [
+            (Some("Game Console"), Some("Orbis OS")),
+            (Some("Smart Device"), None),
+            (Some("Voice Control"), Some("Fire OS")),
+            (Some("Mobile"), Some("iOS")),
+            (None, Some("ChromeOS")),
+            (Some("Laptop"), Some("macOS")),
+        ] {
+            assert_eq!(
+                endpoint_class(&entry(kind, os)),
+                Some(DeviceClass::Endpoint),
+                "{kind:?} {os:?}"
+            );
+        }
+        assert_ne!(
+            endpoint_class(&entry(None, Some("IOS"))),
+            Some(DeviceClass::Endpoint)
+        );
+        // What it has always known is still known.
+        assert_eq!(
+            endpoint_class(&entry(Some("Server"), Some("Debian"))),
+            Some(DeviceClass::Server)
+        );
+        assert_eq!(
+            endpoint_class(&entry(None, Some("MSFT 5.0"))),
+            Some(DeviceClass::Endpoint)
+        );
     }
 
     #[test]
