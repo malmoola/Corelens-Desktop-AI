@@ -36,7 +36,7 @@ struct Heard {
     evidence: Evidence,
 }
 
-pub fn stp_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn stp_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     // Each bridge MAC → the one collected node that reports it as its own.
     let mut bridge_of: BTreeMap<String, Option<String>> = BTreeMap::new();
     // (node, port number) → the port.

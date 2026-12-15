@@ -45,7 +45,7 @@ fn switch_port(ports: &Ports, sw: &str, r: &Row) -> Option<String> {
     named.or(descr).or(numbered).map(canonical)
 }
 
-pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn access_points(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     let ports = Ports::of(devices, ids);
     for d in devices {
         let Some(controller) = ids.of_device.get(&d.device_id).cloned() else {

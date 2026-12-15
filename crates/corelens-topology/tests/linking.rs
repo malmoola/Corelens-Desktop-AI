@@ -2875,3 +2875,127 @@ fn a_port_named_by_its_ifindex_is_found_on_nx_os_and_ios() {
         assert_eq!(ends, vec![Some(port.to_string())], "{os}: {:#?}", g.links);
     }
 }
+
+// ------------------------------------------------------ the order given
+
+/// The graph is the same whatever order the devices are given in: which
+/// end of a cable two switches both report is written first, the order of
+/// a link's evidence, and which of two tables is credited with a
+/// neighbour's address do not follow which device was read first.
+#[test]
+fn the_graph_does_not_depend_on_the_order_the_devices_come_in() {
+    let fw = device(
+        "fw1",
+        "fortios",
+        vec![
+            named("fw1", "FAKEFW10001"),
+            (
+                "ip_address",
+                vec![row(
+                    "get_system_interface",
+                    &[
+                        ("interface", "internal"),
+                        ("ip", "198.51.100.1"),
+                        ("prefixlen", "255.255.255.0"),
+                    ],
+                )],
+            ),
+            (
+                "arp",
+                vec![row(
+                    "get_system_arp",
+                    &[
+                        ("ip", "198.51.100.50"),
+                        ("mac", "02:5e:00:00:05:00"),
+                        ("interface", "internal"),
+                    ],
+                )],
+            ),
+        ],
+    );
+    let neighbour = |local: &str, chassis: &str, name: &str, port: &str| {
+        row(
+            "show_lldp_neighbors_detail",
+            &[
+                ("local_if", local),
+                ("rem_chassis_id", chassis),
+                ("rem_sysname", name),
+                ("rem_port_id", port),
+                ("proto", "lldp"),
+            ],
+        )
+    };
+    let swa = device(
+        "swa",
+        "cisco_ios",
+        vec![
+            base("swa", "FAKESWA0001", "02:5e:00:00:0a:00"),
+            ifaces(&["GigabitEthernet0/1", "GigabitEthernet0/8"]),
+            (
+                "neighbor",
+                vec![
+                    neighbour("Gi0/1", "02:5e:00:00:0b:00", "SWB", "Gi0/1"),
+                    neighbour("Gi0/8", "02:5e:00:00:0f:00", "FW1", "internal2"),
+                ],
+            ),
+            // A forwarding table that lists an address beside each MAC.
+            (
+                "mac_table",
+                vec![row(
+                    "show_mac_address_table",
+                    &[
+                        ("vlan", "1"),
+                        ("mac", "02:5e:00:00:05:00"),
+                        ("interface", "Gi0/1"),
+                        ("type", "DYNAMIC"),
+                    ],
+                )],
+            ),
+            (
+                "arp",
+                vec![row(
+                    "show_mac_address_table",
+                    &[("ip", "198.51.100.50"), ("mac", "02:5e:00:00:05:00")],
+                )],
+            ),
+        ],
+    );
+    let swb = device(
+        "swb",
+        "cisco_ios",
+        vec![
+            base("swb", "FAKESWB0001", "02:5e:00:00:0b:00"),
+            ifaces(&["GigabitEthernet0/1", "GigabitEthernet0/9"]),
+            (
+                "neighbor",
+                vec![
+                    neighbour("Gi0/1", "02:5e:00:00:0a:00", "SWA", "Gi0/1"),
+                    // Advertises no address: an ARP table gives it one.
+                    neighbour("Gi0/9", "02:5e:00:00:05:00", "EDGE-SW", "port8"),
+                ],
+            ),
+        ],
+    );
+    let first = build(&[fw.clone(), swa.clone(), swb.clone()]);
+    assert_eq!(first.links.len(), 3, "{:#?}", first.links);
+    assert_eq!(
+        first
+            .arp_addresses
+            .values()
+            .map(|e| e.command.as_str())
+            .collect::<Vec<_>>(),
+        vec!["get_system_arp"],
+        "an ARP table is credited before a forwarding table that lists addresses"
+    );
+    for order in [
+        [&fw, &swb, &swa],
+        [&swa, &fw, &swb],
+        [&swa, &swb, &fw],
+        [&swb, &fw, &swa],
+        [&swb, &swa, &fw],
+    ] {
+        let names: Vec<&str> = order.iter().map(|d| d.device_id.as_str()).collect();
+        let again = build(&order.map(|d| d.clone()));
+        assert_eq!(again, first, "given as {names:?}");
+    }
+}

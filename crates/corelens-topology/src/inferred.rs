@@ -54,7 +54,7 @@ fn nameif_port(d: &DeviceIn, name: &str) -> Option<String> {
 /// How many distinct MACs make a crowd rather than a device.
 pub const CROWD: usize = 3;
 
-pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn mac_placements(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     // Ports that already carry a CDP/LLDP link: their MACs are the far side's world.
     let mut linked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut has_link: BTreeSet<String> = BTreeSet::new();
@@ -665,7 +665,7 @@ pub fn locally_administered(m: &str) -> bool {
 /// Each node's distance over the links from the spanning-tree root —
 /// the switch whose own MAC the rows name as root — or, where no row names
 /// one, from the collected routers and firewalls.
-fn depths(devices: &[DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<String, usize> {
+fn depths(devices: &[&DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<String, usize> {
     let mut roots: BTreeSet<String> = BTreeSet::new();
     for d in devices {
         for r in d.rows("stp") {
@@ -714,7 +714,7 @@ fn depths(devices: &[DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<Str
 /// associated with. A wired placement of the same MAC is where the
 /// controller's uplink learned it, not where the client is, and gives way.
 fn wireless_clients(
-    devices: &[DeviceIn],
+    devices: &[&DeviceIn],
     graph: &mut Graph,
     ids: &Identities,
     ip_of: &BTreeMap<String, String>,
@@ -763,7 +763,7 @@ fn wireless_clients(
 /// transit is unplaced, and a known box is not an endpoint. Nor is a
 /// gateway: a virtual router's MAC is whichever router is active, and the
 /// next hop of one of the box's own routes is the router it sends to.
-fn behind_routers(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+fn behind_routers(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut placed: BTreeSet<String> = graph
         .endpoints
         .iter()

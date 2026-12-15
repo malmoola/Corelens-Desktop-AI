@@ -261,7 +261,7 @@ pub struct Heard {
 }
 
 impl Heard {
-    pub fn gather(devices: &[DeviceIn]) -> Heard {
+    pub fn gather(devices: &[&DeviceIn]) -> Heard {
         let reached = reached_on(devices);
         let mut h = Heard::default();
         for d in devices {
@@ -403,7 +403,7 @@ impl Heard {
 }
 
 /// The addresses the collections reached their devices on.
-pub fn reached_on(devices: &[DeviceIn]) -> BTreeSet<&str> {
+pub fn reached_on<'a>(devices: &[&'a DeviceIn]) -> BTreeSet<&'a str> {
     devices.iter().map(|d| d.host.trim()).collect()
 }
 
@@ -736,8 +736,8 @@ impl Sets {
     }
 }
 
-pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
-    let readings: Vec<Reading> = devices.iter().map(reading).collect();
+pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+    let readings: Vec<Reading> = devices.iter().map(|d| reading(d)).collect();
     let mut sets = Sets::new(&readings);
     // The strongest keys first: a serial, then a base MAC, then the address
     // a collection reached the box on, owned by another collection.
@@ -849,7 +849,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
 /// interface replies carry none — takes the MAC a neighbour's ARP table
 /// gives for one of its own addresses, so placement can find it.
 /// Only an address no other node claims, and a MAC no other node has.
-pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn macs_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     let mut claims: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for n in &graph.nodes {
         for (ip, _, _, _) in &n.addresses {
@@ -904,7 +904,10 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
 /// left alone. Each address taken is recorded in `graph.arp_addresses` with
 /// the table that gave it: a switch that lists addresses beside its
 /// forwarding table feeds the same rows, and the note says which it was.
-pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+/// Where several tables give the chosen address, an ARP table is the one
+/// recorded before such a forwarding table, and of two alike the device
+/// read first.
+pub fn addresses_from_arp(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     use std::net::IpAddr;
     // (network, prefix) of every collected node's management address.
     let subnet_of = |n: &Node| -> Vec<(IpAddr, u8)> {
@@ -981,14 +984,21 @@ pub fn addresses_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Ide
             } else {
                 own
             };
-            let rank = |ip: &IpAddr| {
+            // Between tables that give the same address, an ARP table
+            // before a forwarding table that lists addresses, and then the
+            // device read first.
+            let rank = |by: &DeviceIn, command: &str, ip: &IpAddr| {
                 (
                     local_subnets.iter().any(|s| within(*ip, *s)),
                     reached_subnets.iter().any(|s| within(*ip, *s)),
                     std::cmp::Reverse(*ip),
+                    table_printed_by(by, command) == "ARP table",
                 )
             };
-            let Some(&&(by, command, chosen)) = candidates.iter().max_by_key(|(_, _, ip)| rank(ip))
+            let Some(&&(by, command, chosen)) = candidates
+                .iter()
+                .rev()
+                .max_by_key(|(by, command, ip)| rank(by, command, ip))
             else {
                 continue;
             };
@@ -1238,7 +1248,7 @@ fn stack_kind_of(command: &str) -> Option<&'static str> {
     }
 }
 
-pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn stacks_and_pairs(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     for d in devices {
         let Some(node_id) = ids.of_device.get(&d.device_id) else {
             continue;
@@ -1336,7 +1346,7 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
 /// Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind of
 /// group: a stack is one node with its members, a cluster and a pair are
 /// several nodes.
-fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+fn groups(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut out: Vec<Group> = Vec::new();
     for n in &graph.nodes {
         if n.members.len() > 1 {

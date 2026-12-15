@@ -75,7 +75,7 @@ fn ifindex_of(r: &Row) -> Option<u32> {
 }
 
 /// node id → its ports' aliases, from each collected device's interface table.
-fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
+fn aliases_of(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
     let mut out: BTreeMap<String, Aliases> = BTreeMap::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else {
@@ -152,7 +152,7 @@ fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliase
 pub(crate) struct Ports(BTreeMap<String, Aliases>);
 
 impl Ports {
-    pub(crate) fn of(devices: &[DeviceIn], ids: &Identities) -> Ports {
+    pub(crate) fn of(devices: &[&DeviceIn], ids: &Identities) -> Ports {
         Ports(aliases_of(devices, ids))
     }
     /// The node's port that `name` spells, in its own long form; `None`
@@ -197,7 +197,7 @@ fn lacp_number(s: &str) -> Option<u32> {
 }
 
 /// LACP system ID → the collected node that reports it as its own.
-fn lacp_owners(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, String> {
+fn lacp_owners(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else {
@@ -285,7 +285,7 @@ struct Claim {
     evidence: Evidence,
 }
 
-pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     let aliases = aliases_of(devices, ids);
     let dialect = dialects(devices, ids);
     let lacp = lacp_owners(devices, ids);
@@ -1005,7 +1005,7 @@ fn members_of(r: &Row) -> Vec<String> {
     out
 }
 
-pub fn collapse_bundles(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn collapse_bundles(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     // node → member port key → (bundle name, all member keys)
     let mut bundle_of: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> = BTreeMap::new();
     for d in devices {

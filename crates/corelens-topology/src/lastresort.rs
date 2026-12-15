@@ -62,7 +62,12 @@ fn name_of(graph: &Graph, id: &str) -> String {
 
 /// Links read from interface descriptions by `pattern`, whose named groups
 /// `device` and `port` say the far end.
-pub fn description_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities, pattern: &str) {
+pub fn description_links(
+    devices: &[&DeviceIn],
+    graph: &mut Graph,
+    ids: &Identities,
+    pattern: &str,
+) {
     let re = match Regex::new(pattern) {
         Ok(re)
             if re.capture_names().flatten().any(|n| n == "device")
@@ -130,7 +135,7 @@ pub fn description_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identiti
 /// drew there; one naming a device the run did not collect, or a port its
 /// interface table does not have, is reported and not drawn.
 pub fn manual_links(
-    devices: &[DeviceIn],
+    devices: &[&DeviceIn],
     graph: &mut Graph,
     ids: &Identities,
     manual: &[crate::ManualLink],

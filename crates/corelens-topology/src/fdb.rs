@@ -51,7 +51,7 @@ struct Port {
     macs: BTreeMap<String, (String, String)>,
 }
 
-pub fn fdb_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+pub fn fdb_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     // A MAC that is one collected switch's own, and only that one's.
     let mut owner: BTreeMap<String, Option<String>> = BTreeMap::new();
     for n in graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
