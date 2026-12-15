@@ -1768,11 +1768,25 @@ pub async fn crawl_from(
                         reported.class,
                     );
                     kinds.note_device(&reported);
+                    // The device itself is not logged in to, but what its
+                    // own wired port names (the switch an access point is
+                    // plugged into) is followed as any neighbour is, one
+                    // hop past the device that described it.
                     for neighbor in &reported.neighbors {
                         let key = pending_key(&pending_neighbors, neighbor);
                         pending_neighbors
                             .entry(key)
                             .or_insert_with(|| neighbor.clone());
+                        if let Some(next) = next_to_follow(
+                            neighbor,
+                            &reported.hostname,
+                            hops + 1,
+                            &options,
+                            &reached,
+                            &tried_addresses,
+                        ) {
+                            queue.push_back((next.to_string(), hops + 2, Arc::clone(&child_chain)));
+                        }
                     }
                     let _ = events
                         .send(CrawlEvent::Reached(Box::new(reported.clone())))

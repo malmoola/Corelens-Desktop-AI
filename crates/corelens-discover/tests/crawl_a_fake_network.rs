@@ -3958,6 +3958,64 @@ fn device<'a>(
         .unwrap_or_else(|| panic!("{name} was not reached"))
 }
 
+/// A crawl seeded at the FortiGate alone: the switch it never hears itself,
+/// but that one of its access points names as the port it is plugged into,
+/// is logged in to. The access point is still not.
+#[tokio::test]
+async fn the_switch_an_access_point_names_is_followed_from_its_controller() {
+    let net = Network::on(&["127.0.0.2", "127.0.0.5"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGateSite,
+            hostname: "LAB-FGT-HQ".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    net.start(
+        "127.0.0.5",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "ARP-SW-A".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: "10.255.0.5".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut opts = options(port);
+    opts.max_hops = 3;
+    let result = corelens_discover::crawl::crawl_from(
+        &["127.0.0.2".to_string()],
+        creds(),
+        opts,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    let switch = device(&result, "ARP-SW-A");
+    assert_eq!(
+        switch.reached_by,
+        corelens_discover::crawl::ReachedBy::Ssh,
+        "{switch:?}"
+    );
+    let ap = device(&result, "LAB-AP-LOBBY");
+    assert_eq!(ap.reached_by, corelens_discover::crawl::ReachedBy::Reported);
+}
+
 /// A session answers the question a FortiGate prints between the pages of
 /// its device list, and returns the whole list with the question still in
 /// it. The list is then complete: nothing more is sent.
