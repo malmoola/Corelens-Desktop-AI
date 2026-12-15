@@ -305,8 +305,12 @@ fn from_capabilities(caps: &[String]) -> Option<DeviceClass> {
 /// version. The platform and type are read as a neighbour's would be, so a
 /// switch, a router, a telephone or an access point the list names is one.
 /// After that come the types and operating systems such a list gives the
-/// things on a network that are not part of it. Anything else is unknown:
-/// the list's guess is not improved on here.
+/// things on a network that are not part of it, and the vendor class a
+/// DHCP client sent, which a lease list carries where an operating system
+/// would stand: `MSFT 5.0` is a Windows machine, `android-dhcp-14` an
+/// Android one. Anything else is unknown: the list's guess is not improved
+/// on here, and `Linux` alone says nothing, because a switch and an access
+/// point run it as a server and a workstation do.
 ///
 /// One judgment for every engine that reads such a list, so the same row
 /// is the same kind of device whichever engine read it.
@@ -319,8 +323,13 @@ pub fn class_from_device_list(
         text.map(str::trim).filter(|t| !t.is_empty())
     }
     let (platform, kind, os) = (given(platform), given(kind), given(os));
+    // A DHCP vendor class is no software banner and is not read as one:
+    // `android-dhcp-14` holds the letters a desk telephone's model starts
+    // with.
+    const DHCP_VENDOR_CLASS: [&str; 2] = ["MSFT ", "android-dhcp"];
+    let vendor_class = os.is_some_and(|os| DHCP_VENDOR_CLASS.iter().any(|p| os.starts_with(p)));
     let words: Vec<String> = kind.into_iter().map(str::to_string).collect();
-    let class = classify(platform, &words, os);
+    let class = classify(platform, &words, os.filter(|_| !vendor_class));
     if class != DeviceClass::Unknown {
         return class;
     }
@@ -329,13 +338,14 @@ pub fn class_from_device_list(
             return DeviceClass::Endpoint
         }
         "printer" => return DeviceClass::Printer,
+        "server" => return DeviceClass::Server,
         _ => {}
     }
     // As written, case and all: `iOS` is a telephone's, `IOS` a router's.
     const ENDPOINT_OS: [&str; 7] = [
         "Windows", "iOS", "macOS", "Android", "ChromeOS", "Fire OS", "Orbis OS",
     ];
-    if os.is_some_and(|os| ENDPOINT_OS.iter().any(|p| os.starts_with(p))) {
+    if vendor_class || os.is_some_and(|os| ENDPOINT_OS.iter().any(|p| os.starts_with(p))) {
         return DeviceClass::Endpoint;
     }
     DeviceClass::Unknown
@@ -514,6 +524,26 @@ mod tests {
             judged(None, Some("Home & Office"), Some("Invented OS")),
             Unknown
         );
+    }
+
+    /// What a list calls a server is one, a DHCP vendor class names the
+    /// system of the machine that sent it, and `Linux` alone settles
+    /// nothing: network equipment runs it too.
+    #[test]
+    fn a_server_a_dhcp_vendor_class_and_linux_alone_are_judged_one_way() {
+        use super::class_from_device_list as judged;
+        use crate::types::DeviceClass::*;
+        assert_eq!(judged(None, Some("Server"), Some("Debian")), Server);
+        assert_eq!(judged(None, Some("server"), None), Server);
+        assert_eq!(judged(None, None, Some("MSFT 5.0")), Endpoint);
+        assert_eq!(judged(None, None, Some("android-dhcp-14")), Endpoint);
+        for os in ["Linux", "Linux 5.15", "linux"] {
+            assert_eq!(judged(None, None, Some(os)), Unknown, "{os}");
+            assert_eq!(judged(None, Some("Network"), Some(os)), Unknown, "{os}");
+        }
+        // The type still decides where it says something.
+        assert_eq!(judged(None, Some("Computer"), Some("Linux")), Endpoint);
+        assert_eq!(judged(None, Some("Switch"), Some("Linux")), Switch);
     }
 
     /// A platform string is whatever a neighbour says it is. One that

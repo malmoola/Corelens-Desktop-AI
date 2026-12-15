@@ -780,6 +780,10 @@ fn fortigate_site_answer(command: &str) -> String {
         "get system performance status" => "Uptime: 30 days,  22 hours,  22 minutes\n".into(),
         "get system interface" => site!("get_system_interface.txt"),
         "get system arp" => site!("get_system_arp.txt"),
+        "get hardware nic" => site!("get_hardware_nic.txt"),
+        "get hardware nic a" => site!("get_hardware_nic_a.txt"),
+        "get hardware nic internal1" => site!("get_hardware_nic_internal1.txt"),
+        "get hardware nic wan1" => site!("get_hardware_nic_wan1.txt"),
         "show switch-controller managed-switch" => {
             site!("show_switch_controller_managed_switch.txt")
         }
@@ -2618,7 +2622,9 @@ async fn a_unifi_switch_in_its_busybox_shell_is_identified_and_read() {
     assert_eq!(fw.local_interface.as_deref(), Some("Port 8"));
     assert_eq!(fw.remote_interface.as_deref(), Some("lan2"));
     assert_eq!(fw.addresses[0].ip, "127.0.0.9");
-    assert_eq!(fw.address_source.as_deref(), Some("arp"));
+    // From the switch's forwarding table, which lists the address each MAC
+    // was seen using: it has no ARP table, and does not say it had.
+    assert_eq!(fw.address_source.as_deref(), Some("mac_table"));
     assert!(
         fw.addresses.iter().any(|a| a.ip == "198.51.100.1"),
         "and the other beside it: {:?}",
@@ -3774,6 +3780,72 @@ async fn a_neighbour_with_no_address_is_found_in_any_arp_table_and_crawled() {
     assert_eq!(aps.len(), 3, "{:#?}", result.not_visited);
 }
 
+/// A neighbour on a public address is the estate's own only where the
+/// person says so. With no subnet listed at all it is still not offered a
+/// login: it is on the device that heard it and among what was seen and
+/// not logged in to, and nothing was dialled, so nothing failed.
+#[tokio::test]
+async fn a_neighbour_on_a_public_address_is_not_dialled_when_no_subnet_is_listed() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "EDGE-SW-PUB".into(),
+            cdp: concat!(
+                "-------------------------\r\n",
+                "Device ID: PROVIDER-RTR\r\n",
+                "Entry address(es): \r\n",
+                "  IP address: 203.0.113.9\r\n",
+                "Platform: cisco ISR4331/K9,  Capabilities: Router \r\n",
+                "Interface: GigabitEthernet0/1,  Port ID (outgoing port): GigabitEthernet0/0/0\r\n",
+                "Holdtime : 150 sec\r\n\r\n",
+                "Version :\r\n",
+                "Cisco IOS Software [Invented], ISR Software (X86_64_LINUX_IOSD-UNIVERSALK9-M), Version 17.9.4a, RELEASE SOFTWARE (fc3)\r\n\r\n",
+                "advertisement version: 2\r\n\r\n",
+                "Total cdp entries displayed : 1\r\n",
+            )
+            .into(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 0;
+    // No subnet limit at all.
+    o.filter.subnets.clear();
+    let result = corelens_discover::crawl::crawl_from(
+        &["127.0.0.2".to_string()],
+        creds(),
+        o,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(result.failures.is_empty(), "{:?}", result.failures);
+    let heard = &device(&result, "EDGE-SW-PUB").neighbors;
+    assert!(
+        heard.iter().any(|n| n.short_name == "PROVIDER-RTR"),
+        "{heard:?}"
+    );
+    assert_eq!(
+        result
+            .not_visited
+            .iter()
+            .map(|n| n.short_name.as_str())
+            .collect::<Vec<_>>(),
+        ["PROVIDER-RTR"]
+    );
+}
+
 /// A FortiGate with a site behind it and the switch its access point is
 /// plugged into, both crawled: the FortiGate at 127.0.0.2, the switch at
 /// 127.0.0.5. The switch hears three things: the FortiGate's managed switch
@@ -3850,7 +3922,12 @@ async fn crawl_a_fortigate_site() -> (corelens_discover::crawl::CrawlResult, u16
             .into(),
             loopback: "10.255.0.5".into(),
             arp: String::new(),
-            macs: String::new(),
+            // The firewall's `internal1`, by that port's own MAC.
+            macs: concat!(
+                "Vlan    Mac Address       Type        Ports\r\n",
+                "   1    025e.0000.00a2    DYNAMIC     Gi0/2\r\n",
+            )
+            .into(),
         },
     )
     .await;
@@ -3943,6 +4020,56 @@ async fn a_fortigate_is_asked_nothing_in_another_platforms_words() {
     ] {
         assert!(asked.contains(&own.to_string()), "{own} of {asked:?}");
     }
+}
+
+/// A FortiGate lists its NICs and is asked about each by name, as the
+/// catalog collector asks: each NIC's MAC is one of the firewall's own.
+/// The switch port that learned one is kept, as where the firewall is
+/// plugged in, and nothing lists that MAC as a host.
+#[tokio::test]
+async fn a_fortigates_nics_are_asked_for_their_macs_which_are_its_own() {
+    let (result, port) = crawl_a_fortigate_site().await;
+    let asked: Vec<String> = asked_of(port, "LAB-FGT-HQ")
+        .into_iter()
+        .filter(|c| c.starts_with("get hardware nic"))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "get hardware nic",
+            "get hardware nic a",
+            "get hardware nic internal1",
+            "get hardware nic wan1"
+        ]
+    );
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let own: Vec<(&str, &str)> = fgt
+        .details
+        .own_macs
+        .iter()
+        .map(|m| (m.port.as_str(), m.mac.as_str()))
+        .collect();
+    assert_eq!(
+        own,
+        [
+            ("a", "025e000000a1"),
+            ("internal1", "025e000000a2"),
+            ("wan1", "025e000000a3")
+        ]
+    );
+    let switch = device(&result, "ARP-SW-A");
+    assert!(
+        switch
+            .attached
+            .iter()
+            .any(|a| a.mac == "025e000000a2" && a.port == "Gi0/2"),
+        "{:?}",
+        switch.attached
+    );
+    // A switch is not asked: it has no such command.
+    assert!(!asked_of(port, "ARP-SW-A")
+        .iter()
+        .any(|c| c.starts_with("get hardware")));
 }
 
 /// What a FortiGate runs is what `get system status` says, and each field
@@ -4088,6 +4215,77 @@ async fn a_wireless_client_of_a_fortigate_names_its_access_point() {
     assert!(sent("025e00000031").get("accessPoint").is_none());
 }
 
+/// Everything a FortiGate manages is listed as managed by it: its switch
+/// and each of its access points, the one whose wired port names a switch
+/// this run logged in to and the one whose does not. None of them is a
+/// cable from the FortiGate; each access point keeps the cable its own
+/// port reported, and none is offered a login because it is on the list.
+#[tokio::test]
+async fn everything_a_fortigate_manages_is_listed_as_managed_with_a_cable_known_or_not() {
+    use corelens_discover::types::{DeviceClass, Protocol};
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let managed = &fgt.details.managed;
+    assert_eq!(
+        managed
+            .iter()
+            .map(|m| (m.short_name.as_str(), m.discovered_by, m.class))
+            .collect::<Vec<_>>(),
+        [
+            ("S000FAKESWITCH01", Protocol::FortiLink, DeviceClass::Switch),
+            (
+                "LAB-AP-LOBBY",
+                Protocol::Controller,
+                DeviceClass::AccessPoint
+            ),
+            (
+                "LAB-AP-YARD",
+                Protocol::Controller,
+                DeviceClass::AccessPoint
+            ),
+        ],
+        "{managed:?}"
+    );
+    for m in managed {
+        assert_eq!(
+            (m.local_interface.as_deref(), m.remote_interface.as_deref()),
+            (None, None),
+            "{}: a relation names no port",
+            m.short_name
+        );
+        assert!(
+            !fgt.neighbors.iter().any(|n| n.short_name == m.short_name),
+            "{} is no cable of the firewall's: {:?}",
+            m.short_name,
+            fgt.neighbors
+        );
+    }
+    // The controller's own word for each access point.
+    let lobby = &managed[1];
+    assert_eq!(lobby.addresses[0].ip, "192.0.2.41");
+    assert_eq!(lobby.chassis_id.as_deref(), Some("02:5e:00:00:00:41"));
+    assert_eq!(lobby.serial.as_deref(), Some("FP231FFAKE00001"));
+    assert_eq!(lobby.platform.as_deref(), Some("FP231F"));
+    // Each keeps the cable its own wired port reported.
+    assert_eq!(
+        device(&result, "LAB-AP-LOBBY").neighbors[0].short_name,
+        "ARP-SW-A"
+    );
+    assert_eq!(
+        device(&result, "LAB-AP-YARD").neighbors[0].short_name,
+        "EDGE-SW"
+    );
+    // A device the run knows is not also one it only saw.
+    assert!(
+        !result
+            .not_visited
+            .iter()
+            .any(|n| n.short_name.starts_with("LAB-AP-")),
+        "{:?}",
+        result.not_visited
+    );
+}
+
 /// A FortiGate manages its switch over the network, whatever the switch is
 /// plugged into. It says so; it is not a cable. The cable is the one the
 /// switch that hears it reports, with both ports.
@@ -4107,7 +4305,13 @@ async fn a_switch_a_fortigate_manages_is_managed_by_it_and_not_cabled_to_it() {
         .as_array()
         .map(|m| m.iter().filter_map(|n| n["shortName"].as_str()).collect())
         .unwrap_or_default();
-    assert_eq!(managed, ["S000FAKESWITCH01"], "{}", said["managed"]);
+    // The switch first, then the access points it manages as well.
+    assert_eq!(
+        managed,
+        ["S000FAKESWITCH01", "LAB-AP-LOBBY", "LAB-AP-YARD"],
+        "{}",
+        said["managed"]
+    );
     assert_eq!(said["managed"][0]["discoveredBy"], "fortiLink");
     // The one cable to it.
     let cables: Vec<(&str, Option<&str>, Option<&str>)> = result
@@ -4159,6 +4363,51 @@ async fn an_access_points_uplink_is_the_switchs_port_by_name_at_its_address() {
         ["192.0.2.50"],
         "the link-local one is no address to reach it on"
     );
+}
+
+/// What an LLDP neighbour runs is given apart from the description that
+/// said it, as its model is: the version where the description has one,
+/// nothing where it has none. On the device that heard it and among what
+/// was seen and not logged in to.
+#[tokio::test]
+async fn an_lldp_neighbours_version_is_what_it_runs_and_not_its_whole_description() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let switch = device(&result, "ARP-SW-A");
+    let heard = |name: &str| {
+        switch
+            .neighbors
+            .iter()
+            .find(|n| n.short_name == name)
+            .unwrap_or_else(|| panic!("{name}: {:?}", switch.neighbors))
+    };
+    let managed = heard("S000FAKESWITCH01");
+    assert_eq!(managed.platform.as_deref(), Some("FortiSwitch-224E"));
+    assert_eq!(
+        managed.version.as_deref(),
+        Some("v7.6.1,build1047,241217 (GA)")
+    );
+    // A description that is a model and nothing else names no version.
+    let edge = heard("EDGE-SW");
+    assert_eq!(edge.platform.as_deref(), Some("UBNT-USL8L"));
+    assert_eq!(edge.version, None);
+    // And it is still classed by what the description said.
+    assert_eq!(managed.class, corelens_discover::types::DeviceClass::Switch);
+    for n in &result.not_visited {
+        if n.discovered_by == corelens_discover::types::Protocol::Lldp {
+            assert!(
+                n.version
+                    .as_deref()
+                    .is_none_or(|v| !v.contains("FortiSwitch") && !v.contains("UBNT")),
+                "{}: {:?}",
+                n.short_name,
+                n.version
+            );
+        }
+    }
+    // An access point's own wired neighbour, relayed by its controller with
+    // a description cut off inside the word `Version`, has none either.
+    let lobby = device(&result, "LAB-AP-LOBBY");
+    assert_eq!(lobby.neighbors[0].version, None);
 }
 
 /// An access point its controller describes offers no login of its own.

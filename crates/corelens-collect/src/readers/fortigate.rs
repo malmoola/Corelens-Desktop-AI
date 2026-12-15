@@ -289,68 +289,28 @@ pub fn switch_conn_status(raw: &str) -> Vec<Value> {
     out
 }
 
-/// `get hardware nic` with no name: a line `The following NICs are
-/// available:` and then each NIC on a line of its own behind a tab. A row
-/// per NIC with its `name`, which is what `get hardware nic <name>` is
-/// then asked with. A line that is not one indented word under that
-/// heading (a refusal, a notice) names nothing.
-///
-/// The layout is the one a FortiGate 60F on FortiOS 7.6 prints.
+/// `get hardware nic` with no name: a row per NIC the device lists, with
+/// its `name`, which is what `get hardware nic <name>` is then asked with.
+/// Read by the parser the classic crawl reads the same reply with.
 pub fn hardware_nic_list(raw: &str) -> Vec<Value> {
-    let mut out: Vec<Value> = Vec::new();
-    let mut listing = false;
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if !line.starts_with(char::is_whitespace) {
-            listing = t.ends_with(':') && t.contains("NIC");
-            continue;
-        }
-        if listing && !t.contains(char::is_whitespace) && !out.iter().any(|r| r["name"] == t) {
-            out.push(json!({"name": t}));
-        }
-    }
-    out
+    corelens_discover::fortios::parse_hardware_nic_list(raw)
+        .into_iter()
+        .map(|name| json!({"name": name}))
+        .collect()
 }
 
-/// A MAC address as six pairs of hexadecimal digits with colons, in
-/// lower case; `None` for anything else.
-fn colon_mac(s: &str) -> Option<String> {
-    let s = s.trim();
-    let pairs: Vec<&str> = s.split(':').collect();
-    (pairs.len() == 6
-        && pairs
-            .iter()
-            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit())))
-    .then(|| s.to_ascii_lowercase())
-}
-
-/// `get hardware nic <name>`: lines of `Key<spaces>:value` about one NIC,
-/// among them two with no colon after the key, `Current_HWaddr` (the MAC
-/// the port answers with) and `Permanent_HWaddr` (the one it was made
-/// with). One row with `mac`, and `permanent_mac` where that differs. The
-/// reply does not name the NIC; the row is given the name it was asked
-/// with by the run. A reply with no `Current_HWaddr` (a name that is no
-/// NIC is refused) is no row.
-///
-/// The layout is the one a FortiGate 60F on FortiOS 7.6 prints.
+/// `get hardware nic <name>`: one row with `mac`, the address the port
+/// answers with, and `permanent_mac` where the one it was made with
+/// differs. The reply does not name the NIC; the row is given the name it
+/// was asked with by the run. A reply that gives no address (a name that
+/// is no NIC is refused) is no row. Read by the parser the classic crawl
+/// reads the same reply with.
 pub fn hardware_nic(raw: &str) -> Vec<Value> {
-    let value = |key: &str| -> Option<String> {
-        raw.lines().find_map(|line| {
-            let rest = line.trim().strip_prefix(key)?;
-            if !rest.starts_with(char::is_whitespace) && !rest.starts_with(':') {
-                return None;
-            }
-            colon_mac(rest.trim_start().trim_start_matches(':'))
-        })
-    };
-    let Some(mac) = value("Current_HWaddr") else {
+    let Some(nic) = corelens_discover::fortios::parse_hardware_nic(raw) else {
         return Vec::new();
     };
-    let mut row = json!({"mac": mac});
-    if let Some(permanent) = value("Permanent_HWaddr").filter(|p| *p != mac) {
+    let mut row = json!({"mac": nic.mac});
+    if let Some(permanent) = nic.permanent_mac {
         row["permanent_mac"] = json!(permanent);
     }
     vec![row]

@@ -146,13 +146,34 @@ impl DiscoveryFilter {
         // kit — a ticked kind on a private address is followed wherever it
         // sits, and the list then only names public ranges the crawl may
         // enter (a WAN link out of the estate is still not followed unasked).
-        if self.subnets.is_empty() || self.has_address_in(n, &self.subnets) {
+        if self.has_address_in(n, &self.subnets) {
+            return None;
+        }
+        if self.subnets.is_empty() {
+            // No boundary was drawn, and a public address is still the
+            // estate's own only where the person says so: a neighbour with
+            // no other address is drawn from what was heard of it and not
+            // offered a login. The same rule the catalog collector follows.
+            if n.addresses.iter().all(|a| is_public_ip(&a.ip)) {
+                return Some(
+                    "its address is outside the private ranges; a subnet or range that names it would allow it"
+                        .into(),
+                );
+            }
             return None;
         }
         if self.follow_anywhere && n.addresses.iter().any(|a| is_private_ip(&a.ip)) {
             return None;
         }
         Some("its address is outside the subnet limit".into())
+    }
+
+    /// Whether `ip` is a public address that no listed subnet or range
+    /// holds: one a login is never offered at because a neighbour named
+    /// it. An address given as a place to start is dialled as that, and
+    /// is not asked about here.
+    pub fn is_unlisted_public(&self, ip: &str) -> bool {
+        is_public_ip(ip) && !within_any(ip, &self.subnets)
     }
 
     /// Whether the crawl may dial a bare address that no neighbour described
@@ -321,6 +342,52 @@ mod tests {
             .map(|n| n.short_name.clone())
             .collect();
         assert_eq!(kept, vec!["CORE-1", "EDGE-RTR", "PARTNER-SW"]);
+    }
+
+    /// A neighbour on a public address is the estate's own only where the
+    /// person says so, with a subnet limit or with none: a subnet or
+    /// range that holds the address allows it, and nothing else does.
+    #[test]
+    fn a_neighbour_on_a_public_address_is_followed_only_where_a_subnet_names_it() {
+        let provider = device("ISP-RTR", "203.0.113.9", DeviceClass::Router);
+        let own = device("CORE-1", "10.1.1.1", DeviceClass::Switch);
+        // No subnet listed: the estate's own is followed, the public one is not.
+        let open = DiscoveryFilter::default();
+        assert!(open.should_crawl(&own));
+        let why = open.why_not_crawled(&provider).expect("not followed");
+        assert!(why.contains("outside the private ranges"), "{why}");
+        assert!(open.is_unlisted_public("203.0.113.9"));
+        assert!(!open.is_unlisted_public("10.1.1.1"));
+        // "Discover everything" without a subnet changes nothing for it.
+        let anywhere = DiscoveryFilter {
+            follow_anywhere: true,
+            ..Default::default()
+        };
+        assert!(!anywhere.should_crawl(&provider));
+        // A subnet that holds it says it is the estate's.
+        for follow_anywhere in [false, true] {
+            let named = DiscoveryFilter {
+                subnets: vec![parse_cidr("203.0.113.0/24").unwrap()],
+                follow_anywhere,
+                ..Default::default()
+            };
+            assert!(named.should_crawl(&provider), "{follow_anywhere}");
+            assert!(!named.is_unlisted_public("203.0.113.9"));
+        }
+        // A subnet that does not, does not.
+        let elsewhere = DiscoveryFilter {
+            subnets: vec![parse_cidr("10.1.1.0/24").unwrap()],
+            ..Default::default()
+        };
+        assert!(!elsewhere.should_crawl(&provider));
+        assert!(elsewhere.should_crawl(&own));
+        // One with a private address beside its public one is followed,
+        // and it is the private one a login may go to.
+        let mut both = device("WAN-EDGE", "203.0.113.9", DeviceClass::Router);
+        both.addresses.push(DeviceAddress::new("10.1.1.9"));
+        assert!(open.should_crawl(&both));
+        // An address of the machine's own or of the link is not a public one.
+        assert!(open.should_crawl(&device("LOCAL", "127.0.0.5", DeviceClass::Switch)));
     }
 
     #[test]
