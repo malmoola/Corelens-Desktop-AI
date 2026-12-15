@@ -2504,6 +2504,15 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // Which saved login each host of the project accepted last time,
     // whichever job found it; this run notes what each accepts now.
     let accepted = crate::vault_commands::AcceptedLogins::load(state, &project_id2);
+    // And which of them agreed on none of the newer SSH algorithms: each
+    // is offered the older ones on its first connection, and a device this
+    // run finds to need them is not refused again for its next session.
+    let options = RunOptions {
+        older_ssh_needed: corelens_collect::run::OlderSshNeeded::from_earlier_runs(
+            accepted.older_ssh_hosts(),
+        ),
+        ..options
+    };
     // The ranges among the targets, checked again as `start_collection`
     // checked them; a run that cannot use them dials nothing.
     let ranges = match target_ranges(&targets) {
@@ -2851,6 +2860,12 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     );
                 }
                 Remember::Keep => {}
+            }
+            // What this device's sessions learned of its SSH, kept beside
+            // the login it accepted: after that login is noted, since a
+            // device with no login noted has nothing kept of it.
+            if let Some(needed) = options.older_ssh_needed.take_change(host) {
+                login_memory.note_older_ssh(state, host, needed);
             }
             if slot.lost() {
                 return (
@@ -3449,6 +3464,8 @@ pub async fn start_collection(
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
         forbid_older_ssh: input.forbid_older_ssh,
+        // Filled from what earlier runs noted when the run starts.
+        older_ssh_needed: Default::default(),
         // A push factor: one login waits on a person at a time.
         login_gate: input
             .second_factor
@@ -4567,6 +4584,22 @@ mod tests {
         port: u16,
         run_id: &str,
     ) -> Vec<String> {
+        let devices =
+            collect_three_logins_with(state, location, engines, port, run_id, |_| {}).await;
+        assert_eq!(devices[0].failure, None, "{:?}", devices[0].log);
+        devices[0].log.clone()
+    }
+
+    /// `collect_with_three_logins`, with the run changed by `change`
+    /// before it starts, and the device as the run kept it.
+    async fn collect_three_logins_with(
+        state: &AppState,
+        location: SidecarLocation,
+        engines: corelens_collect::engine::Choice,
+        port: u16,
+        run_id: &str,
+        change: impl FnOnce(&mut RunPlan),
+    ) -> Vec<cdb::DeviceSummary> {
         use std::sync::Mutex;
         cdb::open_run(
             &state.db.lock().unwrap(),
@@ -4614,13 +4647,138 @@ mod tests {
         ];
         plan.auth = first;
         plan.more_logins = vec![second, third];
+        change(&mut plan);
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
         run_collection(plan, state, &send).await;
         let devices = cdb::list_devices(&state.db.lock().unwrap(), run_id).unwrap();
         assert_eq!(devices.len(), 1, "{devices:?}");
-        assert_eq!(devices[0].failure, None, "{:?}", devices[0].log);
-        devices[0].log.clone()
+        devices
+    }
+
+    /// A switch that agrees on none of the newer SSH algorithms is refused
+    /// once in a run, not once for every session and every login tried on
+    /// it; and what the run learned is kept beside the login the switch
+    /// accepted, so the next run is not refused at all. A run that forbids
+    /// the older algorithms connects with the newer ones alone, and the
+    /// switch is no longer remembered as needing the older. Through each
+    /// session engine; the sidecar's half is skipped where the development
+    /// sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_that_needed_the_older_ssh_algorithms_is_remembered_with_its_login() {
+        use corelens_collect::engine::Choice;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let no_sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: repo.join("resources/templates/ntc"),
+        };
+        let mut engines = vec![("rust", no_sidecar, Choice::every_os_rust())];
+        match dev_sidecar() {
+            Some(location) => engines.push(("sidecar", location, Choice::sidecar())),
+            None => eprintln!(
+                "the sidecar's half is skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)"
+            ),
+        }
+        for (engine, location, choice) in engines {
+            let device = crate::mcp::fake_device::FakeDevice::start_old().await;
+            let state = crate::mcp::roundtrip::app_state_as("unused", true);
+            crate::discovery::save_two_refused_logins(&state);
+            let noted =
+                || crate::db::hosts_needing_older_ssh(&state.db.lock().unwrap(), "p1").unwrap();
+            let refusals = |log: &[String]| {
+                log.iter()
+                    .filter(|l| l.contains("agreed on none of the newer SSH algorithms"))
+                    .count()
+            };
+
+            // Two logins it refuses and one it takes, then two sessions
+            // with that one: refused for its algorithms once, on the
+            // first connection of them all.
+            let devices = collect_three_logins_with(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-1",
+                |_| {},
+            )
+            .await;
+            assert_eq!(devices[0].failure, None, "{engine}: {:?}", devices[0].log);
+            assert_eq!(
+                device
+                    .logins_offered()
+                    .iter()
+                    .filter(|u| *u == "alpha")
+                    .count(),
+                1,
+                "{engine}"
+            );
+            assert_eq!(
+                device.connections(),
+                5,
+                "{engine}: one refused for its algorithms, one for each refused login, \
+                 the session that identified it and the catalog's own: {:?}",
+                devices[0].log
+            );
+            assert_eq!(noted(), ["127.0.0.1"], "{engine}");
+
+            // The next run: the login it took, and the older algorithms,
+            // from its first connection.
+            let seen = device.connections();
+            let devices = collect_three_logins_with(
+                &state,
+                location.clone(),
+                choice.clone(),
+                device.port,
+                "run-2",
+                |_| {},
+            )
+            .await;
+            let log = &devices[0].log;
+            assert_eq!(devices[0].failure, None, "{engine}: {log:?}");
+            assert_eq!(refusals(log), 0, "{engine}: {log:?}");
+            assert!(
+                log.iter().any(|l| l
+                    == "older SSH algorithms offered to 127.0.0.1 at once: it agreed on none of the newer ones on an earlier run"),
+                "{engine}: {log:?}"
+            );
+            assert_eq!(
+                device.connections() - seen,
+                2,
+                "{engine}: a connection for each session and none refused: {log:?}"
+            );
+
+            // Forbidden: the newer ones alone, and nothing noted after.
+            let seen = device.connections();
+            let devices =
+                collect_three_logins_with(&state, location, choice, device.port, "run-3", |plan| {
+                    plan.options.forbid_older_ssh = true
+                })
+                .await;
+            let log = &devices[0].log;
+            assert_eq!(
+                devices[0].failure.as_deref(),
+                Some("error"),
+                "{engine}: {log:?}"
+            );
+            assert_eq!(device.connections() - seen, 1, "{engine}: {log:?}");
+            assert!(
+                log.iter().any(|l| l.contains(
+                    "needed the older SSH algorithms on an earlier run; they are not allowed in this run"
+                )),
+                "{engine}: {log:?}"
+            );
+            assert!(noted().is_empty(), "{engine}: {:?}", noted());
+            assert_eq!(
+                crate::db::accepted_logins(&state.db.lock().unwrap(), "p1")
+                    .unwrap()
+                    .get("127.0.0.1")
+                    .map(String::as_str),
+                Some("cred-1"),
+                "{engine}: the login it accepted is still remembered"
+            );
+        }
     }
 
     /// A device is offered the login it accepted last time before any

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use corelens_catalog::load_dir;
-use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
+use corelens_collect::run::{collect_device, OlderSshNeeded, Quiet, RunOptions, Target};
 use corelens_collect::rust_session::{RustSession, RustStart};
 use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
 use corelens_collect::sidecar::{Auth, Sidecar};
@@ -622,6 +622,160 @@ async fn a_switch_that_agrees_on_nothing_newer_is_reached_with_the_older_algorit
     };
     let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
     let by_sidecar = older_ssh(&mut sidecar, "sidecar").await;
+    sidecar.quit().await;
+    assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
+}
+
+/// A switch that needed the older algorithms is refused once, not once
+/// for each of its sessions: the session after the one that found out
+/// opens with them at once, and the log says why. Told so from an earlier
+/// run, the next run's first connection offers them too. A run that
+/// forbids the older algorithms connects with the newer ones whatever was
+/// remembered, and what was remembered is dropped. The same through
+/// either engine, in the same words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each_session() {
+    async fn remembered<S: CollectorSession>(conn: &mut S, engine: &str) -> Vec<String> {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let about_ssh = |log: &[String]| -> Vec<String> {
+            log.iter().filter(|l| l.contains("SSH")).cloned().collect()
+        };
+        // No hint: a fingerprint session, then the catalog's own.
+        let (old, tap) = start_old().await;
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port: old,
+            ..Default::default()
+        };
+        let needed = OlderSshNeeded::default();
+        let light = RunOptions {
+            light_only: true,
+            older_ssh_needed: needed.clone(),
+            ..Default::default()
+        };
+        let run = collect_device(conn, &catalogs, &target, &auth(), &light, &Quiet).await;
+        assert_eq!(run.failure, None, "{engine}: {:?}", run.log);
+        assert_eq!(
+            tap.connections(),
+            3,
+            "{engine}: refused once, then one connection for each session: {:?}",
+            run.log
+        );
+        assert_eq!(
+            run.log
+                .iter()
+                .filter(|l| l.contains("agreed on none of the newer SSH algorithms"))
+                .count(),
+            1,
+            "{engine}: {:?}",
+            run.log
+        );
+        assert!(
+            run.log.iter().any(|l| l
+                == "older SSH algorithms offered to 127.0.0.1 at once: it agreed on none of the newer ones earlier in this run"),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert_eq!(
+            needed.take_change("127.0.0.1"),
+            Some(true),
+            "{engine}: the run says what it learned"
+        );
+        assert_eq!(needed.take_change("127.0.0.1"), None, "{engine}: once");
+        let mut said = about_ssh(&run.log);
+
+        // The next run, told what the last one learned: never refused.
+        let (old, tap) = start_old().await;
+        let target = Target {
+            port: old,
+            ..target.clone()
+        };
+        let known = OlderSshNeeded::from_earlier_runs(["127.0.0.1".to_string()]);
+        let next = RunOptions {
+            light_only: true,
+            older_ssh_needed: known.clone(),
+            ..Default::default()
+        };
+        let run = collect_device(conn, &catalogs, &target, &auth(), &next, &Quiet).await;
+        assert_eq!(run.failure, None, "{engine}: {:?}", run.log);
+        assert_eq!(
+            tap.connections(),
+            2,
+            "{engine}: one connection for each session: {:?}",
+            run.log
+        );
+        assert!(
+            run.log.iter().any(|l| l
+                == "older SSH algorithms offered to 127.0.0.1 at once: it agreed on none of the newer ones on an earlier run"),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert!(
+            !run.log
+                .iter()
+                .any(|l| l.contains("agreed on none of the newer SSH")),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert_eq!(
+            known.take_change("127.0.0.1"),
+            None,
+            "{engine}: nothing new to keep"
+        );
+        said.extend(about_ssh(&run.log));
+
+        // Forbidden for the run: the newer ones alone, whatever was
+        // remembered, and that is no longer remembered.
+        let (old, tap) = start_old().await;
+        let target = Target {
+            port: old,
+            ..target.clone()
+        };
+        let known = OlderSshNeeded::from_earlier_runs(["127.0.0.1".to_string()]);
+        let forbidden = RunOptions {
+            light_only: true,
+            forbid_older_ssh: true,
+            older_ssh_needed: known.clone(),
+            ..Default::default()
+        };
+        let refused = collect_device(conn, &catalogs, &target, &auth(), &forbidden, &Quiet).await;
+        assert_eq!(
+            refused.failure.as_deref(),
+            Some("error"),
+            "{engine}: {:?}",
+            refused.log
+        );
+        assert_eq!(tap.connections(), 1, "{engine}: {:?}", refused.log);
+        assert_eq!(tap.offered(), 0, "{engine}");
+        assert!(
+            refused.log.iter().any(|l| l
+                == "127.0.0.1 needed the older SSH algorithms on an earlier run; they are not allowed in this run, so it is connected to with the newer ones alone and that is no longer remembered"),
+            "{engine}: {:?}",
+            refused.log
+        );
+        assert_eq!(
+            known.take_change("127.0.0.1"),
+            Some(false),
+            "{engine}: the run says what to forget"
+        );
+        // Up to the engine's own words for the refusal, which differ.
+        said.extend(about_ssh(&refused.log).into_iter().map(|l| {
+            match l.split_once(" are offered as well: ") {
+                Some((ours, _)) => ours.to_string(),
+                None => l,
+            }
+        }));
+        said
+    }
+    let mut rust = engine().await;
+    let by_rust = remembered(&mut rust, "rust").await;
+    rust.quit().await;
+    let Some(location) = dev_sidecar() else {
+        eprintln!("the sidecar's half skipped: no development sidecar");
+        return;
+    };
+    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let by_sidecar = remembered(&mut sidecar, "sidecar").await;
     sidecar.quit().await;
     assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
 }

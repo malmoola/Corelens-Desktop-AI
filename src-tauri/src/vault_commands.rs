@@ -1409,22 +1409,43 @@ pub fn ssh_login_chain(state: &AppState, first: &str) -> CmdResult<Vec<(String, 
 pub struct AcceptedLogins {
     project: String,
     by_host: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The hosts noted, beside their login, as agreeing on none of the
+    /// newer SSH algorithms.
+    older_ssh: Vec<String>,
 }
 
 impl AcceptedLogins {
     /// What `project` has noted so far. Nothing when it cannot be read: the
     /// memory only reorders, and a job goes on in its usual order without it.
     pub fn load(state: &AppState, project: &str) -> AcceptedLogins {
-        let by_host = state
-            .db
-            .lock()
-            .ok()
-            .and_then(|conn| db::accepted_logins(&conn, project).ok())
-            .unwrap_or_default();
+        let (by_host, older_ssh) = match state.db.lock() {
+            Ok(conn) => (
+                db::accepted_logins(&conn, project).unwrap_or_default(),
+                db::hosts_needing_older_ssh(&conn, project).unwrap_or_default(),
+            ),
+            Err(_) => Default::default(),
+        };
         AcceptedLogins {
             project: project.to_string(),
             by_host: std::sync::Mutex::new(by_host),
+            older_ssh,
         }
+    }
+
+    /// The hosts an earlier job found to agree on none of the newer SSH
+    /// algorithms, as they were noted when this was loaded: a job offers
+    /// each the older ones on its first connection.
+    pub fn older_ssh_hosts(&self) -> Vec<String> {
+        self.older_ssh.clone()
+    }
+
+    /// Notes, beside the login the device at `address` accepted, whether
+    /// it needed the older SSH algorithms. Nothing is kept for a device
+    /// with no login noted. Best effort, as `note` is.
+    pub fn note_older_ssh(&self, state: &AppState, address: &str, needed: bool) {
+        let host = corelens_discover::ssh::login_memory_key(address);
+        let Ok(conn) = state.db.lock() else { return };
+        let _ = db::note_older_ssh(&conn, &self.project, &host, needed);
     }
 
     /// The id of the saved login the device at `address` accepted last
