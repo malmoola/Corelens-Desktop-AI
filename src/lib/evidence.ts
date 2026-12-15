@@ -15,8 +15,6 @@ import { t } from '../i18n';
 /** The sources a crawl writes, in words. Anything unlisted is shown as is. */
 const SOURCE_WORDS: Record<string, string> = {
   prompt: 'the device’s own prompt',
-  'ssh:show version': 'show version over SSH',
-  'ssh:show ip interface brief': 'show ip interface brief over SSH',
   'snmp:sysName': 'SNMP sysName',
   'snmp:sysDescr': 'SNMP sysDescr',
   'snmp:sysServices': 'SNMP sysServices',
@@ -30,9 +28,25 @@ const SOURCE_WORDS: Record<string, string> = {
   typed: 'somebody typing it',
 };
 
+/**
+ * A source in words.
+ *
+ * A login names the command that answered (`ssh:show version`,
+ * `ssh:get system status`, whichever spelling the platform took), and the
+ * command is shown as it was sent, so a platform asked in its own words is
+ * never said to have been asked in another's. `ssh:reached-on` is the one
+ * that is no command: no table of the device's own was read, and its
+ * address is the one it answered on.
+ */
 export function sourceWords(source: string): string {
   if (source === 'arp') return t('evidence.source.arp');
-  return SOURCE_WORDS[source] ?? source;
+  if (source === 'mac_table') return t('evidence.source.macTable');
+  if (source === 'default-route') return t('evidence.source.defaultRoute');
+  if (source === 'ssh:reached-on') return t('evidence.source.sshReachedOn');
+  const known = SOURCE_WORDS[source];
+  if (known) return known;
+  const command = source.startsWith('ssh:') ? source.slice(4).trim() : '';
+  return command ? t('evidence.source.ssh', { command }) : source;
 }
 
 /** One sentence: what read it, who reported it, and when. */
