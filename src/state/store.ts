@@ -4611,8 +4611,8 @@ export const useStore = create<Store>((set, get) => ({
     const links = page.edges.map((e) => ({ source: e.source, target: e.target }));
     const locked = chosen.filter((n) => (n.data as DeviceNodeData).locked).length;
     const pinned = chosen.filter((n) => !(n.data as DeviceNodeData).locked && (n.data as DeviceNodeData).placedBy === 'hand').length;
-    // Force-directed compares every pair on every pass: past this many it
-    // would hold the window for minutes. Refused rather than started.
+    // Force-directed makes hundreds of passes over the devices: past this
+    // many it would hold the window too long. Refused rather than started.
     if (kind === 'force' && input.length > FORCE_LAYOUT_LIMIT) {
       return { moved: 0, scope, locked: 0, pinned: 0, tooMany: FORCE_LAYOUT_LIMIT };
     }
