@@ -1835,15 +1835,30 @@ export type CollectionLogEntry = {
 
 /** The topology builder's graph, as `corelens-topology` serialises it. */
 export type TopologyEnd = { node: string; port: string | null };
+/** Which collected device's table said so, by which command, in words. */
+export type TopologyEvidence = { device: string; command: string; note: string };
 export type TopologyLink = {
-  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb' | 'description' | 'manual'; confidence: number; both_directions: boolean;
+  a: TopologyEnd; b: TopologyEnd;
+  /** `default_route`: no cable anything heard. `b` is the next hop of `a`'s
+   *  default route, the way out, on the port `a`'s own tables place it at. */
+  kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb' | 'description' | 'manual' | 'default_route';
+  confidence: number; both_directions: boolean;
   bundle: { a_name: string | null; b_name: string | null; members: [string, string][] } | null;
-  evidence: { device: string; command: string; note: string }[];
+  evidence: TopologyEvidence[];
 };
-export type TopologyNode = { id: string; name: string; kind: 'collected' | 'neighbor' | 'unknown_switch'; os: string | null; role: string | null; model: string | null; stack_kind: string | null; members: { id: string }[]; pair: [string, string] | null; mgmt_ip: string | null };
+/** `way_out`: the next hop of a default route at a public address, a
+ *  provider's router known by its address alone and never collected. */
+export type TopologyNode = { id: string; name: string; kind: 'collected' | 'neighbor' | 'unknown_switch' | 'way_out'; os: string | null; role: string | null; model: string | null; stack_kind: string | null; members: { id: string }[]; pair: [string, string] | null; mgmt_ip: string | null };
+/** A device another one administers, as the controller's own list says it,
+ *  with no port named at either end: a relation, never a cable. `via` is
+ *  the controller's logical interface the management runs over, where it
+ *  names one. */
+export type TopologyManaged = { controller: string; node: string; kind: 'fortilink' | 'controller'; via: string | null; evidence: TopologyEvidence[] };
 export type TopologyGraph = {
   nodes: TopologyNode[];
   links: TopologyLink[];
+  /** What each controller administers with no port named. */
+  managed?: TopologyManaged[];
   l3: { a: string; a_if: string | null; b: string; b_if: string | null; subnet: string; confirmed_by: string[]; confidence: number }[];
   /** A subnet with three or more routers on it: one segment they all join. */
   l3_segments?: { vrf: string | null; subnet: string; members: { node: string; iface: string | null; ip: string }[] }[];

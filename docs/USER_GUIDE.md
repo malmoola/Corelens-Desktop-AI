@@ -1180,7 +1180,11 @@ compared with the diagram, and not under *Plugged into*. Once a cable
 between the two is known, the review offers the Managed line for removal.
 **Infrastructure only** never ticks the way out, though it is classed a
 router: it is a provider's address, not a device to log in to. Tick it by
-hand, or with **Select all**.
+hand, or with **Select all**. The collector hands both over the same way,
+and its own view under **Advanced** lists them apart from the links, under
+**Ways out** and **Managed with no port named**, and counts neither as a
+link. Its CSV gives each a row of a kind of its own (`default_route`,
+`managed_fortilink`, `managed_controller`), and its Markdown a section.
 
 **They meet.** A device found both ways is one device: the sweep records the
 MAC it read, the crawl matches the MAC a switch learned on a port, and the

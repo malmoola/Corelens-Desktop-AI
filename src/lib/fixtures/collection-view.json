@@ -1,0 +1,531 @@
+{
+  "crawlRunId": "topo-col-view",
+  "devices": [
+    {
+      "address": "192.0.2.1",
+      "addresses": [
+        {
+          "interface": null,
+          "ip": "192.0.2.1",
+          "isManagement": true
+        },
+        {
+          "interface": "wan1",
+          "ip": "203.0.113.2",
+          "isManagement": false
+        }
+      ],
+      "attached": [],
+      "class": "firewall",
+      "counters": [],
+      "defaultNextHop": "203.0.113.1",
+      "dnsName": null,
+      "evidence": {},
+      "hops": 0,
+      "hostname": "FW-A",
+      "location": null,
+      "managed": [
+        {
+          "addresses": [
+            {
+              "interface": null,
+              "ip": "192.0.2.203",
+              "isManagement": true
+            }
+          ],
+          "capabilities": [],
+          "chassisId": null,
+          "class": "switch",
+          "deviceId": "FSWFAKE0000001",
+          "discoveredBy": "fortiLink",
+          "localInterface": null,
+          "platform": null,
+          "remoteInterface": null,
+          "serial": null,
+          "shortName": "FSWFAKE0000001",
+          "vendor": null,
+          "version": null
+        },
+        {
+          "addresses": [
+            {
+              "interface": null,
+              "ip": "192.0.2.51",
+              "isManagement": true
+            }
+          ],
+          "capabilities": [],
+          "chassisId": "025e0000c510",
+          "class": "access-point",
+          "deviceId": "AP-EAST",
+          "discoveredBy": "controller",
+          "localInterface": null,
+          "platform": null,
+          "remoteInterface": null,
+          "serial": null,
+          "shortName": "AP-EAST",
+          "vendor": null,
+          "version": null
+        }
+      ],
+      "neighbors": [
+        {
+          "addresses": [
+            {
+              "interface": null,
+              "ip": "192.0.2.7",
+              "isManagement": true
+            }
+          ],
+          "capabilities": [],
+          "chassisId": "025e0000c780",
+          "class": "switch",
+          "deviceId": "SW-C",
+          "discoveredBy": "lldp",
+          "localInterface": "lan2",
+          "platform": null,
+          "remoteInterface": "Gi0/1",
+          "serial": "FAKE0000C01",
+          "shortName": "SW-C",
+          "vendor": null,
+          "version": null
+        },
+        {
+          "addresses": [
+            {
+              "interface": null,
+              "ip": "203.0.113.1",
+              "isManagement": true
+            }
+          ],
+          "capabilities": [],
+          "chassisId": "025e00009901",
+          "class": "router",
+          "deviceId": "203.0.113.1",
+          "discoveredBy": "defaultRoute",
+          "localInterface": "wan1",
+          "platform": null,
+          "remoteInterface": null,
+          "serial": null,
+          "shortName": "203.0.113.1",
+          "vendor": null,
+          "version": null
+        }
+      ],
+      "otv": null,
+      "overlay": null,
+      "platform": "FortiGate-40F",
+      "policyRoutes": [],
+      "portChannels": [],
+      "portVlans": [],
+      "ports": [],
+      "probeTarget": "192.0.2.1",
+      "reachedBy": "ssh",
+      "routes": [
+        {
+          "code": "S",
+          "distance": null,
+          "family": 4,
+          "interface": "wan1",
+          "metric": null,
+          "nextHopVrf": null,
+          "nextHops": [
+            "203.0.113.1"
+          ],
+          "prefix": "0.0.0.0/0",
+          "protocol": "static",
+          "segmentId": null
+        }
+      ],
+      "serial": "FAKEFW000001",
+      "spanningTree": [],
+      "stack": null,
+      "uptimeSeconds": null,
+      "version": null,
+      "vlans": [],
+      "vrfRoutes": {}
+    },
+    {
+      "address": "192.0.2.7",
+      "addresses": [
+        {
+          "interface": null,
+          "ip": "192.0.2.7",
+          "isManagement": true
+        }
+      ],
+      "attached": [],
+      "class": "switch",
+      "counters": [],
+      "defaultNextHop": null,
+      "dnsName": null,
+      "evidence": {},
+      "hops": 1,
+      "hostname": "SW-C",
+      "location": null,
+      "neighbors": [
+        {
+          "addresses": [
+            {
+              "interface": null,
+              "ip": "192.0.2.1",
+              "isManagement": true
+            }
+          ],
+          "capabilities": [],
+          "chassisId": null,
+          "class": "firewall",
+          "deviceId": "FW-A",
+          "discoveredBy": "lldp",
+          "localInterface": "Gi0/1",
+          "platform": "FortiGate-40F",
+          "remoteInterface": "lan2",
+          "serial": "FAKEFW000001",
+          "shortName": "FW-A",
+          "vendor": null,
+          "version": null
+        }
+      ],
+      "otv": null,
+      "overlay": null,
+      "platform": null,
+      "policyRoutes": [],
+      "portChannels": [],
+      "portVlans": [],
+      "ports": [],
+      "probeTarget": "192.0.2.7",
+      "reachedBy": "ssh",
+      "routes": [],
+      "serial": "FAKE0000C01",
+      "spanningTree": [],
+      "stack": null,
+      "uptimeSeconds": null,
+      "version": null,
+      "vlans": [],
+      "vrfRoutes": {}
+    }
+  ],
+  "graph": {
+    "arp_addresses": {},
+    "endpoints": [],
+    "findings": [
+      {
+        "kind": "neighbors_not_collected",
+        "nodes": [
+          "ap-025e0000c510",
+          "p-192.0.2.203"
+        ],
+        "note": "2 neighbours were seen but not collected: AP-EAST (192.0.2.51), FSWFAKE0000001 (192.0.2.203)"
+      }
+    ],
+    "groups": [],
+    "l3": [],
+    "l3_segments": [],
+    "links": [
+      {
+        "a": {
+          "node": "n-c1",
+          "port": "GigabitEthernet0/1"
+        },
+        "b": {
+          "node": "n-fw",
+          "port": "lan2"
+        },
+        "both_directions": false,
+        "bundle": null,
+        "confidence": 0.699999988079071,
+        "evidence": [
+          {
+            "command": "show_lldp_neighbors_detail",
+            "device": "c1",
+            "note": "LLDP says FW-A on GigabitEthernet0/1 is lan2"
+          }
+        ],
+        "kind": "lldp"
+      },
+      {
+        "a": {
+          "node": "n-fw",
+          "port": "wan1"
+        },
+        "b": {
+          "node": "w-203.0.113.1",
+          "port": null
+        },
+        "both_directions": false,
+        "bundle": null,
+        "confidence": 0.699999988079071,
+        "evidence": [
+          {
+            "command": "get_router_info_routing_table_all",
+            "device": "fw",
+            "note": "The default route of FW-A leaves by 203.0.113.1 on wan1, a public address: the provider's router, drawn as the way out and not collected"
+          },
+          {
+            "command": "get_system_arp",
+            "device": "fw",
+            "note": "The ARP table of FW-A has 203.0.113.1 on wan1 at 02:5e:00:00:99:01"
+          }
+        ],
+        "kind": "default_route"
+      }
+    ],
+    "managed": [
+      {
+        "controller": "n-fw",
+        "evidence": [
+          {
+            "command": "execute_switch_controller_get_conn_status",
+            "device": "fw",
+            "note": "FW-A lists FSWFAKE0000001 as a device it manages over fortilink; it names no port, so this is not a cable"
+          }
+        ],
+        "kind": "fortilink",
+        "node": "p-192.0.2.203",
+        "via": "fortilink"
+      },
+      {
+        "controller": "n-fw",
+        "evidence": [
+          {
+            "command": "get_wireless_controller_wtp_status",
+            "device": "fw",
+            "note": "AP-EAST is an access point this controller manages"
+          }
+        ],
+        "kind": "controller",
+        "node": "ap-025e0000c510",
+        "via": null
+      }
+    ],
+    "nodes": [
+      {
+        "addresses": [
+          [
+            "192.0.2.1",
+            "lan",
+            24,
+            true
+          ],
+          [
+            "203.0.113.2",
+            "wan1",
+            30,
+            false
+          ]
+        ],
+        "capabilities": [],
+        "device_ids": [
+          "fw"
+        ],
+        "id": "n-fw",
+        "kind": "collected",
+        "macs": [],
+        "members": [],
+        "mgmt_ip": "192.0.2.1",
+        "model": "FortiGate-40F",
+        "name": "FW-A",
+        "os": "fortios",
+        "pair": null,
+        "platform": "FortiGate-40F",
+        "role": "firewall",
+        "routes": [
+          {
+            "ad": null,
+            "interface": "wan1",
+            "metric": null,
+            "next_hops": [
+              "203.0.113.1"
+            ],
+            "prefix": "0.0.0.0/0",
+            "proto": "S",
+            "vrf": null
+          }
+        ],
+        "serials": [
+          "FAKEFW000001"
+        ],
+        "stack_kind": null,
+        "version": null
+      },
+      {
+        "addresses": [],
+        "capabilities": [],
+        "device_ids": [
+          "c1"
+        ],
+        "id": "n-c1",
+        "kind": "collected",
+        "macs": [
+          "025e0000c780"
+        ],
+        "members": [],
+        "mgmt_ip": "192.0.2.7",
+        "model": null,
+        "name": "SW-C",
+        "os": "cisco_ios",
+        "pair": null,
+        "platform": null,
+        "role": "switch",
+        "routes": [],
+        "serials": [
+          "FAKE0000C01"
+        ],
+        "stack_kind": null,
+        "version": null
+      },
+      {
+        "addresses": [
+          [
+            "192.0.2.51",
+            null,
+            null,
+            true
+          ]
+        ],
+        "capabilities": [],
+        "device_ids": [],
+        "id": "ap-025e0000c510",
+        "kind": "neighbor",
+        "macs": [
+          "025e0000c510"
+        ],
+        "members": [],
+        "mgmt_ip": "192.0.2.51",
+        "model": null,
+        "name": "AP-EAST",
+        "os": null,
+        "pair": null,
+        "platform": null,
+        "role": "ap",
+        "routes": [],
+        "serials": [],
+        "stack_kind": null,
+        "version": null
+      },
+      {
+        "addresses": [
+          [
+            "192.0.2.203",
+            null,
+            null,
+            true
+          ]
+        ],
+        "capabilities": [],
+        "device_ids": [],
+        "id": "p-192.0.2.203",
+        "kind": "neighbor",
+        "macs": [],
+        "members": [],
+        "mgmt_ip": "192.0.2.203",
+        "model": null,
+        "name": "FSWFAKE0000001",
+        "os": null,
+        "pair": null,
+        "platform": null,
+        "role": "switch",
+        "routes": [],
+        "serials": [],
+        "stack_kind": null,
+        "version": null
+      },
+      {
+        "addresses": [
+          [
+            "203.0.113.1",
+            null,
+            null,
+            true
+          ]
+        ],
+        "capabilities": [],
+        "device_ids": [],
+        "id": "w-203.0.113.1",
+        "kind": "way_out",
+        "macs": [
+          "025e00009901"
+        ],
+        "members": [],
+        "mgmt_ip": "203.0.113.1",
+        "model": null,
+        "name": "203.0.113.1",
+        "os": null,
+        "pair": null,
+        "platform": null,
+        "role": "router",
+        "routes": [],
+        "serials": [],
+        "stack_kind": null,
+        "version": null
+      }
+    ],
+    "overlays": [],
+    "unplaced": []
+  },
+  "notVisited": [
+    {
+      "addresses": [
+        {
+          "interface": null,
+          "ip": "192.0.2.51",
+          "isManagement": true
+        }
+      ],
+      "capabilities": [],
+      "chassisId": "025e0000c510",
+      "class": "access-point",
+      "deviceId": "AP-EAST",
+      "discoveredBy": "controller",
+      "localInterface": null,
+      "platform": null,
+      "remoteInterface": null,
+      "serial": null,
+      "shortName": "AP-EAST",
+      "vendor": null,
+      "version": null
+    },
+    {
+      "addresses": [
+        {
+          "interface": null,
+          "ip": "192.0.2.203",
+          "isManagement": true
+        }
+      ],
+      "capabilities": [],
+      "chassisId": null,
+      "class": "switch",
+      "deviceId": "FSWFAKE0000001",
+      "discoveredBy": "fortiLink",
+      "localInterface": null,
+      "platform": null,
+      "remoteInterface": null,
+      "serial": null,
+      "shortName": "FSWFAKE0000001",
+      "vendor": null,
+      "version": null
+    },
+    {
+      "addresses": [
+        {
+          "interface": null,
+          "ip": "203.0.113.1",
+          "isManagement": true
+        }
+      ],
+      "capabilities": [],
+      "chassisId": "025e00009901",
+      "class": "router",
+      "deviceId": "203.0.113.1",
+      "discoveredBy": "defaultRoute",
+      "localInterface": null,
+      "platform": null,
+      "remoteInterface": null,
+      "serial": null,
+      "shortName": "203.0.113.1",
+      "vendor": null,
+      "version": null
+    }
+  ]
+}
