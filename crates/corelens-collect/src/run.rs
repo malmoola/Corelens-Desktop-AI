@@ -287,24 +287,20 @@ async fn open_each_way<S: CollectorSession>(
             .via
             .get(1)
             .map_or(target.host.as_str(), |v| v.host.as_str());
-        let through = gated(
-            &options.login_gate,
-            conn.open(
-                session,
-                &target.host,
-                target.port,
-                os,
-                auth,
-                spec,
-                options.connect_ms,
-                options.auth_ms,
-                known,
-                ssh_word(first, options, run),
-                &target.via,
-            ),
+        let through = open_over_ssh(
+            conn,
+            session,
+            target,
+            os,
+            auth,
+            spec,
+            options,
+            known,
+            &target.via,
+            first,
+            run,
         )
         .await?;
-        note_algorithms(&through, first, run);
         if through.status != "ok" {
             run.log.push(format!(
                 "the jump server did not reach {} ({}); it was not tried directly",
@@ -326,24 +322,20 @@ async fn open_each_way<S: CollectorSession>(
             .join(" → ");
         run.log
             .push(format!("reaching {} through {path}", target.host));
-        let through = gated(
-            &options.login_gate,
-            conn.open(
-                session,
-                &target.host,
-                target.port,
-                os,
-                auth,
-                spec,
-                options.connect_ms,
-                options.auth_ms,
-                None,
-                ssh_word(&target.via[0].host, options, run),
-                &target.via,
-            ),
+        let through = open_over_ssh(
+            conn,
+            session,
+            target,
+            os,
+            auth,
+            spec,
+            options,
+            None,
+            &target.via,
+            &target.via[0].host,
+            run,
         )
         .await?;
-        note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
         }
@@ -380,34 +372,24 @@ async fn open_each_way<S: CollectorSession>(
         )
         .await;
     }
-    let first = gated(
-        &options.login_gate,
-        conn.open(
-            session,
-            &target.host,
-            target.port,
-            os,
-            auth,
-            spec,
-            options.connect_ms,
-            options.auth_ms,
-            known,
-            ssh_word(&target.host, options, run),
-            &[],
-        ),
+    let first = open_over_ssh(
+        conn,
+        session,
+        target,
+        os,
+        auth,
+        spec,
+        options,
+        known,
+        &[],
+        &target.host,
+        run,
     )
     .await?;
-    note_algorithms(&first, &target.host, run);
     // An SSH server that answered and agreed on no algorithm is not a
     // device without SSH: the login is not sent over telnet in its place.
-    if target.transport == Transport::SshThenTelnet
-        && first
-            .extra
-            .get("ssh_no_common_algorithm")
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
-        let older = if options.legacy_ssh.contains(&target.host) {
+    if target.transport == Transport::SshThenTelnet && agreed_on_nothing(&first) {
+        let older = if options.legacy_ssh.contains(&target.host) || !options.forbid_older_ssh {
             String::new()
         } else {
             format!(
@@ -419,6 +401,25 @@ async fn open_each_way<S: CollectorSession>(
             "SSH on {} agreed on no algorithm, so telnet was not tried{older}",
             target.host
         ));
+        return Ok(first);
+    }
+    // Nor is one that answered and then stopped the session for any other
+    // reason: a login not completed in time, a channel never granted. The
+    // device speaks SSH, and its login is not sent in clear text because
+    // of what went wrong after it answered.
+    if target.transport == Transport::SshThenTelnet
+        && first.status != "ok"
+        && first.extra.get("ssh_answered").and_then(Value::as_bool) == Some(true)
+    {
+        // A refused login and a changed host key never went on to telnet;
+        // only a session that would have is said to have stopped here.
+        if matches!(first.status.as_str(), "timeout" | "error") {
+            run.log.push(format!(
+                "SSH on {} answered, so telnet was not tried ({})",
+                target.host,
+                first.error.clone().unwrap_or_else(|| first.status.clone()),
+            ));
+        }
         return Ok(first);
     }
     if target.transport == Transport::SshThenTelnet
@@ -464,10 +465,100 @@ async fn gated<T>(
     open.await
 }
 
-/// The SSH a session to `host` opens with: `ssh_legacy`, with the older
-/// algorithms offered after the modern ones, only where the person allowed
-/// them for this device (`RunOptions::legacy_ssh`), and the log says so;
-/// `ssh` everywhere else. Never chosen because a device would not agree.
+/// Whether an open ended with an SSH server that agreed on none of the
+/// algorithms offered.
+fn agreed_on_nothing(opened: &Reply) -> bool {
+    opened
+        .extra
+        .get("ssh_no_common_algorithm")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// One session opened over SSH from here: to the target, or to `first`,
+/// the first device on the way to it (`via`). The newer algorithms are
+/// offered; a device that agrees on none of them is connected to once
+/// more with the older ones offered after them, unless the run forbids
+/// that (`RunOptions::forbid_older_ssh`), so a device that agrees on
+/// something newer is never offered an older one. A device named in
+/// `RunOptions::legacy_ssh` is offered them at once. The log says which
+/// happened, what the device offers and what was agreed.
+#[allow(clippy::too_many_arguments)] // one open, every part of it
+async fn open_over_ssh<S: CollectorSession>(
+    conn: &mut S,
+    session: &str,
+    target: &Target,
+    os: &str,
+    auth: &Auth,
+    spec: &Value,
+    options: &RunOptions,
+    known: Option<&str>,
+    via: &[ViaHop],
+    first: &str,
+    run: &mut DeviceRun,
+) -> Result<Reply, SidecarError> {
+    let word = ssh_word(first, options, run);
+    let opened = gated(
+        &options.login_gate,
+        conn.open(
+            session,
+            &target.host,
+            target.port,
+            os,
+            auth,
+            spec,
+            options.connect_ms,
+            options.auth_ms,
+            known,
+            word,
+            via,
+        ),
+    )
+    .await?;
+    if word != "ssh" || !agreed_on_nothing(&opened) {
+        note_algorithms(&opened, first, run);
+        return Ok(opened);
+    }
+    let offers = opened
+        .extra
+        .get("ssh_device_offers")
+        .and_then(Value::as_str)
+        .map(|o| format!(" ({o})"))
+        .unwrap_or_default();
+    if options.forbid_older_ssh {
+        run.log.push(format!(
+            "{first} agreed on none of the newer SSH algorithms{offers}; the older ones are not allowed in this run, so it was not connected to again"
+        ));
+        return Ok(opened);
+    }
+    run.log.push(format!(
+        "{first} agreed on none of the newer SSH algorithms{offers}; connecting again with the older ones offered after them"
+    ));
+    let again = gated(
+        &options.login_gate,
+        conn.open(
+            session,
+            &target.host,
+            target.port,
+            os,
+            auth,
+            spec,
+            options.connect_ms,
+            options.auth_ms,
+            known,
+            "ssh_legacy",
+            via,
+        ),
+    )
+    .await?;
+    note_algorithms(&again, first, run);
+    Ok(again)
+}
+
+/// The SSH a session to `host` opens with first: `ssh_legacy`, with the
+/// older algorithms offered after the newer ones, where the person named
+/// this device for them (`RunOptions::legacy_ssh`), and the log says so;
+/// `ssh`, the newer ones alone, everywhere else.
 fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
     if options.legacy_ssh.contains(host) {
         run.log.push(format!(
@@ -525,9 +616,15 @@ pub struct RunOptions {
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
     pub api: BTreeSet<String>,
-    /// The devices, by address, a person allowed the older SSH algorithms
-    /// for: offered to them after the modern ones, and to no other.
+    /// The devices, by address, a person named for the older SSH
+    /// algorithms: offered to them after the newer ones on the first
+    /// connection, whatever `forbid_older_ssh` says.
     pub legacy_ssh: BTreeSet<String>,
+    /// Never connect a second time with the older SSH algorithms to a
+    /// device that agreed on none of the newer ones: it is then not
+    /// reached, and the log says why. Off, such a device is connected to
+    /// once more with the older ones offered after the newer.
+    pub forbid_older_ssh: bool,
     /// Shared by every device of a run whose logins wait on a person (a
     /// push factor such as Duo): each session's login holds it from the
     /// moment it dials until the session is open or refused, so only one
@@ -602,6 +699,7 @@ impl Default for RunOptions {
             remembered_os: BTreeMap::new(),
             api: BTreeSet::new(),
             legacy_ssh: BTreeSet::new(),
+            forbid_older_ssh: false,
             login_gate: None,
             device_budget: None,
             retries: 0,
@@ -621,7 +719,10 @@ pub struct CommandOutcome {
     /// What the other parser made of the same reply, when shadow mode is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
-    /// Which parser produced `rows`: `sidecar` or `rust`.
+    /// Which engine answered: the one that carried the command and read
+    /// its reply (`sidecar` or `rust`), `rust` too where the sidecar only
+    /// carried it and the rows were read in Rust; `snmp` or `api` for a
+    /// reply that came that way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     /// When the reply arrived, in milliseconds since the Unix epoch; 0 for
@@ -861,6 +962,14 @@ impl From<Reply> for CommandOutcome {
             .extra
             .get("stall")
             .and_then(|s| serde_json::from_value(s.clone()).ok());
+        // The engine that carried the command says so; a reply that does
+        // not is the sidecar's.
+        let engine = r
+            .extra
+            .get("engine")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| Some("sidecar".into()));
         CommandOutcome {
             status: r.status,
             rows: r.rows,
@@ -868,7 +977,7 @@ impl From<Reply> for CommandOutcome {
             duration_ms: r.duration_ms,
             error: r.error,
             shadow: None,
-            engine: Some("sidecar".into()),
+            engine,
             finished_ms: now_ms(),
             stall,
         }
@@ -1478,7 +1587,9 @@ async fn collect_device_as<S: CollectorSession>(
                 return run;
             }
         };
-        let flags_set = if outcome.status == "ok" {
+        // The flags are read from the reply's own text, which a reply no
+        // parser could make rows of still holds whole.
+        let flags_set = if matches!(outcome.status.as_str(), "ok" | "parse_error") {
             apply_probe(catalog, &probe.id, &outcome.raw, &mut facts)
         } else {
             vec![]

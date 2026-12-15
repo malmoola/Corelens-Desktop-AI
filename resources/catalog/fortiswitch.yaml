@@ -28,6 +28,9 @@ session:
   failed_when_contains:
     - "Unknown action"
     - "command parse error"
+    # The line that follows every refusal, whatever the first says
+    # ("ambiguous command before ...", "command parse error before ...").
+    - "Command fail. Return code"
   on_close:
   - exit
   banner:

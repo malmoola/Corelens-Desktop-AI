@@ -89,11 +89,16 @@
 //! How the device is reached is the caller's to say (`run.rs` decides it
 //! per its policy, never this engine):
 //!
-//! - **`ssh`**: russh's own algorithms only.
+//! - **`ssh`**: the newer algorithms only (`modern_device_algorithms`). A
+//!   device that agrees on none of them is answered as that
+//!   (`ssh_no_common_algorithm`, and what it offers in `ssh_device_offers`).
 //! - **`ssh_legacy`**: the older algorithms `network_device_algorithms`
-//!   adds after the modern ones, for a device a person allowed them for.
+//!   adds after the newer ones: for a device a person named, or for the
+//!   second connection `run.rs` makes to one that agreed on nothing newer.
 //!   Never chosen here. The algorithms agreed are in the open reply
 //!   (`ssh_algorithms`), for the run's log.
+//! - A session that did not open says whether the device's SSH server had
+//!   answered (`ssh_answered`): the caller then sends its login no other way.
 //! - **`telnet`**: `TelnetDevice`, in clear text, with no host key; asked
 //!   for only where the person allowed telnet for the device.
 //! - **Through other devices** (`via`): an SSH session to the first, whose
@@ -104,7 +109,7 @@
 //! - **Through a jump server** (the first of `via`, `ViaHop::jump_server`):
 //!   an SSH session to the jump server with its own login, its host key
 //!   checked first, then a `direct-tcpip` tunnel to the next device and
-//!   that device's own SSH session inside it (`Device::connect_engine_through`).
+//!   that device's own SSH session inside it (`Device::open_for_engine`).
 //!   Nothing is typed on the jump server. The device's host key is checked
 //!   here, as a direct session's is, and reported (`host_key`); the jump
 //!   server's is reported as `jump_host_key`. Devices typed on may follow it.
@@ -135,7 +140,8 @@ use corelens_catalog::textfsm::Engine;
 use corelens_discover::hop::HopDialect;
 use corelens_discover::hostkeys::{host_id, HostKeyStore};
 use corelens_discover::ssh::{
-    Bastion, Credentials, Device, Handshake, Keepalive, Received, Secret, SshError, SshOptions,
+    Bastion, Credentials, Device, Handshake, Keepalive, NotOpened, Received, Secret, SshError,
+    SshOptions,
 };
 use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
@@ -651,11 +657,27 @@ pub const OLDER_SSH_SETTING: &str = "Older SSH algorithms for these devices only
 
 /// The open reply for an SSH session to `host` that could not be opened.
 /// A device that agreed on no algorithm offered is said as that, and
-/// marked `ssh_no_common_algorithm`: an SSH server answered, so it is no
-/// reason to try telnet, and without the older algorithms the reply names
-/// the setting that may reach it.
-fn ssh_refused(session: &str, host: &str, legacy: bool, e: SshError) -> Reply {
+/// marked `ssh_no_common_algorithm`, with what it offers where nothing was
+/// agreed (`ssh_device_offers`, names only); without the older algorithms
+/// the reply names the setting that offers them to it at once. A device
+/// whose SSH server answered, whatever stopped the session after that, is
+/// marked `ssh_answered`: it speaks SSH, so nothing here is a reason to
+/// send its login over telnet.
+fn ssh_refused(session: &str, host: &str, legacy: bool, refused: NotOpened) -> Reply {
+    let NotOpened {
+        error: e,
+        ssh_answered,
+    } = refused;
     let mut extra = HashMap::new();
+    if ssh_answered {
+        extra.insert("ssh_answered".into(), json!(true));
+    }
+    if let Some((what, names)) = e.device_offers() {
+        extra.insert(
+            "ssh_device_offers".into(),
+            json!(format!("for the {what} it offers {}", names.join(", "))),
+        );
+    }
     let (status, why) = if e.no_common_algorithm() {
         extra.insert("ssh_no_common_algorithm".into(), json!(true));
         let why = if legacy {
@@ -1725,6 +1747,12 @@ impl<L: Link> Live<L> {
                 .await;
         }
         self.acquire_privilege().await?;
+        if self.seen_prompt.is_none() {
+            // The prompt the device draws, before the first reply is
+            // read: a reply then ends at once only on that prompt, and a
+            // line of it that is merely shaped like a prompt is waited on.
+            self.get_prompt().await?;
+        }
         let on_open = strings(&self.spec["on_open"]);
         let steps = if on_open.is_empty() {
             strings(self.spec.pointer("/paging/off").unwrap_or(&Value::Null))
@@ -2016,32 +2044,18 @@ impl RustSession {
                     patience,
                     keepalive: Some(self.keepalive),
                 };
-                let connected = match &bastion {
-                    None => {
-                        Device::connect_engine(
-                            host,
-                            &credentials,
-                            options(port),
-                            Arc::clone(&store),
-                            &handshake,
-                        )
-                        .await
-                    }
-                    Some(b) => {
-                        Device::connect_engine_through(
-                            host,
-                            &credentials,
-                            options(port),
-                            Arc::clone(&store),
-                            &handshake,
-                            b,
-                        )
-                        .await
-                    }
-                };
+                let connected = Device::open_for_engine(
+                    host,
+                    &credentials,
+                    options(port),
+                    Arc::clone(&store),
+                    &handshake,
+                    bastion.as_ref(),
+                )
+                .await;
                 let device = match connected {
                     Ok(d) => d,
-                    Err(e) => return ssh_refused(session, host, legacy, e),
+                    Err(e) => return ssh_refused(session, host, legacy, *e),
                 };
                 extra.insert(
                     "host_key".into(),
@@ -2090,32 +2104,18 @@ impl RustSession {
                 };
                 // The first device typed on, straight from here or through
                 // a jump server's tunnel.
-                let connected = match &bastion {
-                    None => {
-                        Device::connect_engine(
-                            &first.host,
-                            &jump_login,
-                            options(first.port),
-                            Arc::clone(&store),
-                            &handshake,
-                        )
-                        .await
-                    }
-                    Some(b) => {
-                        Device::connect_engine_through(
-                            &first.host,
-                            &jump_login,
-                            options(first.port),
-                            Arc::clone(&store),
-                            &handshake,
-                            b,
-                        )
-                        .await
-                    }
-                };
+                let connected = Device::open_for_engine(
+                    &first.host,
+                    &jump_login,
+                    options(first.port),
+                    Arc::clone(&store),
+                    &handshake,
+                    bastion.as_ref(),
+                )
+                .await;
                 let mut device = match connected {
                     Ok(d) => d,
-                    Err(e) => return ssh_refused(session, &first.host, legacy, e),
+                    Err(e) => return ssh_refused(session, &first.host, legacy, *e),
                 };
                 note_algorithms(&mut extra, &device);
                 let jump_key = store
@@ -2237,7 +2237,13 @@ impl RustSession {
             Ok(()) => live.get_prompt().await.unwrap_or_default(),
             Err(t) => {
                 close_link(live.device).await;
-                return answer(t.status(), t.message());
+                let mut refused = answer(t.status(), t.message());
+                // The device's own SSH session was up: whatever stopped
+                // the session after that, it speaks SSH.
+                if legacy.is_some() && via.is_empty() {
+                    refused.extra.insert("ssh_answered".into(), json!(true));
+                }
+                return refused;
             }
         };
         // The prompt the open reply gives is the one the session ends on;
@@ -2310,6 +2316,9 @@ impl RustSession {
             .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         let mut extra = HashMap::new();
+        // Which engine carried the command and read its reply: no sidecar
+        // had any part in it.
+        extra.insert("engine".to_string(), json!("rust"));
         if std::mem::take(&mut live.paged_unasked) {
             extra.insert("paged".to_string(), json!(true));
         }

@@ -106,11 +106,18 @@ pub struct CollectionInput {
     /// login port, and what answers collected after the neighbours.
     #[serde(default)]
     pub scan_subnets: Vec<String>,
-    /// The devices, by address, the person allowed the older SSH
-    /// algorithms for. Only the Rust session engine tells them apart; no
-    /// device is offered them otherwise.
+    /// The devices, by address, the person named for the older SSH
+    /// algorithms: each is offered them, after the newer ones, on its first
+    /// connection.
     #[serde(default)]
     pub legacy_ssh_hosts: Vec<String>,
+    /// Never connect a second time, with the older SSH algorithms, to a
+    /// device that agreed on none of the newer ones. Absent or false, such
+    /// a device is connected to once more with the older ones offered
+    /// after the newer, and its log says so; a device that agrees on
+    /// something newer is never offered them either way.
+    #[serde(default)]
+    pub forbid_older_ssh: bool,
     /// The saved-login rules: a device, a subnet or a vendor, and the
     /// saved login to offer there first. A device's own login arrives as a
     /// rule for that device. Only vault ids travel.
@@ -2976,6 +2983,7 @@ pub async fn start_collection(
         remembered_os,
         api: read_through_api(api_login.as_ref()),
         legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
+        forbid_older_ssh: input.forbid_older_ssh,
         // A push factor: one login waits on a person at a time.
         login_gate: input
             .second_factor

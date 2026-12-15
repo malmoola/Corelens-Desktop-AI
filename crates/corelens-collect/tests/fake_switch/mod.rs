@@ -1,6 +1,8 @@
 //! A fake IOS switch served by russh, for the session engines to log
 //! into: it echoes what is typed, answers a few `show` commands and
-//! refuses the rest as IOS does. Each one records what it saw.
+//! refuses the rest as IOS does. A password it refuses leaves both the
+//! password method and keyboard-interactive on offer, as a switch's does.
+//! Each one records what it saw.
 #![allow(dead_code)] // each test binary uses part of it
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::server::{self, Auth as SshAuth, Msg, Session};
-use russh::{Channel, ChannelId};
+use russh::{Channel, ChannelId, MethodKind, MethodSet};
 
 /// One per connection (russh clones the handler); `pending` holds input
 /// until a newline, the way a real console does — scrapli writes the
@@ -20,17 +22,30 @@ pub struct FakeSwitch {
     tap: Tap,
 }
 
-/// What one fake switch saw: how many times a password was offered to it,
-/// and every line typed to it, in order.
+/// What one fake switch saw: how many times a password was offered to it
+/// (by the password method or as the answer to a keyboard-interactive
+/// prompt), how many connections it took, the terminal each session asked
+/// for, and every line typed to it, in order.
 #[derive(Clone, Default)]
 pub struct Tap {
     pub offered: Arc<AtomicUsize>,
+    pub connections: Arc<AtomicUsize>,
+    pub terminals: Arc<Mutex<Vec<(String, u32, u32)>>>,
     pub typed: Arc<Mutex<Vec<String>>>,
 }
 
 impl Tap {
     pub fn offered(&self) -> usize {
         self.offered.load(Ordering::SeqCst)
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    /// The terminal type, columns and rows of each session, in order.
+    pub fn terminals(&self) -> Vec<(String, u32, u32)> {
+        self.terminals.lock().unwrap().clone()
     }
 
     pub fn typed(&self) -> Vec<String> {
@@ -46,11 +61,29 @@ impl server::Handler for FakeSwitch {
         if password == "correct-horse-fixture" {
             Ok(SshAuth::Accept)
         } else {
-            Ok(SshAuth::Reject {
-                proceed_with_methods: None,
-                partial_success: false,
-            })
+            Ok(refused())
         }
+    }
+
+    /// Asks for the password, counts the answer as a password offered and
+    /// refuses it: the same account, the same failed login.
+    async fn auth_keyboard_interactive(
+        &mut self,
+        _user: &str,
+        _submethods: &str,
+        response: Option<server::Response<'_>>,
+    ) -> Result<SshAuth, Self::Error> {
+        let Some(answers) = response else {
+            return Ok(SshAuth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Password: ".into(), false)].into(),
+            });
+        };
+        if answers.into_iter().any(|a| !a.is_empty()) {
+            self.tap.offered.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(refused())
     }
 
     async fn channel_open_session(
@@ -67,14 +100,19 @@ impl server::Handler for FakeSwitch {
     async fn pty_request(
         &mut self,
         channel: ChannelId,
-        _term: &str,
-        _cw: u32,
-        _rh: u32,
+        term: &str,
+        cols: u32,
+        rows: u32,
         _pw: u32,
         _ph: u32,
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.tap
+            .terminals
+            .lock()
+            .unwrap()
+            .push((term.to_string(), cols, rows));
         // paramiko waits for the request's answer; a real device sends one.
         session.channel_success(channel)?;
         Ok(())
@@ -107,6 +145,21 @@ impl server::Handler for FakeSwitch {
         self.pending = self.pending.trim_start_matches(['\r', '\n']).to_string();
         let command = line.trim();
         self.tap.typed.lock().unwrap().push(command.to_string());
+        if command == SLOW_COMMAND {
+            // The echo at once, as a console gives it; then nothing at all
+            // for a while, then the whole answer.
+            let later = session.handle();
+            tokio::spawn(async move {
+                tokio::time::sleep(SLOW_FOR).await;
+                let _ = later
+                    .data(
+                        channel,
+                        b"Temperature Value: 41 Degree Celsius\r\nSystem Temperature State: GREEN\r\nSW1#".to_vec(),
+                    )
+                    .await;
+            });
+            return Ok(());
+        }
         let body: String = match command {
             "" | "terminal length 0" | "terminal width 512" | "terminal width 511" | "enable" => String::new(),
             "show version" => "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(4)E7, RELEASE SOFTWARE (fc2)\r\n\
@@ -167,6 +220,21 @@ impl server::Handler for FakeSwitch {
     }
 }
 
+/// A command the switch says nothing to for [`SLOW_FOR`] before answering.
+pub const SLOW_COMMAND: &str = "show env temperature";
+pub const SLOW_FOR: Duration = Duration::from_secs(4);
+
+/// A login refused as a switch refuses one: the password method and
+/// keyboard-interactive both stay on offer.
+fn refused() -> SshAuth {
+    SshAuth::Reject {
+        proceed_with_methods: Some(MethodSet::from(
+            &[MethodKind::Password, MethodKind::KeyboardInteractive][..],
+        )),
+        partial_success: false,
+    }
+}
+
 pub async fn start_switch() -> u16 {
     start_tapped().await.0
 }
@@ -208,6 +276,7 @@ pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
     let seen = tap.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            seen.connections.fetch_add(1, Ordering::SeqCst);
             let config = Arc::clone(&config);
             let seen = seen.clone();
             tokio::spawn(async move {
@@ -224,4 +293,89 @@ pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
         }
     });
     (port, tap)
+}
+
+/// A listener that passes each connection on to `port` and keeps the
+/// first bytes the client sent on each: its SSH banner and, in clear, the
+/// algorithms it offers.
+pub async fn offers_seen(port: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&seen);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let front = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let kept = Arc::clone(&kept);
+            tokio::spawn(async move {
+                let Ok(device) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                    return;
+                };
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_device, mut to_device) = device.into_split();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut from_device, &mut to_client).await;
+                });
+                let slot = {
+                    let mut all = kept.lock().unwrap();
+                    all.push(String::new());
+                    all.len() - 1
+                };
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = from_client.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    {
+                        let mut all = kept.lock().unwrap();
+                        if all[slot].len() < 8192 {
+                            all[slot].push_str(&String::from_utf8_lossy(&buf[..n]));
+                        }
+                    }
+                    if to_device.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (front, seen)
+}
+
+/// The older algorithms' names, as an offer carries them.
+pub const OLDER_NAMES: [&str; 6] = [
+    "diffie-hellman-group14-sha1",
+    "diffie-hellman-group-exchange-sha1",
+    "diffie-hellman-group1-sha1",
+    "aes128-cbc",
+    "aes256-cbc",
+    "hmac-sha1",
+];
+
+/// The development sidecar (`CORELENS_SIDECAR_PYTHON`, or `sidecar/.venv`),
+/// where there is one: a test that also drives the sidecar says so and
+/// skips that half without it, because `cargo test` must run with no Python.
+pub fn dev_sidecar() -> Option<corelens_collect::sidecar::SidecarLocation> {
+    use std::path::PathBuf;
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let templates = repo.join("resources/templates/ntc");
+    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
+        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| repo.join("sidecar"));
+        return Some(corelens_collect::sidecar::SidecarLocation {
+            python: PathBuf::from(python),
+            cwd,
+            templates_dir: templates,
+        });
+    }
+    let venv = repo.join("sidecar/.venv/bin/python");
+    venv.exists()
+        .then(|| corelens_collect::sidecar::SidecarLocation {
+            python: venv,
+            cwd: repo.join("sidecar"),
+            templates_dir: templates,
+        })
 }

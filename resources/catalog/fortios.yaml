@@ -31,6 +31,9 @@ session:
   failed_when_contains:
     - "Unknown action"
     - "command parse error"
+    # The line that follows every refusal, whatever the first says
+    # ("ambiguous command before ...", "command parse error before ...").
+    - "Command fail. Return code"
   on_close:
     - exit
   banner:
@@ -86,7 +89,9 @@ caps_probe:
       vdom: "^Virtual domain configuration: (multiple|enable|split-task)"
       ha: "^Current HA mode: (a-a|a-p)"
     timeout: 30
-    parser: textfsm:fortinet_get_system_status
+    # No parser: the flags are read from the text, and the command of the
+    # same name below reads the rows. The template ends in an error on a
+    # line it does not know, which newer releases print.
   - id: diagnose_sys_vd_list
     cmd: diagnose sys vd list
     flags: {}

@@ -318,6 +318,46 @@ impl SshError {
             }
         )
     }
+
+    /// Where the key exchange found no algorithm both sides offer: what
+    /// could not be agreed (`key exchange`, `host key`, `cipher`, `MAC`
+    /// or `compression`) and the names the device offers for it. Names
+    /// only, as the device sent them in clear.
+    pub fn device_offers(&self) -> Option<(&'static str, Vec<String>)> {
+        let SshError::Protocol {
+            source: russh::Error::NoCommonAlgo { kind, theirs, .. },
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let what = match kind {
+            russh::AlgorithmKind::Kex => "key exchange",
+            russh::AlgorithmKind::Key => "host key",
+            russh::AlgorithmKind::Cipher => "cipher",
+            russh::AlgorithmKind::Mac => "MAC",
+            russh::AlgorithmKind::Compression => "compression",
+        };
+        // The markers a newer server adds to its key exchange list are not
+        // algorithms it offers.
+        let names = theirs
+            .iter()
+            .filter(|n| !n.starts_with("ext-info-") && !n.starts_with("kex-strict-"))
+            .cloned()
+            .collect();
+        Some((what, names))
+    }
+}
+
+/// An engine's session that did not open ([`Device::open_for_engine`]).
+#[derive(Debug)]
+pub struct NotOpened {
+    pub error: SshError,
+    /// The device's own SSH server answered: the two exchanged keys, or
+    /// got as far as finding no algorithm in common or a host key that is
+    /// not the one remembered. Whatever stopped the session after that, the
+    /// device speaks SSH, and its login is not one to send any other way.
+    pub ssh_answered: bool,
 }
 
 /// Decides whether to trust the key a device presented, and records the answer.
@@ -653,6 +693,7 @@ impl Device {
             Login::Capture,
             None,
             None,
+            None,
         )
         .await
     }
@@ -677,6 +718,7 @@ impl Device {
             Login::Bare,
             None,
             None,
+            None,
         )
         .await
     }
@@ -695,6 +737,25 @@ impl Device {
         store: Arc<std::sync::Mutex<HostKeyStore>>,
         handshake: &Handshake,
     ) -> Result<Self, SshError> {
+        Self::open_for_engine(host, credentials, options, store, handshake, None)
+            .await
+            .map_err(|refused| refused.error)
+    }
+
+    /// [`Device::connect_engine`], or through the jump server `bastion`
+    /// as [`Device::connect_engine_through`], saying of a session that did
+    /// not open whether the device's own SSH server had answered
+    /// ([`NotOpened::ssh_answered`]). A jump server that answered is not
+    /// the device answering.
+    pub async fn open_for_engine(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+        handshake: &Handshake,
+        bastion: Option<&Bastion>,
+    ) -> Result<Self, Box<NotOpened>> {
+        let answered = std::sync::atomic::AtomicBool::new(false);
         Self::connect_as(
             host,
             credentials,
@@ -703,9 +764,16 @@ impl Device {
             None,
             Login::Bare,
             Some(handshake),
-            None,
+            bastion,
+            Some(&answered),
         )
         .await
+        .map_err(|error| {
+            Box::new(NotOpened {
+                error,
+                ssh_answered: answered.load(std::sync::atomic::Ordering::SeqCst),
+            })
+        })
     }
 
     /// [`Device::connect_engine`] to a device this machine does not reach
@@ -729,17 +797,9 @@ impl Device {
         handshake: &Handshake,
         bastion: &Bastion,
     ) -> Result<Self, SshError> {
-        Self::connect_as(
-            host,
-            credentials,
-            options,
-            store,
-            None,
-            Login::Bare,
-            Some(handshake),
-            Some(bastion),
-        )
-        .await
+        Self::open_for_engine(host, credentials, options, store, handshake, Some(bastion))
+            .await
+            .map_err(|refused| refused.error)
     }
 
     /// The algorithms the key exchange agreed on.
@@ -762,8 +822,16 @@ impl Device {
         login: Login,
         handshake: Option<&Handshake>,
         through: Option<&Bastion>,
+        answered: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Self, SshError> {
         let for_person = login == Login::Person;
+        // The device's own SSH server answered: said once, and true of
+        // everything that goes wrong after it.
+        let ssh_answered = || {
+            if let Some(a) = answered {
+                a.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
         let say = |p: SshProgress| {
             if let Some(tx) = &progress {
                 let _ = tx.try_send(p);
@@ -906,12 +974,18 @@ impl Device {
                 // failure, so the specific reason is carried out of the
                 // verifier rather than lost.
                 if let Some(why) = rejection.lock().unwrap().take() {
+                    ssh_answered();
                     return Err(SshError::HostKeyChanged(why));
                 }
-                return Err(not_connected(host, options.port, e));
+                let e = not_connected(host, options.port, e);
+                if e.no_common_algorithm() {
+                    ssh_answered();
+                }
+                return Err(e);
             }
             Ok(Ok(h)) => h,
         };
+        ssh_answered();
 
         crate::say!(crate::debuglog::Area::Ssh, "{host}: host key accepted");
         say(SshProgress::Authenticating {
@@ -1512,9 +1586,10 @@ impl Device {
                     }
                     crate::say!(
                         crate::debuglog::Area::Ssh,
-                        "{}: holding on {:?}; answered {reply:?}",
+                        "{}: holding on {:?}; answered {}",
                         self.host,
                         crate::cli::visible_text(buffer.lines().last().unwrap_or("")),
+                        keys_in_words(reply),
                     );
                     let _ = self.put(reply, self.host.clone()).await;
                     answered_line = Some(line_start);
@@ -2270,6 +2345,49 @@ fn not_connected(host: &str, port: u16, e: russh::Error) -> SshError {
     }
 }
 
+/// The keys of a reply as a person would say them, for a log line: `y`
+/// and Enter, a space, Enter. A byte that is no printable character is
+/// written as its number.
+fn keys_in_words(keys: &[u8]) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut typed = String::new();
+    let flush = |typed: &mut String, words: &mut Vec<String>| {
+        if !typed.is_empty() {
+            words.push(format!("`{typed}`"));
+            typed.clear();
+        }
+    };
+    let mut i = 0;
+    while i < keys.len() {
+        let key = keys[i];
+        let word = match key {
+            b'\r' | b'\n' => {
+                // A carriage return and its line feed are one key.
+                if key == b'\r' && keys.get(i + 1) == Some(&b'\n') {
+                    i += 1;
+                }
+                Some("Enter".to_string())
+            }
+            b' ' if typed.is_empty() => Some("a space".to_string()),
+            0x20..=0x7e => {
+                typed.push(key as char);
+                None
+            }
+            other => Some(format!("byte {other}")),
+        };
+        if let Some(word) = word {
+            flush(&mut typed, &mut words);
+            words.push(word);
+        }
+        i += 1;
+    }
+    flush(&mut typed, &mut words);
+    if words.is_empty() {
+        return "nothing".to_string();
+    }
+    words.join(" and ")
+}
+
 /// A PTY size a device will accept.
 ///
 /// A terminal that has not been laid out yet reports zero columns, and a
@@ -2294,10 +2412,27 @@ fn password_first(advertised: &russh::MethodSet) -> bool {
     advertised.contains(&russh::MethodKind::Password)
 }
 
+/// Whether keyboard-interactive is still to be tried once the server has
+/// answered the password method with a failure: `remaining` is what it
+/// says can go on, `partial` that it took the password and wants more.
+///
+/// A password the server refused is not given to it a second time under
+/// another method's name: each submission is a failed login on the
+/// account, and an account that locks after a few is locked twice as
+/// fast. So keyboard-interactive follows only where the password was not
+/// what was refused: the server took it and asks for a second factor
+/// (`partial`), or it no longer lists the password method at all, which
+/// is how a server says that method is not the one it takes.
+fn keyboard_interactive_follows(remaining: &russh::MethodSet, partial: bool) -> bool {
+    remaining.contains(&russh::MethodKind::KeyboardInteractive)
+        && (partial || !remaining.contains(&russh::MethodKind::Password))
+}
+
 /// Ask, then answer: a `none` query learns the advertised methods, then
 /// password and keyboard-interactive are tried in the order the server can
 /// survive. Both exist because devices differ about which one they offer for
-/// the same credentials, and Duo lives on keyboard-interactive.
+/// the same credentials, and Duo lives on keyboard-interactive. A password
+/// the server refused is submitted once ([`keyboard_interactive_follows`]).
 pub(crate) async fn authenticate(
     handle: &mut client::Handle<Verifier>,
     host: &str,
@@ -2321,12 +2456,22 @@ pub(crate) async fn authenticate(
     };
 
     if password_first(&advertised) {
-        let ok = handle
+        match handle
             .authenticate_password(&credentials.username, credentials.password.expose())
             .await
-            .map_err(protocol)?;
-        if ok.success() {
-            return Ok(());
+            .map_err(protocol)?
+        {
+            russh::client::AuthResult::Success => return Ok(()),
+            russh::client::AuthResult::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                if !keyboard_interactive_follows(&remaining_methods, partial_success) {
+                    return Err(SshError::AuthFailed {
+                        host: host.to_string(),
+                    });
+                }
+            }
         }
     }
 
@@ -2537,6 +2682,7 @@ pub async fn open_shell_through(
             Arc::clone(&store),
             progress.clone(),
             Login::Person,
+            None,
             None,
             None,
         )
@@ -2974,6 +3120,69 @@ mod tests {
             rendered.contains("admin"),
             "the username is not secret and is useful"
         );
+    }
+
+    /// The answer given to a session held at a pager or a notice is logged
+    /// as the keys a person would name, not as a list of byte values.
+    #[test]
+    fn the_keys_sent_to_a_held_session_are_logged_in_words() {
+        assert_eq!(keys_in_words(b"y\n"), "`y` and Enter");
+        assert_eq!(keys_in_words(b"a\n"), "`a` and Enter");
+        assert_eq!(keys_in_words(b" "), "a space");
+        assert_eq!(keys_in_words(b"\r"), "Enter");
+        assert_eq!(keys_in_words(b"\r\n"), "Enter");
+        assert_eq!(keys_in_words(&[0x03]), "byte 3");
+        assert_eq!(keys_in_words(b""), "nothing");
+    }
+
+    /// A password the server refused is not offered to it again under
+    /// keyboard-interactive: that follows only a password that was taken
+    /// with more wanted, or a server that no longer lists the password
+    /// method.
+    #[test]
+    fn a_refused_password_is_not_given_again_as_keyboard_interactive() {
+        use russh::{MethodKind, MethodSet};
+        let both = MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..]);
+        let keyboard = MethodSet::from(&[MethodKind::KeyboardInteractive][..]);
+        let password = MethodSet::from(&[MethodKind::Password][..]);
+        assert!(!keyboard_interactive_follows(&both, false));
+        assert!(keyboard_interactive_follows(&both, true));
+        assert!(keyboard_interactive_follows(&keyboard, false));
+        assert!(!keyboard_interactive_follows(&password, false));
+        assert!(!keyboard_interactive_follows(&password, true));
+    }
+
+    /// What a device offers where nothing was agreed is named from the
+    /// failed key exchange, without the markers a newer server adds.
+    #[test]
+    fn a_failed_key_exchange_names_what_the_device_offers() {
+        let e = SshError::Protocol {
+            host: "192.0.2.7".into(),
+            source: russh::Error::NoCommonAlgo {
+                kind: russh::AlgorithmKind::Kex,
+                ours: vec!["curve25519-sha256".into()],
+                theirs: vec![
+                    "diffie-hellman-group-exchange-sha1".into(),
+                    "diffie-hellman-group14-sha1".into(),
+                    "kex-strict-s-v00@openssh.com".into(),
+                ],
+            },
+        };
+        assert!(e.no_common_algorithm());
+        assert_eq!(
+            e.device_offers(),
+            Some((
+                "key exchange",
+                vec![
+                    "diffie-hellman-group-exchange-sha1".to_string(),
+                    "diffie-hellman-group14-sha1".to_string()
+                ]
+            ))
+        );
+        let other = SshError::AuthFailed {
+            host: "192.0.2.7".into(),
+        };
+        assert_eq!(other.device_offers(), None);
     }
 
     #[test]

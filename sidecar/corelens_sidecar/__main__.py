@@ -51,7 +51,7 @@ class Sidecar:
         try:
             resp = self.dispatch(req)
         except SessionError as e:
-            resp = Response(req["id"], e.status, session=req.get("session"), cmd=req.get("cmd"), error=str(e))
+            resp = Response(req["id"], e.status, session=req.get("session"), cmd=req.get("cmd"), error=str(e), extra=dict(getattr(e, "extra", None) or {}))
         except Exception as e:  # noqa: BLE001 — every request gets exactly one answer
             resp = Response(req["id"], "error", session=req.get("session"), cmd=req.get("cmd"), error=f"{type(e).__name__}: {e}")
             self.emit("log", req.get("session"), level="error", msg=traceback.format_exc(limit=3))

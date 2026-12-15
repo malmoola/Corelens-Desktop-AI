@@ -1,5 +1,7 @@
-//! How long the Rust session engine waits while a session opens, and the
-//! older SSH algorithms it offers only to a device they were allowed for.
+//! How long the Rust session engine waits while a session opens; the
+//! older SSH algorithms, offered only to a device that agreed on nothing
+//! newer or that was named for them; and telnet, never tried once a
+//! device's SSH server has answered.
 //!
 //! The patience is the sidecar's (its slow-banner and bounded-open cases):
 //! a device whose management plane takes longer than the connect timeout
@@ -9,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,13 +19,13 @@ use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
 use corelens_collect::rust_session::{RustSession, RustStart};
 use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
-use corelens_collect::sidecar::Auth;
+use corelens_collect::sidecar::{Auth, Sidecar};
 use russh::server::{self, Auth as SshAuth, Msg, Session};
 use russh::{Channel, ChannelId};
 use serde_json::Value;
 
 mod fake_switch;
-use fake_switch::{start_old, start_tapped};
+use fake_switch::{dev_sidecar, offers_seen, start_old, start_tapped, OLDER_NAMES};
 
 const PASSWORD: &str = "correct-horse-fixture";
 
@@ -154,9 +157,11 @@ async fn a_banner_after_sixteen_seconds_is_waited_for() {
     assert!(tap.offered() >= 1, "the patient session logged in");
 }
 
-/// A device that logs in and then does not do what is asked next.
+/// A device that answers SSH and then does not do what is asked next.
 #[derive(Clone, Copy)]
 enum Stall {
+    /// The password is never answered: neither taken nor refused.
+    Login,
     /// The session channel is never granted.
     Channel,
     /// The channel and the terminal are, the shell request never answered.
@@ -174,6 +179,9 @@ impl server::Handler for Stalling {
         _user: &str,
         _password: &str,
     ) -> Result<SshAuth, Self::Error> {
+        if let Stall::Login = self.0 {
+            std::future::pending::<()>().await;
+        }
         Ok(SshAuth::Accept)
     }
 
@@ -217,6 +225,13 @@ impl server::Handler for Stalling {
 }
 
 async fn stalling(stall: Stall) -> u16 {
+    stalling_counted(stall).await.0
+}
+
+/// The stalling device's port, and how many connections it has taken.
+async fn stalling_counted(stall: Stall) -> (u16, Arc<AtomicUsize>) {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let taken = Arc::clone(&connections);
     let key =
         russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
@@ -231,13 +246,14 @@ async fn stalling(stall: Stall) -> u16 {
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            taken.fetch_add(1, Ordering::SeqCst);
             let config = Arc::clone(&config);
             tokio::spawn(async move {
                 let _ = server::run_stream(config, stream, Stalling(stall)).await;
             });
         }
     });
-    port
+    (port, connections)
 }
 
 /// Past the login, a channel that is never granted and a shell request
@@ -280,6 +296,75 @@ async fn a_channel_never_granted_and_a_shell_never_answered_are_bounded() {
         assert!(waited < Duration::from_secs(8), "{says}: waited {waited:?}");
         rust.quit().await;
     }
+}
+
+/// A device whose SSH server answered and then never completed the login
+/// is not tried over telnet when SSH-then-telnet is its transport: it
+/// speaks SSH, and its login is not sent in clear text because the login
+/// was slow. The run ends as a timeout, the log says telnet was not
+/// tried, and nothing connected to the device a second time (its telnet
+/// port here is its SSH port). The same through either engine, in the
+/// same words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_not_completed_in_time_is_not_a_reason_for_telnet() {
+    /// The run's log through `conn`.
+    async fn stalled_login<S: CollectorSession>(conn: &mut S, engine: &str) -> Vec<String> {
+        let (port, connections) = stalling_counted(Stall::Login).await;
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port,
+            os_hint: Some("cisco_ios".into()),
+            transport: corelens_collect::run::Transport::SshThenTelnet,
+            ..Default::default()
+        };
+        let run = collect_device(
+            conn,
+            &catalogs,
+            &target,
+            &auth(),
+            &RunOptions {
+                light_only: true,
+                connect_ms: 2000,
+                auth_ms: 1000,
+                ..Default::default()
+            },
+            &Quiet,
+        )
+        .await;
+        assert_eq!(
+            run.failure.as_deref(),
+            Some("timeout"),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert!(
+            run.log
+                .iter()
+                .any(|l| l.starts_with("SSH on 127.0.0.1 answered, so telnet was not tried (")),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert!(
+            !run.log.iter().any(|l| l.contains("trying telnet")),
+            "{engine}: telnet was tried: {:?}",
+            run.log
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1, "{engine}");
+        assert!(!run.log.iter().any(|l| l.contains(PASSWORD)), "{engine}");
+        run.log
+    }
+    let mut rust = engine().await.with_patience(Duration::from_secs(1));
+    let by_rust = stalled_login(&mut rust, "rust").await;
+    rust.quit().await;
+    let Some(location) = dev_sidecar() else {
+        eprintln!("the sidecar's half skipped: no development sidecar");
+        return;
+    };
+    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let by_sidecar = stalled_login(&mut sidecar, "sidecar").await;
+    sidecar.quit().await;
+    assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
 }
 
 /// The patience is never under thirty seconds, and follows a longer login.
@@ -379,60 +464,165 @@ async fn the_older_algorithms_are_offered_only_where_allowed() {
     );
     let _ = rust.close("n").await;
 
-    // Through the collector: allowed by address, logged, and never otherwise.
-    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-    let target = Target {
-        host: "127.0.0.1".into(),
-        port: old,
-        os_hint: Some("cisco_ios".into()),
-        ..Default::default()
-    };
-    let refused = collect_device(
-        &mut rust,
-        &catalogs,
-        &target,
-        &auth(),
-        &RunOptions {
+    rust.quit().await;
+}
+
+/// Through the collector, a switch that agrees on none of the newer
+/// algorithms is connected to once more with the older ones offered after
+/// them, and its log says so and names what it offers and what was
+/// agreed. A run that forbids that does not connect again and the switch
+/// is not reached; a switch named for the older algorithms is offered
+/// them on its first connection. A switch that agrees on something newer
+/// is connected to once and is never offered an older algorithm. The same
+/// through either engine, in the same words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_that_agrees_on_nothing_newer_is_reached_with_the_older_algorithms() {
+    /// What the log of the first run through `conn` says of SSH.
+    async fn older_ssh<S: CollectorSession>(conn: &mut S, engine: &str) -> Vec<String> {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let (old, tap) = start_old().await;
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port: old,
+            os_hint: Some("cisco_ios".into()),
+            ..Default::default()
+        };
+        let light = RunOptions {
             light_only: true,
             ..Default::default()
-        },
-        &Quiet,
-    )
-    .await;
-    assert_eq!(
-        refused.failure.as_deref(),
-        Some("error"),
-        "{:?}",
-        refused.log
-    );
-    assert!(
-        !refused.log.iter().any(|l| l.contains("older")),
-        "{:?}",
-        refused.log
-    );
-    let allowed = RunOptions {
-        light_only: true,
-        legacy_ssh: BTreeSet::from(["127.0.0.1".to_string()]),
-        ..Default::default()
-    };
-    let run = collect_device(&mut rust, &catalogs, &target, &auth(), &allowed, &Quiet).await;
-    assert_eq!(run.failure, None, "{:?}", run.log);
-    assert!(
-        run.log
+        };
+        let run = collect_device(conn, &catalogs, &target, &auth(), &light, &Quiet).await;
+        assert_eq!(run.failure, None, "{engine}: {:?}", run.log);
+        assert!(
+            run.log.iter().any(|l| l
+                == "127.0.0.1 agreed on none of the newer SSH algorithms (for the key exchange it offers diffie-hellman-group14-sha1); connecting again with the older ones offered after them"),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert!(
+            run.log.iter().any(|l| l
+                == "SSH with 127.0.0.1: key exchange diffie-hellman-group14-sha1, host key ssh-ed25519, cipher aes128-cbc, MAC hmac-sha1 (older algorithms)"),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert_eq!(
+            tap.connections(),
+            2,
+            "{engine}: one connection, then one more"
+        );
+        assert_eq!(
+            tap.offered(),
+            1,
+            "{engine}: the login was sent once, on the second"
+        );
+        assert!(!run.log.iter().any(|l| l.contains(PASSWORD)), "{engine}");
+        let said: Vec<String> = run
+            .log
             .iter()
-            .any(|l| l == "older SSH algorithms offered to 127.0.0.1, as allowed for it"),
-        "{:?}",
-        run.log
-    );
-    assert!(
-        run.log
-            .iter()
-            .any(|l| l.starts_with("SSH with 127.0.0.1: key exchange diffie-hellman-group14-sha1")),
-        "{:?}",
-        run.log
-    );
-    assert!(!run.log.iter().any(|l| l.contains(PASSWORD)));
+            .filter(|l| l.contains("SSH"))
+            .cloned()
+            .collect();
+
+        // Forbidden for the run: not connected to again, and said.
+        let (old, tap) = start_old().await;
+        let target = Target {
+            port: old,
+            ..target.clone()
+        };
+        let forbidden = RunOptions {
+            light_only: true,
+            forbid_older_ssh: true,
+            ..Default::default()
+        };
+        let refused = collect_device(conn, &catalogs, &target, &auth(), &forbidden, &Quiet).await;
+        assert_eq!(
+            refused.failure.as_deref(),
+            Some("error"),
+            "{engine}: {:?}",
+            refused.log
+        );
+        assert!(
+            refused.log.iter().any(|l| l
+                == "127.0.0.1 agreed on none of the newer SSH algorithms (for the key exchange it offers diffie-hellman-group14-sha1); the older ones are not allowed in this run, so it was not connected to again"),
+            "{engine}: {:?}",
+            refused.log
+        );
+        assert_eq!(tap.connections(), 1, "{engine}");
+        assert_eq!(tap.offered(), 0, "{engine}");
+
+        // Named for them, even in a run that forbids the second
+        // connection: offered at once.
+        let named = RunOptions {
+            light_only: true,
+            forbid_older_ssh: true,
+            legacy_ssh: BTreeSet::from(["127.0.0.1".to_string()]),
+            ..Default::default()
+        };
+        let run = collect_device(conn, &catalogs, &target, &auth(), &named, &Quiet).await;
+        assert_eq!(run.failure, None, "{engine}: {:?}", run.log);
+        assert!(
+            run.log
+                .iter()
+                .any(|l| l == "older SSH algorithms offered to 127.0.0.1, as allowed for it"),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert!(
+            run.log
+                .iter()
+                .any(|l| l
+                    .starts_with("SSH with 127.0.0.1: key exchange diffie-hellman-group14-sha1")),
+            "{engine}: {:?}",
+            run.log
+        );
+        assert_eq!(
+            tap.connections(),
+            2,
+            "{engine}: the one refused before, and this one"
+        );
+
+        // A switch that agrees on something newer: one connection, and no
+        // older algorithm in what it was offered.
+        let (new, tap) = start_tapped().await;
+        let (front, offers) = offers_seen(new).await;
+        let target = Target {
+            port: front,
+            ..target.clone()
+        };
+        let run = collect_device(conn, &catalogs, &target, &auth(), &light, &Quiet).await;
+        assert_eq!(run.failure, None, "{engine}: {:?}", run.log);
+        assert_eq!(tap.connections(), 1, "{engine}");
+        let offers = offers.lock().unwrap().clone();
+        assert_eq!(offers.len(), 1, "{engine}");
+        assert!(
+            offers[0].contains("curve25519-sha256"),
+            "{engine}: {:?}",
+            offers[0]
+        );
+        for older in OLDER_NAMES {
+            assert!(
+                !offers[0].contains(older),
+                "{engine}: {older} was offered to a switch that agrees on newer ones"
+            );
+        }
+        assert!(
+            !run.log.iter().any(|l| l.contains("older")),
+            "{engine}: {:?}",
+            run.log
+        );
+        said
+    }
+    let mut rust = engine().await;
+    let by_rust = older_ssh(&mut rust, "rust").await;
     rust.quit().await;
+    let Some(location) = dev_sidecar() else {
+        eprintln!("the sidecar's half skipped: no development sidecar");
+        return;
+    };
+    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let by_sidecar = older_ssh(&mut sidecar, "sidecar").await;
+    sidecar.quit().await;
+    assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
 }
 
 /// A hardened switch locked to the NIST ECDH key exchanges is reached
@@ -478,9 +668,9 @@ async fn a_switch_locked_to_nist_ecdh_is_reached_without_the_older_algorithms() 
 }
 
 /// A device that agrees on no algorithm Corelens offers without the
-/// older ones is not tried over telnet when SSH-then-telnet is its
-/// transport: SSH answered, and the credentials are not sent in clear
-/// text for want of the opt-in. The log says what would reach it.
+/// older ones, in a run that forbids those, is not tried over telnet when
+/// SSH-then-telnet is its transport: SSH answered, and the credentials
+/// are not sent in clear text. The log says what would reach it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_common_algorithm_is_not_a_reason_to_fall_back_to_telnet() {
     let (old, tap) = start_old().await;
@@ -534,6 +724,7 @@ async fn no_common_algorithm_is_not_a_reason_to_fall_back_to_telnet() {
         &auth(),
         &RunOptions {
             light_only: true,
+            forbid_older_ssh: true,
             ..Default::default()
         },
         &Quiet,
