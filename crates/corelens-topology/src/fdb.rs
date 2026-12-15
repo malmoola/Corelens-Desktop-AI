@@ -16,12 +16,15 @@
 //! both ends are known, on two ports nothing else already cables, at a
 //! confidence below a neighbour protocol's. Where a cable is already drawn
 //! between the same two ports, the forwarding tables add their agreement
-//! to its evidence.
+//! to its evidence. A table's port is looked up among the device's own
+//! interfaces first, because a table abbreviates (`XGE1/0/49`) what a
+//! neighbour protocol writes in full.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identity::Identities;
-use crate::ifname::{canonical, key, mac};
+use crate::ifname::{key, mac};
+use crate::links::Ports;
 use crate::model::*;
 
 /// Ports whose MACs are not a cable's far side.
@@ -60,6 +63,7 @@ pub fn fdb_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
         }
     }
     let owner_of = |m: &str| owner.get(m).cloned().flatten();
+    let ports = Ports::of(devices, ids);
     // node → port key → what it learned there.
     let mut table: BTreeMap<String, BTreeMap<String, Port>> = BTreeMap::new();
     for d in devices {
@@ -67,10 +71,14 @@ pub fn fdb_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
             continue;
         };
         for r in d.rows("mac_table") {
-            let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.get("interface")) else {
+            let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.first("interface")) else {
                 continue;
             };
-            let port = port.split([',', ' ']).next().unwrap_or(port);
+            if not_a_port(&port) {
+                continue;
+            }
+            let port = ports.spelled(&sw, &port);
+            let port = port.as_str();
             let t = r.get("type").unwrap_or("").to_ascii_lowercase();
             if not_a_port(port)
                 || owner_of(&m).as_deref() == Some(sw.as_str())
@@ -84,7 +92,7 @@ pub fn fdb_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
                 .entry(key(port))
                 .or_default();
             if p.name.is_empty() {
-                p.name = canonical(port);
+                p.name = port.to_string();
             }
             p.macs
                 .entry(m)

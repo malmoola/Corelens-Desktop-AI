@@ -1,0 +1,1283 @@
+//! A small office: a firewall whose replies carry no MAC of its own, a
+//! switch that names its ports `Port N` and hears each neighbour in two
+//! replies, access points on the firewall's controller, a second switch
+//! that speaks CDP. Rows are what `collection_db::read_table` returns.
+//! Invented names, documentation addresses and locally administered MACs
+//! only.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use corelens_topology::*;
+
+fn row(command: &str, cols: &[(&str, &str)]) -> Row {
+    Row {
+        command: command.into(),
+        columns: cols
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    }
+}
+
+fn device(id: &str, host: &str, os: &str, role: &str, tables: Vec<(&str, Vec<Row>)>) -> DeviceIn {
+    let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (name, rows) in tables {
+        t.entry(name.to_string()).or_default().extend(rows);
+    }
+    DeviceIn {
+        device_id: id.into(),
+        host: host.into(),
+        os: Some(os.into()),
+        role: Some(role.into()),
+        prompt: String::new(),
+        version_text: String::new(),
+        tables: t,
+    }
+}
+
+/// A firewall whose replies carry no MAC of its own unless `base_mac` gives one.
+fn firewall(base_mac: Option<&str>, extra: Vec<(&'static str, Vec<Row>)>) -> DeviceIn {
+    let mut dev = vec![
+        ("hostname", "FW-A"),
+        ("model", "FortiGate-40F"),
+        ("serial", "FAKEFW000001"),
+    ];
+    if let Some(m) = base_mac {
+        dev.push(("base_mac", m));
+    }
+    let mut tables = vec![
+        ("device", vec![row("get_system_status", &dev)]),
+        (
+            "interface",
+            ["lan", "lan2", "wan1", "wan2"]
+                .iter()
+                .map(|n| row("get_system_interface", &[("name", n)]))
+                .collect(),
+        ),
+        (
+            "ip_address",
+            vec![row(
+                "get_system_interface",
+                &[
+                    ("interface", "lan"),
+                    ("ip", "192.0.2.1"),
+                    ("prefixlen", "24"),
+                ],
+            )],
+        ),
+    ];
+    tables.extend(extra);
+    device("fw", "192.0.2.1", "fortios", "firewall", tables)
+}
+
+/// A switch that names its ports `Port N`.
+fn switch(neighbors: Vec<Row>, extra: Vec<(&'static str, Vec<Row>)>) -> DeviceIn {
+    let mut tables = vec![
+        (
+            "device",
+            vec![row(
+                "mca_dump",
+                &[
+                    ("hostname", "SW-B"),
+                    ("base_mac", "02:00:00:00:b0:a8"),
+                    ("model", "USW-16-PoE"),
+                ],
+            )],
+        ),
+        (
+            "interface",
+            (1..=8)
+                .map(|i| row("mca_dump", &[("name", &format!("Port {i}"))]))
+                .collect(),
+        ),
+        (
+            "ip_address",
+            vec![row(
+                "mca_dump",
+                &[
+                    ("interface", "eth0"),
+                    ("ip", "192.0.2.112"),
+                    ("prefixlen", "24"),
+                ],
+            )],
+        ),
+        ("neighbor", neighbors),
+    ];
+    tables.extend(extra);
+    device("sw", "192.0.2.112", "unifi", "switch", tables)
+}
+
+/// A switch that speaks CDP and LLDP; its eighth port is described as an
+/// access point's uplink.
+fn catalyst(extra: Vec<(&'static str, Vec<Row>)>) -> DeviceIn {
+    let mut tables = vec![
+        (
+            "device",
+            vec![row(
+                "show_version",
+                &[
+                    ("hostname", "SW-C"),
+                    ("serial", "FAKE0000C01"),
+                    ("base_mac", "0200.0000.c780"),
+                ],
+            )],
+        ),
+        (
+            "interface",
+            (1..=9)
+                .map(|i| {
+                    row(
+                        "show_interfaces",
+                        &[
+                            ("name", &format!("GigabitEthernet0/{i}")),
+                            ("descr", if i == 8 { "AP-desk-uplink" } else { "" }),
+                        ],
+                    )
+                })
+                .collect(),
+        ),
+    ];
+    tables.extend(extra);
+    device("c1", "192.0.2.7", "cisco_ios", "switch", tables)
+}
+
+/// The firewall as the switch hears it on `Port 8`: one reply with its
+/// chassis and port, the next with its chassis, port and name.
+fn heard_fw() -> Vec<Row> {
+    vec![
+        row(
+            "mca_dump",
+            &[
+                ("local_if", "Port 8"),
+                ("proto", "lldp"),
+                ("rem_chassis_id", "02:00:00:00:a0:48"),
+                ("rem_port_id", "lan2"),
+            ],
+        ),
+        row(
+            "swctrl_lldp_show",
+            &[
+                ("local_if", "Port 8"),
+                ("proto", "lldp"),
+                ("rem_chassis_id", "02:00:00:00:a0:48"),
+                ("rem_port_id", "lan2"),
+                ("rem_sysname", "FW-A.example.net"),
+            ],
+        ),
+    ]
+}
+
+/// An access point as the switch's first reply gives it: chassis, port and
+/// address, no name.
+fn heard_ap_by_address() -> Row {
+    row(
+        "mca_dump",
+        &[
+            ("local_if", "Port 2"),
+            ("proto", "lldp"),
+            ("rem_chassis_id", "02:00:00:00:c0:a2"),
+            ("rem_port_id", "02:00:00:00:c0:a0"),
+            ("rem_port_descr", "eth1"),
+            ("rem_mgmt_ip", "192.0.2.21"),
+        ],
+    )
+}
+
+/// The same access point as the switch's second reply gives it: chassis,
+/// port and name, no address.
+fn heard_ap_by_name() -> Row {
+    row(
+        "swctrl_lldp_show",
+        &[
+            ("local_if", "Port 2"),
+            ("proto", "lldp"),
+            ("rem_chassis_id", "02:00:00:00:c0:a2"),
+            ("rem_port_id", "02:00:00:00:c0:a0"),
+            ("rem_sysname", "AP-NORTH"),
+        ],
+    )
+}
+
+fn learned(port: &str, mac: &str) -> Row {
+    row(
+        "swctrl_mac_show",
+        &[
+            ("interface", port),
+            ("mac", mac),
+            ("type", "dynamic"),
+            ("vlan", "1"),
+        ],
+    )
+}
+
+fn node<'a>(g: &'a Graph, name: &str) -> &'a Node {
+    g.nodes.iter().find(|n| n.name == name).unwrap_or_else(|| {
+        panic!(
+            "no node {name}: {:?}",
+            g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+        )
+    })
+}
+
+fn link<'a>(g: &'a Graph, a: &str, b: &str) -> Option<&'a Link> {
+    let (a, b) = (&node(g, a).id, &node(g, b).id);
+    g.links
+        .iter()
+        .find(|l| (&l.a.node == a && &l.b.node == b) || (&l.a.node == b && &l.b.node == a))
+}
+
+/// The port of `of` on its cable to `other`.
+fn port_towards(g: &Graph, of: &str, other: &str) -> Option<String> {
+    let l = link(g, of, other)?;
+    if l.a.node == node(g, of).id {
+        l.a.port.clone()
+    } else {
+        l.b.port.clone()
+    }
+}
+
+/// What a graph says, in an order that does not depend on the order its
+/// devices and rows arrived in.
+fn shape(g: &Graph) -> String {
+    let mut nodes: Vec<String> = g
+        .nodes
+        .iter()
+        .map(|n| {
+            format!(
+                "{} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                n.id, n.name, n.kind, n.role, n.model, n.version, n.macs, n.mgmt_ip, n.capabilities
+            )
+        })
+        .collect();
+    nodes.sort();
+    let mut links: Vec<String> = g
+        .links
+        .iter()
+        .map(|l| {
+            let mut ends = [
+                format!("{} {:?}", l.a.node, l.a.port),
+                format!("{} {:?}", l.b.node, l.b.port),
+            ];
+            ends.sort();
+            format!("{} <-> {} {:?}", ends[0], ends[1], l.kind)
+        })
+        .collect();
+    links.sort();
+    let mut hosts: Vec<String> = g
+        .endpoints
+        .iter()
+        .map(|e| format!("{} {} {} {:?}", e.switch, e.port, e.mac, e.ip))
+        .collect();
+    hosts.sort();
+    let mut unplaced: Vec<String> = g.unplaced.iter().map(|u| u.mac.clone()).collect();
+    unplaced.sort();
+    let mut findings: Vec<String> = g.findings.iter().map(|f| f.kind.clone()).collect();
+    findings.sort();
+    format!("{nodes:#?}\n{links:#?}\n{hosts:#?}\n{unplaced:#?}\n{findings:#?}")
+}
+
+/// Every order of the devices given, built, and the graphs compared: the
+/// first graph, after checking the others say the same.
+fn build_in_every_order(devices: Vec<DeviceIn>) -> Graph {
+    let first = build(&devices);
+    let mut turned = devices.clone();
+    for _ in 1..devices.len() {
+        turned.rotate_left(1);
+        assert_eq!(
+            shape(&first),
+            shape(&build(&turned)),
+            "the graph depends on the order of the devices"
+        );
+    }
+    let mut reversed = devices;
+    reversed.reverse();
+    assert_eq!(
+        shape(&first),
+        shape(&build(&reversed)),
+        "the graph depends on the order of the devices"
+    );
+    first
+}
+
+/// One reply gives the neighbour's chassis and no name, the next its
+/// chassis and its name, and the name is a collected device's: the
+/// neighbour is that device whichever reply and whichever device comes
+/// first, not a node of its own named by the MAC.
+#[test]
+fn a_neighbour_heard_in_two_replies_is_the_collected_device_it_names() {
+    let mut reversed = heard_fw();
+    reversed.reverse();
+    let mut shapes = BTreeSet::new();
+    for rows in [heard_fw(), reversed] {
+        let g = build_in_every_order(vec![firewall(None, vec![]), switch(rows, vec![])]);
+        assert!(
+            !g.nodes.iter().any(|n| n.kind == NodeKind::Neighbor),
+            "{:?}",
+            g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+        );
+        assert_eq!(g.links.len(), 1, "{:#?}", g.links);
+        assert_eq!(port_towards(&g, "SW-B", "FW-A").as_deref(), Some("Port 8"));
+        assert_eq!(port_towards(&g, "FW-A", "SW-B").as_deref(), Some("lan2"));
+        assert!(
+            !g.findings
+                .iter()
+                .any(|f| f.kind == "neighbors_not_collected"),
+            "{:#?}",
+            g.findings
+        );
+        shapes.insert(shape(&g));
+    }
+    assert_eq!(
+        shapes.len(),
+        1,
+        "the graph depends on the order of the rows"
+    );
+}
+
+/// A neighbour first heard by its chassis and address is one node under
+/// the name a later reply, another device's CDP or its controller gives
+/// it, whichever comes first.
+#[test]
+fn a_neighbour_known_by_its_address_takes_the_name_another_row_gives() {
+    // The same device's other reply.
+    let mut shapes = BTreeSet::new();
+    for rows in [
+        vec![heard_ap_by_address(), heard_ap_by_name()],
+        vec![heard_ap_by_name(), heard_ap_by_address()],
+    ] {
+        let g = build(&[switch(rows, vec![])]);
+        let ap = node(&g, "AP-NORTH");
+        assert_eq!(ap.mgmt_ip.as_deref(), Some("192.0.2.21"));
+        assert!(ap.macs.contains("02000000c0a2"), "{:?}", ap.macs);
+        assert_eq!(
+            g.nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Neighbor)
+                .count(),
+            1
+        );
+        assert_eq!(
+            port_towards(&g, "SW-B", "AP-NORTH").as_deref(),
+            Some("Port 2")
+        );
+        shapes.insert(shape(&g));
+    }
+    assert_eq!(
+        shapes.len(),
+        1,
+        "the graph depends on the order of the rows"
+    );
+
+    // Another device's CDP, which gives the name and the address and no chassis.
+    let cdp = catalyst(vec![(
+        "neighbor",
+        vec![row(
+            "show_cdp_neighbors_detail",
+            &[
+                ("local_if", "GigabitEthernet0/3"),
+                ("proto", "cdp"),
+                ("rem_sysname", "AP-NORTH"),
+                ("rem_mgmt_ip", "192.0.2.21"),
+                ("rem_platform", "FortiAP-231G"),
+                ("rem_caps", "Switch Host"),
+                ("rem_port_id", "eth2"),
+            ],
+        )],
+    )]);
+    let g = build_in_every_order(vec![switch(vec![heard_ap_by_address()], vec![]), cdp]);
+    let ap = node(&g, "AP-NORTH");
+    assert!(ap.macs.contains("02000000c0a2"), "{:?}", ap.macs);
+    assert_eq!(ap.model.as_deref(), Some("FortiAP-231G"));
+    assert!(link(&g, "SW-B", "AP-NORTH").is_some());
+    assert!(link(&g, "SW-C", "AP-NORTH").is_some());
+    assert_eq!(
+        g.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Neighbor)
+            .count(),
+        1,
+        "{:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+
+    // Its controller's list.
+    let controller = firewall(
+        None,
+        vec![(
+            "ap",
+            vec![row(
+                "get_wireless_controller_wtp_status",
+                &[
+                    ("ap_name", "AP-NORTH"),
+                    ("ap_ip", "192.0.2.21"),
+                    ("ap_mac", "02:00:00:00:c0:a0"),
+                ],
+            )],
+        )],
+    );
+    let g = build_in_every_order(vec![
+        switch(vec![heard_ap_by_address()], vec![]),
+        controller,
+    ]);
+    let ap = node(&g, "AP-NORTH");
+    assert_eq!(ap.role.as_deref(), Some("ap"));
+    assert!(link(&g, "SW-B", "AP-NORTH").is_some());
+    assert_eq!(
+        g.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Neighbor)
+            .count(),
+        1,
+        "{:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+}
+
+/// What rows disagree on is lent to no row: a chassis two rows name
+/// differently stays one node, a name two chassis carry gives a collected
+/// device neither chassis, and a name another row lends is still refused
+/// by a device whose own chassis is another.
+#[test]
+fn rows_that_disagree_lend_nothing() {
+    let two_names = vec![
+        heard_ap_by_address(),
+        heard_ap_by_name(),
+        row(
+            "swctrl_lldp_show",
+            &[
+                ("local_if", "Port 3"),
+                ("proto", "lldp"),
+                ("rem_chassis_id", "02:00:00:00:c0:a2"),
+                ("rem_sysname", "AP-SOUTH"),
+            ],
+        ),
+    ];
+    let g = build(&[switch(two_names, vec![])]);
+    assert_eq!(
+        g.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Neighbor)
+            .count(),
+        1,
+        "{:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+
+    let two_chassis = |first: &str, second: &str| {
+        vec![
+            row(
+                "swctrl_lldp_show",
+                &[
+                    ("local_if", "Port 7"),
+                    ("proto", "lldp"),
+                    ("rem_chassis_id", first),
+                    ("rem_sysname", "FW-A"),
+                ],
+            ),
+            row(
+                "swctrl_lldp_show",
+                &[
+                    ("local_if", "Port 8"),
+                    ("proto", "lldp"),
+                    ("rem_chassis_id", second),
+                    ("rem_sysname", "FW-A"),
+                ],
+            ),
+        ]
+    };
+    for rows in [
+        two_chassis("02:00:00:00:a0:48", "02:00:00:00:a9:99"),
+        two_chassis("02:00:00:00:a9:99", "02:00:00:00:a0:48"),
+    ] {
+        let g = build_in_every_order(vec![firewall(None, vec![]), switch(rows, vec![])]);
+        assert!(
+            node(&g, "FW-A").macs.is_empty(),
+            "{:?}",
+            node(&g, "FW-A").macs
+        );
+    }
+
+    // The firewall's own chassis is known and is another: the neighbour
+    // that carries its name is another box, in the reply that names it and
+    // in the reply that does not.
+    let g = build_in_every_order(vec![
+        firewall(Some("02:00:00:00:a0:01"), vec![]),
+        switch(heard_fw(), vec![]),
+    ]);
+    let named: Vec<&Node> = g
+        .nodes
+        .iter()
+        .filter(|n| identity::name_key(&n.name) == "fw-a")
+        .collect();
+    assert_eq!(named.len(), 2, "{:?}", g.nodes);
+    let stub = named
+        .iter()
+        .find(|n| n.kind == NodeKind::Neighbor)
+        .expect("the neighbour is a node of its own");
+    assert!(stub.macs.contains("02000000a048"));
+    assert_eq!(g.links.len(), 1);
+    assert!(g
+        .links
+        .iter()
+        .all(|l| l.a.node == stub.id || l.b.node == stub.id));
+}
+
+/// `Port 3` is one port: what is learned there is on `Port 3`, a port that
+/// leads to a collected device places nothing on the switch, and no crowd
+/// is found on a port called `Port`.
+#[test]
+fn a_port_name_with_a_space_is_one_port() {
+    let g = build(&[
+        firewall(Some("02:00:00:00:a0:48"), vec![]),
+        switch(
+            heard_fw(),
+            vec![(
+                "mac_table",
+                vec![
+                    learned("Port 3", "02:00:00:00:e0:03"),
+                    learned("Port 5", "02:00:00:00:e0:05"),
+                    learned("Port 6", "02:00:00:00:e0:06"),
+                    learned("Port 8", "02:00:00:00:e0:08"),
+                ],
+            )],
+        ),
+    ]);
+    let sw = &node(&g, "SW-B").id;
+    let mut on: Vec<(&str, &str)> = g
+        .endpoints
+        .iter()
+        .filter(|e| &e.switch == sw)
+        .map(|e| (e.port.as_str(), e.mac.as_str()))
+        .collect();
+    on.sort();
+    assert_eq!(
+        on,
+        vec![
+            ("Port 3", "02000000e003"),
+            ("Port 5", "02000000e005"),
+            ("Port 6", "02000000e006")
+        ]
+    );
+    assert!(
+        !g.nodes.iter().any(|n| n.kind == NodeKind::UnknownSwitch),
+        "{:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+}
+
+/// Two switches that speak no neighbour protocol and name their ports
+/// `Port N`: the cable their forwarding tables give is between the ports
+/// that learned each other, not between two ports called `Port`.
+#[test]
+fn forwarding_tables_cable_ports_whose_names_have_a_space() {
+    let other = device(
+        "sw2",
+        "192.0.2.113",
+        "unifi",
+        "switch",
+        vec![
+            (
+                "device",
+                vec![row(
+                    "mca_dump",
+                    &[("hostname", "SW-D"), ("base_mac", "02:00:00:00:d0:a8")],
+                )],
+            ),
+            (
+                "interface",
+                (1..=8)
+                    .map(|i| row("mca_dump", &[("name", &format!("Port {i}"))]))
+                    .collect(),
+            ),
+            (
+                "mac_table",
+                vec![
+                    learned("Port 2", "02:00:00:00:b0:a8"),
+                    learned("Port 5", "02:00:00:00:e0:15"),
+                ],
+            ),
+        ],
+    );
+    let g = build_in_every_order(vec![
+        switch(
+            vec![],
+            vec![(
+                "mac_table",
+                vec![
+                    learned("Port 1", "02:00:00:00:d0:a8"),
+                    learned("Port 1", "02:00:00:00:e0:15"),
+                    learned("Port 4", "02:00:00:00:e0:14"),
+                ],
+            )],
+        ),
+        other,
+    ]);
+    assert_eq!(port_towards(&g, "SW-B", "SW-D").as_deref(), Some("Port 1"));
+    assert_eq!(port_towards(&g, "SW-D", "SW-B").as_deref(), Some("Port 2"));
+}
+
+/// Two switches whose replies carry no MAC of their own take the chassis
+/// each hears of the other, and their forwarding tables then name the
+/// cable too, by the short form of the ports LLDP wrote in full: the
+/// tables agree with the cable LLDP drew, and draw no second one.
+#[test]
+fn a_forwarding_table_s_short_port_name_is_the_port_a_neighbour_named() {
+    let comware = |id: &str,
+                   name: &str,
+                   host: &str,
+                   port: &str,
+                   short: &str,
+                   far: (&str, &str, &str, &str)| {
+        let (far_name, far_chassis, far_host, far_port) = far;
+        device(
+            id,
+            host,
+            "hpe_comware",
+            "switch",
+            vec![
+                (
+                    "device",
+                    vec![row("display_device_manuinfo", &[("hostname", name)])],
+                ),
+                (
+                    "interface",
+                    vec![
+                        row("display_interface_brief", &[("name", port)]),
+                        row(
+                            "display_interface_brief",
+                            &[("name", "GigabitEthernet1/0/1")],
+                        ),
+                    ],
+                ),
+                (
+                    "neighbor",
+                    vec![row(
+                        "display_lldp_neighbor_information_verbose",
+                        &[
+                            ("proto", "lldp"),
+                            ("local_if", port),
+                            ("rem_chassis_id", far_chassis),
+                            ("rem_mgmt_ip", far_host),
+                            ("rem_port_id", far_port),
+                            ("rem_sysname", far_name),
+                        ],
+                    )],
+                ),
+                (
+                    "mac_table",
+                    vec![row(
+                        "display_mac_address",
+                        &[
+                            ("interface", short),
+                            ("mac", far_chassis),
+                            ("type", "Learned"),
+                            ("vlan", "99"),
+                        ],
+                    )],
+                ),
+            ],
+        )
+    };
+    let g = build_in_every_order(vec![
+        comware(
+            "core",
+            "CW-CORE",
+            "192.0.2.31",
+            "Ten-GigabitEthernet1/0/1",
+            "XGE1/0/1",
+            (
+                "CW-ACC",
+                "0200-0000-ac02",
+                "192.0.2.32",
+                "Ten-GigabitEthernet1/0/49",
+            ),
+        ),
+        comware(
+            "acc",
+            "CW-ACC",
+            "192.0.2.32",
+            "Ten-GigabitEthernet1/0/49",
+            "XGE1/0/49",
+            (
+                "CW-CORE",
+                "0200-0000-c001",
+                "192.0.2.31",
+                "Ten-GigabitEthernet1/0/1",
+            ),
+        ),
+    ]);
+    assert!(node(&g, "CW-CORE").macs.contains("02000000c001"));
+    assert!(node(&g, "CW-ACC").macs.contains("02000000ac02"));
+    assert_eq!(g.links.len(), 1, "{:#?}", g.links);
+    assert_eq!(g.links[0].kind, LinkKind::Lldp);
+    assert!(
+        g.links[0]
+            .evidence
+            .iter()
+            .any(|e| e.note.starts_with("Forwarding tables")),
+        "{:#?}",
+        g.links[0].evidence
+    );
+    assert!(g.endpoints.is_empty(), "{:?}", g.endpoints);
+}
+
+/// A firewall whose own replies carry no MAC is known by the chassis its
+/// neighbour hears under its name: its MAC in the neighbour's forwarding
+/// table is the firewall, not a host.
+#[test]
+fn a_device_with_no_mac_of_its_own_takes_the_chassis_its_neighbour_hears() {
+    let g = build_in_every_order(vec![
+        firewall(None, vec![]),
+        switch(
+            vec![heard_fw().remove(1)],
+            vec![("mac_table", vec![learned("Port 8", "02:00:00:00:a0:48")])],
+        ),
+    ]);
+    assert!(
+        node(&g, "FW-A").macs.contains("02000000a048"),
+        "{:?}",
+        node(&g, "FW-A").macs
+    );
+    assert!(g.endpoints.is_empty(), "{:?}", g.endpoints);
+    assert!(g.unplaced.is_empty(), "{:?}", g.unplaced);
+}
+
+/// An access point that tells CDP it is a `Switch Host` carries the network
+/// on: what the switch learns on its port is behind the access point.
+#[test]
+fn what_is_learned_towards_an_access_point_is_behind_it() {
+    let g = build(&[catalyst(vec![
+        (
+            "neighbor",
+            vec![row(
+                "show_cdp_neighbors_detail",
+                &[
+                    ("local_if", "GigabitEthernet0/8"),
+                    ("proto", "cdp"),
+                    ("rem_sysname", "AP-SOUTH"),
+                    ("rem_mgmt_ip", "192.0.2.53"),
+                    ("rem_platform", "FortiAP-231G"),
+                    ("rem_caps", "Switch Host"),
+                    ("rem_port_id", "eth1"),
+                ],
+            )],
+        ),
+        (
+            "mac_table",
+            vec![row(
+                "show_mac_address_table",
+                &[
+                    ("interface", "Gi0/8"),
+                    ("mac", "0200.0000.e801"),
+                    ("type", "DYNAMIC"),
+                    ("vlan", "210"),
+                ],
+            )],
+        ),
+    ])]);
+    let e = g
+        .endpoints
+        .iter()
+        .find(|e| e.mac == "02000000e801")
+        .expect("placed");
+    assert_eq!(e.switch, node(&g, "AP-SOUTH").id);
+}
+
+/// A neighbour's system description is a model and a version, not a model.
+#[test]
+fn a_placeholder_s_model_is_not_its_system_description() {
+    let g = build(&[catalyst(vec![(
+        "neighbor",
+        vec![
+            row(
+                "show_lldp_neighbors_detail",
+                &[
+                    ("local_if", "Gi0/9"),
+                    ("proto", "lldp"),
+                    ("rem_sysname", "FSW-D"),
+                    ("rem_chassis_id", "0200.0000.d04b"),
+                    (
+                        "rem_platform",
+                        "FortiSwitch-124F v7.4.3,build0830,240305 (GA)",
+                    ),
+                    ("rem_caps", "B,R"),
+                    ("rem_port_id", "port8"),
+                ],
+            ),
+            row(
+                "show_lldp_neighbors_detail",
+                &[
+                    ("local_if", "Gi0/2"),
+                    ("proto", "lldp"),
+                    ("rem_sysname", "SW-E"),
+                    ("rem_chassis_id", "0200.0000.e080"),
+                    (
+                        "rem_platform",
+                        "Cisco IOS Software, C3560CX Software (C3560CX-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)",
+                    ),
+                    ("rem_caps", "B"),
+                    ("rem_port_id", "Gi0/1"),
+                ],
+            ),
+            row(
+                "show_cdp_neighbors_detail",
+                &[
+                    ("local_if", "Gi0/4"),
+                    ("proto", "cdp"),
+                    ("rem_sysname", "SW-F"),
+                    ("rem_mgmt_ip", "192.0.2.9"),
+                    ("rem_platform", "cisco WS-C2960X-24TS-L"),
+                    ("rem_port_id", "GigabitEthernet1/0/1"),
+                ],
+            ),
+        ],
+    )])]);
+    let n = node(&g, "FSW-D");
+    assert_eq!(n.model.as_deref(), Some("FortiSwitch-124F"));
+    assert_eq!(n.version.as_deref(), Some("v7.4.3,build0830,240305 (GA)"));
+    let n = node(&g, "SW-E");
+    assert_eq!(n.version.as_deref(), Some("15.2(7)E4"));
+    assert_eq!(
+        n.model.as_deref(),
+        Some("Cisco IOS Software, C3560CX Software (C3560CX-UNIVERSALK9-M)")
+    );
+    // A platform that is a model already is left as it is.
+    let n = node(&g, "SW-F");
+    assert_eq!(n.model.as_deref(), Some("cisco WS-C2960X-24TS-L"));
+    assert_eq!(n.version, None);
+    // The review screen is handed the model and the version apart.
+    let v = crawl_view::view(&g);
+    let shown = v
+        .not_visited
+        .iter()
+        .find(|n| n.device_id == "FSW-D")
+        .expect("listed");
+    assert_eq!(shown.platform.as_deref(), Some("FortiSwitch-124F"));
+    assert_eq!(
+        shown.version.as_deref(),
+        Some("v7.4.3,build0830,240305 (GA)")
+    );
+}
+
+/// A host that sends LLDP with a word for its chassis and its MAC for its
+/// port is known by that MAC: it takes its address from ARP and is not
+/// listed as an endpoint behind itself. Heard on two ports under one
+/// word, it is still one node.
+#[test]
+fn a_host_that_names_its_port_by_its_mac_is_known_by_it() {
+    let heard = |local: &str, port_mac: &str| {
+        row(
+            "show_lldp_neighbors_detail",
+            &[
+                ("local_if", local),
+                ("proto", "lldp"),
+                ("rem_chassis_id", "DESK-7"),
+                ("rem_port_id", port_mac),
+            ],
+        )
+    };
+    let learned_on = |port: &str, mac: &str| {
+        row(
+            "show_mac_address_table",
+            &[
+                ("interface", port),
+                ("mac", mac),
+                ("type", "DYNAMIC"),
+                ("vlan", "1"),
+            ],
+        )
+    };
+    let mut shapes = BTreeSet::new();
+    for neighbors in [
+        vec![
+            heard("Gi0/7", "0200.0000.d0ae"),
+            heard("Gi0/6", "0200.0000.d0af"),
+        ],
+        vec![
+            heard("Gi0/6", "0200.0000.d0af"),
+            heard("Gi0/7", "0200.0000.d0ae"),
+        ],
+    ] {
+        let g = build(&[catalyst(vec![
+            ("neighbor", neighbors),
+            (
+                "mac_table",
+                vec![
+                    learned_on("Gi0/7", "0200.0000.d0ae"),
+                    learned_on("Gi0/6", "0200.0000.d0af"),
+                ],
+            ),
+            (
+                "arp",
+                vec![row(
+                    "show_ip_arp",
+                    &[
+                        ("ip", "192.0.2.129"),
+                        ("mac", "0200.0000.d0ae"),
+                        ("interface", "Vlan1"),
+                    ],
+                )],
+            ),
+        ])]);
+        assert_eq!(
+            g.nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Neighbor)
+                .count(),
+            1,
+            "{:?}",
+            g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+        );
+        let n = node(&g, "DESK-7");
+        assert!(
+            n.macs.contains("02000000d0ae") && n.macs.contains("02000000d0af"),
+            "{:?}",
+            n.macs
+        );
+        assert_eq!(n.mgmt_ip.as_deref(), Some("192.0.2.129"));
+        assert_eq!(g.links.len(), 2, "{:#?}", g.links);
+        assert!(g.endpoints.is_empty(), "{:?}", g.endpoints);
+        assert!(g.unplaced.is_empty(), "{:?}", g.unplaced);
+        shapes.insert(shape(&g));
+    }
+    assert_eq!(
+        shapes.len(),
+        1,
+        "the graph depends on the order of the rows"
+    );
+}
+
+/// A MAC a switch learns only on its port towards a collected firewall, and
+/// that the firewall's ARP table holds, is on the firewall's interface; one
+/// the firewall does not know stays unplaced.
+#[test]
+fn a_host_learned_only_towards_the_firewall_is_on_the_firewall_s_interface() {
+    let fw = firewall(
+        Some("02:00:00:00:a0:48"),
+        vec![(
+            "arp",
+            vec![row(
+                "get_system_arp",
+                &[
+                    ("ip", "192.0.2.50"),
+                    ("mac", "02:00:00:00:e0:50"),
+                    ("interface", "lan"),
+                ],
+            )],
+        )],
+    );
+    let g = build_in_every_order(vec![
+        fw,
+        switch(
+            heard_fw(),
+            vec![(
+                "mac_table",
+                vec![
+                    learned("Port 8", "02:00:00:00:e0:50"),
+                    learned("Port 8", "02:00:00:00:e0:51"),
+                ],
+            )],
+        ),
+    ]);
+    let e = g
+        .endpoints
+        .iter()
+        .find(|e| e.mac == "02000000e050")
+        .expect("placed");
+    assert_eq!(
+        (e.switch.as_str(), e.port.as_str(), e.ip.as_deref()),
+        (node(&g, "FW-A").id.as_str(), "lan", Some("192.0.2.50"))
+    );
+    assert_eq!(g.endpoints.len(), 1, "{:?}", g.endpoints);
+    assert_eq!(
+        g.unplaced
+            .iter()
+            .map(|u| u.mac.as_str())
+            .collect::<Vec<_>>(),
+        vec!["02000000e051"]
+    );
+}
+
+/// A firewall's ARP table holds its gateways as well as its hosts: a
+/// virtual router's MAC and the next hop of one of its routes are the way
+/// out, not hosts behind it.
+#[test]
+fn a_gateway_in_an_arp_table_is_no_host() {
+    let arp = |ip: &str, mac: &str, iface: &str| {
+        row(
+            "get_system_arp",
+            &[("ip", ip), ("mac", mac), ("interface", iface)],
+        )
+    };
+    let fw = firewall(
+        None,
+        vec![
+            (
+                "arp",
+                vec![
+                    arp("198.51.100.1", "00:00:5e:00:01:6b", "wan2"),
+                    arp("203.0.113.1", "02:00:00:00:99:01", "wan1"),
+                    arp("192.0.2.60", "02:00:00:00:e0:60", "lan"),
+                ],
+            ),
+            (
+                "route",
+                vec![row(
+                    "get_router_info_routing_table_all",
+                    &[
+                        ("prefix", "0.0.0.0/0"),
+                        ("next_hop", "203.0.113.1"),
+                        ("interface", "wan1"),
+                        ("proto", "S"),
+                    ],
+                )],
+            ),
+        ],
+    );
+    let g = build(&[fw]);
+    assert_eq!(
+        g.endpoints
+            .iter()
+            .map(|e| (e.port.as_str(), e.mac.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("lan", "02000000e060")],
+        "{:?}",
+        g.endpoints
+    );
+}
+
+/// The view says which way is out, as a crawl does: the next hop of the
+/// default route of the global table, the preferred one of several.
+#[test]
+fn the_view_carries_the_default_route_s_next_hop() {
+    let route = |cols: &[(&str, &str)]| row("get_router_info_routing_table_all", cols);
+    let fw = firewall(
+        None,
+        vec![(
+            "route",
+            vec![
+                route(&[
+                    ("vrf", "BLUE"),
+                    ("prefix", "0.0.0.0/0"),
+                    ("next_hop", "192.0.2.99"),
+                    ("proto", "S"),
+                    ("ad", "1"),
+                ]),
+                route(&[
+                    ("prefix", "0.0.0.0/0"),
+                    ("next_hop", "198.51.100.1"),
+                    ("interface", "wan2"),
+                    ("proto", "S"),
+                    ("ad", "10"),
+                ]),
+                route(&[
+                    ("prefix", "0.0.0.0/0"),
+                    ("next_hop", "203.0.113.1, 203.0.113.2"),
+                    ("interface", "wan1"),
+                    ("proto", "S"),
+                    ("ad", "5"),
+                ]),
+                route(&[
+                    ("prefix", "192.0.2.0/24"),
+                    ("interface", "lan"),
+                    ("proto", "C"),
+                ]),
+            ],
+        )],
+    );
+    let v = crawl_view::view(&build(&[fw, switch(vec![], vec![])]));
+    let of = |name: &str| {
+        v.devices
+            .iter()
+            .find(|d| d.hostname == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+            .default_next_hop
+            .clone()
+    };
+    assert_eq!(of("FW-A").as_deref(), Some("203.0.113.1"));
+    assert_eq!(of("SW-B"), None);
+}
+
+/// The switch port a controller's access point reports is looked up among
+/// that switch's own ports: by the port ID where the access point gives a
+/// usable one, by the description as a name, then as the description some
+/// port carries.
+#[test]
+fn an_access_point_s_switch_port_is_one_of_the_switch_s_ports() {
+    let controller = |sw: &str, chassis: &str, port: &[(&str, &str)]| {
+        let mut cols = vec![
+            ("ap_name", "AP-SOUTH"),
+            ("ap_ip", "192.0.2.53"),
+            ("ap_mac", "02:00:00:00:c5:a0"),
+            ("local_port", "eth1"),
+            ("nbr_switch", sw),
+            ("nbr_chassis", chassis),
+        ];
+        cols.extend_from_slice(port);
+        firewall(
+            None,
+            vec![("ap", vec![row("get_wireless_controller_wtp_status", &cols)])],
+        )
+    };
+    let on_catalyst = |port: &[(&str, &str)]| {
+        let g = build_in_every_order(vec![
+            controller("SW-C.example.net", "02:00:00:00:c7:80", port),
+            catalyst(vec![]),
+        ]);
+        port_towards(&g, "SW-C", "AP-SOUTH")
+    };
+    // The port ID is the port's name; the description is free text.
+    assert_eq!(
+        on_catalyst(&[("nbr_port_id", "Gi0/8"), ("nbr_port", "to the desk")]).as_deref(),
+        Some("GigabitEthernet0/8")
+    );
+    // No usable port ID: the description is a port's name,
+    assert_eq!(
+        on_catalyst(&[("nbr_port", "Gi0/8")]).as_deref(),
+        Some("GigabitEthernet0/8")
+    );
+    // or the description one port carries.
+    assert_eq!(
+        on_catalyst(&[("nbr_port", "AP-desk-uplink")]).as_deref(),
+        Some("GigabitEthernet0/8")
+    );
+    // A port ID that names no port of the switch gives way to the description.
+    assert_eq!(
+        on_catalyst(&[("nbr_port_id", "Port"), ("nbr_port", "AP-desk-uplink")]).as_deref(),
+        Some("GigabitEthernet0/8")
+    );
+    // A switch that sends the bare word as every port's ID and the port's
+    // name as its description.
+    let g = build_in_every_order(vec![
+        controller(
+            "SW-B",
+            "02:00:00:00:b0:a8",
+            &[("nbr_port_id", "Port"), ("nbr_port", "Port 3")],
+        ),
+        switch(vec![], vec![]),
+    ]);
+    assert_eq!(
+        port_towards(&g, "SW-B", "AP-SOUTH").as_deref(),
+        Some("Port 3")
+    );
+    // A switch nobody collected has no ports to look among: the port ID is
+    // its port, not the description.
+    let g = build(&[controller(
+        "SW-C.example.net",
+        "02:00:00:00:c7:80",
+        &[("nbr_port_id", "Gi0/8"), ("nbr_port", "AP-desk-uplink")],
+    )]);
+    let sw = g
+        .nodes
+        .iter()
+        .find(|n| identity::name_key(&n.name) == "sw-c")
+        .expect("the switch is drawn");
+    let l = g
+        .links
+        .iter()
+        .find(|l| l.a.node == sw.id || l.b.node == sw.id)
+        .expect("the cable is drawn");
+    let end = if l.a.node == sw.id { &l.a } else { &l.b };
+    assert_eq!(end.port.as_deref(), Some("GigabitEthernet0/8"));
+}
+
+/// What the findings say reads as the network is: a neighbour by its name
+/// with its address beside it, a MAC as it is written, and the table an
+/// address came from by what it is.
+#[test]
+fn findings_name_devices_and_tables_as_they_are() {
+    // The access point is heard by the switch with no name, and through
+    // it by the second switch's CDP, which names it.
+    let through = catalyst(vec![(
+        "neighbor",
+        vec![
+            row(
+                "show_lldp_neighbors_detail",
+                &[
+                    ("local_if", "Gi0/1"),
+                    ("proto", "lldp"),
+                    ("rem_sysname", "SW-B"),
+                    ("rem_chassis_id", "0200.0000.b0a8"),
+                    ("rem_mgmt_ip", "192.0.2.112"),
+                    ("rem_port_id", "Port"),
+                    ("rem_port_descr", "Port 4"),
+                ],
+            ),
+            row(
+                "show_cdp_neighbors_detail",
+                &[
+                    ("local_if", "GigabitEthernet0/1"),
+                    ("proto", "cdp"),
+                    ("rem_sysname", "AP-NORTH"),
+                    ("rem_mgmt_ip", "192.0.2.21"),
+                    ("rem_platform", "FortiAP-231G"),
+                    ("rem_caps", "Switch Host"),
+                    ("rem_port_id", "eth1"),
+                ],
+            ),
+        ],
+    )]);
+    // A switch that advertised no address, which the first switch's
+    // forwarding table lists with one: the one reply is both its MAC
+    // table and the addresses it knows.
+    let silent = row(
+        "swctrl_lldp_show",
+        &[
+            ("local_if", "Port 5"),
+            ("proto", "lldp"),
+            ("rem_chassis_id", "02:00:00:00:d0:4b"),
+            ("rem_port_id", "port8"),
+            ("rem_sysname", "FSW-D"),
+        ],
+    );
+    let listed = row(
+        "swctrl_mac_show",
+        &[
+            ("interface", "Port 5"),
+            ("ip", "192.0.2.203"),
+            ("mac", "02:00:00:00:d0:4b"),
+        ],
+    );
+    let g = build_in_every_order(vec![
+        switch(
+            vec![heard_ap_by_address(), silent],
+            vec![("mac_table", vec![listed.clone()]), ("arp", vec![listed])],
+        ),
+        through,
+    ]);
+    let heard_through = g
+        .findings
+        .iter()
+        .find(|f| f.kind == "cdp_through_switch")
+        .expect("reported");
+    assert!(
+        heard_through.note.contains("names AP-NORTH")
+            && heard_through.note.contains("AP-NORTH is heard through it"),
+        "{}",
+        heard_through.note
+    );
+    let not_collected = g
+        .findings
+        .iter()
+        .find(|f| f.kind == "neighbors_not_collected")
+        .expect("reported");
+    assert!(
+        not_collected.note.contains("AP-NORTH (192.0.2.21)")
+            && not_collected.note.contains("FSW-D (192.0.2.203)"),
+        "{}",
+        not_collected.note
+    );
+    let from = g
+        .arp_addresses
+        .get(&node(&g, "FSW-D").id)
+        .expect("its address came from a table");
+    assert!(
+        from.note.contains("the MAC table of SW-B")
+            && from.note.contains("02:00:00:00:d0:4b")
+            && !from.note.contains("ARP table"),
+        "{}",
+        from.note
+    );
+}

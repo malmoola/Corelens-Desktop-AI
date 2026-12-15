@@ -2,16 +2,51 @@
 //! APs, from the `ap` table. Each is a node — the same node a switch's
 //! CDP/LLDP already made of it, when one did — with its address, MAC and
 //! model. What an AP reports over its own LLDP about its wired port is a
-//! cable to that switch port. The controller's tunnel to an AP is control,
+//! cable to that switch port: the port ID where it is a usable name, else
+//! the port description, each looked up among the switch's own ports where
+//! the switch was collected. The controller's tunnel to an AP is control,
 //! not a wire, and is not drawn as a link.
 
 use std::collections::BTreeSet;
 
-use crate::identity::Identities;
-use crate::ifname::{canonical, mac};
+use crate::identity::{stand_in_name, Identities};
+use crate::ifname::{canonical, mac, port_id, PortId};
+use crate::links::Ports;
 use crate::model::*;
 
+/// The switch port an access point's own LLDP names. `nbr_port_id` is the
+/// neighbour's port ID where that can be a name (never a MAC, never the
+/// bare word a switch sends for every port); `nbr_port` is its port
+/// description, which is the port's name on some switches and free text on
+/// others. Among a collected switch's ports: the ID by name, the
+/// description by name, then the description as the one port that carries
+/// it. Where none of those is one of its ports, or the switch was not
+/// collected, a named ID is the port, then the description, then an ID
+/// that is a bare number (a port number on some switches, an interface
+/// index on others).
+fn switch_port(ports: &Ports, sw: &str, r: &Row) -> Option<String> {
+    let raw = r.get("nbr_port_id");
+    let (named, numbered) = match raw.map(port_id) {
+        Some(PortId::Name(n)) if !n.eq_ignore_ascii_case("port") => (raw, None),
+        Some(PortId::IfIndex(_)) => (None, raw),
+        _ => (None, None),
+    };
+    let descr = r.get("nbr_port");
+    if ports.known(sw) {
+        let found = named
+            .or(numbered)
+            .and_then(|p| ports.find(sw, p))
+            .or_else(|| descr.and_then(|p| ports.find(sw, p)))
+            .or_else(|| descr.and_then(|p| ports.described(sw, p)));
+        if found.is_some() {
+            return found;
+        }
+    }
+    named.or(descr).or(numbered).map(canonical)
+}
+
 pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
+    let ports = Ports::of(devices, ids);
     for d in devices {
         let Some(controller) = ids.of_device.get(&d.device_id).cloned() else {
             continue;
@@ -49,6 +84,10 @@ pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
             if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
                 if n.kind != NodeKind::Collected {
                     n.role = Some("ap".into());
+                    // Known until now by a MAC or an address only.
+                    if stand_in_name(&n.name) {
+                        ids.rename(n, name);
+                    }
                 }
                 if n.model.is_none() {
                     n.model = r.get("model").map(str::to_string);
@@ -94,7 +133,12 @@ pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
             if sw == id {
                 continue;
             }
-            let port = r.get("nbr_port").map(canonical);
+            if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == sw) {
+                if n.kind == NodeKind::Neighbor && stand_in_name(&n.name) {
+                    ids.rename(n, sw_name);
+                }
+            }
+            let port = switch_port(&ports, &sw, r);
             let already = graph
                 .links
                 .iter_mut()

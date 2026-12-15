@@ -143,13 +143,20 @@ pub fn unidirectional(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
     graph.findings.extend(found);
 }
 
-/// The neighbours CDP, LLDP or a controller named that were not collected.
+/// The neighbours CDP, LLDP or a controller named that were not collected,
+/// each with the address it is known at, which is where to collect it.
 pub fn not_collected(graph: &mut Graph) {
     let mut names: Vec<(String, String)> = graph
         .nodes
         .iter()
         .filter(|n| n.kind == NodeKind::Neighbor)
-        .map(|n| (n.name.clone(), n.id.clone()))
+        .map(|n| {
+            let shown = match n.mgmt_ip.as_deref().filter(|ip| *ip != n.name) {
+                Some(ip) => format!("{} ({ip})", n.name),
+                None => n.name.clone(),
+            };
+            (shown, n.id.clone())
+        })
         .collect();
     if names.is_empty() {
         return;
