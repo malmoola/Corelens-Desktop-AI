@@ -230,6 +230,27 @@ fn print_graph(graph: &Graph) {
     for line in lines {
         println!("{line}");
     }
+    // What a device administers with no port named: a relation, no cable.
+    let mut managed: Vec<String> = graph
+        .managed
+        .iter()
+        .map(|m| {
+            format!(
+                "  managed {} manages {} ({}{})",
+                name(&m.controller),
+                name(&m.node),
+                m.kind,
+                m.via
+                    .as_deref()
+                    .map(|v| format!(" over {v}"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    managed.sort();
+    for line in managed {
+        println!("{line}");
+    }
     let mut per_port: BTreeMap<String, usize> = BTreeMap::new();
     for e in &graph.endpoints {
         *per_port

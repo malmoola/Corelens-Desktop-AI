@@ -2472,17 +2472,33 @@ mod topology_tests {
             "show_cdp_neighbors_detail"
         );
         let graph = corelens_topology::build(&input);
-        assert_eq!(graph.links.len(), 1);
-        assert!(graph.links[0].both_directions);
+        // One cable; and each switch's default route leaves by the same
+        // public address, the way out, which is no cable.
+        let cables: Vec<&corelens_topology::Link> = graph
+            .links
+            .iter()
+            .filter(|l| l.kind != corelens_topology::LinkKind::DefaultRoute)
+            .collect();
+        assert_eq!(cables.len(), 1);
+        assert!(cables[0].both_directions);
+        assert_eq!(graph.links.len(), 3, "{:#?}", graph.links);
         write_topology(&conn, "col-1", &graph).unwrap();
         let (n, conf): (i64, f64) = conn
             .query_row(
-                "SELECT COUNT(*), MAX(confidence) FROM d_link WHERE run_id = 'col-1'",
+                "SELECT COUNT(*), MAX(confidence) FROM d_link WHERE run_id = 'col-1' AND kind != 'default_route'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         assert_eq!((n, conf), (1, 1.0));
+        let ways_out: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM d_link WHERE run_id = 'col-1' AND kind = 'default_route' AND b_dev = '192.0.2.254'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ways_out, 2);
         // Stored as a crawl run the way collection_topology stores it, and read back as the review reads one.
         let view = corelens_topology::crawl_view::view(&graph);
         crate::db::open_crawl_run(&conn, "topo-1", "p1", 1, "collection col-1").unwrap();

@@ -807,7 +807,13 @@ impl Net {
             net.by_node.insert(node.id.clone(), idx);
             net.boxes.push(b);
         }
-        for l in &graph.links {
+        // The way out of a default route is where the routes already lead
+        // and no cable anyone heard: a path leaves by its route, as before.
+        for l in graph
+            .links
+            .iter()
+            .filter(|l| l.kind != LinkKind::DefaultRoute)
+        {
             let (mut a_ports, mut b_ports) = (Vec::new(), Vec::new());
             let named = |p: &str| (key(p), p.to_string());
             if let Some(p) = &l.a.port {

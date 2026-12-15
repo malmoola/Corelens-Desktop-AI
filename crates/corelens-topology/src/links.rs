@@ -282,7 +282,27 @@ struct Claim {
     to: String,
     to_port: Option<String>,
     kind: LinkKind,
+    /// The capabilities the row gives its far end, each a word in lower case.
+    caps: Vec<String>,
     evidence: Evidence,
+}
+
+/// A row's capabilities as words: `B,R`, `Bridge, Router` and CDP's
+/// `Switch IGMP` alike.
+fn capability_words(r: &Row) -> Vec<String> {
+    r.get("rem_caps")
+        .unwrap_or("")
+        .split([',', ' ', ';'])
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// A neighbour row that is a controller's own statement about a device
+/// it administers, not an advertisement heard on a port: a FortiGate's
+/// managed switch, a controller's list of what it runs.
+fn controller_said(proto: &str) -> bool {
+    matches!(proto, "fortilink" | "api")
 }
 
 pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) {
@@ -302,7 +322,26 @@ pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             continue;
         };
         let near_dialect = dialect.get(&from).copied().unwrap_or(Dialect::Other);
-        for r in d.rows("neighbor") {
+        for (index, r) in d.rows("neighbor").iter().enumerate() {
+            let proto = r.get("proto").unwrap_or("lldp");
+            // What the row says of its far end, and what it leaves out as
+            // the device's other rows about that neighbour, and then the
+            // run's other rows about that box, give it.
+            let own = told_by(r, &reached);
+            let told = heard.told(&d.device_id, index, own.clone());
+            // A controller names a device it administers and no port of
+            // that device: a relation, whatever interface of its own the
+            // management runs over. FortiLink's interface is a logical
+            // one, the same whichever port, switch or routed path it
+            // runs over, so it is the port of no cable either.
+            let no_far_port = r.get("rem_port_id").is_none() && r.get("rem_port_descr").is_none();
+            if controller_said(proto)
+                && no_far_port
+                && (proto == "fortilink" || r.get("local_if").is_none())
+            {
+                administered(graph, ids, &heard, d, &from, r, &told);
+                continue;
+            }
             let Some(local) = r.get("local_if") else {
                 continue;
             };
@@ -314,14 +353,9 @@ pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             // A system name that is a MAC (lldpd with no host name) names a
             // box only through that MAC, never as a name.
             let name_mac = r.get("rem_sysname").and_then(mac);
-            // What the row says of its far end, and what it leaves out as
-            // the other rows about that box give it.
-            let own = told_by(r, &reached);
-            let told = heard.complete(own.clone());
             let name = told.name.as_deref();
             let serial = name.and_then(serial_in_name);
             let chassis = r.get("rem_chassis_id");
-            let proto = r.get("proto").unwrap_or("lldp");
             // An LACP partner is a system ID and a port number: the switch
             // that reports that ID (or has that MAC), and its member with that
             // number. A partner nobody collected is no node of its own.
@@ -344,6 +378,7 @@ pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                     to_port: lacp_number(raw)
                         .and_then(|n| aliases.get(&to).and_then(|a| a.by_lacp.get(&n).cloned())),
                     kind: LinkKind::Lacp,
+                    caps: Vec::new(),
                     evidence: Evidence {
                         device: d.device_id.clone(),
                         command: r.command.clone(),
@@ -418,7 +453,7 @@ pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
             );
             let kind = match proto {
                 "cdp" => LinkKind::Cdp,
-                "api" => LinkKind::Api,
+                p if controller_said(p) => LinkKind::Api,
                 _ => LinkKind::Lldp,
             };
             claims.push(Claim {
@@ -427,6 +462,7 @@ pub fn neighbor_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identi
                 to,
                 to_port: to_port.clone(),
                 kind,
+                caps: capability_words(r),
                 evidence: Evidence {
                     device: d.device_id.clone(),
                     command: r.command.clone(),
@@ -570,10 +606,34 @@ fn box_of(graph: &Graph, id: &str) -> String {
 /// that port about another device was heard through the LLDP neighbour,
 /// and one about the same device that names another of its ports is a
 /// disagreement: both are dropped and reported, LLDP's claim stands.
+///
+/// Heard through it only where the evidence is whole, as a crawl judges
+/// it: the LLDP neighbour was not itself heard over CDP on that port (a
+/// box that speaks CDP does not pass another's on), and where its row
+/// gives capabilities a bridge is among them (a router or a host passes
+/// nothing on). Otherwise the CDP claim stands beside LLDP's, and a port
+/// that hears two boxes is a shared segment.
 fn lldp_before_cdp(claims: Vec<Claim>, graph: &Graph, findings: &mut Vec<Finding>) -> Vec<Claim> {
     // near port → far device → far ports LLDP names there
     type Heard = BTreeMap<(String, String), BTreeMap<String, BTreeSet<Option<String>>>>;
     let mut lldp: Heard = BTreeMap::new();
+    // (near port, far box) of every CDP claim, and of every LLDP claim
+    // whose row gives capabilities with no bridge among them.
+    let mut by_cdp: BTreeSet<((String, String), String)> = BTreeSet::new();
+    let mut said_caps: BTreeMap<((String, String), String), bool> = BTreeMap::new();
+    for c in &claims {
+        let near = (c.from.clone(), key(&c.from_port));
+        match c.kind {
+            LinkKind::Cdp => {
+                by_cdp.insert((near, box_of(graph, &c.to)));
+            }
+            LinkKind::Lldp if !c.caps.is_empty() => {
+                let bridges = c.caps.iter().any(|w| w == "b" || w == "bridge");
+                *said_caps.entry((near, c.to.clone())).or_default() |= bridges;
+            }
+            _ => {}
+        }
+    }
     for c in claims.iter().filter(|c| c.kind == LinkKind::Lldp) {
         lldp.entry((c.from.clone(), key(&c.from_port)))
             .or_default()
@@ -601,6 +661,14 @@ fn lldp_before_cdp(claims: Vec<Claim>, graph: &Graph, findings: &mut Vec<Finding
             .find(|t| box_of(graph, t) == box_of(graph, &c.to));
         match same.and_then(|t| heard.get(t)) {
             None => {
+                let passes_cdp_on = |t: &String| {
+                    !by_cdp.contains(&(near.clone(), box_of(graph, t)))
+                        && said_caps.get(&(near.clone(), t.clone())) != Some(&false)
+                };
+                if !heard.keys().any(passes_cdp_on) {
+                    kept.push(c);
+                    continue;
+                }
                 if reported.insert((near.0.clone(), near.1.clone(), "through")) {
                     findings.push(Finding {
                         kind: "cdp_through_switch".into(),
@@ -884,7 +952,112 @@ fn learn(graph: &mut Graph, ids: &mut Identities, heard: &Heard, to: &str, r: &R
                 }
             }
         }
-        NodeKind::UnknownSwitch => {}
+        NodeKind::UnknownSwitch | NodeKind::WayOut => {}
+    }
+}
+
+/// A device a controller administers and names no port of: the node it
+/// is, or a placeholder, and the relation between the two, kept apart
+/// from the cables. A FortiGate lists a managed switch by its switch ID,
+/// which is the switch's serial unless someone renamed it, so the ID is
+/// tried as a serial too: the same switch collected on its own address is
+/// one node.
+fn administered(
+    graph: &mut Graph,
+    ids: &mut Identities,
+    heard: &Heard,
+    d: &DeviceIn,
+    from: &str,
+    r: &Row,
+    told: &Told,
+) {
+    let name = told.name.as_deref();
+    if name.is_none() && told.ip.is_none() && told.chassis.is_none() {
+        return;
+    }
+    let serial = r
+        .extra
+        .get("serial")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| name.and_then(serial_in_name));
+    let found = ids
+        .find(
+            told.chassis.as_deref(),
+            told.ip.as_deref(),
+            name,
+            serial.as_deref(),
+        )
+        .or_else(|| name.and_then(|n| ids.find(None, None, None, Some(n))));
+    let to = match found {
+        Some(t) => {
+            learn(graph, ids, heard, &t, r, told);
+            t
+        }
+        None => placeholder(graph, ids, r, told, serial),
+    };
+    if to == from {
+        return;
+    }
+    let fortilink = r.get("proto") == Some("fortilink");
+    if fortilink {
+        // What a FortiGate manages over FortiLink is a switch.
+        if let Some(n) = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == to && n.kind == NodeKind::Neighbor && n.role.is_none())
+        {
+            n.role = Some("switch".into());
+        }
+    }
+    let via = r.get("local_if").map(str::to_string);
+    let evidence = Evidence {
+        device: d.device_id.clone(),
+        command: r.command.clone(),
+        note: format!(
+            "{} lists {} as a device it manages{}; it names no port, so this is not a cable",
+            node_name(graph, from),
+            node_name(graph, &to),
+            via.as_deref()
+                .map(|i| format!(" over {i}"))
+                .unwrap_or_default()
+        ),
+    };
+    note_managed(
+        graph,
+        from,
+        &to,
+        if fortilink { "fortilink" } else { "controller" },
+        via,
+        evidence,
+    );
+}
+
+/// One relation per controller and device, with every row that says so.
+pub(crate) fn note_managed(
+    graph: &mut Graph,
+    controller: &str,
+    node: &str,
+    kind: &str,
+    via: Option<String>,
+    evidence: Evidence,
+) {
+    match graph
+        .managed
+        .iter_mut()
+        .find(|m| m.controller == controller && m.node == node)
+    {
+        Some(m) => {
+            m.via = m.via.take().or(via);
+            m.evidence.push(evidence);
+        }
+        None => graph.managed.push(Managed {
+            controller: controller.to_string(),
+            node: node.to_string(),
+            kind: kind.to_string(),
+            via,
+            evidence: vec![evidence],
+        }),
     }
 }
 
