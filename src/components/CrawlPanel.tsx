@@ -1456,6 +1456,8 @@ export function CrawlPanel({
                   moreLogins,
                   hopThrough,
                   snmpSaved: snmpOpen && Boolean(snmp.savedIds[0] ?? defaults?.snmp?.[0]),
+                  // Whether the sidecar's limit on how many at once applies.
+                  everyRust,
                 }, label, runLogin));
               });
             }}>

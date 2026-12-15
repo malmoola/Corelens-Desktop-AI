@@ -1576,8 +1576,13 @@ outright. The project file never holds the password, which is why it can be
 handed to somebody else.
 
 **Before and after.** **Dry run** shows what a run would do — seeds, logins,
-limits, commands — without sending anything. Under the collector it lists each
-seed's logins in the order the collector offers them and says that the commands
+limits, commands — without sending anything. It names each public range
+among the subnets and says that the way out is still not followed there,
+says where the SNMP login is not sent, and which addresses are tried once.
+Under the collector it lists each
+seed's logins in the order the collector offers them, says that a range is
+collected after the seeds named singly, mentions the limit of 8 at once only
+while a kind of device goes through the Python collector, and says that the commands
 are each device's catalog's, known only once the device is recognised; its
 **Preview the plan** logs in to each seed, recognises it and asks what it can do,
 sends nothing else, and keeps the plan as a run under Advanced. **Profile** saves the whole form
