@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use corelens_discover::dialect::{family_of, Family, VERSION_COMMANDS};
+use corelens_discover::dialect::{family_of, Family, VersionProbe};
 use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::ssh::{connect_first_accepted, Credentials, SshError, SshOptions};
 
@@ -337,22 +337,20 @@ pub async fn run(
         let (mut session, _) = connect_first_accepted(address, logins, options, store, None)
             .await
             .map_err(|e| explain(address, port, &e))?;
-        let mut version = String::new();
-        for spelling in VERSION_COMMANDS {
+        // One spelling at a time, and only those worth asking of what
+        // has answered so far.
+        let mut probe = VersionProbe::new();
+        let mut ash = None;
+        while let Some(spelling) = probe.next_command() {
             let out = session.run(spelling).await.unwrap_or_default();
-            if version.is_empty() {
-                version = out.clone();
-            }
             // A root shell: no more guesses are typed into it.
             if super::openwrt::is_ash(&out) {
-                version = out;
+                ash = Some(out);
                 break;
             }
-            if corelens_discover::dialect::identifies(&out) {
-                version = out;
-                break;
-            }
+            probe.answered(out);
         }
+        let version = ash.unwrap_or_else(|| probe.into_banner());
         let family = family_of(&version);
         let openwrt = platform(family).is_none()
             && super::openwrt::is_ash(&version)

@@ -102,7 +102,7 @@ def test_a_device_that_agrees_on_nothing_newer_is_answered_as_that_and_reached_w
     assert e.value.extra.get("ssh_no_common_algorithm") is True
     assert e.value.extra.get("ssh_answered") is True
     assert e.value.extra.get("ssh_device_offers") == "for the key exchange it offers diffie-hellman-group14-sha1"
-    assert str(e.value).startswith('127.0.0.1 answered SSH but agreed on none of the algorithms offered; it may need its address in "Older SSH algorithms for these devices only": ')
+    assert str(e.value).startswith('127.0.0.1 answered SSH but agreed on none of the newer algorithms, the only ones this connection offered; with its address under "Offer the older SSH algorithms at once to these devices" the older ones are offered as well: ')
     assert device.passwords_offered == 0, "a password was offered before any algorithm was agreed"
     # With the older ones offered after the newer, the key exchange is
     # done and the login reaches the device.

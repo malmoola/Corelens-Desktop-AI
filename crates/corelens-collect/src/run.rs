@@ -2,8 +2,9 @@
 //! run light-first, every command optional → close. Contexts (VDOM, ASA
 //! context, vsys) are entered and left around the steps that need them;
 //! VRFs found on the way expand the `foreach vrf` steps in a second pass,
-//! and the RADIUS and TACACS+ servers the configuration names expand the
-//! steps that ask about each server.
+//! the RADIUS and TACACS+ servers the configuration names expand the
+//! steps that ask about each server, and what the device itself listed in
+//! one reply (its NICs) expands the steps asked once for each name.
 //! A raw configuration is scrubbed here, before it can reach anything.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -393,7 +394,7 @@ async fn open_each_way<S: CollectorSession>(
             String::new()
         } else {
             format!(
-                "; its address in \"{}\" may reach it",
+                "; with its address under \"{}\" it may be reached",
                 crate::rust_session::OLDER_SSH_SETTING
             )
         };
@@ -562,7 +563,7 @@ async fn open_over_ssh<S: CollectorSession>(
 fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
     if options.legacy_ssh.contains(host) {
         run.log.push(format!(
-            "older SSH algorithms offered to {host}, as allowed for it"
+            "older SSH algorithms offered to {host} at once: its address is listed for them"
         ));
         "ssh_legacy"
     } else {
@@ -842,7 +843,8 @@ pub(crate) fn settle_with(
     if let Some(name) = step.parser.strip_prefix("reader:") {
         if outcome.status == "ok" || outcome.status == "parse_error" {
             match crate::readers::read(name, &outcome.raw) {
-                Ok(rows) => {
+                Ok(mut rows) => {
+                    name_listed_rows(step, &mut rows);
                     outcome.rows = rows;
                     outcome.status = "ok".into();
                     outcome.error = None;
@@ -1096,6 +1098,11 @@ pub struct DeviceRun {
     /// it then, under the jump server's own address.
     pub jump_host_key: Option<String>,
     pub jump_host_key_first_seen: bool,
+    /// A session was opened with the login: the device accepted it,
+    /// whatever became of the run afterwards. For the caller that offered
+    /// the login, and no part of what a run is kept as.
+    #[serde(skip)]
+    pub logged_in: bool,
 }
 
 /// Progress, for a screen that watches the run.
@@ -1178,6 +1185,95 @@ pub const SERVER_KINDS: [(&str, &str); 2] =
 /// context the session enters, only a word put into the command.
 pub fn is_server_kind(kind: &str) -> bool {
     SERVER_KINDS.iter().any(|(k, _)| *k == kind)
+}
+
+/// Whether `kind` is a `foreach` over things the device listed itself in
+/// the reply to another command (the catalog's `names_from`).
+pub fn is_listed_kind(kind: &str) -> bool {
+    corelens_catalog::LISTED_KINDS.contains(&kind)
+}
+
+/// Whether `kind` is a `foreach` that only puts a word into the command
+/// (an AAA server, a listed name) rather than a context the session
+/// enters or a VRF the rows belong to.
+pub fn is_item_kind(kind: &str) -> bool {
+    is_server_kind(kind) || is_listed_kind(kind)
+}
+
+/// The most names of one kind a device's list is asked about one by one.
+/// A list longer than this is cut here and the log says so, so that no
+/// reply can make a run send commands without end.
+pub const MAX_LISTED: usize = 64;
+
+/// Whether a name a device listed can be put into a command as one word:
+/// letters, digits, and the marks an interface name carries. Anything
+/// else, a space or a `;` or a pipe among them, is never sent.
+fn sendable_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':'))
+}
+
+/// What the device listed for each `foreach` kind the catalog fills from a
+/// reply (`names_from`): the `name` of every row of the answered step the
+/// command names, in the device's order and once each, with the count of
+/// names left out because the list was longer than [`MAX_LISTED`]. Only
+/// the step asked as written is read, never one asked for each of
+/// something.
+pub fn listed_found(
+    catalog: &Catalog,
+    results: &[StepResult],
+) -> BTreeMap<String, (Vec<String>, usize)> {
+    let mut found: BTreeMap<String, (Vec<String>, usize)> = BTreeMap::new();
+    for c in &catalog.commands {
+        let (Some(kind), Some(from)) = (c.foreach.as_deref(), c.names_from.as_deref()) else {
+            continue;
+        };
+        if !is_listed_kind(kind) {
+            continue;
+        }
+        let (names, left_out) = found.entry(kind.to_string()).or_default();
+        for r in results {
+            if r.step.id != from || r.step.context.is_some() || r.outcome.status != "ok" {
+                continue;
+            }
+            for row in crate::tables::rows_of(&r.step.parser, &r.outcome) {
+                let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
+                if !sendable_name(name) || names.iter().any(|n| n == name) {
+                    continue;
+                }
+                if names.len() < MAX_LISTED {
+                    names.push(name.to_string());
+                } else {
+                    *left_out += 1;
+                }
+            }
+        }
+    }
+    found.retain(|_, (names, _)| !names.is_empty());
+    found
+}
+
+/// A row read by a step asked once for one listed name is that thing's:
+/// where the reply does not name it (a NIC's own page does not), the row
+/// takes the name the step was asked with.
+fn name_listed_rows(step: &Step, rows: &mut [Value]) {
+    let Some((kind, name)) = &step.context else {
+        return;
+    };
+    if !is_listed_kind(kind) {
+        return;
+    }
+    for row in rows {
+        if let Some(o) = row.as_object_mut() {
+            o.entry("name")
+                .or_insert_with(|| Value::String(name.clone()));
+        }
+    }
 }
 
 /// Whether a server's address or name, read from the device's own
@@ -1473,6 +1569,7 @@ async fn collect_device_as<S: CollectorSession>(
         }
         return run;
     }
+    run.logged_in = true;
     note_host_key(&mut run, target, &opened);
     run.prompt = opened
         .extra
@@ -1611,7 +1708,7 @@ async fn collect_device_as<S: CollectorSession>(
     // Which of the device's commands its API answers instead.
     facts.api = options.api.clone();
 
-    // 4. Plan and run; a second pass for the VRFs and AAA servers the first pass found.
+    // 4. Plan and run; a second pass for the VRFs, AAA servers and listed names the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();
     // Whether the session has been opened again after a command timed out.
     let mut reopened = false;
@@ -1742,6 +1839,19 @@ async fn collect_device_as<S: CollectorSession>(
                     servers.join(", ")
                 ));
                 facts.contexts.insert(kind, servers);
+                learned = true;
+            }
+        }
+        for (kind, (names, left_out)) in listed_found(catalog, &run.results) {
+            if facts.contexts.get(&kind) != Some(&names) {
+                run.log
+                    .push(format!("{kind} names listed: {}", names.join(", ")));
+                if left_out > 0 {
+                    run.log.push(format!(
+                        "the device listed {left_out} more {kind} names than the {MAX_LISTED} that are asked about one by one; those were left out"
+                    ));
+                }
+                facts.contexts.insert(kind, names);
                 learned = true;
             }
         }
@@ -1937,6 +2047,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
         run.log.push(opened.error.unwrap_or_default());
         return Err(opened.status);
     }
+    run.logged_in = true;
     note_host_key(run, target, &opened);
     run.prompt = opened
         .extra
@@ -1996,7 +2107,7 @@ async fn run_steps<S: CollectorSession>(
         // Where this step runs: a named VDOM/context/vsys, the global scope, or the system prompt.
         let wanted: Option<String> = match (&step.context, &step.scope) {
             (Some((kind, name)), _)
-                if kind != "vrf" && kind != "instance" && !is_server_kind(kind) =>
+                if kind != "vrf" && kind != "instance" && !is_item_kind(kind) =>
             {
                 Some(name.clone())
             }
@@ -2029,12 +2140,20 @@ async fn run_steps<S: CollectorSession>(
             }
             current = wanted;
         }
-        // Refused last time on this host — not asked, and said so.
-        if options
-            .known_unsupported
-            .get(&run.host)
-            .map(|s| s.contains(&step.id))
-            .unwrap_or(false)
+        // Refused last time on this host: not asked, and said so. A step
+        // asked once for each name the device listed is refused by name:
+        // one name's refusal is not the others', and the device offered
+        // every one of them itself, so those are asked.
+        let per_listed_name = step
+            .context
+            .as_ref()
+            .is_some_and(|(kind, _)| is_listed_kind(kind));
+        if !per_listed_name
+            && options
+                .known_unsupported
+                .get(&run.host)
+                .map(|s| s.contains(&step.id))
+                .unwrap_or(false)
         {
             ran.insert(step_key(step));
             run.log.push(format!(
@@ -2158,6 +2277,88 @@ async fn run_steps<S: CollectorSession>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What a device listed is asked about only by names that are one
+    /// plain word, once each, from the command the catalog names and no
+    /// other, and no more of them than the limit.
+    #[test]
+    fn listed_names_are_plain_words_from_the_named_command_and_bounded() {
+        const C: &str = r#"
+vendor: Test
+os: test_os
+name: Test OS
+phase: 1
+session: {}
+commands:
+  - { id: nics, cmd: get hardware nic, gate: always, parser: none, feeds: [interface], verified: docs }
+  - { id: ports, cmd: get system interface physical, gate: always, parser: none, feeds: [interface], verified: docs }
+  - { id: nic, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, names_from: nics, parser: none, feeds: [interface], verified: docs }
+"#;
+        let catalog = corelens_catalog::load_str(C).unwrap();
+        let step = |id: &str| {
+            plan(&catalog, &Facts::default())
+                .steps
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+        };
+        let answered = |id: &str, status: &str, rows: Vec<Value>| StepResult {
+            step: step(id),
+            outcome: CommandOutcome {
+                status: status.into(),
+                rows,
+                ..Default::default()
+            },
+        };
+        let results = vec![
+            answered(
+                "nics",
+                "ok",
+                vec![
+                    json!({"name": "wan1"}),
+                    json!({"name": "internal1"}),
+                    json!({"name": "wan1"}),
+                    json!({"name": "wan2; execute reboot"}),
+                    json!({"name": "a b"}),
+                    json!({"name": "-h"}),
+                    json!({"name": "x | grep y"}),
+                    json!({"name": ""}),
+                    json!({"other": "dmz"}),
+                    json!({"name": "npu0_vlink0"}),
+                ],
+            ),
+            // Another command's interfaces are not the list.
+            answered("ports", "ok", vec![json!({"name": "modem"})]),
+        ];
+        let found = listed_found(&catalog, &results);
+        assert_eq!(
+            found.get("nic"),
+            Some(&(
+                vec![
+                    "wan1".to_string(),
+                    "internal1".to_string(),
+                    "npu0_vlink0".to_string()
+                ],
+                0
+            ))
+        );
+        // A list that was refused names nothing.
+        let refused = vec![answered(
+            "nics",
+            "unsupported",
+            vec![json!({"name": "wan1"})],
+        )];
+        assert!(listed_found(&catalog, &refused).is_empty());
+        // A list longer than the limit is cut, and how much was cut is known.
+        let long: Vec<Value> = (0..MAX_LISTED + 5)
+            .map(|i| json!({"name": format!("port{i}")}))
+            .collect();
+        let (names, left_out) = listed_found(&catalog, &[answered("nics", "ok", long)])
+            .remove("nic")
+            .unwrap();
+        assert_eq!((names.len(), left_out), (MAX_LISTED, 5));
+        assert_eq!(names[0], "port0");
+    }
 
     fn reply(status: &str, extra: Value) -> Reply {
         Reply {

@@ -173,6 +173,8 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "fortios_dhcp_lease_list" => Ok(fortigate::dhcp_lease_list(raw)),
         "fortios_user_device_list" => Ok(fortigate::user_device_list(raw)),
         "fortios_switch_conn_status" => Ok(fortigate::switch_conn_status(raw)),
+        "fortios_nic_list" => Ok(fortigate::hardware_nic_list(raw)),
+        "fortios_nic" => Ok(fortigate::hardware_nic(raw)),
         "fortios_system_interface_config" => Ok(fortinet::system_interface_config(raw)),
         // Junos configuration as XML.
         "junos_address_book" => Ok(junos::address_book(raw)),
@@ -248,6 +250,8 @@ pub fn exists(name: &str) -> bool {
             | "fortios_dhcp_lease_list"
             | "fortios_user_device_list"
             | "fortios_switch_conn_status"
+            | "fortios_nic_list"
+            | "fortios_nic"
             | "fortios_system_interface_config"
             | "junos_address_book"
             | "junos_fbf"

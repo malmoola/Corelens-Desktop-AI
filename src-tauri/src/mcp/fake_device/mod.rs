@@ -125,6 +125,8 @@ struct Shared {
     /// A copy to flash asks whether to erase the flash first.
     asks_to_erase_flash: bool,
     asked: Vec<String>,
+    /// The user of every login it was offered, accepted or not, in order.
+    logins: Vec<String>,
     /// Answers set by a test, by command (lower case): a fixed text, or one
     /// made from the running configuration as it is now.
     shows: HashMap<String, Answer>,
@@ -869,6 +871,7 @@ impl server::Handler for Handler {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.user = user.to_string();
+        self.shared.lock().unwrap().logins.push(user.to_string());
         Ok(if password == PASSWORD {
             Auth::Accept
         } else {
@@ -1114,6 +1117,7 @@ impl FakeDevice {
             logs_before_flash_error: 0,
             asks_to_erase_flash: false,
             asked: Vec::new(),
+            logins: Vec::new(),
             shows: HashMap::new(),
             drop_after: None,
             drop_on: None,
@@ -1175,6 +1179,12 @@ impl FakeDevice {
             .filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli "))
             .cloned()
             .collect()
+    }
+
+    /// The user of every login it was offered, in order, whether it
+    /// accepted it or not: one entry for each password sent to it.
+    pub fn logins_offered(&self) -> Vec<String> {
+        self.shared.lock().unwrap().logins.clone()
     }
 
     /// Every line it was asked to run, in order, the login's own set-up

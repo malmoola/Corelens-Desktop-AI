@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use corelens_diagnose::model::Output;
 use corelens_diagnose::playbook::{Depth, PathValues, Playbook};
-use corelens_discover::dialect::{family_of, identifies, Family, VERSION_COMMANDS};
+use corelens_discover::dialect::{family_of, Family, VersionProbe};
 use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::ssh::{connect_first_accepted, Credentials, SshOptions};
 use corelens_discover::types::DeviceClass;
@@ -131,15 +131,17 @@ pub async fn collect(
     let family = match known.and_then(family_for) {
         Some(f) => f,
         None => {
-            for spelling in VERSION_COMMANDS {
-                let out = session.run(spelling).await.unwrap_or_default();
-                if identifies(&out) {
-                    version = out;
-                    identified_by = spelling;
-                    identified_ms = super::now_ms();
-                    break;
-                }
+            // One spelling at a time, and only those worth asking of
+            // what has answered so far.
+            let mut probe = VersionProbe::new();
+            while let Some(spelling) = probe.next_command() {
+                probe.answered(session.run(spelling).await.unwrap_or_default());
             }
+            if let Some(spelling) = probe.command() {
+                identified_by = spelling;
+                identified_ms = super::now_ms();
+            }
+            version = probe.into_banner();
             family_of(&version)
         }
     };

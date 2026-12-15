@@ -1398,6 +1398,129 @@ pub fn ssh_login_chain(state: &AppState, first: &str) -> CmdResult<Vec<(String, 
     Ok(chain)
 }
 
+/// Which saved login each host of one project accepted last time: what a
+/// job reads before it offers a host its logins, and where it notes the one
+/// the host accepts. One memory for every job that logs in to devices, so a
+/// login one of them found is the first the others offer.
+///
+/// A reference only: the saved login's id by the host's address and by the
+/// name the device gave itself. A login typed for one run has no id and is
+/// never remembered.
+pub struct AcceptedLogins {
+    project: String,
+    by_host: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl AcceptedLogins {
+    /// What `project` has noted so far. Nothing when it cannot be read: the
+    /// memory only reorders, and a job goes on in its usual order without it.
+    pub fn load(state: &AppState, project: &str) -> AcceptedLogins {
+        let by_host = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|conn| db::accepted_logins(&conn, project).ok())
+            .unwrap_or_default();
+        AcceptedLogins {
+            project: project.to_string(),
+            by_host: std::sync::Mutex::new(by_host),
+        }
+    }
+
+    /// The id of the saved login the device at `address` accepted last
+    /// time; failing that, the one the device called `name` accepted, which
+    /// is the same device reached on another of its addresses.
+    pub fn of(&self, address: &str, name: Option<&str>) -> Option<String> {
+        use corelens_discover::ssh::login_memory_key;
+        let known = self.by_host.lock().ok()?;
+        known.get(&login_memory_key(address)).cloned().or_else(|| {
+            name.filter(|n| !n.trim().is_empty())
+                .and_then(|n| known.get(&login_memory_key(n)).cloned())
+        })
+    }
+
+    /// Every host with a login noted, and the login's id.
+    pub fn all(&self) -> Vec<(String, String)> {
+        self.by_host
+            .lock()
+            .map(|known| {
+                known
+                    .iter()
+                    .map(|(h, id)| (h.clone(), id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Notes what the device at `address`, calling itself `name`, accepted:
+    /// the saved login `credential_id`, in place of what was noted before;
+    /// or, with none, that what was noted no longer holds (it refused every
+    /// login, or took one that is not a saved login). Best effort, as the
+    /// use log is: a note that could not be written never stops the job.
+    pub fn note(
+        &self,
+        state: &AppState,
+        address: &str,
+        name: Option<&str>,
+        credential_id: Option<&str>,
+    ) {
+        use corelens_discover::ssh::login_memory_key;
+        let hosts: Vec<String> = std::iter::once(address)
+            .chain(name)
+            .map(login_memory_key)
+            .filter(|h| !h.is_empty())
+            .collect();
+        if let Ok(mut known) = self.by_host.lock() {
+            for host in &hosts {
+                match credential_id {
+                    Some(id) => known.insert(host.clone(), id.to_string()),
+                    None => known.remove(host),
+                };
+            }
+        }
+        let Ok(conn) = state.db.lock() else { return };
+        // A project deleted while its job ran keeps nothing.
+        if !db::project_exists(&conn, &self.project).unwrap_or(false) {
+            return;
+        }
+        for host in &hosts {
+            let _ = match credential_id {
+                Some(id) => {
+                    db::remember_accepted_login(&conn, &self.project, host, id, db::now_ms())
+                }
+                None => db::forget_accepted_login(&conn, &self.project, host).map(|_| ()),
+            };
+        }
+    }
+}
+
+/// Saves an SSH login of `project` under `id`, sealed with the vault's key,
+/// for a test that needs more than one.
+#[cfg(test)]
+pub(crate) fn save_login_for_tests(
+    state: &AppState,
+    project: &str,
+    id: &str,
+    username: &str,
+    password: &str,
+) {
+    let sealed = {
+        let key = state.vault_key.lock().unwrap();
+        vault::seal(key.as_ref().expect("the vault is unlocked"), password).unwrap()
+    };
+    let login = db::StoredCredential {
+        id: id.into(),
+        label: username.into(),
+        kind: "ssh".into(),
+        username: username.into(),
+        secret: (sealed.nonce, sealed.ciphertext),
+        extra: None,
+        detail: String::new(),
+        workspace_key: None,
+    };
+    db::save_credential(&state.db.lock().unwrap(), project, &login, 1).unwrap();
+}
+
 /// The pure half of `project_login_order`.
 pub fn login_order(sent: &[String], kept: &[String], first: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

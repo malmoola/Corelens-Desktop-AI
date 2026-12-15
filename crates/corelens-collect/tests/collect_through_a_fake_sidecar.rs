@@ -358,6 +358,135 @@ async fn a_fortigate_with_vdoms_runs_its_vdom_commands_inside_each_one() {
     sidecar.quit().await;
 }
 
+/// A FortiGate lists its NICs in one reply and is then asked about each by
+/// name: every NIC's MAC becomes an interface row under that name. The
+/// names are words in a command, never a VDOM to enter (one NIC here has a
+/// VDOM's name), a name the device refuses costs only itself, and a
+/// refusal on the last run does not stop the others being asked.
+#[tokio::test]
+async fn a_fortigate_s_nics_are_listed_and_each_is_asked_for_its_mac() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let nic = |mac: &str| {
+        format!("Description         :FortiASIC NP6XLITE Adapter\nDriver Name         :FortiASIC NP6XLITE Driver\nBoard               :60F\nlif id              :4\nCurrent_HWaddr       {mac}\nPermanent_HWaddr     {mac}\n========== Link Status ==========\nAdmin               :up\nnetdev status       :up\nSpeed               :1000\nDuplex              :Full\nlink_status         :Up\n============ Counters ===========\nRx Pkts             :1234\n")
+    };
+    let script = json!({
+        "get system status": {"status": "ok", "raw": "Version: FortiGate-60F v7.6.4,build3596,250820 (GA.M)\nVirtual domain configuration: multiple\nCurrent HA mode: standalone", "rows": []},
+        "get hardware nic": {"status": "ok", "raw": "The following NICs are available:\n\tdmz\n\tinternal1\n\twan1\n", "rows": []},
+        "get hardware nic dmz": {"status": "ok", "raw": nic("02:5e:00:00:00:01"), "rows": []},
+        "get hardware nic wan1": {"status": "ok", "raw": nic("02:5e:00:00:00:03"), "rows": []}
+    });
+    let loc = fake_location(&script, r#"["root","dmz"]"#);
+    let mut sidecar = start(&loc).await;
+    let target = Target {
+        host: "192.0.2.1".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l == "nic names listed: dmz, internal1, wan1"),
+        "{:?}",
+        run.log
+    );
+    let per_nic: Vec<&corelens_collect::run::StepResult> = run
+        .results
+        .iter()
+        .filter(|r| r.step.id == "get_hardware_nic_each")
+        .collect();
+    let asked: Vec<(&str, &str)> = per_nic
+        .iter()
+        .map(|r| (r.step.cmd.as_str(), r.outcome.status.as_str()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("get hardware nic dmz", "ok"),
+            ("get hardware nic internal1", "unsupported"),
+            ("get hardware nic wan1", "ok"),
+        ]
+    );
+    // Each answer is that NIC's interface row, named as it was asked.
+    let stored: Vec<(String, String)> = per_nic
+        .iter()
+        .flat_map(|r| corelens_collect::tables::rows_for_step(&r.step, &r.outcome.rows))
+        .filter(|n| n.table == "interface")
+        .map(|n| (n.columns["name"].clone(), n.columns["mac"].clone()))
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            ("dmz".to_string(), "02:5e:00:00:00:01".to_string()),
+            ("wan1".to_string(), "02:5e:00:00:00:03".to_string()),
+        ]
+    );
+    // Asked in the global context every time: the NIC called `dmz` did
+    // not take the session into the VDOM called `dmz`.
+    let asked_in = |requests: &[String]| -> Vec<(String, String)> {
+        let mut context = String::from("-");
+        let mut out = Vec::new();
+        for line in requests {
+            if let Some(name) = line.strip_prefix("switch ") {
+                context = name.to_string();
+            } else if let Some(cmd) = line.strip_prefix("run get hardware nic") {
+                out.push((cmd.trim().to_string(), context.clone()));
+            }
+        }
+        out
+    };
+    let global = |name: &str| (name.to_string(), "global".to_string());
+    assert_eq!(
+        asked_in(&requests(&loc)),
+        [
+            global(""),
+            global("dmz"),
+            global("internal1"),
+            global("wan1")
+        ]
+    );
+    sidecar.quit().await;
+
+    // The next run: the step was refused for one name last time, and
+    // every name the device lists is asked again all the same.
+    let loc = fake_location(&script, r#"["root","dmz"]"#);
+    let mut sidecar = start(&loc).await;
+    let options = RunOptions {
+        known_unsupported: [(
+            "192.0.2.1".to_string(),
+            ["get_hardware_nic_each".to_string()].into_iter().collect(),
+        )]
+        .into_iter()
+        .collect(),
+        ..RunOptions::default()
+    };
+    let again = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
+    assert_eq!(again.failure, None, "{:?}", again.log);
+    assert_eq!(
+        asked_in(&requests(&loc)),
+        [
+            global(""),
+            global("dmz"),
+            global("internal1"),
+            global("wan1")
+        ]
+    );
+    sidecar.quit().await;
+}
+
 /// A live check on a hop in a VDOM is asked inside that VDOM — the
 /// switch comes before the first command, and the session goes back after.
 #[tokio::test]

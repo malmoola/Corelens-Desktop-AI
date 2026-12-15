@@ -116,5 +116,8 @@
   { "command": "ip -j route | sort -k 2 -n", "verdict": "ok" },
   { "command": "ip -j route | uniq -c", "verdict": "ok" },
   { "command": "ip -j route | uniq -f 2", "verdict": "ok" },
-  { "command": "show interfaces | find ge-0/0/0", "verdict": "ok" }
+  { "command": "show interfaces | find ge-0/0/0", "verdict": "ok" },
+  { "command": "get hardware nic", "verdict": "ok" },
+  { "command": "get hardware nic internal1", "verdict": "ok" },
+  { "command": "get hardware nic wan1; execute reboot", "verdict": "carries a \";\"" }
 ]

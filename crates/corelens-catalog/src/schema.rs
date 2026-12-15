@@ -254,6 +254,12 @@ pub struct Command {
     pub gate: String,
     #[serde(default)]
     pub foreach: Option<String>,
+    /// For a `foreach` over things the device itself lists
+    /// ([`LISTED_KINDS`]): the id of the command whose reply lists them.
+    /// Each row of that reply names one in `name`, and the command is sent
+    /// once for each, the name in its placeholder.
+    #[serde(default)]
+    pub names_from: Option<String>,
     #[serde(default)]
     pub context: Option<String>,
     pub parser: String,
@@ -436,6 +442,23 @@ pub const TABLES: &[&str] = &[
     "poe",
     "port_auth",
     "endpoint_profile",
+];
+
+/// The `foreach` kinds a device fills by listing the things itself in the
+/// reply to another command (`names_from`): a firewall's NICs. Such a name
+/// is a word put into the command, never a context the session enters.
+pub const LISTED_KINDS: &[&str] = &["nic"];
+
+/// Every word a command's `foreach` may be.
+pub const FOREACH_KINDS: &[&str] = &[
+    "vrf",
+    "vdom",
+    "vsys",
+    "context",
+    "instance",
+    "radius_server",
+    "tacacs_server",
+    "nic",
 ];
 
 /// The capability flags the spec defines, plus the few the catalogs needed.

@@ -876,8 +876,10 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
         "schemaVersion": db::SCHEMA_VERSION,
         "documentVersion": db::DOCUMENT_VERSION,
         "edition": crate::edition::name(),
-        // Which engine carries a collection's sessions: the sidecar, or
-        // the Rust session engine where the environment chose it.
+        // Only whether the start-up variable puts every OS on the Rust
+        // session engine (`rust`) or does not (`sidecar`). It is not the
+        // engine a collection's sessions go through: that is each OS's
+        // catalog's, or a person's choice in Settings.
         "sessionEngine": if corelens_collect::engine::rust_chosen() { "rust" } else { "sidecar" },
         // Whether the start-up variable turns on choosing and comparing the
         // Rust session engine. The switch in force, with Settings', is

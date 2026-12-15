@@ -633,6 +633,50 @@ commands:
         assert!(!p.steps.iter().any(|s| s.id == "routes"));
     }
 
+    /// A command asked once for each name a device lists is skipped until
+    /// the names are known, then sent once for each, in the scope it names.
+    #[test]
+    fn a_command_per_listed_name_waits_for_the_names_and_is_sent_for_each() {
+        const C: &str = r#"
+vendor: Test
+os: test_os
+name: Test OS
+phase: 1
+session: {}
+commands:
+  - { id: nics, cmd: get hardware nic, gate: always, context: global, parser: none, feeds: [interface], verified: docs }
+  - { id: nic, cmd: 'get hardware nic {nic}', gate: always, foreach: nic, names_from: nics, context: global, parser: none, feeds: [interface], verified: docs }
+"#;
+        let catalog = load_str(C).unwrap();
+        let mut facts = Facts::default();
+        let before = plan(&catalog, &facts);
+        assert_eq!(
+            before.steps.iter().map(|s| &*s.cmd).collect::<Vec<_>>(),
+            ["get hardware nic"]
+        );
+        assert!(before
+            .skipped
+            .iter()
+            .any(|s| s.id == "nic" && s.reason == "no nic known to expand over"));
+        facts
+            .contexts
+            .insert("nic".into(), vec!["wan1".into(), "internal1".into()]);
+        let after = plan(&catalog, &facts);
+        let each: Vec<String> = after
+            .steps
+            .iter()
+            .filter(|s| s.id == "nic")
+            .map(|s| format!("{} | {:?} | {:?}", s.cmd, s.context, s.scope))
+            .collect();
+        assert_eq!(
+            each,
+            [
+                r#"get hardware nic wan1 | Some(("nic", "wan1")) | Some("global")"#,
+                r#"get hardware nic internal1 | Some(("nic", "internal1")) | Some("global")"#,
+            ]
+        );
+    }
+
     #[test]
     fn timeouts_follow_weight_when_not_given() {
         let catalog = load_str(CATALOG).unwrap();

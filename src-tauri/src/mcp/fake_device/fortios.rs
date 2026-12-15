@@ -270,6 +270,40 @@ pub(super) fn set_save_mode(s: &mut Shared, mode: &str, timeout: Option<u32>) {
     s.startup = lines;
 }
 
+/// The unit's own NICs: the ports `get system interface physical` names.
+fn nics() -> Vec<&'static str> {
+    include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface-physical.txt")
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("==[")?.strip_suffix(']'))
+        .collect()
+}
+
+/// `get hardware nic`: a heading, then a tab and a name on each line.
+fn nic_list() -> String {
+    let mut out = String::from("The following NICs are available:\r\n");
+    for name in nics() {
+        out.push_str(&format!("\t{name}\r\n"));
+    }
+    out
+}
+
+/// `get hardware nic <name>`: one NIC's page, with the address it answers
+/// with; `None` for a name the unit does not list. Every address is
+/// invented, one per port.
+fn nic_page(name: &str) -> Option<String> {
+    let at = nics().iter().position(|n| *n == name.trim())?;
+    let mac = format!("02:5e:00:00:01:{:02x}", at + 1);
+    Some(format!(
+        "Description         :FortiASIC NP6XLITE Adapter\r\n\
+         Driver Name         :FortiASIC NP6XLITE Driver\r\n\
+         Current_HWaddr       {mac}\r\n\
+         Permanent_HWaddr     {mac}\r\n\
+         ========== Link Status ==========\r\n\
+         Admin               :up\r\n\
+         netdev status       :up\r\n"
+    ))
+}
+
 /// The reply to one line on a FortiGate.
 pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> String {
     let c = command.trim();
@@ -297,6 +331,10 @@ pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> Strin
                 render(&root).iter().map(|l| format!("{l}\r\n")).collect()
             }
             "get system interface physical" => include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface-physical.txt").replace('\n', "\r\n"),
+            "get hardware nic" => nic_list(),
+            // A name the unit does not list is refused as a real one refuses it.
+            l if l.starts_with("get hardware nic ") => nic_page(&l["get hardware nic ".len()..])
+                .unwrap_or_else(|| "Command fail. Return code -1\r\n".into()),
             "get system interface" => include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface.txt").replace('\n', "\r\n"),
             "execute config-transaction commit" => match sess.txn.take() {
                 Some(txn) => {

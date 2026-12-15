@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -627,6 +627,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::session_shadow::tables(conn)?;
     crate::sweep_store::tables(conn)?;
     crate::baselines::tables(conn)?;
+    accepted_logins_table(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -681,6 +682,7 @@ const MIGRATIONS: &[Migration] = &[
     (35, crate::session_shadow::tables),
     (36, crate::sweep_store::tables),
     (37, crate::baselines::tables),
+    (38, accepted_logins_table),
 ];
 
 /// The setting that says the welcome has been seen on this computer.
@@ -1257,8 +1259,8 @@ pub fn load_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<Proj
 /// project to be rid of. `deleting_a_project_takes_its_history_with_it` pins
 /// it, because a dropped pragma would break it silently.
 ///
-/// Its saved logins, its remembered host keys and its lines of the use log go
-/// as well. Those tables have no foreign key — a login's project is part of
+/// Its saved logins, its remembered host keys, which login each of its
+/// devices accepted and its lines of the use log go as well. Those tables have no foreign key — a login's project is part of
 /// its key — so they are removed here by name, and
 /// `deleting_a_project_takes_its_logins_and_host_keys` pins it.
 pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
@@ -1298,6 +1300,10 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         )?;
         conn.execute("DELETE FROM credentials WHERE project_id = ?1", params![id])?;
         conn.execute("DELETE FROM host_keys WHERE project_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM accepted_logins WHERE project_id = ?1",
+            params![id],
+        )?;
         conn.execute(
             "DELETE FROM credential_use WHERE project_id = ?1",
             params![id],
@@ -1350,6 +1356,10 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     )?;
     removed += tx.execute(
         "DELETE FROM project_settings WHERE project_id NOT IN (SELECT id FROM projects)",
+        [],
+    )?;
+    removed += tx.execute(
+        "DELETE FROM accepted_logins WHERE project_id NOT IN (SELECT id FROM projects)",
         [],
     )?;
     removed += crate::mcp::forward::purge_orphans(&tx)?;
@@ -2592,6 +2602,72 @@ pub fn forget_host_key(conn: &Connection, project: &str, host_id: &str) -> rusql
     conn.execute(
         "DELETE FROM host_keys WHERE project_id = ?1 AND host_id = ?2",
         params![project, host_id],
+    )
+}
+
+/// Schema 38: which saved login each host last accepted, per project.
+///
+/// A reference and nothing of the login itself: the saved login's id, never
+/// a username or a secret. The next job that would offer a host several
+/// logins offers it that one first, so the ones it refused are not sent to
+/// it again on every run, which is slow and, on a device that locks an
+/// account after a few failures, harmful. Each project's own, like its host
+/// keys and for the same reason: two customers may both have a 10.1.1.1.
+/// A host is the address a device was reached on or the name it gave
+/// itself, in lower case. The use log could not hold this: it says where a
+/// login was offered, not whether it was accepted, it is rolled up and
+/// pruned, and a person may clear it.
+fn accepted_logins_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS accepted_logins (
+            project_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            credential_id TEXT NOT NULL,
+            accepted_ms INTEGER NOT NULL,
+            PRIMARY KEY (project_id, host)
+        );",
+    )
+}
+
+/// The saved login each host of one project accepted last time, by host.
+pub fn accepted_logins(
+    conn: &Connection,
+    project: &str,
+) -> rusqlite::Result<std::collections::HashMap<String, String>> {
+    let mut stmt =
+        conn.prepare("SELECT host, credential_id FROM accepted_logins WHERE project_id = ?1")?;
+    let rows = stmt.query_map(params![project], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    rows.collect()
+}
+
+/// Notes the saved login a host accepted, in place of the one noted before.
+pub fn remember_accepted_login(
+    conn: &Connection,
+    project: &str,
+    host: &str,
+    credential_id: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO accepted_logins (project_id, host, credential_id, accepted_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(project_id, host) DO UPDATE SET credential_id = excluded.credential_id, accepted_ms = excluded.accepted_ms",
+        params![project, host, credential_id, now_ms],
+    )?;
+    Ok(())
+}
+
+/// Forgets which login a host accepted: it refused it, or accepted one
+/// that is not a saved login.
+pub fn forget_accepted_login(
+    conn: &Connection,
+    project: &str,
+    host: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM accepted_logins WHERE project_id = ?1 AND host = ?2",
+        params![project, host],
     )
 }
 
@@ -4010,11 +4086,14 @@ mod tests {
             )
             .unwrap();
             remember_host_key(&c, p, "192.0.2.1:22", "SHA256:k", 1).unwrap();
+            remember_accepted_login(&c, p, "192.0.2.1", "x", 1).unwrap();
             record_credential_use(&c, p, "x", "Backup", "192.0.2.1", 1_000).unwrap();
         }
         delete_project(&c, "pa").unwrap();
         assert!(list_credentials(&c, "pa").unwrap().is_empty());
         assert!(all_host_keys(&c, "pa").unwrap().is_empty());
+        assert!(accepted_logins(&c, "pa").unwrap().is_empty());
+        assert_eq!(accepted_logins(&c, "pb").unwrap().len(), 1);
         assert!(list_credential_use(&c, "pa", None, 10).unwrap().is_empty());
         assert_eq!(list_credentials(&c, "pb").unwrap().len(), 1);
         assert_eq!(all_host_keys(&c, "pb").unwrap().len(), 1);
@@ -5670,7 +5749,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 37);
+        assert_eq!(SCHEMA_VERSION, 38);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -5787,14 +5866,16 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 37 with 33's to 37's shapes, and the
-    /// migrations are listed in order, 33, 34, 35, 36, 37.
+    /// A fresh database is made at 38 with 33's to 38's shapes, and the
+    /// migrations are listed in order, 33 to 38.
     #[test]
-    fn a_fresh_database_is_at_37_with_the_use_workspace_forwarding_shadows_sweeps_and_baselines() {
+    fn a_fresh_database_is_at_38_with_the_use_workspace_forwarding_shadows_sweeps_baselines_and_accepted_logins(
+    ) {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 37);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 38);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'accepted_logins'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sweep_runs', 'sweep_hosts')"), 2);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'config_baselines'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'"), 1);
@@ -5805,7 +5886,7 @@ mod upgrading_from_the_version_before {
             versions.windows(2).all(|w| w[0] < w[1]),
             "in order: {versions:?}"
         );
-        assert_eq!(&versions[versions.len() - 5..], &[33, 34, 35, 36, 37]);
+        assert_eq!(&versions[versions.len() - 6..], &[33, 34, 35, 36, 37, 38]);
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
 
@@ -5852,6 +5933,63 @@ mod upgrading_from_the_version_before {
             })
             .unwrap();
         assert_eq!(left, "b2", "only the open project's is left");
+    }
+
+    /// A database at schema 37 gains the table of accepted logins, once.
+    /// What it keeps is each project's own and a reference: the login a
+    /// host accepted replaces the one noted before, a project reads only
+    /// its own, and a project that goes, or is found gone, takes its own.
+    #[test]
+    fn a_schema_37_database_gains_the_accepted_logins() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE accepted_logins; UPDATE schema_info SET version = 37;")
+            .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has =
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'accepted_logins'";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+        let columns: Vec<String> = columns_of(&c, "accepted_logins")
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            columns,
+            ["project_id", "host", "credential_id", "accepted_ms"],
+            "a reference to the login, and nothing of the login"
+        );
+
+        c.execute_batch(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P1', 0, 0), ('p2', 'P2', 0, 0);",
+        )
+        .unwrap();
+        remember_accepted_login(&c, "p1", "192.0.2.10", "cred-a", 1).unwrap();
+        remember_accepted_login(&c, "p1", "192.0.2.10", "cred-b", 2).unwrap();
+        remember_accepted_login(&c, "p1", "edge-fw-01", "cred-b", 2).unwrap();
+        remember_accepted_login(&c, "p2", "192.0.2.10", "cred-z", 3).unwrap();
+        remember_accepted_login(&c, "gone", "192.0.2.10", "cred-q", 4).unwrap();
+        let p1 = accepted_logins(&c, "p1").unwrap();
+        assert_eq!(p1.len(), 2);
+        assert_eq!(p1["192.0.2.10"], "cred-b", "the later one replaces");
+        assert_eq!(p1["edge-fw-01"], "cred-b");
+        assert_eq!(forget_accepted_login(&c, "p1", "edge-fw-01").unwrap(), 1);
+        assert_eq!(accepted_logins(&c, "p1").unwrap().len(), 1);
+        assert_eq!(
+            accepted_logins(&c, "p2").unwrap()["192.0.2.10"],
+            "cred-z",
+            "another project's host of the same address is its own"
+        );
+        purge_orphans(&c).unwrap();
+        assert!(accepted_logins(&c, "gone").unwrap().is_empty());
+        delete_project(&c, "p1").unwrap();
+        assert!(accepted_logins(&c, "p1").unwrap().is_empty());
+        assert_eq!(accepted_logins(&c, "p2").unwrap().len(), 1);
     }
 
     /// A database at schema 34 gains the session shadow tables, once, and
@@ -5907,7 +6045,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 2, "a fresh database has them");
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
-        assert_eq!(&versions[versions.len() - 3..], &[35, 36, 37]);
+        assert_eq!(&versions[versions.len() - 4..], &[35, 36, 37, 38]);
         c.execute_batch(
             "DROP TABLE sweep_hosts; DROP TABLE sweep_runs; UPDATE schema_info SET version = 35;",
         )

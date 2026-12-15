@@ -563,7 +563,8 @@ async fn a_switch_that_agrees_on_nothing_newer_is_reached_with_the_older_algorit
         assert!(
             run.log
                 .iter()
-                .any(|l| l == "older SSH algorithms offered to 127.0.0.1, as allowed for it"),
+                .any(|l| l
+                    == "older SSH algorithms offered to 127.0.0.1 at once: its address is listed for them"),
             "{engine}: {:?}",
             run.log
         );
@@ -704,7 +705,7 @@ async fn no_common_algorithm_is_not_a_reason_to_fall_back_to_telnet() {
             .error
             .as_deref()
             .unwrap_or_default()
-            .contains("Older SSH algorithms for these devices only"),
+            .contains("Offer the older SSH algorithms at once to these devices"),
         "{:?}",
         opened.error
     );
@@ -737,10 +738,9 @@ async fn no_common_algorithm_is_not_a_reason_to_fall_back_to_telnet() {
         run.log
     );
     assert!(
-        run.log.iter().any(
-            |l| l.contains("Older SSH algorithms for these devices only")
-                && l.contains("telnet was not tried")
-        ),
+        run.log.iter().any(|l| l
+            .contains("Offer the older SSH algorithms at once to these devices")
+            && l.contains("telnet was not tried")),
         "{:?}",
         run.log
     );
