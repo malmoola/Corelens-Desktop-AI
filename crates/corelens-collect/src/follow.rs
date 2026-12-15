@@ -384,7 +384,9 @@ impl Frontier {
 
     /// Why `host` is not dialled, if it is not: a kind not logged in to
     /// (`set_aside`), or another address (`aliases`) of a device that has
-    /// already answered.
+    /// already answered. That holds for a target the person named as
+    /// well: the same device would be sent the same logins again, and the
+    /// not-visited list says which address it was taken for.
     fn why_not(&self, host: &str, origin: Origin, aliases: &[String]) -> Option<String> {
         self.set_aside(host, origin).or_else(|| {
             aliases
@@ -2363,6 +2365,27 @@ mod tests {
         assert_eq!(take(&mut f, &mut flying), None);
         assert_eq!(f.not_followed.len(), 1);
         assert_eq!(f.not_followed[0].0, "10.1.1.129");
+
+        // Named as targets, the two are one device all the same.
+        let named = ["10.1.1.1".to_string(), "10.1.1.129".to_string()];
+        let mut f = Frontier::new(&named, limits(3, 10, None));
+        f.learn_arp(&[
+            ("02:5e:00:00:00:01".into(), "10.1.1.1".into()),
+            ("02:5e:00:00:00:01".into(), "10.1.1.129".into()),
+        ]);
+        let mut flying = InFlight::default();
+        let (first, hold) = take(&mut f, &mut flying).unwrap();
+        assert_eq!(take(&mut f, &mut flying), None, "not both at once");
+        flying.release(&hold);
+        f.learn_found(0, &finished(&first, true, &[]));
+        assert_eq!(take(&mut f, &mut flying), None);
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "10.1.1.129".into(),
+                "another address of 10.1.1.1: one MAC answers for both".into()
+            )]
+        );
     }
 
     /// What a collected device already says of an address decides whether
