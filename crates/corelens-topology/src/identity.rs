@@ -606,10 +606,12 @@ fn reading(d: &DeviceIn) -> Reading {
     for r in d.rows("ip_address") {
         let Some(ip) = r.get("ip") else { continue };
         let (ip, plen) = split_prefix(ip, r.get("prefixlen"));
-        // An interface with no address prints 0.0.0.0, or a word.
+        // An interface with no address prints 0.0.0.0, or a word; and an
+        // address in the loopback range (an ASA's `Virtual0` has
+        // 127.1.0.1) is the same on every box and reaches none.
         if !ip
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|a| !a.is_unspecified())
+            .is_ok_and(|a| !a.is_unspecified() && !a.is_loopback())
         {
             continue;
         }

@@ -1937,6 +1937,43 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
     }
 }
 
+/// An interface's secondary addresses arrive as a list beside its first
+/// address (AOS-CX `show interface` prints `IPv4 address 192.0.2.5/30
+/// secondary` under the first, each with its own length). An address is a
+/// row, so each is a row of its own on that interface, marked secondary.
+fn with_secondary_addresses(row: &Value) -> Vec<Value> {
+    let Some(o) = row.as_object() else {
+        return vec![row.clone()];
+    };
+    let Some((list_key, list)) = o
+        .iter()
+        .find(|(k, v)| canon(k) == "secondary_ip_address" && v.is_array())
+    else {
+        return vec![row.clone()];
+    };
+    let first_key = o
+        .keys()
+        .find(|k| canon(k) == "ip_address")
+        .cloned()
+        .unwrap_or_else(|| "ip_address".to_string());
+    let mut out = vec![row.clone()];
+    for address in list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        let mut another = o.clone();
+        another.remove(list_key);
+        another.insert(first_key.clone(), json!(address));
+        another.insert("secondary".into(), json!(true));
+        out.push(Value::Object(another));
+    }
+    out
+}
+
 /// IOS `show ip interface` names an interface's inbound and outbound
 /// access lists on one row; a binding is one list in one direction, so each
 /// list that is set is a row of its own, and an interface with neither set
@@ -2149,6 +2186,9 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         let split: Vec<Value>;
         let rows = if table == "fw_binding" {
             split = rows.iter().flat_map(interface_acl_bindings).collect();
+            &split[..]
+        } else if table == "ip_address" {
+            split = rows.iter().flat_map(with_secondary_addresses).collect();
             &split[..]
         } else {
             rows

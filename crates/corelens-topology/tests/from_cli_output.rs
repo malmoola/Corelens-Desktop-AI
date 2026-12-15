@@ -188,8 +188,15 @@ fn ios_output_through_the_real_templates_builds_one_cable_and_one_bundle() {
 /// A reply to one of the IOS catalog's commands, read and stored as a
 /// collection does it: the catalog's parser and the tables it feeds.
 fn ios_reply(id: &str, raw: &str) -> Vec<(String, Row)> {
+    catalog_reply("cisco_ios", id, raw)
+}
+
+/// The same for any system's catalog.
+fn catalog_reply(os: &str, id: &str, raw: &str) -> Vec<(String, Row)> {
     let catalog = corelens_catalog::load::load_file(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog/cisco_ios.yaml"),
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/catalog")
+            .join(format!("{os}.yaml")),
     )
     .unwrap();
     let command = catalog.commands.iter().find(|c| c.id == id).unwrap();
@@ -276,6 +283,130 @@ fn an_ios_switch_takes_its_prefix_length_from_show_interfaces() {
     }
     assert_eq!(g.l3.len(), 1, "{:#?}", g.l3);
     assert_eq!(g.l3[0].subnet, "192.0.2.0/24");
+}
+
+/// The addresses one device has after answering some of its catalog's
+/// commands with the captures vendored beside their templates.
+fn addresses_from_captures(os: &str, replies: &[(&str, &str)]) -> Vec<(String, Option<u8>)> {
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    tables.entry("device".into()).or_default().push(Row {
+        command: "show_version".into(),
+        columns: [("hostname".to_string(), "EDGE-A".to_string())]
+            .into_iter()
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    });
+    for (id, capture) in replies {
+        let raw = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../resources/templates/tests")
+                .join(capture),
+        )
+        .unwrap();
+        for (t, r) in catalog_reply(os, id, &raw) {
+            tables.entry(t).or_default().push(r);
+        }
+    }
+    let g = build(&[DeviceIn {
+        device_id: "a".into(),
+        host: "192.0.2.200".into(),
+        os: Some(os.into()),
+        role: None,
+        prompt: "EDGE-A#".into(),
+        version_text: String::new(),
+        tables,
+    }]);
+    g.nodes[0]
+        .addresses
+        .iter()
+        .inspect(|(ip, iface, _, _)| assert!(iface.is_some(), "{ip} is on no interface"))
+        .map(|(ip, _, plen, _)| (ip.clone(), *plen))
+        .collect()
+}
+
+/// What a capture itself says its addresses are, read without a template:
+/// the word after `marker` on each line that has it, where that word is an
+/// address, with the length written after it if one is.
+fn addresses_written(capture: &str, marker: &str) -> Vec<(String, Option<u8>)> {
+    let raw = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/templates/tests")
+            .join(capture),
+    )
+    .unwrap();
+    let found: Vec<(String, Option<u8>)> = raw
+        .lines()
+        .filter_map(|line| {
+            let word = match marker {
+                // A table: the second column.
+                "" => line.split_whitespace().nth(1)?,
+                m => line.split_once(m)?.1.split_whitespace().next()?,
+            };
+            let (ip, len) = match word.split_once('/') {
+                Some((ip, len)) => (ip, Some(len.parse::<u8>().ok()?)),
+                None => (word, None),
+            };
+            let address = ip.parse::<std::net::Ipv4Addr>().ok()?;
+            (!address.is_loopback()).then(|| (ip.to_string(), len))
+        })
+        .collect();
+    assert!(!found.is_empty(), "{capture} names no address");
+    found
+}
+
+/// A template that reads an interface's address gives it to the address
+/// table, not to the interface table alone: every IPv4 address a capture
+/// names is one of the device's addresses, on an interface, with its
+/// length where the reply has one. On IOS XR and, over the command line,
+/// on AOS-CX nothing else reads an address at all; an ASA's brief table
+/// is what is left when one unknown line makes the template of `show
+/// interface` give up its whole reply. An address in the loopback range,
+/// the same on every box, is none of them.
+#[test]
+fn an_address_a_template_reads_reaches_the_address_table() {
+    for (os, id, capture, marker) in [
+        (
+            "cisco_iosxr",
+            "show_ipv4_interface_brief",
+            "cisco_xr/show_ip_interface_brief/cisco_xr_show_ip_interface_brief.raw",
+            "",
+        ),
+        (
+            "cisco_iosxr",
+            "show_interfaces",
+            "cisco_xr/show_interfaces/cisco_xr_show_interfaces.raw",
+            "Internet address is ",
+        ),
+        (
+            "aoscx",
+            "show_interface",
+            "aruba_aoscx/show_interface/show_interface4.raw",
+            "IPv4 address ",
+        ),
+        (
+            "cisco_asa",
+            "show_interface_ip_brief",
+            "cisco_asa/show_interface_ip_brief/cisco_asa_show_interface_ip_brief.raw",
+            "",
+        ),
+    ] {
+        let have = addresses_from_captures(os, &[(id, capture)]);
+        for (ip, len) in addresses_written(capture, marker) {
+            let known = have.iter().find(|(a, _)| *a == ip);
+            assert!(
+                known.is_some(),
+                "{os} {id}: {ip} is not an address of the device: {have:?}"
+            );
+            if len.is_some() {
+                assert_eq!(known.unwrap().1, len, "{os} {id}: the length of {ip}");
+            }
+        }
+        assert!(
+            have.iter().all(|(a, _)| !a.starts_with("127.")),
+            "{os} {id}: {have:?}"
+        );
+    }
 }
 
 /// A Catalyst pair in StackWise Virtual is one switch of two members:

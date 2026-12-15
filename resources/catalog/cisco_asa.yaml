@@ -153,9 +153,13 @@ commands:
   - id: show_interface_ip_brief
     cmd: show interface ip brief
     gate: always
+    # Each interface's address, without its mask. `show interface` gives
+    # address and mask together, but its template gives up the whole reply
+    # at one line it does not know; the address still arrives from here.
     parser: textfsm:cisco_asa_show_interface_ip_brief
     feeds:
       - interface
+      - ip_address
     weight: light
     timeout: 30
     verified: lab

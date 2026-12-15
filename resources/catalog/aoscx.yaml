@@ -365,10 +365,14 @@ commands:
   - id: show_interface
     cmd: show interface
     gate: always
+    # Each routed interface's addresses with their prefix lengths (`IPv4
+    # address 192.0.2.1/30`, and each `secondary` under it) and its VRF:
+    # over the command line nothing else reads an address on this system.
     parser: textfsm:aruba_aoscx_show_interface
     api: /rest/v10.xx/system/interfaces
     feeds:
       - interface
+      - ip_address
     weight: heavy
     timeout: 120
     verified: lab
