@@ -8,7 +8,8 @@
 //! into rows, which is what the catalog collector stores; the classic
 //! crawler reads the same rows through the adaptors after them
 //! ([`identity`], [`neighbours`], [`mac_entries`], [`bindings`],
-//! [`addresses`]), so a layout is understood in one place.
+//! [`addresses`], [`ports`], [`port_vlans`], [`vlans`],
+//! [`spanning_tree`]), so a layout is understood in one place.
 //!
 //! **Written against a real capture**: a USW-Lite-8-PoE (Realtek RTL8380)
 //! on firmware 7.6.11. The test fixtures keep each reply's layout exactly,
@@ -26,7 +27,9 @@ use std::net::Ipv4Addr;
 use serde_json::{json, Map, Value};
 
 use crate::mac_table::MacEntry;
+use crate::stp::{StpInstance, StpPort};
 use crate::types::{DeviceAddress, DeviceClass, Neighbor, Protocol};
+use crate::vlans::{PortStatus, PortVlans, Vlan};
 
 /// Who the switch is: the command it is recognised by.
 pub const INFO: &str = "mca-cli-op info";
@@ -37,6 +40,10 @@ pub const DUMP: &str = "mca-dump";
 pub const LLDP: &str = "swctrl lldp show";
 /// Every MAC it has learned, with the address it saw each use.
 pub const MACS: &str = "swctrl mac show";
+/// The port and VLAN lines of the configuration its controller pushed:
+/// each port's name and native VLAN and which VLANs it carries. Found on
+/// the switch, so nothing else of that file is read.
+pub const CONFIG: &str = "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg";
 
 /// Whether a reply is a UniFi switch's `mca-cli-op info`: its `Model:`
 /// line names a switch (`US-8-60W`, `USW-Lite-8-PoE`) and the lines for
@@ -719,6 +726,141 @@ pub fn bindings(reply: &str) -> Vec<(String, Vec<Ipv4Addr>)> {
     seen
 }
 
+/// Every front-panel port as a port list has it: `mca-dump` says which
+/// are enabled and up, and an up port's speed and duplex; the configured
+/// lines say what each was named and which VLAN it is in. A port is listed
+/// where its state is known, so without `mca-dump` there are none, and
+/// without the configured lines a port has no description and no VLAN.
+/// Speed is in Mb/s as the switch states it, and of a port that is down
+/// it states none.
+pub fn ports(dump_reply: &str, config_reply: &str) -> Vec<PortStatus> {
+    let dump = mca_dump(dump_reply);
+    let config = system_cfg(config_reply);
+    of_table(&dump, "interface")
+        .filter_map(|r| {
+            let port = text(r, "interface")?;
+            let set = of_table(&config, "interface").find(|c| c["interface"] == port.as_str());
+            let of = |key: &str| text(r, key).unwrap_or_default();
+            Some(PortStatus {
+                description: set.and_then(|c| text(c, "description")).unwrap_or_default(),
+                status: if of("admin_status") == "down" {
+                    "disabled"
+                } else if of("oper_status") == "up" {
+                    "connected"
+                } else {
+                    "notconnect"
+                }
+                .to_string(),
+                // As a port list words it: `trunk`, or the one VLAN.
+                vlan: match set.and_then(|c| text(c, "mode")).as_deref() {
+                    Some("trunk") => "trunk".to_string(),
+                    _ => set.and_then(|c| text(c, "native_vlan")).unwrap_or_default(),
+                },
+                duplex: of("duplex"),
+                speed: of("speed"),
+                media: of("media"),
+                port,
+            })
+        })
+        .collect()
+}
+
+/// Each configured port's mode and VLANs: an access port's one VLAN, or a
+/// trunk's native VLAN and every VLAN it carries, the native one among
+/// them.
+pub fn port_vlans(config_reply: &str) -> Vec<PortVlans> {
+    let config = system_cfg(config_reply);
+    of_table(&config, "interface")
+        .filter_map(|r| {
+            let port = text(r, "interface")?;
+            let carried = of_table(&config, "trunk")
+                .find(|t| t["interface"] == port.as_str())
+                .and_then(|t| text(t, "allowed_vlans"));
+            Some(PortVlans {
+                mode: text(r, "mode")?,
+                vlan: text(r, "native_vlan").and_then(|v| v.parse().ok()),
+                trunk_vlans: carried
+                    .map(|list| crate::vlans::expand_vlan_list(&list))
+                    .unwrap_or_default(),
+                port,
+            })
+        })
+        .collect()
+}
+
+/// The VLANs the switch was given, each with the access ports in it. The
+/// lines read give a VLAN its number and no name.
+pub fn vlans(config_reply: &str) -> Vec<Vlan> {
+    let config = system_cfg(config_reply);
+    let modes = port_vlans(config_reply);
+    of_table(&config, "vlan")
+        .filter_map(|r| {
+            let id: u16 = text(r, "vlan_id")?.parse().ok()?;
+            Some(Vlan {
+                id,
+                name: String::new(),
+                status: String::new(),
+                ports: modes
+                    .iter()
+                    .filter(|p| p.mode == "access" && p.vlan == Some(id))
+                    .map(|p| p.port.clone())
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// The switch's spanning tree from `mca-dump`: one tree for every VLAN,
+/// the root's MAC, and each port's role, state and cost in the words a
+/// spanning-tree listing prints. The switch is the root where the root's
+/// MAC is its own, and its own priority is then the root's; of another
+/// root it states only the MAC. A port that takes no part (its role is
+/// `disabled`, as of every port with no link) is left out, as a listing
+/// leaves it out. Which protocol runs is not in the reply.
+///
+/// Of the roles, the switch this was written against showed `designated`
+/// and `disabled`, and of the states `forwarding` and `disabled`; the
+/// others are read by the standard's words for them.
+pub fn spanning_tree(dump_reply: &str) -> Vec<StpInstance> {
+    let dump = mca_dump(dump_reply);
+    let rows: Vec<&Value> = of_table(&dump, "stp").collect();
+    let Some(first) = rows.first() else {
+        return Vec::new();
+    };
+    let device = of_table(&dump, "device").next();
+    let own = device.and_then(|d| text(d, "base_mac"));
+    let root = text(first, "root_mac");
+    let is_root = root.is_some() && root == own;
+    let ports: Vec<StpPort> = rows
+        .iter()
+        .filter(|r| r["role"] != "disabled")
+        .filter_map(|r| {
+            Some(StpPort {
+                port: text(r, "interface")?,
+                role: crate::stp::role_as_printed(&text(r, "role")?),
+                state: crate::stp::state_as_printed(&text(r, "state").unwrap_or_default()),
+                cost: text(r, "cost").and_then(|c| c.parse().ok()),
+            })
+        })
+        .collect();
+    vec![StpInstance {
+        instance: text(first, "instance").unwrap_or_default(),
+        vlan: None,
+        protocol: None,
+        root_priority: is_root
+            .then(|| text(first, "bridge_priority").and_then(|p| p.parse().ok()))
+            .flatten(),
+        is_root,
+        root_port: ports
+            .iter()
+            .find(|p| p.role == "Root")
+            .map(|p| p.port.clone()),
+        root_bridge: root,
+        bridge_address: own,
+        ports,
+    }]
+}
+
 /// The switch's gateway as `mca-dump` states it: its MAC and its address,
 /// one more binding of the kind `swctrl mac show` gives. It is what says
 /// that the address the switch sends everything else to and a neighbour
@@ -734,6 +876,9 @@ pub fn gateway_binding(dump_reply: &str) -> Option<(String, Ipv4Addr)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command, which the fixture below shares its name with.
+    const DUMP_COMMAND: &str = super::DUMP;
 
     #[test]
     fn the_gateway_is_a_mac_and_an_address() {
@@ -965,9 +1110,7 @@ Port  OpMode      HpMode    PwrLimit   Class   PoEPwr  PwrGood  Power(W)  Voltag
         );
     }
 
-    #[test]
-    fn each_port_s_vlans_follow_the_vlan_default_unless_the_port_overrides_it() {
-        let raw = "switch.vlan.1.id=1
+    const CONFIG_REPLY: &str = "switch.vlan.1.id=1
 switch.vlan.1.mode=untagged
 switch.vlan.1.status=enabled
 switch.vlan.2.id=30
@@ -987,8 +1130,11 @@ switch.port.3.name=Port 3
 switch.vlan.2.port.3.mode=untagged
 switch.vlan.3.port.3.mode=untagged
 ";
+
+    #[test]
+    fn each_port_s_vlans_follow_the_vlan_default_unless_the_port_overrides_it() {
         assert_eq!(
-            system_cfg(raw),
+            system_cfg(CONFIG_REPLY),
             vec![
                 json!({"_table": "vlan", "vlan_id": "1"}),
                 json!({"_table": "vlan", "vlan_id": "30"}),
@@ -1000,6 +1146,122 @@ switch.vlan.3.port.3.mode=untagged
                 json!({"_table": "interface", "interface": "Port 3", "native_vlan": "1", "mode": "access"}),
             ]
         );
+    }
+
+    /// The crawler's port list, VLANs and port modes are the rows above
+    /// in its own shapes: state and speed from one reply, name and VLAN
+    /// from the other.
+    #[test]
+    fn the_rows_fill_the_port_list_and_the_vlans_a_crawl_keeps() {
+        let status =
+            |port: &str, description: &str, status: &str, vlan: &str, speed: &str| PortStatus {
+                port: port.into(),
+                description: description.into(),
+                status: status.into(),
+                vlan: vlan.into(),
+                duplex: if speed.is_empty() { "" } else { "full" }.into(),
+                speed: speed.into(),
+                media: "GE".into(),
+            };
+        assert_eq!(
+            ports(DUMP, CONFIG_REPLY),
+            vec![
+                status("Port 1", "Lobby", "notconnect", "trunk", ""),
+                // The configured lines name no port 8.
+                status("Port 8", "", "connected", "", "1000"),
+            ]
+        );
+        let shut = DUMP.replacen("\"enable\": true", "\"enable\": false", 1);
+        assert_eq!(ports(&shut, "")[0].status, "disabled");
+        assert_eq!(ports(&shut, "")[0].vlan, "");
+        assert!(
+            ports("-sh: mca-dump: not found", CONFIG_REPLY).is_empty(),
+            "a port is listed where its state is known"
+        );
+
+        let mode = |port: &str, mode: &str, vlan: u16, carried: &[u16]| PortVlans {
+            port: port.into(),
+            mode: mode.into(),
+            vlan: Some(vlan),
+            trunk_vlans: carried.to_vec(),
+        };
+        assert_eq!(
+            port_vlans(CONFIG_REPLY),
+            vec![
+                mode("Port 1", "trunk", 40, &[1, 30, 40]),
+                mode("Port 2", "trunk", 1, &[1, 30, 40]),
+                mode("Port 3", "access", 1, &[]),
+            ]
+        );
+        let vlan = |id: u16, ports: &[&str]| Vlan {
+            id,
+            name: String::new(),
+            status: String::new(),
+            ports: ports.iter().map(|p| p.to_string()).collect(),
+        };
+        assert_eq!(
+            vlans(CONFIG_REPLY),
+            vec![vlan(1, &["Port 3"]), vlan(30, &[]), vlan(40, &[])]
+        );
+        let refused = "grep: /tmp/system.cfg: No such file or directory";
+        assert!(port_vlans(refused).is_empty() && vlans(refused).is_empty());
+    }
+
+    /// One tree: the root is the switch itself where the root's MAC is its
+    /// own, and a port with no link is not in it. The second dump is the
+    /// first with another bridge as root and the uplink facing it; `root`
+    /// as a port's role is the standard's word, not one the capture held.
+    #[test]
+    fn the_spanning_tree_is_one_instance_without_the_ports_that_take_no_part() {
+        let own = spanning_tree(DUMP);
+        assert_eq!(
+            own,
+            vec![StpInstance {
+                instance: "0".into(),
+                vlan: None,
+                protocol: None,
+                root_bridge: Some("02:5e:10:00:00:a8".into()),
+                root_priority: Some(32768),
+                is_root: true,
+                root_port: None,
+                bridge_address: Some("02:5e:10:00:00:a8".into()),
+                ports: vec![StpPort {
+                    port: "Port 8".into(),
+                    role: "Desg".into(),
+                    state: "FWD".into(),
+                    cost: Some(20000),
+                }],
+            }]
+        );
+        assert!(!own[0].ports.iter().any(StpPort::is_blocked));
+
+        let behind = DUMP
+            .replace(
+                "\"root_switch\": \"02:5e:10:00:00:a8\"",
+                "\"root_switch\": \"02:5e:40:00:00:43\"",
+            )
+            .replace("\"stp_role\": \"designated\"", "\"stp_role\": \"root\"");
+        let other = &spanning_tree(&behind)[0];
+        assert!(!other.is_root);
+        assert_eq!(other.root_bridge.as_deref(), Some("02:5e:40:00:00:43"));
+        assert_eq!(other.root_priority, None, "only its own is stated");
+        assert_eq!(other.root_port.as_deref(), Some("Port 8"));
+        assert!(spanning_tree("-sh: mca-dump: not found").is_empty());
+    }
+
+    /// A crawl asks a UniFi switch what a collection asks it, in the same
+    /// words: each of its commands is one the catalog lists.
+    #[test]
+    fn every_command_a_crawl_sends_is_one_the_catalog_lists() {
+        let catalog = include_str!("../../../resources/catalog/unifi.yaml");
+        for command in [INFO, DUMP_COMMAND, LLDP, MACS, CONFIG] {
+            assert!(
+                catalog
+                    .lines()
+                    .any(|l| l.trim() == format!("cmd: {command}")),
+                "`{command}` is not in the catalog"
+            );
+        }
     }
 
     const INFO_REPLY: &str = "

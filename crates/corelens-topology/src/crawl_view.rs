@@ -488,6 +488,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     // One box on the far end of this port: a socket,
                     // whichever table gave the box away.
                     port_kind: PortKind::SwitchPort,
+                    access_point: None,
                 });
                 continue;
             }
@@ -602,6 +603,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 // router's switch port is a socket and a layer-3 switch's
                 // VLAN interface is a network.
                 port_kind: port_kind_of(e.source),
+                access_point: None,
             });
         }
         // What this device administers and names no port of: a relation,

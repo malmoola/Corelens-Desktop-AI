@@ -331,13 +331,12 @@ pub async fn request_copy(
 
     crate::say!(
         crate::debuglog::Area::Snmp,
-        "{host}:{} asking for {} to be sent to {}@{}:{} as {remote} with {:?}",
+        "{host}:{} asking for {} to be sent to the server at {}:{} as {remote}, over {}",
         copy.port,
         kind.slug(),
-        server.username,
         server.host,
         server.port,
-        copy.auth,
+        copy.auth.in_words(),
     );
     let mut session = open_session(host, copy.port, &copy.auth, copy.timeout).await?;
     let row = fresh_row();

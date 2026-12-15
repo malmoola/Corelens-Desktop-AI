@@ -134,8 +134,10 @@ enum Flavour {
     /// table, each in the device's own layout; what a FortiGate has no
     /// such command for is refused the way it refuses.
     FortiGateSite,
-    /// A UniFi switch in its BusyBox shell: its own four commands answered
-    /// in a USW-Lite-8-PoE's layouts, everything else `not found`.
+    /// A UniFi switch in its BusyBox shell: its own commands answered in a
+    /// USW-Lite-8-PoE's layouts, everything else `not found`. Its `lldp`,
+    /// where not empty, is the management address the switch on its port
+    /// 4 advertises, in place of one outside the test network.
     Unifi,
     /// A BusyBox shell with nothing a crawl knows on it: every command is
     /// `not found`.
@@ -298,7 +300,7 @@ impl server::Handler for FakeSwitch {
         }
         if self.flavour == Flavour::Unifi || self.flavour == Flavour::BusyBox {
             let body = if self.flavour == Flavour::Unifi {
-                unifi_answer(command, &self.hostname_address())
+                unifi_answer(command, &self.hostname_address(), &self.lldp)
             } else {
                 busybox_refusal(command)
             }
@@ -896,7 +898,7 @@ fn busybox_refusal(command: &str) -> String {
 
 /// A USW-Lite-8-PoE on firmware 7.6.11, in the layouts the switch prints,
 /// every value invented.
-fn unifi_answer(command: &str, address: &str) -> String {
+fn unifi_answer(command: &str, address: &str, port_4_neighbour: &str) -> String {
     match command {
         "mca-cli-op info" => format!(
             "\nModel:       USW-Lite-8-PoE\n\
@@ -909,7 +911,14 @@ fn unifi_answer(command: &str, address: &str) -> String {
              \n\
              Status:      Connected (http://unifi.example.net:8080/inform)\n"
         ),
-        "mca-dump" => UNIFI_DUMP.replace("{address}", address),
+        "mca-dump" => {
+            let dump = UNIFI_DUMP.replace("{address}", address);
+            if port_4_neighbour.is_empty() {
+                dump
+            } else {
+                dump.replace("192.0.2.7", port_4_neighbour)
+            }
+        }
         "swctrl lldp show" => "\
 Port  Chassis ID           Remote Port ID     System Name
 ----- -------------------- ------------------ ------------------
@@ -928,6 +937,49 @@ port vlan mac-address       ip-address      hostname          uptime     age wir
    8    1 02:5e:00:10:00:01 127.0.0.9                        1817570     110
    8    1 02:5e:00:10:00:05                                  1817574     125
 Total number of entries: 6
+"
+        .into(),
+        // What `grep` prints of the configuration the controller pushed:
+        // the VLANs first, then each port's lines with its own VLAN modes.
+        "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg" => "\
+switch.vlan.1.id=1
+switch.vlan.1.mode=untagged
+switch.vlan.1.status=enabled
+switch.vlan.2.id=14
+switch.vlan.2.mode=tagged
+switch.vlan.2.status=enabled
+switch.vlan.3.id=30
+switch.vlan.3.mode=tagged
+switch.vlan.3.status=enabled
+switch.port.1.name=Front desk
+switch.port.1.lldpmed.opmode=enabled
+switch.port.1.lldpmed.topology_notify=disabled
+switch.port.1.stp.port_mode=enabled
+switch.port.1.stp.edge=auto
+switch.port.1.stp.bpdu_guard=disabled
+switch.port.1.keepalive=disabled
+switch.port.1.eee=disabled
+switch.port.1.opmode=switch
+switch.port.1.poe=shutdown
+switch.port.1.pvid=30
+switch.port.1.port-security=disabled
+switch.vlan.1.port.1.mode=tagged
+switch.vlan.2.port.1.mode=tagged
+switch.vlan.3.port.1.mode=untagged
+switch.port.2.name=Port 2
+switch.port.2.lldpmed.opmode=enabled
+switch.port.2.opmode=switch
+switch.port.2.poe=auto
+switch.port.2.port-security=disabled
+switch.port.4.name=To distribution
+switch.port.4.lldpmed.opmode=enabled
+switch.port.4.opmode=switch
+switch.port.4.poe=auto
+switch.port.4.port-security=disabled
+switch.port.8.name=Port 8
+switch.port.8.lldpmed.opmode=enabled
+switch.port.8.opmode=switch
+switch.port.8.port-security=disabled
 "
         .into(),
         _ => busybox_refusal(command),
@@ -999,6 +1051,31 @@ const UNIFI_DUMP: &str = r#"{
                         "port_idx": 1,
                         "speed": 100,
                         "stp_pathcost": 200000,
+                        "stp_role": "designated",
+                        "stp_state": "forwarding",
+                        "up": true
+                },
+                {
+                        "enable": true,
+                        "full_duplex": false,
+                        "is_uplink": false,
+                        "media": "GE",
+                        "port_idx": 2,
+                        "speed": 0,
+                        "stp_pathcost": 20000,
+                        "stp_role": "disabled",
+                        "stp_state": "disabled",
+                        "up": false
+                },
+                {
+                        "enable": true,
+                        "full_duplex": true,
+                        "is_uplink": false,
+                        "media": "GE",
+                        "port_idx": 4,
+                        "speed": 1000,
+                        "stp_bridge_id": "02:5e:00:20:00:80",
+                        "stp_pathcost": 20000,
                         "stp_role": "designated",
                         "stp_state": "forwarding",
                         "up": true
@@ -1797,6 +1874,65 @@ async fn a_public_default_gateway_is_not_logged_in_to_and_is_still_the_way_out()
     );
 }
 
+/// A firewall with two providers at equal cost has two next hops on its
+/// default route, each on its own interface. Both are kept beside the one
+/// the device is known by, which stays the first, and each way out is on
+/// the interface its own line of the table names.
+#[tokio::test]
+async fn each_next_hop_of_an_equal_cost_default_route_is_kept_with_its_interface() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGate76,
+            hostname: "LAB-FGT-TWO-WAYS".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 0;
+    let result = crawl("127.0.0.2", creds(), o, store, tx, CancellationToken::new()).await;
+    let fgt = device(&result, "LAB-FGT-TWO-WAYS");
+    assert_eq!(fgt.default_next_hop.as_deref(), Some("203.0.113.1"));
+    let json = serde_json::to_value(fgt).unwrap();
+    assert_eq!(
+        json["defaultNextHops"],
+        serde_json::json!([
+            { "address": "203.0.113.1", "interface": "wan2" },
+            { "address": "198.51.100.1", "interface": "wan1" },
+        ]),
+        "every next hop, the device's one default next hop first"
+    );
+    // The way out is on the interface its own line names, which a route
+    // with two next hops and one interface could not say. The second next
+    // hop is an address this firewall has on an interface of its own, and
+    // a device is not its own way out.
+    let way_out = fgt
+        .neighbors
+        .iter()
+        .find(|n| n.address() == Some("203.0.113.1"))
+        .expect("the provider's router is a way out");
+    assert_eq!(way_out.local_interface.as_deref(), Some("wan2"));
+    assert!(!fgt
+        .neighbors
+        .iter()
+        .any(|n| n.address() == Some("198.51.100.1")));
+    assert!(
+        result.failures.is_empty(),
+        "a provider's router was dialled: {:?}",
+        result.failures
+    );
+}
+
 /// A gateway nothing but a route named is one address with no name, class
 /// or neighbour behind it: it gets one connection try, whatever the run's
 /// retries are. The address is one in the carrier-grade NAT block, which is
@@ -2020,6 +2156,85 @@ async fn cancelling_stops_visits_in_progress() {
         ended - stopped_at < Duration::from_secs(3),
         "{:?} from Stop to the end",
         ended - stopped_at
+    );
+}
+
+/// A device read to the end as the run is stopped is on the result: Stop
+/// ends the visits still under way, and a visit that had finished by then
+/// is not one of them.
+///
+/// The run is held where it announces the second address, by an event
+/// channel nothing is taking from, until the first device has been read;
+/// then it is stopped and let go, so the stop and the finished visit are
+/// both waiting when it looks.
+#[tokio::test]
+async fn a_device_read_to_the_end_as_the_run_is_stopped_is_kept() {
+    let net = Network::on(&["127.0.0.2"], &["127.0.0.9"]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "READ-AS-STOPPED".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: "10.255.0.7".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut o = options(port);
+    o.concurrency = 2;
+    o.retries = 0;
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let seeds = ["127.0.0.2".to_string(), "127.0.0.9".to_string()];
+    let run = corelens_discover::crawl::crawl_from(&seeds, creds(), o, store, tx, cancel);
+    let hold_and_stop = async move {
+        // Taken up to the second address being announced as waiting. The
+        // first is then dispatched, and the run waits to say it is
+        // visiting the second.
+        loop {
+            match rx
+                .recv()
+                .await
+                .expect("the run ended before both were queued")
+            {
+                CrawlEvent::Queued { address, .. } if address == "127.0.0.9" => break,
+                _ => {}
+            }
+        }
+        // Read to the end: it has been asked something, and nothing more
+        // for a second.
+        let mut asked = 0;
+        let mut quiet = 0;
+        while asked == 0 || quiet < 20 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let now = asked_of(port, "READ-AS-STOPPED").len();
+            quiet = if now == asked { quiet + 1 } else { 0 };
+            asked = now;
+        }
+        stop.cancel();
+        while rx.recv().await.is_some() {}
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(run, hold_and_stop)
+    })
+    .await
+    .expect("the run did not end");
+    assert!(result.cancelled);
+    assert_eq!(
+        result
+            .devices
+            .iter()
+            .map(|d| d.hostname.as_str())
+            .collect::<Vec<_>>(),
+        ["READ-AS-STOPPED"],
+        "the device that had been read to the end"
     );
 }
 
@@ -2446,6 +2661,364 @@ async fn a_unifi_switch_in_its_busybox_shell_is_identified_and_read() {
     }
 }
 
+/// A crawl of a UniFi switch read its neighbours and its MAC table and
+/// none of its ports: no port list, no VLANs and no spanning tree, all of
+/// which the switch states in the reply already read and in the port and
+/// VLAN lines of its configuration. They are read into the same lists a
+/// Cisco switch's are, the configuration only when the run wants VLANs.
+#[tokio::test]
+async fn a_unifi_switch_s_ports_vlans_and_spanning_tree_are_read() {
+    let prompt = "LAB-USW-US.7.6.11";
+    let config = "grep -e ^switch.port. -e ^switch.vlan. /tmp/system.cfg";
+    let crawl_it = |details: corelens_discover::crawl::DetailOptions| async move {
+        let net = Network::on(&["127.0.0.2"], &[]).await;
+        let port = net.port;
+        net.start(
+            "127.0.0.2",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Unifi,
+                hostname: prompt.into(),
+                cdp: String::new(),
+                lldp: String::new(),
+                loopback: String::new(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let (tx, _rx) = mpsc::channel(256);
+        let result = crawl(
+            "127.0.0.2",
+            creds(),
+            CrawlOptions {
+                details,
+                ..options(port)
+            },
+            store,
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        (result.devices[0].details.clone(), asked_of(port, prompt))
+    };
+
+    let (d, asked) = crawl_it(Default::default()).await;
+    assert_eq!(
+        d.ports
+            .iter()
+            .map(|p| (
+                p.port.as_str(),
+                p.description.as_str(),
+                p.status.as_str(),
+                p.vlan.as_str(),
+                p.duplex.as_str(),
+                p.speed.as_str(),
+                p.media.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "Port 1",
+                "Front desk",
+                "connected",
+                "trunk",
+                "half",
+                "100",
+                "GE"
+            ),
+            // Its own number is no name, and a port that is down has no speed.
+            ("Port 2", "", "notconnect", "trunk", "", "", "GE"),
+            (
+                "Port 4",
+                "To distribution",
+                "connected",
+                "trunk",
+                "full",
+                "1000",
+                "GE"
+            ),
+            ("Port 8", "", "connected", "trunk", "full", "1000", "GE"),
+        ]
+    );
+    assert_eq!(
+        d.port_vlans
+            .iter()
+            .map(|p| (
+                p.port.as_str(),
+                p.mode.as_str(),
+                p.vlan,
+                p.trunk_vlans.as_slice()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("Port 1", "trunk", Some(30), &[1u16, 14, 30][..]),
+            ("Port 2", "trunk", Some(1), &[1, 14, 30][..]),
+            ("Port 4", "trunk", Some(1), &[1, 14, 30][..]),
+            ("Port 8", "trunk", Some(1), &[1, 14, 30][..]),
+        ]
+    );
+    assert_eq!(
+        d.vlans.iter().map(|v| v.id).collect::<Vec<_>>(),
+        [1, 14, 30]
+    );
+    assert_eq!(d.spanning_tree.len(), 1, "{:?}", d.spanning_tree);
+    let tree = &d.spanning_tree[0];
+    assert!(tree.is_root, "the root's MAC is its own: {tree:?}");
+    assert_eq!(tree.root_bridge.as_deref(), Some("02:5e:00:00:10:a8"));
+    assert_eq!(tree.bridge_address.as_deref(), Some("02:5e:00:00:10:a8"));
+    assert_eq!(tree.root_priority, Some(32768));
+    assert_eq!(tree.root_port, None);
+    assert_eq!(
+        tree.ports
+            .iter()
+            .map(|p| (p.port.as_str(), p.role.as_str(), p.state.as_str(), p.cost))
+            .collect::<Vec<_>>(),
+        [
+            ("Port 1", "Desg", "FWD", Some(200_000)),
+            ("Port 4", "Desg", "FWD", Some(20_000)),
+            ("Port 8", "Desg", "FWD", Some(20_000)),
+        ],
+        "a port with no link takes no part and is no blocked port"
+    );
+    assert!(!tree.ports.iter().any(|p| p.is_blocked()));
+    assert_eq!(
+        asked.iter().filter(|a| *a == config).count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|a| a.starts_with("swctrl poe")),
+        "nothing is kept of a port's power, so it is not asked: {asked:?}"
+    );
+
+    // A run that wants neither is asked for neither.
+    let (d, asked) = crawl_it(corelens_discover::crawl::DetailOptions {
+        vlans: false,
+        spanning_tree: false,
+        ..Default::default()
+    })
+    .await;
+    assert!(d.ports.is_empty() && d.port_vlans.is_empty() && d.vlans.is_empty());
+    assert!(d.spanning_tree.is_empty());
+    assert!(!asked.iter().any(|a| a == config), "{asked:?}");
+}
+
+/// Filling a drawn link in from its devices asked a UniFi switch for no
+/// neighbour and no MAC table, and for two interface listings its shell
+/// has not got. It is asked what a crawl asks it: the two replies that
+/// hold its neighbours, read as one list, and its MAC table.
+#[tokio::test]
+async fn a_unifi_switch_says_who_is_on_its_ports_when_a_drawn_link_is_checked() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    let prompt = "LAB-USW-US.7.6.11";
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Unifi,
+            hostname: prompt.into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut device = corelens_discover::ssh::Device::connect(
+        "127.0.0.2",
+        &creds(),
+        options(port).ssh,
+        store,
+        None,
+    )
+    .await
+    .expect("the switch takes the login");
+    let links = corelens_discover::devicelinks::read(&mut device).await;
+    device.close().await;
+
+    assert_eq!(links.hostname, "LAB-USW", "its name, not its prompt");
+    assert_eq!(links.family, "UniFi switch");
+    assert_eq!(links.serials, ["025E000010A8"]);
+    assert_eq!(
+        links
+            .neighbors
+            .iter()
+            .map(|n| (
+                n.short_name.as_str(),
+                n.local_interface.as_deref(),
+                n.remote_interface.as_deref(),
+                n.address()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("AP-LOBBY", Some("Port 3"), Some("eth0"), Some("192.0.2.22")),
+            ("DIST-SW", Some("Port 4"), Some("Gi0/1"), Some("192.0.2.7")),
+            ("CORE-FW", Some("Port 8"), Some("lan2"), None),
+        ],
+        "each neighbour once, its name from one reply and its port and address from the other"
+    );
+    assert_eq!(links.macs.len(), 6, "{:?}", links.macs);
+    assert!(
+        links
+            .macs
+            .iter()
+            .any(|m| m.mac == "025e0050000c" && m.port == "Port 1"),
+        "{:?}",
+        links.macs
+    );
+    assert_eq!(
+        links
+            .ports
+            .iter()
+            .map(|p| (p.port.as_str(), p.media.as_str(), p.speed.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Port 1", "GE", "100"),
+            ("Port 2", "GE", ""),
+            ("Port 4", "GE", "1000"),
+            ("Port 8", "GE", "1000"),
+        ]
+    );
+    assert!(links.own.is_empty());
+    // One refusal found the shell; after it, only what the switch answers.
+    assert_eq!(
+        links.commands,
+        [
+            "show version",
+            "mca-cli-op info",
+            "mca-dump",
+            "swctrl lldp show",
+            "swctrl mac show",
+        ]
+    );
+    let asked = asked_of(port, prompt);
+    assert!(
+        !asked.iter().any(|a| a.starts_with("show interface")),
+        "{asked:?}"
+    );
+}
+
+/// A UniFi switch's replies name a neighbour, its port and its address
+/// and nothing of what it is, so a neighbour only it gave an address for
+/// was a plain box nobody logged in to, even where another switch had
+/// heard the same chassis say it is a switch and had no address for it.
+/// The two reports are of one box: it is what the one says, at the
+/// address the other gives, whichever device was read first. What nothing
+/// else describes stays unknown, whatever it is called.
+#[tokio::test]
+async fn a_neighbour_a_unifi_switch_cannot_class_is_what_another_report_says_it_is() {
+    for unifi_first in [true, false] {
+        let net = Network::on(&["127.0.0.2", "127.0.0.43", "127.0.0.44"], &[]).await;
+        let port = net.port;
+        net.start(
+            "127.0.0.2",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Unifi,
+                hostname: "LAB-USW-US.7.6.11".into(),
+                cdp: String::new(),
+                lldp: "127.0.0.44".into(),
+                loopback: String::new(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        // It hears the same chassis, which says what it is and advertises
+        // no address; no ARP table has its MAC.
+        net.start(
+            "127.0.0.43",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Cisco,
+                hostname: "ARP-HEARER".into(),
+                cdp: String::new(),
+                lldp: format!(
+                    "{}Total entries displayed: 1\r\n",
+                    lldp_without_address("Gi1/0/9", "DIST-SW", "025e.0020.0080", "025e.0020.0082"),
+                ),
+                loopback: "10.255.0.43".into(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        net.start(
+            "127.0.0.44",
+            FakeSwitch {
+                port: 0,
+                flavour: Flavour::Cisco,
+                hostname: "ARP-DIST".into(),
+                cdp: String::new(),
+                lldp: String::new(),
+                loopback: "10.255.0.44".into(),
+                arp: String::new(),
+                macs: String::new(),
+            },
+        )
+        .await;
+        let seeds = if unifi_first {
+            ["127.0.0.2".to_string(), "127.0.0.43".to_string()]
+        } else {
+            ["127.0.0.43".to_string(), "127.0.0.2".to_string()]
+        };
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let (tx, _rx) = mpsc::channel(4096);
+        let result = corelens_discover::crawl::crawl_from(
+            &seeds,
+            creds(),
+            CrawlOptions {
+                // One at a time, so the order read is the order given.
+                concurrency: 1,
+                ..options(port)
+            },
+            store,
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
+        let order = if unifi_first {
+            "the UniFi switch read first"
+        } else {
+            "the UniFi switch read last"
+        };
+
+        let hearer = device(&result, "ARP-HEARER");
+        let said = hearer.neighbors[0].class;
+        assert!(said.is_infrastructure(), "{said:?}");
+        let unifi = device(&result, "LAB-USW");
+        let class_of = |name: &str| {
+            unifi
+                .neighbors
+                .iter()
+                .find(|n| n.short_name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", unifi.neighbors))
+                .class
+        };
+        assert_eq!(class_of("DIST-SW"), said, "{order}");
+        assert!(
+            result.devices.iter().any(|d| d.address == "127.0.0.44"),
+            "{order}: logged in to at the address the UniFi switch gave: {:?} {:?}",
+            result
+                .devices
+                .iter()
+                .map(|d| &d.address)
+                .collect::<Vec<_>>(),
+            result.failures,
+        );
+        // Nothing else describes these two, and a name is no description.
+        assert_eq!(class_of("AP-LOBBY"), DeviceClass::Unknown, "{order}");
+        assert_eq!(class_of("CORE-FW"), DeviceClass::Unknown, "{order}");
+        assert!(result.failures.is_empty(), "{order}: {:?}", result.failures);
+    }
+}
+
 /// A device that refuses every version spelling has said nothing about
 /// what it is. The first refusal was kept as its banner, so a box with a
 /// BusyBox shell was a model called `-sh: show: not found` running software
@@ -2506,6 +3079,61 @@ async fn a_device_that_refuses_every_version_command_has_no_model_or_software() 
     for spelling in ["display version", "show sysinfo", "/system resource print"] {
         assert!(!asked.contains(&spelling.to_string()), "{asked:?}");
     }
+}
+
+/// A host with a Unix shell that is no platform read through one is asked
+/// its version, in the spellings a shell runs, and nothing after: not the
+/// neighbour, table and routing commands of a network operating system,
+/// every one of which it would refuse.
+#[tokio::test]
+async fn an_unrecognised_shell_is_asked_nothing_after_its_version() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::BusyBox,
+            hostname: "LAB-HOST".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let result = crawl(
+        "127.0.0.2",
+        creds(),
+        options(port),
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.failures.len(), 0, "{:?}", result.failures);
+    assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
+    assert_eq!(result.devices[0].hostname, "LAB-HOST");
+    let asked = asked_of(port, "LAB-HOST");
+    let version_spellings = [
+        "show version",
+        "mca-cli-op info",
+        "net show system",
+        "nv show system",
+    ];
+    let after: Vec<&String> = asked
+        .iter()
+        .filter(|c| {
+            !version_spellings.contains(&c.as_str())
+                && ["show ", "get ", "display ", "ip ", "net ", "nv "]
+                    .iter()
+                    .any(|start| c.starts_with(start))
+        })
+        .collect();
+    assert!(after.is_empty(), "asked after its version: {after:?}");
 }
 
 /// An SN2010 on Cumulus 5. NCLU is gone,
@@ -3424,6 +4052,40 @@ async fn the_router_a_fortigate_forwards_through_is_not_a_host_attached_to_it() 
         (inside.address.as_deref(), inside.hostname.as_deref()),
         (Some("192.0.2.22"), Some("lab-router"))
     );
+}
+
+/// A wireless client names the access point it is on by the name that
+/// access point's own device carries: from the device store, which gives
+/// the name, and from a lease, which gives only the serial. A wired host
+/// names none.
+#[tokio::test]
+async fn a_wireless_client_of_a_fortigate_names_its_access_point() {
+    let (result, _) = crawl_a_fortigate_site().await;
+    let fgt = device(&result, "LAB-FGT-HQ");
+    let lobby = device(&result, "LAB-AP-LOBBY");
+    let on = |mac: &str| {
+        fgt.attached
+            .iter()
+            .find(|a| a.mac == mac)
+            .unwrap_or_else(|| panic!("{mac} in {:?}", fgt.attached))
+            .access_point
+            .clone()
+    };
+    assert_eq!(on("025e00000021").as_deref(), Some(lobby.hostname.as_str()));
+    assert_eq!(on("025e00000022").as_deref(), Some(lobby.hostname.as_str()));
+    assert_eq!(on("025e00000031"), None, "a wired host");
+    let json = serde_json::to_value(fgt).unwrap();
+    let sent = |mac: &str| {
+        json["attached"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["mac"] == mac)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(sent("025e00000022")["accessPoint"], "LAB-AP-LOBBY");
+    assert!(sent("025e00000031").get("accessPoint").is_none());
 }
 
 /// A FortiGate manages its switch over the network, whatever the switch is

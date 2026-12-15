@@ -207,6 +207,21 @@ impl VersionProbe {
             .unwrap_or("")
     }
 
+    /// The dialect every later question is asked in. The one the banner
+    /// names, where a spelling identified the platform. Where none did and
+    /// a Unix shell said it has no such program, the shell is not one of
+    /// the platforms read through a shell, and it is asked nothing
+    /// further: every network command would be refused as the version
+    /// commands were. Otherwise the unrecognised dialect, whose commands
+    /// are the ones most platforms imitate.
+    pub fn dialect(&self) -> Box<dyn Dialect> {
+        match (&self.identified, self.shell) {
+            (Some((_, banner)), _) => dialect_for(banner),
+            (None, Some(_)) => Box::new(UnrecognisedShell),
+            (None, None) => dialect_for(""),
+        }
+    }
+
     /// [`VersionProbe::banner`], owned.
     pub fn into_banner(self) -> String {
         self.identified
@@ -310,6 +325,96 @@ pub trait Dialect: Send + Sync {
     /// Cisco answer). A family that does not is asked none of them, rather
     /// than twenty-five rejected commands it will never answer.
     fn reads_cisco_details(&self) -> bool {
+        true
+    }
+    /// The spellings of the listing that states each of the device's own
+    /// interfaces' MAC addresses, tried until one gives any. None for a
+    /// family whose command line has no such listing under either name: it
+    /// would be asked two commands it can only refuse.
+    fn own_interface_listings(&self) -> &'static [&'static str] {
+        crate::devicelinks::INTERFACE_LISTINGS
+    }
+    /// Whether this is a device that is asked nothing once it is known
+    /// for what it is: none of the lists above holds a command, and the
+    /// tables a run asked for are left unread.
+    fn asks_nothing(&self) -> bool {
+        false
+    }
+}
+
+/// A Unix shell that is none of the platforms read through one: a host
+/// with bash or BusyBox that answered every version spelling a shell runs
+/// with "no such program". It has no network command line, so it is asked
+/// nothing: its name is the one in its prompt and its address the one it
+/// answered on.
+struct UnrecognisedShell;
+
+impl Dialect for UnrecognisedShell {
+    fn family(&self) -> Family {
+        Family::Generic
+    }
+    fn name(&self) -> &'static str {
+        "unrecognised Unix shell (asked nothing further)"
+    }
+    fn route_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn stack_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn default_route_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+    // Never asked: `asks_nothing` stops the reader before either is used.
+    fn vrf(&self) -> VrfDialect {
+        VrfDialect::Cisco
+    }
+    fn overlay(&self) -> OverlayDialect {
+        OverlayDialect::NxOs
+    }
+    fn cdp_readings(&self) -> &'static [Reading<Neighbor>] {
+        &[]
+    }
+    fn lldp_readings(&self) -> &'static [Reading<Neighbor>] {
+        &[]
+    }
+    fn arp_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn mac_table_readings(&self) -> &'static [Reading<MacEntry>] {
+        &[]
+    }
+    fn port_channel_readings(&self) -> &'static [Reading<PortChannel>] {
+        &[]
+    }
+    fn interface_readings(&self) -> &'static [Reading<Interface>] {
+        &[]
+    }
+    fn policy_route_readings(&self) -> &'static [Reading<crate::policyroutes::PolicyRoute>] {
+        &[]
+    }
+    fn ap_readings(&self) -> &'static [Reading<Neighbor>] {
+        &[]
+    }
+    fn identity_commands(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn identity(&self, _version: &str, _extra: &[String]) -> Identity {
+        Identity::default()
+    }
+    fn paging_off(&self) -> Option<&'static str> {
+        None
+    }
+    fn verified_against_hardware(&self) -> bool {
+        true
+    }
+    fn reads_cisco_details(&self) -> bool {
+        false
+    }
+    fn own_interface_listings(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn asks_nothing(&self) -> bool {
         true
     }
 }
@@ -976,6 +1081,17 @@ impl Dialect for Chosen {
             self.known.family,
             CiscoIos | CiscoNxOs | AristaEos | ArubaOsSwitch | Dell | Generic
         )
+    }
+    fn own_interface_listings(&self) -> &'static [&'static str] {
+        use Family::*;
+        match self.known.family {
+            // None of these has a `show interface`: a shell runs programs
+            // and has no `show`, Comware and VRP say `display`, RouterOS
+            // a path, and FortiOS's `show` takes a part of its
+            // configuration and nothing else.
+            Unifi | Cumulus | Comware | HuaweiVrp | RouterOs | FortiOs => &[],
+            _ => crate::devicelinks::INTERFACE_LISTINGS,
+        }
     }
     fn default_class(&self) -> Option<crate::types::DeviceClass> {
         match self.known.family {

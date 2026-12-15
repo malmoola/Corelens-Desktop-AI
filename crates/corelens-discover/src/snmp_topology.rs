@@ -633,8 +633,11 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
             .map(|b| capability_words(b))
             .unwrap_or_default();
         let platform = crate::lldp::platform_from_description(description.as_deref());
-        let class =
-            crate::classify::classify(platform.as_deref(), &capabilities, description.as_deref());
+        let class = crate::classify::classify(
+            crate::lldp::classing_words(description.as_deref()).as_deref(),
+            &capabilities,
+            description.as_deref(),
+        );
         let vendor = match chassis_subtype.get(key) {
             Some(&CHASSIS_MAC) => chassis
                 .as_deref()
@@ -841,6 +844,7 @@ pub fn attached_devices(
                 hostname: None,
                 vlan: e.vlan.clone(),
                 port_kind: crate::crawl::PortKind::SwitchPort,
+                access_point: None,
             }
         })
         .collect()
@@ -918,7 +922,9 @@ mod tests {
             dist.version.as_deref(),
             Some("Cisco IOS Software, C9300 Software")
         );
-        assert_eq!(dist.platform.as_deref(), Some("Cisco IOS Software"));
+        // Its platform is the model the banner names, not the software's
+        // name that stands first in it.
+        assert_eq!(dist.platform.as_deref(), Some("C9300"));
     }
 
     #[test]

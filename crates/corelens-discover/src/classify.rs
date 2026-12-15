@@ -296,6 +296,51 @@ fn from_capabilities(caps: &[String]) -> Option<DeviceClass> {
     None
 }
 
+/// What a row of a device list says a device is.
+///
+/// A firewall keeps a list of what it has seen on its networks, each with a
+/// type and an operating system it worked out from the traffic. `platform`
+/// is the model or family where the list gives one, `kind` its type
+/// ("Computer", "Printer", "Switch") and `os` the operating system with its
+/// version. The platform and type are read as a neighbour's would be, so a
+/// switch, a router, a telephone or an access point the list names is one.
+/// After that come the types and operating systems such a list gives the
+/// things on a network that are not part of it. Anything else is unknown:
+/// the list's guess is not improved on here.
+///
+/// One judgment for every engine that reads such a list, so the same row
+/// is the same kind of device whichever engine read it.
+pub fn class_from_device_list(
+    platform: Option<&str>,
+    kind: Option<&str>,
+    os: Option<&str>,
+) -> DeviceClass {
+    fn given(text: Option<&str>) -> Option<&str> {
+        text.map(str::trim).filter(|t| !t.is_empty())
+    }
+    let (platform, kind, os) = (given(platform), given(kind), given(os));
+    let words: Vec<String> = kind.into_iter().map(str::to_string).collect();
+    let class = classify(platform, &words, os);
+    if class != DeviceClass::Unknown {
+        return class;
+    }
+    match kind.unwrap_or("").to_ascii_lowercase().as_str() {
+        "computer" | "laptop" | "game console" | "smart device" | "voice control" => {
+            return DeviceClass::Endpoint
+        }
+        "printer" => return DeviceClass::Printer,
+        _ => {}
+    }
+    // As written, case and all: `iOS` is a telephone's, `IOS` a router's.
+    const ENDPOINT_OS: [&str; 7] = [
+        "Windows", "iOS", "macOS", "Android", "ChromeOS", "Fire OS", "Orbis OS",
+    ];
+    if os.is_some_and(|os| ENDPOINT_OS.iter().any(|p| os.starts_with(p))) {
+        return DeviceClass::Endpoint;
+    }
+    DeviceClass::Unknown
+}
+
 /// What the maker of a network card implies about the device it is in
 ///
 /// **The last resort, and deliberately the weakest signal.** A crawl that logs
@@ -414,6 +459,62 @@ pub fn class_from_vendor(vendor: &str) -> Option<DeviceClass> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A device list's row is one kind of device whichever engine read it:
+    /// what the list calls network equipment is that, the types and
+    /// operating systems of the things that use a network are endpoints,
+    /// and what the list could not say stays unknown.
+    #[test]
+    fn a_device_lists_row_is_judged_one_way() {
+        use super::class_from_device_list as judged;
+        use crate::types::DeviceClass::*;
+        // Named as network equipment, as a neighbour's words would be.
+        assert_eq!(
+            judged(None, Some("Switch"), Some("Invented OS 7.6")),
+            Switch
+        );
+        assert_eq!(judged(None, Some("Router"), None), Router);
+        assert_eq!(judged(None, Some("Phone"), Some("iOS 17.5")), Phone);
+        for platform in ["WS-C2960X-48FPD-L", "AIR-AP2802I-B-K9"] {
+            assert_eq!(
+                judged(Some(platform), None, None),
+                super::classify(Some(platform), &[], None),
+                "{platform}"
+            );
+        }
+        // The types of the things on a network that are not part of it.
+        for kind in [
+            "Computer",
+            "Laptop",
+            "Game Console",
+            "Smart Device",
+            "Voice Control",
+        ] {
+            assert_eq!(judged(None, Some(kind), None), Endpoint, "{kind}");
+            assert_eq!(judged(None, Some(&kind.to_uppercase()), None), Endpoint);
+        }
+        assert_eq!(judged(None, Some("Printer"), None), Printer);
+        // Their operating systems, as written.
+        for os in [
+            "Windows 11",
+            "iOS",
+            "macOS 14",
+            "Android 14",
+            "ChromeOS",
+            "Fire OS 8",
+            "Orbis OS",
+        ] {
+            assert_eq!(judged(None, None, Some(os)), Endpoint, "{os}");
+        }
+        // `IOS` is a router's and no telephone's, and blank cells say nothing.
+        assert_ne!(judged(None, None, Some("IOS")), Endpoint);
+        assert_eq!(judged(Some(" "), Some(""), Some("  ")), Unknown);
+        // A type or a system the list's guess does not settle.
+        assert_eq!(
+            judged(None, Some("Home & Office"), Some("Invented OS")),
+            Unknown
+        );
+    }
 
     /// A platform string is whatever a neighbour says it is. One that
     /// starts with `N` and has a letter wider than a byte where the

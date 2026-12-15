@@ -746,7 +746,12 @@ pub struct Endpoint {
     pub interface: Option<String>,
     /// The SSID, when the FortiGate learned about it through a FortiAP.
     pub fortiap_ssid: Option<String>,
+    /// The access point a wireless client is on, by name, where the source
+    /// gives a name: the device store does.
     pub fortiap_name: Option<String>,
+    /// The same access point by its id, which is its serial: the device
+    /// store gives it beside the name, and a lease gives it alone.
+    pub fortiap_id: Option<String>,
     pub online: bool,
 }
 
@@ -789,6 +794,7 @@ pub fn parse_device_store(out: &str) -> Vec<Endpoint> {
             interface: quoted_field(record, "detected_interface"),
             fortiap_ssid: quoted_field(record, "fortiap_ssid"),
             fortiap_name: quoted_field(record, "fortiap_name"),
+            fortiap_id: quoted_field(record, "fortiap_id"),
             online: quoted_field(record, "is_online")
                 .is_some_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
         });
@@ -965,7 +971,8 @@ fn uplink_from(fields: &[(String, String)]) -> Option<Neighbor> {
             .filter(|id| names_an_interface(id))
             .or_else(|| get("port description"))
             .map(str::to_string),
-        platform: get("sys description").map(str::to_string),
+        // The model, apart from the version the description gives with it.
+        platform: crate::lldp::platform_from_description(get("sys description")),
         capabilities: get("capability")
             .map(|c| c.split_whitespace().map(str::to_string).collect())
             .unwrap_or_default(),
@@ -1120,7 +1127,10 @@ pub fn parse_dhcp_leases(out: &str) -> Vec<Endpoint> {
             os_name: field("VCI"),
             interface: interface.clone(),
             fortiap_ssid: field("SSID"),
-            fortiap_name: field("AP"),
+            // The lease's AP column holds the access point's serial, not
+            // the name it was given.
+            fortiap_name: None,
+            fortiap_id: field("AP"),
             hardware_vendor: None,
             hardware_type: None,
             os_version: None,
@@ -1181,7 +1191,24 @@ fn column_value(row: &str, columns: &[(String, usize)], name: &str) -> Option<St
 /// fact about the device, where "Hewlett Packard" is a fact about who made the
 /// chip in it. Where it says nothing useful, this says nothing rather than
 /// guessing, and the OUI classifier keeps its turn.
+///
+/// The type and operating system are judged by
+/// [`crate::classify::class_from_device_list`], the one reading of a device
+/// list every engine shares. Where that settles nothing, the words this
+/// has always known still count: a type that contains a kind of device
+/// without being exactly it, and the DHCP vendor class a lease carries in
+/// place of an operating system.
 pub fn endpoint_class(e: &Endpoint) -> Option<DeviceClass> {
+    let os = match (e.os_name.as_deref(), e.os_version.as_deref()) {
+        (Some(name), Some(version)) => Some(format!("{name} {version}")),
+        (Some(name), None) => Some(name.to_string()),
+        _ => None,
+    };
+    let shared =
+        crate::classify::class_from_device_list(None, e.hardware_type.as_deref(), os.as_deref());
+    if shared != DeviceClass::Unknown {
+        return Some(shared);
+    }
     let hint = format!(
         "{} {}",
         e.hardware_type.as_deref().unwrap_or(""),
@@ -1322,6 +1349,47 @@ Record #3:
         let found = parse_device_store(DEVICE_STORE);
         assert_eq!(endpoint_class(&found[0]), Some(DeviceClass::Endpoint));
         assert_eq!(endpoint_class(&found[1]), Some(DeviceClass::Printer));
+    }
+
+    /// The types and systems a device list gives the things that use a
+    /// network are read as the shared judgment reads them: a tablet by its
+    /// system, a console by its type. A router's `IOS` is not a
+    /// telephone's `iOS`.
+    #[test]
+    fn a_device_store_entry_is_judged_as_every_engine_judges_a_device_list() {
+        let entry = |kind: Option<&str>, os: Option<&str>| Endpoint {
+            mac: "025e00000001".into(),
+            hardware_type: kind.map(str::to_string),
+            os_name: os.map(str::to_string),
+            ..Endpoint::default()
+        };
+        for (kind, os) in [
+            (Some("Game Console"), Some("Orbis OS")),
+            (Some("Smart Device"), None),
+            (Some("Voice Control"), Some("Fire OS")),
+            (Some("Mobile"), Some("iOS")),
+            (None, Some("ChromeOS")),
+            (Some("Laptop"), Some("macOS")),
+        ] {
+            assert_eq!(
+                endpoint_class(&entry(kind, os)),
+                Some(DeviceClass::Endpoint),
+                "{kind:?} {os:?}"
+            );
+        }
+        assert_ne!(
+            endpoint_class(&entry(None, Some("IOS"))),
+            Some(DeviceClass::Endpoint)
+        );
+        // What it has always known is still known.
+        assert_eq!(
+            endpoint_class(&entry(Some("Server"), Some("Debian"))),
+            Some(DeviceClass::Server)
+        );
+        assert_eq!(
+            endpoint_class(&entry(None, Some("MSFT 5.0"))),
+            Some(DeviceClass::Endpoint)
+        );
     }
 
     #[test]
@@ -1466,7 +1534,10 @@ mod dhcp_lease_tests {
         assert_eq!(l.hostname.as_deref(), Some("PC-012"));
         assert_eq!(l.os_name.as_deref(), Some("MSFT 5.0"));
         assert_eq!(l.fortiap_ssid.as_deref(), Some("STAFF-IT"));
-        assert_eq!(l.fortiap_name.as_deref(), Some("PU431F0000000002"));
+        // The column holds the access point's serial, which is its id and
+        // not its name.
+        assert_eq!(l.fortiap_id.as_deref(), Some("PU431F0000000002"));
+        assert_eq!(l.fortiap_name, None);
     }
 
     #[test]

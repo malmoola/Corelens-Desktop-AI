@@ -378,6 +378,108 @@ pub fn parse_routes(output: &str) -> Vec<Route> {
     routes
 }
 
+/// Every next hop of the IPv4 default route in a routing table, each with
+/// the interface its own line names.
+///
+/// A route keeps one interface, the first path's, which is all a route
+/// with one path needs. An equal-cost default has a path to a line:
+///
+/// ```text
+/// S*      0.0.0.0/0 [1/0] via 203.0.113.1, wan1, [1/0]
+///                   [1/0] via 198.51.100.1, wan2, [1/0]
+/// ```
+///
+/// (a FortiGate with two providers, in the layout its table was captured
+/// in) and each path is read here by the rule that reads the first. A
+/// table in another shape, read by its own parser, gives a next hop the
+/// route's interface only where the route has that one next hop.
+pub fn default_route_legs(output: &str) -> Vec<(String, Option<String>)> {
+    const DEFAULT: &str = "0.0.0.0/0";
+    let mut legs: Vec<(String, Option<String>)> = Vec::new();
+    if !output.contains("0.0.0.0") {
+        return legs;
+    }
+    let mut add = |hop: &str, interface: Option<String>| match legs
+        .iter_mut()
+        .find(|(known, _)| known == hop)
+    {
+        Some((_, had)) => {
+            if had.is_none() {
+                *had = interface;
+            }
+        }
+        None => legs.push((hop.to_string(), interface)),
+    };
+    let another_shape = crate::panos::is_route_table(output)
+        || crate::comware::is_routing_table(output)
+        || crate::routeros::is_route_table(output)
+        || crate::arubacx::is_route_listing(output)
+        || output.contains("ubest/mbest:")
+        || output.contains("IP Route Table for VRF")
+        || (output.contains(" destinations, ") && output.contains(" routes ("));
+    if another_shape {
+        for route in parse_routes(output).iter().filter(|r| r.prefix == DEFAULT) {
+            for hop in &route.next_hops {
+                add(
+                    hop,
+                    route
+                        .interface
+                        .clone()
+                        .filter(|_| route.next_hops.len() == 1),
+                );
+            }
+        }
+        return legs;
+    }
+    let rewritten = crate::asa::cidr_prefixes(output);
+    // Whether the route line last read was the default route's.
+    let mut in_default = false;
+    for raw in rewritten.lines() {
+        let line = raw.trim_end();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.is_empty() {
+            in_default = false;
+            continue;
+        }
+        // Another path of the route above, as `parse_routes` tells one.
+        let frr_leg = words[0] == "*" && words.get(1) == Some(&"via");
+        if line.starts_with(' ') && (words[0].starts_with('[') || words[0] == "via" || frr_leg) {
+            if in_default {
+                let start = usize::from(words[0].starts_with('[') || frr_leg);
+                let mut leg = Route {
+                    family: 4,
+                    prefix: DEFAULT.to_string(),
+                    code: String::new(),
+                    protocol: String::new(),
+                    next_hops: Vec::new(),
+                    interface: None,
+                    distance: None,
+                    metric: None,
+                    next_hop_vrf: None,
+                    segment_id: None,
+                };
+                read_path(&words[start..], &mut leg);
+                for hop in &leg.next_hops {
+                    add(hop, leg.interface.clone());
+                }
+            }
+            continue;
+        }
+        // A route's own line, read by itself where it names the prefix.
+        in_default = false;
+        if !line.contains(DEFAULT) {
+            continue;
+        }
+        if let Some(route) = parse_routes(line).first().filter(|r| r.prefix == DEFAULT) {
+            in_default = true;
+            for hop in &route.next_hops {
+                add(hop, route.interface.clone());
+            }
+        }
+    }
+    legs
+}
+
 /// Cisco NX-OS's routing table, which is not a dialect of the IOS one.
 ///
 /// **Written against captured output**: `show ip route vrf default`,

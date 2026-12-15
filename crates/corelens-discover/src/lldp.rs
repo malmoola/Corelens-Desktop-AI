@@ -133,7 +133,11 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let platform = platform_from_description(description.as_deref());
     // A device that advertises no capabilities and no description can
     // still have said what it is, in LLDP-MED.
-    let class = match classify(platform.as_deref(), &capabilities, description.as_deref()) {
+    let class = match classify(
+        classing_words(description.as_deref()).as_deref(),
+        &capabilities,
+        description.as_deref(),
+    ) {
         DeviceClass::Unknown => med_device_type
             .as_deref()
             .and_then(class_from_med_device_type)
@@ -252,21 +256,163 @@ pub(crate) fn management_address(line: &str) -> Option<String> {
         .map(|v| v.to_string())
 }
 
-/// LLDP has no platform field. The system description usually starts with
-/// something identifying, so the first comma-delimited chunk is used as a
-/// stand-in for the classifier.
+/// LLDP has no platform field: the platform is the model its system
+/// description names, without the version that stands beside it. See
+/// [`model_and_version`].
 pub(crate) fn platform_from_description(desc: Option<&str>) -> Option<String> {
-    let d = desc?.trim();
-    if d.is_empty() {
-        return None;
-    }
-    let head = d.split(',').next().unwrap_or(d).trim();
+    let (model, _) = model_and_version(desc?);
+    (!model.is_empty()).then_some(model)
+}
+
+/// The start of a system description, up to its first comma, which is what
+/// the classifier is given as a platform. Kept apart from the model: a
+/// class was always decided from these words and still is.
+pub(crate) fn classing_words(desc: Option<&str>) -> Option<String> {
+    let head = desc?.split(',').next()?.trim();
     (!head.is_empty()).then(|| head.to_string())
+}
+
+/// A system description as a model and, where it says one, a version.
+///
+/// `FortiSwitch-124F v7.4.3,build0830,240305 (GA)` is one word and a
+/// version: a `FortiSwitch-124F` on `v7.4.3,build0830,240305 (GA)`. An IOS
+/// banner, `Cisco IOS Software, C3560CX Software (...), Version 15.2(7)E4,
+/// RELEASE SOFTWARE (fc2)`, gives its version in a clause of its own, and
+/// what stands before that clause is what it is; a description cut off
+/// inside the word (`..., V`, as a controller that keeps a fixed length
+/// relays it) ends before that clause too, with no version. Such a banner
+/// names its model in a clause of its own, the word before `Software
+/// (<image>)`: `C3560CX`, and that word is the model, with the version
+/// clause or without it. Anything else is left whole.
+///
+/// Every engine that reads a description reads it this way, so the same
+/// description is the same model whichever engine heard it.
+pub fn model_and_version(description: &str) -> (String, Option<String>) {
+    let (text, version) = described(description);
+    (model_in_banner(&text).unwrap_or(text), version)
+}
+
+/// The model a software banner names: in `Cisco IOS Software, C2960CX
+/// Software (C2960CX-UNIVERSALK9-M)`, the word that stands alone before
+/// `Software` in a clause of its own. A model has a number in it and is
+/// longer than three characters, which is what tells it from the
+/// software's name (`IOS-XE Software`, `Catalyst L3 Switch Software`): the
+/// rule a `show version` banner is read by. A text with no such clause
+/// names none.
+fn model_in_banner(text: &str) -> Option<String> {
+    text.split(',').map(str::trim).find_map(|clause| {
+        let (word, rest) = clause.split_once(' ')?;
+        let rest = rest.trim_start();
+        let is_software = rest == "Software" || rest.starts_with("Software (");
+        (is_software && word.len() > 3 && word.chars().any(|c| c.is_ascii_digit()))
+            .then(|| word.to_string())
+    })
+}
+
+/// A description's text and, where it says one, its version: see
+/// [`model_and_version`].
+fn described(description: &str) -> (String, Option<String>) {
+    let t = description.trim();
+    if let Some((word, rest)) = t.split_once(char::is_whitespace) {
+        let rest = rest.trim();
+        let number = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+        let first = number.split([' ', ',']).next().unwrap_or("");
+        if first.starts_with(|c: char| c.is_ascii_digit()) && first.contains('.') {
+            return (
+                word.trim_end_matches([',', ';']).to_string(),
+                Some(rest.to_string()),
+            );
+        }
+    }
+    let clauses: Vec<&str> = t.split(',').collect();
+    for (i, clause) in clauses.iter().enumerate().skip(1) {
+        let version = clause
+            .trim()
+            .strip_prefix("Version ")
+            .map(|v| v.split_whitespace().next().unwrap_or(""))
+            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+        if let Some(v) = version {
+            return (
+                clauses[..i].join(",").trim().to_string(),
+                Some(v.to_string()),
+            );
+        }
+        let cut_off = i + 1 == clauses.len()
+            && !clause.trim().is_empty()
+            && "Version".starts_with(clause.trim());
+        if cut_off {
+            return (clauses[..i].join(",").trim().to_string(), None);
+        }
+    }
+    (t.to_string(), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A description gives its model and its version apart, and the
+    /// platform is the model alone: a word and a version, a banner with
+    /// its version in a clause, and a banner cut off before it, whose
+    /// model is the one the text names.
+    #[test]
+    fn a_description_gives_its_model_apart_from_its_version() {
+        let both = |d: &str| {
+            let (model, version) = model_and_version(d);
+            (model, version.unwrap_or_default())
+        };
+        assert_eq!(
+            both("InventedSwitch-224E v7.6.1,build1047,241217 (GA)"),
+            (
+                "InventedSwitch-224E".into(),
+                "v7.6.1,build1047,241217 (GA)".into()
+            )
+        );
+        assert_eq!(
+            both("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)"),
+            ("C2960CX".into(), "15.2(7)E4".into())
+        );
+        // Cut off inside the word, as a controller that keeps a fixed
+        // length relays it.
+        assert_eq!(
+            both("Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V"),
+            ("C2960CX".into(), String::new())
+        );
+        // A banner whose software has a name and no model in it.
+        assert_eq!(
+            both("Cisco IOS Software, IOS-XE Software, Version 17.9.4, RELEASE SOFTWARE"),
+            (
+                "Cisco IOS Software, IOS-XE Software".into(),
+                "17.9.4".into()
+            )
+        );
+        // One word, and words with no version among them, are left whole.
+        assert_eq!(both("UBNT-USL8L"), ("UBNT-USL8L".into(), String::new()));
+        assert_eq!(
+            both("Invented Networks, Inc. ex2300-48t Ethernet Switch, kernel 18.1R3.3"),
+            (
+                "Invented Networks, Inc. ex2300-48t Ethernet Switch, kernel 18.1R3.3".into(),
+                String::new()
+            )
+        );
+        for (description, platform) in [
+            (
+                "InventedSwitch-224E v7.6.1,build1047,241217 (GA)",
+                "InventedSwitch-224E",
+            ),
+            (
+                "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), V",
+                "C2960CX",
+            ),
+        ] {
+            assert_eq!(
+                platform_from_description(Some(description)).as_deref(),
+                Some(platform)
+            );
+        }
+        assert_eq!(platform_from_description(Some("  ")), None);
+        assert_eq!(platform_from_description(None), None);
+    }
 
     /// Cisco IOS `show lldp neighbors detail`.
     const IOS: &str = r#"

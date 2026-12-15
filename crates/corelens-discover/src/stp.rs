@@ -52,6 +52,36 @@ pub struct StpInstance {
 
 pub const COMMAND: &str = "show spanning-tree";
 
+/// A port's role in the words `show spanning-tree` prints, from the
+/// standard's own word for it, which a platform that answers in whole
+/// words uses. Anything else is kept as it came.
+pub fn role_as_printed(word: &str) -> String {
+    match word.to_ascii_lowercase().as_str() {
+        "root" => "Root",
+        "designated" => "Desg",
+        "alternate" => "Altn",
+        "backup" => "Back",
+        "disabled" => "Disa",
+        "master" => "Mstr",
+        _ => word,
+    }
+    .to_string()
+}
+
+/// A port's state in the words `show spanning-tree` prints, from the
+/// standard's own word for it. Anything else is kept as it came.
+pub fn state_as_printed(word: &str) -> String {
+    match word.to_ascii_lowercase().as_str() {
+        "forwarding" => "FWD",
+        "discarding" | "blocking" => "BLK",
+        "learning" => "LRN",
+        "listening" => "LIS",
+        "disabled" => "DIS",
+        _ => word,
+    }
+    .to_string()
+}
+
 fn after<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     line.trim().strip_prefix(label).map(str::trim)
 }

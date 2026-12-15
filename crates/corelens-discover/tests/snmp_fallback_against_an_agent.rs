@@ -589,6 +589,78 @@ async fn crawl_refused_at_login(
     .await
 }
 
+/// An address that only a scan found, which takes a connection and no
+/// login and which nothing describes as a network device, is not sent the
+/// run's SNMP login: the agent there is never asked. The address the person
+/// named is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scan_answer_nothing_describes_is_not_sent_the_snmp_login() {
+    use corelens_discover::crawl::{crawl, CrawlOptions};
+    use corelens_discover::ssh::{Credentials, Secret, SshOptions};
+    // Something on 127.0.0.1 that takes a connection on the login port and
+    // says nothing an SSH client can use: a host, not a device.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let asked: Asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let snmp_port = agent_with(
+        BTreeMap::from([("not-a-real-community".to_string(), table())]),
+        Arc::clone(&asked),
+    )
+    .await;
+    let options = CrawlOptions {
+        ssh: SshOptions {
+            port: ssh_port,
+            connect_timeout: Duration::from_secs(2),
+            ..SshOptions::default()
+        },
+        snmp: vec![SnmpAuth::V2c {
+            community: "not-a-real-community".into(),
+        }],
+        snmp_port,
+        snmp_timeout: Duration::from_secs(1),
+        per_host_timeout: Duration::from_secs(20),
+        retries: 0,
+        max_hops: 0,
+        scan_subnets: corelens_discover::subnetscan::parse_scan_subnets(&["127.0.0.0/30".into()])
+            .unwrap(),
+        ..Default::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    // The seed is another address, where nothing listens at all.
+    let result = crawl(
+        "127.0.0.2",
+        Credentials {
+            username: "admin".into(),
+            password: Secret::new("not-a-real-password"),
+            enable_password: None,
+        },
+        options,
+        Arc::new(std::sync::Mutex::new(
+            corelens_discover::hostkeys::HostKeyStore::new(),
+        )),
+        tx,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        result.failures.iter().any(|f| f.address == "127.0.0.1"),
+        "the scan's answer was dialled: {:?}",
+        result.failures
+    );
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "the agent was asked: {:?}",
+        asked.lock().unwrap()
+    );
+    assert!(result.devices.is_empty(), "{:?}", result.devices);
+}
+
 /// An agent that names itself and then answers every table a row at a time
 /// without end holds its device no longer than one device may take: it is
 /// reached over SNMP with what was read by then.

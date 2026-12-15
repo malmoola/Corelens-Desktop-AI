@@ -120,6 +120,7 @@ mod tests {
             port_population: 1,
             vlan: None,
             port_kind: Default::default(),
+            access_point: None,
         }
     }
 

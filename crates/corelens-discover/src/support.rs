@@ -138,8 +138,32 @@ const SENSITIVE: [&str; 7] = [
     "authentication-key",
 ];
 
-/// The output with every known secret replaced, and the value of every line
-/// that names one dropped.
+/// One of the application's own sentences with every known secret
+/// replaced and nothing else touched.
+///
+/// [`redact`] is for what a device said: a line of a configuration that
+/// names a password is cut whatever follows the word. A sentence the
+/// application wrote names a community or a password to explain something
+/// ("check the community or v3 user") and holds no value to cut, so it
+/// stays whole. The longest secret is replaced first, so one that
+/// contains another leaves no part behind.
+pub fn own_words(text: &str, secrets: &[String]) -> String {
+    let mut known: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    known.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = text.to_string();
+    for secret in known {
+        out = out.replace(secret, "[redacted]");
+    }
+    out
+}
+
+/// What a device said, with every known secret replaced, and the value of
+/// every line that names one dropped. For device output only: an
+/// application's own sentence goes through [`own_words`].
 pub fn redact(output: &str, secrets: &[String]) -> String {
     let mut out = String::with_capacity(output.len());
     for line in output.lines() {

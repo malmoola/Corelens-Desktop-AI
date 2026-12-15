@@ -96,6 +96,28 @@ impl SnmpAuth {
     }
 }
 
+impl SnmpAuth {
+    /// The login in words, for a log: the version and the algorithms, and
+    /// never the community, the user name or a passphrase.
+    pub fn in_words(&self) -> String {
+        match self {
+            SnmpAuth::V2c { .. } => "SNMPv2c with a community".to_string(),
+            SnmpAuth::V3 {
+                auth_protocol,
+                privacy,
+                ..
+            } => format!(
+                "SNMPv3 with {} authentication and {}",
+                format!("{auth_protocol:?}").to_ascii_uppercase(),
+                match privacy {
+                    Some(p) => format!("{} privacy", format!("{p:?}").to_ascii_uppercase()),
+                    None => "no privacy".to_string(),
+                }
+            ),
+        }
+    }
+}
+
 impl std::fmt::Debug for SnmpAuth {
     /// Community strings and passwords are credentials; a `Debug` that printed
     /// them would put them in the first error message that formatted one.
@@ -242,6 +264,27 @@ pub enum SnmpError {
     },
 }
 
+impl SnmpError {
+    /// The error for a log: as it reads to a person, without the SNMPv3
+    /// user name the two errors about a user carry.
+    pub fn for_a_log(&self) -> String {
+        match self {
+            SnmpError::V3NoSuchUser { host, .. } => {
+                format!("{host} does not have the SNMPv3 user this login names")
+            }
+            SnmpError::V3Refused {
+                host,
+                auth,
+                privacy,
+                ..
+            } => format!(
+                "{host} refused the SNMPv3 user this login names; it was sent {auth} authentication and {privacy} privacy"
+            ),
+            other => other.to_string(),
+        }
+    }
+}
+
 /// Asks a device to identify itself.
 ///
 /// One `get` for the whole system group rather than six round trips: on a slow
@@ -309,18 +352,22 @@ async fn identify_watched(
     // cause of the stack overflows measured was the session's own
     // inline buffers, fixed with snmp2's `heap_buffers` feature; this keeps the
     // caller's future small as well, for one allocation per device.
-    // The version and the OIDs are named; the community string and
-    // every v3 passphrase are not. `SnmpAuth`'s own `Debug` already redacts
-    // them, for exactly this reason — reused rather than written twice.
+    // The version and the algorithms are named; the community string,
+    // the v3 user name and every passphrase are not.
     crate::say!(
         crate::debuglog::Area::Snmp,
-        "{host}:{port} identifying with {auth:?}"
+        "{host}:{port} identifying over {}",
+        auth.in_words()
     );
     let started = std::time::Instant::now();
     let mut session = match Box::pin(open_session(host, port, auth, timeout)).await {
         Ok(s) => s,
         Err(e) => {
-            crate::say!(crate::debuglog::Area::Snmp, "{host}: no session — {e}");
+            crate::say!(
+                crate::debuglog::Area::Snmp,
+                "{host}: no session — {}",
+                e.for_a_log()
+            );
             return Err(e);
         }
     };
@@ -1316,6 +1363,44 @@ mod tests {
             rendered.contains("netops"),
             "the username is not a secret and helps"
         );
+    }
+
+    /// What a log says of a login is its version and algorithms: no
+    /// community, no user name, no passphrase, and no Rust debug form. An
+    /// error about a v3 user is logged without the user's name.
+    #[test]
+    fn a_login_is_put_in_words_for_a_log_without_its_user_or_secrets() {
+        let v2 = SnmpAuth::V2c {
+            community: "not-a-real-community".into(),
+        };
+        assert_eq!(v2.in_words(), "SNMPv2c with a community");
+        let v3 = SnmpAuth::V3 {
+            username: "invented-user".into(),
+            auth_protocol: AuthKind::Sha256,
+            auth_password: "not-a-real-auth-phrase".into(),
+            privacy: Some(PrivKind::Aes128),
+            privacy_password: "not-a-real-priv-phrase".into(),
+        };
+        assert_eq!(
+            v3.in_words(),
+            "SNMPv3 with SHA256 authentication and AES128 privacy"
+        );
+        for error in [
+            SnmpError::V3NoSuchUser {
+                host: "192.0.2.1".into(),
+                username: "invented-user".into(),
+            },
+            SnmpError::V3Refused {
+                host: "192.0.2.1".into(),
+                username: "invented-user".into(),
+                auth: "SHA-256".into(),
+                privacy: "AES-128".into(),
+            },
+        ] {
+            let logged = error.for_a_log();
+            assert!(logged.starts_with("192.0.2.1 "), "{logged}");
+            assert!(!logged.contains("invented-user"), "{logged}");
+        }
     }
 
     #[test]
