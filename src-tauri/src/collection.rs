@@ -1338,13 +1338,13 @@ mod snmp_fallback_tests {
     #[test]
     fn a_scan_answer_is_fingerprinted_whatever_os_the_seed_was_given() {
         let mut frontier = corelens_collect::follow::Frontier::new(
-            &["192.0.2.1".to_string()],
+            &["10.20.0.1".to_string()],
             corelens_collect::follow::Limits {
                 max_devices: 10,
                 ..Default::default()
             },
         );
-        frontier.add_scanned(&["192.0.2.50".to_string()]);
+        frontier.add_scanned(&["10.20.0.50".to_string()]);
         let hint = Some("fortios".to_string());
         let mut given = Vec::new();
         while let Some((host, hop)) = frontier.next_device() {
@@ -1354,8 +1354,8 @@ mod snmp_fallback_tests {
         assert_eq!(
             given,
             vec![
-                ("192.0.2.1".to_string(), Some("fortios".to_string())),
-                ("192.0.2.50".to_string(), None),
+                ("10.20.0.1".to_string(), Some("fortios".to_string())),
+                ("10.20.0.50".to_string(), None),
             ]
         );
     }
@@ -2630,6 +2630,9 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     };
     // The ticked subnets are swept while the neighbours are
     // collected; what answered is queued once the neighbours run out.
+    // A public address among the answers is listed as not visited and
+    // never dialled: no login goes to one that was not named as a target,
+    // singly or inside a range among the targets.
     let mut sweep: Option<tokio::task::JoinHandle<Vec<corelens_discover::subnetscan::SubnetScan>>> =
         (!scan_subnets.is_empty()).then(|| {
             let token = token.clone();

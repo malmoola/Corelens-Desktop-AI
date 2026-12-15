@@ -208,9 +208,10 @@ pub struct Frontier {
     /// Neighbours the hop limit set aside. Seen, so not listed twice, and
     /// still to be collected if a ticked subnet's scan finds one answering.
     beyond_hops: BTreeSet<String>,
-    /// Neighbours set aside for where they are: outside the subnet limit,
-    /// or public and unasked for. Still to be collected if a range the
-    /// person named among the targets holds one and finds it answering.
+    /// Addresses set aside for where they are: a neighbour outside the
+    /// subnet limit, or public and unasked for, and a public address that
+    /// answered a ticked subnet's scan. Still to be collected if a range
+    /// the person named among the targets holds one and finds it answering.
     outside: BTreeSet<String>,
     /// Every address handed out to be collected.
     dialled: BTreeSet<String>,
@@ -456,6 +457,13 @@ impl Frontier {
     /// device describes as a kind not ticked under "Log in to" is listed,
     /// not queued: such a device is not logged in to because a scan found
     /// its port open.
+    ///
+    /// Nor is a public address: a ticked subnet that holds one is not the
+    /// person naming that address, and a login is offered to a public
+    /// address only where it was named as a target, singly or inside a
+    /// range among the targets. It is listed with that reason and not
+    /// dialled for having answered, so nothing is sent to it; a collected
+    /// device that names it later has it judged as its neighbour.
     pub fn add_scanned(&mut self, addresses: &[String]) -> usize {
         self.add_swept(addresses, false)
     }
@@ -483,9 +491,22 @@ impl Frontier {
             }
             // Set aside and listed: only what this sweep overrides comes back.
             let listed = self.not_followed.iter().any(|(host, _)| *host == a);
-            let revived =
-                self.beyond_hops.contains(&a) || (named_range && self.outside.contains(&a));
+            // A ticked subnet's scan names no address. This machine's own
+            // loopback and a link-local address are not public ones.
+            let unasked = !named_range
+                && a.parse::<IpAddr>()
+                    .is_ok_and(|ip| followable(ip) && !is_private(ip));
+            let revived = !unasked
+                && (self.beyond_hops.contains(&a) || (named_range && self.outside.contains(&a)));
             if listed && !revived {
+                continue;
+            }
+            if unasked {
+                // Not marked as seen: a collected device that names it later
+                // judges it as its neighbour. A range among the targets
+                // that holds it still collects it.
+                self.outside.insert(a.clone());
+                self.not_followed.push((a, SCANNED_PUBLIC.into()));
                 continue;
             }
             let aliases = self.aliases_of(&a);
@@ -536,6 +557,7 @@ impl Frontier {
             if self.seen.contains(n) {
                 continue;
             }
+            self.named_since_scanned(n);
             self.seen.insert(n.clone());
             let Ok(ip) = n.parse::<IpAddr>() else {
                 continue;
@@ -577,6 +599,20 @@ impl Frontier {
                 ));
             } else {
                 self.queue.push_back((n.clone(), hop + 1));
+            }
+        }
+    }
+
+    /// A collected device names `host`, which a ticked subnet's scan had
+    /// listed as a public address nobody named: it is judged afresh, as
+    /// any neighbour is, and listed again only for what is then found.
+    fn named_since_scanned(&mut self, host: &str) {
+        if self.outside.contains(host) {
+            let before = self.not_followed.len();
+            self.not_followed
+                .retain(|(h, why)| !(h == host && why == SCANNED_PUBLIC));
+            if self.not_followed.len() != before {
+                self.outside.remove(host);
             }
         }
     }
@@ -657,6 +693,7 @@ impl Frontier {
             if self.seen.contains(n) {
                 continue;
             }
+            self.named_since_scanned(n);
             let public = n.parse::<IpAddr>().is_ok_and(|ip| !is_private(ip));
             let why = if public && found.default_hops.contains(n) {
                 // An edge device's default route points at the provider.
@@ -714,6 +751,9 @@ impl Frontier {
             self.not_followed
                 .retain(|(n, why)| !(n == &w.name && why == NO_ADDRESS));
             said.push((ip.clone(), w.said.clone()));
+            if !self.seen.contains(&ip) {
+                self.named_since_scanned(&ip);
+            }
             match self.set_aside(&ip, Origin::Followed) {
                 Some(why) => {
                     if self.seen.insert(ip.clone()) {
@@ -921,6 +961,11 @@ struct Heard {
 
 /// Why a neighbour is listed and not followed when nothing gives an address.
 const NO_ADDRESS: &str = "no address to reach it on";
+
+/// Why a public address that answered a ticked subnet's scan is listed and
+/// not dialled.
+pub const SCANNED_PUBLIC: &str =
+    "answered a scan of a listed subnet and is outside the private ranges; a login is offered there only to an address named as a target, singly or inside a range among the targets";
 
 /// Why a default route's public next hop is listed and not followed.
 const DEFAULT_HOP: &str =
@@ -2396,29 +2441,29 @@ mod tests {
     #[test]
     fn a_scan_answer_a_collected_device_calls_a_workstation_is_listed_not_dialled() {
         use corelens_discover::types::DeviceClass;
-        let mut l = limits(3, 20, Some("192.0.2.0/24"));
+        let mut l = limits(3, 20, Some("10.20.0.0/24"));
         l.login_classes = vec![
             DeviceClass::Switch,
             DeviceClass::Router,
             DeviceClass::Firewall,
         ];
-        let mut f = Frontier::new(&["192.0.2.1".into(), "192.0.2.130".into()], l);
+        let mut f = Frontier::new(&["10.20.0.1".into(), "10.20.0.130".into()], l);
         f.next_device();
         let found = finished(
-            "192.0.2.1",
+            "10.20.0.1",
             true,
             &[
-                row("ip_address", &[("ip", "192.0.2.1"), ("prefixlen", "24")]),
+                row("ip_address", &[("ip", "10.20.0.1"), ("prefixlen", "24")]),
                 row(
                     "arp",
-                    &[("ip", "192.0.2.129"), ("mac", "02:5e:00:00:00:81")],
+                    &[("ip", "10.20.0.129"), ("mac", "02:5e:00:00:00:81")],
                 ),
                 row(
                     "arp",
-                    &[("ip", "192.0.2.130"), ("mac", "02:5e:00:00:00:82")],
+                    &[("ip", "10.20.0.130"), ("mac", "02:5e:00:00:00:82")],
                 ),
-                row("arp", &[("ip", "192.0.2.2"), ("mac", "02:5e:00:00:00:02")]),
-                row("arp", &[("ip", "192.0.2.22"), ("mac", "02:5e:00:00:00:16")]),
+                row("arp", &[("ip", "10.20.0.2"), ("mac", "02:5e:00:00:00:02")]),
+                row("arp", &[("ip", "10.20.0.22"), ("mac", "02:5e:00:00:00:16")]),
                 row(
                     "endpoint_profile",
                     &[
@@ -2442,7 +2487,7 @@ mod tests {
                     "ap",
                     &[
                         ("ap_name", "ap-hall"),
-                        ("ap_ip", "192.0.2.21"),
+                        ("ap_ip", "10.20.0.21"),
                         ("ap_mac", "02:5e:00:00:00:15"),
                     ],
                 ),
@@ -2453,20 +2498,20 @@ mod tests {
                 ),
                 row(
                     "route",
-                    &[("prefix", "198.51.100.0/24"), ("next_hop", "192.0.2.21")],
+                    &[("prefix", "198.51.100.0/24"), ("next_hop", "10.20.0.21")],
                 ),
                 row(
                     "route",
-                    &[("prefix", "203.0.113.0/24"), ("next_hop", "192.0.2.2")],
+                    &[("prefix", "203.0.113.0/24"), ("next_hop", "10.20.0.2")],
                 ),
             ],
         );
         f.learn_found(0, &found);
         assert_eq!(
             f.add_scanned(&[
-                "192.0.2.129".into(),
-                "192.0.2.22".into(),
-                "192.0.2.50".into()
+                "10.20.0.129".into(),
+                "10.20.0.22".into(),
+                "10.20.0.50".into()
             ]),
             1,
             "only the answer nothing describes is queued"
@@ -2477,7 +2522,7 @@ mod tests {
         }
         assert_eq!(
             dialled,
-            vec!["192.0.2.130", "192.0.2.2", "192.0.2.50"],
+            vec!["10.20.0.130", "10.20.0.2", "10.20.0.50"],
             "the named target, the route's next hop and the unknown answer"
         );
         let listed = |address: &str| {
@@ -2487,10 +2532,10 @@ mod tests {
                 .map(|(_, why)| why.as_str())
         };
         assert_eq!(
-            listed("192.0.2.129"),
+            listed("10.20.0.129"),
             Some("an endpoint is not a kind this run logs into")
         );
-        for ap in ["192.0.2.21", "192.0.2.22"] {
+        for ap in ["10.20.0.21", "10.20.0.22"] {
             assert_eq!(
                 listed(ap),
                 Some("an access point is not a kind this run logs into"),
@@ -2547,48 +2592,48 @@ mod tests {
     /// neighbour a device named are told apart, whatever their hop.
     #[test]
     fn a_sweep_answer_is_not_a_named_target() {
-        let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 10, None));
-        f.add_scanned(&["192.0.2.1".into(), "192.0.2.50".into()]);
+        let mut f = Frontier::new(&["10.20.0.1".into()], limits(3, 10, None));
+        f.add_scanned(&["10.20.0.1".into(), "10.20.0.50".into()]);
         f.learn(0, &[], &["10.0.0.60".into()]);
-        assert_eq!(f.origin_of("192.0.2.1"), Origin::Named);
-        assert_eq!(f.origin_of("192.0.2.50"), Origin::Swept);
+        assert_eq!(f.origin_of("10.20.0.1"), Origin::Named);
+        assert_eq!(f.origin_of("10.20.0.50"), Origin::Swept);
         assert_eq!(f.origin_of("10.0.0.60"), Origin::Followed);
-        assert_eq!(f.next_device(), Some(("192.0.2.1".into(), 0)));
-        assert_eq!(f.next_device(), Some(("192.0.2.50".into(), 0)));
+        assert_eq!(f.next_device(), Some(("10.20.0.1".into(), 0)));
+        assert_eq!(f.next_device(), Some(("10.20.0.50".into(), 0)));
     }
     /// A run that follows no neighbours still hears what its devices know:
     /// a sweep's answer one of them owns or describes is not dialled, and
     /// nothing a device names is queued or listed.
     #[test]
     fn a_run_that_does_not_follow_still_judges_a_sweep_by_what_is_known() {
-        let mut f = Frontier::new(&["192.0.2.1".into()], limits(0, 50, None));
+        let mut f = Frontier::new(&["10.20.0.1".into()], limits(0, 50, None));
         f.next_device();
         f.learn_known(&finished(
-            "192.0.2.1",
+            "10.20.0.1",
             true,
             &[
-                row("ip_address", &[("ip", "192.0.2.1"), ("prefixlen", "24")]),
-                row("ip_address", &[("ip", "192.0.2.129"), ("prefixlen", "25")]),
-                row("ap", &[("ap_name", "ap-hall"), ("ap_ip", "192.0.2.21")]),
+                row("ip_address", &[("ip", "10.20.0.1"), ("prefixlen", "24")]),
+                row("ip_address", &[("ip", "10.20.0.129"), ("prefixlen", "25")]),
+                row("ap", &[("ap_name", "ap-hall"), ("ap_ip", "10.20.0.21")]),
                 row(
                     "neighbor",
-                    &[("rem_sysname", "sw-2"), ("rem_mgmt_ip", "192.0.2.7")],
+                    &[("rem_sysname", "sw-2"), ("rem_mgmt_ip", "10.20.0.7")],
                 ),
             ],
         ));
         assert!(f.not_followed.is_empty(), "{:?}", f.not_followed);
         assert_eq!(
             f.add_scanned(&[
-                "192.0.2.129".into(),
-                "192.0.2.21".into(),
-                "192.0.2.7".into()
+                "10.20.0.129".into(),
+                "10.20.0.21".into(),
+                "10.20.0.7".into()
             ]),
             1
         );
-        assert_eq!(f.next_device(), Some(("192.0.2.7".into(), 0)));
+        assert_eq!(f.next_device(), Some(("10.20.0.7".into(), 0)));
         assert_eq!(f.next_device(), None);
-        assert!(!f.known_to_be_logged_into("192.0.2.21"));
-        assert!(!f.known_to_be_logged_into("192.0.2.7"), "nothing says");
+        assert!(!f.known_to_be_logged_into("10.20.0.21"));
+        assert!(!f.known_to_be_logged_into("10.20.0.7"), "nothing says");
     }
 
     /// A sweep's answer is known to be a device the run logs in to when a
@@ -2598,35 +2643,35 @@ mod tests {
     /// outweigh a route through it.
     #[test]
     fn a_sweep_answer_a_device_names_or_describes_is_known_for_what_it_is() {
-        let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 50, None));
+        let mut f = Frontier::new(&["10.20.0.1".into()], limits(3, 50, None));
         f.next_device();
         f.add_scanned(&[
-            "192.0.2.7".into(),
-            "192.0.2.8".into(),
-            "192.0.2.9".into(),
-            "192.0.2.2".into(),
-            "192.0.2.50".into(),
+            "10.20.0.7".into(),
+            "10.20.0.8".into(),
+            "10.20.0.9".into(),
+            "10.20.0.2".into(),
+            "10.20.0.50".into(),
         ]);
         f.learn_found(
             0,
             &finished(
-                "192.0.2.1",
+                "10.20.0.1",
                 true,
                 &[
                     row(
                         "neighbor",
-                        &[("rem_sysname", "sw-7"), ("rem_mgmt_ip", "192.0.2.7")],
+                        &[("rem_sysname", "sw-7"), ("rem_mgmt_ip", "10.20.0.7")],
                     ),
                     row(
                         "neighbor",
                         &[
                             ("rem_sysname", "phone-8"),
-                            ("rem_mgmt_ip", "192.0.2.8"),
+                            ("rem_mgmt_ip", "10.20.0.8"),
                             ("rem_caps", "Telephone"),
                         ],
                     ),
-                    row("arp", &[("ip", "192.0.2.9"), ("mac", "02:5e:00:00:00:09")]),
-                    row("arp", &[("ip", "192.0.2.2"), ("mac", "02:5e:00:00:00:02")]),
+                    row("arp", &[("ip", "10.20.0.9"), ("mac", "02:5e:00:00:00:09")]),
+                    row("arp", &[("ip", "10.20.0.2"), ("mac", "02:5e:00:00:00:02")]),
                     row(
                         "endpoint_profile",
                         &[("mac", "02:5e:00:00:00:09"), ("capabilities", "Switch")],
@@ -2637,21 +2682,91 @@ mod tests {
                     ),
                     row(
                         "route",
-                        &[("prefix", "198.51.100.0/24"), ("next_hop", "192.0.2.2")],
+                        &[("prefix", "198.51.100.0/24"), ("next_hop", "10.20.0.2")],
                     ),
                 ],
             ),
         );
         for (host, known) in [
-            ("192.0.2.7", true),
-            ("192.0.2.8", false),
-            ("192.0.2.9", true),
-            ("192.0.2.2", true),
-            ("192.0.2.50", false),
+            ("10.20.0.7", true),
+            ("10.20.0.8", false),
+            ("10.20.0.9", true),
+            ("10.20.0.2", true),
+            ("10.20.0.50", false),
         ] {
             assert_eq!(f.known_to_be_logged_into(host), known, "{host}");
         }
     }
+    /// A ticked subnet's scan that finds the login port open on a public
+    /// address does not have it dialled, so no login is offered there, and
+    /// the not-visited list says why. The same address named as a target,
+    /// or answering in a range typed among the targets, is collected; a
+    /// private answer, and this machine's own loopback, are queued as before.
+    #[test]
+    fn a_public_address_that_answered_a_ticked_subnets_scan_is_not_dialled() {
+        let mut f = Frontier::new(
+            &["10.1.1.1".into(), "203.0.113.9".into()],
+            limits(3, 50, Some("203.0.113.0/24")),
+        );
+        assert_eq!(
+            f.add_scanned(&[
+                "10.1.1.40".into(),
+                "127.0.0.9".into(),
+                "203.0.113.9".into(),
+                "203.0.113.20".into(),
+                "203.0.113.21".into(),
+            ]),
+            2,
+            "{:?}",
+            f.not_followed
+        );
+        assert_eq!(
+            f.not_followed,
+            vec![
+                ("203.0.113.20".to_string(), SCANNED_PUBLIC.to_string()),
+                ("203.0.113.21".to_string(), SCANNED_PUBLIC.to_string()),
+            ]
+        );
+        assert!(SCANNED_PUBLIC.contains("outside the private ranges"));
+        // A second scan finding it again lists it once.
+        assert_eq!(f.add_scanned(&["203.0.113.20".into()]), 0);
+        assert_eq!(f.not_followed.len(), 2);
+        // A range typed among the targets names what answers in it.
+        assert_eq!(f.add_range_answers(&["203.0.113.20".into()]), 1);
+        let mut dialled = Vec::new();
+        while let Some((host, _)) = f.next_device() {
+            dialled.push(host);
+        }
+        assert_eq!(
+            dialled,
+            [
+                "10.1.1.1",
+                "203.0.113.9",
+                "10.1.1.40",
+                "127.0.0.9",
+                "203.0.113.20"
+            ]
+        );
+        assert_eq!(
+            f.not_followed,
+            vec![("203.0.113.21".to_string(), SCANNED_PUBLIC.to_string())]
+        );
+        // A collected device that names it as its neighbour, inside a
+        // public range the subnet limit lists, has it followed as any such
+        // neighbour is; one outside every listed range is listed for that.
+        f.add_scanned(&["198.51.100.7".into()]);
+        f.learn(0, &[], &["203.0.113.21".into(), "198.51.100.7".into()]);
+        assert_eq!(f.next_device(), Some(("203.0.113.21".into(), 1)));
+        assert_eq!(f.origin_of("203.0.113.21"), Origin::Followed);
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "198.51.100.7".to_string(),
+                "outside 203.0.113.0/24".to_string()
+            )]
+        );
+    }
+
     /// A range named among the targets is named: an answer in it that a
     /// neighbour had named and the subnet limit had set aside is collected,
     /// where a ticked subnet's scan leaves it set aside. An access point
