@@ -262,8 +262,10 @@ async fn collected(
             .await;
         }
         if following {
-            let (own, neighbours) = corelens_collect::follow::addresses_of_run(&run);
-            frontier.learn(hop, &own, &neighbours);
+            // What the application's collection learns from a device, by
+            // the same reading: neighbours heard with no address and found
+            // in an ARP table are followed here as they are there.
+            frontier.learn_found(hop, &corelens_collect::follow::found_of_run(&run));
         }
         let dir = out.join(slug(host));
         std::fs::create_dir_all(&dir).unwrap();
