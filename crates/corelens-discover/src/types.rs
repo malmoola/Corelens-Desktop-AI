@@ -32,6 +32,9 @@ pub enum Protocol {
     Description,
     /// No protocol said so — the user entered the link by hand.
     Manual,
+    /// No protocol said so — the device's default route names it as the
+    /// next hop: the way out of the network, known by its address alone.
+    DefaultRoute,
 }
 
 impl Protocol {
@@ -44,6 +47,7 @@ impl Protocol {
             Protocol::Subnet => "Shared /30 or /31",
             Protocol::Description => "Interface description",
             Protocol::Manual => "Entered by hand",
+            Protocol::DefaultRoute => "Default route",
         }
     }
 }

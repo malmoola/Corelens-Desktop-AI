@@ -86,6 +86,17 @@ fn sw2_lldp() -> String {
 /// test's fakes were asked is never read as another's.
 static ASKED: std::sync::Mutex<Vec<(u16, String, String)>> = std::sync::Mutex::new(Vec::new());
 
+/// The next hop a Cisco-worded fake names as its default route, by its
+/// hostname. A fake with none here has no default route to show.
+static DEFAULT_ROUTES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn default_route_of(hostname: &str, next_hop: &str) {
+    DEFAULT_ROUTES
+        .lock()
+        .unwrap()
+        .push((hostname.to_string(), next_hop.to_string()));
+}
+
 fn asked_of(port: u16, hostname: &str) -> Vec<String> {
     ASKED
         .lock()
@@ -335,6 +346,22 @@ impl server::Handler for FakeSwitch {
                 self.serial_line(),
                 self.hostname
             ),
+            // IOS's answer to the one route, its next hop starred.
+            "show ip route 0.0.0.0" => DEFAULT_ROUTES
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(h, _)| *h == self.hostname)
+                .map(|(_, hop)| {
+                    format!(
+                        "Routing entry for 0.0.0.0/0, supernet\r\n  \
+                         Known via \"static\", distance 1, metric 0, candidate default path\r\n  \
+                         Routing Descriptor Blocks:\r\n  \
+                         * {hop}\r\n      \
+                         Route metric is 0, traffic share count is 1\r\n"
+                    )
+                })
+                .unwrap_or_else(|| "% Network not in table\r\n".into()),
             _ => "% Invalid input detected at '^' marker.\r\n".into(),
         };
 
@@ -1703,6 +1730,119 @@ async fn a_device_that_does_not_answer_is_retried() {
         .filter(|e| matches!(e, CrawlEvent::Retrying { .. }))
         .count();
     assert_eq!(retries, 2);
+}
+
+/// A default route to a public address is the provider's router. It is not
+/// logged in to although the subnet limit holds its block, and it is on the
+/// diagram as where the firewall's traffic leaves.
+#[tokio::test]
+async fn a_public_default_gateway_is_not_logged_in_to_and_is_still_the_way_out() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGate76,
+            hostname: "LAB-FGT-EDGE".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 0;
+    // The limit names the outside block, as a list of a firewall's
+    // connected networks does.
+    o.filter.subnets.push(parse_cidr("203.0.113.0/24").unwrap());
+    let result = crawl("127.0.0.2", creds(), o, store, tx, CancellationToken::new()).await;
+    let fgt = device(&result, "LAB-FGT-EDGE");
+    assert_eq!(fgt.default_next_hop.as_deref(), Some("203.0.113.1"));
+    assert!(
+        result.failures.is_empty(),
+        "the provider's router was dialled: {:?}",
+        result.failures
+    );
+    let events: Vec<CrawlEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, CrawlEvent::Visiting { address, .. } if address == "203.0.113.1")),
+        "the provider's router was dialled"
+    );
+    let out = fgt
+        .neighbors
+        .iter()
+        .find(|n| n.address() == Some("203.0.113.1"))
+        .expect("the way out is a neighbour of the firewall");
+    assert_eq!(out.discovered_by.label(), "Default route");
+    assert_eq!(out.class, DeviceClass::Router);
+    assert!(
+        result
+            .not_visited
+            .iter()
+            .any(|n| n.address() == Some("203.0.113.1")),
+        "listed among what was seen and not logged in to: {:?}",
+        result.not_visited
+    );
+}
+
+/// A gateway nothing but a route named is one address with no name, class
+/// or neighbour behind it: it gets one connection try, whatever the run's
+/// retries are. The address is one in the carrier-grade NAT block, which is
+/// inside an estate and which nothing here answers on.
+#[tokio::test]
+async fn a_gateway_only_a_route_named_gets_one_connection_try() {
+    let net = Network::on(&["127.0.0.1"], &[]).await;
+    let port = net.port;
+    default_route_of("EDGE-ONE-TRY", "100.64.0.9");
+    net.start(
+        "127.0.0.1",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: "EDGE-ONE-TRY".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: "10.255.0.1".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 2;
+    o.filter.subnets.push(parse_cidr("100.64.0.0/24").unwrap());
+    let result = crawl("127.0.0.1", creds(), o, store, tx, CancellationToken::new()).await;
+    let edge = device(&result, "EDGE-ONE-TRY");
+    assert_eq!(edge.default_next_hop.as_deref(), Some("100.64.0.9"));
+    assert_eq!(
+        result
+            .failures
+            .iter()
+            .map(|f| f.address.as_str())
+            .collect::<Vec<_>>(),
+        ["100.64.0.9"],
+        "it was followed, and did not answer"
+    );
+    let events: Vec<CrawlEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let dialled = events
+        .iter()
+        .filter(|e| matches!(e, CrawlEvent::Visiting { address, .. } if address == "100.64.0.9"))
+        .count();
+    assert_eq!(dialled, 1);
+    let retries = events
+        .iter()
+        .filter(|e| matches!(e, CrawlEvent::Retrying { .. }))
+        .count();
+    assert_eq!(retries, 0, "one try");
 }
 
 /// A device that takes longer than the per-device limit is given up on.
@@ -3351,6 +3491,51 @@ async fn an_access_points_uplink_is_the_switchs_port_by_name_at_its_address() {
             .collect::<Vec<_>>(),
         ["192.0.2.50"],
         "the link-local one is no address to reach it on"
+    );
+}
+
+/// An access point its controller describes offers no login of its own.
+/// Dialled as well, and answering nothing there, it is one device the crawl
+/// knows and not also a device it failed to reach.
+#[tokio::test]
+async fn an_access_point_its_controller_describes_is_not_also_a_failure() {
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
+        "127.0.0.2",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::FortiGateSite,
+            hostname: "LAB-FGT-APS".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: String::new(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut o = quick(port);
+    o.retries = 0;
+    // The access point's own address is dialled as well as its controller.
+    let seeds = vec!["127.0.0.2".to_string(), "192.0.2.41".to_string()];
+    let result = corelens_discover::crawl::crawl_from(
+        &seeds,
+        creds(),
+        o,
+        store,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    let lobby = device(&result, "LAB-AP-LOBBY");
+    assert_eq!(lobby.address, "192.0.2.41");
+    assert!(
+        !result.failures.iter().any(|f| f.address == "192.0.2.41"),
+        "{:?}",
+        result.failures
     );
 }
 

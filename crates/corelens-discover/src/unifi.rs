@@ -719,9 +719,32 @@ pub fn bindings(reply: &str) -> Vec<(String, Vec<Ipv4Addr>)> {
     seen
 }
 
+/// The switch's gateway as `mca-dump` states it: its MAC and its address,
+/// one more binding of the kind `swctrl mac show` gives. It is what says
+/// that the address the switch sends everything else to and a neighbour
+/// heard under the same MAC are one box.
+pub fn gateway_binding(dump_reply: &str) -> Option<(String, Ipv4Addr)> {
+    let start = dump_reply.find('{')?;
+    let doc = serde_json::from_str::<Value>(dump_reply[start..].trim_end()).ok()?;
+    let mac = crate::arp::normalise_mac(doc.get("gateway_mac")?.as_str()?)?;
+    let ip = doc.get("gateway_ip")?.as_str()?.parse::<Ipv4Addr>().ok()?;
+    (!ip.is_unspecified()).then_some((mac, ip))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gateway_is_a_mac_and_an_address() {
+        let dump = r#"{"gateway_ip": "192.0.2.1", "gateway_mac": "02:5E:00:10:00:01", "hostname": "LAB-USW"}"#;
+        assert_eq!(
+            gateway_binding(dump),
+            Some(("025e00100001".to_string(), Ipv4Addr::new(192, 0, 2, 1)))
+        );
+        assert_eq!(gateway_binding(r#"{"gateway_ip": "192.0.2.1"}"#), None);
+        assert_eq!(gateway_binding("-sh: mca-dump: not found"), None);
+    }
 
     #[test]
     fn the_switch_says_who_it_is_but_not_where_its_controller_is() {

@@ -255,6 +255,21 @@ pub async fn identify(
     identify_within(host, port, auth, timeout, None).await
 }
 
+/// [`identify`] for a caller that is one of several running side by side
+/// and may be stopped: `named` hears the system group as soon as it has
+/// answered, before the inventory walks, and those walks are given until
+/// `walks_until`.
+pub(crate) async fn identify_until(
+    host: &str,
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    walks_until: tokio::time::Instant,
+    named: &(dyn Fn(&SnmpIdentity) + Send + Sync),
+) -> Result<SnmpIdentity, SnmpError> {
+    identify_watched(host, port, auth, timeout, move || Some(walks_until), named).await
+}
+
 /// [`identify`], with the ENTITY-MIB walks that follow the system group
 /// given `walks_within` between them where it is set. Each walk may take up
 /// to 512 requests of `timeout` each; an agent that answers every one of
@@ -266,6 +281,29 @@ async fn identify_within(
     auth: &SnmpAuth,
     timeout: Duration,
     walks_within: Option<Duration>,
+) -> Result<SnmpIdentity, SnmpError> {
+    identify_watched(
+        host,
+        port,
+        auth,
+        timeout,
+        move || walks_within.map(|d| tokio::time::Instant::now() + d),
+        &|_| {},
+    )
+    .await
+}
+
+/// The identification itself. `walks_until` is asked once the system group
+/// has answered and says when the inventory walks must have ended; `named`
+/// is told the system group then, so that a caller stopped during the walks
+/// still knows what the device is.
+async fn identify_watched(
+    host: &str,
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    walks_until: impl FnOnce() -> Option<tokio::time::Instant>,
+    named: &(dyn Fn(&SnmpIdentity) + Send + Sync),
 ) -> Result<SnmpIdentity, SnmpError> {
     // Boxed, so the session-setup future is not carried inline. The deeper
     // cause of the stack overflows measured was the session's own
@@ -342,23 +380,6 @@ async fn identify_within(
         }
     }
 
-    // The serials, from the standard ENTITY-MIB rather than from any
-    // vendor's own. Best effort: a device that does not implement the MIB
-    // simply reports none, which is not the same as having no serial and is
-    // not a reason to fail an identification that otherwise worked.
-    let deadline = walks_within.map(|d| tokio::time::Instant::now() + d);
-    let chassis = within(deadline, walk_chassis_rows(&mut session, timeout)).await;
-    identity.serials = within(
-        deadline,
-        walk_column(&mut session, ENT_PHYSICAL_SERIAL, &chassis, timeout),
-    )
-    .await;
-    identity.models = within(
-        deadline,
-        walk_column(&mut session, ENT_PHYSICAL_MODEL, &chassis, timeout),
-    )
-    .await;
-
     // An answer with nothing in it is not success. A device with the wrong
     // credentials, or a view that excludes the system group, replies without
     // erroring and leaves every field empty — and reporting that as a
@@ -371,6 +392,30 @@ async fn identify_within(
             started.elapsed().as_millis(),
         );
         return Err(SnmpError::NothingReturned { host: host.into() });
+    }
+    named(&identity);
+
+    // The serials, from the standard ENTITY-MIB rather than from any
+    // vendor's own. Best effort: a device that does not implement the MIB
+    // simply reports none, which is not the same as having no serial and is
+    // not a reason to fail an identification that otherwise worked.
+    let deadline = walks_until();
+    let chassis = within(deadline, walk_chassis_rows(&mut session, timeout)).await;
+    identity.serials = within(
+        deadline,
+        walk_column(&mut session, ENT_PHYSICAL_SERIAL, &chassis, timeout),
+    )
+    .await;
+    identity.models = within(
+        deadline,
+        walk_column(&mut session, ENT_PHYSICAL_MODEL, &chassis, timeout),
+    )
+    .await;
+    if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+        crate::say!(
+            crate::debuglog::Area::Snmp,
+            "{host}: its inventory was still being read when its time ran out — serials and models may be missing",
+        );
     }
 
     crate::say!(
@@ -707,17 +752,37 @@ pub(crate) async fn walk_limited(
     timeout: std::time::Duration,
     max_rows: usize,
 ) -> Vec<(String, Walked)> {
+    walk_noting(session, column, timeout, max_rows).await.0
+}
+
+/// [`walk_limited`], also saying whether the agent answered the walk's
+/// first request at all. A table a device does not have is answered, with
+/// whatever comes after it; a request met with silence until `timeout` is
+/// an agent that has stopped answering, and every further table would cost
+/// the same wait.
+pub(crate) async fn walk_noting(
+    session: &mut snmp2::AsyncSession,
+    column: &[u64],
+    timeout: std::time::Duration,
+    max_rows: usize,
+) -> (Vec<(String, Walked)>, bool) {
     let Ok(root) = Oid::from(column) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let prefix = format!("{}.", root);
     let mut out = Vec::new();
     let mut at = root;
     let mut previous: Vec<u64> = column.to_vec();
+    let mut answered = true;
 
-    for _ in 0..max_rows {
-        let Ok(Ok(mut pdu)) = tokio::time::timeout(timeout, session.getnext(&at)).await else {
-            break;
+    for asked in 0..max_rows {
+        let mut pdu = match tokio::time::timeout(timeout, session.getnext(&at)).await {
+            Ok(Ok(pdu)) => pdu,
+            Ok(Err(_)) => break,
+            Err(_) => {
+                answered = asked > 0;
+                break;
+            }
         };
         let Some((oid, value)) = pdu.varbinds.next() else {
             break;
@@ -743,7 +808,7 @@ pub(crate) async fn walk_limited(
         previous = parts;
         at = next;
     }
-    out
+    (out, answered)
 }
 
 /// ipNetToMediaPhysAddress (RFC 1213): a device's ARP table, one row per

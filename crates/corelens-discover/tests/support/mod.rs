@@ -291,6 +291,51 @@ pub async fn endless_entity_agent(
     port
 }
 
+/// A v2c agent that names itself in the system group and meets every
+/// GETNEXT with silence, as an agent does that has stopped answering or
+/// whose view holds the system group and nothing else behind a filter that
+/// drops the rest. Returns the port.
+pub async fn naming_then_silent_agent(community: &'static str, sys_name: &'static str) -> u16 {
+    let sock = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let port = sock.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65_535];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                return;
+            };
+            let Ok(pdu) = Pdu::from_bytes(&buf[..n]) else {
+                continue;
+            };
+            if pdu.community != community.as_bytes()
+                || pdu.message_type == MessageType::GetNextRequest
+            {
+                continue;
+            }
+            let mut binds = Vec::new();
+            for (oid, _) in pdu.varbinds.clone() {
+                let answer = if oid.to_string() == "1.3.6.1.2.1.1.5.0" {
+                    tlv(0x04, sys_name.as_bytes())
+                } else {
+                    tlv(0x81, &[])
+                };
+                let mut vb = tlv(0x06, &oid_body(&parse_oid(&oid.to_string())));
+                vb.extend(answer);
+                binds.extend(tlv(0x30, &vb));
+            }
+            let mut body = tlv(0x02, &int_body(i64::from(pdu.req_id)));
+            body.extend(tlv(0x02, &[0]));
+            body.extend(tlv(0x02, &[0]));
+            body.extend(tlv(0x30, &binds));
+            let mut msg = tlv(0x02, &[1]); // v2c
+            msg.extend(tlv(0x04, community.as_bytes()));
+            msg.extend(tlv(0xa2, &body));
+            let _ = sock.send_to(&tlv(0x30, &msg), from).await;
+        }
+    });
+    port
+}
+
 // ------------------------------------------------------------------ SFTP
 
 pub struct SftpFake {
