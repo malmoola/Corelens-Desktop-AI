@@ -729,7 +729,7 @@ export function CrawlPanel({
     [attachedVendor, attachedSubnet, attachedPort, singlePortOnly],
   );
   const chosenAttached = useMemo(
-    () => (result ? selectAttached(result.devices, attachedFilter) : []),
+    () => (result ? selectAttached(result.devices, attachedFilter, result.notVisited) : []),
     [result, attachedFilter],
   );
   // Crowded ports with nothing announcing itself on them. Computed
@@ -739,9 +739,9 @@ export function CrawlPanel({
   // The same rows as a table, sortable by any column.
   const [attachedSort, setAttachedSort] = useState<{ key: AttachedColumn; dir: 1 | -1 }>({ key: 'address', dir: 1 });
   const sortedAttached = useMemo(() => sortAttachedRows(attachedRows(chosenAttached), attachedSort.key, attachedSort.dir), [chosenAttached, attachedSort]);
-  const makers = useMemo(() => (result ? vendorCounts(result.devices) : []), [result]);
+  const makers = useMemo(() => (result ? vendorCounts(result.devices, result.notVisited) : []), [result]);
   const attachedTotal = useMemo(
-    () => (result ? selectAttached(result.devices, {}).length : 0),
+    () => (result ? selectAttached(result.devices, {}, result.notVisited).length : 0),
     [result],
   );
 

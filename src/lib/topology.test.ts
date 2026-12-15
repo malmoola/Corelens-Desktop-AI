@@ -12,6 +12,7 @@ import {
   glyphFor,
 } from './topology';
 import type { CrawledDevice, DeviceClassName, Neighbor } from './ipc';
+import { inferredSwitches, selectAttached } from './attached';
 import type { DeviceNodeData, LinkData } from '../types/domain';
 import { drawsStacked } from './stacked';
 import { strokeFor } from './linkStyle';
@@ -1850,5 +1851,242 @@ describe('a neighbour whose address came from ARP', () => {
     expect(data.evidence?.addresses).toMatchObject({ source: 'arp', seenBy: 'acc1', detail: '0200.5e00.532a' });
     // What it advertised itself is still a neighbour's report.
     expect(data.evidence?.hostname?.source).toBe('neighbour-report');
+  });
+});
+
+describe('an unmanaged switch is drawn once, and only where a port has a crowd', () => {
+  const crowd = (port: string) => [1, 2, 3, 4].map((i) => attached(`02:5e:00:00:00:0${i}`, port, { address: `192.0.2.${40 + i}`, portPopulation: 4 }));
+  const inferredNodes = (t: ReturnType<typeof buildTopology>) =>
+    t.nodes.filter((n) => (n.data as DeviceNodeData).tags?.includes('inferred'));
+
+  it('reuses the one an earlier draw put on the page, whichever way the next draw writes the switch and port', () => {
+    const behind = crowd('Gi0/5');
+    const src = { devices: [device('SW1', '192.0.2.7', [], { attached: behind })], notVisited: [] };
+    const options = {
+      attached: behind.map((d) => ({ device: d, host: 'SW1' })),
+      inferred: [{ host: 'SW1', port: 'Gi0/5', macs: behind.map((b) => b.mac) }],
+    };
+    const first = buildTopology(src, 'p', options);
+    expect(inferredNodes(first).map((n) => (n.data as DeviceNodeData).label)).toEqual(['Unmanaged switch on Gi0/5']);
+
+    // The same result drawn again adds nothing.
+    const again = buildTopology(src, 'p', { ...options, existingNodes: first.nodes, existingEdges: first.edges });
+    expect(labels(again)).toEqual([]);
+    expect(again.edges).toEqual([]);
+
+    // Another run names the switch in full and writes the port out.
+    const long = crowd('GigabitEthernet0/5');
+    const other = buildTopology(
+      { devices: [device('sw1.example.net', '192.0.2.7', [], { attached: long })], notVisited: [] },
+      'p',
+      {
+        attached: long.map((d) => ({ device: d, host: 'sw1.example.net' })),
+        inferred: [{ host: 'sw1.example.net', port: 'GigabitEthernet0/5', macs: long.map((b) => b.mac) }],
+        existingNodes: first.nodes,
+        existingEdges: first.edges,
+      },
+    );
+    expect(labels(other)).toEqual([]);
+    expect(other.edges).toEqual([]);
+  });
+
+  it('cables the one on the page again when its link to the port was removed', () => {
+    const behind = crowd('Gi0/5');
+    const src = { devices: [device('SW1', '192.0.2.7', [], { attached: behind })], notVisited: [] };
+    const options = {
+      attached: behind.map((d) => ({ device: d, host: 'SW1' })),
+      inferred: [{ host: 'SW1', port: 'Gi0/5', macs: behind.map((b) => b.mac) }],
+    };
+    const first = buildTopology(src, 'p', options);
+    const box = inferredNodes(first)[0]!;
+    const kept = first.edges.filter((e) => e.target !== box.id);
+    const again = buildTopology(src, 'p', { ...options, existingNodes: first.nodes, existingEdges: kept });
+    expect(labels(again)).toEqual([]);
+    expect(again.edges.map((e) => [e.target, (e.data as LinkData).sourcePortLabel])).toEqual([[box.id, 'Gi0/5']]);
+  });
+
+  it('draws none for hosts known only to be behind a device, on no port of it', () => {
+    // An access point's clients: handed over with no port, and with a crowd
+    // entry made of them, they hang off the access point itself.
+    const clients = [1, 2, 3, 4].map((i) => attached(`02:5e:00:00:02:0${i}`, '', { portPopulation: 4 }));
+    const ap = device('AP-LOBBY', '192.0.2.21', [], { class: 'access-point', reachedBy: 'reported', attached: clients });
+    const t = buildTopology(
+      { devices: [ap], notVisited: [] },
+      'p',
+      {
+        attached: clients.map((d) => ({ device: d, host: 'AP-LOBBY' })),
+        inferred: [{ host: 'AP-LOBBY', port: '', macs: clients.map((c) => c.mac) }],
+      },
+    );
+    expect(inferredNodes(t)).toEqual([]);
+    expect(labels(t).filter((l) => l.startsWith('Unmanaged switch'))).toEqual([]);
+    const apNode = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'AP-LOBBY')!;
+    expect(t.edges.filter((e) => e.source === apNode.id)).toHaveLength(4);
+    // Nothing reads "AP-LOBBY " with a port missing after it.
+    for (const n of t.nodes.filter((x) => x.id !== apNode.id)) {
+      expect((n.data as DeviceNodeData).switchPort).toBe('AP-LOBBY');
+      expect((n.data as DeviceNodeData).notes).toBe(`Seen behind AP-LOBBY, MAC ${(n.data as DeviceNodeData).mac}`);
+    }
+  });
+});
+
+describe('two engines drawing one network on one page', () => {
+  it('adds no second unmanaged switch and none on a firewall interface, whichever draws second', () => {
+    const crowd = (pop: number) => [1, 2, 3, 4].map((i) => attached(`02:5e:00:00:05:0${i}`, 'Gi0/5', { portPopulation: pop }));
+    const inside = (pop: number, named: boolean) => [1, 2, 3].map((i) => attached(`02:5e:00:00:06:0${i}`, 'internal', {
+      address: `192.0.2.${60 + i}`, hostname: named ? `desk-${i}` : null, portPopulation: pop,
+    }));
+    // One engine reads the firewall's own device list and marks its count as
+    // no port count; it names the interface the firewall is managed on.
+    const classic = {
+      devices: [
+        device('SW1', '192.0.2.7', [], { attached: crowd(4) }),
+        device('FW1', '192.0.2.1', [], { class: 'firewall', addresses: [{ ip: '192.0.2.1', interface: 'internal', isManagement: true }], attached: inside(0, true) }),
+      ],
+      notVisited: [],
+    };
+    // The other counts what ARP holds per interface, lists the management
+    // address with no interface beside it, and hands an access point's
+    // clients over with no port.
+    const clients = [1, 2, 3].map((i) => attached(`02:5e:00:00:07:0${i}`, '', { portPopulation: 3 }));
+    const collected = {
+      devices: [
+        device('SW1', '192.0.2.7', [], { attached: crowd(4) }),
+        device('FW1', '192.0.2.1', [], { class: 'firewall', attached: inside(3, false) }),
+        device('AP-1', '192.0.2.21', [], { class: 'access-point', reachedBy: 'reported', attached: clients }),
+      ],
+      notVisited: [],
+    };
+    const draw = (src: typeof classic, page: { nodes: unknown[]; edges: unknown[] }) => {
+      const chosen = selectAttached(src.devices, {}, src.notVisited);
+      return buildTopology(src, 'p', { attached: chosen, inferred: inferredSwitches(chosen), existingNodes: page.nodes as never, existingEdges: page.edges as never });
+    };
+    const unmanaged = (t: ReturnType<typeof buildTopology>) => labels(t).filter((l) => l.startsWith('Unmanaged switch'));
+
+    for (const [first, second] of [[classic, collected], [collected, classic]] as const) {
+      const one = draw(first, { nodes: [], edges: [] });
+      expect(unmanaged(one)).toEqual(['Unmanaged switch on Gi0/5']);
+      const two = draw(second, one);
+      expect(unmanaged(two)).toEqual([]);
+      // What the second adds is what only it saw: the access point and its
+      // clients, or nothing at all.
+      const added = labels(two);
+      expect(added.length === 0 || added.includes('AP-1')).toBe(true);
+      expect(two.nodes).toHaveLength(second === collected ? 4 : 0);
+      expect(two.edges).toHaveLength(second === collected ? 3 : 0);
+    }
+  });
+});
+
+describe('a device the crawl knows is not drawn again as something attached', () => {
+  const lan = (mac: string, over: Record<string, unknown> = {}) => attached(mac, 'lan', { portPopulation: 0, ...over });
+  // What a firewall's own tables list on its inside interface: the switch
+  // (by its address and its full name), the access point (once by its
+  // chassis MAC, once under another of its MACs by name), a neighbour
+  // nobody logged in to (by its address), the firewall itself, and one
+  // real host.
+  const listed = [
+    lan('02:5e:00:00:01:07', { address: '192.0.2.7', hostname: 'SW1.example.net', vendor: 'Example Networks' }),
+    lan('02:5e:00:00:01:21', { vendor: 'Example Networks' }),
+    lan('02:5e:00:00:01:99', { hostname: 'ap-lobby' }),
+    lan('02:5e:00:00:01:33', { address: '192.0.2.33', vendor: 'Example Networks' }),
+    lan('02:5e:00:00:01:01', { address: '192.0.2.1', hostname: 'FW1.example.net' }),
+    lan('02:5e:00:00:01:50', { address: '192.0.2.50', hostname: 'printer-2f' }),
+  ];
+  const source = () => ({
+    devices: [
+      device('FW1', '192.0.2.1', [], {
+        class: 'firewall',
+        addresses: [{ ip: '192.0.2.1', interface: 'lan', isManagement: true }],
+        attached: listed,
+      }),
+      device('SW1', '192.0.2.7', [
+        neighbor('AP-LOBBY', 'Gi0/8', 'eth0', { class: 'access-point', chassisId: '025e.0000.0121', addresses: [{ ip: '192.0.2.21', interface: null, isManagement: true }] }),
+      ], { addresses: [{ ip: '192.0.2.7', interface: 'Vlan1', isManagement: true }] }),
+    ],
+    notVisited: [neighbor('DIST-9', null, null, { addresses: [{ ip: '192.0.2.33', interface: null, isManagement: true }] })],
+  });
+  const options = { attached: listed.map((d) => ({ device: d, host: 'FW1', hostAddress: '192.0.2.1' })) };
+
+  it('draws each device once, and the host that is nothing else', () => {
+    const t = buildTopology(source(), 'p', options);
+    expect(labels(t)).toEqual(['AP-LOBBY', 'DIST-9', 'FW1', 'SW1', 'printer-2f']);
+    // The switch's link to its access point, and the printer's to the firewall.
+    expect(ports(t).sort()).toEqual(['Gi0/8<->eth0', 'lan<->']);
+  });
+
+  it('and drawn a second time changes nothing on the page', () => {
+    const first = buildTopology(source(), 'p', options);
+    const again = buildTopology(source(), 'p', { ...options, existingNodes: first.nodes, existingEdges: first.edges });
+    expect(labels(again)).toEqual([]);
+    expect(again.edges).toEqual([]);
+    // No device of the crawl is rewritten as something seen on a port.
+    const byId = new Map(first.nodes.map((n) => [n.id, (n.data as DeviceNodeData).label]));
+    for (const u of again.updated.filter((x) => x.data.switchPort !== undefined)) {
+      expect(byId.get(u.id)).toBe('printer-2f');
+    }
+  });
+
+  it('leaves a device an earlier crawl drew as it is when only a firewall lists it', () => {
+    const first = buildTopology(source(), 'p', options);
+    const fwOnly = { devices: [source().devices[0]!], notVisited: [] };
+    // By what a drawn device keeps: its addresses and its name. The access
+    // point's chassis MAC with nothing beside it is not on its node.
+    const recognisable = { attached: options.attached.filter((o) => o.device.address || o.device.hostname) };
+    const again = buildTopology(fwOnly, 'p', { ...recognisable, existingNodes: first.nodes, existingEdges: first.edges });
+    expect(labels(again)).toEqual([]);
+    expect(again.edges).toEqual([]);
+    const sw = first.nodes.find((n) => (n.data as DeviceNodeData).label === 'SW1')!;
+    expect(again.updated.find((u) => u.id === sw.id)?.data.switchPort).toBeUndefined();
+  });
+
+  it('cables a known device to the switch port that has it alone, without drawing it again', () => {
+    // A switch that announces nothing, logged in to on its own: the other
+    // switch's MAC table has its address alone on a port.
+    const silent = attached('02:5e:00:00:03:12', 'Gi0/1', { address: '192.0.2.112', portPopulation: 1 });
+    const src = {
+      devices: [
+        device('SW1', '192.0.2.7', [], { attached: [silent] }),
+        device('SW-QUIET', '192.0.2.112', []),
+      ],
+      notVisited: [],
+    };
+    const t = buildTopology(src, 'p', { attached: [{ device: silent, host: 'SW1' }] });
+    expect(labels(t)).toEqual(['SW-QUIET', 'SW1']);
+    expect(ports(t)).toEqual(['Gi0/1<->']);
+    const id = (label: string) => t.nodes.find((n) => (n.data as DeviceNodeData).label === label)!.id;
+    expect([t.edges[0]!.source, t.edges[0]!.target]).toEqual([id('SW1'), id('SW-QUIET')]);
+    expect((t.edges[0]!.data as LinkData).label).toBe('From MAC table');
+    // Found again, it is the same cable.
+    const again = buildTopology(src, 'p', { attached: [{ device: silent, host: 'SW1' }], existingNodes: t.nodes, existingEdges: t.edges });
+    expect(again.edges).toEqual([]);
+  });
+});
+
+describe('a gateway or a virtual router is not named after a registry', () => {
+  it('labels the next hop as the gateway and a virtual-router address as one, never as a maker\'s device', () => {
+    const seen = [
+      // The default route's next hop, answering from a VRRP address.
+      attached('00:00:5e:00:01:2a', 'wan2', { address: '203.0.113.1', vendor: 'ICANN, IANA Department', portPopulation: 2 }),
+      // A virtual router inside, which is nobody's default route here.
+      attached('00:00:5e:00:01:0a', 'lan', { address: '192.0.2.254', vendor: 'ICANN, IANA Department', portPopulation: 0 }),
+      // An address beyond the gateway, recorded with no interface at all.
+      attached('02:5e:00:00:04:01', '', { address: '198.51.100.77', vendor: 'Example Devices', portPopulation: 0 }),
+    ];
+    const fw = device('FW1', '192.0.2.1', [], {
+      class: 'firewall',
+      addresses: [{ ip: '192.0.2.1', interface: 'lan', isManagement: true }, { ip: '203.0.113.9', interface: 'wan2', isManagement: false }],
+      defaultNextHop: '203.0.113.1',
+      attached: seen,
+    });
+    const t = buildTopology({ devices: [fw], notVisited: [] }, 'p', { attached: seen.map((d) => ({ device: d, host: 'FW1' })) });
+    expect(labels(t)).toEqual(['FW1', 'Gateway on wan2', 'Virtual router (VRRP group 10)']);
+    for (const n of t.nodes) {
+      const d = n.data as DeviceNodeData;
+      expect(`${d.label} ${d.vendor ?? ''} ${d.model ?? ''}`).not.toMatch(/IANA|Example Devices/);
+    }
+    const gateway = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'Gateway on wan2')!.data as DeviceNodeData;
+    expect(gateway.deviceType).toBe('router');
+    expect(gateway.notes).toMatch(/VRRP group 42/);
   });
 });

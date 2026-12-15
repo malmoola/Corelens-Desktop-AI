@@ -13,7 +13,6 @@
  */
 import { sameAddresses, withInterfaceAddresses } from './deviceAddresses';
 import type {
-  AttachedDevice,
   CrawledDevice,
   DeviceClassName,
   Evidence,
@@ -29,7 +28,17 @@ import { hierarchicalLayout } from './hierarchyLayout';
 import { inferRoles, ROLE_LABEL, ROLE_TYPE, type InferredRole, type Role } from './roles';
 import { uid } from './id';
 import { mergeSerials, parseSerials } from './serials';
-import { behindInferred, type InferredSwitch } from './attached';
+import {
+  behindInferred,
+  deviceIdentifiers,
+  makerOf,
+  neighborIdentifiers,
+  placeOf,
+  sightingIdentifiers,
+  virtualRouterOf,
+  type AttachedOn,
+  type InferredSwitch,
+} from './attached';
 import { t } from '../i18n';
 
 /**
@@ -143,7 +152,7 @@ export interface TopologyOptions {
   /** Silent devices to place, each linked to the port it was learned on.
    *  Nothing is drawn unless it was asked for: a flat /24 can hold two
    *  hundred of these and drawing them all buries the topology. */
-  attached?: { device: AttachedDevice; host: string; hostAddress?: string }[];
+  attached?: AttachedOn[];
   /** Ports with a crowd behind them and nothing that announced itself.
    *  Each becomes a node of its own, drawn as inferred, with the crowd hung
    *  off *it* rather than off the port — which is the honest shape, because
@@ -801,6 +810,34 @@ export function buildTopology(
     }
   }
 
+  // Everything each device of this crawl is known by. A firewall's own
+  // tables list the switches and access points on its network beside the
+  // printers, and a switch's MAC table holds its neighbours' addresses: a
+  // sighting of one of these is that device, not another thing to draw.
+  const followed = (k: string) => merged.get(k) ?? k;
+  const knownAs = new Map<string, string>();
+  const claim = (ids: string[], key: string | null) => {
+    if (key === null) return;
+    for (const id of ids) if (!knownAs.has(id)) knownAs.set(id, followed(key));
+  };
+  for (const d of src.devices) claim(deviceIdentifiers(d), keyOf(d));
+  for (const d of src.devices) for (const n of d.neighbors) claim(neighborIdentifiers(n), reportedKey(n));
+  for (const n of src.notVisited) claim(neighborIdentifiers(n), reportedKey(n));
+  /** The crawled device filed under each key, for what it says of its own ports. */
+  const crawledByKey = new Map<string, CrawledDevice>();
+  for (const d of src.devices) {
+    const key = followed(keyOf(d));
+    if (!crawledByKey.has(key)) crawledByKey.set(key, d);
+  }
+  /** Every address a default route of this crawl points at. */
+  const gateways = new Set<string>();
+  for (const d of src.devices) {
+    const viaDefault = (d.routes ?? []).filter((r) => r.prefix === '0.0.0.0/0' || r.prefix === '::/0').flatMap((r) => r.nextHops);
+    for (const hop of [d.defaultNextHop, ...viaDefault]) {
+      if (hop?.trim()) gateways.add(hop.trim());
+    }
+  }
+
   const placed = [...entries.values()].filter((e) => !include || include.has(e.klass));
   const placedKeys = new Set(placed.map((e) => e.key));
 
@@ -1195,10 +1232,78 @@ export function buildTopology(
   // is actually placed — so a switch is never drawn for a crowd that was
   // filtered out and is not there.
   const inferredIds = new Map<string, string>();
-  for (const { device: a, host, hostAddress } of opts.attached ?? []) {
+  const existingById = new Map((opts.existingNodes ?? []).map((n) => [n.id, n]));
+  const tagsOf = (n: TopoNode | undefined): string[] => (n?.type === 'device' ? ((n.data as DeviceNodeData).tags ?? []) : []);
+  /** Nodes that stand for a device of this crawl, new or already drawn. */
+  const ofThisCrawl = new Set<string>([
+    ...nodeFor.values(),
+    ...[...splitInto.values()].flatMap((s) => [...s.byChassis.values()]),
+  ]);
+  /** Whether a drawn node is a device some crawl placed in the topology,
+   *  rather than a host a sweep found or one hung off a port. */
+  const isTopologyDevice = (id: string): boolean => {
+    if (ofThisCrawl.has(id)) return true;
+    const tags = tagsOf(existingById.get(id));
+    return tags.includes('discovered') || tags.includes('inferred') || (tags.includes('seen-only') && !tags.includes('attached'));
+  };
+  /** The entry a device is filed under, by the name and address a sighting gives for it. */
+  const entryKeyOf = (name: string, address?: string | null): string | null => {
+    const plain = identity(name, '');
+    if (sharing.has(plain)) return keyOfReport(name, [address]);
+    const key = followed(plain);
+    if (nodeFor.has(key)) return key;
+    return knownAs.get(`a:${address?.trim() ?? ''}`) ?? key;
+  };
+  // Pairs of nodes something already joins, on the page or in this crawl.
+  const pairOf = (x: string, y: string) => [x, y].sort().join('|');
+  const linkedPairs = new Set<string>();
+  for (const e of opts.existingEdges ?? []) {
+    if (!((e.data ?? {}) as LinkData).layer3) linkedPairs.add(pairOf(e.source, e.target));
+  }
+  for (const { a, b } of links.values()) {
+    const [x, y] = [endpointFor(a.key, a.iface), endpointFor(b.key, b.iface)];
+    if (x && y) linkedPairs.add(pairOf(x, y));
+  }
+  /**
+   * The unmanaged switch an earlier draw made for this port of this device.
+   *
+   * Found by its cable first — whatever the link out of this port ends in —
+   * and, where that link has been removed, by the switch and port it says
+   * it is on. Two draws name a switch and a port differently
+   * (`sw1.example.net GigabitEthernet0/5`, `SW1 Gi0/5`), so both are
+   * compared as identities rather than as text.
+   */
+  const drawnInferred = (onSwitch: string, onSwitchNode: TopoNode, crowd: InferredSwitch): TopoNode | undefined => {
+    const port = shortInterface(crowd.port).toLowerCase();
+    for (const e of opts.existingEdges ?? []) {
+      const d = (e.data ?? {}) as LinkData;
+      if (d.layer3) continue;
+      const far = e.source === onSwitch ? e.target : e.target === onSwitch ? e.source : undefined;
+      if (far === undefined) continue;
+      const label = e.source === onSwitch ? d.sourcePortLabel : d.targetPortLabel;
+      if (shortInterface(label ?? '').toLowerCase() !== port) continue;
+      const node = existingById.get(far);
+      if (tagsOf(node).includes('inferred')) return node;
+    }
+    const data = onSwitchNode.data as DeviceNodeData;
+    const names = new Set(
+      [crowd.host, data.label, data.hostname].map((n) => identity(n ?? '', '')).filter((k) => k.startsWith('n:')),
+    );
+    return (opts.existingNodes ?? []).find((n) => {
+      if (!tagsOf(n).includes('inferred')) return false;
+      // "<switch> <port>", and either can have a space in it.
+      const where = (n.data as DeviceNodeData).switchPort?.trim() ?? '';
+      for (let cut = where.indexOf(' '); cut > 0; cut = where.indexOf(' ', cut + 1)) {
+        if (names.has(identity(where.slice(0, cut), '')) && shortInterface(where.slice(cut + 1)).toLowerCase() === port) return true;
+      }
+      return false;
+    });
+  };
+  for (const entry of opts.attached ?? []) {
+    const { device: a, host, hostAddress } = entry;
     // The switch that learned it. Where two switches share that name, the
     // one at the address it was learned from.
-    const switchKey = sharing.has(identity(host, '')) ? keyOfReport(host, [hostAddress]) : identity(host, '');
+    const switchKey = entryKeyOf(host, hostAddress);
     const onSwitch = switchKey === null ? undefined : endpointFor(switchKey, a.port);
     if (onSwitch === undefined) continue;
     // The switch may be a node this run created, or one already on the
@@ -1207,52 +1312,133 @@ export function buildTopology(
     // sweep had already drawn anchored nothing and its ports went unlinked.
     const onSwitchNode =
       nodes.find((n) => n.id === onSwitch) ??
-      (opts.existingNodes ?? []).find((n) => n.id === onSwitch);
+      existingById.get(onSwitch);
     if (!onSwitchNode) continue;
 
+    // What kind of place the sighting names. A router or firewall that knew
+    // an address and no interface for it has not said where the thing is,
+    // and a cable drawn from that would be invented.
+    const place = entry.place ?? (entry.behind ? 'behind' : placeOf(a, switchKey === null ? undefined : crawledByKey.get(switchKey)));
+    if (place === 'nowhere') continue;
+
+    // Is this already on the diagram? A ping sweep places hosts it
+    // knows by name and address, and this is the moment the crawl can say
+    // which switch port one of them hangs off. Matching on the MAC first is
+    // what joins the two: the sweep read it out of the ARP table, the switch
+    // learned it on a port, and it is the same twelve digits.
+    const mac = macKey(a.mac);
+    const existing = findDrawn([
+      mac ? `m:${mac}` : null,
+      a.address ? `a:${a.address}` : null,
+      a.hostname ? identity(a.hostname, '') : null,
+    ]);
+
+    // A device the topology already has — one this crawl reached or heard
+    // of, the learning device itself included, or one an earlier crawl
+    // drew — is not something attached. It is never drawn again and never
+    // rewritten as a thing seen on a port. Alone on a switch port it is
+    // still evidence: that is where its cable goes, and where nothing joins
+    // the two already, the cable is drawn and says what it was read from.
+    const knownKey = sightingIdentifiers(a).map((id) => knownAs.get(id)).find((k) => k !== undefined);
+    const knownNode =
+      knownKey !== undefined
+        ? endpointFor(knownKey, '')
+        : existing !== undefined && isTopologyDevice(existing)
+          ? existing
+          : undefined;
+    if (knownKey !== undefined || knownNode !== undefined) {
+      const alone = place === 'port' && !entry.behind && a.portPopulation === 1;
+      if (knownNode === undefined || knownNode === onSwitch || !alone) continue;
+      const cable = [`${onSwitch}/${shortInterface(a.port)}`, `${knownNode}/`].sort().join('::');
+      if (drawnLinks.has(cable)) {
+        seenLinks.add(cable);
+        continue;
+      }
+      if (linkedPairs.has(pairOf(onSwitch, knownNode))) continue;
+      seenLinks.add(cable);
+      drawnLinks.add(cable);
+      linkedPairs.add(pairOf(onSwitch, knownNode));
+      edgesFromAttached.push({
+        id: uid(),
+        source: onSwitch,
+        target: knownNode,
+        sourceHandle: 'b',
+        targetHandle: 't',
+        type: 'live',
+        data: {
+          sourcePortLabel: shortInterface(a.port),
+          targetPortLabel: '',
+          label: t('topology.link.fromMacTable'),
+          notes: t('topology.link.fromMacTableNote'),
+          enabled: true,
+          maintenance: false,
+          healthRule: { type: 'both-endpoints' },
+        } as LinkData,
+      } as TopoEdge);
+      continue;
+    }
+
     // Is this one of the crowds? If so it hangs off the inferred switch, and
-    // the inferred switch hangs off the port.
-    const crowd = behindInferred({ device: a, host }, opts.inferred ?? []);
+    // the inferred switch hangs off the port. Only a switch port has one: a
+    // crowd with no port named is behind the device itself.
+    const crowd = place === 'port' && !entry.behind && a.port.trim() ? behindInferred(entry, opts.inferred ?? []) : undefined;
     let parent = onSwitch;
     let anchor = onSwitchNode;
     let portLabel = shortInterface(a.port);
-    if (crowd) {
+    /** The device the port leads to, when the sighting is behind it. */
+    let through: string | undefined;
+    if (entry.behind) {
+      const key = entryKeyOf(entry.behind.host, entry.behind.hostAddress);
+      const id = key === null ? undefined : endpointFor(key, '');
+      const node = id === undefined ? undefined : (nodes.find((n) => n.id === id) ?? existingById.get(id));
+      // Where that device is not on the diagram, the port is all there is.
+      if (id !== undefined && node && id !== onSwitch) {
+        parent = id;
+        anchor = node;
+        portLabel = '';
+        through = entry.behind.host;
+      }
+    } else if (crowd) {
       const key = `${crowd.host} :: ${crowd.port}`;
       let id = inferredIds.get(key);
       if (id === undefined) {
-        id = uid();
+        // The one an earlier draw made is the same switch found again.
+        const drawn = drawnInferred(onSwitch, onSwitchNode, crowd);
+        id = drawn?.id ?? uid();
         inferredIds.set(key, id);
-        const index = inferredIds.size - 1;
-        // One row below the switch that learned the crowd.
-        depthOf.set(id, (depthOf.get(onSwitch) ?? 0) + 1);
-        const node = {
-          id,
-          type: 'device',
-          position: {
-            x: onSwitchNode.position.x + index * 320 - 160,
-            y: onSwitchNode.position.y + ROW,
-          },
-          width: 176,
-          height: 96,
-          data: {
-            label: `Unmanaged switch on ${shortInterface(crowd.port)}`,
-            deviceType: 'access-switch',
-            // Tagged so it can be filtered out wholesale by anyone who does
-            // not want deductions on their diagram.
-            tags: ['inferred', 'attached'],
-            addresses: [],
-            locked: false,
-            maintenance: false,
-            showDetails: true,
-            switchPort: `${crowd.host} ${shortInterface(crowd.port)}`,
-            discoveredVia: 'Inferred from the MAC table',
-            notes:
-              `${crowd.macs.length} addresses are learned on ${crowd.host} ${shortInterface(crowd.port)} ` +
-              'and nothing on that port answered LLDP or CDP. Something is bridging them — a switch, ' +
-              'a hub or a virtual bridge. What it is was not discovered; that it is there was.',
-          } as DeviceNodeData,
-        } as TopoNode;
-        nodes.push(node);
+        if (!drawn) {
+          const index = inferredIds.size - 1;
+          // One row below the switch that learned the crowd.
+          depthOf.set(id, (depthOf.get(onSwitch) ?? 0) + 1);
+          const node = {
+            id,
+            type: 'device',
+            position: {
+              x: onSwitchNode.position.x + index * 320 - 160,
+              y: onSwitchNode.position.y + ROW,
+            },
+            width: 176,
+            height: 96,
+            data: {
+              label: `Unmanaged switch on ${shortInterface(crowd.port)}`,
+              deviceType: 'access-switch',
+              // Tagged so it can be filtered out wholesale by anyone who does
+              // not want deductions on their diagram.
+              tags: ['inferred', 'attached'],
+              addresses: [],
+              locked: false,
+              maintenance: false,
+              showDetails: true,
+              switchPort: `${crowd.host} ${shortInterface(crowd.port)}`,
+              discoveredVia: 'Inferred from the MAC table',
+              notes:
+                `${crowd.macs.length} addresses are learned on ${crowd.host} ${shortInterface(crowd.port)} ` +
+                'and nothing on that port answered LLDP or CDP. Something is bridging them — a switch, ' +
+                'a hub or a virtual bridge. What it is was not discovered; that it is there was.',
+            } as DeviceNodeData,
+          } as TopoNode;
+          nodes.push(node);
+        }
         // And cable it to the port the crowd was learned on.
         const upward = [`${onSwitch}/${shortInterface(crowd.port)}`, `${id}/`].sort().join('::');
         if (!drawnLinks.has(upward)) {
@@ -1277,23 +1463,20 @@ export function buildTopology(
         seenLinks.add(upward);
       }
       parent = id;
-      anchor = nodes.find((n) => n.id === id)!;
+      anchor = nodes.find((n) => n.id === id) ?? existingById.get(id)!;
       // The inferred switch has no port names — nothing told us any.
       portLabel = '';
     }
-    const note = `Learned on ${host} ${a.port}, MAC ${a.mac}${a.vlan ? `, VLAN ${a.vlan}` : ''}`;
-
-    // Is this already on the diagram? A ping sweep places hosts it
-    // knows by name and address, and this is the moment the crawl can say
-    // which switch port one of them hangs off. Matching on the MAC first is
-    // what joins the two: the sweep read it out of the ARP table, the switch
-    // learned it on a port, and it is the same twelve digits.
-    const mac = macKey(a.mac);
-    const existing = findDrawn([
-      mac ? `m:${mac}` : null,
-      a.address ? `a:${a.address}` : null,
-      a.hostname ? identity(a.hostname, '') : null,
-    ]);
+    const vlanNote = a.vlan ? `, VLAN ${a.vlan}` : '';
+    const note = through
+      ? `${t('topology.attached.learnedBehind', { host, port: a.port, device: through, mac: a.mac })}${vlanNote}`
+      : a.port.trim()
+        ? `Learned on ${host} ${a.port}, MAC ${a.mac}${vlanNote}`
+        : `${t('topology.attached.seenBehind', { host, mac: a.mac })}${vlanNote}`;
+    /** What it hangs off, as the layout reads it: the device, and the port where there is one. */
+    const switchPort = through ?? `${host} ${shortInterface(a.port)}`.trim();
+    // The registry that owns a reserved block built nothing.
+    const maker = makerOf(a);
 
     let id: string;
     if (existing) {
@@ -1306,13 +1489,13 @@ export function buildTopology(
       // written into `notes`, which clobbered anything a person had typed
       // there — and a re-crawl did it every time.
       const patch: Partial<DeviceNodeData> = {
-        switchPort: `${host} ${shortInterface(a.port)}`,
+        switchPort,
         discoveredVia: 'Seen on a switch port',
       };
       if (!had?.notes) patch.notes = note;
       if (!macKey(had?.mac)) patch.mac = a.mac;
       if (a.vlan && !had?.vlan) patch.vlan = a.vlan;
-      if (a.vendor && !had?.vendor) patch.vendor = a.vendor;
+      if (maker && !had?.vendor) patch.vendor = maker;
       updated.push({ id: existing, data: patch });
     } else {
       id = uid();
@@ -1322,8 +1505,23 @@ export function buildTopology(
       const index = attachedRows.get(parent) ?? 0;
       attachedRows.set(parent, index + 1);
       // A name the device gave beats a maker inferred from its MAC: "HPLJ-3rdfloor"
-      // is findable on a floor, "Hewlett Packard device" is not.
-      const label = a.hostname || (a.vendor ? `${a.vendor} device` : a.mac);
+      // is findable on a floor, "Hewlett Packard device" is not. And what a
+      // thing is beats who registered its address: the next hop of a default
+      // route is the gateway, and a virtual router's address names its
+      // protocol and group.
+      const virtual = virtualRouterOf(a.mac);
+      const gateway = Boolean(a.address && gateways.has(a.address.trim()));
+      const label =
+        a.hostname ||
+        (gateway
+          ? a.port.trim()
+            ? t('topology.attached.gatewayOn', { port: shortInterface(a.port) })
+            : t('topology.attached.gateway')
+          : virtual
+            ? t('topology.attached.virtualRouter', virtual)
+            : maker
+              ? `${maker} device`
+              : a.mac);
       // One row below what it hangs off — the switch, or the crowd's
       // inferred switch — so the final pass keeps it there.
       depthOf.set(id, (depthOf.get(parent) ?? 0) + 1);
@@ -1339,9 +1537,10 @@ export function buildTopology(
         data: {
           // A glyph only where a device that could actually tell us said so. An
           // OUI says who built something, not what it does, and a wrong glyph is
-          // worse than a plain one.
+          // worse than a plain one. A gateway and a virtual router are routers
+          // by what they do.
           label,
-          deviceType: a.class ? (CLASS_GLYPH[a.class] ?? 'generic') : 'generic',
+          deviceType: a.class ? (CLASS_GLYPH[a.class] ?? 'generic') : gateway || virtual ? 'router' : 'generic',
           tags: ['seen-only', 'attached'],
           addresses: a.address
             ? [{ id: uid(), label: 'Learned', address: a.address, isPrimary: true }]
@@ -1350,11 +1549,11 @@ export function buildTopology(
           maintenance: false,
           showDetails: true,
           mac: a.mac,
-          switchPort: `${host} ${shortInterface(a.port)}`,
+          switchPort,
           discoveredVia: 'Seen on a switch port',
-          ...(a.vendor ? { vendor: a.vendor } : {}),
+          ...(maker ? { vendor: maker } : {}),
           ...(a.vlan ? { vlan: a.vlan } : {}),
-          notes: note,
+          notes: virtual ? `${note}; ${t('topology.attached.virtualAddressNote', virtual)}` : note,
         } as DeviceNodeData,
       } as TopoNode);
     }
