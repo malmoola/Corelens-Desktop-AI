@@ -1,0 +1,1 @@
+{"appliance": "MX-BRANCH", "peer": "MX-HQ", "peer_kind": "Meraki", "reachability": "reachable"}

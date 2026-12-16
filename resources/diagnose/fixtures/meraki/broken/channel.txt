@@ -1,0 +1,1 @@
+{"ap": "Q2AA-FAKE-0001", "ap_name": "AP-LOBBY", "band": "5", "util": "85", "non_wifi": "40"}

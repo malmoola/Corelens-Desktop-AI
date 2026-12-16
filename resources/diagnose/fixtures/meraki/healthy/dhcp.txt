@@ -1,0 +1,2 @@
+{"network_id": "L_100000000000000001", "lease_suggest": "4 hours", "vlan": "20", "name": "Staff", "subnet": "192.0.2.0/24", "pool_size": "250", "lease": "1 day", "handling": "Run a DHCP server", "relay": "", "dhcp_failures": "0", "clients": "100", "used_pct": "40"}
+{"network_id": "L_100000000000000001", "lease_suggest": "4 hours", "vlan": "30", "name": "Guest", "subnet": "198.51.100.0/24", "pool_size": "250", "clients": "20", "used_pct": "8", "lease": "1 day", "handling": "Relay DHCP to another server", "relay": "203.0.113.5", "dhcp_failures": "0"}

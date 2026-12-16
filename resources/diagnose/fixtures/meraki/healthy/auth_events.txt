@@ -1,0 +1,2 @@
+{"type": "8021x_auth", "kind": "success", "count": "40", "sample": "802.1X authentication succeeded"}
+{"type": "8021x_eap_failure", "kind": "reject", "count": "1", "sample": "802.1X EAP failure"}

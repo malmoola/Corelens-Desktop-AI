@@ -1,0 +1,2 @@
+{"type": "radius_server_timeout", "kind": "unreachable", "count": "3", "sample": "RADIUS server 192.0.2.40 did not respond"}
+{"type": "8021x_eap_failure", "kind": "reject", "count": "8", "sample": "802.1X EAP failure"}

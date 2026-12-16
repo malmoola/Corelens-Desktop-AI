@@ -1,0 +1,2 @@
+{"switch_serial": "Q2SW-FAKE-0001", "switch": "SW-ACCESS-1", "port": "5", "status": "Connected", "errors": "", "warnings": "", "crc": "0", "poe": "on", "clients": "1", "bad": "no"}
+{"switch_serial": "Q2SW-FAKE-0001", "switch": "SW-ACCESS-1", "port": "6", "status": "Disconnected", "errors": "", "warnings": "", "crc": "0", "poe": "off", "clients": "0", "bad": "no"}

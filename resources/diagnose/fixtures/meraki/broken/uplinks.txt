@@ -1,0 +1,2 @@
+{"appliance": "MX-BRANCH", "uplink": "wan1", "status": "failed", "ip": "203.0.113.10", "degraded": "no", "loss_pct": "", "latency_ms": ""}
+{"appliance": "MX-BRANCH", "uplink": "wan2", "status": "active", "ip": "198.51.100.10", "degraded": "yes", "loss_pct": "8", "latency_ms": "240"}
