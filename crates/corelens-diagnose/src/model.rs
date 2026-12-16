@@ -256,6 +256,10 @@ pub struct PlanStep {
     pub status: StepStatus,
     pub note: String,
     pub proposal_id: Option<String>,
+    /// The API change (Meraki, FMC) this step was proposed as, where the
+    /// fix goes through a vendor's API rather than a command line.
+    #[serde(default)]
+    pub api_proposal_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -65,6 +65,7 @@ pub fn build<'a>(
             status: StepStatus::Ready,
             note: String::new(),
             proposal_id: None,
+            api_proposal_id: None,
         };
         let Some(pb) = playbook_of(&device) else {
             step.title = format!("Fix by hand on {device}");

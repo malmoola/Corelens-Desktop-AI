@@ -371,6 +371,7 @@ pub const DEVICE_TOOLS: &[&str] = &[
     "run_diagnostic",
     "propose_config_change",
     "propose_save_config",
+    "propose_api_change",
     "propose_investigation",
     "propose_discovery",
 ];

@@ -2,10 +2,12 @@
 //!
 //! Meraki MR, MS and MX have no command line, so a crawl can never log into
 //! one. This is the only way Corelens sees such an estate from the inside, and
-//! the five conditions are what make it allowed: the operator starts it,
-//! it is the user's own account and data, it is read-only **by construction**
-//! (`corelens-meraki` has no HTTP verb but GET), the key lives in the vault,
-//! and it talks to one named host.
+//! the five conditions are what make it allowed: the engineer starts it,
+//! it is the user's own account and data, reading is GET-only **by
+//! construction** (`corelens-meraki`'s reads have no HTTP verb but GET, and
+//! a change goes only through its write module, with the approval the change
+//! pipeline makes for that change), the key lives in the vault, and it talks
+//! to one named host.
 //!
 //! **The key is an ordinary vault credential**, saved with `save_credential`
 //! and kind `meraki`, sealed with everything else. No new storage, no new
@@ -31,7 +33,7 @@ pub const KIND: &str = "meraki";
 /// Refuses a credential of any other kind: an SSH password sent to
 /// `api.meraki.com` would be a password disclosed to a third party, and "the
 /// caller passed the wrong id" is exactly how that would happen.
-fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
+pub(crate) fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     let stored = {
         let conn = state.db.lock().map_err(db_err)?;
         // Another project's API key, or another workspace's, is refused

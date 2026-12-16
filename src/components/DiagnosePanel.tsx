@@ -429,6 +429,19 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
 }) {
   const waiting = waitingProposals(report, changes);
   const titleOf = (id: string) => report.findings.find((f) => f.id === id);
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
+  const [downloadProblem, setDownloadProblem] = useState<string | null>(null);
+  // One step's proposal as a document to carry out by hand; nothing is sent.
+  const downloadStep = async (id: string) => {
+    if (!id) return;
+    setDownloadProblem(null);
+    try {
+      const bytes = await ipc.proposalDownload(id, 'md');
+      await saveExport(`${slug(projectName)}-proposal-${id}.md`, bytes, 'text/markdown');
+    } catch (e) {
+      setDownloadProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
   return (
     <div className="cv-diagnose-report" data-region="diagnose-report" data-run={report.id}>
       <div className="cv-diagnose-actions">
@@ -523,6 +536,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <p className="cv-help">{t('diagnose.reviewHint')}</p>
         </>
       )}
+      {downloadProblem && <p className="cv-help cv-update-problem" role="alert">{downloadProblem}</p>}
       <ol className="cv-diagnose-plan" data-region="diagnose-plan">
         {report.plan.map((s) => {
           const state = stepState(s, changes);
@@ -537,6 +551,12 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
               {s.note && <p className="cv-help">{s.note}</p>}
               {state === 'pending' && s.proposalId && (
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-open-step" onClick={() => onReview(s.proposalId)}>{t('aiChat.openApproval')}</button>
+              )}
+              {s.apiProposalId && (
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-open-api-step" onClick={() => onReview(s.apiProposalId ?? null)}>{t('aiChat.openApproval')}</button>
+              )}
+              {(s.apiProposalId ?? s.proposalId) && (
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-download-step" title={t('changes.downloadHint')} onClick={() => void downloadStep(s.apiProposalId ?? s.proposalId ?? '')}>{t('changes.downloadProposal')}</button>
               )}
               {canProposeAgain(state) && (
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{t('diagnose.proposeAgain')}</button>

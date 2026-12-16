@@ -305,6 +305,17 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
             &format!("could not close interrupted changes: {e}"),
         ),
     }
+    match mcp::changes::api::store::close_interrupted(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info(
+            "change",
+            &format!("{n} API change(s) running when the app last closed were marked interrupted"),
+        ),
+        Err(e) => applog::warn(
+            "change",
+            &format!("could not close interrupted API changes: {e}"),
+        ),
+    }
     match db::mark_abandoned_runs(conn) {
         Ok(0) => {}
         Ok(n) => applog::info(
@@ -445,6 +456,7 @@ fn main() {
         .manage(updater::Pending::default())
         .manage(mcp::McpState::default())
         .manage(mcp::changes::ChangeHub::default())
+        .manage(mcp::changes::api::ApiHub::default())
         .manage(diagnose::DiagnoseHub::default())
         .manage(ai::AiState::default())
         .manage(AppState {
@@ -636,6 +648,10 @@ fn main() {
             mcp::changes::decide::change_read_back,
             mcp::changes::change_export,
             mcp::changes::record::change_record_export,
+            mcp::changes::api::api_change_list,
+            mcp::changes::api::api_change_decide,
+            mcp::changes::api::api_change_rollback,
+            mcp::changes::api::proposal_download,
             diagnose::diagnose_start,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,
