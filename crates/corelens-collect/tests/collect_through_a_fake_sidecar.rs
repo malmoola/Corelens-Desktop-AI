@@ -1959,6 +1959,83 @@ async fn an_aruba_cx_on_10_18_is_recognised_and_collected() {
     assert_eq!(lldp.outcome.rows[0]["neighbor_sysname"], "leaf-b02");
 }
 
+/// Newer EOS (cEOS 4.32.0F is one) refuses `show lacp neighbor` as
+/// deprecated by `show lacp peer`, as recorded at
+/// https://github.com/converg-collections/converg.verify/blob/426275a35c4101cb4773195fb876b22a4ce13d03/plugins/plugin_utils/bindings/eos_lag.py
+/// (only that fact and the partner keys are taken from it). The partners
+/// are then asked as `show lacp peer`, whose JSON names each member's
+/// partner in the same keys, and still become neighbour rows. The reply is
+/// reconstructed from documentation, invented addresses.
+#[tokio::test]
+async fn an_eos_switch_that_refuses_lacp_neighbor_is_asked_for_its_lacp_peers() {
+    let partners = json!({"portChannels": {"Port-Channel1": {"interfaces": {
+        "Ethernet1": {"partnerSystemId": "32768,02-00-92-00-03-01", "partnerPortId": 3, "partnerOperKey": "0x0001"},
+        "Ethernet2": {"partnerSystemId": "32768,02-00-92-00-03-01", "partnerPortId": 4, "partnerOperKey": "0x0001"}
+    }}}});
+    let script = json!({
+        "show version": {"status": "ok", "raw": "Arista DCS-7050SX3-48YC8\nHardware version: 11.00\nSerial number: FAKE0000EOS1\nSoftware image version: 4.32.0F\n", "rows": []},
+        "show lacp neighbor | json": {"status": "unsupported", "raw": "% Unavailable command (This command is deprecated by 'show lacp peer')", "rows": []},
+        "show lacp peer | json": {"status": "ok", "raw": "", "rows": [{"json": partners}]}
+    });
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let loc = fake_location(&script, "[]");
+    let mut sidecar = start(&loc).await;
+    let target = Target {
+        host: "198.51.100.7".into(),
+        port: 22,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("arista_eos"), "{:?}", run.log);
+    let lacp = run
+        .results
+        .iter()
+        .find(|r| r.step.id == "show_lacp_neighbor")
+        .unwrap_or_else(|| {
+            panic!(
+                "not asked: {:?}",
+                run.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(lacp.step.cmd, "show lacp peer | json", "{:?}", run.log);
+    let rows = corelens_collect::tables::rows_for_step(
+        &lacp.step,
+        &corelens_collect::tables::rows_of("json", &lacp.outcome),
+    );
+    let mut far: Vec<(String, String)> = rows
+        .iter()
+        .filter(|n| n.table == "neighbor")
+        .map(|n| {
+            (
+                n.columns["local_if"].clone(),
+                n.columns["rem_port_id"].clone(),
+            )
+        })
+        .collect();
+    far.sort();
+    assert_eq!(
+        far,
+        vec![
+            ("Ethernet1".to_string(), "3".to_string()),
+            ("Ethernet2".to_string(), "4".to_string())
+        ],
+        "{rows:#?}"
+    );
+}
+
 /// Hopping: a device reached through the one that found it, the hop's
 /// command spelled for that device's platform; and a hop that does not land
 /// falling back to a session straight from here, as the classic crawler's does.
