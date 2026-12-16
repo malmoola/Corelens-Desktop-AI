@@ -12,3 +12,9 @@ text.
 the page of each, shortened to the lines both engines' reader was written
 for: the heading and a tab before each name in the list, and on a page the
 two address lines, which alone have no colon after the key.
+
+`diagnose_vpn_tunnel_list.txt` is the tunnel list's layout from the same
+unit, with an established SA's `SA:`, `life:`, `dec:` and `enc:` lines added
+from Fortinet's documentation (the unit's tunnels were down when it was
+captured). The keys in it are obviously invented patterns: it is what the
+scrubs are proven against, that no SA key is ever kept or passed on.

@@ -118,7 +118,9 @@ pub fn scrub(text: &str) -> String {
     for value in fortios_community_values(&out).into_iter().rev() {
         out.replace_range(value, REMOVED);
     }
-    out
+    // The keys a FortiGate's IPsec SAs encrypt with now, which its tunnel
+    // list prints after `key=`.
+    corelens_discover::fortigate_ipsec::mask_sa_keys(&out)
 }
 
 /// Where FortiOS has written a v1/v2c community, as byte ranges of the
@@ -176,6 +178,7 @@ pub fn looks_clean(text: &str) -> bool {
         .any(|value| &text[value] != REMOVED);
     !survivor
         && !community
+        && !corelens_discover::fortigate_ipsec::holds_sa_key(text)
         && !text.contains("$9$")
         && !text.contains("$1$")
         && !text.contains("$5$")
@@ -632,6 +635,40 @@ end
             ["10.255.7.245", "10.255.7.246"],
             "the scrubbed reply is still XML"
         );
+    }
+
+    /// The hex of every live IPsec SA key in `diagnose vpn tunnel list`.
+    /// The tunnel lines are a FortiGate 60F's on 7.6.8; the `dec:`/`enc:`
+    /// lines of an established SA are reconstructed from Fortinet's
+    /// documentation, the lab's tunnels being down when captured.
+    const TUNNEL_LIST: &str = include_str!(
+        "../../corelens-discover/fixtures/fortigate_site/diagnose_vpn_tunnel_list.txt"
+    );
+    const TUNNEL_KEYS: [&str; 4] = [
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "00112233445566778899aabbccddeeff00112233",
+        "fedcba98765432100123456789abcdef",
+        "ffeeddccbbaa99887766554433221100",
+    ];
+
+    #[test]
+    fn the_keys_of_a_fortigate_s_ipsec_sas_are_removed() {
+        assert!(!looks_clean(TUNNEL_LIST), "a key in the clear is not clean");
+        let out = scrub(TUNNEL_LIST);
+        for key in TUNNEL_KEYS {
+            assert!(!out.contains(key), "{key} survived:\n{out}");
+        }
+        assert!(looks_clean(&out), "{out}");
+        for kept in [
+            "dec: spi=8e5f1c2a esp=aes key=16 <removed-by-corelens>",
+            "ah=sha256 key=32 <removed-by-corelens>",
+            "proxyid=LAB-TUN1 proto=0 sa=1 ref=2 serial=1",
+            "dec:pkts/bytes=12/1008, enc:pkts/bytes=12/1488",
+            "name=LAB-TUN1 ver=2 serial=1",
+        ] {
+            assert!(out.contains(kept), "{kept} was lost:\n{out}");
+        }
+        assert_eq!(out.lines().count(), TUNNEL_LIST.lines().count());
     }
 
     #[test]

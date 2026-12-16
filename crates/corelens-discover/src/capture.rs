@@ -287,6 +287,10 @@ pub fn write_show_capture(
     );
     let dir = path.parent().ok_or("the backup path has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    // A FortiGate's tunnel list prints the keys its SAs encrypt with now;
+    // they are not a configuration's to keep, and are not written.
+    let contents = crate::fortigate_ipsec::mask_sa_keys(contents);
+    let contents = contents.as_str();
     std::fs::write(&path, contents)
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     // Show output can carry secrets too — `show running-config` in a list is
@@ -1946,6 +1950,33 @@ mod tests {
         assert_eq!(changed_at_latest(&root, dev), Some(true));
         assert_eq!(changed_at_latest(&root, "nobody"), None);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A FortiGate's tunnel list in a show-command capture: each SA's live
+    /// keys are not written, the rest of the list is.
+    #[test]
+    fn a_show_capture_never_holds_an_ipsec_sa_s_keys() {
+        let root = temp_root("sa-keys");
+        let list = include_str!("../fixtures/fortigate_site/diagnose_vpn_tunnel_list.txt");
+        let section = crate::showcmd::Section {
+            command: "diagnose vpn tunnel list".into(),
+            output: list.into(),
+            rejected: false,
+        };
+        let text = crate::showcmd::render("FGT", "192.0.2.1", "20260901-090000", &[section]);
+        let saved = write_show_capture(&root, "FGT", "192.0.2.1", "", None, "20260901-090000", &text)
+            .unwrap();
+        let written = std::fs::read_to_string(&saved.path).unwrap();
+        for key in [
+            "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "00112233445566778899aabbccddeeff00112233",
+            "fedcba98765432100123456789abcdef",
+            "ffeeddccbbaa99887766554433221100",
+        ] {
+            assert!(!written.contains(key), "{key} survived:\n{written}");
+        }
+        assert!(written.contains("ah=sha1 key=20"), "{written}");
+        assert!(written.contains("proxyid=LAB-TUN1"), "{written}");
     }
 
     /// The badge is about the configuration. A backup files the show output

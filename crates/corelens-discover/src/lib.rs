@@ -41,6 +41,7 @@ pub mod deviceinfo;
 pub mod devicelinks;
 pub mod dialect;
 pub mod filter;
+pub mod fortigate_ipsec;
 pub mod fortios;
 pub mod gaia;
 pub mod hop;
