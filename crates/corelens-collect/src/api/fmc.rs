@@ -266,6 +266,125 @@ pub fn interface_name(i: &Value) -> Option<String> {
     }
 }
 
+/// What waits to be deployed on one device, from its entry in
+/// `/deployment/deployabledevices?expanded=true`: each part of
+/// `policyStatusList` that is not up to date, as `name (type)`.
+///
+/// An FMC 7.7 names its policies but not the device's own settings: an
+/// interface edit is listed as `{"policy": {"id", "type":
+/// "PG.PLATFORM.PixInterface"}}`, once on its own and again under a
+/// nameless `DeviceConfiguration` in its `referredPolicyList`. A nameless
+/// part takes a name from its type, a wrapper gives way to what it refers
+/// to, each part is listed once, and who last changed it
+/// (`modifiedUserInfoList`) is added where the FMC says.
+pub fn pending_policies(item: &Value) -> Vec<String> {
+    fn stale(p: &Value) -> bool {
+        p.get("upToDate").and_then(Value::as_bool) == Some(false)
+    }
+    fn label(p: &Value) -> String {
+        let field = |ptr: &str| {
+            p.pointer(ptr)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        let (name, kind) = (field("/policy/name"), field("/policy/type"));
+        let name = if name.is_empty() {
+            settings_name(&kind)
+        } else {
+            name
+        };
+        let mut out = match (name.is_empty(), kind.is_empty()) {
+            (_, true) => name,
+            (true, false) => kind,
+            (false, false) => format!("{name} ({kind})"),
+        };
+        let mut by: Vec<&str> = Vec::new();
+        for u in p
+            .get("modifiedUserInfoList")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(n) = u.get("userName").and_then(Value::as_str) {
+                if !n.is_empty() && !by.contains(&n) {
+                    by.push(n);
+                }
+            }
+        }
+        if !by.is_empty() {
+            out.push_str(&format!(", changed by {}", by.join(", ")));
+        }
+        out
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |l: String| {
+        if !l.is_empty() && !out.contains(&l) {
+            out.push(l);
+        }
+    };
+    for p in item
+        .get("policyStatusList")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let referred: Vec<&Value> = p
+            .get("referredPolicyList")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|r| stale(r))
+            .collect();
+        let named = p
+            .pointer("/policy/name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| !n.trim().is_empty());
+        if stale(p) && (named || referred.is_empty()) {
+            add(label(p));
+        }
+        for r in referred {
+            add(label(r));
+        }
+    }
+    out
+}
+
+/// A name for one of a device's own settings pages, from its FMC type
+/// (`PG.PLATFORM.PixInterface` and the like); empty where none is known.
+fn settings_name(kind: &str) -> String {
+    let last = kind.rsplit('.').next().unwrap_or_default();
+    let known = match last {
+        "PixInterface" => "Interfaces",
+        "DeviceConfiguration" => "Device configuration",
+        "PixStaticRouteTablePage" => "Static routes",
+        "F1IPv6StaticRouteTablePage" => "IPv6 static routes",
+        "NgfwVirtualRouterPage" => "Virtual routers",
+        "NgfwPolicyBasedRouteTablePage" => "Policy-based routing",
+        "NgfwECMPZonePage" => "ECMP zones",
+        "AsaBGPPage" => "BGP",
+        "PixOSPFPage" => "OSPF",
+        "AsaOSPFv3Page" => "OSPFv3",
+        "PixAsaEigrpPage" => "EIGRP",
+        "PixRipPix72Page" => "RIP",
+        "NgfwBFDPage" => "BFD",
+        "PixIGMPPage" => "IGMP",
+        "PixPIMPage" => "PIM",
+        "PixMroutePage" => "Multicast routes",
+        "PixMBoundaryPage" => "Multicast boundaries",
+        "PixDhcpdPage" => "DHCP server",
+        "PixDhcpRelayPage" => "DHCP relay",
+        "PixDDnsPage" => "DDNS",
+        "NgfwInlineSetPage" => "Inline sets",
+        "NgfwNetworkVirtualizationEndPoint" => "VXLAN tunnel endpoints",
+        "AutomaticApplicationBypassPage" => "Automatic application bypass",
+        "NetworkDiscovery" => "Network discovery",
+        _ => "",
+    };
+    known.to_string()
+}
+
 /// Puts the zone's name into each interface's `securityZone`. An FMC 7.7
 /// names an interface's zone by its id alone (`{"id", "type"}`), so the
 /// name comes from the zone list (`/object/securityzones`).

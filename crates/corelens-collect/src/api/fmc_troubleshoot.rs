@@ -475,20 +475,7 @@ impl Fmc {
         Ok(items
             .iter()
             .map(|d| {
-                let pending: Vec<String> = d
-                    .get("policyStatusList")
-                    .and_then(Value::as_array)
-                    .map(|l| {
-                        l.iter()
-                            .filter(|p| p.get("upToDate").and_then(Value::as_bool) == Some(false))
-                            .map(|p| {
-                                let n = at(p, "/policy/name");
-                                let t = at(p, "/policy/type");
-                                if t.is_empty() { n } else { format!("{n} ({t})") }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let pending = super::fmc::pending_policies(d);
                 let device = at(d, "/device/name");
                 json!({
                     "device_id": at(d, "/device/id"),

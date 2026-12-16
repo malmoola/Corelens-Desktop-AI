@@ -19,10 +19,15 @@
 //!
 //! `--change DEVICE --iface NAME` makes one reversible change the way an
 //! approved Diagnose fix does: the interface's state is read and kept, its
-//! description is set to a marker with a PUT of the whole object, the
-//! device is deployed to and the task followed, the object is read back,
+//! description is set to a marker with a PUT of the whole object,
+//! `deploy_check` is asked for the FMC's name for the device and what
+//! waits on it (printed with the FMC's own `policyStatusList`), and only
+//! where the name is the one asked for is the device deployed to and the
+//! task followed, the object is read back,
 //! then the state before is put back and deployed again, and the object is
-//! compared with the state before. It refuses to start when the device
+//! compared with the state before. Where the first deployment does not go
+//! through (the FMC's warnings, a failure), the state before is put back
+//! and nothing more is deployed. It refuses to start when the device
 //! already has something waiting to deploy, so nobody else's change goes
 //! out with it.
 
@@ -390,15 +395,22 @@ async fn change_test(client: &ApiClient, auth: &Auth, fmc_ro: &Fmc, device: &str
     }
     let wait = Duration::from_secs(15 * 60);
     let every = Duration::from_secs(10);
-    let d = fmc_write::deploy_polling(
-        client,
-        auth,
-        &approved,
-        std::slice::from_ref(&dev_id),
-        wait,
-        every,
-    )
-    .await;
+    let checked = check(client, auth, &dev_id, device, "3a").await;
+    let d = if checked {
+        Some(
+            fmc_write::deploy_polling(
+                client,
+                auth,
+                &approved,
+                std::slice::from_ref(&dev_id),
+                wait,
+                every,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     step(4, &format!("deploy: {d:?}"));
     let after = fmc_write::read(client, auth, &path).await.expect("after");
     step(
@@ -413,6 +425,7 @@ async fn change_test(client: &ApiClient, auth: &Auth, fmc_ro: &Fmc, device: &str
             }
         ),
     );
+    let deployed = matches!(&d, Some(Ok(x)) if x.ok && !x.nothing_pending);
 
     let put_back = restorable(&before);
     match fmc_write::send(client, auth, &approved, Method::Put, &path, Some(&put_back)).await {
@@ -428,6 +441,12 @@ async fn change_test(client: &ApiClient, auth: &Auth, fmc_ro: &Fmc, device: &str
             return;
         }
     }
+    if !deployed {
+        println!("[6a] the first deployment did not go through; stopping after the rollback PUT");
+        check(client, auth, &dev_id, device, "6b").await;
+        return;
+    }
+    check(client, auth, &dev_id, device, "6b").await;
     let d = fmc_write::deploy_polling(
         client,
         auth,
@@ -456,4 +475,45 @@ async fn change_test(client: &ApiClient, auth: &Auth, fmc_ro: &Fmc, device: &str
         .filter(|d| text(d, "device_id") == dev_id)
         .collect();
     step(9, &format!("left waiting to deploy on {device}: {left:?}"));
+    check(client, auth, &dev_id, device, "9a").await;
+}
+
+/// What `deploy_check` reports for the device; true where the FMC's name
+/// for it is the one asked for.
+async fn check(client: &ApiClient, auth: &Auth, dev_id: &str, device: &str, n: &str) -> bool {
+    match fmc_write::deploy_check(client, auth, &[dev_id.to_string()]).await {
+        Ok(found) => {
+            for c in &found {
+                println!(
+                    "[{n}] deploy_check: named {:?} (asked {device:?}), listed {}, pending {:?}",
+                    c.named, c.listed, c.pending
+                );
+            }
+            if found.iter().any(|c| c.listed) {
+                if let Ok(v) =
+                    fmc_write::read(client, auth, "/deployment/deployabledevices?expanded=true")
+                        .await
+                {
+                    for it in v
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if it.pointer("/device/id").and_then(Value::as_str) == Some(dev_id) {
+                            println!(
+                                "[{n}] policyStatusList as the FMC wrote it: {}",
+                                it.get("policyStatusList").cloned().unwrap_or_default()
+                            );
+                        }
+                    }
+                }
+            }
+            found.iter().all(|c| c.named.as_deref() == Some(device))
+        }
+        Err(e) => {
+            println!("[{n}] deploy_check ERROR {e}");
+            false
+        }
+    }
 }

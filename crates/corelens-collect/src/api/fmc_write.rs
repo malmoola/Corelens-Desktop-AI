@@ -300,27 +300,7 @@ pub async fn deploy_check(
             continue;
         };
         d.listed = true;
-        d.pending = it
-            .get("policyStatusList")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|p| p.get("upToDate").and_then(Value::as_bool) == Some(false))
-            .map(|p| {
-                let s = |ptr: &str| {
-                    p.pointer(ptr)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                };
-                let (n, t) = (s("/policy/name"), s("/policy/type"));
-                if t.is_empty() {
-                    n
-                } else {
-                    format!("{n} ({t})")
-                }
-            })
-            .collect();
+        d.pending = super::fmc::pending_policies(it);
     }
     Ok(out)
 }

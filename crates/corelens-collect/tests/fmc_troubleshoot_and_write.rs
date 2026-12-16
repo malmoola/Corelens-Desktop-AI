@@ -976,3 +976,83 @@ async fn the_devices_a_change_deploys_to_are_named_by_the_fmc_with_what_waits_on
             .is_err()
     );
 }
+
+/// The shape an FMC 7.7 gives an interface edit waiting to deploy: the
+/// device's own settings carry a type but no name, once on their own and
+/// again under a nameless `DeviceConfiguration`, and say who changed them.
+#[tokio::test]
+async fn a_device_settings_edit_waiting_to_deploy_is_named_once_with_who_made_it() {
+    let handler: Handler = Arc::new(|req: &Req| {
+        let Some((p, _q)) = under_domain(req) else {
+            return (404, String::new());
+        };
+        match (req.method.as_str(), p) {
+            ("GET", p) if p == format!("/devices/devicerecords/{DEV1}") => {
+                (200, json!({"id": DEV1, "name": "FTD-EDGE-1"}).to_string())
+            }
+            ("GET", "/deployment/deployabledevices") => {
+                let iface = json!({
+                    "modifiedUserInfoList": [{"lastModifiedTime": 1700000000001u64, "userName": "api-writer"}],
+                    "policy": {"id": "5555eeee-0000-0000-0000-000000000001", "type": "PG.PLATFORM.PixInterface"},
+                    "trafficInterrupting": false, "upToDate": false
+                });
+                let routes = json!({
+                    "policy": {"id": "5555eeee-0000-0000-0000-000000000002", "type": "PG.PLATFORM.PixStaticRouteTablePage"},
+                    "upToDate": true
+                });
+                (
+                    200,
+                    items(json!([{
+                        "device": {"id": DEV1, "name": "FTD-EDGE-1"},
+                        "upToDate": false, "version": "1700000000001",
+                        "policyStatusList": [
+                            {"policy": {"id": "5555eeee-0000-0000-0000-000000000003", "name": "EDGE-POLICY",
+                                        "type": "PG.FIREWALL.NGFWAccessControlPolicy"},
+                             "referredPolicyList": [
+                                 {"policy": {"id": "5555eeee-0000-0000-0000-000000000004", "type": "NetworkDiscovery"}, "upToDate": true}
+                             ],
+                             "upToDate": true},
+                            iface,
+                            routes,
+                            {"policy": {"name": "Build 1 - 2000-01-01", "type": "VDB"}, "upToDate": true},
+                            {"policy": {"id": "deviceConfigurationId", "type": "DeviceConfiguration"},
+                             "referredPolicyList": [iface, routes],
+                             "upToDate": false, "versionTimeStamp": 0}
+                        ]
+                    }])),
+                )
+            }
+            _ => (
+                404,
+                json!({"error": {"messages": [{"description": "Not found"}]}}).to_string(),
+            ),
+        }
+    });
+    let (host, _log) = start(handler).await;
+    let client = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
+    let auth = Auth::Token(
+        fmc::login(&client, "reader", "not-a-real-password")
+            .await
+            .expect("token"),
+    );
+    let checked = fmc_write::deploy_check(&client, &auth, &[DEV1.to_string()])
+        .await
+        .expect("read");
+    assert_eq!(
+        checked[0].pending,
+        ["Interfaces (PG.PLATFORM.PixInterface), changed by api-writer"]
+    );
+    // The troubleshooting listing names it the same way.
+    let fmc_ro = Fmc::from_session(
+        &client,
+        fmc::login(&client, "reader", "not-a-real-password")
+            .await
+            .expect("token"),
+    )
+    .expect("session");
+    let rows = fmc_ro.deployable().await.expect("deployable");
+    assert_eq!(
+        rows[0]["pending"],
+        "Interfaces (PG.PLATFORM.PixInterface), changed by api-writer"
+    );
+}
