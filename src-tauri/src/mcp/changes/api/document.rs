@@ -9,7 +9,7 @@
 use serde_json::Value;
 
 use super::model::{ApiChange, Method};
-use crate::mcp::{ledger, redact};
+use crate::mcp::redact;
 
 fn line(text: &str, secrets: &redact::Secrets) -> String {
     redact::gate(text, secrets).unwrap_or_else(|_| redact::MARK.to_string())
@@ -23,7 +23,7 @@ fn cell(text: &str, secrets: &redact::Secrets) -> String {
 }
 
 fn pretty(v: &Value, secrets: &redact::Secrets) -> String {
-    serde_json::to_string_pretty(&ledger::gated(v.clone(), secrets)).unwrap_or_default()
+    serde_json::to_string_pretty(&super::sealed(v.clone(), secrets)).unwrap_or_default()
 }
 
 /// Where the vendor's interface is, as the document names it.
@@ -210,6 +210,13 @@ pub fn markdown(project: &str, c: &ApiChange, secrets: &redact::Secrets) -> Stri
     } else {
         ".\n\n"
     });
+    if !c.rollback_limits.is_empty() {
+        out.push_str("### What a rollback cannot put back\n\n");
+        for l in &c.rollback_limits {
+            out.push_str(&format!("- {}\n", line(l, s)));
+        }
+        out.push('\n');
+    }
 
     out.push_str(&format!(
         "---\n\nWritten by Corelens Desktop AI on {}. This proposal was not applied by Corelens; it remains open in Corelens until it is approved there or denied.\n",

@@ -79,11 +79,13 @@ const RATE_LIMITED: u32 = 3;
 const MAX_REDIRECTS: u32 = 5;
 
 /// A path under the API's base: `/networks/{id}/...`, nothing that could
-/// name another host or climb out of the API.
+/// name another host or climb out of the API, plainly or percent-encoded.
 fn checked_path(path: &str) -> Result<&str> {
     let ok = path.starts_with('/')
         && !path.contains("://")
         && !path.contains("..")
+        && !path.contains('%')
+        && !path.contains('\\')
         && !path.chars().any(|c| c.is_whitespace() || c.is_control());
     if ok {
         Ok(path)
@@ -219,4 +221,21 @@ async fn exchange(
         http::read_all(&mut plain, TIMEOUT).await?
     };
     http::parse(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_percent_encoded_path_is_refused() {
+        for bad in [
+            "/networks/N_1/%2e%2e/organizations",
+            "/networks/%2E%2E/x",
+            "/networks/N_1%2fadmin",
+        ] {
+            assert!(checked_path(bad).is_err(), "{bad}");
+        }
+        assert!(checked_path("/networks/N_1/wireless/ssids/0").is_ok());
+    }
 }

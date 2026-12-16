@@ -848,3 +848,131 @@ async fn a_failed_deployment_says_so_and_nothing_waiting_requests_none() {
         .iter()
         .all(|r| !r.path.contains("deploymentrequests")));
 }
+
+#[tokio::test]
+async fn a_percent_encoded_path_is_refused_before_sending() {
+    let world = Arc::new(Mutex::new(World::default()));
+    let (client, auth, log) = change_session(Arc::clone(&world)).await;
+    let ok = Approved::after_approval("api-1", "WEB-NET", "WEB-NET").unwrap();
+    let n = requests(&log).len();
+    for bad in [
+        "/object/%2e%2e/%2e%2e/fmc_platform/v1/x",
+        "/object/networks/%2E%2E",
+        "/object/networks%2fx",
+    ] {
+        assert!(fmc_write::url_for(&client, &auth, bad).is_err(), "{bad}");
+        let r = fmc_write::send(&client, &auth, &ok, Method::Delete, bad, None).await;
+        assert!(r.is_err(), "{bad} was sent");
+        assert!(
+            fmc_write::read(&client, &auth, bad).await.is_err(),
+            "{bad} was read"
+        );
+    }
+    assert_eq!(requests(&log).len(), n);
+}
+
+#[tokio::test]
+async fn a_deployment_heeds_the_fmcs_warnings_and_nothing_pending_is_not_called_deployed() {
+    let world = Arc::new(Mutex::new(World {
+        task_statuses: vec!["Deployed"],
+        deployable: deployable(&[(DEV1, "1700000000001")]),
+        ..Default::default()
+    }));
+    let (client, auth, log) = change_session(Arc::clone(&world)).await;
+    let ok = Approved::after_approval("api-1", "EDGE", "EDGE").unwrap();
+    fmc_write::deploy_polling(
+        &client,
+        &auth,
+        &ok,
+        &[DEV1.to_string()],
+        Duration::from_secs(30),
+        Duration::from_millis(5),
+    )
+    .await
+    .expect("deployed");
+    let asked = requests(&log);
+    let post = asked
+        .iter()
+        .find(|r| r.path.ends_with("/deployment/deploymentrequests"))
+        .expect("requested");
+    let body: Value = serde_json::from_str(&post.body).unwrap();
+    assert_eq!(body["ignoreWarning"], false, "warnings are not ignored");
+
+    // The devices named have nothing pending: the answer says so, and
+    // does not say deployed.
+    let world = Arc::new(Mutex::new(World {
+        deployable: deployable(&[("other", "1700000000001")]),
+        ..Default::default()
+    }));
+    let (client, auth, _log) = change_session(Arc::clone(&world)).await;
+    let d = fmc_write::deploy_polling(
+        &client,
+        &auth,
+        &ok,
+        &[DEV1.to_string()],
+        Duration::from_secs(30),
+        Duration::from_millis(5),
+    )
+    .await
+    .expect("nothing to do");
+    assert!(d.said.contains("no pending change"), "{}", d.said);
+    assert!(d.said.contains(DEV1), "{}", d.said);
+    assert!(!d.said.to_lowercase().contains(" deployed"), "{}", d.said);
+    assert!(d.nothing_pending && d.task.is_none(), "{d:?}");
+}
+
+#[tokio::test]
+async fn the_devices_a_change_deploys_to_are_named_by_the_fmc_with_what_waits_on_them() {
+    let handler: Handler = Arc::new(|req: &Req| {
+        let Some((p, _q)) = under_domain(req) else {
+            return (404, String::new());
+        };
+        match (req.method.as_str(), p) {
+            ("GET", p) if p == format!("/devices/devicerecords/{DEV1}") => {
+                (200, json!({"id": DEV1, "name": "FTD-EDGE-1"}).to_string())
+            }
+            ("GET", "/deployment/deployabledevices") => (
+                200,
+                items(json!([{
+                    "device": {"id": DEV1, "name": "FTD-EDGE-1"},
+                    "upToDate": false, "version": "1700000000001",
+                    "policyStatusList": [
+                        {"policy": {"name": "EDGE-POLICY", "type": "AccessPolicy"}, "upToDate": false},
+                        {"policy": {"name": "EDGE-PLATFORM", "type": "FTDPlatformSettingsPolicy"}, "upToDate": true}
+                    ]
+                }])),
+            ),
+            _ => (
+                404,
+                json!({"error": {"messages": [{"description": "Not found"}]}}).to_string(),
+            ),
+        }
+    });
+    let (host, log) = start(handler).await;
+    let client = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
+    let auth = Auth::Token(
+        fmc::login(&client, "reader", "not-a-real-password")
+            .await
+            .expect("token"),
+    );
+    let checked = fmc_write::deploy_check(&client, &auth, &[DEV1.to_string(), DEV2.to_string()])
+        .await
+        .expect("read");
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[0].named.as_deref(), Some("FTD-EDGE-1"));
+    assert!(checked[0].listed);
+    assert_eq!(checked[0].pending, ["EDGE-POLICY (AccessPolicy)"]);
+    // An id the FMC does not know has no name, and nothing waits on it.
+    assert_eq!(checked[1].named, None);
+    assert!(!checked[1].listed);
+    // Reads only.
+    assert!(requests(&log)
+        .iter()
+        .all(|r| r.method == "GET" || r.path.ends_with("/generatetoken")));
+    // An id that is not one is refused before anything is read.
+    assert!(
+        fmc_write::deploy_check(&client, &auth, &["../x".to_string()])
+            .await
+            .is_err()
+    );
+}

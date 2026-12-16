@@ -1148,11 +1148,13 @@ export interface ApiProposal {
   manualSteps: string[];
   undoSteps: string[];
 }
-export type ApiChangeStatus = 'pending' | 'denied' | 'running' | 'verified' | 'failed' | 'rollbackFailed' | 'rolledBack' | 'interrupted';
+export type ApiChangeStatus = 'pending' | 'denied' | 'running' | 'verified' | 'failed' | 'rollbackFailed' | 'rolledBack' | 'interrupted' | 'unverified' | 'notDeployed';
 export interface ApiExchange { atMs: number; phase: string; method: string; path: string; ok: boolean; said: string }
 export interface ApiSnapshot { step: number; path: string; body: unknown }
-export interface ApiVerified { path: string; pointer: string; expected: unknown; found: unknown; ok: boolean }
-export interface ApiDeployment { task: string | null; status: string; ok: boolean; said: string }
+export interface ApiVerified { path: string; pointer: string; expected: unknown; found: unknown; ok: boolean; /** The object could not be read back. */ unread?: boolean }
+export interface ApiDeployment { task: string | null; status: string; ok: boolean; said: string; nothingPending?: boolean }
+/** A device an FMC change deploys to, as the FMC names it, and what already waits on it. */
+export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[] }
 /** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
 export interface ApiChange {
   id: string;
@@ -1172,6 +1174,12 @@ export interface ApiChange {
   after: ApiSnapshot[];
   created: [number, string][];
   applied: number;
+  /** Steps sent without a clear answer. */
+  uncertain?: number[];
+  /** What a rollback cannot put back, each in plain words. */
+  rollbackLimits?: string[];
+  /** A rollback put the steps back but its deployment did not end well. */
+  redeployPending?: boolean;
   exchanges: ApiExchange[];
   deployment: ApiDeployment | null;
   verification: ApiVerified[];
@@ -4033,6 +4041,11 @@ export const ipc = {
   /** Puts back the state read before a change that went through, with the name typed. */
   apiChangeRollback(id: string, typed: string) {
     return invoke<ApiChange>('api_change_rollback', { id, typed });
+  },
+  /** For an FMC change waiting for its decision: each device it deploys to as the FMC names it, and what already waits there. Reads only. */
+  async apiChangePreflight(id: string): Promise<ApiDeployCheck[]> {
+    if (!isDesktop) return [];
+    return invoke<ApiDeployCheck[]>('api_change_preflight', { id });
   },
   /** A proposal (API or command line) as a document to carry out by hand. Sends nothing; the ledger records the download. */
   async proposalDownload(id: string, format: 'md' | 'pdf'): Promise<Uint8Array> {
