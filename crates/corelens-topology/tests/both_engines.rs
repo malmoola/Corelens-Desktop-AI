@@ -109,6 +109,21 @@ fn replies() -> Vec<(&'static str, String)> {
                 "diagnose_wireless_controller_wlac_d_sta.txt",
             ),
         ),
+        (
+            "show system virtual-switch",
+            fixture("fortigate_site", "show_system_virtual_switch.txt"),
+        ),
+        (
+            "diagnose netlink aggregate list",
+            fixture("fortigate_site", "diagnose_netlink_aggregate_list.txt"),
+        ),
+        (
+            "diagnose netlink aggregate name Fortilink",
+            fixture(
+                "fortigate_site",
+                "diagnose_netlink_aggregate_name_fortilink.txt",
+            ),
+        ),
     ]
 }
 
@@ -376,4 +391,33 @@ async fn both_engines_hand_over_the_same_way_out() {
     for field in ["defaultNextHop", "defaultNextHops"] {
         assert_eq!(crawl[field], collection[field], "{field}");
     }
+}
+
+/// Which of the firewall's ports are one interface, as the crawl hands it
+/// over: the hardware switch `internal` and its five ports, and the
+/// FortiLink aggregate over `b`, down, which is a bundle like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_crawl_knows_the_firewall_s_hardware_switch_and_aggregate() {
+    let (crawl, _) = crawled().await;
+    let sent = serde_json::to_value(&crawl).unwrap();
+    assert_eq!(
+        sent["portGroups"],
+        json!([
+            {"name": "internal", "kind": "hardware-switch", "up": null, "lacpMode": null,
+             "members": [
+                {"port": "a", "up": null}, {"port": "internal1", "up": null},
+                {"port": "internal2", "up": null}, {"port": "internal3", "up": null},
+                {"port": "internal4", "up": null}]},
+            {"name": "Fortilink", "kind": "aggregate", "up": false, "lacpMode": "static",
+             "members": [{"port": "b", "up": false}]},
+        ])
+    );
+    assert!(
+        crawl
+            .port_channels
+            .iter()
+            .any(|p| p.name == "Fortilink" && p.members == ["b"] && p.protocol == "-"),
+        "{:?}",
+        crawl.port_channels
+    );
 }

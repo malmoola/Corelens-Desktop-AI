@@ -230,6 +230,48 @@ commands:
     verified: lab
     evidence: Corelens fortigate reader, in the layout a FortiGate 60F on FortiOS 7.6 prints
     corelens_reader: true
+  # Which ports are one interface: a hardware switch's (a neighbour on
+  # `internal2` is on the `internal` network) and an aggregate's, with the
+  # aggregate's state and each member's: the list, then one question for
+  # each aggregate the list gave.
+  - id: show_system_virtual_switch
+    cmd: show system virtual-switch
+    gate: always
+    context: global
+    parser: reader:fortios_virtual_switch
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate_ports reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.8
+    corelens_reader: true
+  - id: diagnose_netlink_aggregate_list
+    cmd: diagnose netlink aggregate list
+    gate: always
+    context: global
+    parser: reader:fortios_aggregate_list
+    feeds:
+      - lag
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate_ports reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.8
+    corelens_reader: true
+  - id: diagnose_netlink_aggregate_name
+    cmd: diagnose netlink aggregate name {aggregate}
+    gate: always
+    foreach: aggregate
+    names_from: diagnose_netlink_aggregate_list
+    context: global
+    parser: reader:fortios_aggregate
+    feeds:
+      - lag
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate_ports reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.8
+    corelens_reader: true
   - id: show_system_interface
     cmd: show system interface
     gate: always

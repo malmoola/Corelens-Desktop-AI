@@ -27,3 +27,8 @@ the site's names, serials, addresses and LLDP neighbours.
 unit's layout, reduced to a few lines: the access points' own BSSIDs (the
 `*` lines), a client the lease list also has, one only this list has, and
 one on an access point the controller does not list.
+
+`show_system_virtual_switch.txt`, `diagnose_netlink_aggregate_list.txt` and
+`diagnose_netlink_aggregate_name_fortilink.txt` are that unit's hardware
+switch and FortiLink aggregate as it printed them, the member's MAC
+invented: which of its ports are one interface, and the aggregate's state.
