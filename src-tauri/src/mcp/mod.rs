@@ -662,6 +662,7 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
+        Some(p) if tool == "propose_api_change" => changes::api::tool(host, p, &arguments).await,
         Some(p) if tool == "get_change_status" => changes::status(host, p, &arguments).await,
         Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &without_investigation(&arguments)).await,
         Some(p) if tool == "get_diagnosis" => crate::diagnose::get_tool(host, p, &arguments),

@@ -93,7 +93,12 @@ pub async fn cloud_auth(client: &ApiClient, token: &str) -> Result<Auth, ApiErro
         token: token.to_string(),
         domain: String::new(),
     };
-    let body = fetch(client, &probe, &client.url("/api/fmc_platform/v1/info/domain")).await?;
+    let body = fetch(
+        client,
+        &probe,
+        &client.url("/api/fmc_platform/v1/info/domain"),
+    )
+    .await?;
     let domain = body
         .pointer("/items/0/uuid")
         .and_then(Value::as_str)
@@ -329,15 +334,14 @@ pub async fn deploy(
                     })
                 }
                 "failed" | "failure" | "error" | "cancelled" | "aborted" => {
-                    let message = v
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let message = v.get("message").and_then(Value::as_str).unwrap_or_default();
                     return Ok(Deployed {
                         task: Some(task),
                         status: last.clone(),
                         ok: false,
-                        said: format!("The deployment ended {last}. {message}").trim().to_string(),
+                        said: format!("The deployment ended {last}. {message}")
+                            .trim()
+                            .to_string(),
                     });
                 }
                 _ => {}

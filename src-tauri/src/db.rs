@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -628,6 +628,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::sweep_store::tables(conn)?;
     crate::baselines::tables(conn)?;
     accepted_logins_table(conn)?;
+    crate::mcp::changes::api::store::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -683,6 +684,7 @@ const MIGRATIONS: &[Migration] = &[
     (36, crate::sweep_store::tables),
     (37, crate::baselines::tables),
     (38, accepted_logins_table),
+    (39, crate::mcp::changes::api::store::tables),
 ];
 
 /// The setting that says the welcome has been seen on this computer.
@@ -1274,6 +1276,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         "DELETE FROM config_changes WHERE project_id = ?1",
         params![id],
     )?;
+    conn.execute("DELETE FROM api_changes WHERE project_id = ?1", params![id])?;
     conn.execute(
         "DELETE FROM change_fingerprints WHERE project_id = ?1",
         params![id],
@@ -1344,6 +1347,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     )?;
     removed += crate::mcp::audit::purge_orphans(&tx)?;
     removed += crate::mcp::changes::store::purge_orphans(&tx)?;
+    removed += crate::mcp::changes::api::store::purge_orphans(&tx)?;
     removed += crate::ai::transcript::purge_orphans(&tx)?;
     removed += crate::diagnose::store::purge_orphans(&tx)?;
     removed += crate::mcp::investigations::purge_orphans(&tx)?;

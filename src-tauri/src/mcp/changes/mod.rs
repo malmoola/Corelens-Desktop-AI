@@ -53,6 +53,7 @@
 //! alone; the record, the ledger and the exports hold them through the
 //! gate.
 
+pub mod api;
 pub mod checks;
 pub mod decide;
 pub mod diff;

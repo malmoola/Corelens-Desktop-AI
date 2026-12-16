@@ -232,6 +232,54 @@ fn save() -> Value {
     })
 }
 
+fn propose_api() -> Value {
+    let step = json!({
+        "type": "object",
+        "properties": {
+            "method": { "type": "string", "enum": ["PUT", "POST", "DELETE"] },
+            "path": { "type": "string", "minLength": 2, "maxLength": 512, "description": "Under the API's base: Meraki /api/v1 (/networks/{networkId}/wireless/ssids/3), or the FMC domain (/object/networks/{id})." },
+            "body": { "description": "The JSON body of a PUT or POST: only the fields that change, for a PUT." },
+            "read": { "type": "string", "maxLength": 512, "description": "The GET that reads the object before it changes; its answer is kept and is what a rollback puts back. Default: path itself for PUT and DELETE." },
+            "what": { "type": "string", "maxLength": 300, "description": "What this step does, in plain words." }
+        },
+        "required": ["method", "path"],
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "properties": {
+            "target": { "type": "string", "enum": ["meraki", "fmc", "cdfmc"] },
+            "host": { "type": "string", "maxLength": 255, "description": "The FMC's host (fmc, cdfmc); not for meraki." },
+            "credential_id": { "type": "string", "minLength": 1, "description": "The saved login the read-only troubleshooting used: the Meraki API key, the FMC's API login, or the cloud-delivered FMC's API token." },
+            "touches": {
+                "type": "object",
+                "properties": {
+                    "organization": { "type": "string" },
+                    "network": { "type": "string" },
+                    "device": { "type": "string" },
+                    "object": { "type": "string" },
+                    "name": { "type": "string", "minLength": 1, "description": "The name the engineer types to approve: the network's, device's or object's." }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            },
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "why": { "type": "string", "minLength": 1, "description": "Why, tied to the evidence." },
+            "evidence": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+            "settings": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "name": { "type": "string" }, "before": { "type": "string" }, "after": { "type": "string" } }, "required": ["name", "before", "after"], "additionalProperties": false } },
+            "steps": { "type": "array", "minItems": 1, "maxItems": 50, "items": step },
+            "expect": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "path": { "type": "string" }, "pointer": { "type": "string", "description": "A JSON pointer into the GET's answer; empty: the whole answer." }, "value": {} }, "required": ["path", "value"], "additionalProperties": false }, "description": "What the state after must read. Default: every field a PUT set, read again." },
+            "risk": { "type": "string", "maxLength": 600 },
+            "blast_radius": { "type": "string", "maxLength": 600, "description": "What else the change reaches: clients, sites, devices, traffic." },
+            "deploy_to": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } }, "required": ["id", "name"], "additionalProperties": false }, "description": "FMC: the devices the change is deployed to." },
+            "manual_steps": { "type": "array", "maxItems": 50, "items": { "type": "string" }, "description": "The same change in the vendor's own interface, step by step (Dashboard or FMC menu path)." },
+            "undo_steps": { "type": "array", "maxItems": 50, "items": { "type": "string" }, "description": "How to undo it by hand." }
+        },
+        "required": ["target", "credential_id", "touches", "title", "why", "steps"],
+        "additionalProperties": false
+    })
+}
+
 fn trace() -> Value {
     json!({
         "type": "object",
@@ -620,6 +668,16 @@ pub const TOOLS: &[Tool] = &[
         long_running: true,
         records: false,
         schema: save,
+    },
+    Tool {
+        name: "propose_api_change",
+        title: "Propose a change through the Meraki or FMC API",
+        description: "Proposes a change to a Meraki network (Dashboard API) or through an FMC or cloud-delivered FMC (REST API): the API steps (method, path, body), the GET that reads each object first, what the state after must read, the settings before and after, the steps in the vendor's own interface, how to undo it, and for an FMC the devices to deploy to. Returns at once; nothing is sent. The engineer approves it in Corelens with the name typed, downloads it as a document to carry out by hand, or denies it. On approval Corelens reads and keeps each object's state, sends the steps once each, deploys on an FMC and follows the deployment, reads back and compares; a refusal or a mismatch puts the state read before back. Never include a key, token or password in a body unless the change sets one.",
+        open_world: true,
+        changes: true,
+        long_running: false,
+        records: false,
+        schema: propose_api,
     },
     Tool {
         name: "get_change_status",
