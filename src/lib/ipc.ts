@@ -3038,11 +3038,23 @@ export type MerakiNetwork = {
 
 /** The organisation a project is limited to for Meraki, and the networks
  *  in it when some are named (none named: all of them). */
-export type MerakiScope = {
+/** One organisation a project may reach, and its networks ticked (none: all of them). */
+export type MerakiScopeOrganization = {
   organizationId: string;
   organizationName: string;
   networks: { id: string; name: string }[];
 };
+
+/** The organisations a project's assistant and Diagnose may reach. */
+export type MerakiScope = {
+  organizations: MerakiScopeOrganization[];
+};
+
+/** One organisation of a scope as the page sends it. */
+export type MerakiScopeChoice = { organizationId: string; networkIds: string[] };
+
+/** An organisation a device of the project is in that the project has not been allowed to use. */
+export type MerakiScopeAsked = { organizationId: string; organizationName: string; devices: string[] };
 
 /** The bars a profile judges against. */
 export type MerakiThresholds = {
@@ -4937,10 +4949,19 @@ export const ipc = {
   merakiScope() {
     return isDesktop ? invoke<MerakiScope | null>('meraki_scope', { projectId: forProject() }) : Promise.resolve(null);
   },
-  /** Limits the open project to one organisation and, optionally, some of
-   *  its networks (none: all). Rust reads both from the Dashboard first. */
-  merakiScopeSet(organizationId: string, networkIds: string[]) {
-    return invoke<MerakiScope>('meraki_scope_set', { projectId: forProject(), organizationId, networkIds });
+  /** Sets the organisations the open project may reach and, for each,
+   *  optionally some of its networks (none: all). Rust reads them from the
+   *  Dashboard first; an empty list takes the scope away. */
+  merakiScopeSet(organizations: MerakiScopeChoice[]) {
+    return invoke<MerakiScope | null>('meraki_scope_set', { projectId: forProject(), organizations });
+  },
+  /** Organisations devices of the open project were found in, not yet allowed. */
+  merakiScopeAsked() {
+    return isDesktop ? invoke<MerakiScopeAsked[]>('meraki_scope_asked', { projectId: forProject() }) : Promise.resolve([] as MerakiScopeAsked[]);
+  },
+  /** The person allows one more organisation for the open project. */
+  merakiScopeAllow(organizationId: string) {
+    return invoke<MerakiScope>('meraki_scope_allow', { projectId: forProject(), organizationId });
   },
   merakiScopeClear() {
     return invoke<void>('meraki_scope_clear', { projectId: forProject() });

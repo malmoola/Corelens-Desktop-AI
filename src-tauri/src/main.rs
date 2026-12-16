@@ -853,6 +853,8 @@ fn main() {
             meraki_scope::meraki_scope_set,
             meraki_scope::meraki_scope_clear,
             meraki_scope::meraki_scope_networks,
+            meraki_scope::meraki_scope_asked,
+            meraki_scope::meraki_scope_allow,
             vault_commands::list_credentials,
             vault_commands::export_vault,
             vault_commands::import_vault,

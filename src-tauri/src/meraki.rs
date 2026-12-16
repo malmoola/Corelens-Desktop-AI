@@ -39,6 +39,8 @@ pub const KIND: &str = "meraki";
 pub const APP_OWNER: &str = "@application";
 /// The id the application's key is saved and asked for by.
 pub const APP_KEY_ID: &str = "meraki-application-key";
+/// What is said wherever a Meraki device would be read and no key is set.
+pub const NO_KEY: &str = "Save the Meraki API key in Settings (the application's, under Meraki API key): Corelens reads Meraki devices through the Dashboard API with it. A Meraki device has no login to save.";
 /// The app setting holding the label of a project's key adopted as the
 /// application's, until the page has said so once.
 const MOVED_SETTING: &str = "merakiKeyMovedFrom";
@@ -203,10 +205,7 @@ pub fn meraki_app_key_forget(state: State<'_, AppState>) -> CmdResult<()> {
 /// caller passed the wrong id" is exactly how that would happen.
 pub(crate) fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     if credential_id == APP_KEY_ID {
-        return app_key(state)?.ok_or_else(|| {
-            "No Meraki API key is set. Set one in Settings (the application's), under Meraki."
-                .to_string()
-        });
+        return app_key(state)?.ok_or_else(|| NO_KEY.to_string());
     }
     let stored = {
         let conn = state.db.lock().map_err(db_err)?;
@@ -238,7 +237,43 @@ pub(crate) fn client_for(
 ) -> CmdResult<Client> {
     let key = key_of(state, credential_id)?;
     note_use(state, None, credential_id, purpose, corelens_meraki::BASE);
+    #[cfg(test)]
+    if let Some(base) = test_dashboard::base_for(&key) {
+        return Client::for_testing(&base, key).map_err(|e| e.to_string());
+    }
     Ok(Client::new(key))
+}
+
+/// Tests point a key at a fake Dashboard on loopback: each test saves a key
+/// of its own, so tests running side by side never share one.
+#[cfg(test)]
+pub(crate) mod test_dashboard {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static BASES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+    pub(crate) fn point(key: &str, base: &str) {
+        BASES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(key.to_string(), base.to_string());
+    }
+
+    pub(crate) fn base_for(key: &str) -> Option<String> {
+        BASES.lock().ok()?.as_ref()?.get(key).cloned()
+    }
+
+    /// Saves `key` as the application's Meraki key in a test state whose
+    /// vault is open, pointed at `base`.
+    pub(crate) fn save_key(state: &crate::AppState, key: &str, base: &str) {
+        point(key, base);
+        let guard = state.vault_key.lock().unwrap();
+        let vault_key = guard.as_ref().expect("an open vault");
+        let conn = state.db.lock().unwrap();
+        super::store_app_key(&conn, vault_key, key, "Fake Dashboard key").unwrap();
+    }
 }
 
 /// The live-tool client, for a run the engineer has just approved. Only
@@ -253,25 +288,28 @@ pub(crate) fn live_client_for(
     Ok(corelens_meraki::live::LiveClient::new(key))
 }
 
-/// Keeps the person's own Meraki buttons to the project's scope when it has
-/// one: the scope's organisation, and only networks it names. Without a
-/// scope they reach whatever the key can see, as they always have.
+/// Keeps the person's own Meraki buttons to the project's scope. Picking a
+/// customer on the project's Meraki page for Add to diagram, a backup or a
+/// health check chooses it for the project: an organisation not yet in the
+/// scope is added, every network of it. One already in it keeps to the
+/// networks ticked for it.
 fn within_scope(
     state: &AppState,
     project: Option<&str>,
-    organization_id: &str,
+    organization: &Organization,
     network_ids: &[String],
 ) -> CmdResult<Option<crate::meraki_scope::MerakiScope>> {
     let Some(project) = project.filter(|p| !p.trim().is_empty()) else {
         return Ok(None);
     };
-    let Some(scope) = crate::meraki_scope::of_project(state, project)? else {
-        return Ok(None);
-    };
-    scope.check_organization(organization_id)?;
-    for id in network_ids {
-        if scope.names_network(id) == Some(false) {
-            return Err(scope.refuse(&format!("Network {id}")));
+    let scope = crate::meraki_scope::choose(state, project, &organization.id, &organization.name)?;
+    if let Some(org) = scope.organization(&organization.id) {
+        if !org.all_networks() {
+            for id in network_ids {
+                if !org.networks.iter().any(|n| &n.id == id) {
+                    return Err(scope.refuse(&format!("Network {id}")));
+                }
+            }
         }
     }
     Ok(Some(scope))
@@ -353,7 +391,6 @@ pub async fn meraki_backup(
     if network_ids.is_empty() {
         return Err("Choose at least one network to back up.".into());
     }
-    within_scope(&state, Some(&project_id), &organization_id, &network_ids)?;
     // This project's folder.
     let root = {
         let conn = state.db.lock().map_err(db_err)?;
@@ -377,6 +414,7 @@ pub async fn meraki_backup(
         .into_iter()
         .find(|o| o.id == organization_id)
         .ok_or("That organisation is not one this key can see.")?;
+    within_scope(&state, Some(&project_id), &organization, &network_ids)?;
 
     let all = client
         .networks(&organization_id)
@@ -461,12 +499,6 @@ pub async fn meraki_health_check(
     project_id: String,
 ) -> CmdResult<health::Report> {
     crate::commands::not_another_project(&state, &project_id)?;
-    within_scope(
-        &state,
-        Some(&project_id),
-        &organization_id,
-        std::slice::from_ref(&network_id),
-    )?;
     let root = {
         let conn = state.db.lock().map_err(db_err)?;
         crate::db::project_settings(&conn, &project_id)
@@ -487,6 +519,12 @@ pub async fn meraki_health_check(
         .into_iter()
         .find(|o| o.id == organization_id)
         .ok_or("That organisation is not one this key can see.")?;
+    within_scope(
+        &state,
+        Some(&project_id),
+        &organization,
+        std::slice::from_ref(&network_id),
+    )?;
     let network = client
         .networks(&organization_id)
         .await
@@ -528,12 +566,6 @@ pub async fn meraki_discover(
     network_ids: Vec<String>,
 ) -> CmdResult<Discovered> {
     crate::licence::permit(&state, crate::licence::Action::Crawl)?;
-    let scope = within_scope(
-        &state,
-        crate::commands::open_project(&state).as_deref(),
-        &organization_id,
-        &network_ids,
-    )?;
     let ticket = state.jobs.start(crate::jobs::Kind::Meraki)?;
     let token = ticket.token();
     let progress = ticket.progress();
@@ -546,6 +578,12 @@ pub async fn meraki_discover(
         .into_iter()
         .find(|o| o.id == organization_id)
         .ok_or("That organisation is not one this key can see.")?;
+    let scope = within_scope(
+        &state,
+        crate::commands::open_project(&state).as_deref(),
+        &organization,
+        &network_ids,
+    )?;
 
     let all = client
         .networks(&organization_id)
@@ -553,7 +591,7 @@ pub async fn meraki_discover(
         .map_err(|e| e.to_string())?;
     // Every network means every network in the project's scope.
     let all = match &scope {
-        Some(scope) => scope.networks_of(all),
+        Some(scope) => scope.networks_of(&organization.id, all),
         None => all,
     };
     let chosen: Vec<Network> = if network_ids.is_empty() {

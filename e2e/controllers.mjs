@@ -66,6 +66,7 @@ await page.addInitScript(({ p, clip }) => {
     managers: [],
     adv: { cisco: true, nvd: true, kev: true, paloAlto: false, ciscoClientId: false, ciscoClientSecret: false, nvdKey: false, localOnly: false },
     scope: null,
+    asked: [],
     nets: [{ id: "N_1", name: "Branch Office 1" }, { id: "N_2", name: "Branch Office 2" }, { id: "N_3", name: "Warehouse" }],
   });
   const PLATFORM = (d) => (/cisco/i.test(d.vendor ?? "") ? ["iosxe", "Cisco IOS XE"] : /palo/i.test(d.vendor ?? "") ? ["panos", "PAN-OS"] : [null, null]);
@@ -181,6 +182,13 @@ await page.addInitScript(({ p, clip }) => {
         // Diagnose
         case "meraki_scope": return Promise.resolve(S.scope);
         case "meraki_scope_networks": return Promise.resolve(S.nets);
+        case "meraki_scope_asked": return Promise.resolve(S.asked);
+        case "meraki_scope_allow": {
+          const a = S.asked.find((x) => x.organizationId === args.organizationId);
+          S.asked = S.asked.filter((x) => x.organizationId !== args.organizationId);
+          S.scope = { organizations: [...(S.scope?.organizations ?? []), { organizationId: args.organizationId, organizationName: a?.organizationName ?? "", networks: [] }] };
+          return Promise.resolve(S.scope);
+        }
         case "diagnose_start": runs++; window.__lastRun = `d${runs}`; return Promise.resolve(window.__lastRun);
         case "diagnose_meraki_start": runs++; window.__lastRun = `dm${runs}`; return Promise.resolve(window.__lastRun);
         case "diagnose_cancel": return Promise.resolve(true);
@@ -743,8 +751,9 @@ const finishRun = async () => {
 await page.locator('[data-action="diagnose-open"]').click();
 await settle(page);
 {
-  check("Diagnose asks whether the project has a Meraki scope", (await count("meraki_scope")) >= 1);
+  check("Diagnose asks which Meraki organisations the project has", (await count("meraki_scope")) >= 1);
   check("without one, no Meraki choice is offered", (await panel.locator('[data-field="diagnose-scope-meraki"]').count()) === 0);
+  check("and nothing is offered to allow while no device was found outside them", (await panel.locator('[data-region="diagnose-meraki-asked"]').count()) === 0);
   const client = panel.locator('[data-field="diagnose-client"]');
   check("the form has a client field with a tooltip", (await client.count()) === 1 && ((await client.getAttribute("title")) ?? "").length > 10);
   await client.fill("02:00:5e:00:53:01");
@@ -784,7 +793,27 @@ await settle(page);
 // A project limited to a Meraki organisation offers its networks.
 await panel.locator('[data-region="diagnose-close"]').click();
 await settle(page);
-await stub(() => { window.__stub.scope = { organizationId: "o1", organizationName: "Example Org", networks: [{ id: "N_1", name: "Branch Office 1" }, { id: "N_3", name: "Warehouse" }] }; });
+// A Meraki device of the project found in an organisation not allowed:
+// the panel offers to allow it, through the window's own command.
+await stub(() => { window.__stub.asked = [{ organizationId: "o2", organizationName: "Second Org", devices: ["Lobby AP"] }]; });
+await page.locator('[data-action="diagnose-open"]').click();
+await settle(page);
+{
+  const offer = panel.locator('[data-region="diagnose-meraki-asked"]');
+  check("a device in an organisation not allowed is named with the offer to allow it",
+    /Lobby AP of this project: in Second Org, which this project has not been allowed to use/.test(await offer.innerText().catch(() => ""))
+      && (await panel.locator('[data-action="diagnose-meraki-allow-o2"]', { hasText: "Allow Second Org for this project" }).count()) === 1);
+  await panel.locator('[data-action="diagnose-meraki-allow-o2"]').click();
+  await settle(page);
+  check("Allow goes through the backend for that organisation, and the offer is gone",
+    (await last("meraki_scope_allow"))?.organizationId === "o2" && (await offer.count()) === 0);
+}
+await panel.locator('[data-region="diagnose-close"]').click();
+await settle(page);
+await stub(() => { window.__stub.scope = { organizations: [
+  { organizationId: "o1", organizationName: "Example Org", networks: [{ id: "N_1", name: "Branch Office 1" }, { id: "N_3", name: "Warehouse" }] },
+  { organizationId: "o2", organizationName: "Second Org", networks: [] },
+] }; });
 await page.locator('[data-action="diagnose-open"]').click();
 await settle(page);
 {
@@ -794,7 +823,7 @@ await settle(page);
   await radio.check();
   await settle(page);
   const box = panel.locator('[data-region="diagnose-meraki"]');
-  check("choosing it lists the scope's networks, read from the Dashboard", (await count("meraki_scope_networks")) === 1 && (await box.locator('input[type="checkbox"]').count()) === 3 && /Example Org/.test(await box.innerText()));
+  check("choosing it lists the scope's networks, read from the Dashboard", (await count("meraki_scope_networks")) === 1 && (await box.locator('input[type="checkbox"]').count()) === 3 && /Example Org, Second Org/.test(await box.innerText()));
   check("the client field and online advisories are not offered for Meraki", (await panel.locator('[data-field="diagnose-client"]').count()) === 0 && (await panel.locator('[data-field="diagnose-online-advisories"]').count()) === 0);
   check("Run waits for a network to be ticked", await panel.locator('[data-action="diagnose-run"]').isDisabled());
   await box.locator('[data-field="diagnose-meraki-N_1"]').check();
