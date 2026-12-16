@@ -346,7 +346,9 @@ impl Client {
             {
                 Ok(v) => out.vpn_statuses = Some(v),
                 Err(crate::Error::Api { message, .. })
-                    if message.to_ascii_lowercase().contains("not enabled in your organization") =>
+                    if message
+                        .to_ascii_lowercase()
+                        .contains("not enabled in your organization") =>
                 {
                     out.vpn_not_enabled = true;
                 }

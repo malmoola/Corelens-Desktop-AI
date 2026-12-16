@@ -801,9 +801,11 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     };
     let decided = tokio::time::timeout(std::time::Duration::from_secs(WAIT_MINUTES * 60), rx).await;
     let decision = match decided {
-        Err(_) => return raw(Err(format!(
+        Err(_) => {
+            return raw(Err(format!(
             "The engineer did not answer within {WAIT_MINUTES} minutes; the {what} was not run."
-        ))),
+        )))
+        }
         Ok(Err(_)) => {
             return raw(Err(format!(
                 "The request was withdrawn; the {what} was not run."

@@ -323,8 +323,7 @@ fn vpn(c: &Collected, p: &Profile) -> Eval {
         return Eval::na("Site-to-site VPN is not enabled in this organisation.");
     }
     // The network's own VPN setting says it takes no part in one.
-    if c
-        .site_to_site_vpn
+    if c.site_to_site_vpn
         .as_ref()
         .is_some_and(|v| field(v, "mode").eq_ignore_ascii_case("none"))
         && c.vpn_statuses.is_none()
@@ -1148,7 +1147,11 @@ fn stacks(c: &Collected, p: &Profile) -> Eval {
             if !status.eq_ignore_ascii_case("online") {
                 flags.add(Code::SwitchStackMemberDown);
             }
-            rows.push(vec![field(stack, "name"), c.name_of(&serial), status.into()]);
+            rows.push(vec![
+                field(stack, "name"),
+                c.name_of(&serial),
+                status.into(),
+            ]);
         }
     }
 
@@ -1655,7 +1658,9 @@ fn signal(c: &Collected, p: &Profile) -> Eval {
         rows,
     ));
     if let Some(snr) = mean(&all_snr) {
-        eval = eval.saying(format!("Mean SNR across the access points read is {snr:.0} dB."));
+        eval = eval.saying(format!(
+            "Mean SNR across the access points read is {snr:.0} dB."
+        ));
     }
     if c.signal_quality_skipped > 0 {
         eval = eval.saying(format!(
