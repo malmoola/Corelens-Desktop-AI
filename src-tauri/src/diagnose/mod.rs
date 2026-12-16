@@ -986,8 +986,9 @@ pub async fn run(
             None => None,
         }
     };
-    let online_advisories: std::sync::OnceLock<BTreeMap<String, corelens_diagnose::advisories::Online>> =
-        std::sync::OnceLock::new();
+    let online_advisories: std::sync::OnceLock<
+        BTreeMap<String, corelens_diagnose::advisories::Online>,
+    > = std::sync::OnceLock::new();
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
     let auto = args.auto();
@@ -1094,7 +1095,10 @@ pub async fn run(
         Some(Ok(m)) => {
             let _ = online_advisories.set(m);
         }
-        Some(Err(e)) => crate::applog::warn("diagnose", &format!("run {run_id}: online advisories not asked: {e}")),
+        Some(Err(e)) => crate::applog::warn(
+            "diagnose",
+            &format!("run {run_id}: online advisories not asked: {e}"),
+        ),
         None => {}
     }
     lost.extend(merge_stage(&mut inputs, got, &BTreeMap::new()));
@@ -1879,7 +1883,9 @@ pub async fn diagnose_start(
         budget,
         investigation_id: None,
         specialists,
-        client: client.map(|c| c.trim().chars().take(128).collect()).filter(|c: &String| !c.is_empty()),
+        client: client
+            .map(|c| c.trim().chars().take(128).collect())
+            .filter(|c: &String| !c.is_empty()),
         advisory_approval: advisory_approval.filter(|a| !a.trim().is_empty()),
     };
     let state = app.state::<AppState>();

@@ -161,16 +161,27 @@ impl std::fmt::Debug for Ise {
 
 impl Ise {
     /// A client for `host` at `port` (443 when `None`).
-    pub fn new(host: &str, port: Option<u16>, username: &str, password: &str, pin: Pin) -> Result<Ise, IseError> {
+    pub fn new(
+        host: &str,
+        port: Option<u16>,
+        username: &str,
+        password: &str,
+        pin: Pin,
+    ) -> Result<Ise, IseError> {
         let host = host.trim();
         if !host_ok(host) || host.contains('/') {
-            return Err(IseError::Input("the ISE address is not an address or a host name".into()));
+            return Err(IseError::Input(
+                "the ISE address is not an address or a host name".into(),
+            ));
         }
         let authority = match port {
             Some(p) if p != 443 && !host.contains(':') => format!("{host}:{p}"),
             _ => host.to_string(),
         };
-        let verifier = Arc::new(Verifier { pin, seen: Mutex::new(None) });
+        let verifier = Arc::new(Verifier {
+            pin,
+            seen: Mutex::new(None),
+        });
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -248,7 +259,10 @@ impl Ise {
                 .next()
                 .unwrap_or("")
                 .to_string();
-            return IseError::PinMismatch { was: was.clone(), now };
+            return IseError::PinMismatch {
+                was: was.clone(),
+                now,
+            };
         }
         IseError::Transport(text)
     }
@@ -257,8 +271,14 @@ impl Ise {
 
     /// Authentications of one MAC address over the last `seconds` (at
     /// most five days), newest first, at most `records`.
-    pub async fn auth_status(&self, mac: &str, seconds: u32, records: u32) -> Result<Vec<AuthRecord>, IseError> {
-        let mac = mac_colons(mac).ok_or_else(|| IseError::Input(format!("{mac} is not a MAC address")))?;
+    pub async fn auth_status(
+        &self,
+        mac: &str,
+        seconds: u32,
+        records: u32,
+    ) -> Result<Vec<AuthRecord>, IseError> {
+        let mac = mac_colons(mac)
+            .ok_or_else(|| IseError::Input(format!("{mac} is not a MAC address")))?;
         let xml = self
             .get(
                 &format!(
@@ -277,24 +297,44 @@ impl Ise {
 
     /// The sessions of one MAC address.
     pub async fn sessions_by_mac(&self, mac: &str) -> Result<Vec<Session>, IseError> {
-        let mac = mac_colons(mac).ok_or_else(|| IseError::Input(format!("{mac} is not a MAC address")))?;
-        let xml = self.get(&format!("/admin/API/mnt/Session/MACAddress/{mac}"), "application/xml").await?;
+        let mac = mac_colons(mac)
+            .ok_or_else(|| IseError::Input(format!("{mac} is not a MAC address")))?;
+        let xml = self
+            .get(
+                &format!("/admin/API/mnt/Session/MACAddress/{mac}"),
+                "application/xml",
+            )
+            .await?;
         Ok(sessions_in(&xml))
     }
 
     /// The sessions of one user name.
     pub async fn sessions_by_user(&self, user: &str) -> Result<Vec<Session>, IseError> {
-        let user = user_segment(user).ok_or_else(|| IseError::Input("that user name is not one Corelens will put into a request".into()))?;
-        let xml = self.get(&format!("/admin/API/mnt/Session/UserName/{user}"), "application/xml").await?;
+        let user = user_segment(user).ok_or_else(|| {
+            IseError::Input("that user name is not one Corelens will put into a request".into())
+        })?;
+        let xml = self
+            .get(
+                &format!("/admin/API/mnt/Session/UserName/{user}"),
+                "application/xml",
+            )
+            .await?;
         Ok(sessions_in(&xml))
     }
 
     /// Every active session. ISE releases name this call `ActiveList` or
     /// `ActiveSessionsList`; the second is asked when the first is not found.
     pub async fn active_sessions(&self) -> Result<Vec<Session>, IseError> {
-        let xml = match self.get("/admin/API/mnt/Session/ActiveList", "application/xml").await {
+        let xml = match self
+            .get("/admin/API/mnt/Session/ActiveList", "application/xml")
+            .await
+        {
             Err(IseError::Status(404, _)) => {
-                self.get("/admin/API/mnt/Session/ActiveSessionsList", "application/xml").await?
+                self.get(
+                    "/admin/API/mnt/Session/ActiveSessionsList",
+                    "application/xml",
+                )
+                .await?
             }
             other => other?,
         };
@@ -303,7 +343,9 @@ impl Ise {
 
     /// ISE's own list of failure reasons: code, cause and resolution.
     pub async fn failure_reasons(&self) -> Result<Vec<BTreeMap<String, String>>, IseError> {
-        let xml = self.get("/admin/API/mnt/FailureReasons", "application/xml").await?;
+        let xml = self
+            .get("/admin/API/mnt/FailureReasons", "application/xml")
+            .await?;
         Ok(records_of(&xml, "failureReason"))
     }
 
@@ -313,11 +355,16 @@ impl Ise {
     /// it, and its identity group's id. Asked of a client made for the ERS
     /// port.
     pub async fn endpoint(&self, mac: &str) -> Result<Option<Endpoint>, IseError> {
-        let mac = mac_colons(mac).ok_or_else(|| IseError::Input(format!("{mac} is not a MAC address")))?;
+        let mac = mac_colons(mac)
+            .ok_or_else(|| IseError::Input(format!("{mac} is not a MAC address")))?;
         let body = self
-            .get(&format!("/ers/config/endpoint?filter=mac.EQ.{mac}"), "application/json")
+            .get(
+                &format!("/ers/config/endpoint?filter=mac.EQ.{mac}"),
+                "application/json",
+            )
             .await?;
-        let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| IseError::Body(e.to_string()))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| IseError::Body(e.to_string()))?;
         let Some(id) = v
             .pointer("/SearchResult/resources/0/id")
             .and_then(|x| x.as_str())
@@ -325,8 +372,11 @@ impl Ise {
         else {
             return Ok(None);
         };
-        let body = self.get(&format!("/ers/config/endpoint/{id}"), "application/json").await?;
-        let e: serde_json::Value = serde_json::from_str(&body).map_err(|e| IseError::Body(e.to_string()))?;
+        let body = self
+            .get(&format!("/ers/config/endpoint/{id}"), "application/json")
+            .await?;
+        let e: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| IseError::Body(e.to_string()))?;
         let field = |k: &str| {
             e.pointer(&format!("/ERSEndPoint/{k}"))
                 .map(|x| match x {
@@ -336,13 +386,22 @@ impl Ise {
                 .unwrap_or_default()
         };
         let group_id = field("groupId");
-        let group = if !group_id.is_empty() && group_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-            self.get(&format!("/ers/config/endpointgroup/{group_id}"), "application/json")
-                .await
-                .ok()
-                .and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
-                .and_then(|g| g.pointer("/EndPointGroup/name").and_then(|n| n.as_str()).map(str::to_string))
-                .unwrap_or_default()
+        let group = if !group_id.is_empty()
+            && group_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        {
+            self.get(
+                &format!("/ers/config/endpointgroup/{group_id}"),
+                "application/json",
+            )
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
+            .and_then(|g| {
+                g.pointer("/EndPointGroup/name")
+                    .and_then(|n| n.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
         } else {
             String::new()
         };
@@ -357,9 +416,13 @@ impl Ise {
     /// The network access policy sets' names, from the OpenAPI (ISE 3.1 on).
     pub async fn policy_sets(&self) -> Result<Vec<String>, IseError> {
         let body = self
-            .get("/api/v1/policy/network-access/policy-set", "application/json")
+            .get(
+                "/api/v1/policy/network-access/policy-set",
+                "application/json",
+            )
             .await?;
-        let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| IseError::Body(e.to_string()))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| IseError::Body(e.to_string()))?;
         Ok(v.get("response")
             .and_then(|r| r.as_array())
             .map(|a| {
@@ -401,7 +464,11 @@ pub struct AuthRecord {
 fn other_attribute(text: &str, name: &str) -> String {
     // `other_attributes` is `Name=value:!:Name=value…`.
     text.split(":!:")
-        .find_map(|kv| kv.split_once('=').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim().to_string()))
+        .find_map(|kv| {
+            kv.split_once('=')
+                .filter(|(k, _)| k.trim() == name)
+                .map(|(_, v)| v.trim().to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -412,17 +479,29 @@ impl AuthRecord {
         let passed = g("passed").eq_ignore_ascii_case("true");
         let authorization_rule = {
             let a = g("azn_exp_pol_matched_rule");
-            if a.is_empty() { other_attribute(&others, "AuthorizationPolicyMatchedRule") } else { a }
+            if a.is_empty() {
+                other_attribute(&others, "AuthorizationPolicyMatchedRule")
+            } else {
+                a
+            }
         };
         let authentication_rule = {
             let a = g("identity_policy_matched_rule");
-            if a.is_empty() { other_attribute(&others, "AuthenticationPolicyMatchedRule") } else { a }
+            if a.is_empty() {
+                other_attribute(&others, "AuthenticationPolicyMatchedRule")
+            } else {
+                a
+            }
         };
         let failure_reason = g("failure_reason");
         let (category, hint) = if passed {
             (String::new(), String::new())
         } else {
-            let (c, h) = hint(&failure_reason, &authorization_rule, &g("calling_station_id"));
+            let (c, h) = hint(
+                &failure_reason,
+                &authorization_rule,
+                &g("calling_station_id"),
+            );
             (c.to_string(), h)
         };
         AuthRecord {
@@ -473,7 +552,11 @@ fn sessions_in(xml: &str) -> Vec<Session> {
                 mac: g("calling_station_id"),
                 ip: {
                     let ip = g("framed_ip_address");
-                    if ip.is_empty() { g("framed_ipv6_address") } else { ip }
+                    if ip.is_empty() {
+                        g("framed_ipv6_address")
+                    } else {
+                        ip
+                    }
                 },
                 nas_ip: g("nas_ip_address"),
                 server: g("server"),
@@ -525,7 +608,10 @@ pub fn records_of(xml: &str, tag: &str) -> Vec<BTreeMap<String, String>> {
 /// `AA:BB:CC:DD:EE:FF`, the form the MnT paths take; `None` for anything
 /// that is not a MAC address.
 pub fn mac_colons(mac: &str) -> Option<String> {
-    let hex: String = mac.chars().filter(|c| !matches!(c, ':' | '-' | '.')).collect();
+    let hex: String = mac
+        .chars()
+        .filter(|c| !matches!(c, ':' | '-' | '.'))
+        .collect();
     if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
@@ -541,7 +627,11 @@ pub fn mac_colons(mac: &str) -> Option<String> {
 /// A user name as one path segment: printable, no separators, escaped.
 fn user_segment(user: &str) -> Option<String> {
     let u = user.trim();
-    if u.is_empty() || u.len() > 128 || u.chars().any(|c| c.is_control() || matches!(c, '/' | '?' | '#')) {
+    if u.is_empty()
+        || u.len() > 128
+        || u.chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '?' | '#'))
+    {
         return None;
     }
     Some(
@@ -563,21 +653,40 @@ fn user_segment(user: &str) -> Option<String> {
 pub fn hint(reason: &str, authorization_rule: &str, mac: &str) -> (&'static str, String) {
     let r = reason.to_ascii_lowercase();
     let code = reason.split_whitespace().next().unwrap_or("");
-    let rule = if authorization_rule.is_empty() { "the authorization rule it matched" } else { authorization_rule };
+    let rule = if authorization_rule.is_empty() {
+        "the authorization rule it matched"
+    } else {
+        authorization_rule
+    };
     let mac = if mac.is_empty() { "the endpoint" } else { mac };
-    if code == "22056" || r.contains("subject not found") || r.contains("unknown endpoint") || r.contains("could not find") && r.contains("identity") {
+    if code == "22056"
+        || r.contains("subject not found")
+        || r.contains("unknown endpoint")
+        || r.contains("could not find") && r.contains("identity")
+    {
         return ("unknown_endpoint", format!("ISE does not know {mac} in the identity store the authentication rule uses. Add the endpoint ({mac}) to the endpoint identity group the authorization rule expects (Context Visibility > Endpoints > Add, or an import), or set the authentication rule's \"If user not found\" option to Continue for MAB."));
     }
-    if r.contains("certificate") || r.contains("ssl/tls handshake") || r.contains("unknown ca") || ["12514", "12516", "12520", "12321", "12935"].contains(&code) {
+    if r.contains("certificate")
+        || r.contains("ssl/tls handshake")
+        || r.contains("unknown ca")
+        || ["12514", "12516", "12520", "12321", "12935"].contains(&code)
+    {
         return ("certificate", "The TLS handshake of the EAP method failed on a certificate. Check that the client's certificate chain is in ISE's Trusted Certificates with \"Trust for client authentication\" ticked, that the client's certificate has not expired and has the EKU for client authentication, and that the client trusts the CA of ISE's EAP certificate (Administration > Certificates > System Certificates, usage EAP Authentication).".into());
     }
-    if code == "15039" || r.contains("rejected per authorization profile") || r.contains("authorization profile") && r.contains("deny") {
+    if code == "15039"
+        || r.contains("rejected per authorization profile")
+        || r.contains("authorization profile") && r.contains("deny")
+    {
         return ("policy_rule", format!("The authorization rule \"{rule}\" matched and its result is DenyAccess. Change that rule's result to the permit profile this endpoint should get, or put a rule above it that matches this endpoint (by identity group, profile or attribute)."));
     }
-    if r.contains("wrong password") || r.contains("authentication failed") && r.contains("password") || ["24408", "22040", "24344"].contains(&code) {
+    if r.contains("wrong password")
+        || r.contains("authentication failed") && r.contains("password")
+        || ["24408", "22040", "24344"].contains(&code)
+    {
         return ("credentials", "The identity store refused the password. Reset or correct the user's password, check the account is not locked or expired in the directory, and that the supplicant's saved credentials were updated.".into());
     }
-    if code == "11007" || r.contains("could not locate network device") || r.contains("aaa client") {
+    if code == "11007" || r.contains("could not locate network device") || r.contains("aaa client")
+    {
         return ("unknown_device", "ISE has no network device for the switch or controller that sent the request. Add it under Administration > Network Resources > Network Devices with the address it sends from and the same RADIUS shared secret.".into());
     }
     if code == "5440" || r.contains("abandoned") || r.contains("supplicant") {

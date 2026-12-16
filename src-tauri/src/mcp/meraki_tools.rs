@@ -83,7 +83,10 @@ fn tag(value: &str) -> String {
     let mut h = Sha256::new();
     h.update(salt());
     h.update(value.trim().to_ascii_lowercase().as_bytes());
-    h.finalize()[..3].iter().map(|b| format!("{b:02x}")).collect()
+    h.finalize()[..3]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Masks personal identifiers in an answer, or leaves them, as the call's
@@ -96,8 +99,8 @@ pub(crate) struct Mask {
 impl Mask {
     /// On unless the question goes to a model on this computer.
     pub(crate) fn for_host(host: &Host<'_>) -> Mask {
-        let local = matches!(host.source, Source::Chat { .. })
-            && Scope::now(host.state).local_only.on();
+        let local =
+            matches!(host.source, Source::Chat { .. }) && Scope::now(host.state).local_only.on();
         Mask { on: !local }
     }
 
@@ -137,7 +140,11 @@ impl Mask {
                             *s = self.mac(s);
                         } else if matches!(
                             key,
-                            "description" | "clientDescription" | "dhcpHostname" | "mdnsName" | "clientName"
+                            "description"
+                                | "clientDescription"
+                                | "dhcpHostname"
+                                | "mdnsName"
+                                | "clientName"
                         ) {
                             *s = self.name(s);
                         }
@@ -163,10 +170,16 @@ impl Mask {
 /// The project's saved Meraki key to use: the one named, or the only one.
 fn credential(state: &crate::AppState, project: &str, args: &Value) -> Result<String, String> {
     let saved = {
-        let conn = state.db.lock().map_err(|_| "The local database is busy; ask again.")?;
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "The local database is busy; ask again.")?;
         crate::db::list_credentials(&conn, project).unwrap_or_default()
     };
-    let keys: Vec<_> = saved.iter().filter(|c| c.2 == crate::meraki::KIND).collect();
+    let keys: Vec<_> = saved
+        .iter()
+        .filter(|c| c.2 == crate::meraki::KIND)
+        .collect();
     // The application's key is the one to use, unless a project's is named.
     let app_set = state
         .db
@@ -219,7 +232,9 @@ async fn network(client: &Client, asked: &str) -> Result<Network, String> {
     let orgs = client.organizations().await.map_err(|e| e.to_string())?;
     let mut names = Vec::new();
     for o in orgs {
-        let Ok(nets) = client.networks(&o.id).await else { continue };
+        let Ok(nets) = client.networks(&o.id).await else {
+            continue;
+        };
         for n in nets {
             if n.id == asked || n.name.eq_ignore_ascii_case(asked) {
                 return Ok(n);
@@ -231,7 +246,11 @@ async fn network(client: &Client, asked: &str) -> Result<Network, String> {
     names.truncate(30);
     Err(format!(
         "No Meraki network is called {asked:?}. Networks this key sees: {}.",
-        if names.is_empty() { "none".into() } else { names.join(", ") }
+        if names.is_empty() {
+            "none".into()
+        } else {
+            names.join(", ")
+        }
     ))
 }
 
@@ -280,10 +299,18 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
 }
 
 fn head(net: &Network) -> String {
-    format!("Meraki network {} ({}), read from the Dashboard just now.\n", net.name, net.id)
+    format!(
+        "Meraki network {} ({}), read from the Dashboard just now.\n",
+        net.name, net.id
+    )
 }
 
-async fn find_client(client: &Client, net: &Network, args: &Value, mask: Mask) -> Result<String, String> {
+async fn find_client(
+    client: &Client,
+    net: &Network,
+    args: &Value,
+    mask: Mask,
+) -> Result<String, String> {
     let q = match (text(args, "mac"), text(args, "ip"), text(args, "name")) {
         (Some(m), None, None) => ClientQuery::Mac(m),
         (None, Some(i), None) => ClientQuery::Ip(i),
@@ -296,7 +323,10 @@ async fn find_client(client: &Client, net: &Network, args: &Value, mask: Mask) -
         .await
         .map_err(|e| e.to_string())?;
     if found.is_empty() {
-        return Ok(format!("{}No client matched in the last {days} day(s).", head(net)));
+        return Ok(format!(
+            "{}No client matched in the last {days} day(s).",
+            head(net)
+        ));
     }
     Ok(format!(
         "{}{} client(s) seen in the last {days} day(s). Pass a client's id to meraki_client_health.\n{}",
@@ -306,8 +336,14 @@ async fn find_client(client: &Client, net: &Network, args: &Value, mask: Mask) -
     ))
 }
 
-async fn client_health(client: &Client, net: &Network, args: &Value, mask: Mask) -> Result<String, String> {
-    let cid = text(args, "client").ok_or("client is missing: the id meraki_find_client returned.")?;
+async fn client_health(
+    client: &Client,
+    net: &Network,
+    args: &Value,
+    mask: Mask,
+) -> Result<String, String> {
+    let cid =
+        text(args, "client").ok_or("client is missing: the id meraki_find_client returned.")?;
     let span = hours(args);
     let details = client
         .client_details(&net.id, &cid)
@@ -315,8 +351,8 @@ async fn client_health(client: &Client, net: &Network, args: &Value, mask: Mask)
         .map_err(|e| e.to_string())?;
     let mut out = json!({ "client": details });
     let mut notes = Vec::new();
-    let wireless = details.ssid.is_some()
-        || details.recent_device_connection.as_deref() == Some("Wireless");
+    let wireless =
+        details.ssid.is_some() || details.recent_device_connection.as_deref() == Some("Wireless");
     if wireless {
         match client.client_connection_stats(&net.id, &cid, span).await {
             Ok(s) => out["connectionStats"] = json!(s.connection_stats),
@@ -324,8 +360,11 @@ async fn client_health(client: &Client, net: &Network, args: &Value, mask: Mask)
         }
         match client.client_latency_stats(&net.id, &cid, span).await {
             Ok(s) => {
-                let avg: BTreeMap<String, Option<f64>> =
-                    s.latency_stats.into_iter().map(|(k, v)| (k, v.avg)).collect();
+                let avg: BTreeMap<String, Option<f64>> = s
+                    .latency_stats
+                    .into_iter()
+                    .map(|(k, v)| (k, v.avg))
+                    .collect();
                 out["latencyAvgMs"] = json!(avg);
             }
             Err(e) => notes.push(format!("latency: {e}")),
@@ -343,7 +382,12 @@ async fn client_health(client: &Client, net: &Network, args: &Value, mask: Mask)
     Ok(format!("{}{}", head(net), mask.json(&out)))
 }
 
-async fn failures(client: &Client, net: &Network, args: &Value, mask: Mask) -> Result<String, String> {
+async fn failures(
+    client: &Client,
+    net: &Network,
+    args: &Value,
+    mask: Mask,
+) -> Result<String, String> {
     let filter = FailureFilter {
         ssid: number(args, "ssid").map(|s| s as u32),
         serial: text(args, "ap"),
@@ -362,7 +406,12 @@ async fn failures(client: &Client, net: &Network, args: &Value, mask: Mask) -> R
     ))
 }
 
-async fn events(client: &Client, net: &Network, args: &Value, mask: Mask) -> Result<String, String> {
+async fn events(
+    client: &Client,
+    net: &Network,
+    args: &Value,
+    mask: Mask,
+) -> Result<String, String> {
     let topic = match text(args, "topic") {
         Some(t) => Some(EventTopic::parse(&t).ok_or("topic is 8021x, radius or dhcp.")?),
         None => None,
@@ -373,7 +422,11 @@ async fn events(client: &Client, net: &Network, args: &Value, mask: Mask) -> Res
             match topic {
                 Some(EventTopic::Dhcp) if net.has("appliance") => "appliance",
                 Some(_) if net.has("wireless") => "wireless",
-                _ => net.product_types.first().map(String::as_str).unwrap_or("wireless"),
+                _ => net
+                    .product_types
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("wireless"),
             }
             .to_string(),
         );
@@ -383,7 +436,13 @@ async fn events(client: &Client, net: &Network, args: &Value, mask: Mask) -> Res
         included_event_types: args
             .get("event_types")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).take(20).map(str::to_string).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .take(20)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default(),
         client_mac: text(args, "client_mac"),
         device_serial: text(args, "ap"),
@@ -396,7 +455,9 @@ async fn events(client: &Client, net: &Network, args: &Value, mask: Mask) -> Res
         .map_err(|e| e.to_string())?;
     let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
     for e in &ev {
-        *by_type.entry(e.kind.clone().unwrap_or_default()).or_default() += 1;
+        *by_type
+            .entry(e.kind.clone().unwrap_or_default())
+            .or_default() += 1;
     }
     Ok(format!(
         "{}{} event(s){} from the newest 500. By type: {}\n{}",
@@ -409,7 +470,10 @@ async fn events(client: &Client, net: &Network, args: &Value, mask: Mask) -> Res
 }
 
 /// How many clients were seen on each VLAN over the last day.
-pub(crate) async fn clients_per_vlan(client: &Client, network_id: &str) -> Result<BTreeMap<String, u64>, String> {
+pub(crate) async fn clients_per_vlan(
+    client: &Client,
+    network_id: &str,
+) -> Result<BTreeMap<String, u64>, String> {
     let list: Vec<Value> = client
         .get_paged(
             &format!("/networks/{network_id}/clients"),
@@ -431,7 +495,10 @@ pub(crate) async fn clients_per_vlan(client: &Client, network_id: &str) -> Resul
 
 async fn dhcp(client: &Client, net: &Network, mask: Mask) -> Result<String, String> {
     if !net.has("appliance") {
-        return Ok(format!("{}This network has no MX appliance, so it has no appliance VLANs or DHCP settings.", head(net)));
+        return Ok(format!(
+            "{}This network has no MX appliance, so it has no appliance VLANs or DHCP settings.",
+            head(net)
+        ));
     }
     let vlans = client
         .appliance_vlans(&net.id)
@@ -462,7 +529,10 @@ async fn dhcp(client: &Client, net: &Network, mask: Mask) -> Result<String, Stri
 
 async fn ssid_auth(client: &Client, net: &Network, mask: Mask) -> Result<String, String> {
     if !net.has("wireless") {
-        return Ok(format!("{}This network has no wireless, so it has no SSIDs.", head(net)));
+        return Ok(format!(
+            "{}This network has no wireless, so it has no SSIDs.",
+            head(net)
+        ));
     }
     let ssids: Vec<_> = client
         .ssid_auth(&net.id)
@@ -492,7 +562,11 @@ async fn ssid_auth(client: &Client, net: &Network, mask: Mask) -> Result<String,
     let mut signal = Vec::new();
     match client.devices(&net.id).await {
         Ok(devs) => {
-            for d in devs.iter().filter(|d| d.kind() == DeviceKind::Wireless).take(MAX_APS) {
+            for d in devs
+                .iter()
+                .filter(|d| d.kind() == DeviceKind::Wireless)
+                .take(MAX_APS)
+            {
                 match client.ap_signal(&net.id, &d.serial, None).await {
                     Ok(s) => signal.push(json!({ "ap": d.serial, "name": d.name, "snrDb": s.snr, "rssiDbm": s.rssi })),
                     Err(e) => notes.push(format!("signal of {}: {e}", d.serial)),
@@ -660,7 +734,10 @@ impl Drop for Guard<'_> {
 async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     let state = host.state;
     let Some(waits) = host.changes.map(|h| &h.meraki_live) else {
-        return raw(Err("A live tool run can only be approved in the Corelens window, and it is not open.".into()));
+        return raw(Err(
+            "A live tool run can only be approved in the Corelens window, and it is not open."
+                .into(),
+        ));
     };
     let serial = text(args, "serial").unwrap_or_default();
     if corelens_meraki::troubleshoot::segment("serial", &serial).is_err() {
@@ -669,7 +746,12 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     let ports: Vec<String> = args
         .get("ports")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     let tool = match LiveTool::parse(
         &text(args, "tool").unwrap_or_default(),
@@ -683,7 +765,9 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     };
     let tool_name = tool.path_name();
     let Some(why) = text(args, "why") else {
-        return raw(Err("why is missing: one sentence the engineer reads before approving.".into()));
+        return raw(Err(
+            "why is missing: one sentence the engineer reads before approving.".into(),
+        ));
     };
     let cred = match credential(state, project, args) {
         Ok(c) => c,
@@ -717,8 +801,14 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     };
     let decided = tokio::time::timeout(std::time::Duration::from_secs(WAIT_MINUTES * 60), rx).await;
     let decision = match decided {
-        Err(_) => return raw(Err(format!("The engineer did not answer within {WAIT_MINUTES} minutes; the {what} was not run."))),
-        Ok(Err(_)) => return raw(Err(format!("The request was withdrawn; the {what} was not run."))),
+        Err(_) => return raw(Err(format!(
+            "The engineer did not answer within {WAIT_MINUTES} minutes; the {what} was not run."
+        ))),
+        Ok(Err(_)) => {
+            return raw(Err(format!(
+                "The request was withdrawn; the {what} was not run."
+            )))
+        }
         Ok(Ok(d)) => d,
     };
     let secrets = super::vault_secrets(state);
@@ -726,7 +816,11 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
         state,
         &secrets,
         Some(project),
-        if decision.approved { "meraki.live_approved" } else { "meraki.live_denied" },
+        if decision.approved {
+            "meraki.live_approved"
+        } else {
+            "meraki.live_denied"
+        },
         &host.source.describe(),
         json!({ "approval": id, "serial": serial, "tool": tool.path_name(), "what": tool.describe() }),
     );
@@ -734,7 +828,11 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
         let note = decision.note.trim();
         return raw(Err(format!(
             "The engineer declined the {what}.{}",
-            if note.is_empty() { String::new() } else { format!(" Their note: {note}") }
+            if note.is_empty() {
+                String::new()
+            } else {
+                format!(" Their note: {note}")
+            }
         )));
     }
     waits.set_running(true);
@@ -757,11 +855,17 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
                 "Approved and run: {what} (run {}, status {}{}).\n{}",
                 r.run_id,
                 r.status,
-                if r.finished { "" } else { "; it had not finished when the wait ended" },
+                if r.finished {
+                    ""
+                } else {
+                    "; it had not finished when the wait ended"
+                },
                 serde_json::to_string_pretty(&result).unwrap_or_default()
             ))
         }
-        Err(e) => Err(format!("The engineer approved the {what}, but it could not run: {e}")),
+        Err(e) => Err(format!(
+            "The engineer approved the {what}, but it could not run: {e}"
+        )),
     });
     out.device = serial;
     out.command = format!("liveTools/{tool_name}");
@@ -770,7 +874,9 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
 
 /// The waiting live-tool runs, for a window that opens after one was asked.
 #[tauri::command]
-pub fn meraki_live_proposals(hub: tauri::State<'_, super::changes::ChangeHub>) -> Vec<LiveProposal> {
+pub fn meraki_live_proposals(
+    hub: tauri::State<'_, super::changes::ChangeHub>,
+) -> Vec<LiveProposal> {
     hub.meraki_live.list()
 }
 

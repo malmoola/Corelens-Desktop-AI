@@ -208,9 +208,9 @@ pub fn build<'a>(
                     step.note = step.impact.clone();
                 }
             }
-            let same = steps.iter().any(|s| {
-                s.kind == step.kind && s.api == step.api && s.title == step.title
-            });
+            let same = steps
+                .iter()
+                .any(|s| s.kind == step.kind && s.api == step.api && s.title == step.title);
             if !same {
                 steps.push(step);
             }

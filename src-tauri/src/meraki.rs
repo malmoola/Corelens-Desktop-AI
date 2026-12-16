@@ -204,7 +204,8 @@ pub fn meraki_app_key_forget(state: State<'_, AppState>) -> CmdResult<()> {
 pub(crate) fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     if credential_id == APP_KEY_ID {
         return app_key(state)?.ok_or_else(|| {
-            "No Meraki API key is set. Set one in Settings (the application's), under Meraki.".to_string()
+            "No Meraki API key is set. Set one in Settings (the application's), under Meraki."
+                .to_string()
         });
     }
     let stored = {
@@ -230,7 +231,11 @@ pub(crate) fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String>
     crate::vault_commands::open_secret(&key, &stored.secret)
 }
 
-pub(crate) fn client_for(state: &AppState, credential_id: &str, purpose: &str) -> CmdResult<Client> {
+pub(crate) fn client_for(
+    state: &AppState,
+    credential_id: &str,
+    purpose: &str,
+) -> CmdResult<Client> {
     let key = key_of(state, credential_id)?;
     note_use(state, None, credential_id, purpose, corelens_meraki::BASE);
     Ok(Client::new(key))

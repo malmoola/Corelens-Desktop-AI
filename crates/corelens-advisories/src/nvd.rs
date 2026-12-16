@@ -13,7 +13,9 @@ use serde_json::Value;
 
 use crate::http::{encode, Endpoint};
 use crate::version::compare;
-use crate::{normalise_severity, severity_of, status_error, Advisory, Identified, Request, SourceId};
+use crate::{
+    normalise_severity, severity_of, status_error, Advisory, Identified, Request, SourceId,
+};
 
 pub const HOST: &str = "services.nvd.nist.gov";
 const PATH: &str = "/rest/json/cves/2.0";
@@ -81,8 +83,16 @@ impl Client {
             if page > 0 {
                 tokio::time::sleep(self.pause()).await;
             }
-            let url = format!("https://{HOST}{}&resultsPerPage={PAGE}&startIndex={start}", r.sent);
-            let headers: Vec<(&str, &str)> = self.key.as_deref().map(|k| ("apiKey", k)).into_iter().collect();
+            let url = format!(
+                "https://{HOST}{}&resultsPerPage={PAGE}&startIndex={start}",
+                r.sent
+            );
+            let headers: Vec<(&str, &str)> = self
+                .key
+                .as_deref()
+                .map(|k| ("apiKey", k))
+                .into_iter()
+                .collect();
             let res = API
                 .get(&url, &headers)
                 .await
@@ -90,7 +100,8 @@ impl Client {
             if res.status != 200 {
                 return Err(status_error(SourceId::Nvd, res.status));
             }
-            let v: Value = serde_json::from_slice(&res.body).map_err(|_| "NIST NVD answered something that is not JSON.")?;
+            let v: Value = serde_json::from_slice(&res.body)
+                .map_err(|_| "NIST NVD answered something that is not JSON.")?;
             out.extend(parse(&v, &r.platform, &r.version));
             let total = v.get("totalResults").and_then(Value::as_u64).unwrap_or(0) as usize;
             start += PAGE;
@@ -115,18 +126,26 @@ pub fn parse(v: &Value, cpe_prefix: &str, version: &str) -> Vec<Advisory> {
             let title = c
                 .get("descriptions")
                 .and_then(Value::as_array)
-                .and_then(|d| d.iter().find(|x| x.get("lang").and_then(Value::as_str) == Some("en")))
+                .and_then(|d| {
+                    d.iter()
+                        .find(|x| x.get("lang").and_then(Value::as_str) == Some("en"))
+                })
                 .and_then(|x| x.get("value").and_then(Value::as_str))
                 .map(short)
                 .unwrap_or_else(|| id.clone());
             let (cvss, sev) = metric(c.get("metrics"));
-            let severity = sev.map(|s| normalise_severity(&s)).filter(|s| s != "Unknown").unwrap_or_else(|| severity_of(cvss).to_string());
+            let severity = sev
+                .map(|s| normalise_severity(&s))
+                .filter(|s| s != "Unknown")
+                .unwrap_or_else(|| severity_of(cvss).to_string());
             let url = c
                 .get("references")
                 .and_then(Value::as_array)
                 .and_then(|refs| {
                     refs.iter().find(|r| {
-                        r.get("tags").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("Vendor Advisory")))
+                        r.get("tags").and_then(Value::as_array).is_some_and(|t| {
+                            t.iter().any(|x| x.as_str() == Some("Vendor Advisory"))
+                        })
                     })
                 })
                 .and_then(|r| r.get("url").and_then(Value::as_str))
@@ -163,15 +182,24 @@ fn short(s: &str) -> String {
 /// primary source's where there is one.
 fn metric(m: Option<&Value>) -> (Option<f64>, Option<String>) {
     let Some(m) = m else { return (None, None) };
-    for k in ["cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"] {
-        let Some(list) = m.get(k).and_then(Value::as_array) else { continue };
+    for k in [
+        "cvssMetricV40",
+        "cvssMetricV31",
+        "cvssMetricV30",
+        "cvssMetricV2",
+    ] {
+        let Some(list) = m.get(k).and_then(Value::as_array) else {
+            continue;
+        };
         let pick = list
             .iter()
             .find(|x| x.get("type").and_then(Value::as_str) == Some("Primary"))
             .or_else(|| list.first());
         if let Some(x) = pick {
             let data = x.get("cvssData");
-            let score = data.and_then(|d| d.get("baseScore")).and_then(Value::as_f64);
+            let score = data
+                .and_then(|d| d.get("baseScore"))
+                .and_then(Value::as_f64);
             let sev = data
                 .and_then(|d| d.get("baseSeverity"))
                 .or_else(|| x.get("baseSeverity"))
@@ -192,21 +220,40 @@ fn fixes(configs: Option<&Value>, cpe_prefix: &str, version: &str) -> Vec<String
         if m.get("vulnerable").and_then(Value::as_bool) != Some(true) {
             return;
         }
-        if !m.get("criteria").and_then(Value::as_str).is_some_and(|c| c.starts_with(&want)) {
+        if !m
+            .get("criteria")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.starts_with(&want))
+        {
             return;
         }
-        let Some(end) = m.get("versionEndExcluding").and_then(Value::as_str) else { return };
+        let Some(end) = m.get("versionEndExcluding").and_then(Value::as_str) else {
+            return;
+        };
         let from_ok = m
             .get("versionStartIncluding")
             .and_then(Value::as_str)
             .is_none_or(|s| compare(version, s) != std::cmp::Ordering::Less);
-        if from_ok && compare(version, end) == std::cmp::Ordering::Less && !out.iter().any(|x| x == end) {
+        if from_ok
+            && compare(version, end) == std::cmp::Ordering::Less
+            && !out.iter().any(|x| x == end)
+        {
             out.push(end.to_string());
         }
     };
     for cfg in configs.and_then(Value::as_array).into_iter().flatten() {
-        for node in cfg.get("nodes").and_then(Value::as_array).into_iter().flatten() {
-            for m in node.get("cpeMatch").and_then(Value::as_array).into_iter().flatten() {
+        for node in cfg
+            .get("nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            for m in node
+                .get("cpeMatch")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 walk(m);
             }
         }

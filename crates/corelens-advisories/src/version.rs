@@ -52,7 +52,9 @@ pub fn from_text(text: &str) -> Option<String> {
     let strip_train = |w: &str| -> String {
         // AOS-CX and AOS-S print a platform prefix: `FL.10.06.0001`, `KB.16.11.0005`.
         match w.split_once('.') {
-            Some((p, rest)) if p.len() <= 3 && p.chars().all(|c| c.is_ascii_uppercase()) => rest.to_string(),
+            Some((p, rest)) if p.len() <= 3 && p.chars().all(|c| c.is_ascii_uppercase()) => {
+                rest.to_string()
+            }
             _ => w.to_string(),
         }
     };

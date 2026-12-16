@@ -75,7 +75,10 @@ fn check_shape(which: &str, text: &str) -> CmdResult<Zeroizing<String>> {
         return Err("The clipboard is empty: copy the value first, then press Paste.".into());
     }
     let shortest = if which == "nvdKey" { 20 } else { 8 };
-    if key.chars().any(|c| c.is_whitespace() || c.is_control()) || key.len() < shortest || key.len() > 400 {
+    if key.chars().any(|c| c.is_whitespace() || c.is_control())
+        || key.len() < shortest
+        || key.len() > 400
+    {
         return Err("What is on the clipboard does not look like that value (one line, no spaces). Copy the value itself.".into());
     }
     Ok(Zeroizing::new(key.to_string()))
@@ -153,7 +156,11 @@ pub fn advisories_settings(state: State<'_, AppState>) -> AdvisorySettings {
 }
 
 #[tauri::command(async)]
-pub fn advisories_setting_set(state: State<'_, AppState>, source: String, on: bool) -> CmdResult<AdvisorySettings> {
+pub fn advisories_setting_set(
+    state: State<'_, AppState>,
+    source: String,
+    on: bool,
+) -> CmdResult<AdvisorySettings> {
     let key = SETTING
         .iter()
         .find(|(s, _)| *s == source)
@@ -163,16 +170,23 @@ pub fn advisories_setting_set(state: State<'_, AppState>, source: String, on: bo
         let conn = state.db.lock().map_err(db_err)?;
         crate::db::set_setting(&conn, key, Some(if on { "1" } else { "0" })).map_err(db_err)?;
     }
-    crate::applog::info("advisories", &format!("source {source} turned {}", if on { "on" } else { "off" }));
+    crate::applog::info(
+        "advisories",
+        &format!("source {source} turned {}", if on { "on" } else { "off" }),
+    );
     Ok(settings(state.inner()))
 }
 
 /// Reads a key from the clipboard into the keychain and empties the
 /// clipboard.
 #[tauri::command(async)]
-pub fn advisories_key_import(state: State<'_, AppState>, which: String) -> CmdResult<AdvisorySettings> {
+pub fn advisories_key_import(
+    state: State<'_, AppState>,
+    which: String,
+) -> CmdResult<AdvisorySettings> {
     account(&which)?;
-    let mut clip = arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be read: {e}"))?;
+    let mut clip =
+        arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be read: {e}"))?;
     let text = Zeroizing::new(
         clip.get_text()
             .map_err(|_| "The clipboard holds no text: copy the value first.".to_string())?,
@@ -183,17 +197,30 @@ pub fn advisories_key_import(state: State<'_, AppState>, which: String) -> CmdRe
         .set_password(&key)
         .map_err(|e| format!("The value could not be kept in the system keychain: {e}"))?;
     let _ = clip.clear();
-    crate::applog::info("advisories", &format!("{which} stored in the system keychain"));
+    crate::applog::info(
+        "advisories",
+        &format!("{which} stored in the system keychain"),
+    );
     Ok(settings(state.inner()))
 }
 
 #[tauri::command(async)]
-pub fn advisories_key_forget(state: State<'_, AppState>, which: String) -> CmdResult<AdvisorySettings> {
+pub fn advisories_key_forget(
+    state: State<'_, AppState>,
+    which: String,
+) -> CmdResult<AdvisorySettings> {
     match entry(&which)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
-        Err(e) => return Err(format!("The value could not be removed from the system keychain: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "The value could not be removed from the system keychain: {e}"
+            ))
+        }
     }
-    crate::applog::info("advisories", &format!("{which} removed from the system keychain"));
+    crate::applog::info(
+        "advisories",
+        &format!("{which} removed from the system keychain"),
+    );
     Ok(settings(state.inner()))
 }
 
@@ -297,13 +324,19 @@ async fn online(
     only: Option<&[String]>,
     purpose: &str,
 ) -> CmdResult<(Vec<adv::DeviceResult>, adv::Sent)> {
-    let p = spend(approval).ok_or("That approval has expired or was already used: check again to approve a new one.")?;
+    let p = spend(approval).ok_or(
+        "That approval has expired or was already used: check again to approve a new one.",
+    )?;
     let s = settings(state);
     if s.local_only {
         return Err("Local only is on, so nothing is sent off this computer.".into());
     }
     let devices: Vec<DeviceIn> = match only {
-        Some(names) => p.devices.into_iter().filter(|d| names.contains(&d.label)).collect(),
+        Some(names) => p
+            .devices
+            .into_iter()
+            .filter(|d| names.contains(&d.label))
+            .collect(),
         None => p.devices,
     };
     let project = crate::commands::open_project(state);
@@ -332,7 +365,16 @@ async fn online(
         &typed,
     )?;
     let on = enabled(&s);
-    let (results, sent) = adv::check(&devices, on, &p.requests, &p.downloads, &creds, cache(), &|_| {}).await;
+    let (results, sent) = adv::check(
+        &devices,
+        on,
+        &p.requests,
+        &p.downloads,
+        &creds,
+        cache(),
+        &|_| {},
+    )
+    .await;
     crate::device_ledger::ended(
         state,
         project.as_deref(),
@@ -380,12 +422,27 @@ pub async fn advisories_check(
     match approval {
         None => {
             // The built-in list alone: nothing leaves this computer.
-            let (results, _) = adv::check(&devices, Enabled::default(), &[], &[], &adv::Credentials::default(), cache(), &|_| {}).await;
-            Ok(CheckOut { results, online: false })
+            let (results, _) = adv::check(
+                &devices,
+                Enabled::default(),
+                &[],
+                &[],
+                &adv::Credentials::default(),
+                cache(),
+                &|_| {},
+            )
+            .await;
+            Ok(CheckOut {
+                results,
+                online: false,
+            })
         }
         Some(id) => {
             let (results, _) = online(state.inner(), &id, None, "Check known advisories").await?;
-            Ok(CheckOut { results, online: true })
+            Ok(CheckOut {
+                results,
+                online: true,
+            })
         }
     }
 }
@@ -397,7 +454,13 @@ pub async fn for_diagnosis(
     approval: &str,
     names: &[String],
 ) -> CmdResult<BTreeMap<String, corelens_diagnose::advisories::Online>> {
-    let (results, _) = online(state, approval, Some(names), "Diagnose network: known advisories").await?;
+    let (results, _) = online(
+        state,
+        approval,
+        Some(names),
+        "Diagnose network: known advisories",
+    )
+    .await?;
     Ok(results
         .into_iter()
         .filter_map(|r| {
@@ -421,10 +484,25 @@ pub async fn for_diagnosis(
             let unchecked = r
                 .unchecked
                 .into_iter()
-                .filter(|u| u.source.is_some_and(|s| s != SourceId::Builtin) && u.reason != "notCovered")
-                .map(|u| format!("{}: {}", u.source.map(|s| s.label()).unwrap_or(""), u.detail))
+                .filter(|u| {
+                    u.source.is_some_and(|s| s != SourceId::Builtin) && u.reason != "notCovered"
+                })
+                .map(|u| {
+                    format!(
+                        "{}: {}",
+                        u.source.map(|s| s.label()).unwrap_or(""),
+                        u.detail
+                    )
+                })
                 .collect();
-            Some((r.label, corelens_diagnose::advisories::Online { version, hits, unchecked }))
+            Some((
+                r.label,
+                corelens_diagnose::advisories::Online {
+                    version,
+                    hits,
+                    unchecked,
+                },
+            ))
         })
         .collect())
 }

@@ -78,7 +78,10 @@ pub fn parse(v: &Value) -> Vec<Advisory> {
                 } else {
                     Vec::new()
                 },
-                title: a.get("title").and_then(text_of).unwrap_or_else(|| id.clone()),
+                title: a
+                    .get("title")
+                    .and_then(text_of)
+                    .unwrap_or_else(|| id.clone()),
                 severity,
                 cvss,
                 affected: (!affected.is_empty()).then(|| affected.join(", ")),

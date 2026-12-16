@@ -38,8 +38,8 @@ pub async fn fetch() -> Result<BTreeSet<String>, String> {
     if res.status != 200 {
         return Err(status_error(SourceId::CisaKev, res.status));
     }
-    let v: Value =
-        serde_json::from_slice(&res.body).map_err(|_| "CISA's catalogue is not JSON.".to_string())?;
+    let v: Value = serde_json::from_slice(&res.body)
+        .map_err(|_| "CISA's catalogue is not JSON.".to_string())?;
     Ok(parse(&v))
 }
 

@@ -42,12 +42,19 @@ const MAX_CABLE_PORTS: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveTool {
     /// Pings an address or a name from the device, `count` times (1 to 5).
-    Ping { target: String, count: u32 },
+    Ping {
+        target: String,
+        count: u32,
+    },
     ArpTable,
     /// The MAC table, for one MAC or all of it.
-    MacTable { mac: Option<String> },
+    MacTable {
+        mac: Option<String>,
+    },
     /// A cable test of these switch ports. Their links drop while it runs.
-    CableTest { ports: Vec<String> },
+    CableTest {
+        ports: Vec<String>,
+    },
 }
 
 impl LiveTool {
@@ -170,7 +177,9 @@ impl ApprovedRun {
     pub fn granted(approval_id: &str, serial: &str, tool: LiveTool) -> Result<ApprovedRun> {
         let approval_id = approval_id.trim();
         if approval_id.is_empty() {
-            return Err(Error::Refused("a live tool runs only under an approval".into()));
+            return Err(Error::Refused(
+                "a live tool runs only under an approval".into(),
+            ));
         }
         Ok(ApprovedRun {
             approval_id: approval_id.to_string(),
@@ -220,7 +229,9 @@ impl LiveClient {
     pub fn for_testing(base: &str, key: impl Into<String>) -> Result<LiveClient> {
         let url = Url::parse(base).ok_or_else(|| Error::Refused(format!("not a URL: {base}")))?;
         if !url.is_loopback() {
-            return Err(Error::Refused("a test client may only talk to loopback".into()));
+            return Err(Error::Refused(
+                "a test client may only talk to loopback".into(),
+            ));
         }
         Ok(LiveClient {
             key: key.into(),
@@ -260,14 +271,20 @@ impl LiveClient {
         let headers = [
             ("X-Cisco-Meraki-API-Key", self.key.as_str()),
             ("Accept", "application/json"),
-            ("User-Agent", concat!("Corelens/", env!("CARGO_PKG_VERSION"))),
+            (
+                "User-Agent",
+                concat!("Corelens/", env!("CARGO_PKG_VERSION")),
+            ),
         ];
         let Some(body) = body else {
             return http::get(url, &headers, TIMEOUT).await;
         };
         let one_line = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
         if !one_line(&url.target) || !one_line(&url.host) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a request this client sends"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a request this client sends",
+            ));
         }
         let mut request = format!("POST {} HTTP/1.1\r\nHost: {}\r\n", url.target, url.host);
         for (k, v) in headers {
@@ -279,9 +296,10 @@ impl LiveClient {
         let mut bytes = request.into_bytes();
         bytes.extend_from_slice(body);
 
-        let stream = tokio::time::timeout(TIMEOUT, TcpStream::connect((url.host.as_str(), url.port)))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out connecting"))??;
+        let stream =
+            tokio::time::timeout(TIMEOUT, TcpStream::connect((url.host.as_str(), url.port)))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out connecting"))??;
         stream.set_nodelay(true).ok();
         let raw = if url.tls {
             let name = rustls_pki_types::ServerName::try_from(url.host.clone())
@@ -289,7 +307,9 @@ impl LiveClient {
             let connector = tokio_rustls::TlsConnector::from(http::tls_config());
             let mut tls = tokio::time::timeout(TIMEOUT, connector.connect(name, stream))
                 .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out in the handshake"))??;
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "timed out in the handshake")
+                })??;
             tls.write_all(&bytes).await?;
             tls.flush().await?;
             http::read_all(&mut tls, TIMEOUT).await?
@@ -311,9 +331,13 @@ impl LiveClient {
             return Err(Error::Refused(format!("{path} is not a live tool path")));
         }
         let raw = format!("{}{path}", self.base);
-        let mut url = Url::parse(&raw).ok_or_else(|| Error::Refused(format!("not a URL: {raw}")))?;
+        let mut url =
+            Url::parse(&raw).ok_or_else(|| Error::Refused(format!("not a URL: {raw}")))?;
         if !self.may_send(&url) {
-            return Err(Error::Refused(format!("{} is not Meraki; nothing was sent", url.host)));
+            return Err(Error::Refused(format!(
+                "{} is not Meraki; nothing was sent",
+                url.host
+            )));
         }
         let bytes = body.map(|b| b.to_string().into_bytes());
         let mut redirects = 0;
@@ -351,7 +375,10 @@ impl LiveClient {
                     .ok()
                     .and_then(|v| {
                         v.get("errors").and_then(Value::as_array).map(|a| {
-                            a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("; ")
                         })
                     })
                     .filter(|s| !s.is_empty())
@@ -361,7 +388,8 @@ impl LiveClient {
                     message: said,
                 });
             }
-            return serde_json::from_slice(&response.body).map_err(|e| Error::Decode(e.to_string()));
+            return serde_json::from_slice(&response.body)
+                .map_err(|e| Error::Decode(e.to_string()));
         }
     }
 
@@ -375,7 +403,10 @@ impl LiveClient {
         } = approved;
         let name = tool.path_name();
         let started = self
-            .call(&format!("/devices/{serial}/liveTools/{name}"), Some(&tool.body()))
+            .call(
+                &format!("/devices/{serial}/liveTools/{name}"),
+                Some(&tool.body()),
+            )
             .await?;
         let run_id = started
             .get(tool.id_field())
@@ -394,7 +425,10 @@ impl LiveClient {
             }
             tokio::time::sleep(self.poll).await;
             last = self
-                .call(&format!("/devices/{serial}/liveTools/{name}/{run_id}"), None)
+                .call(
+                    &format!("/devices/{serial}/liveTools/{name}/{run_id}"),
+                    None,
+                )
                 .await?;
         }
         let status = last

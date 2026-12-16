@@ -500,10 +500,15 @@ impl Playbook {
                     )));
                 }
             } else if let Some(api) = &c.api {
-                if !api.starts_with("/api/") && !api.starts_with("/admin/API/mnt/") && !api.starts_with("/ers/config/")
+                if !api.starts_with("/api/")
+                    && !api.starts_with("/admin/API/mnt/")
+                    && !api.starts_with("/ers/config/")
                     || api.chars().any(|ch| ch.is_whitespace() || ch.is_control())
                 {
-                    return Err(at(&format!("{}: `{api}` is not a manager's read path", c.id)));
+                    return Err(at(&format!(
+                        "{}: `{api}` is not a manager's read path",
+                        c.id
+                    )));
                 }
             } else if !corelens_catalog::allowlist::verdict(&line).is_ok() {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
@@ -613,12 +618,20 @@ impl Playbook {
                 for line in &strings {
                     for name in placeholders(line) {
                         if !f.params.contains_key(&name) {
-                            return Err(at(&format!("fix {} uses {{{name}}} without declaring it", f.id)));
+                            return Err(at(&format!(
+                                "fix {} uses {{{name}}} without declaring it",
+                                f.id
+                            )));
                         }
                     }
                 }
-                if api.deploy && !(f.params.contains_key("device_id") && f.params.contains_key("domain")) {
-                    return Err(at(&format!("fix {}: a deployment needs device_id and domain", f.id)));
+                if api.deploy
+                    && !(f.params.contains_key("device_id") && f.params.contains_key("domain"))
+                {
+                    return Err(at(&format!(
+                        "fix {}: a deployment needs device_id and domain",
+                        f.id
+                    )));
                 }
                 continue;
             }

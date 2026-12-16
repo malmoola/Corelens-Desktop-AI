@@ -36,8 +36,7 @@ pub fn segment<'a>(what: &str, value: &'a str) -> Result<&'a str> {
         && v.len() <= 64
         && v != "."
         && v != ".."
-        && v
-            .chars()
+        && v.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
     if ok {
         Ok(v)
@@ -852,7 +851,9 @@ impl Client {
             ClientQuery::Name(n) => {
                 let n = n.trim();
                 if n.is_empty() || n.len() > 128 {
-                    return Err(Error::Refused("a name to look for is 1 to 128 characters".into()));
+                    return Err(Error::Refused(
+                        "a name to look for is 1 to 128 characters".into(),
+                    ));
                 }
                 ("description", n.to_string())
             }
@@ -872,7 +873,8 @@ impl Client {
     pub async fn client_details(&self, network_id: &str, client_id: &str) -> Result<MerakiClient> {
         let nid = segment("network id", network_id)?;
         let cid = segment("client id", client_id)?;
-        self.get(&format!("/networks/{nid}/clients/{cid}"), &[]).await
+        self.get(&format!("/networks/{nid}/clients/{cid}"), &[])
+            .await
     }
 
     /// Where a wireless client's connection attempts ended.
@@ -956,9 +958,16 @@ impl Client {
 
     /// The network's event log, narrowed by product, type, client or
     /// device, then by topic.
-    pub async fn events(&self, network_id: &str, filter: &EventFilter) -> Result<Vec<NetworkEvent>> {
+    pub async fn events(
+        &self,
+        network_id: &str,
+        filter: &EventFilter,
+    ) -> Result<Vec<NetworkEvent>> {
         let nid = segment("network id", network_id)?;
-        let mut q = vec![("perPage", filter.per_page.unwrap_or(500).clamp(3, 1000).to_string())];
+        let mut q = vec![(
+            "perPage",
+            filter.per_page.unwrap_or(500).clamp(3, 1000).to_string(),
+        )];
         if let Some(p) = &filter.product_type {
             q.push(("productType", enc(segment("product type", p)?)));
         }
@@ -966,7 +975,8 @@ impl Client {
             q.push(("includedEventTypes%5B%5D", enc(segment("event type", t)?)));
         }
         if let Some(m) = &filter.client_mac {
-            let m = normal_mac(m).ok_or_else(|| Error::Refused(format!("{m:?} is not a MAC address")))?;
+            let m = normal_mac(m)
+                .ok_or_else(|| Error::Refused(format!("{m:?} is not a MAC address")))?;
             q.push(("clientMac", enc(&m)));
         }
         if let Some(s) = &filter.device_serial {
@@ -990,7 +1000,14 @@ impl Client {
         self.get_paged(
             &format!("/networks/{nid}/networkHealth/channelUtilization"),
             &[
-                ("timespan", window(timespan).parse::<u32>().unwrap_or(DAY).min(7 * DAY).to_string()),
+                (
+                    "timespan",
+                    window(timespan)
+                        .parse::<u32>()
+                        .unwrap_or(DAY)
+                        .min(7 * DAY)
+                        .to_string(),
+                ),
                 ("resolution", "3600".into()),
                 ("perPage", "100".into()),
             ],
@@ -1068,11 +1085,16 @@ impl Client {
     /// secrets.
     pub async fn ssid_auth(&self, network_id: &str) -> Result<Vec<SsidAuth>> {
         let nid = segment("network id", network_id)?;
-        self.get(&format!("/networks/{nid}/wireless/ssids"), &[]).await
+        self.get(&format!("/networks/{nid}/wireless/ssids"), &[])
+            .await
     }
 
     /// Every port's status on one switch.
-    pub async fn port_statuses(&self, serial: &str, timespan: Option<u32>) -> Result<Vec<PortStatus>> {
+    pub async fn port_statuses(
+        &self,
+        serial: &str,
+        timespan: Option<u32>,
+    ) -> Result<Vec<PortStatus>> {
         let serial = segment("serial", serial)?;
         self.get(
             &format!("/devices/{serial}/switch/ports/statuses"),
@@ -1084,7 +1106,8 @@ impl Client {
     /// Every port's settings on one switch.
     pub async fn port_configs(&self, serial: &str) -> Result<Vec<PortConfig>> {
         let serial = segment("serial", serial)?;
-        self.get(&format!("/devices/{serial}/switch/ports"), &[]).await
+        self.get(&format!("/devices/{serial}/switch/ports"), &[])
+            .await
     }
 
     /// Every port's packet counters on one switch, by port.
@@ -1104,7 +1127,11 @@ impl Client {
     }
 
     /// The clients a device has seen over the window.
-    pub async fn device_clients(&self, serial: &str, timespan: Option<u32>) -> Result<Vec<DeviceClient>> {
+    pub async fn device_clients(
+        &self,
+        serial: &str,
+        timespan: Option<u32>,
+    ) -> Result<Vec<DeviceClient>> {
         let serial = segment("serial", serial)?;
         self.get(
             &format!("/devices/{serial}/clients"),
@@ -1133,14 +1160,18 @@ impl Client {
         out.status = statuses.into_iter().find(|p| p.port_id == port_id);
         match self.port_configs(&serial).await {
             Ok(c) => out.config = c.into_iter().find(|p| p.port_id == port_id),
-            Err(e) => out.notes.push(format!("port settings could not be read: {e}")),
+            Err(e) => out
+                .notes
+                .push(format!("port settings could not be read: {e}")),
         }
         match self.port_packets(&serial, timespan).await {
             Ok(mut p) => {
                 out.packets = p.remove(&port_id).unwrap_or_default();
                 out.crc_errors = crc_of(&out.packets);
             }
-            Err(e) => out.notes.push(format!("packet counters could not be read: {e}")),
+            Err(e) => out
+                .notes
+                .push(format!("packet counters could not be read: {e}")),
         }
         match self.device_clients(&serial, timespan).await {
             Ok(c) => {
@@ -1176,7 +1207,9 @@ impl Client {
             .await
         {
             Ok(s) => out.statuses = s,
-            Err(e) => out.notes.push(format!("uplink statuses could not be read: {e}")),
+            Err(e) => out
+                .notes
+                .push(format!("uplink statuses could not be read: {e}")),
         }
         let serials: Vec<String> = out.statuses.iter().map(|s| s.serial.clone()).collect();
         match self
@@ -1193,8 +1226,13 @@ impl Client {
                         s.network_id.as_deref() == Some(nid.as_str()) || serials.contains(&s.serial)
                     })
                     .map(|s| {
-                        let loss: Vec<f64> = s.time_series.iter().filter_map(|p| p.loss_percent).collect();
-                        let lat: Vec<f64> = s.time_series.iter().filter_map(|p| p.latency_ms).collect();
+                        let loss: Vec<f64> = s
+                            .time_series
+                            .iter()
+                            .filter_map(|p| p.loss_percent)
+                            .collect();
+                        let lat: Vec<f64> =
+                            s.time_series.iter().filter_map(|p| p.latency_ms).collect();
                         let (loss_avg, loss_max) = stats(&loss);
                         let (latency_avg, latency_max) = stats(&lat);
                         UplinkQuality {
@@ -1209,7 +1247,9 @@ impl Client {
                     })
                     .collect()
             }
-            Err(e) => out.notes.push(format!("loss and latency could not be read: {e}")),
+            Err(e) => out
+                .notes
+                .push(format!("loss and latency could not be read: {e}")),
         }
         if network.has("appliance") {
             match self
@@ -1220,7 +1260,9 @@ impl Client {
                 .await
             {
                 Ok(v) => out.vpn = v,
-                Err(e) => out.notes.push(format!("VPN statuses could not be read: {e}")),
+                Err(e) => out
+                    .notes
+                    .push(format!("VPN statuses could not be read: {e}")),
             }
         }
         Ok(out)

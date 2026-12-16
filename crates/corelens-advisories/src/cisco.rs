@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::http::{encode, Endpoint};
-use crate::{list_of, normalise_severity, number_of, status_error, text_of, Advisory, Identified, Request, SourceId};
+use crate::{
+    list_of, normalise_severity, number_of, status_error, text_of, Advisory, Identified, Request,
+    SourceId,
+};
 
 pub const TOKEN_HOST: &str = "id.cisco.com";
 pub const API_HOST: &str = "apix.cisco.com";
@@ -136,7 +139,8 @@ impl Client {
                 r.status
             ));
         }
-        let v: Value = serde_json::from_slice(&r.body).map_err(|_| "Cisco's sign-in answered something that is not JSON.")?;
+        let v: Value = serde_json::from_slice(&r.body)
+            .map_err(|_| "Cisco's sign-in answered something that is not JSON.")?;
         let token = v
             .get("access_token")
             .and_then(Value::as_str)
@@ -162,13 +166,23 @@ impl Client {
             200 => {}
             // "No data found": nothing affects this version.
             404 => return Ok(Vec::new()),
-            406 => return Err(format!("Cisco PSIRT openVuln does not know version {} of {}.", r.version, r.platform)),
-            s if s == 403 && res.header("X-Mashery-Error-Code").is_some_and(|c| c.contains("OVER_RATE")) => {
+            406 => {
+                return Err(format!(
+                    "Cisco PSIRT openVuln does not know version {} of {}.",
+                    r.version, r.platform
+                ))
+            }
+            s if s == 403
+                && res
+                    .header("X-Mashery-Error-Code")
+                    .is_some_and(|c| c.contains("OVER_RATE")) =>
+            {
                 return Err(status_error(SourceId::CiscoPsirt, 429));
             }
             s => return Err(status_error(SourceId::CiscoPsirt, s)),
         }
-        let v: Value = serde_json::from_slice(&res.body).map_err(|_| "Cisco PSIRT openVuln answered something that is not JSON.")?;
+        let v: Value = serde_json::from_slice(&res.body)
+            .map_err(|_| "Cisco PSIRT openVuln answered something that is not JSON.")?;
         Ok(parse(&v))
     }
 }

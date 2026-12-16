@@ -32,24 +32,150 @@ const fn p(
     nvd: Option<&'static str>,
     paloalto: bool,
 ) -> Platform {
-    Platform { id, label, aliases, builtin, cisco, nvd, paloalto }
+    Platform {
+        id,
+        label,
+        aliases,
+        builtin,
+        cisco,
+        nvd,
+        paloalto,
+    }
 }
 
 pub static PLATFORMS: &[Platform] = &[
-    p("cisco_ios", "Cisco IOS", &["cisco_ios", "ios"], Some("cisco_ios"), Some("ios"), Some("cpe:2.3:o:cisco:ios"), false),
-    p("cisco_xe", "Cisco IOS XE", &["cisco_xe", "cisco_iosxe", "ios_xe", "iosxe"], Some("cisco_ios"), Some("iosxe"), Some("cpe:2.3:o:cisco:ios_xe"), false),
-    p("cisco_nxos", "Cisco NX-OS", &["cisco_nxos", "nxos", "nx-os"], Some("cisco_nxos"), Some("nxos"), Some("cpe:2.3:o:cisco:nx-os"), false),
-    p("cisco_asa", "Cisco ASA", &["cisco_asa", "asa"], Some("cisco_asa"), Some("asa"), Some("cpe:2.3:a:cisco:adaptive_security_appliance_software"), false),
-    p("cisco_ftd", "Cisco Firepower Threat Defense", &["cisco_ftd", "ftd"], None, Some("ftd"), Some("cpe:2.3:a:cisco:firepower_threat_defense"), false),
-    p("cisco_fmc", "Cisco Firepower Management Center", &["cisco_fmc", "fmc"], None, Some("fmc"), Some("cpe:2.3:a:cisco:firepower_management_center"), false),
-    p("cisco_iosxr", "Cisco IOS XR", &["cisco_iosxr", "cisco_xr", "iosxr"], None, None, None, false),
-    p("fortios", "Fortinet FortiOS", &["fortios", "fortinet", "fortinet_fortios"], Some("fortinet"), None, Some("cpe:2.3:o:fortinet:fortios"), false),
-    p("panos", "Palo Alto Networks PAN-OS", &["panos", "paloalto_panos", "pan-os"], Some("paloalto_panos"), None, Some("cpe:2.3:o:paloaltonetworks:pan-os"), true),
-    p("junos", "Juniper Junos OS", &["juniper_junos", "junos", "juniper"], Some("juniper_junos"), None, Some("cpe:2.3:o:juniper:junos"), false),
-    p("aoscx", "HPE Aruba Networking AOS-CX", &["aoscx", "aruba_aoscx", "aruba_os_cx", "arubaos-cx"], None, None, Some("cpe:2.3:o:hpe:arubaos-cx"), false),
-    p("aoss", "HPE Aruba Networking AOS-S", &["aoss", "aruba_aoss", "aruba_procurve", "hp_procurve", "arubaos-switch"], None, None, Some("cpe:2.3:o:hpe:arubaos-switch"), false),
-    p("aruba_os", "HPE Aruba Networking ArubaOS", &["aruba_os", "arubaos", "aruba_osswitch_controller"], None, None, Some("cpe:2.3:o:arubanetworks:arubaos"), false),
-    p("arista_eos", "Arista EOS", &["arista_eos", "eos"], None, None, Some("cpe:2.3:o:arista:eos"), false),
+    p(
+        "cisco_ios",
+        "Cisco IOS",
+        &["cisco_ios", "ios"],
+        Some("cisco_ios"),
+        Some("ios"),
+        Some("cpe:2.3:o:cisco:ios"),
+        false,
+    ),
+    p(
+        "cisco_xe",
+        "Cisco IOS XE",
+        &["cisco_xe", "cisco_iosxe", "ios_xe", "iosxe"],
+        Some("cisco_ios"),
+        Some("iosxe"),
+        Some("cpe:2.3:o:cisco:ios_xe"),
+        false,
+    ),
+    p(
+        "cisco_nxos",
+        "Cisco NX-OS",
+        &["cisco_nxos", "nxos", "nx-os"],
+        Some("cisco_nxos"),
+        Some("nxos"),
+        Some("cpe:2.3:o:cisco:nx-os"),
+        false,
+    ),
+    p(
+        "cisco_asa",
+        "Cisco ASA",
+        &["cisco_asa", "asa"],
+        Some("cisco_asa"),
+        Some("asa"),
+        Some("cpe:2.3:a:cisco:adaptive_security_appliance_software"),
+        false,
+    ),
+    p(
+        "cisco_ftd",
+        "Cisco Firepower Threat Defense",
+        &["cisco_ftd", "ftd"],
+        None,
+        Some("ftd"),
+        Some("cpe:2.3:a:cisco:firepower_threat_defense"),
+        false,
+    ),
+    p(
+        "cisco_fmc",
+        "Cisco Firepower Management Center",
+        &["cisco_fmc", "fmc"],
+        None,
+        Some("fmc"),
+        Some("cpe:2.3:a:cisco:firepower_management_center"),
+        false,
+    ),
+    p(
+        "cisco_iosxr",
+        "Cisco IOS XR",
+        &["cisco_iosxr", "cisco_xr", "iosxr"],
+        None,
+        None,
+        None,
+        false,
+    ),
+    p(
+        "fortios",
+        "Fortinet FortiOS",
+        &["fortios", "fortinet", "fortinet_fortios"],
+        Some("fortinet"),
+        None,
+        Some("cpe:2.3:o:fortinet:fortios"),
+        false,
+    ),
+    p(
+        "panos",
+        "Palo Alto Networks PAN-OS",
+        &["panos", "paloalto_panos", "pan-os"],
+        Some("paloalto_panos"),
+        None,
+        Some("cpe:2.3:o:paloaltonetworks:pan-os"),
+        true,
+    ),
+    p(
+        "junos",
+        "Juniper Junos OS",
+        &["juniper_junos", "junos", "juniper"],
+        Some("juniper_junos"),
+        None,
+        Some("cpe:2.3:o:juniper:junos"),
+        false,
+    ),
+    p(
+        "aoscx",
+        "HPE Aruba Networking AOS-CX",
+        &["aoscx", "aruba_aoscx", "aruba_os_cx", "arubaos-cx"],
+        None,
+        None,
+        Some("cpe:2.3:o:hpe:arubaos-cx"),
+        false,
+    ),
+    p(
+        "aoss",
+        "HPE Aruba Networking AOS-S",
+        &[
+            "aoss",
+            "aruba_aoss",
+            "aruba_procurve",
+            "hp_procurve",
+            "arubaos-switch",
+        ],
+        None,
+        None,
+        Some("cpe:2.3:o:hpe:arubaos-switch"),
+        false,
+    ),
+    p(
+        "aruba_os",
+        "HPE Aruba Networking ArubaOS",
+        &["aruba_os", "arubaos", "aruba_osswitch_controller"],
+        None,
+        None,
+        Some("cpe:2.3:o:arubanetworks:arubaos"),
+        false,
+    ),
+    p(
+        "arista_eos",
+        "Arista EOS",
+        &["arista_eos", "eos"],
+        None,
+        None,
+        Some("cpe:2.3:o:arista:eos"),
+        false,
+    ),
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Platform> {
@@ -58,7 +184,9 @@ pub fn by_id(id: &str) -> Option<&'static Platform> {
 
 fn by_alias(name: &str) -> Option<&'static Platform> {
     let n = name.trim().to_ascii_lowercase();
-    PLATFORMS.iter().find(|p| p.id == n || p.aliases.contains(&n.as_str()))
+    PLATFORMS
+        .iter()
+        .find(|p| p.id == n || p.aliases.contains(&n.as_str()))
 }
 
 /// The platform of a device: the name given where it is one of the
@@ -91,11 +219,16 @@ pub fn identify(
         "cisco_iosxr"
     } else if has(&["nx-os", "nxos"]) {
         "cisco_nxos"
-    } else if has(&["adaptive security appliance"]) || (vendor_l.contains("cisco") && model_l.starts_with("asa")) {
+    } else if has(&["adaptive security appliance"])
+        || (vendor_l.contains("cisco") && model_l.starts_with("asa"))
+    {
         "cisco_asa"
     } else if has(&["firepower threat defense", "secure firewall threat defense"]) {
         "cisco_ftd"
-    } else if has(&["firepower management center", "secure firewall management center"]) {
+    } else if has(&[
+        "firepower management center",
+        "secure firewall management center",
+    ]) {
         "cisco_fmc"
     } else if has(&["cisco ios", "ios software", "ios (tm)"]) {
         "cisco_ios"

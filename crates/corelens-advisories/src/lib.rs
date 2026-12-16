@@ -480,7 +480,11 @@ pub async fn check(
     }
     // CISA's list, once per check, where it was approved.
     let mut exploited: Option<BTreeSet<String>> = None;
-    for d in planned.downloads.iter().filter(|d| approved_downloads.contains(d)) {
+    for d in planned
+        .downloads
+        .iter()
+        .filter(|d| approved_downloads.contains(d))
+    {
         let kept = cache.exploited.lock().ok().and_then(|g| g.clone());
         let got = match kept {
             Some(k) => {
@@ -614,7 +618,9 @@ pub fn merge(mut list: Vec<Advisory>) -> Vec<Advisory> {
 /// A JSON value as text, whether the source sent a string or a number.
 pub(crate) fn text_of(v: &serde_json::Value) -> Option<String> {
     match v {
-        serde_json::Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty() && s != "NA"),
+        serde_json::Value::String(s) => {
+            Some(s.trim().to_string()).filter(|s| !s.is_empty() && s != "NA")
+        }
         serde_json::Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
@@ -647,8 +653,14 @@ pub(crate) fn number_of(v: &serde_json::Value) -> Option<f64> {
 /// answer's body, which is the source's and may be long.
 pub(crate) fn status_error(source: SourceId, status: u16) -> String {
     match status {
-        401 | 403 => format!("{} refused the request ({status}): check the credentials in Settings.", source.label()),
-        429 => format!("{} asked for fewer requests ({status}); try again in a minute.", source.label()),
+        401 | 403 => format!(
+            "{} refused the request ({status}): check the credentials in Settings.",
+            source.label()
+        ),
+        429 => format!(
+            "{} asked for fewer requests ({status}); try again in a minute.",
+            source.label()
+        ),
         _ => format!("{} answered {status}.", source.label()),
     }
 }

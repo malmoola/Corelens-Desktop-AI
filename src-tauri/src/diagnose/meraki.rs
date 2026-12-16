@@ -208,12 +208,22 @@ fn channel_rows(aps: &[ApUtilisation], devices: &[Device]) -> Rows {
 /// Classifies an 802.1X or RADIUS event by its words.
 fn auth_kind(text: &str) -> &'static str {
     let t = text.to_ascii_lowercase();
-    if ["timeout", "timed out", "unreachable", "no response", "not respond", "did not respond"]
+    if [
+        "timeout",
+        "timed out",
+        "unreachable",
+        "no response",
+        "not respond",
+        "did not respond",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+    {
+        "unreachable"
+    } else if ["reject", "fail", "denied", "deauth"]
         .iter()
         .any(|w| t.contains(w))
     {
-        "unreachable"
-    } else if ["reject", "fail", "denied", "deauth"].iter().any(|w| t.contains(w)) {
         "reject"
     } else {
         "other"
@@ -238,7 +248,10 @@ async fn auth_rows(client: &Client, net: &Network) -> Result<Rows, String> {
             e.kind.as_deref().unwrap_or(""),
             e.description.as_deref().unwrap_or("")
         );
-        let k = (auth_kind(&kind_text).to_string(), e.kind.clone().unwrap_or_default());
+        let k = (
+            auth_kind(&kind_text).to_string(),
+            e.kind.clone().unwrap_or_default(),
+        );
         let entry = by.entry(k).or_default();
         entry.0 += 1;
         if entry.1.is_empty() {
@@ -264,10 +277,16 @@ async fn port_rows(client: &Client, switches: &[&Device]) -> (Rows, Vec<String>)
                 continue;
             }
         };
-        let packets = client.port_packets(&sw.serial, None).await.unwrap_or_default();
+        let packets = client
+            .port_packets(&sw.serial, None)
+            .await
+            .unwrap_or_default();
         let name = sw.name.clone().unwrap_or_else(|| sw.serial.clone());
         for p in statuses {
-            let crc = packets.get(&p.port_id).and_then(|pk| crc_of(pk)).unwrap_or(0);
+            let crc = packets
+                .get(&p.port_id)
+                .and_then(|pk| crc_of(pk))
+                .unwrap_or(0);
             if p.errors.is_empty() && crc == 0 {
                 continue;
             }
@@ -299,9 +318,16 @@ async fn ap_dhcp_rows(
         return Err("the failed connections could not be read".into());
     };
     let mut by: BTreeMap<(String, String, String), u64> = BTreeMap::new();
-    for c in f.all.iter().filter(|c| c.failure_step.as_deref() == Some("dhcp")) {
-        let (Some(ap), Some(ssid)) = (&c.serial, c.ssid_number) else { continue };
-        *by.entry((ap.clone(), ssid.to_string(), vtext(&c.vlan))).or_default() += 1;
+    for c in f
+        .all
+        .iter()
+        .filter(|c| c.failure_step.as_deref() == Some("dhcp"))
+    {
+        let (Some(ap), Some(ssid)) = (&c.serial, c.ssid_number) else {
+            continue;
+        };
+        *by.entry((ap.clone(), ssid.to_string(), vtext(&c.vlan)))
+            .or_default() += 1;
     }
     if by.is_empty() {
         return Ok(Vec::new());
@@ -316,7 +342,9 @@ async fn ap_dhcp_rows(
         .collect();
     let mut uplink: BTreeMap<String, (String, String, String, String)> = BTreeMap::new();
     for sw in switches {
-        let Ok(statuses) = client.port_statuses(&sw.serial, None).await else { continue };
+        let Ok(statuses) = client.port_statuses(&sw.serial, None).await else {
+            continue;
+        };
         let configs = client.port_configs(&sw.serial).await.unwrap_or_default();
         for p in statuses {
             let neighbour = format!(
@@ -325,7 +353,11 @@ async fn ap_dhcp_rows(
                 p.cdp.as_ref().map(|v| v.to_string()).unwrap_or_default()
             )
             .to_ascii_lowercase();
-            for d in read.devices.iter().filter(|d| d.kind() == DeviceKind::Wireless) {
+            for d in read
+                .devices
+                .iter()
+                .filter(|d| d.kind() == DeviceKind::Wireless)
+            {
                 let by_name = d
                     .name
                     .as_deref()
@@ -337,14 +369,20 @@ async fn ap_dhcp_rows(
                 if by_name || by_mac {
                     let cfg = configs.iter().find(|c| c.port_id == p.port_id);
                     let kind = cfg.and_then(|c| c.kind.clone()).unwrap_or_default();
-                    let allowed = cfg.and_then(|c| c.allowed_vlans.clone()).unwrap_or_default();
+                    let allowed = cfg
+                        .and_then(|c| c.allowed_vlans.clone())
+                        .unwrap_or_default();
                     uplink.insert(
                         d.serial.clone(),
                         (
                             sw.name.clone().unwrap_or_else(|| sw.serial.clone()),
                             sw.serial.clone(),
                             p.port_id.clone(),
-                            if kind == "trunk" { allowed } else { String::new() },
+                            if kind == "trunk" {
+                                allowed
+                            } else {
+                                String::new()
+                            },
                         ),
                     );
                 }
@@ -354,14 +392,19 @@ async fn ap_dhcp_rows(
     Ok(by
         .into_iter()
         .map(|((ap, ssid, vlan), count)| {
-            let (switch, switch_serial, port, allowed) = uplink.get(&ap).cloned().unwrap_or_default();
+            let (switch, switch_serial, port, allowed) =
+                uplink.get(&ap).cloned().unwrap_or_default();
             let vlan_n = vlan.parse::<u16>().ok();
             let verdict = match (vlan_n, allowed.is_empty()) {
                 (Some(v), false) if !allows(&allowed, v) => "no",
                 (Some(_), false) => "yes",
                 _ => "unknown",
             };
-            let new_allowed = if verdict == "no" { format!("{allowed},{vlan}") } else { String::new() };
+            let new_allowed = if verdict == "no" {
+                format!("{allowed},{vlan}")
+            } else {
+                String::new()
+            };
             json!({
                 "network_id": net.id, "ap": ap, "ap_name": name_of(&read.devices, &ap),
                 "ssid": ssid, "ssid_name": ssid_name(ssids, &ssid), "vlan": vlan, "count": count,
@@ -653,24 +696,56 @@ pub async fn diagnose_meraki_start(
                     continue;
                 }
             };
-            let _ = app.emit(EVENT, Progress { kind: "device".into(), device: net.name.clone(), state: "running".into(), done: i, total, ..base.clone() });
+            let _ = app.emit(
+                EVENT,
+                Progress {
+                    kind: "device".into(),
+                    device: net.name.clone(),
+                    state: "running".into(),
+                    done: i,
+                    total,
+                    ..base.clone()
+                },
+            );
             inputs.push(input_for(&client, &net, depth).await);
             names.push(net.name.clone());
-            let _ = app.emit(EVENT, Progress { kind: "device".into(), device: net.name.clone(), state: "done".into(), done: i + 1, total, ..base.clone() });
+            let _ = app.emit(
+                EVENT,
+                Progress {
+                    kind: "device".into(),
+                    device: net.name.clone(),
+                    state: "done".into(),
+                    done: i + 1,
+                    total,
+                    ..base.clone()
+                },
+            );
         }
         let secrets = crate::mcp::vault_secrets(&state);
         if inputs.is_empty() {
             let e = failed.unwrap_or_else(|| "No network was read.".into());
-            let _ = app.emit(EVENT, Progress { kind: "failed".into(), error: redact::gate(&e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into()), ..base });
+            let _ = app.emit(
+                EVENT,
+                Progress {
+                    kind: "failed".into(),
+                    error: redact::gate(&e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into()),
+                    ..base
+                },
+            );
             app.state::<DiagnoseHub>().done(&id);
             return;
         }
-        let redact_fn = move |s: &str| redact::gate(s, &secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
+        let redact_fn = move |s: &str| {
+            redact::gate(s, &secrets).unwrap_or_else(|_| redact::WITHHELD.to_string())
+        };
         let mut report = corelens_diagnose::diagnose(
             Library::embedded(),
             &corelens_diagnose::Run {
+                online_advisories: None,
                 id: id.clone(),
-                scope: Scope::Devices { devices: names.clone() },
+                scope: Scope::Devices {
+                    devices: names.clone(),
+                },
                 depth,
                 symptom,
                 started_ms: started,
@@ -701,10 +776,26 @@ pub async fn diagnose_meraki_start(
         });
         match stored {
             Ok(_) => {
-                let _ = app.emit(EVENT, Progress { kind: "finished".into(), summary: report.summary.clone(), total: names.len(), devices: names, ..base });
+                let _ = app.emit(
+                    EVENT,
+                    Progress {
+                        kind: "finished".into(),
+                        summary: report.summary.clone(),
+                        total: names.len(),
+                        devices: names,
+                        ..base
+                    },
+                );
             }
             Err(e) => {
-                let _ = app.emit(EVENT, Progress { kind: "failed".into(), error: e, ..base });
+                let _ = app.emit(
+                    EVENT,
+                    Progress {
+                        kind: "failed".into(),
+                        error: e,
+                        ..base
+                    },
+                );
             }
         }
         app.state::<DiagnoseHub>().done(&id);

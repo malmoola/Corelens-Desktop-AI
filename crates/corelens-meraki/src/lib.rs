@@ -36,9 +36,9 @@ pub mod checks;
 pub mod collect;
 pub mod discover;
 pub mod health;
+mod http;
 pub mod live;
 pub mod troubleshoot;
-mod http;
 pub mod write;
 
 use std::sync::Mutex;

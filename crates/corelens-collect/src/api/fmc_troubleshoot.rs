@@ -110,10 +110,16 @@ fn at(v: &Value, pointer: &str) -> String {
 /// Object names and literal values of a rule's field, as one list.
 fn names_and_literals(v: &Value, key: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(objs) = v.pointer(&format!("/{key}/objects")).and_then(Value::as_array) {
+    if let Some(objs) = v
+        .pointer(&format!("/{key}/objects"))
+        .and_then(Value::as_array)
+    {
         out.extend(objs.iter().map(|o| s(o, "name")).filter(|n| !n.is_empty()));
     }
-    if let Some(lits) = v.pointer(&format!("/{key}/literals")).and_then(Value::as_array) {
+    if let Some(lits) = v
+        .pointer(&format!("/{key}/literals"))
+        .and_then(Value::as_array)
+    {
         for l in lits {
             let value = s(l, "value");
             if !value.is_empty() {
@@ -121,7 +127,11 @@ fn names_and_literals(v: &Value, key: &str) -> Vec<String> {
             } else if !s(l, "protocol").is_empty() {
                 let p = proto_word(&s(l, "protocol"));
                 let port = s(l, "port");
-                out.push(if port.is_empty() { p } else { format!("{p}/{port}") });
+                out.push(if port.is_empty() {
+                    p
+                } else {
+                    format!("{p}/{port}")
+                });
             }
         }
     }
@@ -162,7 +172,9 @@ impl Fmc {
         let client = ApiClient::new(host, pin, 60)?;
         let session = super::fmc::login(&client, username, password).await?;
         if !id_ok(&session.domain) {
-            return Err(ApiError::Auth("the FMC named a domain that is not an identifier".into()));
+            return Err(ApiError::Auth(
+                "the FMC named a domain that is not an identifier".into(),
+            ));
         }
         Ok(Fmc {
             http: client.client.clone(),
@@ -184,7 +196,9 @@ impl Fmc {
             ))
         })?;
         if token.trim().is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(ApiError::Auth("the API token is empty or not one line".into()));
+            return Err(ApiError::Auth(
+                "the API token is empty or not one line".into(),
+            ));
         }
         let client = ApiClient::new(host, pin, 60)?;
         let mut fmc = Fmc {
@@ -196,8 +210,14 @@ impl Fmc {
             manager: Manager::Cloud,
             pin: Some(client.pin.clone()),
         };
-        let body = fmc.get(&fmc.url("/api/fmc_platform/v1/info/domain")).await?;
-        let items = body.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let body = fmc
+            .get(&fmc.url("/api/fmc_platform/v1/info/domain"))
+            .await?;
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let domain = items
             .iter()
             .find(|d| s(d, "name").eq_ignore_ascii_case("Global"))
@@ -353,7 +373,11 @@ impl Fmc {
                     let a = at(i, "/ipv4/static/address");
                     let m = at(i, "/ipv4/static/netmask");
                     if !a.is_empty() {
-                        if m.is_empty() { a } else { format!("{a}/{m}") }
+                        if m.is_empty() {
+                            a
+                        } else {
+                            format!("{a}/{m}")
+                        }
                     } else if i.pointer("/ipv4/dhcp").is_some() {
                         "dhcp".into()
                     } else {
@@ -420,7 +444,11 @@ impl Fmc {
     }
 
     /// The policy of `kind` (`AccessPolicy`, `FTDNatPolicy`) assigned to a device.
-    pub async fn assigned(&self, kind: &str, device_id: &str) -> Result<Option<(String, String)>, ApiError> {
+    pub async fn assigned(
+        &self,
+        kind: &str,
+        device_id: &str,
+    ) -> Result<Option<(String, String)>, ApiError> {
         let items = self.list("/assignment/policyassignments", "").await?;
         Ok(items
             .iter()
@@ -440,14 +468,27 @@ impl Fmc {
     pub async fn objects(&self) -> Result<Objects, ApiError> {
         let mut o = Objects::default();
         for a in self.list("/object/networkaddresses", "").await? {
-            o.networks.entry(s(&a, "name")).or_default().push(s(&a, "value"));
+            o.networks
+                .entry(s(&a, "name"))
+                .or_default()
+                .push(s(&a, "value"));
         }
         for g in self.list("/object/networkgroups", "").await? {
             let entry = o.networks.entry(s(&g, "name")).or_default();
-            for m in g.get("objects").and_then(Value::as_array).into_iter().flatten() {
+            for m in g
+                .get("objects")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 entry.push(s(m, "name"));
             }
-            for l in g.get("literals").and_then(Value::as_array).into_iter().flatten() {
+            for l in g
+                .get("literals")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 entry.push(s(l, "value"));
             }
         }
@@ -481,7 +522,10 @@ impl Fmc {
             return Ok(None);
         };
         let rules = self
-            .list(&format!("/policy/accesspolicies/{policy_id}/accessrules"), "")
+            .list(
+                &format!("/policy/accesspolicies/{policy_id}/accessrules"),
+                "",
+            )
             .await?;
         // Hit counts on this device. An FMC too old for them still has its rules read.
         let hits: HashMap<String, (String, String)> = match self
@@ -493,7 +537,12 @@ impl Fmc {
         {
             Ok(items) => items
                 .iter()
-                .map(|h| (at(h, "/rule/id"), (s(h, "hitCount"), s(h, "lastHitTimeStamp"))))
+                .map(|h| {
+                    (
+                        at(h, "/rule/id"),
+                        (s(h, "hitCount"), s(h, "lastHitTimeStamp")),
+                    )
+                })
                 .collect(),
             Err(ApiError::Auth(e)) => return Err(ApiError::Auth(e)),
             Err(_) => HashMap::new(),
@@ -508,9 +557,15 @@ impl Fmc {
             let sources = names_and_literals(r, "sourceNetworks");
             let destinations = names_and_literals(r, "destinationNetworks");
             let ports = names_and_literals(r, "destinationPorts");
-            let (count, last) = hits.get(&id).cloned().unwrap_or_else(|| ("unknown".into(), String::new()));
+            let (count, last) = hits
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| ("unknown".into(), String::new()));
             let matched = path
-                .map(|f| f.rule_matches(objects, &sources, &destinations, &ports).to_string())
+                .map(|f| {
+                    f.rule_matches(objects, &sources, &destinations, &ports)
+                        .to_string()
+                })
                 .unwrap_or_default();
             out.push(json!({
                 "policy_id": policy_id,
@@ -552,7 +607,12 @@ impl Fmc {
                 .await?;
             for r in &rules {
                 let (os, od, ts, td) = if kind == "auto" {
-                    (object_name(r, "originalNetwork"), String::new(), object_name(r, "translatedNetwork"), String::new())
+                    (
+                        object_name(r, "originalNetwork"),
+                        String::new(),
+                        object_name(r, "translatedNetwork"),
+                        String::new(),
+                    )
                 } else {
                     (
                         object_name(r, "originalSource"),
@@ -570,7 +630,13 @@ impl Fmc {
                                 objects.net_matches(&[name.to_string()], ip)
                             }
                         };
-                        let all = [hit(&os, f.src), hit(&od, f.dst), hit(&td, f.dst), hit(&os, f.dst), hit(&ts, f.src)];
+                        let all = [
+                            hit(&os, f.src),
+                            hit(&od, f.dst),
+                            hit(&td, f.dst),
+                            hit(&os, f.dst),
+                            hit(&ts, f.src),
+                        ];
                         if all.contains(&Some(true)) {
                             "yes"
                         } else if all.contains(&None) {
@@ -617,7 +683,10 @@ impl Fmc {
             return Ok(Vec::new());
         }
         let items = self
-            .list(&format!("/devices/devicerecords/{device_id}/routing/ipv4staticroutes"), "")
+            .list(
+                &format!("/devices/devicerecords/{device_id}/routing/ipv4staticroutes"),
+                "",
+            )
             .await?;
         Ok(items
             .iter()
@@ -629,7 +698,11 @@ impl Fmc {
                     .unwrap_or_default();
                 let gateway = {
                     let o = at(r, "/gateway/object/name");
-                    if o.is_empty() { at(r, "/gateway/literal/value") } else { o }
+                    if o.is_empty() {
+                        at(r, "/gateway/literal/value")
+                    } else {
+                        o
+                    }
                 };
                 let covers = path
                     .map(|f| match objects.net_matches(&networks, f.dst) {
@@ -668,7 +741,10 @@ impl Fmc {
                 "ike_v2": s(t, "ikeV2Enabled"),
             });
             let statuses: Vec<Value> = if id_ok(&id) {
-                match self.get(&self.config(&format!("/health/tunnelstatuses/{id}"))).await {
+                match self
+                    .get(&self.config(&format!("/health/tunnelstatuses/{id}")))
+                    .await
+                {
                     Ok(body) => match body.get("items").and_then(Value::as_array) {
                         Some(list) => list.clone(),
                         None => vec![body],
@@ -783,7 +859,10 @@ fn in_value(value: &str, ip: Ipv4Addr) -> Option<bool> {
         return Some(true);
     }
     if let Some((a, z)) = v.split_once('-') {
-        let (a, z) = (a.trim().parse::<Ipv4Addr>().ok()?, z.trim().parse::<Ipv4Addr>().ok()?);
+        let (a, z) = (
+            a.trim().parse::<Ipv4Addr>().ok()?,
+            z.trim().parse::<Ipv4Addr>().ok()?,
+        );
         return Some(u32::from(a) <= u32::from(ip) && u32::from(ip) <= u32::from(z));
     }
     let (addr, len) = match v.split_once('/') {
@@ -800,7 +879,11 @@ fn in_value(value: &str, ip: Ipv4Addr) -> Option<bool> {
         }
         None => (v.parse::<Ipv4Addr>().ok()?, 32),
     };
-    let mask = if len == 0 { 0 } else { u32::MAX << (32 - len as u32) };
+    let mask = if len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - len as u32)
+    };
     Some(u32::from(addr) & mask == u32::from(ip) & mask)
 }
 

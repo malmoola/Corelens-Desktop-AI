@@ -20,9 +20,9 @@ pub mod ledger_bundle;
 pub mod ledger_file;
 pub mod ledger_sign;
 pub mod ledger_view;
-pub mod meraki_tools;
 #[cfg(test)]
 pub(crate) mod local_only_tests;
+pub mod meraki_tools;
 pub mod openwrt;
 #[cfg(test)]
 mod phase6_tests;

@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use corelens_collect::api::fmc_troubleshoot::{self as fmct, Fmc, Flow, Objects};
+use corelens_collect::api::fmc_troubleshoot::{self as fmct, Flow, Fmc, Objects};
 use corelens_collect::api::{ApiError, PinPolicy};
 use corelens_diagnose::model::{DeviceInput, Output};
 use corelens_discover::vault::{self, SealedSecret};
@@ -164,7 +164,9 @@ fn checked_host(kind: &str, host: &str) -> CmdResult<String> {
             )
         }),
         "fmc" | "ise" if corelens_ise::host_ok(&h) && !h.contains('/') => Ok(h),
-        "fmc" | "ise" => Err("That is not an address or a host name (with an optional :port).".into()),
+        "fmc" | "ise" => {
+            Err("That is not an address or a host name (with an optional :port).".into())
+        }
         _ => Err(format!("{kind} is not a kind of connection Corelens has.")),
     }
 }
@@ -326,12 +328,16 @@ pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Open
     .filter(|r| kinds.contains(&r.kind.as_str()))
     .collect();
     let what = if kinds.contains(&"ise") { "ISE" } else { "FMC" };
-    let saved = all.iter().map(|r| format!("{} ({})", r.label, r.host)).collect::<Vec<_>>().join(", ");
+    let saved = all
+        .iter()
+        .map(|r| format!("{} ({})", r.label, r.host))
+        .collect::<Vec<_>>()
+        .join(", ");
     let names = || saved.clone();
     let chosen = match name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => all
-            .into_iter()
-            .find(|r| r.label.eq_ignore_ascii_case(n) || r.host.eq_ignore_ascii_case(n) || r.id == n),
+        Some(n) => all.into_iter().find(|r| {
+            r.label.eq_ignore_ascii_case(n) || r.host.eq_ignore_ascii_case(n) || r.id == n
+        }),
         None if all.len() == 1 => all.into_iter().next(),
         None if all.is_empty() => None,
         None => {
@@ -369,10 +375,16 @@ pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Open
 }
 
 fn remember_pin(state: &AppState, id: &str, column: &str, fingerprint: &str) {
-    let column = if column == "pin_ers" { "pin_ers" } else { "pin" };
+    let column = if column == "pin_ers" {
+        "pin_ers"
+    } else {
+        "pin"
+    };
     if let Ok(conn) = state.db.lock() {
         let _ = conn.execute(
-            &format!("UPDATE manager_connections SET {column} = ?2 WHERE id = ?1 AND {column} IS NULL"),
+            &format!(
+                "UPDATE manager_connections SET {column} = ?2 WHERE id = ?1 AND {column} IS NULL"
+            ),
             params![id, fingerprint],
         );
     }
@@ -409,20 +421,32 @@ pub async fn sign_in_fmc(state: &AppState, name: Option<&str>) -> Result<(Fmc, O
 }
 
 fn ise_pin(p: &Option<String>) -> corelens_ise::Pin {
-    p.clone().map(corelens_ise::Pin::Known).unwrap_or(corelens_ise::Pin::FirstUse)
+    p.clone()
+        .map(corelens_ise::Pin::Known)
+        .unwrap_or(corelens_ise::Pin::FirstUse)
 }
 
 /// The ISE connection named (or the only one), at its own port, and the
 /// same node at the ERS port.
-fn ise_clients(state: &AppState, name: Option<&str>) -> Result<(corelens_ise::Ise, corelens_ise::Ise, Opened), String> {
+fn ise_clients(
+    state: &AppState,
+    name: Option<&str>,
+) -> Result<(corelens_ise::Ise, corelens_ise::Ise, Opened), String> {
     let c = open(state, &["ise"], name)?;
     let (host, port) = match c.host.rsplit_once(':') {
         Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse::<u16>().ok()),
         _ => (c.host.clone(), None),
     };
-    let mnt = corelens_ise::Ise::new(&host, port, &c.username, &c.secret, ise_pin(&c.pin)).map_err(|e| e.to_string())?;
-    let ers = corelens_ise::Ise::new(&host, Some(corelens_ise::ERS_PORT), &c.username, &c.secret, ise_pin(&c.pin_ers))
+    let mnt = corelens_ise::Ise::new(&host, port, &c.username, &c.secret, ise_pin(&c.pin))
         .map_err(|e| e.to_string())?;
+    let ers = corelens_ise::Ise::new(
+        &host,
+        Some(corelens_ise::ERS_PORT),
+        &c.username,
+        &c.secret,
+        ise_pin(&c.pin_ers),
+    )
+    .map_err(|e| e.to_string())?;
     Ok((mnt, ers, c))
 }
 
@@ -494,13 +518,20 @@ async fn device_of(fmc: &Fmc, want: Option<&str>) -> Result<(String, String, Vec
         return Err("Name the FTD (ftd), as fmc_device_health lists it.".into());
     };
     let found = devices.iter().find(|d| {
-        ["name", "host"].iter().any(|k| text(d, k).eq_ignore_ascii_case(want))
+        ["name", "host"]
+            .iter()
+            .any(|k| text(d, k).eq_ignore_ascii_case(want))
     });
     match found {
         Some(d) => Ok((text(d, "id"), text(d, "name"), devices.clone())),
         None => Err(format!(
             "The FMC manages no device named {want}. It manages: {}.",
-            devices.iter().map(|d| text(d, "name")).take(40).collect::<Vec<_>>().join(", ")
+            devices
+                .iter()
+                .map(|d| text(d, "name"))
+                .take(40)
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -517,7 +548,11 @@ fn flow_of(a: &FmcArgs) -> Option<Flow> {
     Some(Flow {
         src: src.unwrap_or(Ipv4Addr::UNSPECIFIED),
         dst: dst.unwrap_or(Ipv4Addr::UNSPECIFIED),
-        proto: a.protocol.clone().unwrap_or_else(|| "tcp".into()).to_ascii_lowercase(),
+        proto: a
+            .protocol
+            .clone()
+            .unwrap_or_else(|| "tcp".into())
+            .to_ascii_lowercase(),
         port: a.port,
     })
 }
@@ -541,12 +576,13 @@ fn mark_decider(rows: &mut [Value]) {
 /// One of the manager tools, by name.
 pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value) -> Raw {
     let state = host.state;
-    let raw = |result: Result<String, String>, device: String, address: String, command: &str| Raw {
-        result,
-        device,
-        address,
-        command: command.into(),
-    };
+    let raw =
+        |result: Result<String, String>, device: String, address: String, command: &str| Raw {
+            result,
+            device,
+            address,
+            command: command.into(),
+        };
     if name.starts_with("ise_") {
         let a: IseArgs = match crate::mcp::tools::args(name, arguments) {
             Ok(a) => a,
@@ -555,7 +591,11 @@ pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value
         // An endpoint's MAC address and its user's name are personal
         // identifiers: the same setting that opens connected devices to
         // the AI opens these.
-        let refused = state.db.lock().ok().and_then(|c| crate::connected::ai_refused(&c));
+        let refused = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|c| crate::connected::ai_refused(&c));
         if let Some(why) = refused {
             return raw(Err(why), String::new(), String::new(), name);
         }
@@ -578,9 +618,23 @@ pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value
         Ok(x) => x,
         Err(e) => return raw(Err(e), String::new(), String::new(), name),
     };
-    let head = format!("{} {} ({}), read live:\n", if c.kind == "cdfmc" { "Cloud-delivered FMC" } else { "FMC" }, c.label, c.host);
+    let head = format!(
+        "{} {} ({}), read live:\n",
+        if c.kind == "cdfmc" {
+            "Cloud-delivered FMC"
+        } else {
+            "FMC"
+        },
+        c.label,
+        c.host
+    );
     let result = fmc_tool(&fmc, name, &a).await.map(|t| format!("{head}{t}"));
-    raw(result, a.ftd.clone().unwrap_or_else(|| c.label.clone()), c.host.clone(), name)
+    raw(
+        result,
+        a.ftd.clone().unwrap_or_else(|| c.label.clone()),
+        c.host.clone(),
+        name,
+    )
 }
 
 async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> {
@@ -588,21 +642,39 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
     match name {
         "fmc_device_health" => {
             let devices = fmc.devices().await.map_err(e)?;
-            let mut devices: Vec<Value> = match a.ftd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-                Some(w) => devices.into_iter().filter(|d| text(d, "name").eq_ignore_ascii_case(w) || text(d, "host").eq_ignore_ascii_case(w)).collect(),
-                None => devices,
-            };
+            let mut devices: Vec<Value> =
+                match a.ftd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                    Some(w) => devices
+                        .into_iter()
+                        .filter(|d| {
+                            text(d, "name").eq_ignore_ascii_case(w)
+                                || text(d, "host").eq_ignore_ascii_case(w)
+                        })
+                        .collect(),
+                    None => devices,
+                };
             devices.truncate(200);
-            let names: BTreeMap<String, String> = devices.iter().map(|d| (text(d, "id"), text(d, "name"))).collect();
+            let names: BTreeMap<String, String> = devices
+                .iter()
+                .map(|d| (text(d, "id"), text(d, "name")))
+                .collect();
             let alerts: Vec<Value> = fmc
                 .alerts(None)
                 .await
                 .map_err(e)?
                 .into_iter()
-                .filter(|al| !matches!(text(al, "status").as_str(), "GREEN" | "RECOVERED" | "DISABLED"))
+                .filter(|al| {
+                    !matches!(
+                        text(al, "status").as_str(),
+                        "GREEN" | "RECOVERED" | "DISABLED"
+                    )
+                })
                 .filter(|al| a.ftd.is_none() || names.contains_key(&text(al, "device_id")))
                 .map(|mut al| {
-                    let n = names.get(&text(&al, "device_id")).cloned().unwrap_or_else(|| "the FMC".into());
+                    let n = names
+                        .get(&text(&al, "device_id"))
+                        .cloned()
+                        .unwrap_or_else(|| "the FMC".into());
                     al["device"] = Value::String(n);
                     al
                 })
@@ -611,9 +683,19 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
             Ok(format!(
                 "Devices ({}):\n{}\n\nHealth alerts not green ({}):\n{}",
                 devices.len(),
-                lines(&devices, &["name", "host", "model", "version", "health", "deploy", "mode"]),
+                lines(
+                    &devices,
+                    &["name", "host", "model", "version", "health", "deploy", "mode"]
+                ),
                 alerts.len(),
-                if alerts.is_empty() { "none".into() } else { lines(&alerts, &["device", "module", "status", "name", "description", "at"]) }
+                if alerts.is_empty() {
+                    "none".into()
+                } else {
+                    lines(
+                        &alerts,
+                        &["device", "module", "status", "name", "description", "at"],
+                    )
+                }
             ))
         }
         "fmc_interfaces" => {
@@ -624,7 +706,11 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
                 .await
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|al| text(al, "module").to_ascii_lowercase().contains("interface"))
+                .filter(|al| {
+                    text(al, "module")
+                        .to_ascii_lowercase()
+                        .contains("interface")
+                })
                 .collect();
             Ok(format!(
                 "{dev}: {} interfaces as configured (the FMC's configuration does not hold link state or counters; interface health alerts below do):\n{}\n\nInterface health alerts:\n{}",
@@ -647,7 +733,11 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
             let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
             let objects = fmc.objects().await.map_err(e)?;
             let flow = flow_of(a);
-            let Some((_, policy, mut rows)) = fmc.access_rules(&id, &objects, flow.as_ref()).await.map_err(e)? else {
+            let Some((_, policy, mut rows)) = fmc
+                .access_rules(&id, &objects, flow.as_ref())
+                .await
+                .map_err(e)?
+            else {
                 return Ok(format!("{dev} has no access policy assigned in the FMC."));
             };
             mark_decider(&mut rows);
@@ -656,14 +746,28 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
                     return text(r, "path_match") != "no";
                 }
                 let has = |field: &str, want: &Option<String>| match want {
-                    Some(w) => text(r, field).to_ascii_lowercase().contains(&w.trim().to_ascii_lowercase()) || text(r, field).is_empty(),
+                    Some(w) => {
+                        text(r, field)
+                            .to_ascii_lowercase()
+                            .contains(&w.trim().to_ascii_lowercase())
+                            || text(r, field).is_empty()
+                    }
                     None => true,
                 };
                 has("sources", &a.source)
                     && has("destinations", &a.destination)
-                    && a.port.map(|p| text(r, "ports").contains(&p.to_string()) || text(r, "ports").is_empty()).unwrap_or(true)
+                    && a.port
+                        .map(|p| {
+                            text(r, "ports").contains(&p.to_string()) || text(r, "ports").is_empty()
+                        })
+                        .unwrap_or(true)
             };
-            let shown: Vec<Value> = rows.iter().filter(|r| wanted(r)).take(300).cloned().collect();
+            let shown: Vec<Value> = rows
+                .iter()
+                .filter(|r| wanted(r))
+                .take(300)
+                .cloned()
+                .collect();
             Ok(format!(
                 "{dev}, access policy {policy}: {} rules, {} shown{}. hits is this device's hit count; decides=yes marks the first rule that takes the flow.\n{}",
                 rows.len(),
@@ -676,7 +780,8 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
             let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
             let objects = fmc.objects().await.map_err(e)?;
             let flow = flow_of(a);
-            let Some((_, policy, rows)) = fmc.nat(&id, &objects, flow.as_ref()).await.map_err(e)? else {
+            let Some((_, policy, rows)) = fmc.nat(&id, &objects, flow.as_ref()).await.map_err(e)?
+            else {
                 return Ok(format!("{dev} has no NAT policy assigned in the FMC."));
             };
             let shown: Vec<Value> = rows
@@ -689,14 +794,39 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
                 "{dev}, NAT policy {policy}: {} rules, {} shown.\n{}",
                 rows.len(),
                 shown.len(),
-                lines(&shown, &["kind", "section", "nat_type", "enabled", "src_if", "dst_if", "orig_src", "orig_dst", "trans_src", "trans_dst", "orig_port", "trans_port", "path_match"])
+                lines(
+                    &shown,
+                    &[
+                        "kind",
+                        "section",
+                        "nat_type",
+                        "enabled",
+                        "src_if",
+                        "dst_if",
+                        "orig_src",
+                        "orig_dst",
+                        "trans_src",
+                        "trans_dst",
+                        "orig_port",
+                        "trans_port",
+                        "path_match"
+                    ]
+                )
             ))
         }
         "fmc_routes" => {
             let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
             let objects = fmc.objects().await.map_err(e)?;
-            let flow = ipv4(a.destination.as_deref()).map(|dst| Flow { src: Ipv4Addr::UNSPECIFIED, dst, proto: "tcp".into(), port: None });
-            let rows = fmc.static_routes(&id, &objects, flow.as_ref()).await.map_err(e)?;
+            let flow = ipv4(a.destination.as_deref()).map(|dst| Flow {
+                src: Ipv4Addr::UNSPECIFIED,
+                dst,
+                proto: "tcp".into(),
+                port: None,
+            });
+            let rows = fmc
+                .static_routes(&id, &objects, flow.as_ref())
+                .await
+                .map_err(e)?;
             Ok(format!(
                 "{dev}: {} IPv4 static routes (routes learnt by OSPF or BGP are not in the FMC's configuration).\n{}",
                 rows.len(),
@@ -708,7 +838,23 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
             Ok(format!(
                 "Site-to-site VPN tunnels ({}):\n{}",
                 rows.len(),
-                lines(&rows, &["topology", "topology_type", "route_based", "ike_v1", "ike_v2", "peer_a", "peer_a_ip", "peer_b", "peer_b_ip", "state", "message", "last_change"])
+                lines(
+                    &rows,
+                    &[
+                        "topology",
+                        "topology_type",
+                        "route_based",
+                        "ike_v1",
+                        "ike_v2",
+                        "peer_a",
+                        "peer_a_ip",
+                        "peer_b",
+                        "peer_b_ip",
+                        "state",
+                        "message",
+                        "last_change"
+                    ]
+                )
             ))
         }
         "fmc_ha_state" => {
@@ -716,14 +862,32 @@ async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> 
             Ok(format!(
                 "FTD HA pairs ({}):\n{}",
                 rows.len(),
-                if rows.is_empty() { "none".into() } else { lines(&rows, &["name", "primary", "primary_status", "secondary", "secondary_status"]) }
+                if rows.is_empty() {
+                    "none".into()
+                } else {
+                    lines(
+                        &rows,
+                        &[
+                            "name",
+                            "primary",
+                            "primary_status",
+                            "secondary",
+                            "secondary_status",
+                        ],
+                    )
+                }
             ))
         }
-        other => Err(format!("{other} is not a tool this version of Corelens has.")),
+        other => Err(format!(
+            "{other} is not a tool this version of Corelens has."
+        )),
     }
 }
 
-async fn macs_for(mnt: &corelens_ise::Ise, a: &IseArgs) -> Result<Vec<String>, corelens_ise::IseError> {
+async fn macs_for(
+    mnt: &corelens_ise::Ise,
+    a: &IseArgs,
+) -> Result<Vec<String>, corelens_ise::IseError> {
     if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty()) {
         return Ok(vec![m.trim().to_string()]);
     }
@@ -740,10 +904,17 @@ async fn macs_for(mnt: &corelens_ise::Ise, a: &IseArgs) -> Result<Vec<String>, c
         macs.truncate(10);
         return Ok(macs);
     }
-    Err(corelens_ise::IseError::Input("Give a MAC address or a user name.".into()))
+    Err(corelens_ise::IseError::Input(
+        "Give a MAC address or a user name.".into(),
+    ))
 }
 
-async fn ise_failures(mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Result<String, String> {
+async fn ise_failures(
+    mnt: &corelens_ise::Ise,
+    ers: &corelens_ise::Ise,
+    c: &Opened,
+    a: &IseArgs,
+) -> Result<String, String> {
     let macs = macs_for(mnt, a).await.map_err(|e| ise_error(&c.label, e))?;
     if macs.is_empty() {
         return Ok("ISE has no session for that user name, so no MAC address to ask about. Ask again with the endpoint's MAC address.".into());
@@ -751,10 +922,25 @@ async fn ise_failures(mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise, c: &Open
     let seconds = a.hours.unwrap_or(24).clamp(1, 120) * 3600;
     let mut out = Vec::new();
     for mac in &macs {
-        let records = mnt.auth_status(mac, seconds, 25).await.map_err(|e| ise_error(&c.label, e))?;
+        let records = mnt
+            .auth_status(mac, seconds, 25)
+            .await
+            .map_err(|e| ise_error(&c.label, e))?;
         let failed: Vec<&corelens_ise::AuthRecord> = records.iter().filter(|r| !r.passed).collect();
         let endpoint = match ers.endpoint(mac).await {
-            Ok(Some(ep)) => format!("ISE knows the endpoint (identity group {}{}).", if ep.group.is_empty() { "not read" } else { &ep.group }, if ep.static_group { ", assigned by hand" } else { "" }),
+            Ok(Some(ep)) => format!(
+                "ISE knows the endpoint (identity group {}{}).",
+                if ep.group.is_empty() {
+                    "not read"
+                } else {
+                    &ep.group
+                },
+                if ep.static_group {
+                    ", assigned by hand"
+                } else {
+                    ""
+                }
+            ),
             Ok(None) => "ISE has no endpoint record for it.".into(),
             Err(e) => format!("The endpoint record could not be read over ERS ({e})."),
         };
@@ -771,7 +957,10 @@ async fn ise_failures(mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise, c: &Open
             ));
         }
         if let Some(ok) = records.iter().find(|r| r.passed) {
-            out.push(format!("  newest accepted: {} | authorization rule={} | profile={}", ok.at, ok.authorization_rule, ok.profile));
+            out.push(format!(
+                "  newest accepted: {} | authorization rule={} | profile={}",
+                ok.at, ok.authorization_rule, ok.profile
+            ));
         }
     }
     if let Ok(sets) = mnt.policy_sets().await {
@@ -779,12 +968,18 @@ async fn ise_failures(mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise, c: &Open
             out.push(format!("Network access policy sets: {}.", sets.join(", ")));
         }
     }
-    Ok(format!("ISE {} ({}), read live:\n{}", c.label, c.host, out.join("\n")))
+    Ok(format!(
+        "ISE {} ({}), read live:\n{}",
+        c.label,
+        c.host,
+        out.join("\n")
+    ))
 }
 
 async fn ise_sessions(mnt: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Result<String, String> {
     let e = |x| ise_error(&c.label, x);
-    let (sessions, by_identity) = if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty()) {
+    let (sessions, by_identity) = if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty())
+    {
         (mnt.sessions_by_mac(m).await.map_err(e)?, true)
     } else if let Some(u) = a.user.as_deref().filter(|u| !u.trim().is_empty()) {
         (mnt.sessions_by_user(u).await.map_err(e)?, true)
@@ -800,19 +995,31 @@ async fn ise_sessions(mnt: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Resul
             // connected-devices workbook does; a session asked for by
             // its MAC or user shows its own.
             let user = if by_identity { s.user.as_str() } else { "" };
-            [("user", user), ("mac", s.mac.as_str()), ("ip", s.ip.as_str()), ("network device", s.nas_ip.as_str()), ("server", s.server.as_str()), ("profile", s.profile.as_str()), ("posture", s.posture.as_str())]
-                .iter()
-                .filter(|(_, v)| !v.is_empty())
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join(" | ")
+            [
+                ("user", user),
+                ("mac", s.mac.as_str()),
+                ("ip", s.ip.as_str()),
+                ("network device", s.nas_ip.as_str()),
+                ("server", s.server.as_str()),
+                ("profile", s.profile.as_str()),
+                ("posture", s.posture.as_str()),
+            ]
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" | ")
         })
         .collect();
     Ok(format!(
         "ISE {} ({}), read live: {total} sessions{}.\n{}",
         c.label,
         c.host,
-        if by_identity { "" } else { ", user names left out" },
+        if by_identity {
+            ""
+        } else {
+            ", user names left out"
+        },
         shown.join("\n")
     ))
 }
@@ -822,22 +1029,194 @@ async fn ise_sessions(mnt: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Resul
 /// Each Diagnose command's fields, in the order its playbook's pattern
 /// reads them (`resources/diagnose/cisco_fmc.yaml`, `cisco_ise.yaml`).
 const FIELDS: &[(&str, &str, &[&str])] = &[
-    ("fmc", "devices", &["manager", "domain", "device_id", "ftd", "health", "model", "version", "deploy"]),
-    ("fmc", "alerts", &["manager", "domain", "device_id", "ftd", "module", "status", "name", "description"]),
-    ("fmc", "interfaces", &["manager", "domain", "device_id", "ftd", "iface_id", "kind", "path_seg", "port", "ifname", "enabled", "zone", "ip"]),
-    ("fmc", "deploy", &["manager", "domain", "device_id", "ftd", "up_to_date", "can_deploy", "version", "interruption", "pending"]),
-    ("fmc", "ha", &["manager", "domain", "pair_id", "pair", "primary", "secondary", "primary_status", "secondary_status"]),
-    ("fmc", "vpn", &["manager", "domain", "topology_id", "topology", "peer_a", "peer_b", "state", "message", "ike_v1", "ike_v2", "route_based"]),
-    ("fmc", "rules", &["manager", "domain", "device_id", "ftd", "policy_id", "policy", "rule_id", "index", "rule", "action", "enabled", "hits", "path_match", "decides", "src", "dst", "port"]),
-    ("fmc", "nat", &["manager", "domain", "device_id", "ftd", "policy_id", "rule_id", "kind", "sub", "nat_type", "enabled", "orig_src", "orig_dst", "trans_src", "trans_dst", "path_match"]),
-    ("fmc", "nat_path", &["manager", "domain", "device_id", "ftd", "policy_id", "src", "dst", "covered", "rules"]),
-    ("fmc", "route_path", &["manager", "domain", "device_id", "ftd", "dst", "covered", "routes"]),
-    ("ise", "auth", &["mac", "user", "passed", "reason", "category", "authz_rule", "authn_rule", "profile", "network_device", "at", "hint"]),
+    (
+        "fmc",
+        "devices",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "health",
+            "model",
+            "version",
+            "deploy",
+        ],
+    ),
+    (
+        "fmc",
+        "alerts",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "module",
+            "status",
+            "name",
+            "description",
+        ],
+    ),
+    (
+        "fmc",
+        "interfaces",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "iface_id",
+            "kind",
+            "path_seg",
+            "port",
+            "ifname",
+            "enabled",
+            "zone",
+            "ip",
+        ],
+    ),
+    (
+        "fmc",
+        "deploy",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "up_to_date",
+            "can_deploy",
+            "version",
+            "interruption",
+            "pending",
+        ],
+    ),
+    (
+        "fmc",
+        "ha",
+        &[
+            "manager",
+            "domain",
+            "pair_id",
+            "pair",
+            "primary",
+            "secondary",
+            "primary_status",
+            "secondary_status",
+        ],
+    ),
+    (
+        "fmc",
+        "vpn",
+        &[
+            "manager",
+            "domain",
+            "topology_id",
+            "topology",
+            "peer_a",
+            "peer_b",
+            "state",
+            "message",
+            "ike_v1",
+            "ike_v2",
+            "route_based",
+        ],
+    ),
+    (
+        "fmc",
+        "rules",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "policy_id",
+            "policy",
+            "rule_id",
+            "index",
+            "rule",
+            "action",
+            "enabled",
+            "hits",
+            "path_match",
+            "decides",
+            "src",
+            "dst",
+            "port",
+        ],
+    ),
+    (
+        "fmc",
+        "nat",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "policy_id",
+            "rule_id",
+            "kind",
+            "sub",
+            "nat_type",
+            "enabled",
+            "orig_src",
+            "orig_dst",
+            "trans_src",
+            "trans_dst",
+            "path_match",
+        ],
+    ),
+    (
+        "fmc",
+        "nat_path",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "policy_id",
+            "src",
+            "dst",
+            "covered",
+            "rules",
+        ],
+    ),
+    (
+        "fmc",
+        "route_path",
+        &[
+            "manager",
+            "domain",
+            "device_id",
+            "ftd",
+            "dst",
+            "covered",
+            "routes",
+        ],
+    ),
+    (
+        "ise",
+        "auth",
+        &[
+            "mac",
+            "user",
+            "passed",
+            "reason",
+            "category",
+            "authz_rule",
+            "authn_rule",
+            "profile",
+            "network_device",
+            "at",
+            "hint",
+        ],
+    ),
     ("ise", "endpoint", &["mac", "known", "group"]),
 ];
 
 fn clean(v: &str) -> String {
-    v.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    v.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// Rows as the lines a playbook's pattern reads.
@@ -933,7 +1312,9 @@ pub async fn diagnose_inputs(
         let Ok((fmc, c)) = sign_in_fmc(state, Some(id)).await else {
             continue;
         };
-        let Ok(devices) = fmc.devices().await else { continue };
+        let Ok(devices) = fmc.devices().await else {
+            continue;
+        };
         let ftds: Vec<&Value> = devices
             .iter()
             .filter(|d| {
@@ -946,10 +1327,30 @@ pub async fn diagnose_inputs(
             continue;
         }
         note_use(state, project_id, &c, "Diagnose: FMC reads");
-        let base = [("manager", fmct::Manager::word(fmc.manager)), ("domain", fmc.domain.as_str())];
-        let tag = |v: Value, d: &Value| with(v, &[base[0], base[1], ("device_id", &text(d, "id")), ("ftd", &text(d, "name"))]);
+        let base = [
+            ("manager", fmct::Manager::word(fmc.manager)),
+            ("domain", fmc.domain.as_str()),
+        ];
+        let tag = |v: Value, d: &Value| {
+            with(
+                v,
+                &[
+                    base[0],
+                    base[1],
+                    ("device_id", &text(d, "id")),
+                    ("ftd", &text(d, "name")),
+                ],
+            )
+        };
         let mut outputs = Vec::new();
-        outputs.push(output("devices", "FMC device records", Ok(ftds.iter().map(|d| rename(tag((*d).clone(), d), "id", "device_id")).collect())));
+        outputs.push(output(
+            "devices",
+            "FMC device records",
+            Ok(ftds
+                .iter()
+                .map(|d| rename(tag((*d).clone(), d), "id", "device_id"))
+                .collect()),
+        ));
         let mut alerts = Ok(Vec::new());
         let mut ifaces = Ok(Vec::new());
         for d in &ftds {
@@ -1003,7 +1404,10 @@ pub async fn diagnose_inputs(
                 .await
                 .map(|rows| {
                     rows.into_iter()
-                        .filter(|r| names.contains(&text(r, "primary")) || names.contains(&text(r, "secondary")))
+                        .filter(|r| {
+                            names.contains(&text(r, "primary"))
+                                || names.contains(&text(r, "secondary"))
+                        })
                         .map(|r| with(rename(r, "name", "pair"), &base))
                         .collect()
                 })
@@ -1016,7 +1420,9 @@ pub async fn diagnose_inputs(
                 .await
                 .map(|rows| {
                     rows.into_iter()
-                        .filter(|r| names.contains(&text(r, "peer_a")) || names.contains(&text(r, "peer_b")))
+                        .filter(|r| {
+                            names.contains(&text(r, "peer_a")) || names.contains(&text(r, "peer_b"))
+                        })
                         .map(|r| with(r, &base))
                         .collect()
                 })
@@ -1029,17 +1435,30 @@ pub async fn diagnose_inputs(
                     "1" => "icmp",
                     _ => "tcp",
                 };
-                let flow = Flow { src, dst, proto: proto.into(), port: p.port.parse().ok() };
+                let flow = Flow {
+                    src,
+                    dst,
+                    proto: proto.into(),
+                    port: p.port.parse().ok(),
+                };
                 let objects = fmc.objects().await.unwrap_or_else(|_| Objects::default());
-                let (mut rules_all, mut nat_all, mut nat_sum, mut route_sum) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                let (mut rules_all, mut nat_all, mut nat_sum, mut route_sum) =
+                    (Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 let mut failed: Option<String> = None;
                 for d in &ftds {
                     let dev = text(d, "id");
-                    let flow_fields = [("src", p.src.as_str()), ("dst", p.dst.as_str()), ("port", p.port.as_str())];
+                    let flow_fields = [
+                        ("src", p.src.as_str()),
+                        ("dst", p.dst.as_str()),
+                        ("port", p.port.as_str()),
+                    ];
                     match fmc.access_rules(&dev, &objects, Some(&flow)).await {
                         Ok(Some((_, _, mut rows))) => {
                             mark_decider(&mut rows);
-                            rules_all.extend(rows.into_iter().map(|r| with(tag(rename(r, "name", "rule"), d), &flow_fields)));
+                            rules_all
+                                .extend(rows.into_iter().map(|r| {
+                                    with(tag(rename(r, "name", "rule"), d), &flow_fields)
+                                }));
                         }
                         Ok(None) => {}
                         Err(e) => failed = Some(api_error(&c.label, e)),
@@ -1054,7 +1473,16 @@ pub async fn diagnose_inputs(
                                 "no"
                             };
                             let n = rows.len().to_string();
-                            nat_sum.push(with(tag(Value::Object(Default::default()), d), &[("policy_id", &policy_id), ("src", &p.src), ("dst", &p.dst), ("covered", covered), ("rules", &n)]));
+                            nat_sum.push(with(
+                                tag(Value::Object(Default::default()), d),
+                                &[
+                                    ("policy_id", &policy_id),
+                                    ("src", &p.src),
+                                    ("dst", &p.dst),
+                                    ("covered", covered),
+                                    ("rules", &n),
+                                ],
+                            ));
                             nat_all.extend(rows.into_iter().map(|r| tag(r, d)));
                         }
                         Ok(None) => {}
@@ -1070,7 +1498,10 @@ pub async fn diagnose_inputs(
                                 "no"
                             };
                             let n = rows.len().to_string();
-                            route_sum.push(with(tag(Value::Object(Default::default()), d), &[("dst", &p.dst), ("covered", covered), ("routes", &n)]));
+                            route_sum.push(with(
+                                tag(Value::Object(Default::default()), d),
+                                &[("dst", &p.dst), ("covered", covered), ("routes", &n)],
+                            ));
                         }
                         Err(e) => failed = Some(api_error(&c.label, e)),
                     }
@@ -1079,14 +1510,34 @@ pub async fn diagnose_inputs(
                     (Some(e), true) => Err(e.clone()),
                     _ => Ok(rows),
                 };
-                outputs.push(output("rules", "FMC access rules with hit counts", res(rules_all)));
+                outputs.push(output(
+                    "rules",
+                    "FMC access rules with hit counts",
+                    res(rules_all),
+                ));
                 outputs.push(output("nat", "FMC NAT rules", res(nat_all)));
-                outputs.push(output("nat_path", "FMC NAT rules that cover the path", res(nat_sum)));
-                outputs.push(output("route_path", "FMC static routes that cover the destination", res(route_sum)));
+                outputs.push(output(
+                    "nat_path",
+                    "FMC NAT rules that cover the path",
+                    res(nat_sum),
+                ));
+                outputs.push(output(
+                    "route_path",
+                    "FMC static routes that cover the destination",
+                    res(route_sum),
+                ));
             }
         }
         out.push(DeviceInput {
-            name: format!("{} ({})", c.label, if kind == "cdfmc" { "cloud-delivered FMC" } else { "FMC" }),
+            name: format!(
+                "{} ({})",
+                c.label,
+                if kind == "cdfmc" {
+                    "cloud-delivered FMC"
+                } else {
+                    "FMC"
+                }
+            ),
             address: c.host.clone(),
             platform: "cisco_fmc".into(),
             outputs,
@@ -1096,12 +1547,24 @@ pub async fn diagnose_inputs(
     }
     if let Some(client) = client.map(str::trim).filter(|c| !c.is_empty()) {
         for (id, _) in conns.iter().filter(|(_, k)| k == "ise") {
-            let Ok((mnt, ers, c)) = ise_clients(state, Some(id)) else { continue };
+            let Ok((mnt, ers, c)) = ise_clients(state, Some(id)) else {
+                continue;
+            };
             note_use(state, project_id, &c, "Diagnose: ISE reads");
             let args = if corelens_ise::mac_colons(client).is_some() {
-                IseArgs { ise: None, mac: Some(client.into()), user: None, hours: None }
+                IseArgs {
+                    ise: None,
+                    mac: Some(client.into()),
+                    user: None,
+                    hours: None,
+                }
             } else {
-                IseArgs { ise: None, mac: None, user: Some(client.into()), hours: None }
+                IseArgs {
+                    ise: None,
+                    mac: None,
+                    user: Some(client.into()),
+                    hours: None,
+                }
             };
             let mut outputs = Vec::new();
             match macs_for(&mnt, &args).await {
@@ -1128,13 +1591,21 @@ pub async fn diagnose_inputs(
                             }));
                         }
                     }
-                    outputs.push(output("auth", "ISE authentication status", match failed {
-                        Some(e) if auth.is_empty() => Err(e),
-                        _ => Ok(auth),
-                    }));
+                    outputs.push(output(
+                        "auth",
+                        "ISE authentication status",
+                        match failed {
+                            Some(e) if auth.is_empty() => Err(e),
+                            _ => Ok(auth),
+                        },
+                    ));
                     outputs.push(output("endpoint", "ISE endpoint record", Ok(endpoints)));
                 }
-                Err(e) => outputs.push(output("auth", "ISE authentication status", Err(ise_error(&c.label, e)))),
+                Err(e) => outputs.push(output(
+                    "auth",
+                    "ISE authentication status",
+                    Err(ise_error(&c.label, e)),
+                )),
             }
             keep_ise_pins(state, &c, &mnt, &ers);
             out.push(DeviceInput {

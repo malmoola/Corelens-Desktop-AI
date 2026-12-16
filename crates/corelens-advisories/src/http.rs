@@ -86,7 +86,10 @@ pub fn encode(s: &str) -> String {
 impl Endpoint {
     fn check(&self, raw: &str) -> io::Result<Url> {
         let url = Url::parse(raw).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "not an address this source may use")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an address this source may use",
+            )
         })?;
         if !self.hosts.contains(&url.host.as_str()) {
             return Err(io::Error::new(
@@ -160,7 +163,12 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     }))
 }
 
-async fn send(url: &Url, mut head: String, body: Option<Vec<u8>>, ep: &Endpoint) -> io::Result<Response> {
+async fn send(
+    url: &Url,
+    mut head: String,
+    body: Option<Vec<u8>>,
+    ep: &Endpoint,
+) -> io::Result<Response> {
     head.push_str("Connection: close\r\n\r\n");
     let timeout = ep.timeout;
     let stream = tokio::time::timeout(timeout, TcpStream::connect((url.host.as_str(), 443)))
@@ -239,7 +247,9 @@ fn parse(raw: &[u8]) -> io::Result<Response> {
             .map(|(_, v)| v.as_str())
     };
     let rest = &raw[split + 4..];
-    let body = if find("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    let body = if find("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         dechunk(rest)?
     } else if let Some(len) = find("content-length").and_then(|v| v.trim().parse::<usize>().ok()) {
         rest[..len.min(rest.len())].to_vec()
