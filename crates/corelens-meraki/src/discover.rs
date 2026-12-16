@@ -111,11 +111,52 @@ pub fn devices_of(
 /// A node that resolves to no device is a client or something unmanaged: real,
 /// but not a device this draws, so the link is dropped rather than drawn to a
 /// stub.
+///
+/// Each end's `discovered` block names that end's own port as LLDP and CDP
+/// reported it (`lldp.portId`, `cdp.portId`, `lldp.portDescription`). Either
+/// protocol may be present with no port, or be `null`, so each is tried in
+/// turn before an end is left without one; that is what keeps the switch's
+/// port on the switch's end when only CDP named it. An end that carries only
+/// a node reference is resolved through the topology's `nodes` list.
 pub fn links_of(topology: &Value) -> Vec<FoundLink> {
     let Some(links) = topology.get("links").and_then(|l| l.as_array()) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let nodes: Vec<&Value> = topology
+        .get("nodes")
+        .and_then(|n| n.as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let text = |v: Option<&Value>| -> Option<String> {
+        v.and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let serial_of = |end: &Value| -> Option<String> {
+        text(end.get("device").and_then(|d| d.get("serial"))).or_else(|| {
+            let id = text(end.get("node").and_then(|n| n.get("derivedId")))?;
+            nodes
+                .iter()
+                .find(|n| text(n.get("derivedId")).as_deref() == Some(id.as_str()))
+                .and_then(|n| text(n.get("device").and_then(|d| d.get("serial"))))
+        })
+    };
+    let port_of = |end: &Value| -> Option<String> {
+        let found = end.get("discovered")?;
+        let lldp = found.get("lldp");
+        let cdp = found.get("cdp");
+        text(lldp.and_then(|p| p.get("portId")))
+            .or_else(|| text(cdp.and_then(|p| p.get("portId"))))
+            .or_else(|| text(lldp.and_then(|p| p.get("portDescription"))))
+    };
+    // Two ports agree when they are the same or one of them is unknown.
+    let agree = |x: &Option<String>, y: &Option<String>| match (x, y) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    };
+
+    let mut out: Vec<FoundLink> = Vec::new();
     for link in links {
         let Some(ends) = link.get("ends").and_then(|e| e.as_array()) else {
             continue;
@@ -123,56 +164,48 @@ pub fn links_of(topology: &Value) -> Vec<FoundLink> {
         if ends.len() < 2 {
             continue;
         }
-        let serial_of = |end: &Value| -> Option<String> {
-            end.get("device")
-                .and_then(|d| d.get("serial"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        let port_of = |end: &Value| -> Option<String> {
-            end.get("discovered")
-                .and_then(|d| d.get("lldp").or_else(|| d.get("cdp")))
-                .and_then(|p| p.get("portId").or_else(|| p.get("portDescription")))
-                .and_then(|p| p.as_str())
-                .map(str::to_string)
-        };
         let (Some(a), Some(b)) = (serial_of(&ends[0]), serial_of(&ends[1])) else {
             continue;
         };
         if a == b {
             continue;
         }
+        let (a_port, b_port) = (port_of(&ends[0]), port_of(&ends[1]));
+
+        // The same cable is reported from both ends; one link is one line.
+        // The second report fills in a port the first lacked, each port
+        // staying with the device it belongs to. Two cables between the same
+        // pair, on different ports, stay two lines.
+        let same = out.iter_mut().find(|l| {
+            if l.from_serial == a && l.to_serial == b {
+                agree(&l.from_port, &a_port) && agree(&l.to_port, &b_port)
+            } else if l.from_serial == b && l.to_serial == a {
+                agree(&l.from_port, &b_port) && agree(&l.to_port, &a_port)
+            } else {
+                false
+            }
+        });
+        if let Some(seen) = same {
+            let (seen_a, seen_b) = if seen.from_serial == a {
+                (&mut seen.from_port, &mut seen.to_port)
+            } else {
+                (&mut seen.to_port, &mut seen.from_port)
+            };
+            if seen_a.is_none() {
+                *seen_a = a_port;
+            }
+            if seen_b.is_none() {
+                *seen_b = b_port;
+            }
+            continue;
+        }
         out.push(FoundLink {
             from_serial: a,
             to_serial: b,
-            from_port: port_of(&ends[0]),
-            to_port: port_of(&ends[1]),
+            from_port: a_port,
+            to_port: b_port,
         });
     }
-    // The same cable is reported from both ends; one link is one line.
-    out.sort_by(|x, y| {
-        let key = |l: &FoundLink| {
-            let (a, b) = (l.from_serial.clone(), l.to_serial.clone());
-            if a <= b {
-                (a, b)
-            } else {
-                (b, a)
-            }
-        };
-        key(x).cmp(&key(y))
-    });
-    out.dedup_by(|x, y| {
-        let key = |l: &FoundLink| {
-            let (a, b) = (l.from_serial.clone(), l.to_serial.clone());
-            if a <= b {
-                (a, b)
-            } else {
-                (b, a)
-            }
-        };
-        key(x) == key(y)
-    });
     out
 }
 

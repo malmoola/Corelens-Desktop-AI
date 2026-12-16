@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { saveExport } from '../lib/exports';
@@ -6,6 +6,7 @@ import { ipc, type MerakiCheck, type MerakiReport, type MerakiSection, type Mera
 import {
   actionItems,
   advisoryItems,
+  maskClients,
   reportFilename,
   reportSvg,
   sectionTitle,
@@ -31,10 +32,13 @@ import {
  * **The tool is not named anywhere in here.** The report is the customer's
  * document.
  */
-export function MerakiReportView({ report }: { report: MerakiReport }) {
+export function MerakiReportView({ report: read }: { report: MerakiReport }) {
   const [open, setOpen] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState('');
+  // Off by default: the customer's own copy names their clients.
+  const [masked, setMasked] = useState(false);
+  const report = useMemo(() => (masked ? maskClients(read) : read), [masked, read]);
 
   const counts = tally(report);
   const actions = actionItems(report);
@@ -58,6 +62,10 @@ export function MerakiReportView({ report }: { report: MerakiReport }) {
     <div className="cv-meraki-report">
       <div className="cv-meraki-report-head">
         <h3>Network Health Check</h3>
+        <label className="cv-check" title={t('meraki.maskClientsHelp')}>
+          <input type="checkbox" checked={masked} onChange={(e) => setMasked(e.target.checked)} />{' '}
+          {t('meraki.maskClients')}
+        </label>
         <button type="button" onClick={() => void savePdf()} disabled={saving}>
           {t('meraki.exportPdf')}
         </button>

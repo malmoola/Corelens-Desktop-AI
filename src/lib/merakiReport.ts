@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { MerakiCheck, MerakiReport, MerakiSection, MerakiStatus } from './ipc';
 
 /**
@@ -69,10 +70,51 @@ export function advisoryItems(report: MerakiReport): { check: MerakiCheck; step:
   return summaryRows(report, 'advisory');
 }
 
+/** One row per distinct step. Several items rest on the same reading (the
+ *  firmware advisory answers an item on each of the three lists), and the
+ *  same advice three times over is one thing to do, listed once. An item
+ *  graded without steps of its own is listed with its summary. */
 function summaryRows(report: MerakiReport, status: MerakiStatus): { check: MerakiCheck; step: string }[] {
-  return report.checks
-    .filter((c) => c.status === status && c.steps.length > 0)
-    .map((check) => ({ check, step: check.steps[0]! }));
+  const seen = new Set<string>();
+  const rows: { check: MerakiCheck; step: string }[] = [];
+  for (const check of report.checks) {
+    if (check.status !== status) continue;
+    const step = check.steps[0] ?? check.summary;
+    if (!step || seen.has(step)) continue;
+    seen.add(step);
+    rows.push({ check, step });
+  }
+  return rows;
+}
+
+/** The report with client names masked, for a copy shared beyond the
+ *  customer: each client in a table that names clients becomes "Client 1",
+ *  "Client 2" in the order shown, and its MAC only the last two bytes. */
+export function maskClients(report: MerakiReport): MerakiReport {
+  const maskMac = (mac: string) => {
+    const parts = mac.split(/[:-]/).filter(Boolean);
+    return parts.length >= 2 ? `…:${parts.slice(-2).join(':')}` : mac;
+  };
+  return {
+    ...report,
+    checks: report.checks.map((check) => ({
+      ...check,
+      details: check.details.map((detail) => {
+        const cols = detail.client;
+        if (!cols) return detail;
+        return {
+          ...detail,
+          rows: detail.rows.map((row, i) =>
+            row.map((cell, c) => {
+              if (c === cols.name) return t('meraki.maskedClient', { n: i + 1 });
+              if (c === cols.mac) return maskMac(cell);
+              return cell;
+            }),
+          ),
+        };
+      }),
+    })),
+  };
 }
 
 /** What the saved PDF is called: the customer, the network and the day, so a
