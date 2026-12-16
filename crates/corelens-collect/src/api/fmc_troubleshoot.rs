@@ -280,6 +280,31 @@ impl Fmc {
         Ok(fmc)
     }
 
+    /// The FMC's software version and the names of its domains: what a
+    /// connection test shows. The version is read from the first item of
+    /// the answer, or from the answer itself where it has no items.
+    pub async fn about(&self) -> Result<(Option<String>, Vec<String>), ApiError> {
+        let v = self
+            .get(&self.url("/api/fmc_platform/v1/info/serverversion"))
+            .await?;
+        let first = v.pointer("/items/0").unwrap_or(&v);
+        let version = Some(s(first, "serverVersion")).filter(|x| !x.is_empty());
+        let d = self
+            .get(&self.url("/api/fmc_platform/v1/info/domain"))
+            .await?;
+        let domains = d
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|x| s(x, "name"))
+                    .filter(|n| !n.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((version, domains))
+    }
+
     /// The certificate fingerprint seen on this connection.
     pub fn seen(&self) -> Option<String> {
         self.pin.as_ref().and_then(|p| p.seen())

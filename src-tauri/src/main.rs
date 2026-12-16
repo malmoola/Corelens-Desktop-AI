@@ -845,6 +845,7 @@ fn main() {
             managers::manager_connection_save,
             managers::manager_connection_delete,
             managers::manager_connection_forget_pin,
+            managers::manager_connection_test,
             meraki::meraki_backup,
             meraki::meraki_health_check,
             meraki::meraki_discover,

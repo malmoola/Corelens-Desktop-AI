@@ -7,7 +7,11 @@
 //! vault's key in its own table and opened only while the vault is
 //! unlocked; the page never receives it. Each connection keeps the
 //! certificate fingerprint it was first shown (and, for ISE, the ERS
-//! port's), and a different certificate later stops the login being sent.
+//! port's), and a different certificate later stops the login being sent:
+//! the reads and Diagnose refuse and never keep the new one. Test
+//! connection in Settings ([`manager_connection_test`]) shows a new or
+//! changed certificate and sends the login only after the person trusts
+//! the fingerprint shown, which is then kept.
 //!
 //! Every read is a GET. The assistant's tools here go through the same
 //! gate, redaction, audit record and ledger as every other tool; Diagnose
@@ -18,7 +22,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use corelens_collect::api::fmc_troubleshoot::{self as fmct, Flow, Fmc, Objects};
-use corelens_collect::api::{ApiError, PinPolicy};
+use corelens_collect::api::{conntest, ApiError, PinPolicy};
 use corelens_diagnose::model::{DeviceInput, Output};
 use corelens_discover::vault::{self, SealedSecret};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -392,7 +396,7 @@ fn remember_pin(state: &AppState, id: &str, column: &str, fingerprint: &str) {
 
 fn api_error(label: &str, e: ApiError) -> String {
     match e {
-        ApiError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent. If the change is expected, the engineer forgets the old certificate in Settings > FMC and ISE."),
+        ApiError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
         ApiError::Auth(why) => format!("{label} refused the login or token ({why})."),
         other => format!("{label}: {other}"),
     }
@@ -406,23 +410,33 @@ pub async fn sign_in_fmc(state: &AppState, name: Option<&str>) -> Result<(Fmc, O
 
 /// Signs in to an FMC connection already opened.
 async fn sign_in_opened(state: &AppState, c: Opened) -> Result<(Fmc, Opened), String> {
+    match sign_in_raw(state, &c).await {
+        Ok(fmc) => Ok((fmc, c)),
+        Err(e) => Err(api_error(&c.label, e)),
+    }
+}
+
+/// The sign-in itself. A certificate other than the one kept fails the
+/// handshake before the login is sent, and is never kept in its place:
+/// only Test connection, with the person's acceptance, replaces it. The
+/// first certificate seen is kept where none was.
+async fn sign_in_raw(state: &AppState, c: &Opened) -> Result<Fmc, ApiError> {
     let policy = c
         .pin
         .clone()
         .map(PinPolicy::Pinned)
         .unwrap_or(PinPolicy::TrustOnFirstUse);
-    let signed = if c.kind == "cdfmc" {
+    let fmc = if c.kind == "cdfmc" {
         Fmc::cloud(&c.host, &c.secret, policy).await
     } else {
         Fmc::on_prem(&c.host, &c.username, &c.secret, policy).await
-    };
-    let fmc = signed.map_err(|e| api_error(&c.label, e))?;
+    }?;
     if c.pin.is_none() {
         if let Some(fp) = fmc.seen() {
             remember_pin(state, &c.id, "pin", &fp);
         }
     }
-    Ok((fmc, c))
+    Ok(fmc)
 }
 
 fn ise_pin(p: &Option<String>) -> corelens_ise::Pin {
@@ -470,7 +484,7 @@ fn keep_ise_pins(state: &AppState, c: &Opened, mnt: &corelens_ise::Ise, ers: &co
 
 fn ise_error(label: &str, e: corelens_ise::IseError) -> String {
     match e {
-        corelens_ise::IseError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent. If the change is expected, the engineer forgets the old certificate in Settings > FMC and ISE."),
+        corelens_ise::IseError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
         other => format!("{label}: {other}"),
     }
 }
@@ -1322,10 +1336,45 @@ pub async fn diagnose_inputs(
         let Ok(opened) = open(state, &["fmc", "cdfmc"], Some(id)) else {
             continue;
         };
-        note_use(state, project_id, &opened, "Diagnose: FMC reads");
-        let Ok((fmc, c)) = sign_in_opened(state, opened).await else {
-            continue;
+        note_use(
+            state,
+            Some(project_id),
+            &opened,
+            "Diagnose: FMC reads",
+            "Diagnose",
+        );
+        let fmc = match sign_in_raw(state, &opened).await {
+            Ok(f) => f,
+            // A changed certificate is said in the run rather than passed
+            // over: whether this FMC manages the run's devices cannot be
+            // known without signing in, and only the person can decide to
+            // trust the new certificate.
+            Err(e @ ApiError::PinMismatch { .. }) => {
+                out.push(DeviceInput {
+                    name: format!(
+                        "{} ({})",
+                        opened.label,
+                        if opened.kind == "cdfmc" {
+                            "cloud-delivered FMC"
+                        } else {
+                            "FMC"
+                        }
+                    ),
+                    address: opened.host.clone(),
+                    platform: "cisco_fmc".into(),
+                    outputs: vec![output(
+                        "devices",
+                        "FMC devices",
+                        Err(api_error(&opened.label, e)),
+                    )],
+                    class: "firewall".into(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            Err(_) => continue,
         };
+        let c = opened;
         let Ok(devices) = fmc.devices().await else {
             continue;
         };
@@ -1584,7 +1633,13 @@ pub async fn diagnose_inputs(
             let Ok((mnt, ers, c)) = ise_clients(state, Some(id)) else {
                 continue;
             };
-            note_use(state, project_id, &c, "Diagnose: ISE reads");
+            note_use(
+                state,
+                Some(project_id),
+                &c,
+                "Diagnose: ISE reads",
+                "Diagnose",
+            );
             let args = if corelens_ise::mac_colons(client).is_some() {
                 IseArgs {
                     ise: None,
@@ -1654,16 +1709,218 @@ pub async fn diagnose_inputs(
     out
 }
 
-/// Records in the ledger that a connection's login was used, and for what.
-fn note_use(state: &AppState, project_id: &str, c: &Opened, purpose: &str) {
+/// Records in the ledger that a connection's login was used, and for what:
+/// in a project's chain, or in the application's where no project asked.
+fn note_use(state: &AppState, project_id: Option<&str>, c: &Opened, purpose: &str, actor: &str) {
     crate::mcp::ledger::note_logged(
         state,
         &crate::mcp::redact::Secrets::default(),
-        Some(project_id),
+        project_id,
         crate::device_ledger::CREDENTIAL_USED,
-        "Diagnose",
+        actor,
         serde_json::json!({ "connection": c.label, "kind": c.kind, "host": c.host, "purpose": purpose }),
     );
+}
+
+// ----------------------------------------------------- connection test
+
+/// What a connection test found, and when. It never holds the login.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTest {
+    pub id: String,
+    #[serde(flatten)]
+    pub report: conntest::TestReport,
+    pub tested_ms: i64,
+    /// Whether a certificate is kept for the connection after the test.
+    pub pinned: bool,
+}
+
+/// Tests one saved connection from Settings: reaches it, shows its
+/// certificate, and signs in once, only with a certificate that is kept or
+/// that the person has just accepted (`trust`, the fingerprint shown to
+/// them). Settings are never refused by the licence, and this test, like
+/// the vault and the other settings, reaches nothing the person did not
+/// press for.
+#[tauri::command(async)]
+pub async fn manager_connection_test(
+    state: State<'_, AppState>,
+    id: String,
+    trust: Option<String>,
+) -> CmdResult<ConnectionTest> {
+    test_connection(state.inner(), &id, trust.as_deref()).await
+}
+
+/// A fingerprint as the page may send it: 64 hexadecimal digits.
+fn fingerprint_ok(f: &str) -> bool {
+    f.len() == 64 && f.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub(crate) async fn test_connection(
+    state: &AppState,
+    id: &str,
+    trust: Option<&str>,
+) -> CmdResult<ConnectionTest> {
+    let trust = match trust.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if fingerprint_ok(t) => Some(t.to_ascii_lowercase()),
+        Some(_) => return Err("That is not a certificate fingerprint.".into()),
+        None => None,
+    };
+    let known = {
+        let conn = state.db.lock().map_err(db_err)?;
+        rows(&conn).map_err(db_err)?.iter().any(|r| r.id == id)
+    };
+    if !known {
+        return Err("No such FMC or ISE connection is saved.".into());
+    }
+    let c = open(state, &KINDS, Some(id))?;
+    let gate = conntest::gate(
+        &c.host,
+        c.pin.as_deref(),
+        trust.as_deref(),
+        conntest::REACH_TIMEOUT,
+    )
+    .await;
+    let (report, pin) = match gate {
+        conntest::Gate::Stop(report) => return Ok(finished(state, &c, report)),
+        conntest::Gate::Go { report, pin } => (report, pin),
+    };
+    if report.certificate_state.as_deref() == Some("trusted") {
+        keep_trusted(state, &c, &pin);
+    }
+    // Recorded before the login is sent, as every other use is.
+    note_use(state, None, &c, "Settings: test connection", "Settings");
+    let report = if c.kind == "ise" {
+        ise_after_gate(report, &c, &pin).await
+    } else {
+        conntest::fmc_after_gate(
+            report,
+            &c.host,
+            c.kind == "cdfmc",
+            &c.username,
+            &c.secret,
+            &pin,
+        )
+        .await
+    };
+    Ok(finished(state, &c, report))
+}
+
+/// The report as the page is given it, with the secret taken out of any
+/// sentence a server's answer may have put it in.
+fn finished(state: &AppState, c: &Opened, mut r: conntest::TestReport) -> ConnectionTest {
+    let secret: &str = &c.secret;
+    let clean = |t: &mut String| {
+        if !secret.is_empty() && t.contains(secret) {
+            *t = t.replace(secret, "[hidden]");
+        }
+    };
+    for t in [
+        r.reach_message.as_mut(),
+        r.sign_in_message.as_mut(),
+        r.version.as_mut(),
+        r.node.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        clean(t);
+    }
+    r.notes.iter_mut().for_each(clean);
+    r.domains.iter_mut().for_each(clean);
+    let pinned = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT pin IS NOT NULL FROM manager_connections WHERE id = ?1",
+                params![c.id],
+                |row| row.get::<_, bool>(0),
+            )
+            .ok()
+        })
+        .unwrap_or(false);
+    ConnectionTest {
+        id: c.id.clone(),
+        report: r,
+        tested_ms: now_ms(),
+        pinned,
+    }
+}
+
+/// Keeps the certificate the person accepted in place of the one kept. An
+/// ISE node that showed the same certificate on its ERS port keeps the new
+/// one there too; a different one there is left as it was.
+fn keep_trusted(state: &AppState, c: &Opened, fingerprint: &str) {
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            "UPDATE manager_connections SET pin = ?2 WHERE id = ?1",
+            params![c.id, fingerprint],
+        );
+        if c.kind == "ise" && c.pin.is_some() && c.pin == c.pin_ers {
+            let _ = conn.execute(
+                "UPDATE manager_connections SET pin_ers = ?2 WHERE id = ?1",
+                params![c.id, fingerprint],
+            );
+        }
+    }
+}
+
+/// The second step for ISE: one read of the node's Version, pinned.
+async fn ise_after_gate(
+    mut report: conntest::TestReport,
+    c: &Opened,
+    pin: &str,
+) -> conntest::TestReport {
+    let (host, port) = conntest::split_authority(&c.host);
+    let ise = match corelens_ise::Ise::new(
+        &host,
+        Some(port),
+        &c.username,
+        &c.secret,
+        corelens_ise::Pin::Known(pin.to_string()),
+    ) {
+        Ok(i) => i,
+        Err(e) => {
+            report.sign_in_message = Some(format!("The login was not sent: {e}."));
+            return report;
+        }
+    };
+    match ise.version().await {
+        Ok(v) => {
+            report.signed_in = Some(true);
+            report.sign_in_message = Some("ISE accepted the login.".into());
+            report.version = Some(v.version.clone()).filter(|x| !x.is_empty());
+            report.node = Some(format!(
+                "{} answers as {}.",
+                if v.product.is_empty() {
+                    "ISE"
+                } else {
+                    v.product.as_str()
+                },
+                v.role()
+            ));
+        }
+        Err(corelens_ise::IseError::Auth(why)) => {
+            report.signed_in = Some(false);
+            report.sign_in_message = Some(if why.contains("403") {
+                format!("ISE refused this user ({why}): the Monitoring REST API needs an administrator in Super Admin, System Admin or MnT Admin. It was sent once and not again.")
+            } else {
+                format!("ISE refused the login ({why}): the user name or password is not accepted, or the account is from an external identity store, which the Monitoring REST API does not take. It was sent once and not again, so this test cannot lock the account out.")
+            });
+        }
+        Err(corelens_ise::IseError::PinMismatch { was, now }) => {
+            report.sign_in_message = Some(format!("The certificate changed between the check and the sign-in (it was {was}, it is now {now}), so the login was not sent."));
+        }
+        Err(corelens_ise::IseError::Status(code, _)) => {
+            report.sign_in_message = Some(format!("ISE answered the Version call with HTTP {code}: this may not be the node with the Monitoring persona."));
+        }
+        Err(e) => {
+            report.sign_in_message = Some(format!("The Version call did not complete: {e}."));
+        }
+    }
+    report
 }
 
 #[cfg(test)]
@@ -1777,5 +2034,336 @@ mod tests {
         .unwrap();
         run(diagnose_inputs(&state, "p1", &[], None, client, false));
         assert_eq!(uses(&state).len(), 2);
+    }
+
+    // ------------------------------------------------- connection test
+
+    /// HTTP Basic for `reader` and the fixture's obviously fake password.
+    const BASIC: &str = "Basic cmVhZGVyOm5vdC1hLXJlYWwtcGFzc3dvcmQ=";
+    const TOKEN: &str = "fake-token-not-a-secret";
+    const DOMAIN: &str = "0000aaaa-1111-2222-3333-444455556666";
+
+    /// A manager on a local port over TLS, with a throwaway certificate
+    /// made here: an FMC's token request, version and domains, and an ISE
+    /// node's Version. Every request's path is recorded.
+    struct Fake {
+        host: String,
+        fingerprint: String,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn answer(path: &str, auth: &str, token: &str) -> (u16, String, String) {
+        match path {
+            "/api/fmc_platform/v1/auth/generatetoken" if auth == BASIC => (
+                204,
+                format!("X-auth-access-token: {TOKEN}\r\nDOMAIN_UUID: {DOMAIN}\r\n"),
+                String::new(),
+            ),
+            "/admin/API/mnt/Version" if auth == BASIC => (
+                200,
+                String::new(),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><product name=\"Cisco Identity Services Engine\"><version>3.2.0.542</version><type_of_node>1</type_of_node></product>".into(),
+            ),
+            _ if token != TOKEN => (401, String::new(), String::new()),
+            "/api/fmc_platform/v1/info/serverversion" => (
+                200,
+                String::new(),
+                r#"{"items":[{"serverVersion":"7.7.0 (build 91)","type":"ServerVersion"}]}"#.into(),
+            ),
+            "/api/fmc_platform/v1/info/domain" => (
+                200,
+                String::new(),
+                format!(r#"{{"items":[{{"uuid":"{DOMAIN}","name":"Global","type":"Domain"}}]}}"#),
+            ),
+            _ => (404, String::new(), String::new()),
+        }
+    }
+
+    fn fake() -> Fake {
+        use std::io::{Read, Write};
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["manager-test.invalid".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let fingerprint = corelens_collect::api::CertPin::fingerprint(cert.der());
+        let der = rustls_pki_types::CertificateDer::from(cert.der().to_vec());
+        let key = rustls_pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![der], key)
+                .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for tcp in listener.incoming().flatten() {
+                let config = Arc::clone(&config);
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    let conn = rustls::ServerConnection::new(config).unwrap();
+                    let mut tls = rustls::StreamOwned::new(conn, tcp);
+                    let mut buf = Vec::new();
+                    loop {
+                        let mut chunk = [0u8; 4096];
+                        let n = match tls.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&chunk[..n]);
+                        while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                            buf.drain(..end + 4);
+                            let path = head
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .unwrap_or("")
+                                .to_string();
+                            let header = |name: &str| {
+                                head.lines()
+                                    .filter_map(|l| l.split_once(':'))
+                                    .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                                    .map(|(_, v)| v.trim().to_string())
+                                    .unwrap_or_default()
+                            };
+                            log.lock().unwrap().push(path.clone());
+                            let (status, extra, body) = answer(
+                                &path,
+                                &header("authorization"),
+                                &header("x-auth-access-token"),
+                            );
+                            let out = format!(
+                                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+                                body.len()
+                            );
+                            if tls.write_all(out.as_bytes()).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        Fake {
+            host,
+            fingerprint,
+            asked,
+        }
+    }
+
+    /// The saved connection `m1` pointed at `host`, with `pin` kept.
+    fn point_at(state: &AppState, host: &str, pin: Option<&str>) {
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE manager_connections SET host = ?1, pin = ?2, pin_ers = ?2 WHERE id = 'm1'",
+                params![host, pin],
+            )
+            .unwrap();
+    }
+
+    fn kept_pin(state: &AppState) -> Option<String> {
+        state
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT pin FROM manager_connections WHERE id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The uses of a login the application's own chain records.
+    fn app_uses(state: &AppState) -> Vec<Value> {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::ledger::records(&conn, crate::mcp::ledger::APP_CHAIN)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, kind, _, _)| kind == crate::device_ledger::CREDENTIAL_USED)
+            .map(|(_, _, _, body)| body)
+            .collect()
+    }
+
+    /// A certificate not seen before is shown and the login waits; once the
+    /// person trusts that fingerprint it is kept, the use of the login is
+    /// recorded, and one sign-in says the FMC's version.
+    #[test]
+    fn a_test_signs_in_only_after_the_certificate_is_trusted_and_records_the_login() {
+        let state = state("fmc");
+        let server = fake();
+        point_at(&state, &server.host, None);
+        let t = run(test_connection(&state, "m1", None)).unwrap();
+        assert!(
+            t.report.needs_trust && t.report.signed_in.is_none(),
+            "{t:?}"
+        );
+        assert_eq!(t.report.certificate_state.as_deref(), Some("new"));
+        assert_eq!(
+            t.report.certificate.as_ref().unwrap().fingerprint,
+            server.fingerprint
+        );
+        assert!(server.asked.lock().unwrap().is_empty(), "nothing was sent");
+        assert!(app_uses(&state).is_empty(), "no login used");
+        assert_eq!(kept_pin(&state), None);
+        assert!(!t.pinned);
+
+        let t = run(test_connection(&state, "m1", Some(&server.fingerprint))).unwrap();
+        assert_eq!(t.report.signed_in, Some(true), "{t:?}");
+        assert_eq!(t.report.certificate_state.as_deref(), Some("trusted"));
+        assert_eq!(t.report.version.as_deref(), Some("7.7.0 (build 91)"));
+        assert_eq!(t.report.domains, ["Global"]);
+        assert!(t.pinned && t.tested_ms > 0);
+        assert_eq!(
+            kept_pin(&state).as_deref(),
+            Some(server.fingerprint.as_str())
+        );
+        let used = app_uses(&state);
+        assert_eq!(used.len(), 1, "{used:?}");
+        assert_eq!(used[0]["purpose"], "Settings: test connection");
+        assert_eq!(
+            server
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p.ends_with("/generatetoken"))
+                .count(),
+            1
+        );
+        let page = serde_json::to_string(&t).unwrap();
+        assert!(
+            !page.contains("not-a-real-password") && !page.contains(TOKEN),
+            "{page}"
+        );
+        assert!(
+            page.contains("\"signedIn\":true") && page.contains("\"testedMs\""),
+            "{page}"
+        );
+
+        // Kept now: the next test signs in without asking again.
+        let t = run(test_connection(&state, "m1", None)).unwrap();
+        assert_eq!(t.report.certificate_state.as_deref(), Some("kept"));
+        assert_eq!(t.report.signed_in, Some(true));
+        // Something other than a fingerprint is refused before anything.
+        assert!(run(test_connection(&state, "m1", Some("yes"))).is_err());
+        assert!(run(test_connection(&state, "nope", None)).is_err());
+    }
+
+    /// A certificate other than the one kept: the assistant's reads and
+    /// Diagnose refuse and say to use Test connection, keeping the old
+    /// fingerprint; the test shows both and sends nothing until trusted.
+    #[test]
+    fn a_changed_certificate_is_refused_by_reads_and_diagnose_until_trusted_in_the_test() {
+        let state = state("fmc");
+        let server = fake();
+        let was = "ab".repeat(32);
+        point_at(&state, &server.host, Some(&was));
+        let Err(said) = run(sign_in_fmc(&state, None)) else {
+            panic!("a read signed in through a changed certificate");
+        };
+        assert!(
+            said.contains("certificate changed") && said.contains("Test connection"),
+            "{said}"
+        );
+        assert_eq!(
+            kept_pin(&state).as_deref(),
+            Some(was.as_str()),
+            "not re-pinned"
+        );
+
+        let targets = vec![("edge-fw".to_string(), "192.0.2.1".to_string())];
+        let out = run(diagnose_inputs(&state, "p1", &targets, None, None, false));
+        let errors: Vec<String> = out
+            .iter()
+            .flat_map(|d| d.outputs.iter())
+            .filter_map(|o| o.error.clone())
+            .collect();
+        assert!(
+            errors.iter().any(|e| e.contains("Test connection")),
+            "Diagnose says why it did not read the FMC: {errors:?}"
+        );
+        assert_eq!(kept_pin(&state).as_deref(), Some(was.as_str()));
+        assert!(server.asked.lock().unwrap().is_empty(), "no login was sent");
+
+        let t = run(test_connection(&state, "m1", None)).unwrap();
+        assert_eq!(t.report.certificate_state.as_deref(), Some("changed"));
+        assert_eq!(t.report.kept_fingerprint.as_deref(), Some(was.as_str()));
+        assert_eq!(
+            t.report.certificate.as_ref().unwrap().fingerprint,
+            server.fingerprint
+        );
+        assert!(t.report.needs_trust && t.report.signed_in.is_none());
+        assert!(server.asked.lock().unwrap().is_empty());
+
+        let t = run(test_connection(&state, "m1", Some(&server.fingerprint))).unwrap();
+        assert_eq!(t.report.signed_in, Some(true), "{t:?}");
+        assert_eq!(
+            kept_pin(&state).as_deref(),
+            Some(server.fingerprint.as_str())
+        );
+        assert!(
+            run(sign_in_fmc(&state, None)).is_ok(),
+            "reads go on with the new one"
+        );
+    }
+
+    /// ISE: one read of the node's Version, and a refused login sent once.
+    #[test]
+    fn an_ise_test_reads_the_node_s_version_and_a_refusal_is_sent_once() {
+        let state = state("ise");
+        let server = fake();
+        point_at(&state, &server.host, Some(&server.fingerprint));
+        let t = run(test_connection(&state, "m1", None)).unwrap();
+        assert_eq!(t.report.signed_in, Some(true), "{t:?}");
+        assert_eq!(t.report.version.as_deref(), Some("3.2.0.542"));
+        assert!(
+            t.report
+                .node
+                .as_deref()
+                .is_some_and(|n| n.contains("the active Monitoring node")),
+            "{t:?}"
+        );
+        assert_eq!(
+            *server.asked.lock().unwrap(),
+            ["/admin/API/mnt/Version".to_string()]
+        );
+        assert_eq!(app_uses(&state).len(), 1);
+
+        let sealed = vault::seal(
+            state.vault_key.lock().unwrap().as_ref().unwrap(),
+            "wrong-fake-password",
+        )
+        .unwrap();
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE manager_connections SET nonce = ?1, cipher = ?2 WHERE id = 'm1'",
+                params![sealed.nonce, sealed.ciphertext],
+            )
+            .unwrap();
+        server.asked.lock().unwrap().clear();
+        let t = run(test_connection(&state, "m1", None)).unwrap();
+        assert_eq!(t.report.signed_in, Some(false), "{t:?}");
+        assert!(
+            t.report
+                .sign_in_message
+                .as_deref()
+                .is_some_and(|m| m.contains("refused the login") && m.contains("once")),
+            "{t:?}"
+        );
+        assert_eq!(server.asked.lock().unwrap().len(), 1, "sent once");
     }
 }

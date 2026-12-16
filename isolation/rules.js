@@ -184,6 +184,7 @@
     manager_connection_save: ["id", "kind", "label", "host", "username", "secret"],
     manager_connection_delete: ["id"],
     manager_connection_forget_pin: ["id"],
+    manager_connection_test: ["id", "trust"],
     list_sessions: ["projectId"],
     list_stencil_packs: [],
     load_project: ["id"],

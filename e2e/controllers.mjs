@@ -13,7 +13,9 @@
 // for one device, from the inspector and the device's menu, and for every
 // device from the Inventory, the approval showing exactly what each host
 // is sent before anything is; Settings > Known advisories and Settings >
-// FMC and ISE, with no key or password ever given back to the page; and
+// FMC and ISE, with no key or password ever given back to the page, and
+// its Test connection: the certificate shown, the login sent only once it
+// is trusted, a changed one warned of, a refused sign-in said plainly; and
 // the Diagnose form's client, online advisories and Meraki networks.
 // Invented names, fake serials and documentation-range addresses only.
 import { chromium, settle, openSettingsSection } from "./harness.mjs";
@@ -160,7 +162,22 @@ await page.addInitScript(({ p, clip }) => {
           return Promise.resolve(id);
         }
         case "manager_connection_delete": S.managers = S.managers.filter((m) => m.id !== args.id); return Promise.resolve();
-        case "manager_connection_forget_pin": S.managers = S.managers.map((m) => (m.id === args.id ? { ...m, pinned: false } : m)); return Promise.resolve();
+        case "manager_connection_forget_pin": S.managers = S.managers.map((m) => (m.id === args.id ? { ...m, pinned: false, fp: undefined } : m)); return Promise.resolve();
+        // Plays Rust's connection test: the certificate the server presents
+        // is S.cert; the login is sent only with a kept or trusted one.
+        case "manager_connection_test": {
+          const m = S.managers.find((x) => x.id === args.id);
+          if (!m) return Promise.reject("No such FMC or ISE connection is saved.");
+          const base = { id: m.id, reachable: true, failedAt: null, reachMessage: null, keptFingerprint: m.fp ?? null, needsTrust: false, signedIn: null, signInMessage: null, version: null, domains: [], node: null, notes: [], testedMs: Date.now() };
+          if (S.unreachable) return Promise.resolve({ ...base, reachable: false, failedAt: "tcp", reachMessage: `${m.host} refused the connection on port 443: nothing listens there, or a firewall turns it away.`, certificate: null, certificateState: null, pinned: !!m.pinned });
+          const certificate = { fingerprint: S.cert, subject: "CN=fmc.example.net, O=Example Lab", issuer: "CN=fmc.example.net, O=Example Lab", validFrom: "2026-01-01 00:00 UTC", validUntil: "2028-01-01 00:00 UTC", expired: false };
+          let state = m.fp === S.cert ? "kept" : null;
+          if (!state && args.trust === S.cert) { state = "trusted"; m.fp = S.cert; m.pinned = true; }
+          if (!state) return Promise.resolve({ ...base, certificate, certificateState: m.fp ? "changed" : "new", needsTrust: true, pinned: !!m.pinned });
+          S.signIns = (S.signIns ?? 0) + 1;
+          if (S.refuse) return Promise.resolve({ ...base, certificate, certificateState: state, signedIn: false, signInMessage: "The FMC refused the login (HTTP 401): the user name, password or token is not accepted. It was sent once and not again, so this test cannot lock the account out.", pinned: true });
+          return Promise.resolve({ ...base, certificate, certificateState: state, signedIn: true, signInMessage: "The FMC accepted the login.", version: "7.7.0 (build 91)", domains: ["Global", "Global/Lab"], pinned: true });
+        }
         // Diagnose
         case "meraki_scope": return Promise.resolve(S.scope);
         case "meraki_scope_networks": return Promise.resolve(S.nets);
@@ -230,6 +247,61 @@ await settle(page);
 {
   const a = await last("manager_connection_save");
   check("a change without a new password sends none", a?.id && a.secret === null && a.label === "Example FMC primary", JSON.stringify(a));
+}
+// Test connection: the certificate is shown and the login waits until it is trusted.
+const FP1 = "1a".repeat(32);
+const FP2 = "2b".repeat(32);
+await stub((fp) => { window.__stub.cert = fp; }, FP1);
+{
+  const row = managers.locator('[data-region="managers-list"] tbody tr').first();
+  const testBtn = row.locator('[data-action="managers-test"]');
+  check("each connection offers Test connection, saying the login waits for a trusted certificate",
+    (await testBtn.count()) === 1 && /only with a certificate that is kept or that you trust/.test((await testBtn.getAttribute("title")) ?? ""));
+  await testBtn.click();
+  await settle(page);
+  const id = await stub(() => window.__stub.managers[0].id);
+  const a = await last("manager_connection_test");
+  check("Test connection asks Rust to test that connection, trusting nothing", a?.id === id && a.trust === null, JSON.stringify(a));
+  const result = managers.locator(`[data-region="managers-test-result"][data-id="${id}"]`);
+  const text = await result.innerText().catch(() => "");
+  check("the result is shown under the connection with the time of the test", (await result.count()) === 1 && /Tested /.test(text) && /Reachable\./.test(text), text);
+  check("it shows the certificate: subject, issuer, valid until and SHA-256 fingerprint",
+    /Subject: CN=fmc\.example\.net/.test(text) && /Issuer: CN=fmc\.example\.net/.test(text) && /Valid until: 2028-01-01/.test(text) && text.includes(`SHA-256 fingerprint: ${FP1}`), text);
+  const trust = result.locator('[data-action="managers-trust"]');
+  check("a certificate not kept yet waits for Trust this certificate, nothing sent with the login",
+    (await trust.count()) === 1 && /No certificate is kept for this connection yet/.test(text) && /Nothing has been sent with the login/.test(text) && !/Sign-in/.test(text) && (await stub(() => window.__stub.signIns ?? 0)) === 0, text);
+  await trust.click();
+  await settle(page);
+  const b = await last("manager_connection_test");
+  check("Trust this certificate tests again, trusting the fingerprint shown", b?.id === id && b.trust === FP1, JSON.stringify(b));
+  const after = await result.innerText().catch(() => "");
+  check("then the certificate is kept and the sign-in is accepted, with the FMC's version and domains",
+    /trusted and kept/.test(after) && /Sign-in accepted\./.test(after) && /Version: 7\.7\.0 \(build 91\)/.test(after) && /Domains: Global, Global\/Lab/.test(after) && (await result.locator('[data-action="managers-trust"]').count()) === 0, after);
+  check("and the list says the certificate is kept", /Kept/.test(await row.innerText()));
+  // The server shows another certificate: both fingerprints and a warning.
+  await stub((fp) => { window.__stub.cert = fp; }, FP2);
+  const signIns = await stub(() => window.__stub.signIns);
+  await testBtn.click();
+  await settle(page);
+  const changed = await result.innerText().catch(() => "");
+  check("a changed certificate shows both fingerprints and a warning",
+    changed.includes(`Kept: ${FP1}`) && changed.includes(`Presented now: ${FP2}`) && /Warning: this is not the certificate kept/.test(changed) && (await result.locator('[data-hint="managers-test-trust"][role="alert"]').count()) === 1, changed);
+  check("and nothing is sent with the login until it is trusted", (await stub(() => window.__stub.signIns)) === signIns && (await result.locator('[data-action="managers-trust"]').count()) === 1);
+  // Trusted, and the login refused: said plainly, sent once.
+  await stub(() => { window.__stub.refuse = true; });
+  await result.locator('[data-action="managers-trust"]').click();
+  await settle(page);
+  const refused = await result.innerText().catch(() => "");
+  check("a refused sign-in is said plainly, and the login was sent once",
+    /Sign-in refused: The FMC refused the login \(HTTP 401\)/.test(refused) && /sent once and not again/.test(refused) && (await stub(() => window.__stub.signIns)) === signIns + 1 && (await last("manager_connection_test"))?.trust === FP2, refused);
+  check("the password is nowhere in the page after testing", !(await pageText()).includes(PASSWORD) && !(await inputValues()).includes(PASSWORD));
+  // Unreachable: where it failed, in plain words.
+  await stub(() => { window.__stub.unreachable = true; window.__stub.refuse = false; });
+  await testBtn.click();
+  await settle(page);
+  const down = await result.innerText().catch(() => "");
+  check("an unreachable host says where it failed", /Not reachable at the connection \(TCP\): fmc\.example\.net refused the connection on port 443/.test(down), down);
+  await stub(() => { window.__stub.unreachable = false; });
 }
 // The certificate the first connection saw is kept; Forget certificate lets the next one be kept.
 await stub(() => { window.__stub.managers = window.__stub.managers.map((m) => ({ ...m, pinned: true })); });

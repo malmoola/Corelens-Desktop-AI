@@ -1082,6 +1082,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/forward.rs", include_str!("../mcp/forward.rs")),
         ("incident.rs", include_str!("../incident.rs")),
         ("migrate.rs", include_str!("../migrate.rs")),
+        ("managers.rs", include_str!("../managers.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -1227,6 +1228,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub fn audit_records("),
         ("mcp/mod.rs", "pub fn audit_records_csv("),
         ("vault_commands.rs", "pub fn export_credential_use("),
+        // A manager connection tested from Settings: one sign-in the
+        // person pressed for, like the other settings never refused.
+        ("managers.rs", "pub async fn manager_connection_test("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_save("),
         // The crash report offered at a start and the problem report read

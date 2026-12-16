@@ -2977,6 +2977,38 @@ export type ManagerConnection = {
   pinned: boolean;
 };
 
+/** The certificate a manager presented to a connection test. */
+export type ManagerCertificate = {
+  fingerprint: string;
+  subject: string;
+  issuer: string;
+  validFrom: string;
+  validUntil: string;
+  expired: boolean;
+};
+
+/** What a connection test found. Never the login. */
+export type ManagerConnectionTest = {
+  id: string;
+  reachable: boolean;
+  failedAt: 'dns' | 'tcp' | 'tls' | null;
+  reachMessage: string | null;
+  certificate: ManagerCertificate | null;
+  certificateState: 'kept' | 'trusted' | 'new' | 'changed' | null;
+  keptFingerprint: string | null;
+  /** The login waits until the certificate shown is trusted. */
+  needsTrust: boolean;
+  /** null where no login was sent. */
+  signedIn: boolean | null;
+  signInMessage: string | null;
+  version: string | null;
+  domains: string[];
+  node: string | null;
+  notes: string[];
+  testedMs: number;
+  pinned: boolean;
+};
+
 export type CredentialSummary = {
   id: string;
   label: string;
@@ -4156,6 +4188,12 @@ export const ipc = {
   },
   managerConnectionForgetPin(id: string) {
     return invoke<void>('manager_connection_forget_pin', { id });
+  },
+  /** Tests a saved connection once. `trust` is the fingerprint the person
+   *  accepted after it was shown; without it a new or changed certificate
+   *  stops the test before the login is sent. */
+  managerConnectionTest(id: string, trust?: string) {
+    return invoke<ManagerConnectionTest>('manager_connection_test', { id, trust: trust ?? null });
   },
   diagnosePatternSave(runId: string, seq: number) {
     return invoke<DiagnosePattern[]>('diagnose_pattern_save', { runId, seq });
