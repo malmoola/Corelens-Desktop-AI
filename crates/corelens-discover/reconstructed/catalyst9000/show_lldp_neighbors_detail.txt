@@ -1,0 +1,100 @@
+------------------------------------------------
+Local Intf: Twe1/1/1
+Chassis id: 0200.5e00.5300
+Port id: Twe1/0/1
+Port Description: TO-C9K-ACC-A-1
+System Name: C9K-CORE-B.example.net
+
+System Description:
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Wed 26-Jul-23 10:42 by mcpre
+
+Time remaining: 107 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 192.0.2.12
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.5e00.5301
+
+------------------------------------------------
+Local Intf: Twe2/1/1
+Chassis id: 0200.5e00.5300
+Port id: Twe1/0/2
+Port Description: TwentyFiveGigE1/0/2
+System Name: C9K-CORE-B.example.net
+
+System Description:
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Wed 26-Jul-23 10:42 by mcpre
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 192.0.2.12
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.5e00.5302
+
+------------------------------------------------
+Local Intf: Te1/0/48
+Chassis id: 0200.5e00.5340
+Port id: Te0/1/0
+Port Description: TO-C9K-ACC-A-48
+System Name: C9K-WLC-1
+
+System Description:
+Cisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 95 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 192.0.2.40
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.5e00.5340
+
+------------------------------------------------
+Local Intf: Tw1/0/13
+Chassis id: 0200.5e00.5310
+Port id: Te1/0/1
+Port Description: TenGigabitEthernet1/0/1
+System Name: C9K-ACC-C
+
+System Description:
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Wed 26-Jul-23 10:42 by mcpre
+
+Time remaining: 112 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 192.0.2.13
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+    100base-TX(FD)
+Media Attachment Unit type: 30
+Vlan ID: 1
+Peer Source MAC: 0200.5e00.5313
+
+
+Total entries displayed: 4

@@ -1,0 +1,85 @@
+-------------------------
+Device ID: C9K-CORE-B.example.net
+Entry address(es):
+  IP address: 192.0.2.12
+  IPv6 address: 2001:DB8:0:12::12  (global unicast)
+  IPv6 address: FE80::200:5EFF:FE00:5312  (link-local)
+Platform: cisco C9500-48Y4C,  Capabilities: Router Switch IGMP
+Interface: TwentyFiveGigE1/1/1,  Port ID (outgoing port): TwentyFiveGigE1/0/1
+Holdtime : 133 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Wed 26-Jul-23 10:42 by mcpre
+
+advertisement version: 2
+Peer Source MAC: 0200.5e00.5301
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.12
+
+-------------------------
+Device ID: C9K-CORE-B.example.net
+Entry address(es):
+  IP address: 192.0.2.12
+  IPv6 address: 2001:DB8:0:12::12  (global unicast)
+  IPv6 address: FE80::200:5EFF:FE00:5312  (link-local)
+Platform: cisco C9500-48Y4C,  Capabilities: Router Switch IGMP
+Interface: TwentyFiveGigE2/1/1,  Port ID (outgoing port): TwentyFiveGigE1/0/2
+Holdtime : 128 sec
+
+advertisement version: 2
+VTP Management Domain: ''
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.12
+
+-------------------------
+Device ID: C9K-WLC-1
+Entry address(es):
+  IP address: 192.0.2.40
+Platform: cisco C9800-40-K9,  Capabilities: Router IGMP
+Interface: TenGigabitEthernet1/0/48,  Port ID (outgoing port): TenGigabitEthernet0/1/0
+Holdtime : 151 sec
+
+Version :
+Cisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+Peer Source MAC: 0200.5e00.5340
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.40
+
+-------------------------
+Device ID: C9K-ACC-C
+Entry address(es):
+  IP address: 192.0.2.13
+Platform: cisco C9300-24UX,  Capabilities: Router Switch IGMP
+Interface: TwoGigabitEthernet1/0/13,  Port ID (outgoing port): TenGigabitEthernet1/0/1
+Holdtime : 126 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Wed 26-Jul-23 10:42 by mcpre
+
+advertisement version: 2
+Peer Source MAC: 0200.5e00.5313
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.13
+
+
+Total cdp entries displayed : 4
