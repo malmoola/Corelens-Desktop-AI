@@ -20,6 +20,7 @@ pub mod ledger_bundle;
 pub mod ledger_file;
 pub mod ledger_sign;
 pub mod ledger_view;
+pub mod meraki_tools;
 #[cfg(test)]
 pub(crate) mod local_only_tests;
 pub mod openwrt;
@@ -677,6 +678,7 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
         Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
+        Some(p) if meraki_tools::TOOLS.contains(&tool) => meraki_tools::tool(host, p, tool, &arguments).await,
         Some(p) => run_read(state, p, tool, &arguments),
     };
     // Another project opened, the project moved, local only turned on or

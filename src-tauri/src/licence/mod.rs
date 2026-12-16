@@ -373,6 +373,15 @@ pub const DEVICE_TOOLS: &[&str] = &[
     "propose_save_config",
     "propose_investigation",
     "propose_discovery",
+    "meraki_find_client",
+    "meraki_client_health",
+    "meraki_wireless_failures",
+    "meraki_events",
+    "meraki_dhcp_settings",
+    "meraki_ssid_auth",
+    "meraki_switch_port",
+    "meraki_uplinks",
+    "meraki_live_tool",
 ];
 
 /// The licence state, held in memory for as long as the application runs.

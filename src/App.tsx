@@ -40,6 +40,7 @@ import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { InvestigationApproval } from './components/Investigations';
 import { DiscoveryApproval } from './components/DiscoveryApproval';
+import { MerakiLiveApproval } from './components/MerakiLiveApproval';
 import { DiagnosePanel } from './components/DiagnosePanel';
 
 import { DESKTOP_APP_URL } from './components/EmptyState';
@@ -387,6 +388,7 @@ export default function App() {
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
+        <ErrorBoundary what="The Meraki live tool approval"><MerakiLiveApproval /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine /></ErrorBoundary>

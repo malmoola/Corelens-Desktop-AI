@@ -55,10 +55,22 @@ fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     crate::vault_commands::open_secret(&key, &stored.secret)
 }
 
-fn client_for(state: &AppState, credential_id: &str, purpose: &str) -> CmdResult<Client> {
+pub(crate) fn client_for(state: &AppState, credential_id: &str, purpose: &str) -> CmdResult<Client> {
     let key = key_of(state, credential_id)?;
     note_use(state, None, credential_id, purpose, corelens_meraki::BASE);
     Ok(Client::new(key))
+}
+
+/// The live-tool client, for a run the engineer has just approved. Only
+/// the assistant's approval path calls this.
+pub(crate) fn live_client_for(
+    state: &AppState,
+    credential_id: &str,
+    purpose: &str,
+) -> CmdResult<corelens_meraki::live::LiveClient> {
+    let key = key_of(state, credential_id)?;
+    note_use(state, None, credential_id, purpose, corelens_meraki::BASE);
+    Ok(corelens_meraki::live::LiveClient::new(key))
 }
 
 /// The organisations this key can see — the customer list.
