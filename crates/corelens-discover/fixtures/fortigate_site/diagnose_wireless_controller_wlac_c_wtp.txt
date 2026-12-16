@@ -1,0 +1,459 @@
+-------------------------------WTP    1----------------------------
+WTP vd               : root, 0-FP231FFAKE00001    MP00
+    uuid             : 00000000-0000-0000-0000-000000000001
+    mgmt_vlanid      : 0
+    region code      : A  valid
+    refcnt           : 3 own(1) wtpprof(1) ws(1)   deleted(no)
+    apcfg status     : N/A,N/A cfg_ac=0.0.0.0:0 val_ac=0.0.0.0:0 cmds T 0 P 0 U 0 I 0 M 0
+    apcfg cmd details: 
+    plain_ctl        : disabled
+    image-dl(wtp,rst): yes,no
+    admin            : enable
+    wtp-profile      : cfg(FAP231F-default) override(enabled) oper(resv-dflt-FP231FFAKE00001)
+    wtp-mode         : remote
+    wtp-wanlan-mode  : wan-only
+    cfg-apcfg-prof   : 
+    oper-apcfg-pro   : 
+    bonjour-profile  : 
+    wtp-group        : 
+    name             : LAB-AP-LOBBY
+    location         : 
+    region-map       : 144
+    pos-x            : 0.2688030790223
+    pos-y            : 0.3733775668327
+    ble-major-id     : 0 (wtp: 0, grp: 0, prof: 0)
+    ble-minor-id     : 0 (wtp: 0, prof: 0)
+    led-blink        : disabled
+    led-state        : enabled
+    led-schedules    : 
+    poe mode         : invalid
+    poe-mode-oper    : auto
+    usb port             : N/A(enabled from AC)
+    usb port oper        : N/A
+    ext-info-enable  : enabled
+    ip-frag-prevent  : TCP_MSS 
+    tun-mtu          : 0,0
+    split-tunneling-acl-path         : local
+    split-tunneling-local-ap-subnet  : disabled
+    energy-efficient-ethernet        : disabled
+    active sw ver    : FP231F-v7.4.6-build0771
+    local IP addr    : 192.0.2.41
+    lw eui1          : 
+    lw eui2          : 
+    board mac        : 02:5e:00:00:00:41
+    ble mac          : 00:00:00:00:00:00
+    join_time        : Mon Nov 23 21:06:18 2026
+    mesh-uplink      : ethernet
+    mesh hop count   : 0
+    parent wtp id    : 
+    connection state : Connected (0-192.0.2.41:5246)
+    image download progress: 0 (upd-init,2793925 hold 0 rst 0)
+    last failure     : 20 -- ECHO REQ is missing
+    last failure param: N/A
+    last failure time: Mon Nov 23 21:04:56 2026
+    station info     : 1/0
+    geo              : World (0)
+    deployment       : cfg platform-determined oper indoor
+    LAN              :
+             rId     : 3
+             cnt     : 2
+             port 1  : mode offline(0) 
+             port 2  : mode offline(0) 
+  Security Version
+    av engine version         : 0.00000
+    av database version       : 0.00000
+    ips engine version        : 0.00000
+    ips database version      : 0.00000
+    app database version      : 0.00000
+    botnet database version   : 0.00000
+    fortiguard expiry date    : 19700101-00:00:
+  LLDP               : enabled (total 1)
+    local port       : eth1
+    chassis id       : mac 02:5e:00:00:00:05
+    sys name         : ARP-SW-A.example.net
+    sys description  : Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), V
+    capability       : Bridge 
+    port id          : Gi0/8
+    port description : AP-LOBBY-uplink
+    MAU oper type    : 1000BaseTFD - Four-pair Category 5 UTP, full duplex mode
+    ip               : 127.0.0.5
+    vlan id          : 0
+  SNMP               : disabled
+  WAN port authentication: none
+  WAN port 802.1x EAP method: all
+  WAN port 802.1x Macsec: disabled
+  Temperature in Celsius: 1 (58)
+  Capability        :
+      local standalone             : enabled
+      lan port                     : disabled
+      local switch                 : enabled
+      vlan                         : enabled
+      local bridge                 : enabled
+      DFS                          : enabled
+      timestamp offset             : enabled
+      txpower percentage           : enabled
+      wpa3                         : enabled
+      station health               : enabled
+      DTLS v1.2                    : enabled
+      multiple time schedule       : enabled
+      energy-efficient-ethernet    : enabled
+      wan lan mode                 : enabled
+      led dark                     : enabled
+      kernel DTLS data             : enabled
+      128-length passwd            : enabled
+      internal wtp                 : disabled
+      IGMP Snoop                   : enabled
+      enhanced mpsk                : enabled
+      vap acl singe mac            : enabled
+      no rouge ap sta              : enabled
+      vap acl range/wildcard mac   : enabled
+  Radio 1            : AP
+    80211d enable    : enabled
+    80211mc enable   : disabled
+    country name     : US
+    country code     : 841
+    drma_manual_mode : ncf
+    radio_type       : 11AX_5G
+    channel list     : 36 40 44 48 52 56 60 64 
+    AI support       : disabled
+    darrp            : disabled
+    airtime fairness : disabled
+    zero wait dfs    : enabled
+    MIMO mode        : default
+    bss color mode   : Auto
+    bss color(actual): 53
+    txpower          : 27 dBm (oper 20 dBm)
+    beacon_intv      : 100
+    rts_threshold    : 2346
+    frag_threshold   : 2346
+    ap scan          : background scan (regular)
+    ap scan passive  : disabled
+    bgscan oper    : enabled
+      bgscan period  : oper 600 cfg 0
+      bgscan intv    : 3
+      bgscan dur     : 30
+      bgscan idle    : 250
+      bgscan rptintv : 30
+    sensor mode      : disabled
+    ARRP profile     : ---
+    WIDS profile     : ---
+      wlan  0        : staff-wifi
+      wlan  1        : corp-mpsk
+      wlan  2        : corp-dot1x
+      wlan  3        : iot-wifi
+      wlan  4        : guest-wifi
+    max vaps         : 8
+    base bssid       : 02:5e:00:00:01:b0
+    oper chan        : 60  
+    noise_floor      : -93
+    chutil           : enabled
+    oper chutil time : Wed Dec 16 07:45:07 2026  (age=11)
+    oper chutil data : 1,1,3,1,1, 3,1,1,3,1, 1,3,1,1,3 ->newer 
+    station info     : 1/0
+    antenna RSSI     : 48  42  51  41  (age=11)
+  Radio 2            : AP
+    80211d enable    : enabled
+    80211mc enable   : disabled
+    country name     : US
+    country code     : 841
+    drma_manual_mode : ncf
+    radio_type       : 11AX_5G
+    channel list     : 100 104 108 112 116 120 124 128 132 136 140 144 149 153 157 ...
+    AI support       : disabled
+    darrp            : disabled
+    airtime fairness : disabled
+    zero wait dfs    : enabled
+    MIMO mode        : default
+    bss color mode   : Auto
+    bss color(actual): 41
+    txpower          : 27 dBm (oper 20 dBm)
+    beacon_intv      : 100
+    rts_threshold    : 2346
+    frag_threshold   : 2346
+    ap scan          : background scan (regular)
+    ap scan passive  : disabled
+    bgscan oper    : enabled
+      bgscan period  : oper 600 cfg 0
+      bgscan intv    : 3
+      bgscan dur     : 30
+      bgscan idle    : 250
+      bgscan rptintv : 30
+    sensor mode      : disabled
+    ARRP profile     : ---
+    WIDS profile     : ---
+      wlan  0        : staff-wifi
+      wlan  1        : iot-wifi
+      wlan  2        : guest-wifi
+      wlan  3        : corp-dot1x
+      wlan  4        : corp-mpsk
+    max vaps         : 8
+    base bssid       : 02:5e:00:00:01:c0
+    oper chan        : 124  
+    noise_floor      : -94
+    chutil           : enabled
+    oper chutil time : Wed Dec 16 07:45:07 2026  (age=11)
+    oper chutil data : 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1 ->newer 
+    station info     : 0/0
+    antenna RSSI     : 49  47  47  50  (age=30792)
+  Radio 3            : AP
+    80211d enable    : enabled
+    80211mc enable   : disabled
+    country name     : US
+    country code     : 841
+    drma_manual_mode : ncf
+    radio_type       : 11N_2G
+    channel list     : 1 6 11 
+    AI support       : disabled
+    darrp            : disabled
+    airtime fairness : disabled
+    MIMO mode        : default
+    txpower          : 100% (calc 23 oper 23 max 23 dBm)
+    beacon_intv      : 100
+    rts_threshold    : 2346
+    frag_threshold   : 2346
+    ap scan          : background scan (regular)
+    ap scan passive  : disabled
+    bgscan oper    : enabled
+      bgscan period  : oper 600 cfg 0
+      bgscan intv    : 3
+      bgscan dur     : 30
+      bgscan idle    : 250
+      bgscan rptintv : 30
+    sensor mode      : disabled
+    ARRP profile     : ---
+    WIDS profile     : ---
+      wlan  0        : staff-wifi
+      wlan  1        : iot-wifi
+      wlan  2        : guest-wifi
+      wlan  3        : corp-dot1x
+      wlan  4        : corp-mpsk
+    max vaps         : 8
+    base bssid       : 02:5e:00:00:01:d0
+    oper chan        : 11  
+    noise_floor      : -93
+    chutil           : enabled
+    oper chutil time : Wed Dec 16 07:45:07 2026  (age=11)
+    oper chutil data : 16,13,15,14,16, 18,21,14,13,17, 14,12,22,18,20 ->newer 
+    station info     : 0/0
+    antenna RSSI     : 39  36  (age=53381)
+  Radio 4            : Virtual Lan AP
+    max vaps         : 0
+    base bssid       : 00:00:00:00:00:00
+    station info     : 0/0
+  Radio 5            : Not Exist
+  WAN/LAN stats      :
+                     : lan2 rx,tx bytes 0,0 packets 0,0 errors 0,0 dropped 0,0
+                     : lan1 rx,tx bytes 138411295284,44345905761 packets 189131393,67967119 errors 0,0 dropped 421711,0
+  WAN/LAN EXT stats      :
+         status      :
+  uplink status      :
+  apcfg mesh         : disabled
+  apcfg mesh ap type : ethernet
+  apcfg mesh vap     : 
+  apcfg mesh eth bridge   : disabled
+-------------------------------WTP    2----------------------------
+WTP vd               : root, 0-FP231FFAKE00003    MP00
+    uuid             : 00000000-0000-0000-0000-000000000003
+    mgmt_vlanid      : 0
+    region code      : A  valid
+    refcnt           : 3 own(1) wtpprof(1) ws(1)   deleted(no)
+    apcfg status     : N/A,N/A cfg_ac=0.0.0.0:0 val_ac=0.0.0.0:0 cmds T 0 P 0 U 0 I 0 M 0
+    apcfg cmd details: 
+    plain_ctl        : disabled
+    image-dl(wtp,rst): yes,no
+    admin            : enable
+    wtp-profile      : cfg(FAP231F-default) override(enabled) oper(resv-dflt-FP231FFAKE00003)
+    wtp-mode         : remote
+    wtp-wanlan-mode  : wan-only
+    cfg-apcfg-prof   : 
+    oper-apcfg-pro   : 
+    bonjour-profile  : 
+    wtp-group        : 
+    name             : LAB-AP-YARD
+    location         : 
+    region-map       : 144
+    pos-x            : 0.7594594404285
+    pos-y            : 0.6834814781177
+    ble-major-id     : 0 (wtp: 0, grp: 0, prof: 0)
+    ble-minor-id     : 0 (wtp: 0, prof: 0)
+    led-blink        : disabled
+    led-state        : enabled
+    led-schedules    : 
+    poe mode         : full(auto)
+    poe-mode-oper    : full
+    usb port             : enabled(enabled from AC)
+    usb port oper        : enabled
+    ext-info-enable  : enabled
+    ip-frag-prevent  : TCP_MSS 
+    tun-mtu          : 0,0
+    split-tunneling-acl-path         : local
+    split-tunneling-local-ap-subnet  : disabled
+    energy-efficient-ethernet        : disabled
+    active sw ver    : FP231F-v7.4.6-build0771
+    local IP addr    : 192.0.2.43
+    lw eui1          : 
+    lw eui2          : 
+    board mac        : 02:5e:00:00:00:43
+    ble mac          : 02:5e:00:00:00:44
+    join_time        : Mon Nov 23 21:05:53 2026
+    mesh-uplink      : ethernet
+    mesh hop count   : 0
+    parent wtp id    : 
+    connection state : Connected (0-192.0.2.43:15246)
+    image download progress: 0 (upd-init,2793215 hold 0 rst 0)
+    last failure     : 20 -- ECHO REQ is missing
+    last failure param: N/A
+    last failure time: Mon Nov 23 21:05:14 2026
+    station info     : 4/0
+    geo              : World (0)
+    deployment       : cfg platform-determined oper indoor
+    LAN              :
+             rId     : 3
+             cnt     : 2
+             port 1  : mode offline(0) 
+             port 2  : mode offline(0) 
+  LLDP               : enabled (total 1)
+    local port       : lan1
+    chassis id       : mac 02:5e:00:00:00:50
+    sys name         : EDGE-SW
+    sys description  : UBNT-USL8L
+    capability       : Bridge 
+    port id          : Port
+    port description : Port 3
+    MAU oper type    : 
+    ip               : 192.0.2.50
+    ip6              : fe80::5eff:fe00:50
+    vlan id          : N/A
+  SNMP               : disabled
+  WAN port authentication: none
+  WAN port 802.1x EAP method: all
+  WAN port 802.1x Macsec: disabled
+  Temperature in Celsius: 1 (53)
+  Capability        :
+      local standalone             : enabled
+      lan port                     : enabled
+      local switch                 : enabled
+      vlan                         : enabled
+      local bridge                 : enabled
+      DFS                          : enabled
+      timestamp offset             : enabled
+      txpower percentage           : enabled
+      wpa3                         : enabled
+      station health               : enabled
+      DTLS v1.2                    : enabled
+      multiple time schedule       : enabled
+      energy-efficient-ethernet    : enabled
+      wan lan mode                 : enabled
+      led dark                     : enabled
+      kernel DTLS data             : enabled
+      128-length passwd            : enabled
+      internal wtp                 : disabled
+      IGMP Snoop                   : enabled
+      enhanced mpsk                : enabled
+      vap acl singe mac            : enabled
+      no rouge ap sta              : enabled
+      vap acl range/wildcard mac   : enabled
+  Radio 1            : AP
+    80211d enable    : enabled
+    80211mc enable   : disabled
+    country name     : US
+    country code     : 841
+    drma_manual_mode : ncf
+    radio_type       : 11AX_2G
+    channel list     : 1 6 11 
+    AI support       : disabled
+    darrp            : disabled
+    airtime fairness : disabled
+    MIMO mode        : default
+    bss color mode   : Auto
+    bss color(actual): 5
+    txpower          : 27 dBm (oper 25 dBm)
+    beacon_intv      : 100
+    rts_threshold    : 2346
+    frag_threshold   : 2346
+    ap scan          : disable
+    ap scan passive  : disabled
+    sensor mode      : disabled
+    ARRP profile     : ---
+    WIDS profile     : ---
+      wlan  0        : staff-wifi
+      wlan  1        : corp-mpsk
+      wlan  2        : corp-dot1x
+      wlan  3        : iot-wifi
+      wlan  4        : guest-wifi
+    max vaps         : 8
+    base bssid       : 02:5e:00:00:02:70
+    oper chan        : 11  
+    noise_floor      : -95
+    chutil           : enabled
+    oper chutil time : Wed Dec 16 07:33:23 2026  (age=5)
+    oper chutil data : 26,26,26,29,31, 22,24,23,20,21, 27,29,21,26,18 ->newer 
+    station info     : 2/0
+    antenna RSSI     : 13  14  (age=19)
+  Radio 2            : AP
+    80211d enable    : enabled
+    80211mc enable   : disabled
+    country name     : US
+    country code     : 841
+    drma_manual_mode : ncf
+    radio_type       : 11AX_5G
+    channel list     : 36 40 44 48 52 56 60 64 100 104 108 112 116 120 124 128 132 ...
+    AI support       : disabled
+    darrp            : disabled
+    airtime fairness : disabled
+    MIMO mode        : default
+    bss color mode   : Auto
+    bss color(actual): 47
+    txpower          : 27 dBm (oper 27 dBm)
+    beacon_intv      : 100
+    rts_threshold    : 2346
+    frag_threshold   : 2346
+    ap scan          : disable
+    ap scan passive  : disabled
+    sensor mode      : disabled
+    ARRP profile     : ---
+    WIDS profile     : ---
+      wlan  0        : staff-wifi
+      wlan  1        : corp-mpsk
+      wlan  2        : corp-dot1x
+      wlan  3        : iot-wifi
+      wlan  4        : guest-wifi
+    max vaps         : 8
+    base bssid       : 02:5e:00:00:02:78
+    oper chan        : 140  
+    noise_floor      : -95
+    chutil           : enabled
+    oper chutil time : Wed Dec 16 07:33:23 2026  (age=5)
+    oper chutil data : 1,2,1,2,2, 1,3,1,1,3, 2,1,2,1,2 ->newer 
+    station info     : 2/0
+    antenna RSSI     : 52  43  (age=50)
+  Radio 3            : Monitor
+      ap scan passive: disabled
+      sensor mode    : disabled
+      auto suppress  : disabled
+      fgscan rptintv : 15
+    spectrum analysis: scan only
+      ARRP profile   : ---
+      WIDS profile   : ---
+  Radio 4            : Virtual Lan AP
+    max vaps         : 0
+    base bssid       : 00:00:00:00:00:00
+    station info     : 0/0
+  Radio 5            : Not Exist
+  WAN/LAN stats      :
+                     : lan1 rx,tx bytes 1417202341701,217241323335 packets 1089905537,561619738 errors 0,0 dropped 94057,0
+                     : lan2 rx,tx bytes 0,0 packets 0,0 errors 0,0 dropped 0,0
+  WAN/LAN EXT stats      :
+                     : lan1 peak_rx,peak_tx bytes 7869,42885 peak_packets 20,56
+                     : lan2 peak_rx,peak_tx bytes 0,0 peak_packets 0,0
+         status      :
+                       lan1 carrier=1, speed=1000, duplex=full
+                       lan2 carrier=0, speed=0, duplex=
+  uplink status      :
+                       lan1 carrier=1, speed=1000, duplex=full
+                       lan2 carrier=0, speed=0, duplex=
+  apcfg mesh         : disabled
+  apcfg mesh ap type : ethernet
+  apcfg mesh vap     : 
+  apcfg mesh eth bridge   : disabled
+-------------------------------Total    2 WTPs----------------------------

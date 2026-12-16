@@ -408,8 +408,75 @@ fn heartbeats(raw: &str) -> Vec<Map<String, Value>> {
 /// bare word `Port`); and `nbr_ip`, the address the switch advertised,
 /// where it advertised one it can be reached on.
 pub fn wtp_status(raw: &str) -> Vec<Value> {
-    corelens_discover::fortios::parse_wtp_status(raw)
-        .into_iter()
+    ap_rows(corelens_discover::fortios::parse_wtp_status(raw))
+}
+
+/// `diagnose wireless-controller wlac -c wtp`: the wireless controller's
+/// own list of its FortiAPs, read by the classic crawler's reader, which
+/// met a FortiGate 60F on 7.6.8 managing three. The same `ap` row as
+/// `wtp-status` gives, and `radio_bssids`, each radio's base BSSID, by
+/// which a client of the station list is placed on its AP.
+pub fn wlac_wtp(raw: &str) -> Vec<Value> {
+    ap_rows(corelens_discover::fortigate_wifi::parse_wlac_wtp(raw))
+}
+
+/// `diagnose wireless-controller wlac -d sta`: the clients on the
+/// FortiAPs, read by the classic crawler's reader (a FortiGate 60F on
+/// 7.6.8). An `endpoint` row each, on its wireless network's interface,
+/// with `ap_bssid`, a BSSID of the AP it is on, which names the AP among
+/// the `ap` rows' `radio_bssids` once every reply is in; and an
+/// `endpoint_profile` row where it gave a name or a vendor class. The
+/// APs' own BSSIDs, which the list gives as lines of their own, are no
+/// clients.
+pub fn wlac_sta(raw: &str) -> Vec<Value> {
+    let list = corelens_discover::fortigate_wifi::parse_wlac_sta(raw);
+    let mut out = Vec::new();
+    for c in &list.clients {
+        let mac = colons(&c.mac);
+        let mut row = json!({"_table": "endpoint", "mac": mac, "seen_via": "wireless-station"});
+        if let Some(ip) = &c.ip {
+            row["ip"] = json!(ip);
+        }
+        if let Some(w) = &c.wlan {
+            row["port"] = json!(w);
+            row["ssid"] = json!(w);
+        }
+        if let Some(b) = corelens_discover::fortigate_wifi::bssid_of(&list, c) {
+            row["ap_bssid"] = json!(colons(&b));
+        }
+        if !c.ip6.is_empty() {
+            row["ipv6"] = json!(c.ip6);
+        }
+        out.push(row);
+        if c.host.is_some() || c.vci.is_some() {
+            let mut profile = json!({"_table": "endpoint_profile", "mac": mac});
+            if let Some(w) = &c.wlan {
+                profile["interface"] = json!(w);
+            }
+            if let Some(h) = &c.host {
+                profile["host_name"] = json!(h);
+            }
+            if let Some(v) = &c.vci {
+                profile["vendor_class"] = json!(v);
+            }
+            out.push(profile);
+        }
+    }
+    out
+}
+
+/// Twelve hex digits as six pairs with colons.
+fn colons(hex: &str) -> String {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// An `ap` row per access point, whichever list named it.
+fn ap_rows(aps: Vec<corelens_discover::fortios::AccessPoint>) -> Vec<Value> {
+    aps.into_iter()
         .map(|ap| {
             let mut m = Map::new();
             m.insert("ap_name".into(), json!(ap.name));
@@ -453,6 +520,14 @@ pub fn wtp_status(raw: &str) -> Vec<Value> {
                 if let Some(c) = up.chassis_id {
                     m.insert("nbr_chassis".into(), json!(c));
                 }
+            }
+            let bssids: Vec<String> = ap
+                .radios
+                .iter()
+                .filter_map(|r| r.base_bssid.as_deref().map(colons))
+                .collect();
+            if !bssids.is_empty() {
+                m.insert("radio_bssids".into(), json!(bssids));
             }
             Value::Object(m)
         })

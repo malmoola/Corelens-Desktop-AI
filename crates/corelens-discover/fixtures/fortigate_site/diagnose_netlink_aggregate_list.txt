@@ -1,0 +1,2 @@
+List of 802.3ad link aggregation interfaces:
+ 1  name Fortilink         status down    algorithm L4  lacp-mode static

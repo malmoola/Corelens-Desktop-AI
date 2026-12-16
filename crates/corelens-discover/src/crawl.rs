@@ -384,6 +384,11 @@ pub struct DeviceDetails {
     /// run is this device and never a host attached to something.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub own_macs: Vec<crate::ifmacs::OwnMac>,
+    /// The interfaces made of several ports, each with its ports: a
+    /// FortiGate's hardware switches (a port of one is on that
+    /// interface's network) and its aggregates with their link states.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub port_groups: Vec<crate::fortigate_ports::PortGroup>,
 }
 
 /// The pair or cluster a box is one of, as two or more boxes drawn apart.
@@ -3121,7 +3126,7 @@ async fn visit(
     // What is aggregated: Cisco's summary, and `show trunks` on an
     // ArubaOS-Switch or `show port-channel summary` on a Dell
     // when that produced nothing.
-    let (port_channels, _) = read_first(&mut device, tables.port_channel_readings()).await;
+    let (mut port_channels, _) = read_first(&mut device, tables.port_channel_readings()).await;
     // ArubaOS-Switch. Its `show version` never says "Aruba", so the
     // arms keyed on that word missed it; the image stamp is its signature.
     // Asked by platform rather than by result here, because a Cisco with no
@@ -3213,6 +3218,24 @@ async fn visit(
         // named no model is not asked a question per name.
         if status.model.is_some() && !is_fortiswitch(&status) {
             details.own_macs = read_nic_macs(&mut device, address).await;
+            // Which ports are one interface: a hardware switch's, an
+            // aggregate's. Global settings, so asked before a VDOM is
+            // entered. An aggregate is a bundle like any other.
+            details.port_groups = read_port_groups(&mut device).await;
+            port_channels.extend(
+                details
+                    .port_groups
+                    .iter()
+                    .filter(|g| g.kind == "aggregate" && !g.members.is_empty())
+                    .map(|g| crate::etherchannel::PortChannel {
+                        name: g.name.clone(),
+                        protocol: match g.lacp_mode.as_deref() {
+                            Some("static") | None => "-".into(),
+                            Some(_) => "LACP".into(),
+                        },
+                        members: g.members.iter().map(|m| m.port.clone()).collect(),
+                    }),
+            );
         }
         // On a VDOM-enabled FortiGate the interesting tables live inside a
         // VDOM, and asking outside one answers for the wrong network.
@@ -3255,12 +3278,30 @@ async fn visit(
         // Each managed AP reports what its own wired port is plugged into.
         // That is a cable, and on this network it is the only evidence of a
         // switch that speaks nothing else the crawler can use.
-        let access_points = crate::fortios::parse_wtp_status(
+        let status_aps = crate::fortios::parse_wtp_status(
             &device
                 .run("get wireless-controller wtp-status")
                 .await
                 .unwrap_or_default(),
         );
+        // The wireless controller's own list is the fuller one, radios and
+        // their BSSIDs included, and comes first; `wtp-status` fills its
+        // gaps and is all there is where `diagnose` is refused. A
+        // FortiSwitch has no wireless controller and is not asked.
+        let fortigate = !is_fortiswitch(&status);
+        let access_points = if fortigate {
+            crate::fortigate_wifi::merge_access_points(
+                crate::fortigate_wifi::parse_wlac_wtp(
+                    &device
+                        .run(crate::fortigate_wifi::WLAC_WTP)
+                        .await
+                        .unwrap_or_default(),
+                ),
+                status_aps,
+            )
+        } else {
+            status_aps
+        };
         // A FortiGate's own ARP table, which a FortiSwitch does not have.
         let arp_text = device.run("get system arp").await.unwrap_or_default();
         let forti_arp = read_arp(&arp_text);
@@ -3297,6 +3338,21 @@ async fn visit(
                 .unwrap_or_default(),
         );
         merge_endpoint_lists(&mut endpoints, leases);
+        // The clients the access points have now, each with its AP found
+        // through the BSSIDs the same list gives; after the leases, whose
+        // network names and AP serials stand where both have a client.
+        if fortigate {
+            let stations = crate::fortigate_wifi::parse_wlac_sta(
+                &device
+                    .run(crate::fortigate_wifi::WLAC_STA)
+                    .await
+                    .unwrap_or_default(),
+            );
+            merge_endpoint_lists(
+                &mut endpoints,
+                crate::fortigate_wifi::station_endpoints(&stations, &access_points),
+            );
+        }
         let forti_neighbors =
             crate::fortios::merge_lldp(crate::fortios::parse_lldp_summary(&neighbours), detail);
         // A FortiSwitch's own ports and VLANs. Until this it arrived
@@ -4547,6 +4603,32 @@ struct FortiFacts {
     /// evidence `show mac address-table` gives on IOS and which FortiOS
     /// rejects.
     learned: Vec<crate::mac_table::MacEntry>,
+}
+
+/// A FortiGate's hardware switches and aggregates, each aggregate with its
+/// members as `diagnose netlink aggregate name` gives them, as the catalog
+/// collector asks them. No more than
+/// [`crate::fortigate_ports::MAX_AGGREGATES`] are asked about, and a name
+/// that could not be one word of a command is never sent.
+async fn read_port_groups(device: &mut Session) -> Vec<crate::fortigate_ports::PortGroup> {
+    use crate::fortigate_ports as ports;
+    let mut groups =
+        ports::parse_virtual_switches(&device.run(ports::VIRTUAL_SWITCH).await.unwrap_or_default());
+    let mut aggregates =
+        ports::parse_aggregate_list(&device.run(ports::AGGREGATE_LIST).await.unwrap_or_default());
+    for agg in aggregates
+        .iter_mut()
+        .filter(|a| crate::fortios::nic_name_can_be_sent(&a.name))
+        .take(ports::MAX_AGGREGATES)
+    {
+        let page = device
+            .run(&format!("{} {}", ports::AGGREGATE_NAME, agg.name))
+            .await
+            .unwrap_or_default();
+        agg.members = ports::parse_aggregate_members(&page);
+    }
+    groups.extend(aggregates);
+    groups
 }
 
 /// The MAC of each NIC a FortiGate lists: the list, then one question for

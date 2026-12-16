@@ -827,6 +827,21 @@ pub struct AccessPoint {
     /// whose port id is not one (`Port 3`), a label somebody typed on one
     /// whose port id is (`AP-LOBBY`).
     pub uplink_port_description: Option<String>,
+    /// Its radios, where the list gives them
+    /// (`diagnose wireless-controller wlac -c wtp` does).
+    pub radios: Vec<crate::fortigate_wifi::Radio>,
+}
+
+/// The AP's wired neighbour and the switch port's two names, from the LLDP
+/// block under the AP: the same in either list of APs.
+pub(crate) fn fill_uplink(ap: &mut AccessPoint, lldp: &[(String, String)]) {
+    ap.uplink = uplink_from(lldp);
+    if ap.uplink.is_some() {
+        ap.uplink_port_id = lldp_field(lldp, "port id")
+            .filter(|id| names_an_interface(id))
+            .map(str::to_string);
+        ap.uplink_port_description = lldp_field(lldp, "port description").map(str::to_string);
+    }
 }
 
 /// The access points a FortiGate manages, and what each one is plugged into.
@@ -846,13 +861,7 @@ pub fn parse_wtp_status(out: &str) -> Vec<AccessPoint> {
     let mut in_lldp = false;
 
     let finish = |ap: &mut AccessPoint, lldp: &mut Vec<(String, String)>| {
-        ap.uplink = uplink_from(lldp);
-        if ap.uplink.is_some() {
-            ap.uplink_port_id = lldp_field(lldp, "port id")
-                .filter(|id| names_an_interface(id))
-                .map(str::to_string);
-            ap.uplink_port_description = lldp_field(lldp, "port description").map(str::to_string);
-        }
+        fill_uplink(ap, lldp);
         lldp.clear();
     };
 

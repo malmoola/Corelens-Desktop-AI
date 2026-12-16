@@ -299,3 +299,109 @@ async fn fortios_offers_no_rollback_and_never_a_revision_restore() {
     );
     assert!(lab.dev.running().join("\n").contains("LAB-PORT"));
 }
+
+// A FortiGate's whole `show` runs to tens of thousands of lines and takes
+// most of a minute; a change reads, before and after, only the blocks its
+// lines are in, and the one that holds the save mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn fortios_a_change_reads_only_the_blocks_its_lines_touch() {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    let (_, c) = lab.propose_and(label_port5("LAB-PORT"), all).await;
+    let t = &c.targets[0];
+    assert_eq!(
+        t.status,
+        TargetStatus::Verified,
+        "{} {:?}",
+        t.message,
+        lab.dev.asked()
+    );
+    let asked = lab.dev.asked();
+    assert!(
+        !asked.iter().any(|a| a == "show"),
+        "the whole configuration was read: {asked:?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .filter(|a| *a == "show system interface")
+            .count()
+            >= 3,
+        "read for the proposal, before and after the push: {asked:?}"
+    );
+    assert!(asked.iter().any(|a| a == "show system global"), "{asked:?}");
+    assert!(
+        !asked.iter().any(|a| a.starts_with("show system snmp")),
+        "{asked:?}"
+    );
+    // The diff over those blocks is the change and nothing else.
+    let changed: Vec<(String, String)> = t
+        .actual
+        .iter()
+        .filter(|d| d.mark != " ")
+        .map(|d| (d.mark.clone(), d.text.trim().to_string()))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("-".to_string(), "set description \"spare\"".to_string()),
+            ("+".to_string(), "set description \"LAB-PORT\"".to_string()),
+        ],
+        "{:?}",
+        t.actual
+    );
+    assert!(
+        t.snapshot.contains("config system interface"),
+        "{}",
+        t.snapshot
+    );
+    assert!(!t.snapshot.contains("snmp community"), "{}", t.snapshot);
+}
+
+// The save mode is read from its own block, so a unit that saves only by
+// hand is still known as one when the whole configuration is not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn fortios_the_save_mode_is_known_from_the_blocks_read() {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    lab.dev.fortios_save_mode("manual", None);
+    let (_, c) = lab.propose_and(label_port5("LAB-PORT"), all).await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
+    assert!(!lab.dev.asked().iter().any(|a| a == "show"));
+    assert_eq!(
+        t.safety_net
+            .as_ref()
+            .and_then(|n| n.save.clone())
+            .as_deref(),
+        Some("execute cfg save")
+    );
+}
+
+// A block that cannot be read on its own is read as part of the whole
+// configuration, before and after alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn fortios_a_block_that_cannot_be_read_alone_falls_back_to_the_whole_configuration() {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    lab.dev.refuse("show system global");
+    let (_, c) = lab.propose_and(label_port5("LAB-PORT"), all).await;
+    let t = &c.targets[0];
+    assert_eq!(
+        t.status,
+        TargetStatus::Verified,
+        "{} {:?}",
+        t.message,
+        lab.dev.asked()
+    );
+    assert!(
+        lab.dev.asked().iter().any(|a| a == "show"),
+        "{:?}",
+        lab.dev.asked()
+    );
+    assert!(t.snapshot.contains("snmp community"), "{}", t.snapshot);
+    assert!(
+        t.actual
+            .iter()
+            .any(|d| d.mark == "+" && d.text.contains("LAB-PORT")),
+        "{:?}",
+        t.actual
+    );
+}

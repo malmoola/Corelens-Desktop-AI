@@ -162,9 +162,11 @@ pub fn own_words(text: &str, secrets: &[String]) -> String {
 }
 
 /// What a device said, with every known secret replaced, and the value of
-/// every line that names one dropped. For device output only: an
-/// application's own sentence goes through [`own_words`].
+/// every line that names one dropped, and the live keys of a FortiGate's
+/// IPsec SAs removed. For device output only: an application's own
+/// sentence goes through [`own_words`].
 pub fn redact(output: &str, secrets: &[String]) -> String {
+    let output = crate::fortigate_ipsec::mask_sa_keys(output);
     let mut out = String::with_capacity(output.len());
     for line in output.lines() {
         let mut l = line.to_string();
@@ -252,6 +254,28 @@ mod tests {
                 problem: None
             }
         );
+    }
+
+    /// A FortiGate's tunnel list prints each SA's live keys after `key=`.
+    #[test]
+    fn the_keys_of_an_ipsec_sa_never_reach_the_file() {
+        let list = include_str!("../fixtures/fortigate_site/diagnose_vpn_tunnel_list.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let cap = SupportCapture::open(dir.path().join("sup"), vec![]).unwrap();
+        let file = cap
+            .record("192.0.2.1", "diagnose vpn tunnel list", list)
+            .expect("written");
+        let text = std::fs::read_to_string(dir.path().join("sup").join(file)).unwrap();
+        for key in [
+            "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "00112233445566778899aabbccddeeff00112233",
+            "fedcba98765432100123456789abcdef",
+            "ffeeddccbbaa99887766554433221100",
+        ] {
+            assert!(!text.contains(key), "{key} survived:\n{text}");
+        }
+        assert!(text.contains("dec: spi=8e5f1c2a esp=aes key=16"), "{text}");
+        assert!(text.contains("proxyid=LAB-TUN1"), "{text}");
     }
 
     #[test]

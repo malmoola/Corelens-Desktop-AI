@@ -55,6 +55,9 @@ const FORTI_DIAGNOSE: &[&str] = &[
     "diagnose sys ha checksum show",
     "diagnose sys session stat",
     "diagnose sys top-summary",
+    // Prints each established SA's keys after `key=`; the gate removes
+    // them (`corelens_discover::fortigate_ipsec`) before anything leaves.
+    // The IKE gateway list and `get vpn ipsec tunnel …` print none.
     "diagnose vpn tunnel list",
     "diagnose vpn ike gateway list",
     "diagnose ip arp list",
