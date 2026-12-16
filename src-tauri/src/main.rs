@@ -51,6 +51,7 @@ mod licence;
 mod managers;
 mod mcp;
 mod meraki;
+mod meraki_scope;
 mod migrate;
 mod query;
 #[cfg(feature = "sandbox-check")]
@@ -846,6 +847,10 @@ fn main() {
             meraki::meraki_backup,
             meraki::meraki_health_check,
             meraki::meraki_discover,
+            meraki_scope::meraki_scope,
+            meraki_scope::meraki_scope_set,
+            meraki_scope::meraki_scope_clear,
+            meraki_scope::meraki_scope_networks,
             vault_commands::list_credentials,
             vault_commands::export_vault,
             vault_commands::import_vault,

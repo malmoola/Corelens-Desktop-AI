@@ -89,7 +89,7 @@ impl ApiHub {
     }
 }
 
-fn emit(app: &AppHandle, c: &ApiChange) {
+pub(crate) fn emit(app: &AppHandle, c: &ApiChange) {
     let _ = app.emit(EVENT, c);
 }
 
@@ -200,7 +200,7 @@ pub fn propose_api(
     let c = ApiChange {
         id: format!(
             "{ID_PREFIX}{}",
-            uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
         ),
         project_id: Some(project_id.to_string()),
         source: source.kind().to_string(),
@@ -265,6 +265,12 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             .as_ref()
             .ok_or("API changes are decided in the Corelens window, which is not open here.")?;
         let proposal: Proposal = tools::args("propose_api_change", arguments)?;
+        // A Meraki change is held to the project's Meraki scope before it
+        // is kept, so one outside it never waits for a decision.
+        if proposal.target == ApiTarget::Meraki {
+            crate::meraki_scope::check_api_change_for(host.state, Some(project_id), &proposal)
+                .await?;
+        }
         let hub = app.state::<ApiHub>();
         let c = propose_api(host.state, hub.inner(), project_id, &host.source, proposal)?;
         emit(app, &c);
@@ -520,7 +526,7 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app2.state::<AppState>();
-        match Session::open(&state, &c).await {
+        match Session::open(&state, &c, &steps).await {
             Err(e) => {
                 c.status = ApiStatus::RollbackFailed;
                 c.note = format!("Nothing was sent: {e}");
@@ -585,11 +591,19 @@ fn approval(c: &ApiChange, typed: &str, expected: &str) -> Option<Approval> {
 }
 
 impl Session {
-    async fn open(state: &AppState, c: &ApiChange) -> Result<Session, String> {
+    /// Signs in for a change whose calls are `steps`. A Meraki change is
+    /// held to its project's Meraki scope here, with the calls about to be
+    /// sent, before anything is.
+    async fn open(state: &AppState, c: &ApiChange, steps: &[ApiStep]) -> Result<Session, String> {
         let project = c.project_id.as_deref();
         let cred = c.proposal.credential_id.as_str();
         match c.proposal.target {
             ApiTarget::Meraki => {
+                let sent = Proposal {
+                    steps: steps.to_vec(),
+                    ..c.proposal.clone()
+                };
+                crate::meraki_scope::check_api_change_for(state, project, &sent).await?;
                 let key = crate::meraki::key_of(state, cred)?;
                 crate::vault_commands::note_use(
                     state,
@@ -904,7 +918,7 @@ async fn apply(
         c.note = note;
     };
 
-    let session = match Session::open(&state, &c).await {
+    let session = match Session::open(&state, &c, &steps).await {
         Ok(s) => s,
         Err(e) => {
             fail(&mut c, ApiStatus::Failed, format!("Nothing was sent: {e}"));
@@ -1136,7 +1150,6 @@ async fn apply(
 /// Proposes one step of a diagnosis's fix plan as an API change, and marks
 /// the step with it: the fix plan's review then offers it beside the
 /// command-line proposals, to approve, download or deny.
-#[allow(dead_code)] // called by the fix plan where a playbook writes an API fix
 pub fn propose_for_plan_step(
     state: &AppState,
     hub: &ApiHub,

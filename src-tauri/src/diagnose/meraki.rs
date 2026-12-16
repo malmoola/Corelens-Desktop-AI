@@ -612,13 +612,17 @@ pub fn proposal_for_step(report: &Report, seq: u32, credential_id: &str) -> Opti
         if let Some(body) = api.body.as_ref().and_then(|b| b.as_object()) {
             for (k, v) in body {
                 let before = api.before.get(k).cloned().unwrap_or_default();
-                settings.push(json!({ "name": k, "before": before, "after": v }));
+                let after = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                settings.push(json!({ "name": k, "before": before, "after": after }));
                 expect.push(json!({ "path": api.path, "pointer": format!("/{k}"), "value": v }));
                 undo.push(format!("Set {k} back to {before}"));
             }
         }
         steps.push(json!({
-            "method": api.method, "path": api.path, "body": api.body,
+            "method": api.method.to_ascii_uppercase(), "path": api.path, "body": api.body,
             "read": api.path, "what": step.title
         }));
     }
@@ -644,6 +648,48 @@ pub fn proposal_for_step(report: &Report, seq: u32, credential_id: &str) -> Opti
     }))
 }
 
+/// Proposes each Meraki API step of a plan as an API change, touching the
+/// scope's organisation, and marks the step with it; a step that cannot be
+/// proposed says why in its note.
+fn propose_api_steps(
+    state: &AppState,
+    hub: &crate::mcp::changes::api::ApiHub,
+    project_id: &str,
+    report: &mut Report,
+    credential_id: &str,
+    scope: &crate::meraki_scope::MerakiScope,
+) -> Vec<crate::mcp::changes::api::model::ApiChange> {
+    let seqs: Vec<u32> = report
+        .plan
+        .iter()
+        .filter(|s| s.kind == FixKind::Api && s.api.is_some() && s.api_proposal_id.is_none())
+        .map(|s| s.seq)
+        .collect();
+    let mut out = Vec::new();
+    for seq in seqs {
+        let Some(mut v) = proposal_for_step(report, seq, credential_id) else {
+            continue;
+        };
+        v["touches"]["organization"] = json!(scope.organization_id);
+        let run_id = report.id.clone();
+        let Some(step) = report.plan.iter_mut().find(|s| s.seq == seq) else {
+            continue;
+        };
+        let made = serde_json::from_value::<crate::mcp::changes::api::model::Proposal>(v)
+            .map_err(|e| e.to_string())
+            .and_then(|p| {
+                crate::mcp::changes::api::propose_for_plan_step(
+                    state, hub, project_id, &run_id, step, p,
+                )
+            });
+        match made {
+            Ok(c) => out.push(c),
+            Err(e) => step.note = format!("Not proposed: {e}"),
+        }
+    }
+    out
+}
+
 /// Diagnoses the chosen Meraki networks with the project's saved key; the
 /// progress and the report arrive as Diagnose's own events.
 #[tauri::command]
@@ -660,6 +706,8 @@ pub async fn diagnose_meraki_start(
     if network_ids.is_empty() || network_ids.len() > 25 {
         return Err("Pick 1 to 25 Meraki networks.".into());
     }
+    // Diagnose reaches Meraki only within the project's scope.
+    let scope = crate::meraki_scope::required(&state, &project_id)?;
     let depth = match depth.as_deref().unwrap_or("quick") {
         "full" => Depth::Full,
         _ => Depth::Quick,
@@ -669,6 +717,9 @@ pub async fn diagnose_meraki_start(
     }
     state.limiter.allow(crate::ratelimit::Job::Diagnose)?;
     let client = crate::meraki::client_for(&state, &credential_id, "diagnose network")?;
+    let networks = crate::meraki_scope::Gate::new(scope.clone(), &client)
+        .chosen(&network_ids)
+        .await?;
     let run_id = super::new_run_id();
     let cancel = app.state::<DiagnoseHub>().register(&run_id);
     let id = run_id.clone();
@@ -683,19 +734,11 @@ pub async fn diagnose_meraki_start(
         };
         let mut inputs = Vec::new();
         let mut names = Vec::new();
-        let total = network_ids.len();
-        let mut failed = None;
-        for (i, nid) in network_ids.iter().enumerate() {
+        let total = networks.len();
+        for (i, net) in networks.iter().enumerate() {
             if *cancel.borrow() {
                 break;
             }
-            let net = match client.network(nid).await {
-                Ok(n) => n,
-                Err(e) => {
-                    failed.get_or_insert(e.to_string());
-                    continue;
-                }
-            };
             let _ = app.emit(
                 EVENT,
                 Progress {
@@ -707,7 +750,7 @@ pub async fn diagnose_meraki_start(
                     ..base.clone()
                 },
             );
-            inputs.push(input_for(&client, &net, depth).await);
+            inputs.push(input_for(&client, net, depth).await);
             names.push(net.name.clone());
             let _ = app.emit(
                 EVENT,
@@ -723,7 +766,7 @@ pub async fn diagnose_meraki_start(
         }
         let secrets = crate::mcp::vault_secrets(&state);
         if inputs.is_empty() {
-            let e = failed.unwrap_or_else(|| "No network was read.".into());
+            let e = String::from("No network was read.");
             let _ = app.emit(
                 EVENT,
                 Progress {
@@ -771,9 +814,22 @@ pub async fn diagnose_meraki_start(
             }
         }
         report.summary = corelens_diagnose::report::summary(&report);
+        // Each Dashboard setting of the fix plan waits as an API change:
+        // the review offers Approve, Download proposal and Deny.
+        let proposed = propose_api_steps(
+            &state,
+            &app.state::<crate::mcp::changes::api::ApiHub>(),
+            &project_id,
+            &mut report,
+            &credential_id,
+            &scope,
+        );
         let stored = state.db.lock().map_err(db_err).and_then(|conn| {
             super::store::put(&conn, &project_id, "operator", &report).map_err(db_err)
         });
+        for c in &proposed {
+            crate::mcp::changes::api::emit(&app, c);
+        }
         match stored {
             Ok(_) => {
                 let _ = app.emit(

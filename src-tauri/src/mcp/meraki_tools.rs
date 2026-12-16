@@ -29,6 +29,8 @@ use corelens_meraki::live::{ApprovedRun, LiveTool};
 use corelens_meraki::troubleshoot::{ClientQuery, EventFilter, EventTopic, FailureFilter};
 use corelens_meraki::Client;
 
+use crate::meraki_scope::Gate;
+
 use super::{Host, Raw, Scope, Source};
 
 /// The tools this module answers.
@@ -218,42 +220,6 @@ fn credential(state: &crate::AppState, project: &str, args: &Value) -> Result<St
     }
 }
 
-/// A network by id, or by exact name across the key's organisations.
-async fn network(client: &Client, asked: &str) -> Result<Network, String> {
-    let asked = asked.trim();
-    if asked.is_empty() {
-        return Err("network is missing: the Meraki network's id or name.".into());
-    }
-    let looks_like_id = (asked.starts_with("L_") || asked.starts_with("N_"))
-        && !asked.contains(char::is_whitespace);
-    if looks_like_id {
-        return client.network(asked).await.map_err(|e| e.to_string());
-    }
-    let orgs = client.organizations().await.map_err(|e| e.to_string())?;
-    let mut names = Vec::new();
-    for o in orgs {
-        let Ok(nets) = client.networks(&o.id).await else {
-            continue;
-        };
-        for n in nets {
-            if n.id == asked || n.name.eq_ignore_ascii_case(asked) {
-                return Ok(n);
-            }
-            names.push(n.name);
-        }
-    }
-    names.sort();
-    names.truncate(30);
-    Err(format!(
-        "No Meraki network is called {asked:?}. Networks this key sees: {}.",
-        if names.is_empty() {
-            "none".into()
-        } else {
-            names.join(", ")
-        }
-    ))
-}
-
 fn hours(args: &Value) -> Option<u32> {
     number(args, "hours").map(|h| (h.clamp(1, 744) * 3600) as u32)
 }
@@ -268,6 +234,11 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
     }
     let state = host.state;
     let mask = Mask::for_host(host);
+    // The project's Meraki scope first: without one, no key is opened.
+    let scope = match crate::meraki_scope::required(state, project) {
+        Ok(s) => s,
+        Err(e) => return raw(Err(e)),
+    };
     let id = match credential(state, project, args) {
         Ok(id) => id,
         Err(e) => return raw(Err(e)),
@@ -276,10 +247,29 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
         Ok(c) => c,
         Err(e) => return raw(Err(e)),
     };
+    let mut gate = Gate::new(scope, &client);
     let result = if tool == "meraki_switch_port" {
-        switch_port(&client, args, mask).await
+        match gate
+            .serial(&text(args, "switch").unwrap_or_default(), None)
+            .await
+        {
+            Err(e) => Err(e),
+            Ok(()) => switch_port(&client, args, mask).await,
+        }
     } else {
-        match network(&client, &text(args, "network").unwrap_or_default()).await {
+        let checked = match gate
+            .network(&text(args, "network").unwrap_or_default())
+            .await
+        {
+            Ok(net) => match text(args, "ap") {
+                // An access point named as a filter must be one of the
+                // network's own.
+                Some(ap) => gate.serial(&ap, Some(&net.id)).await.map(|_| net),
+                None => Ok(net),
+            },
+            Err(e) => Err(e),
+        };
+        match checked {
             Err(e) => Err(e),
             Ok(net) => match tool {
                 "meraki_find_client" => find_client(&client, &net, args, mask).await,
@@ -769,10 +759,24 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
             "why is missing: one sentence the engineer reads before approving.".into(),
         ));
     };
+    let scope = match crate::meraki_scope::required(state, project) {
+        Ok(s) => s,
+        Err(e) => return raw(Err(e)),
+    };
     let cred = match credential(state, project, args) {
         Ok(c) => c,
         Err(e) => return raw(Err(e)),
     };
+    // The device must be in a network of the project's scope before the
+    // engineer is asked anything.
+    let reader = match crate::meraki::client_for(state, &cred, "assistant: meraki_live_tool scope")
+    {
+        Ok(c) => c,
+        Err(e) => return raw(Err(e)),
+    };
+    if let Err(e) = Gate::new(scope, &reader).serial(&serial, None).await {
+        return raw(Err(e));
+    }
     let asked_by = match &host.source {
         Source::Chat { provider, model } => format!("{provider} {model}").trim().to_string(),
         Source::Mcp { client } => client.clone().unwrap_or_default(),

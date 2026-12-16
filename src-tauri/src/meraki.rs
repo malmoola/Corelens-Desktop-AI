@@ -253,6 +253,30 @@ pub(crate) fn live_client_for(
     Ok(corelens_meraki::live::LiveClient::new(key))
 }
 
+/// Keeps the person's own Meraki buttons to the project's scope when it has
+/// one: the scope's organisation, and only networks it names. Without a
+/// scope they reach whatever the key can see, as they always have.
+fn within_scope(
+    state: &AppState,
+    project: Option<&str>,
+    organization_id: &str,
+    network_ids: &[String],
+) -> CmdResult<Option<crate::meraki_scope::MerakiScope>> {
+    let Some(project) = project.filter(|p| !p.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let Some(scope) = crate::meraki_scope::of_project(state, project)? else {
+        return Ok(None);
+    };
+    scope.check_organization(organization_id)?;
+    for id in network_ids {
+        if scope.names_network(id) == Some(false) {
+            return Err(scope.refuse(&format!("Network {id}")));
+        }
+    }
+    Ok(Some(scope))
+}
+
 /// The organisations this key can see — the customer list.
 #[tauri::command]
 pub async fn meraki_organizations(
@@ -329,6 +353,7 @@ pub async fn meraki_backup(
     if network_ids.is_empty() {
         return Err("Choose at least one network to back up.".into());
     }
+    within_scope(&state, Some(&project_id), &organization_id, &network_ids)?;
     // This project's folder.
     let root = {
         let conn = state.db.lock().map_err(db_err)?;
@@ -436,6 +461,12 @@ pub async fn meraki_health_check(
     project_id: String,
 ) -> CmdResult<health::Report> {
     crate::commands::not_another_project(&state, &project_id)?;
+    within_scope(
+        &state,
+        Some(&project_id),
+        &organization_id,
+        std::slice::from_ref(&network_id),
+    )?;
     let root = {
         let conn = state.db.lock().map_err(db_err)?;
         crate::db::project_settings(&conn, &project_id)
@@ -497,6 +528,12 @@ pub async fn meraki_discover(
     network_ids: Vec<String>,
 ) -> CmdResult<Discovered> {
     crate::licence::permit(&state, crate::licence::Action::Crawl)?;
+    let scope = within_scope(
+        &state,
+        crate::commands::open_project(&state).as_deref(),
+        &organization_id,
+        &network_ids,
+    )?;
     let ticket = state.jobs.start(crate::jobs::Kind::Meraki)?;
     let token = ticket.token();
     let progress = ticket.progress();
@@ -514,6 +551,11 @@ pub async fn meraki_discover(
         .networks(&organization_id)
         .await
         .map_err(|e| e.to_string())?;
+    // Every network means every network in the project's scope.
+    let all = match &scope {
+        Some(scope) => scope.networks_of(all),
+        None => all,
+    };
     let chosen: Vec<Network> = if network_ids.is_empty() {
         all
     } else {

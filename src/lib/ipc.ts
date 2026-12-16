@@ -2996,6 +2996,14 @@ export type MerakiNetwork = {
   tags: string[];
 };
 
+/** The organisation a project is limited to for Meraki, and the networks
+ *  in it when some are named (none named: all of them). */
+export type MerakiScope = {
+  organizationId: string;
+  organizationName: string;
+  networks: { id: string; name: string }[];
+};
+
 /** The bars a profile judges against. */
 export type MerakiThresholds = {
   latencyMs: number;
@@ -4873,6 +4881,22 @@ export const ipc = {
    *  crawl returns so the merge path is shared. */
   merakiDiscover(credentialId: string, organizationId: string, networkIds: string[]) {
     return invoke<MerakiDiscovered>('meraki_discover', { credentialId, organizationId, networkIds });
+  },
+  /** The organisation (and networks) the open project is limited to, or null. */
+  merakiScope() {
+    return isDesktop ? invoke<MerakiScope | null>('meraki_scope', { projectId: forProject() }) : Promise.resolve(null);
+  },
+  /** Limits the open project to one organisation and, optionally, some of
+   *  its networks (none: all). Rust reads both from the Dashboard first. */
+  merakiScopeSet(organizationId: string, networkIds: string[]) {
+    return invoke<MerakiScope>('meraki_scope_set', { projectId: forProject(), organizationId, networkIds });
+  },
+  merakiScopeClear() {
+    return invoke<void>('meraki_scope_clear', { projectId: forProject() });
+  },
+  /** The networks in the open project's scope, as the Dashboard lists them now. */
+  merakiScopeNetworks() {
+    return invoke<MerakiNetwork[]>('meraki_scope_networks', { projectId: forProject() });
   },
   /** The vault as ciphertext, for moving it to another machine. Opening it
    *  elsewhere still needs the passphrase. */

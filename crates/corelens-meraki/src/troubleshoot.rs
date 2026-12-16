@@ -1202,7 +1202,7 @@ impl Client {
         match self
             .get_paged::<UplinkStatus>(
                 &format!("/organizations/{oid}/appliance/uplink/statuses"),
-                &[ids.clone()],
+                std::slice::from_ref(&ids),
             )
             .await
         {

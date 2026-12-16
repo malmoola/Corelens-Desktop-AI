@@ -12,7 +12,9 @@ import {
   type MerakiOrganization,
   type MerakiProfile,
   type MerakiReport,
+  type MerakiScope,
 } from '../lib/ipc';
+import { scopedIds, scopeOffer, toggled } from '../lib/merakiScope';
 import { useStore } from '../state/store';
 import { MerakiReportView } from './MerakiReport';
 import { sayMerakiKeyMoved } from './MerakiKeySettings';
@@ -45,6 +47,22 @@ export function MerakiSettings() {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [report, setReport] = useState<MerakiReport | null>(null);
+  // The organisation (and networks) this project is limited to: what the
+  // assistant and Diagnose may reach, enforced in Rust.
+  const [scope, setScope] = useState<MerakiScope | null>(null);
+  const [declined, setDeclined] = useState<ReadonlySet<string>>(() => new Set());
+  const [ticks, setTicks] = useState<string[]>([]);
+  const [scopeBusy, setScopeBusy] = useState(false);
+
+  useEffect(() => {
+    ipc
+      .merakiScope()
+      .then((s) => {
+        setScope(s);
+        setTicks(scopedIds(s));
+      })
+      .catch(() => setScope(null));
+  }, []);
 
   // The application's key, if one is set; a key saved in this project
   // before is adopted as it the first time the vault is open.
@@ -75,14 +93,17 @@ export function MerakiSettings() {
       setNetworks([]);
       setOrganizationId('');
       setNetworkId('');
-      if (found.length === 1) setOrganizationId(found[0]!.id);
+      // The project's own organisation first, when it has one.
+      const mine = scope && found.find((o) => o.id === scope.organizationId);
+      if (mine) setOrganizationId(mine.id);
+      else if (found.length === 1) setOrganizationId(found[0]!.id);
     } catch (e) {
       setOrganizations([]);
       setError(String(e));
     } finally {
       setBusy('');
     }
-  }, [credentialId]);
+  }, [credentialId, scope]);
 
   // Choosing a customer loads its networks; nothing else needs a button.
   useEffect(() => {
@@ -214,6 +235,37 @@ export function MerakiSettings() {
   }, [credentialId, organizationId, networkId, networks]);
 
   const profile = profiles.find((p) => p.id === profileId);
+  const offer = scopeOffer(scope, organizationId, declined);
+  const chosenName = organizations.find((o) => o.id === organizationId)?.name ?? organizationId;
+
+  const setProjectScope = async (orgId: string, networkIds: string[]) => {
+    setScopeBusy(true);
+    setError('');
+    try {
+      const kept = await ipc.merakiScopeSet(orgId, networkIds);
+      setScope(kept);
+      setTicks(scopedIds(kept));
+      setNote(t('meraki.scope.saved', { name: kept.organizationName }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+  const clearProjectScope = async () => {
+    setScopeBusy(true);
+    setError('');
+    try {
+      await ipc.merakiScopeClear();
+      setScope(null);
+      setTicks([]);
+      setDeclined(new Set());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setScopeBusy(false);
+    }
+  };
 
   return (
     <section className="cv-meraki">
@@ -277,6 +329,58 @@ export function MerakiSettings() {
               </span>
             </div>
           )}
+
+          <fieldset className="cv-meraki-scope" data-region="meraki-scope">
+            <legend>{t('meraki.scope.title')}</legend>
+            {scope ? (
+              <p data-hint="meraki-scope-now">
+                {scope.networks.length > 0
+                  ? t('meraki.scope.limitedNetworks', { name: scope.organizationName, networks: scope.networks.map((n) => n.name).join(', ') })
+                  : t('meraki.scope.limitedAll', { name: scope.organizationName })}
+              </p>
+            ) : (
+              <p className="cv-notice" data-hint="meraki-scope-none">{t('meraki.scope.none')}</p>
+            )}
+            {offer === 'ask' && (
+              <div className="cv-meraki-row" data-region="meraki-scope-ask">
+                <span>{t('meraki.scope.ask', { name: chosenName })}</span>
+                <button type="button" data-action="meraki-scope-yes" disabled={scopeBusy} onClick={() => void setProjectScope(organizationId, [])}>
+                  {t('meraki.scope.limit')}
+                </button>
+                <button type="button" data-action="meraki-scope-not-now" onClick={() => setDeclined(new Set([...declined, organizationId]))}>
+                  {t('meraki.scope.notNow')}
+                </button>
+              </div>
+            )}
+            {offer === 'change' && (
+              <div className="cv-meraki-row">
+                <button type="button" data-action="meraki-scope-change" disabled={scopeBusy} onClick={() => void setProjectScope(organizationId, [])}>
+                  {t('meraki.scope.change', { name: chosenName })}
+                </button>
+                <span className="cv-help">{t('meraki.scope.outside', { name: scope?.organizationName ?? '' })}</span>
+              </div>
+            )}
+            {offer === 'networks' && networks.length > 0 && (
+              <div data-region="meraki-scope-networks">
+                <p className="cv-help">{t('meraki.scope.networksHint')}</p>
+                {networks.map((n) => (
+                  <label key={n.id} className="cv-check">
+                    <input type="checkbox" data-field={`meraki-scope-network-${n.id}`} checked={ticks.includes(n.id)} onChange={() => setTicks(toggled(ticks, n.id))} />
+                    {n.name}
+                  </label>
+                ))}
+                <button type="button" data-action="meraki-scope-save-networks" disabled={scopeBusy} onClick={() => void setProjectScope(organizationId, ticks)}>
+                  {t('meraki.scope.saveNetworks')}
+                </button>
+              </div>
+            )}
+            {scope && (
+              <button type="button" data-action="meraki-scope-clear" disabled={scopeBusy} onClick={() => void clearProjectScope()}>
+                {t('meraki.scope.clear')}
+              </button>
+            )}
+            <p className="cv-help">{t('meraki.scope.hint')}</p>
+          </fieldset>
 
           {organizationId && (
             <>
