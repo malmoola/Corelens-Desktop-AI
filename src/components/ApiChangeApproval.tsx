@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, type ApiChange, type ApiStep } from '../lib/ipc';
+import { ipc, type ApiChange, type ApiStep, type ApiTouches } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
@@ -64,6 +64,17 @@ export function confirmName(c: ApiChange): string {
   return named ? named.trim() : c.id;
 }
 
+/** The organisation, network, device and object a change touches, each
+ *  as a line a person reads; the ones not given are left out. */
+export function whereOf(tc: ApiTouches): string[] {
+  const out: string[] = [];
+  if (tc.organization?.trim()) out.push(t('apiChange.where.organization', { name: tc.organization.trim() }));
+  if (tc.network?.trim()) out.push(t('apiChange.where.network', { name: tc.network.trim() }));
+  if (tc.device?.trim()) out.push(t('apiChange.where.device', { name: tc.device.trim() }));
+  if (tc.object?.trim()) out.push(t('apiChange.where.object', { name: tc.object.trim() }));
+  return out;
+}
+
 function show(v: unknown): string {
   if (v === undefined) return '—';
   return typeof v === 'string' ? v : JSON.stringify(v);
@@ -96,6 +107,9 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
   const pending = change.status === 'pending';
   const canRollBack = change.applied > 0 && ['verified', 'rollbackFailed', 'interrupted'].includes(change.status);
   const typedOk = typed.trim() === name;
+  // Where the change lands, beyond the one name typed: the organisation
+  // and network on the Dashboard, the device or object on an FMC.
+  const where = whereOf(p.touches);
 
   const act = async (what: () => Promise<ApiChange>) => {
     setBusy(true);
@@ -132,6 +146,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
         <p className="cv-change-reason" data-field="api-change-why"><strong>{t('changes.reason')}</strong> {p.why}</p>
         <p className="cv-help">{t('apiChange.from', { proposer: change.proposer, id: change.id })}</p>
         <p className="cv-help" data-hint="api-change-target">{t(`apiChange.target.${p.target}`)}{p.host ? ` · ${p.host}` : ''} · {t('apiChange.touches', { name })}</p>
+        {where.length > 0 && <p className="cv-help" data-hint="api-change-where">{where.join(' · ')}</p>}
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="api-change-status">{t(`apiChange.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
         {change.downloads.length > 0 && <p className="cv-help" data-hint="api-change-downloaded">{t('apiChange.downloaded', { count: change.downloads.length })}</p>}
 
