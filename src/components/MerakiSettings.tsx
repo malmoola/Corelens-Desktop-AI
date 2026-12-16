@@ -93,7 +93,9 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
       .catch((e) => {
         if (!cancelled) {
           setNetworks([]);
-          setError(String(e));
+          // One organisation's refusal, named as that organisation's.
+          const name = organizations.find((o) => o.id === organizationId)?.name ?? organizationId;
+          setError(t('meraki.organizationError', { name, why: String(e) }));
         }
       })
       .finally(() => {
@@ -102,7 +104,7 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
     return () => {
       cancelled = true;
     };
-  }, [credentialId, organizationId]);
+  }, [credentialId, organizationId, organizations]);
 
   const runBackup = useCallback(async () => {
     if (!credentialId || !organizationId) return;
@@ -273,7 +275,9 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
                   : networks.length > 0
                     ? t('meraki.networks', { count: networks.length })
                     : organizationId
-                      ? t('meraki.noNetworks')
+                      ? error
+                        ? ''
+                        : t('meraki.noNetworks')
                       : t('meraki.customers', { count: organizations.length })}
               </span>
             </div>

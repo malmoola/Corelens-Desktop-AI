@@ -40,10 +40,9 @@ async fn dashboard(answers: impl FnOnce(&str) -> Vec<String>) -> (String, Asked)
             let read = socket.read(&mut buf).await.unwrap_or(0);
             let request = String::from_utf8_lossy(&buf[..read]).to_string();
             let first = request.lines().next().unwrap_or("").to_string();
-            let keyed = request.lines().any(|l| {
-                l.to_ascii_lowercase()
-                    .starts_with("x-cisco-meraki-api-key:")
-            });
+            let keyed = request
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("authorization: bearer "));
             seen.lock().expect("asked").push(if keyed {
                 format!("{first} +key")
             } else {
@@ -176,19 +175,41 @@ async fn an_error_repeats_what_the_dashboard_actually_said() {
     }
 }
 
+/// One organisation's refusal is that organisation's, with its own status
+/// and words: a key every other organisation accepts was said to be refused,
+/// and an organisation whose API access is off was said to have no networks.
 #[tokio::test]
-async fn an_endpoint_that_does_not_apply_ends_a_walk_rather_than_failing_it() {
-    // A network with no appliance answers 404 for appliance endpoints. That is
-    // an answer, not a fault, and a run that stopped there would never finish.
-    let (base, _) =
-        dashboard(|_| vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()])
-            .await;
+async fn an_organisation_that_refuses_its_networks_says_why_in_its_own_words() {
+    let answer = |status: &str, body: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let (base, _) = dashboard(|_| {
+        vec![
+            answer(
+                "404 Not Found",
+                r#"{"errors":["API access is disabled for this organization"]}"#,
+            ),
+            answer("403 Forbidden", ""),
+        ]
+    })
+    .await;
     let client = Client::for_testing(&base, "a-key").expect("client");
-    let networks = client
-        .networks("111")
-        .await
-        .expect("an empty walk, not an error");
-    assert!(networks.is_empty());
+    match client.networks("111").await {
+        Err(e @ Error::Api { status: 404, .. }) => assert_eq!(
+            e.to_string(),
+            "API access is disabled for this organization (404)"
+        ),
+        other => panic!("expected the organisation's own refusal, got {other:?}"),
+    }
+    match client.networks("222").await {
+        Err(e @ Error::Api { status: 403, .. }) => {
+            assert_eq!(e.to_string(), "access denied (403)")
+        }
+        other => panic!("a 403 is not a refused key, got {other:?}"),
+    }
 }
 
 fn redirect(to: &str) -> String {

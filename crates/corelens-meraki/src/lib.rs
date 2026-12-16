@@ -56,9 +56,11 @@ const MAX_PAGES: usize = 50;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("the Meraki API refused the key — check it is a current, read-only key")]
+    /// 401: the key itself was refused. A 403 or 404 from one
+    /// organisation is that organisation's answer, not the key's.
+    #[error("the Meraki API refused the key (401) — check it is a current key")]
     Unauthorised,
-    #[error("the Meraki API said: {message}")]
+    #[error("{message} ({status})")]
     Api { status: u16, message: String },
     #[error("could not reach api.meraki.com: {0}")]
     Network(String),
@@ -163,8 +165,9 @@ impl Client {
     }
 
     async fn fetch(&self, url: &Url) -> Result<Response> {
+        let bearer = format!("Bearer {}", self.key);
         let headers = [
-            ("X-Cisco-Meraki-API-Key", self.key.as_str()),
+            ("Authorization", bearer.as_str()),
             ("Accept", "application/json"),
             (
                 "User-Agent",
@@ -237,7 +240,7 @@ impl Client {
         if response.status < 400 {
             return Ok(());
         }
-        if response.status == 401 || response.status == 403 {
+        if response.status == 401 {
             return Err(Error::Unauthorised);
         }
         // Meraki answers an error as `{"errors": ["..."]}`; saying what it
@@ -260,7 +263,11 @@ impl Client {
                             .map(str::to_string)
                     })
             })
-            .unwrap_or_else(|| format!("HTTP {}", response.status));
+            .unwrap_or_else(|| match response.status {
+                403 => "access denied".to_string(),
+                404 => "not found".to_string(),
+                s => format!("HTTP {s}"),
+            });
         Err(Error::Api {
             status: response.status,
             message: said,
@@ -278,11 +285,31 @@ impl Client {
         serde_json::from_slice(&response.body).map_err(|e| Error::Decode(e.to_string()))
     }
 
-    /// Every page of a list, following `Link: rel=next`.
+    /// Every page of a list, following `Link: rel=next`. A 404 ends the
+    /// walk with what was read: an endpoint that does not apply.
     pub async fn get_paged<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, String)],
+    ) -> Result<Vec<T>> {
+        self.walk(path, query, true).await
+    }
+
+    /// Every page of a list that must be there: a 404 is an error with
+    /// the Dashboard's own words, never an empty list.
+    pub async fn get_paged_strict<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Vec<T>> {
+        self.walk(path, query, false).await
+    }
+
+    async fn walk<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        absent_is_empty: bool,
     ) -> Result<Vec<T>> {
         let mut url = self.url(path, query)?;
         let mut out = Vec::new();
@@ -291,7 +318,7 @@ impl Client {
             // A page that is not there ends the walk rather than failing it:
             // an endpoint that does not apply to a network answers 404, and
             // that is an answer, not a fault.
-            if response.status == 404 {
+            if response.status == 404 && absent_is_empty {
                 break;
             }
             Self::check(&response)?;
