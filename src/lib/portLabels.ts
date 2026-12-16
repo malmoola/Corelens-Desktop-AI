@@ -10,6 +10,43 @@
  * chip-length further along, so two chips never share a spot.
  * Shared by the canvas and the export so both place them the same.
  */
+import { shortInterface } from './shortInterface';
+
+/** When port labels are drawn: always, only for the link or device being
+ *  pointed at or selected, or never. */
+export type PortLabelMode = 'always' | 'hover' | 'hidden';
+export const PORT_LABEL_MODES: readonly PortLabelMode[] = ['always', 'hover', 'hidden'];
+
+/** A port chip's height at its own size: the 10 px mono line and padding. */
+export const CHIP_H = 18;
+
+/** The smallest a port label's text may look on the screen, in pixels, and
+ *  the size it is set at on the canvas. */
+const PORT_MIN_SCREEN = 9;
+const PORT_TEXT = 10;
+/** How far a label may grow to stay readable; past the last step it gets
+ *  no bigger, so a page zoomed right out is not buried in text. */
+const PORT_SCALE_STEPS = [1, 1.25, 1.5, 2, 2.5];
+
+/**
+ * How much a port label is enlarged on the canvas at a zoom, so that its
+ * text stays at least PORT_MIN_SCREEN pixels tall on the screen. In a few
+ * steps, so a zoom redraws the labels only when it crosses one.
+ */
+export function portLabelScale(zoom: number): number {
+  const need = PORT_MIN_SCREEN / (PORT_TEXT * Math.max(zoom, 0.001));
+  return PORT_SCALE_STEPS.find((s) => s >= need) ?? PORT_SCALE_STEPS[PORT_SCALE_STEPS.length - 1]!;
+}
+
+/**
+ * A port label as it is written on a link: every interface name in it in
+ * its short form (GigabitEthernet1/0/1 is Gi1/0/1), the rest as it was. A
+ * label may hold more than one name, a bundle and its members, so each
+ * word that runs into a port number is shortened on its own.
+ */
+export function shortPortLabel(text: string): string {
+  return text.replace(/[A-Za-z][A-Za-z-]*(?=\d)/g, (word) => shortInterface(word));
+}
 
 export interface ChipInput {
   /** The link's drawn length. */
@@ -26,6 +63,8 @@ export interface ChipInput {
   centreW: number;
   /** This chip's own width. */
   chipW: number;
+  /** This chip's own height, CHIP_H unless it is drawn larger. */
+  chipH?: number;
 }
 
 export interface ChipPlace {
@@ -64,7 +103,7 @@ export function placePortChip(c: ChipInput): ChipPlace {
   // Leaving downward through the name: past it, with a little air, but never
   // beyond the middle, where it would be the other end's.
   if (c.nameBottom !== null && c.dirY > 0.5) {
-    const clear = (c.nameBottom + 8 - c.endY) / c.dirY;
+    const clear = (c.nameBottom + (c.chipH ?? CHIP_H) / 2 - 1 - c.endY) / c.dirY;
     along = Math.max(along, Math.min(clear, c.len * 0.5));
   }
   let off = c.chipW / 2 + 6;

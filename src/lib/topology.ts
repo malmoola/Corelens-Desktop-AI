@@ -44,6 +44,9 @@ import { readInPart } from './incomplete';
 import { devicesWithACable } from './managedLine';
 import { defaultNextHops, isWayOut, namedBy } from './neighbourKinds';
 import { t } from '../i18n';
+import { shortInterface } from './shortInterface';
+
+export { shortInterface };
 
 /**
  * Which glyph a device draws with, given what it is and the part it plays
@@ -95,40 +98,6 @@ export const CLASS_GLYPH: Record<DeviceClassName, DeviceType> = {
   unknown: 'generic',
 };
 
-
-/**
- * The short form of an interface name, as a diagram writes it.
- *
- * CDP reports `GigabitEthernet0/1` and LLDP reports `Gi0/1` for the same port,
- * so a diagram built from both is inconsistent as well as cramped — five long
- * names leaving one switch overlap each other whatever else is done about
- * spacing. The full name is kept on the link's notes, not thrown away.
- */
-export function shortInterface(name: string): string {
-  const trimmed = name.trim();
-  // Longest first: TenGigabitEthernet must not match the Ethernet rule.
-  const forms: [RegExp, string][] = [
-    [/^TwentyFiveGigE/i, 'Twe'],
-    [/^TenGigabitEthernet/i, 'Te'],
-    [/^HundredGigE/i, 'Hu'],
-    [/^FortyGigabitEthernet/i, 'Fo'],
-    [/^GigabitEthernet/i, 'Gi'],
-    [/^FastEthernet/i, 'Fa'],
-    [/^Port-channel/i, 'Po'],
-    [/^TenGigE/i, 'Te'],
-    // NX-OS writes its own ports as Eth1/1, and on Nexus every port is an
-    // "Ethernet" whatever its speed, so this is the common case rather than
-    // the ancient 10Mb one.
-    [/^Ethernet/i, 'Eth'],
-    [/^Vlan/i, 'Vl'],
-    [/^mgmt/i, 'mgmt'],
-    [/^Loopback/i, 'Lo'],
-  ];
-  for (const [pattern, prefix] of forms) {
-    if (pattern.test(trimmed)) return trimmed.replace(pattern, prefix);
-  }
-  return trimmed;
-}
 
 export interface TopologySource {
   /** Devices that were logged into. These carry the adjacencies. */

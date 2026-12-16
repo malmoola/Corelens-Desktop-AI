@@ -39,11 +39,10 @@ import { activePage, withPage } from '../lib/pages';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
-import { t, type MessageKey } from '../i18n';
-import { COLOUR_BY } from '../lib/tinting';
+import { t } from '../i18n';
 import { diagnoseArgs } from '../lib/diagnose';
 import { advisoryDeviceOf, checkAdvisories } from './AdvisoryCheck';
-import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
+import { arrangeByLayerMessage } from './arrangeMessages';
 import { arrangeWithElk } from './elkArrange';
 import { uid } from '../lib/id';
 import { DEVICE_LABEL } from './icons';
@@ -65,6 +64,8 @@ import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './C
 import { BLUEPRINT_THEME, groundFor } from '../themes/blueprint-classic';
 import { BlueprintTitleBlock } from '../themes/blueprint-classic/BlueprintPanels';
 import { starScale } from '../lib/starMark';
+import { portLabelScale } from '../lib/portLabels';
+import { setPortScale } from './edges/portScale';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
 
 /** Links caught by a box or a lasso, with a folded line standing for the
@@ -239,6 +240,9 @@ const ZoomBands = memo(function ZoomBands({
   // How much a starred device's star is enlarged to stay in sight, in a
   // few steps; on paper it is drawn at its own size.
   const star = useFlowStore((s) => (printing ? 1 : starScale(s.transform[2])));
+  // How much port labels grow to stay readable zoomed out; on paper, their
+  // own size.
+  const portK = useFlowStore((s) => (printing ? 1 : portLabelScale(s.transform[2])));
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
@@ -250,26 +254,27 @@ const ZoomBands = memo(function ZoomBands({
   // so a gesture that crosses a line pays for it once, at its end. Anything
   // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
   const flowStore = useStoreApi();
-  const applied = useRef<{ far: boolean; close: boolean; star: number } | null>(null);
+  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const write = (v: { far: boolean; close: boolean; star: number }) => {
+    const write = (v: { far: boolean; close: boolean; star: number; portK: number }) => {
       el.classList.toggle('is-far', v.far);
       el.classList.toggle('is-close', v.close);
       labels?.classList.toggle('is-close', v.close);
       el.style.setProperty('--cv-star-k', String(v.star));
+      setPortScale(v.portK);
       applied.current = v;
     };
     const flow = flowStore.getState().domNode;
     const moving = () => flow?.hasAttribute('data-moving') === true;
     const was = applied.current;
     if (!was || printing || !flow || !moving()) {
-      write({ far, close, star });
+      write({ far, close, star, portK });
       return;
     }
     write(was);
-    if (was.far === far && was.close === close && was.star === star) return;
+    if (was.far === far && was.close === close && was.star === star && was.portK === portK) return;
     // A wheel turned slowly, or a frame slow enough to part two of its
     // steps, ends one gesture and starts the next: the classes wait for the
     // view to stay still a moment after the end too.
@@ -280,7 +285,7 @@ const ZoomBands = memo(function ZoomBands({
       timer = window.setTimeout(() => {
         if (moving()) return;
         watch.disconnect();
-        write({ far, close, star });
+        write({ far, close, star, portK });
       }, ZOOM_SETTLE_MS);
     });
     watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
@@ -288,7 +293,7 @@ const ZoomBands = memo(function ZoomBands({
       window.clearTimeout(timer);
       watch.disconnect();
     };
-  }, [root, labels, far, close, star, panning, printing, flowStore]);
+  }, [root, labels, far, close, star, portK, panning, printing, flowStore]);
 
   // The holders of one shape are worked out once, however often the zoom
   // goes in and out over it. Which devices sit higher than which also
@@ -1059,45 +1064,8 @@ export function Canvas() {
           useStore.getState().setStatusMessage(n === 0 ? 'No links to re-route.' : `Re-routed ${t('plural.link', { count: n })} on the page's default path. Undo puts them back.`);
         },
       },
-      {
-        label: 'Tidy the layout',
-        onSelect: () => {
-          const { moved, rows, locked } = useStore.getState().tidyLayout();
-          useStore.getState().setStatusMessage(
-            moved === 0
-              ? 'Nothing to tidy — the spacing is already even.'
-              : `Evened out ${t('plural.device', { count: moved })} across ${t('plural.row', { count: rows })}. Nothing was rearranged.` +
-                (locked ? ` ${t('plural.lockedDevice', { count: locked })} left alone.` : ''),
-          );
-        },
-      },
-      // The other layouts, each one undo step.
-      ...([
-        ['radial', 'Lay out radially, core in the middle'],
-        ['force', 'Lay out as a mesh (force-directed)'],
-        ['orthogonal', 'Lay out on a grid (orthogonal)'],
-      ] as const).map(([kind, label]) => ({
-        label,
-        onSelect: () => useStore.getState().setStatusMessage(layoutMessage(useStore.getState().autoLayout(kind))),
-      })),
-      {
-        // The other half of the pair. Tidy keeps the arrangement and fixes the
-        // spacing; this replaces the arrangement, which is what a crawled or
-        // imported topology usually needs and a hand-drawn one usually does
-        // not. Named for what it produces rather than for the algorithm.
-        label: t('canvasTools.arrangeLayers'),
-        onSelect: () => useStore.getState().setStatusMessage(arrangeByLayerMessage(useStore.getState().flowLayout())),
-      },
-      {
-        label: t('canvasTools.layoutElk'),
-        onSelect: () => void arrangeWithElk(),
-      },
-      ...COLOUR_BY
-        .filter((by) => by !== (pg.canvas.colourBy ?? 'health'))
-        .map((by) => ({
-          label: t(`colourBy.menu.${by}` as MessageKey),
-          onSelect: () => useStore.getState().setCanvas({ colourBy: by }),
-        })),
+      // The layouts and the device colouring are in the canvas strip: the
+      // layout menu beside Arrange by layer, and the Colour menu.
       {
         // Outline or solid glyphs for the whole page.
         label: (pg.canvas.glyphVariant ?? 'outline') === 'solid' ? 'Draw devices as outlines' : 'Draw devices as solid tiles',
