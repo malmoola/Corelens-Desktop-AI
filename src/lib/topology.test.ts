@@ -2446,3 +2446,41 @@ describe('a gateway or a virtual router is not named after a registry', () => {
     expect(gateway.notes).toMatch(/VRRP group 42/);
   });
 });
+
+describe('a reported estate drawn: each port at its own device', () => {
+  // The shape the Dashboard's discovery hands the page: every device lists
+  // each link it is on, with its own port as the local one. Invented names.
+  const reported = (order: 'switch-first' | 'ap-first') => {
+    const core = device('CORE-1', '192.0.2.1', [
+      neighbor('AP-EAST', 'Fi1/0/15', 'Port 0', { serial: 'QA-1' }),
+      neighbor('AP-WEST', 'Fi1/0/9', 'Port 0', { serial: 'QA-2' }),
+      neighbor('ACC-1', 'Te1/1/5', 'Port 49', { serial: 'QS-1' }),
+    ], { serial: 'QC-1', reachedBy: 'reported' });
+    const aps = [
+      device('AP-EAST', '192.0.2.21', [neighbor('CORE-1', 'Port 0', 'Fi1/0/15', { serial: 'QC-1' })], { serial: 'QA-1', class: 'access-point', reachedBy: 'reported' }),
+      device('AP-WEST', '192.0.2.22', [neighbor('CORE-1', 'Port 0', 'Fi1/0/9', { serial: 'QC-1' })], { serial: 'QA-2', class: 'access-point', reachedBy: 'reported' }),
+      device('ACC-1', '192.0.2.31', [neighbor('CORE-1', 'Port 49', 'Te1/1/5', { serial: 'QC-1' })], { serial: 'QS-1', reachedBy: 'reported' }),
+    ];
+    return order === 'switch-first' ? [core, ...aps] : [...aps, core];
+  };
+
+  for (const order of ['switch-first', 'ap-first'] as const) {
+    it(`listed ${order}, every link's port labels sit with the device that owns them`, () => {
+      const t = buildTopology({ devices: reported(order), notVisited: [] }, 'p');
+      const name = (id: string) => (t.nodes.find((n) => n.id === id)!.data as DeviceNodeData).label;
+      const ports = new Map<string, string>();
+      for (const e of t.edges) {
+        const d = e.data as LinkData;
+        ports.set(`${name(e.source)}:${d.sourcePortLabel}`, name(e.target));
+        ports.set(`${name(e.target)}:${d.targetPortLabel}`, name(e.source));
+      }
+      expect(t.edges).toHaveLength(3);
+      expect(ports.get('CORE-1:Fi1/0/15')).toBe('AP-EAST');
+      expect(ports.get('AP-EAST:Port 0')).toBe('CORE-1');
+      expect(ports.get('CORE-1:Fi1/0/9')).toBe('AP-WEST');
+      expect(ports.get('AP-WEST:Port 0')).toBe('CORE-1');
+      expect(ports.get('CORE-1:Te1/1/5')).toBe('ACC-1');
+      expect(ports.get('ACC-1:Port 49')).toBe('CORE-1');
+    });
+  }
+});

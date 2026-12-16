@@ -10,6 +10,7 @@
  * chip-length further along, so two chips never share a spot.
  * Shared by the canvas and the export so both place them the same.
  */
+import { measurePath, pointAtLength } from './pathMeasure';
 import { shortInterface } from './shortInterface';
 
 /** When port labels are drawn: always, only for the link or device being
@@ -25,8 +26,11 @@ export const CHIP_H = 18;
 const PORT_MIN_SCREEN = 9;
 const PORT_TEXT = 10;
 /** How far a label may grow to stay readable; past the last step it gets
- *  no bigger, so a page zoomed right out is not buried in text. */
-const PORT_SCALE_STEPS = [1, 1.25, 1.5, 2, 2.5];
+ *  no bigger, so a page zoomed right out is not buried in text. Half as large
+ *  again at most: larger, the chips of a switch with several links no
+ *  longer fit along their own links near it, and were pushed out into the
+ *  space between the links. */
+const PORT_SCALE_STEPS = [1, 1.25, 1.5];
 
 /**
  * How much a port label is enlarged on the canvas at a zoom, so that its
@@ -65,6 +69,10 @@ export interface ChipInput {
   chipW: number;
   /** This chip's own height, CHIP_H unless it is drawn larger. */
   chipH?: number;
+  /** The unit normal of the line where the chip sits, when known. The chip
+   *  is set off the line by its own extent in that direction: half its
+   *  width beside an upright run, half its height beside a level one. */
+  normal?: { x: number; y: number };
 }
 
 export interface ChipPlace {
@@ -87,9 +95,24 @@ export function nameBlockHeight(d: { showDetails?: boolean; maintenance?: boolea
   return h;
 }
 
-/** A chip's width from its text: the mono face at 10 px, plus the padding. */
-export function chipWidthOf(text: string): number {
-  return text.length * 6.4 + 12;
+/** A chip's width from its text: the mono face at 10 px, plus the padding.
+ *  Enlarged by `k`, only the text grows: the padding is set in pixels. */
+export function chipWidthOf(text: string, k = 1): number {
+  return text.length * 6.4 * k + 12;
+}
+
+/** The gap between a port chip and the line it labels. */
+const CHIP_GAP = 6;
+
+/** How far a chip's middle is from the line `along` from its end: its own
+ *  extent across the line and the gap, and outside the centre label where
+ *  it is level with it. (18: half a chip and half a label, with a hair
+ *  between them.) */
+function chipOff(c: ChipInput, along: number): number {
+  const h = c.chipH ?? CHIP_H;
+  const half = c.normal ? Math.abs(c.normal.x) * (c.chipW / 2) + Math.abs(c.normal.y) * (h / 2) : c.chipW / 2;
+  const level = c.centreW > 0 && Math.abs(along - c.len / 2) < 18;
+  return (level ? c.centreW / 2 : 0) + half + CHIP_GAP;
 }
 
 export function placePortChip(c: ChipInput): ChipPlace {
@@ -106,11 +129,9 @@ export function placePortChip(c: ChipInput): ChipPlace {
     const clear = (c.nameBottom + (c.chipH ?? CHIP_H) / 2 - 1 - c.endY) / c.dirY;
     along = Math.max(along, Math.min(clear, c.len * 0.5));
   }
-  let off = c.chipW / 2 + 6;
-  // Level with the centre label, step outside it rather than under it.
-  // (18: half a chip and half a label, with a hair between them.)
-  if (c.centreW > 0 && Math.abs(along - c.len / 2) < 18) off = c.centreW / 2 + c.chipW / 2 + 6;
-  return { along, off };
+  // Beside the line; level with the centre label, outside it rather than
+  // under it.
+  return { along, off: chipOff(c, along) };
 }
 
 /**
@@ -140,12 +161,25 @@ export interface ChipBox {
   uy: number;
   /** Put there by hand: it stays, and the others move round it. */
   fixed?: boolean;
+  /** The places further along its own link the chip may be moved to, in
+   *  order, each beside the line as its resting place is. A chip with a
+   *  track is moved only along it, and is hidden where no place on it is
+   *  free, rather than being put somewhere off its link. */
+  track?: readonly { x: number; y: number }[];
+}
+
+/** Where a chip went: its place, and whether it found no free place on its
+ *  link and is not drawn. */
+export interface ChipAt {
+  x: number;
+  y: number;
+  hidden?: true;
 }
 
 /** How far a chip may be pushed, and in what steps. */
 const PUSH_STEP = 6;
 const PUSH_STEPS = 16;
-const CHIP_GAP = 2;
+const PUSH_GAP = 2;
 const CELL = 96;
 
 /**
@@ -166,7 +200,7 @@ export function pushChips(
   /** What chips keep off besides each other: the devices, by their middle
    *  and size, as the chips are given. */
   obstacles: readonly { x: number; y: number; w: number; h: number }[] = [],
-): Map<string, { x: number; y: number }> {
+): Map<string, ChipAt> {
   const order = [...chips].sort((a, b) => (a.fixed === b.fixed ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : a.fixed ? -1 : 1));
   const grid = new Map<string, { x: number; y: number; w: number; h: number }[]>();
   const cellsOf = (x: number, y: number, w: number, h: number) => {
@@ -179,7 +213,7 @@ export function pushChips(
   const hits = (x: number, y: number, w: number, h: number) => {
     for (const cell of cellsOf(x, y, w, h)) {
       for (const o of grid.get(cell) ?? []) {
-        if (Math.abs(o.x - x) * 2 < o.w + w + CHIP_GAP * 2 && Math.abs(o.y - y) * 2 < o.h + h + CHIP_GAP * 2) return true;
+        if (Math.abs(o.x - x) * 2 < o.w + w + PUSH_GAP * 2 && Math.abs(o.y - y) * 2 < o.h + h + PUSH_GAP * 2) return true;
       }
     }
     return false;
@@ -191,10 +225,19 @@ export function pushChips(
       else grid.set(cell, [o]);
     }
   }
-  const out = new Map<string, { x: number; y: number }>();
+  const out = new Map<string, ChipAt>();
   for (const c of order) {
     let { x, y } = c;
-    if (!c.fixed) {
+    if (!c.fixed && c.track) {
+      if (hits(x, y, c.w, c.h)) {
+        const free = c.track.find((p) => !hits(p.x, p.y, c.w, c.h));
+        if (!free) {
+          out.set(c.key, { x, y, hidden: true });
+          continue;
+        }
+        ({ x, y } = free);
+      }
+    } else if (!c.fixed) {
       for (let i = 0; i < PUSH_STEPS && hits(x, y, c.w, c.h); i += 1) {
         x += c.ux * PUSH_STEP;
         y += c.uy * PUSH_STEP;
@@ -209,4 +252,98 @@ export function pushChips(
     out.set(c.key, { x, y });
   }
   return out;
+}
+
+/** A chip's resting place beside its link, the way along the link away from
+ *  its device there, and the further places along the link it may be
+ *  pushed to. */
+export interface PortAnchor {
+  x: number;
+  y: number;
+  ux: number;
+  uy: number;
+  track: { x: number; y: number }[];
+}
+
+/** How far along its link, as a share of the length, a chip may be pushed:
+ *  short of the middle, so it is never nearer the other device than its own. */
+const TRACK_REACH = 0.45;
+
+/**
+ * Where along the drawn path the two port labels sit, and where each may be
+ * pushed to.
+ *
+ * A fixed distance from each end, on the drawn path rather than the straight
+ * chord between the ends: two parallel cables share the chord, and their
+ * chips stacked on it, where on the drawn path the lanes have separated.
+ * Each chip is set off the line by its own extent across the line under it,
+ * on the side the chord gives, which puts the two ends' chips on opposite
+ * sides. Its track is the same placement taken a push-step at a time
+ * further along the path, up to short of the middle, so a chip moved to
+ * clear another follows the line round its corners rather than leaving it.
+ */
+export function portAnchors(
+  edgePath: string,
+  rank: number,
+  ends: { source: { nameBottom: number | null; chipW: number }; target: { nameBottom: number | null; chipW: number }; centreW: number; chipH: number },
+): { s: PortAnchor; t: PortAnchor } | null {
+  const measured = measurePath(edgePath);
+  const len = measured.total;
+  if (!len || !Number.isFinite(len)) return null;
+  const at = (l: number) => pointAtLength(measured, Math.min(len, Math.max(0, l)))!;
+  const unit = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+    const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: (b.x - a.x) / d, y: (b.y - a.y) / d };
+  };
+  // The chord from end to end gives the side: a local tangent read in the
+  // jog of a nearly straight step path points anywhere.
+  const chord = unit(at(0), at(len));
+  const place = (end: 'source' | 'target'): PortAnchor => {
+    const leaving = end === 'source' ? unit(at(0), at(4)) : unit(at(len), at(len - 4));
+    const endY = end === 'source' ? at(0).y : at(len).y;
+    const input: ChipInput = { len, rank, endY, dirY: leaving.y, nameBottom: ends[end].nameBottom, centreW: ends.centreW, chipW: ends[end].chipW, chipH: ends.chipH };
+    // The direction of travel away from this end; the chip goes to its left.
+    const u = end === 'source' ? chord : { x: -chord.x, y: -chord.y };
+    // Square to the run the chip is actually on, on the chord's side: on a
+    // link that drops out of a device and then runs a long way across,
+    // square to the chord is mostly *up*, back onto the device's name.
+    const beside = (along: number, otherSide = false) => {
+      const l = end === 'source' ? along : len - along;
+      const here = end === 'source' ? unit(at(l - 6), at(l + 6)) : unit(at(l + 6), at(l - 6));
+      let nx = -here.y;
+      let ny = here.x;
+      if (nx * -u.y + ny * u.x < 0 !== otherSide) {
+        nx = -nx;
+        ny = -ny;
+      }
+      const off = chipOff({ ...input, normal: { x: nx, y: ny } }, along);
+      const pt = at(l);
+      return { x: pt.x + nx * off, y: pt.y + ny * off, ux: here.x, uy: here.y };
+    };
+    // Only on a straight run: square to a corner is a diagonal, and a chip
+    // set off that way stands off both runs.
+    const straight = (along: number) => {
+      const l = end === 'source' ? along : len - along;
+      const a = unit(at(l - 6), at(l));
+      const b = unit(at(l), at(l + 6));
+      return a.x * b.x + a.y * b.y > 0.99;
+    };
+    // Resting on a corner, it rests a step or two further on instead.
+    let rest = placePortChip(input).along;
+    for (let i = 0; i < 3 && !straight(rest) && rest + PUSH_STEP <= len / 2; i += 1) rest += PUSH_STEP;
+    // Pushed, a chip tries the other side of its line at the same distance
+    // before going further along: the nearer its own end, the better, and
+    // where links fan out of one device the space between two of them is
+    // often taken while the far side of the last is free.
+    const track: { x: number; y: number }[] = [];
+    for (let a = rest; a <= Math.max(rest, len * TRACK_REACH); a += PUSH_STEP) {
+      if (!straight(a) && a !== rest) continue;
+      for (const other of a === rest ? [true] : [false, true]) {
+        const p = beside(a, other);
+        track.push({ x: p.x, y: p.y });
+      }
+    }
+    return { ...beside(rest), track };
+  };
+  return { s: place('source'), t: place('target') };
 }
