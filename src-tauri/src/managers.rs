@@ -401,6 +401,11 @@ fn api_error(label: &str, e: ApiError) -> String {
 /// Signs in to the FMC connection named (or the only one).
 pub async fn sign_in_fmc(state: &AppState, name: Option<&str>) -> Result<(Fmc, Opened), String> {
     let c = open(state, &["fmc", "cdfmc"], name)?;
+    sign_in_opened(state, c).await
+}
+
+/// Signs in to an FMC connection already opened.
+async fn sign_in_opened(state: &AppState, c: Opened) -> Result<(Fmc, Opened), String> {
     let policy = c
         .pin
         .clone()
@@ -1282,13 +1287,16 @@ pub struct PathAsk {
 /// The managers' part of a Diagnose run: for each FMC connection that
 /// manages one of `targets` (by name or address), a device of its own
 /// with what the FMC says about those FTDs; and, when `client` names an
-/// endpoint (a MAC address or a user name), each ISE's word on it.
+/// endpoint (a MAC address or a user name), each ISE's word on it. A run
+/// the assistant started (`by_assistant`) asks ISE only while connected
+/// devices are open to the AI.
 pub async fn diagnose_inputs(
     state: &AppState,
     project_id: &str,
     targets: &[(String, String)],
     path: Option<&PathAsk>,
     client: Option<&str>,
+    by_assistant: bool,
 ) -> Vec<DeviceInput> {
     let mut out = Vec::new();
     let conns: Vec<(String, String)> = state
@@ -1309,7 +1317,13 @@ pub async fn diagnose_inputs(
         .filter(|s| !s.is_empty())
         .collect();
     for (id, kind) in conns.iter().filter(|(_, k)| k != "ise") {
-        let Ok((fmc, c)) = sign_in_fmc(state, Some(id)).await else {
+        // Which FMC manages the run's devices is known only after signing
+        // in, so every sign-in is recorded before its login is sent.
+        let Ok(opened) = open(state, &["fmc", "cdfmc"], Some(id)) else {
+            continue;
+        };
+        note_use(state, project_id, &opened, "Diagnose: FMC reads");
+        let Ok((fmc, c)) = sign_in_opened(state, opened).await else {
             continue;
         };
         let Ok(devices) = fmc.devices().await else {
@@ -1326,7 +1340,6 @@ pub async fn diagnose_inputs(
         if ftds.is_empty() {
             continue;
         }
-        note_use(state, project_id, &c, "Diagnose: FMC reads");
         let base = [
             ("manager", fmct::Manager::word(fmc.manager)),
             ("domain", fmc.domain.as_str()),
@@ -1545,7 +1558,28 @@ pub async fn diagnose_inputs(
             ..Default::default()
         });
     }
-    if let Some(client) = client.map(str::trim).filter(|c| !c.is_empty()) {
+    let client = client.map(str::trim).filter(|c| !c.is_empty());
+    // An endpoint's MAC address and its user's name are personal
+    // identifiers, and ISE's answers quote both into the findings the
+    // model reads. A run the assistant started asks ISE only where the
+    // assistant's own ISE tools may, and otherwise says why it did not.
+    let refused = if by_assistant && client.is_some() && conns.iter().any(|(_, k)| k == "ise") {
+        state
+            .db
+            .lock()
+            .ok()
+            .and_then(|c| crate::connected::ai_refused(&c))
+    } else {
+        None
+    };
+    if let Some(why) = refused {
+        out.push(DeviceInput {
+            name: "ISE".into(),
+            platform: "cisco_ise".into(),
+            outputs: vec![output("auth", "ISE authentication status", Err(why))],
+            ..Default::default()
+        });
+    } else if let Some(client) = client {
         for (id, _) in conns.iter().filter(|(_, k)| k == "ise") {
             let Ok((mnt, ers, c)) = ise_clients(state, Some(id)) else {
                 continue;
@@ -1630,4 +1664,118 @@ fn note_use(state: &AppState, project_id: &str, c: &Opened, purpose: &str) {
         "Diagnose",
         serde_json::json!({ "connection": c.label, "kind": c.kind, "host": c.host, "purpose": purpose }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// An application with an unlocked vault and one saved connection of
+    /// `kind` at a local port nothing listens on, so a sign-in fails at
+    /// once without leaving the machine.
+    fn state(kind: &str) -> AppState {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        let (header, key) = vault::create("fixture vault passphrase").unwrap();
+        crate::db::create_vault(&conn, &header.salt, &header.verifier, 1).unwrap();
+        table(&conn).unwrap();
+        let sealed = vault::seal(&key, "not-a-real-password").unwrap();
+        conn.execute(
+            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
+             VALUES ('m1', ?1, 'Lab manager', '127.0.0.1:1', 'reader', ?2, ?3, NULL, NULL, 1)",
+            params![kind, sealed.nonce, sealed.ciphertext],
+        )
+        .unwrap();
+        let (engine, _rx) = corelens_probe::Engine::new(4);
+        AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(Some(key)),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("p1".into())),
+            open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
+        }
+    }
+
+    fn uses(state: &AppState) -> Vec<Value> {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+            .unwrap()
+            .into_iter()
+            .filter(|(_, kind, _, _)| kind == crate::device_ledger::CREDENTIAL_USED)
+            .map(|(_, _, _, body)| body)
+            .collect()
+    }
+
+    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// Every FMC login Diagnose sends is in the record of where logins
+    /// were used, whether or not the FMC turns out to manage the run's
+    /// devices, and whether or not the sign-in succeeds.
+    #[test]
+    fn every_fmc_sign_in_of_a_diagnosis_is_recorded() {
+        let state = state("fmc");
+        let targets = vec![("edge-fw".to_string(), "192.0.2.1".to_string())];
+        let out = run(diagnose_inputs(&state, "p1", &targets, None, None, false));
+        assert!(out.is_empty());
+        let used = uses(&state);
+        assert_eq!(used.len(), 1, "{used:?}");
+        assert_eq!(used[0]["connection"], "Lab manager");
+        assert_eq!(used[0]["host"], "127.0.0.1:1");
+    }
+
+    /// A diagnosis the assistant started does not ask ISE about a client
+    /// while connected devices are closed to the AI: a MAC address and a
+    /// user name would reach the model in the findings.
+    #[test]
+    fn an_assistants_diagnosis_does_not_ask_ise_while_connected_devices_are_closed_to_it() {
+        let state = state("ise");
+        let client = Some("aa:bb:cc:00:11:22");
+        let out = run(diagnose_inputs(&state, "p1", &[], None, client, true));
+        assert!(uses(&state).is_empty(), "no ISE login was used");
+        let said: Vec<String> = out
+            .iter()
+            .flat_map(|d| d.outputs.iter())
+            .filter_map(|o| o.error.clone())
+            .collect();
+        assert!(
+            said.iter()
+                .any(|e| e.contains("Let the AI use connected devices")),
+            "{said:?}"
+        );
+        // Opened to the AI, the same run asks ISE, and the login's use is
+        // recorded.
+        crate::db::set_setting(
+            &state.db.lock().unwrap(),
+            crate::connected::AI_TOOLS_KEY,
+            Some("1"),
+        )
+        .unwrap();
+        run(diagnose_inputs(&state, "p1", &[], None, client, true));
+        assert_eq!(uses(&state).len(), 1);
+        // The person's own run asks ISE whatever the setting.
+        crate::db::set_setting(
+            &state.db.lock().unwrap(),
+            crate::connected::AI_TOOLS_KEY,
+            None,
+        )
+        .unwrap();
+        run(diagnose_inputs(&state, "p1", &[], None, client, false));
+        assert_eq!(uses(&state).len(), 2);
+    }
 }
