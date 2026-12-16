@@ -43,7 +43,7 @@ export function AdvisorySources() {
   };
 
   const key = (which: AdvisoryKey, present: boolean) => (
-    <div className="cv-field" data-field={`advisories-${which}`}>
+    <div className="cv-field" data-field={`advisories-${which}`} title={t(`advisories.key.${which}Hint` as MessageKey)}>
       <span>{t(`advisories.key.${which}` as MessageKey)}</span>
       <span className="cv-row">
         <span className="cv-help">{t(present ? 'advisories.keySaved' : 'advisories.keyNone')}</span>
