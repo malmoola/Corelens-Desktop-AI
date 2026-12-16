@@ -688,6 +688,7 @@ pub async fn diagnose_meraki_start(
                 specialists: None,
                 targeted: false,
                 budget: None,
+                online_advisories: None,
             },
         );
         for step in &mut report.plan {
