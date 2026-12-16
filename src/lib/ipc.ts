@@ -3020,7 +3020,14 @@ export type MerakiProfile = {
 
 export type MerakiFinding = { code: string; severity: 'action' | 'advisory' };
 
-export type MerakiDetail = { label: string; columns: string[]; rows: string[][] };
+/** `client`, where present, names the columns that identify a client (its
+ *  name and its MAC), so a report shared further can mask them. */
+export type MerakiDetail = {
+  label: string;
+  columns: string[];
+  rows: string[][];
+  client?: { name: number; mac: number };
+};
 
 /** `manual` means the API returned nothing for this item — a statement about
  *  what could be read, never a task handed back to the reader. */
