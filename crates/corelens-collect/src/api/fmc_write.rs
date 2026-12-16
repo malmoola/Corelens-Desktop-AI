@@ -1,0 +1,358 @@
+//! Changes through an FMC's REST API, on-premises or cloud-delivered: PUT,
+//! POST and DELETE under the domain, then a deployment to the devices the
+//! change reaches, followed to its end. **Built from Cisco's FMC REST API
+//! documentation**; unverified until an FMC answers it.
+//!
+//! Reading stays in [`super::fmc`], GET after the token. Every call here
+//! that changes something takes an [`Approved`], which the change pipeline
+//! makes once the engineer approved that one change with its name typed.
+//! The certificate is the one pinned for the host, as for a read.
+//!
+//! **Nothing is sent twice.** A request that may have reached the FMC is
+//! never repeated: an error is reported as it is and the caller reads the
+//! state back. A deployment is requested once and then only its task is
+//! read, at intervals, up to a bounded wait.
+//!
+//! An on-premises FMC signs in with the token request [`super::fmc::login`]
+//! makes; a cloud-delivered FMC takes an API token as a bearer, and names
+//! its domain at `/api/fmc_platform/v1/info/domain`.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::fmc::Session;
+use super::{ApiClient, ApiError};
+
+/// A write's three verbs. There is no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Put,
+    Post,
+    Delete,
+}
+
+/// The engineer's approval of one change, as the change pipeline makes it.
+///
+/// Its field is private, so it is made only through [`Approved::after_approval`],
+/// which wants the name the engineer typed and the name the dialog asked
+/// for. The change pipeline calls it once that decision is recorded in the
+/// ledger; nothing else in Corelens does.
+#[derive(Debug)]
+pub struct Approved {
+    change: String,
+}
+
+impl Approved {
+    /// The approval of change `change_id`, where `typed` is exactly the
+    /// `expected` name the dialog showed; none otherwise.
+    pub fn after_approval(change_id: &str, typed: &str, expected: &str) -> Option<Approved> {
+        let expected = expected.trim();
+        (!change_id.trim().is_empty() && !expected.is_empty() && typed.trim() == expected).then(
+            || Approved {
+                change: change_id.to_string(),
+            },
+        )
+    }
+
+    /// The change this approval is for.
+    pub fn change(&self) -> &str {
+        &self.change
+    }
+}
+
+/// How the FMC is signed in to.
+#[derive(Debug, Clone)]
+pub enum Auth {
+    /// An on-premises FMC's token and domain.
+    Token(Session),
+    /// A cloud-delivered FMC's API token, and the domain it named.
+    Bearer { token: String, domain: String },
+}
+
+impl Auth {
+    pub fn domain(&self) -> &str {
+        match self {
+            Auth::Token(s) => &s.domain,
+            Auth::Bearer { domain, .. } => domain,
+        }
+    }
+
+    fn sign(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self {
+            Auth::Token(s) => rb.header("X-auth-access-token", &s.token),
+            Auth::Bearer { token, .. } => rb.bearer_auth(token),
+        }
+    }
+}
+
+/// A cloud-delivered FMC's sign-in: its API token, and the domain it names
+/// first (the global one).
+pub async fn cloud_auth(client: &ApiClient, token: &str) -> Result<Auth, ApiError> {
+    let probe = Auth::Bearer {
+        token: token.to_string(),
+        domain: String::new(),
+    };
+    let body = fetch(client, &probe, &client.url("/api/fmc_platform/v1/info/domain")).await?;
+    let domain = body
+        .pointer("/items/0/uuid")
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| ApiError::Auth("the cloud-delivered FMC named no domain".into()))?
+        .to_string();
+    Ok(Auth::Bearer {
+        token: token.to_string(),
+        domain,
+    })
+}
+
+/// A path under the domain: relative (`/object/networks/{id}`), or the
+/// whole `/api/fmc_config/v1/domain/{domainUUID}/...` with the placeholder.
+/// Nothing that could name another host or climb out of the API.
+pub fn url_for(client: &ApiClient, auth: &Auth, path: &str) -> Result<String, ApiError> {
+    let ok = path.starts_with('/')
+        && !path.contains("://")
+        && !path.contains("..")
+        && !path.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !ok {
+        return Err(ApiError::Transport(format!(
+            "not an FMC API path this sends a change to: {path}"
+        )));
+    }
+    let base = "/api/fmc_config/v1/domain/";
+    let full = match path.strip_prefix(base) {
+        Some(rest) => {
+            let rest = rest
+                .strip_prefix("{domainUUID}")
+                .or_else(|| rest.strip_prefix("{domain}"))
+                .or_else(|| rest.strip_prefix(auth.domain()))
+                .ok_or_else(|| {
+                    ApiError::Transport(format!("{path} names another domain than the FMC's"))
+                })?;
+            format!("{base}{}{rest}", auth.domain())
+        }
+        None => format!("{base}{}{path}", auth.domain()),
+    };
+    Ok(client.url(&full))
+}
+
+async fn fetch(client: &ApiClient, auth: &Auth, url: &str) -> Result<Value, ApiError> {
+    let resp = auth
+        .sign(client.client.get(url))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| super::transport(e, &client.pin))?;
+    answer(resp).await
+}
+
+async fn answer(resp: reqwest::Response) -> Result<Value, ApiError> {
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ApiError::Body(e.without_url().to_string()))?;
+    if status == 401 || status == 403 {
+        return Err(ApiError::Auth(format!("HTTP {status}")));
+    }
+    if status >= 400 {
+        return Err(ApiError::Status(status, said(&text)));
+    }
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str(&text).map_err(|e| ApiError::Body(e.to_string()))
+}
+
+/// What an FMC error says, rather than its whole body.
+fn said(text: &str) -> String {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/messages")
+                .and_then(Value::as_array)
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|x| x.get("description").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| text.chars().take(300).collect())
+}
+
+/// One read under the domain: the state before or after a change.
+pub async fn read(client: &ApiClient, auth: &Auth, path: &str) -> Result<Value, ApiError> {
+    fetch(client, auth, &url_for(client, auth, path)?).await
+}
+
+/// Sends one change and returns what the FMC answered.
+pub async fn send(
+    client: &ApiClient,
+    auth: &Auth,
+    approved: &Approved,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, ApiError> {
+    let _ = approved.change();
+    let url = url_for(client, auth, path)?;
+    let rb = match method {
+        Method::Put => client.client.put(&url),
+        Method::Post => client.client.post(&url),
+        Method::Delete => client.client.delete(&url),
+    };
+    let mut rb = auth.sign(rb).header("Accept", "application/json");
+    if let (Some(b), false) = (body, method == Method::Delete) {
+        rb = rb.json(b);
+    }
+    let resp = rb.send().await.map_err(|e| {
+        let e = super::transport(e, &client.pin);
+        ApiError::Transport(format!(
+            "{e}; the change may or may not have reached the FMC, and was not sent again"
+        ))
+    })?;
+    answer(resp).await
+}
+
+/// How a deployment ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deployed {
+    /// The FMC's task, where one was started.
+    pub task: Option<String>,
+    /// The task's last status, as the FMC wrote it.
+    pub status: String,
+    pub ok: bool,
+    /// In words, for the record.
+    pub said: String,
+}
+
+/// Deploys what is waiting to `devices` (their FMC ids) and follows the
+/// task until it ends or `wait` runs out. Asks the FMC which of them have
+/// something to deploy and at which version first; where none has, nothing
+/// is requested.
+pub async fn deploy(
+    client: &ApiClient,
+    auth: &Auth,
+    approved: &Approved,
+    devices: &[String],
+    wait: Duration,
+) -> Result<Deployed, ApiError> {
+    let listed = read(client, auth, "/deployment/deployabledevices?expanded=true").await?;
+    let items = listed
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut version: Option<String> = None;
+    let mut ids: Vec<String> = Vec::new();
+    for it in &items {
+        let id = it
+            .pointer("/device/id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !devices.iter().any(|d| d == id) {
+            continue;
+        }
+        ids.push(id.to_string());
+        let v = match it.get("version") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => continue,
+        };
+        let newer = match &version {
+            None => true,
+            Some(was) => v.parse::<u128>().ok() > was.parse::<u128>().ok(),
+        };
+        if newer {
+            version = Some(v);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Deployed {
+            task: None,
+            status: "nothing to deploy".into(),
+            ok: true,
+            said: "The FMC lists nothing waiting to deploy on the devices this change reaches, so no deployment was requested.".into(),
+        });
+    }
+    let mut body = json!({
+        "type": "DeploymentRequest",
+        "forceDeploy": false,
+        "ignoreWarning": true,
+        "deviceList": ids,
+    });
+    if let Some(v) = &version {
+        body["version"] = json!(v);
+    }
+    let started = send(
+        client,
+        auth,
+        approved,
+        Method::Post,
+        "/deployment/deploymentrequests",
+        Some(&body),
+    )
+    .await?;
+    let Some(task) = started
+        .pointer("/metadata/task/id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(Deployed {
+            task: None,
+            status: "requested".into(),
+            ok: false,
+            said: "The FMC took the deployment request but named no task to follow; see Deploy > Deployment History in the FMC.".into(),
+        });
+    };
+    let until = Instant::now() + wait;
+    let mut last = String::from("requested");
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        // A read that fails is tried again at the next interval: it changes
+        // nothing.
+        if let Ok(v) = read(client, auth, &format!("/job/taskstatuses/{task}")).await {
+            last = v
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            match last.to_ascii_lowercase().as_str() {
+                "deployed" | "success" | "succeeded" | "completed" => {
+                    return Ok(Deployed {
+                        task: Some(task),
+                        status: last.clone(),
+                        ok: true,
+                        said: format!("The deployment ended {last}."),
+                    })
+                }
+                "failed" | "failure" | "error" | "cancelled" | "aborted" => {
+                    let message = v
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    return Ok(Deployed {
+                        task: Some(task),
+                        status: last.clone(),
+                        ok: false,
+                        said: format!("The deployment ended {last}. {message}").trim().to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if Instant::now() >= until {
+            return Ok(Deployed {
+                task: Some(task),
+                status: last.clone(),
+                ok: false,
+                said: format!(
+                    "The deployment was still {last} after {} minutes. The FMC carries on with it; see Deploy > Deployment History in the FMC.",
+                    wait.as_secs() / 60
+                ),
+            });
+        }
+    }
+}
