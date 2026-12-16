@@ -3,9 +3,12 @@
 // events: a change through the Meraki Dashboard and one through an FMC,
 // shown in full (target, organisation and network or device, settings
 // before and after, the API calls, risk and reach, the FMC's deploy
-// targets), approved only with the name typed, denied, downloaded as a
-// document without deciding anything, followed through its status, and
-// rolled back with the name typed; a Meraki live tool asked for by the
+// targets, read from the FMC before approval with what already waits on
+// them, Approve held off where the FMC names a device otherwise, what a
+// rollback cannot put back), approved only with the name typed, denied,
+// downloaded as a document without deciding anything, followed through
+// its status (not read back, made but not deployed), and rolled back with
+// the name typed; a Meraki live tool asked for by the
 // AI, approved, declined, or closed, which declines it; known advisories
 // for one device, from the inspector and the device's menu, and for every
 // device from the Inventory, the approval showing exactly what each host
@@ -56,6 +59,7 @@ await page.addInitScript(({ p, clip }) => {
   let runs = 0;
   const S = (window.__stub = {
     apiChanges: [],
+    preflight: {},
     live: [],
     managers: [],
     adv: { cisco: true, nvd: true, kev: true, paloAlto: false, ciscoClientId: false, ciscoClientSecret: false, nvdKey: false, localOnly: false },
@@ -123,6 +127,7 @@ await page.addInitScript(({ p, clip }) => {
           const out = { ...c, status: args.approve ? "running" : "denied", decidedMs: Date.now(), decidedBy: "engineer", note: args.note ?? "" };
           return Promise.resolve(out);
         }
+        case "api_change_preflight": return Promise.resolve(S.preflight[args.id] ?? []);
         case "api_change_rollback": {
           const c = S.apiChanges.find((x) => x.id === args.id);
           return Promise.resolve({ ...c, status: "running" });
@@ -393,16 +398,40 @@ await settle(page);
 check("Close puts it away", (await dialog.count()) === 0);
 
 // ------------------------------------------------- an API change through an FMC, denied
-await stub((c) => { window.__stub.apiChanges.push(c); }, apiChange("api-f1", fmcProposal));
-await emit("corelens://api-change", apiChange("api-f1", fmcProposal));
+// Before it is approved the dialog reads, through api_change_preflight,
+// the FMC's own name for each device it deploys to and what already
+// waits there; a rollback's limits come with the change.
+const ROLLBACK_LIMIT = "A rule deleted from an ordered list is not re-created in its place.";
+const f1 = apiChange("api-f1", fmcProposal, { rollbackLimits: [ROLLBACK_LIMIT] });
+await stub((c) => {
+  window.__stub.apiChanges.push(c);
+  window.__stub.preflight["api-f1"] = [
+    { id: "dev-1", shown: "FTD-EDGE-1", named: "FTD-EDGE-1", listed: true, pending: ["EDGE-POLICY (AccessPolicy)", "Interfaces (PG.PLATFORM.PixInterface), changed by api-writer"] },
+    { id: "dev-2", shown: "FTD-EDGE-2", named: "FTD-EDGE-2", listed: false, pending: [] },
+  ];
+}, f1);
+await emit("corelens://api-change", f1);
 {
+  check("an FMC change reads its devices from the FMC through api_change_preflight", JSON.stringify(await last("api_change_preflight")) === JSON.stringify({ id: "api-f1" }));
+  const pre = dialog.locator('[data-region="api-change-deploy-check"]');
+  const dev1 = await pre.locator('[data-device="dev-1"]').innerText().catch(() => "");
+  const dev2 = await pre.locator('[data-device="dev-2"]').innerText().catch(() => "");
+  check("each device is shown with the FMC's name for it", /The devices it deploys to, as the FMC names them/.test(await pre.innerText().catch(() => "")) && /FTD-EDGE-1 \(dev-1\)/.test(dev1) && /FTD-EDGE-2 \(dev-2\)/.test(dev2), `${dev1} | ${dev2}`);
+  check("and what already waits on it, sent with this deployment", /Already waiting on it, and sent with this deployment: EDGE-POLICY \(AccessPolicy\), Interfaces \(PG\.PLATFORM\.PixInterface\), changed by api-writer/.test(dev1), dev1);
+  check("a device with nothing else waiting says so", /Nothing else waits on it/.test(dev2) && (await pre.locator("li.is-failed").count()) === 0, dev2);
+  await typed.fill("Block-Telnet");
+  check("with the names as the FMC has them, the name typed approves", !(await approve.isDisabled()));
+  await typed.fill("");
+  await dialog.locator("details", { hasText: "How it is rolled back" }).locator("summary").click();
+  const limits = await dialog.locator('[data-region="api-change-rollback-limits"] li').allInnerTexts();
+  check("what a rollback cannot put back is said", /What a rollback cannot put back:/.test(await dialog.innerText()) && limits.length === 1 && limits[0] === ROLLBACK_LIMIT, limits.join(" | "));
   check("an FMC change opens its own approval", (await dialog.getAttribute("data-change")) === "api-f1");
   const target = await dialog.locator('[data-hint="api-change-target"]').innerText();
   check("it says it goes through the Firewall Management Center at its host", /Firewall Management Center · fmc\.example\.net/.test(target) && /Touches Block-Telnet/.test(target), target);
   const where = await dialog.locator('[data-hint="api-change-where"]').innerText().catch(() => "");
   check("it names the device the change is on", /FTD-EDGE-1/.test(where), where);
   const deploy = await dialog.locator('[data-hint="api-change-deploy"]').innerText().catch(() => "");
-  check("and the devices it deploys to", /Then deploys to:.*FTD-EDGE-1, FTD-EDGE-2/.test(deploy), deploy);
+  check("and the devices it deploys to", /Then deploys to:.*FTD-EDGE-1 \(dev-1\), FTD-EDGE-2 \(dev-2\)/.test(deploy), deploy);
   check("its settings and calls", /Rule 4 action\s+Allow\s+Block/.test(await dialog.locator('[data-region="api-change-settings"]').innerText()) && /action becomes BLOCK/.test(await dialog.locator('[data-region="api-change-steps"]').innerText()));
   check("its risk and reach", /anything still using telnet stops/.test(await dialog.locator('[data-hint="api-change-risk"]').innerText()) && /Two firewalls/.test(await dialog.locator('[data-hint="api-change-risk"]').innerText()));
   await dialog.locator('[data-action="api-change-deny"]').click();
@@ -410,6 +439,58 @@ await emit("corelens://api-change", apiChange("api-f1", fmcProposal));
   const a = await last("api_change_decide");
   check("Deny sends approve=false and nothing typed", a?.id === "api-f1" && a.approve === false && a.typed === null, JSON.stringify(a));
   check("and the dialog says nothing was sent", /Denied: nothing was sent/.test(await dialog.innerText()) && (await dialog.locator('[data-action="api-change-approve"]').count()) === 0);
+  await dialog.locator('[data-action="api-change-close"]').click();
+  await settle(page);
+}
+
+// ------------------------------------------------- an FMC change whose device the FMC names otherwise
+const f2 = apiChange("api-f2", { ...fmcProposal, touches: { ...fmcProposal.touches, name: "Block-Telnet-2" } });
+await stub((c) => {
+  window.__stub.apiChanges.push(c);
+  window.__stub.preflight["api-f2"] = [
+    { id: "dev-1", shown: "FTD-EDGE-1", named: "FTD-EDGE-1", listed: false, pending: [] },
+    { id: "dev-2", shown: "FTD-EDGE-2", named: "FTD-BRANCH-9", listed: false, pending: [] },
+  ];
+}, f2);
+await emit("corelens://api-change", f2);
+{
+  check("a second FMC change opens its approval", (await dialog.getAttribute("data-change")) === "api-f2");
+  const bad = await dialog.locator('[data-region="api-change-deploy-check"] li.is-failed').allInnerTexts();
+  check("a device the FMC names otherwise is marked and said to stop the change", bad.length === 1 && /The FMC names dev-2 FTD-BRANCH-9, not FTD-EDGE-2: the change will not be made/.test(bad[0]), bad.join(" | "));
+  await typed.fill("Block-Telnet-2");
+  check("and Approve stays off even with the name typed", await approve.isDisabled());
+  await dialog.locator('[data-action="api-change-deny"]').click();
+  await settle(page);
+  check("it can still be denied", (await last("api_change_decide"))?.id === "api-f2");
+  await dialog.locator('[data-action="api-change-close"]').click();
+  await settle(page);
+}
+
+// ------------------------------------------------- an FMC change made but not read back, and one not deployed
+const f3 = apiChange("api-f3", { ...fmcProposal, touches: { ...fmcProposal.touches, name: "Block-Telnet-3" } });
+await stub((c) => { window.__stub.apiChanges.push(c); }, f3);
+await emit("corelens://api-change", f3);
+await typed.fill("Block-Telnet-3");
+await approve.click();
+await settle(page);
+await emit("corelens://api-change", { ...f3, status: "unverified", applied: 1, decidedMs: Date.now(), decidedBy: "engineer", verification: [{ path: "/api/fmc_config/v1/domain/D1/policy/accesspolicies/AP1/accessrules/R4", pointer: "/action", expected: "BLOCK", found: null, ok: false, unread: true }] });
+{
+  const status = await dialog.locator('[data-hint="api-change-status"]').innerText();
+  check("a change that could not be read back says so", /Made, but it could not be read back/.test(status), status);
+  check("the setting not read is marked not read", /\/action: not read/.test(await dialog.locator('[data-region="api-change-verification"]').innerText().catch(() => "")));
+  check("and Roll back is offered, off until the name is typed", (await dialog.locator('[data-action="api-change-rollback"]').count()) === 1 && (await dialog.locator('[data-action="api-change-rollback"]').isDisabled()));
+  check("no preflight is read once the change is decided", (await dialog.locator('[data-region="api-change-deploy-check"]').count()) === 0);
+}
+await emit("corelens://api-change", { ...f3, status: "notDeployed", applied: 1, decidedMs: Date.now(), decidedBy: "engineer", deployment: { task: null, status: "nothing to deploy", ok: true, said: "The FMC listed no pending change for dev-1, dev-2, so no deployment was requested.", nothingPending: true } });
+{
+  const status = await dialog.locator('[data-hint="api-change-status"]').innerText();
+  check("a change made on the FMC but not deployed says so", /Made on the FMC, not deployed/.test(status), status);
+  check("with what the deployment said", /listed no pending change/.test(await dialog.locator('[data-hint="api-change-deployment"]').innerText().catch(() => "")));
+  check("and Roll back is offered", (await dialog.locator('[data-action="api-change-rollback"]').count()) === 1);
+  await typed.fill("Block-Telnet-3");
+  await dialog.locator('[data-action="api-change-rollback"]').click();
+  await settle(page);
+  check("which sends the name typed", JSON.stringify(await last("api_change_rollback")) === JSON.stringify({ id: "api-f3", typed: "Block-Telnet-3" }));
   await dialog.locator('[data-action="api-change-close"]').click();
   await settle(page);
 }
