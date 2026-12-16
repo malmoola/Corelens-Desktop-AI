@@ -397,7 +397,14 @@ fn diagnose_cases(catalogs: &[Catalog]) -> Vec<ReplyCase> {
             || playbook["commands"]
                 .as_sequence()
                 .is_some_and(|cs| cs.iter().all(|c| c.get("api").is_some()));
-        if over_api {
+        // Read through another device (a FortiGate for its access points
+        // and switches) or over SNMP: the replies are cut to one device or
+        // are MIB values, not a session's answers to its own commands.
+        let through_another = matches!(
+            name.as_str(),
+            "fortinet_fortiap" | "fortinet_fortiswitch" | "snmp"
+        );
+        if over_api || through_another {
             continue;
         }
         let os = diagnose_os(&name);
@@ -1831,6 +1838,9 @@ fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, 
         ("src/lib/fixtures", "the page's copy of a collection's view as the topology builder gives it; not device replies"),
         ("resources/diagnose/fixtures/meraki", "the Meraki Dashboard API's answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
         ("resources/diagnose/fixtures/cisco_fmc", "a Firewall Management Center's API answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
+        ("resources/diagnose/fixtures/fortinet_fortiap", "a FortiGate's controller replies cut to one access point for its Diagnose playbook; tested by the playbook tests"),
+        ("resources/diagnose/fixtures/fortinet_fortiswitch", "a FortiGate's switch-controller replies cut to one switch for its Diagnose playbook; tested by the playbook tests"),
+        ("resources/diagnose/fixtures/snmp", "SNMP values for the SNMP Diagnose playbook, not CLI replies; tested by the playbook tests"),
         ("resources/diagnose/fixtures/cisco_ise", "ISE's API answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
     ] {
         files_under(&repo().join(dir), &mut others);

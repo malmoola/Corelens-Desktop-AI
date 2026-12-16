@@ -2,6 +2,45 @@
 
 Newest first.
 
+## 2.30.2 — 2026-12-16
+
+Diagnose and the assistant reach each device the way it is managed, a
+project's Meraki organisations are the ones chosen for it, port labels
+stay on their links, and the FortiGate reads more.
+
+**Added**
+- **Diagnose and the assistant use the way a device is managed.** A
+  Meraki device is read through the Dashboard API, never over SSH. An
+  FTD is read through the FMC that manages it, a FortiAP or FortiSwitch
+  through its FortiGate, and a device with nothing else over SNMP
+  (read-only). What could not be checked now names the ways tried and
+  what to set up, not only "no login".
+- **A project's Meraki organisations are the ones chosen for it.** Picking
+  a customer on the project's Meraki page chooses it, and several may be
+  chosen. A device found in another organisation is named and not read
+  until you choose **Allow <organisation> for this project**; the
+  assistant cannot allow one. The assistant reads a Meraki device by its
+  name or serial without asking for its network.
+- **Test connection** for each FMC and ISE in Settings: the certificate
+  is shown and trusted before any password is sent, the sign-in is made
+  once, and the version is shown.
+- **FortiGate:** FortiAPs and wireless clients from the controller's own
+  lists, hardware-switch and aggregate members, and a change's before
+  and after read from the parts it touches rather than the whole
+  configuration.
+- **Discovery:** Arista and Juniper switches are cabled from spanning tree
+  when LLDP is off; newer Arista releases keep their LACP partners;
+  Catalyst 9000 neighbours are read correctly (a port's description is no
+  longer taken for its name; a 9800 is a wireless controller).
+
+**Fixed**
+- **Port labels** sit on their own link, at their own device's end, at
+  every zoom, and hide where there is no room. A port Meraki reports on
+  the wrong end is put on the right one where its name proves it.
+- **IPsec keys** that `diagnose vpn tunnel list` prints are masked
+  everywhere the output can go: the assistant, records, the log, support
+  captures and backups.
+
 ## 2.30.1 — 2026-12-16
 
 Troubleshooting Meraki, Firepower Management Center and ISE with the
