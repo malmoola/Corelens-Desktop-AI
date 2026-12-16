@@ -1,0 +1,1 @@
+auth	mac=00:00:5E:00:53:01	user=host/laptop-01.example.net	passed=true	reason=	category=	authz_rule=Corp-Wired	authn_rule=Dot1X	profile=PermitAccess	network_device=SW-ACCESS-1	at=2099-01-01T10:00:00Z	hint=

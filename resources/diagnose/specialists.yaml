@@ -9,7 +9,7 @@ specialists:
   - id: vpn
     title: VPN
     about: Site-to-site and remote-access tunnels on the firewalls.
-    checks: ["fw.vpn_*", "fw.ipsec_*", "fw.ike_*", "fw.ssl_vpn_*", "x.vpn_*"]
+    checks: ["fw.vpn_*", "fw.ipsec_*", "fw.ike_*", "fw.ssl_vpn_*", "x.vpn_*", "meraki.vpn_*", "fw.fmc_vpn_*"]
   - id: firewall
     title: Firewall policy and NAT
     about: Security policy, NAT, sessions, high availability and access lists, per firewall vendor.
@@ -21,23 +21,23 @@ specialists:
   - id: routing
     title: Routing (OSPF, BGP, EIGRP)
     about: Routing neighbours, their state and history, the default route and the route a path takes.
-    checks: ["l3.ospf_*", "l3.bgp_*", "l3.eigrp_*", "l3.no_default_route", "l3.route_*", "x.ospf_*", "path.no_route"]
+    checks: ["l3.ospf_*", "l3.bgp_*", "l3.eigrp_*", "l3.no_default_route", "l3.route_*", "x.ospf_*", "path.no_route", "meraki.wan_*", "l3.fmc_no_route"]
   - id: gateways
     title: Gateways and addressing
     about: First-hop redundancy, VLAN interfaces, DHCP relay and duplicate addresses.
-    checks: ["l3.fhrp_*", "l3.svi_*", "l3.duplicate_*", "x.fhrp_*", "x.duplicate_ip", "x.ip_on_two_devices", "x.dhcp_*"]
+    checks: ["l3.fhrp_*", "l3.svi_*", "l3.duplicate_*", "x.fhrp_*", "x.duplicate_ip", "x.ip_on_two_devices", "x.dhcp_*", "meraki.dhcp_*"]
   - id: switching
     title: Switching and spanning tree
     about: Ports, cabling, optics, PoE, bundles, VLANs across trunks and the spanning tree.
-    checks: ["l1.*", "l2.*", "x.trunk_*", "x.native_*", "x.duplex_*", "x.mtu_*", "x.port_shut", "x.expected_up_down", "x.stp_*", "x.link_not_seen", "x.neighbor_not_drawn", "x.link_errors_*", "x.addressed_port_down"]
+    checks: ["l1.*", "l2.*", "x.trunk_*", "x.native_*", "x.duplex_*", "x.mtu_*", "x.port_shut", "x.expected_up_down", "x.stp_*", "x.link_not_seen", "x.neighbor_not_drawn", "x.link_errors_*", "x.addressed_port_down", "meraki.port_*", "meraki.vlan_*"]
   - id: wireless
     title: Wireless
     about: Access points, their join state and the clients on the controller.
-    checks: ["wlan.*", "wireless.*", "x.ap_*"]
+    checks: ["wlan.*", "wireless.*", "x.ap_*", "meraki.wireless_*"]
   - id: aaa
     title: AAA and services
     about: RADIUS and TACACS+ servers, NTP, DNS and the other services devices depend on.
-    checks: ["services.*"]
+    checks: ["services.*", "meraki.radius_*", "meraki.auth_*", "aaa.ise_*"]
   - id: platform
     title: Platform health, software and configuration
     about: CPU, memory, environment, storage, reloads, logs, published advisories and configuration drift.

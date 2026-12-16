@@ -49,6 +49,9 @@ pub struct Collected {
     pub uplink_statuses: Option<Vec<Value>>,
     pub loss_and_latency: Option<Value>,
     pub vpn_statuses: Option<Vec<Value>>,
+    /// The organisation answered that site-to-site VPN is not enabled in it:
+    /// the VPN item does not apply, which is not the same as not read.
+    pub vpn_not_enabled: bool,
     pub site_to_site_vpn: Option<Value>,
     pub third_party_vpn: Option<Value>,
     pub l3_firewall_rules: Option<Value>,
@@ -66,7 +69,12 @@ pub struct Collected {
     pub failed_connections: Option<Value>,
     pub latency_stats: Option<Value>,
     pub client_connection_stats: Option<Value>,
-    pub signal_quality: Option<Value>,
+    /// Signal quality per access point serial. The endpoint answers only for
+    /// one device or one client, so it is asked once per access point, up to
+    /// [`DEVICE_FANOUT_CAP`]. `None` when none of them could be read.
+    pub signal_quality: Option<Vec<(String, Value)>>,
+    /// How many access points signal quality was not asked for, past the cap.
+    pub signal_quality_skipped: usize,
     pub rf_profiles: Option<Value>,
     pub channel_utilization: Option<Value>,
 
@@ -101,6 +109,19 @@ impl Collected {
             .find(|s| s.get("serial").and_then(|v| v.as_str()) == Some(serial))
             .and_then(|s| s.get("status"))
             .and_then(|v| v.as_str())
+    }
+
+    /// What a device is called in the dashboard, or its serial where it has
+    /// no name, so a table names a switch the way the dashboard does.
+    pub fn name_of(&self, serial: &str) -> String {
+        self.devices
+            .iter()
+            .find(|d| d.serial == serial)
+            .and_then(|d| d.name.as_deref())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| serial.to_string())
     }
 
     /// Devices of a kind that are not online. A device with no status at all
@@ -313,14 +334,26 @@ impl Client {
                     "loss and latency",
                 )
                 .await;
-            out.vpn_statuses = self
-                .maybe_paged(
+            // An organisation without site-to-site VPN refuses this read with
+            // "Site-to-site VPN not enabled in your organization". That is an
+            // answer: the VPN half of the item does not apply.
+            match self
+                .get_paged::<Value>(
                     &format!("/organizations/{oid}/appliance/vpn/statuses"),
                     &[("perPage", "300".into())],
-                    &mut notes,
-                    "VPN statuses",
                 )
-                .await;
+                .await
+            {
+                Ok(v) => out.vpn_statuses = Some(v),
+                Err(crate::Error::Api { message, .. })
+                    if message
+                        .to_ascii_lowercase()
+                        .contains("not enabled in your organization") =>
+                {
+                    out.vpn_not_enabled = true;
+                }
+                Err(e) => notes.push(format!("VPN statuses could not be read: {e}")),
+            }
             out.site_to_site_vpn = self
                 .maybe(
                     &format!("/networks/{nid}/appliance/vpn/siteToSiteVpn"),
@@ -447,14 +480,54 @@ impl Client {
                 .await;
             // RSSI/SNR over time — what makes the −67 dBm roaming target
             // measurable rather than something the reader has to go and look at.
-            out.signal_quality = self
-                .maybe(
-                    &format!("/networks/{nid}/wireless/signalQualityHistory"),
-                    &[("timespan", DAY.into()), ("resolution", "3600".into())],
-                    &mut notes,
-                    "signal quality",
-                )
-                .await;
+            // The endpoint requires a device or a client, so it is asked per
+            // access point that is online (an offline one has nothing to say),
+            // up to the same cap as the other per-device reads. 3600 is one of
+            // the resolutions the endpoint accepts.
+            let aps: Vec<String> = out
+                .devices_of(DeviceKind::Wireless)
+                .iter()
+                .filter(|d| {
+                    out.status_of(&d.serial)
+                        .is_none_or(|s| s.eq_ignore_ascii_case("online"))
+                })
+                .map(|d| d.serial.clone())
+                .collect();
+            let take = aps.len().min(DEVICE_FANOUT_CAP);
+            out.signal_quality_skipped = aps.len() - take;
+            if out.signal_quality_skipped > 0 {
+                notes.push(format!(
+                    "Signal quality was read for the first {take} of {} online access points.",
+                    aps.len()
+                ));
+            }
+            let mut per_ap = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
+            for serial in aps.iter().take(take) {
+                match self
+                    .get::<Value>(
+                        &format!("/networks/{nid}/wireless/signalQualityHistory"),
+                        &[
+                            ("deviceSerial", serial.clone()),
+                            ("timespan", DAY.into()),
+                            ("resolution", "3600".into()),
+                        ],
+                    )
+                    .await
+                {
+                    Ok(v) => per_ap.push((serial.clone(), v)),
+                    Err(e) => failed.push(e.to_string()),
+                }
+            }
+            if let Some(first) = failed.first() {
+                notes.push(format!(
+                    "Signal quality could not be read for {} of {take} access points: {first}",
+                    failed.len()
+                ));
+            }
+            if !per_ap.is_empty() || take == 0 {
+                out.signal_quality = Some(per_ap);
+            }
             out.rf_profiles = self
                 .maybe(
                     &format!("/networks/{nid}/wireless/rfProfiles"),
@@ -463,14 +536,21 @@ impl Client {
                     "RF profiles",
                 )
                 .await;
+            // The only resolution this endpoint accepts is 600 seconds, and it
+            // is paged by access point (at most 100 a page).
             out.channel_utilization = self
-                .maybe(
+                .maybe_paged(
                     &format!("/networks/{nid}/networkHealth/channelUtilization"),
-                    &[("timespan", DAY.into()), ("resolution", "3600".into())],
+                    &[
+                        ("timespan", DAY.into()),
+                        ("resolution", "600".into()),
+                        ("perPage", "100".into()),
+                    ],
                     &mut notes,
                     "channel utilisation",
                 )
-                .await;
+                .await
+                .map(Value::Array);
         }
 
         if switch {

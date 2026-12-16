@@ -12,6 +12,7 @@
 //! the approval dialog runs, with every rule a proposal has — the device's
 //! name typed for every high-risk device, saving its own approval.
 
+pub mod meraki;
 pub mod pdf;
 #[cfg(test)]
 mod plan_order_tests;
@@ -177,6 +178,15 @@ pub struct RunArgs {
     /// none for all of them.
     #[serde(default)]
     pub specialists: Option<Vec<String>>,
+    /// An endpoint a client complaint is about, by MAC address or user
+    /// name: each saved ISE is asked why it was refused.
+    #[serde(default)]
+    pub client: Option<String>,
+    /// The person's approval to ask the online advisory sources about the
+    /// run's devices. Set only by the window's own command, never read
+    /// from a tool's arguments.
+    #[serde(skip)]
+    pub advisory_approval: Option<String>,
 }
 
 /// The smallest budget a run takes: enough to identify a device and read
@@ -968,6 +978,17 @@ pub async fn run(
         ),
     );
     let store_keys = crate::discovery::load_host_keys(state)?;
+    // The online advisory sources, where the person approved them for this
+    // run: asked while the devices are, and waited for before judging.
+    let advisory_answers = async {
+        match args.advisory_approval.as_deref() {
+            Some(a) => Some(crate::advisories::for_diagnosis(state, a, &names).await),
+            None => None,
+        }
+    };
+    let online_advisories: std::sync::OnceLock<
+        BTreeMap<String, corelens_diagnose::advisories::Online>,
+    > = std::sync::OnceLock::new();
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
     let auto = args.auto();
@@ -1046,6 +1067,7 @@ pub async fn run(
                 specialists: focus_on.as_deref(),
                 targeted,
                 budget,
+                online_advisories: online_advisories.get(),
             },
         );
         if !lost.is_empty() && !report.hypotheses.is_empty() {
@@ -1065,8 +1087,54 @@ pub async fn run(
             known: None,
         })
         .collect();
-    let got = asker.ask(&first, depth, per_device(depth), &inputs).await;
+    let (got, answers) = tokio::join!(
+        asker.ask(&first, depth, per_device(depth), &inputs),
+        advisory_answers
+    );
+    match answers {
+        Some(Ok(m)) => {
+            let _ = online_advisories.set(m);
+        }
+        Some(Err(e)) => crate::applog::warn(
+            "diagnose",
+            &format!("run {run_id}: online advisories not asked: {e}"),
+        ),
+        None => {}
+    }
     lost.extend(merge_stage(&mut inputs, got, &BTreeMap::new()));
+    // What the FMCs that manage these devices, and ISE about the client
+    // named, say: each a device of its own in the run, read once.
+    if !*cancel.borrow() {
+        let named: Vec<(String, String)> = resolved
+            .targets
+            .iter()
+            .map(|t| (t.device.label().to_string(), t.address.clone()))
+            .collect();
+        let path_ask = path_values.as_ref().map(|p| crate::managers::PathAsk {
+            src: p.src.clone(),
+            dst: p.dst.clone(),
+            port: p.port.clone(),
+            proto: p.proto.clone(),
+        });
+        let managed = crate::managers::diagnose_inputs(
+            state,
+            project_id,
+            &named,
+            path_ask.as_ref(),
+            args.client.as_deref(),
+            !matches!(host.source, crate::mcp::Source::Operator),
+        )
+        .await;
+        for m in managed {
+            progress(&Progress {
+                kind: "device".into(),
+                device: m.name.clone(),
+                state: "done".into(),
+                ..base.clone()
+            });
+            inputs.push(m);
+        }
+    }
     cancelled = *cancel.borrow();
     let mut report = judge(&inputs, depth, false, cancelled, &lost);
     timeline.push(stage_step(
@@ -1503,6 +1571,10 @@ fn step_arguments(report: &Report, seq: u32) -> Option<(FixKind, Value)> {
             FixKind::Change,
             json!({ "target": step.device, "commands": step.commands, "reason": reason, "verify_commands": step.verify }),
         ),
+        FixKind::Api => (
+            FixKind::Api,
+            json!({ "target": step.target, "api": step.api, "reason": reason }),
+        ),
     })
 }
 
@@ -1526,6 +1598,9 @@ pub async fn propose_step(
             .iter_mut()
             .find(|s| s.seq == seq)
             .ok_or("That diagnosis has no such step.")?;
+        if step.kind == FixKind::Api {
+            return Err("That step changes a setting through a vendor's API; it goes to the change path for API settings, not to a device.".into());
+        }
         if step.status == StepStatus::Manual
             || step.commands.is_empty() && step.kind == FixKind::Change
         {
@@ -1549,6 +1624,7 @@ pub async fn propose_step(
     let raw: Raw = match kind {
         FixKind::Save => changes::propose_save_as(host, project_id, &arguments, id.clone()).await,
         FixKind::Change => changes::propose_as(host, project_id, &arguments, id.clone()).await,
+        FixKind::Api => return Err("That step is not proposed to a device.".into()),
     };
     raw.result.map(|_| id)
 }
@@ -1574,7 +1650,8 @@ pub(crate) async fn propose_plan(
     let ready: Vec<&corelens_diagnose::model::PlanStep> = report
         .plan
         .iter()
-        .filter(|s| s.status == StepStatus::Ready)
+        // An API step is the API change path's to propose, not this one's.
+        .filter(|s| s.status == StepStatus::Ready && s.kind != FixKind::Api)
         .collect();
     let report_id = report.id.as_str();
     let (tells, ends): (Vec<watch::Sender<bool>>, Vec<watch::Receiver<bool>>) =
@@ -1596,7 +1673,7 @@ pub(crate) async fn propose_plan(
                         })
                         .map(|(_, rx)| rx.clone())
                         .collect(),
-                    FixKind::Change => Vec::new(),
+                    FixKind::Change | FixKind::Api => Vec::new(),
                 };
                 Box::pin(async move {
                     for mut rx in first {
@@ -1661,6 +1738,135 @@ fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
     });
 }
 
+/// A report as the model is handed it. The report is kept whole for the
+/// window; while connected devices are closed to the AI, the endpoint MAC
+/// addresses and user names ISE gave it, and those of the run it is
+/// compared with, are masked everywhere they appear, the way the Meraki
+/// tools mask clients.
+pub(crate) fn for_model(conn: &rusqlite::Connection, project: &str, report: &Report) -> String {
+    if crate::connected::ai_refused(conn).is_none() {
+        return corelens_diagnose::report::for_model(project, report);
+    }
+    let mut ids = ise_identities(report);
+    if let Some((_, previous)) = report
+        .diff
+        .as_ref()
+        .and_then(|d| store::get(conn, &d.previous_id).ok().flatten())
+    {
+        ids.extend(ise_identities(&previous));
+    }
+    match masked(report, &ids) {
+        Some(r) => corelens_diagnose::report::for_model(project, &r),
+        None => "The report could not be masked for the model, so it is not shown here; the engineer can read it in Corelens.".into(),
+    }
+}
+
+/// The endpoint MAC addresses and user names ISE answered in a report:
+/// its ISE findings' fields and the rows of its ISE devices' tables.
+fn ise_identities(report: &Report) -> BTreeMap<String, String> {
+    let mask = crate::mcp::meraki_tools::Mask { on: true };
+    let mut out = BTreeMap::new();
+    let mut add = |fields: &BTreeMap<String, String>| {
+        for (k, v) in fields {
+            let v = v.trim();
+            if v.is_empty() {
+                continue;
+            }
+            match k.as_str() {
+                "mac" => {
+                    out.insert(v.to_string(), mask.mac(v));
+                }
+                "user" => {
+                    out.insert(v.to_string(), mask.user(v));
+                }
+                _ => {}
+            }
+        }
+    };
+    for f in report
+        .findings
+        .iter()
+        .filter(|f| f.check.starts_with("aaa.ise_"))
+    {
+        add(&f.fields);
+    }
+    for d in report.devices.iter().filter(|d| d.platform == "cisco_ise") {
+        for rows in report
+            .tables
+            .get(&d.name)
+            .into_iter()
+            .flat_map(|t| t.values())
+        {
+            rows.iter().for_each(&mut add);
+        }
+    }
+    out
+}
+
+/// A copy of a report with each identity replaced in every text it holds,
+/// whatever its case; a MAC address also in its other spellings.
+fn masked(report: &Report, ids: &BTreeMap<String, String>) -> Option<Report> {
+    if ids.is_empty() {
+        return Some(report.clone());
+    }
+    let mut spelled: Vec<(String, &String)> = Vec::new();
+    for (id, mask) in ids {
+        spelled.push((id.clone(), mask));
+        if let Some(m) = corelens_meraki::troubleshoot::normal_mac(id) {
+            let hex: String = m.chars().filter(|c| *c != ':').collect();
+            spelled.push((m.replace(':', "-"), mask));
+            spelled.push((m.clone(), mask));
+            spelled.push((format!("{}.{}.{}", &hex[..4], &hex[4..8], &hex[8..]), mask));
+        }
+    }
+    // The longest first, so no identity is replaced inside a longer one.
+    spelled.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
+    let pattern = spelled
+        .iter()
+        .map(|(s, _)| {
+            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            format!(
+                "{}{}{}",
+                if word(s.chars().next()) { r"\b" } else { "" },
+                regex::escape(s),
+                if word(s.chars().last()) { r"\b" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    let re = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .ok()?;
+    let lookup: BTreeMap<String, &String> = spelled
+        .iter()
+        .map(|(s, m)| (s.to_lowercase(), *m))
+        .collect();
+    fn walk(v: &mut Value, re: &regex::Regex, lookup: &BTreeMap<String, &String>) {
+        match v {
+            Value::String(s) => {
+                if re.is_match(s) {
+                    *s = re
+                        .replace_all(s, |c: &regex::Captures<'_>| {
+                            lookup
+                                .get(&c[0].to_lowercase())
+                                .map(|m| m.to_string())
+                                .unwrap_or_else(|| "[masked]".into())
+                        })
+                        .into_owned();
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, re, lookup)),
+            // Keys are field, device and command names, never an identity.
+            Value::Object(m) => m.values_mut().for_each(|x| walk(x, re, lookup)),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(report).ok()?;
+    walk(&mut v, &re, &lookup);
+    serde_json::from_value(v).ok()
+}
+
 /// `run_diagnostic`, for an MCP client or the chat.
 pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     let mut raw = Raw {
@@ -1698,8 +1904,13 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         if let Some(app) = &host.app {
             spawn_plan(app, project_id, &report);
         }
-        let name = host.state.db.lock().ok().and_then(|c| db::load_project(&c, project_id).ok().flatten()).map(|p| p.meta.name).unwrap_or_default();
-        let mut text = corelens_diagnose::report::for_model(&name, &report);
+        let mut text = match host.state.db.lock() {
+            Ok(c) => {
+                let name = db::load_project(&c, project_id).ok().flatten().map(|p| p.meta.name).unwrap_or_default();
+                for_model(&c, &name, &report)
+            }
+            Err(_) => "The report could not be read back for the model: the database is busy.".into(),
+        };
         if host.app.is_some() && report.plan.iter().any(|s| s.status == StepStatus::Ready) {
             text.push_str("The ready plan steps are being proposed in Corelens now, each as its own pending proposal for the engineer to approve or deny; do not propose them again.\n");
         }
@@ -1753,7 +1964,7 @@ pub fn get_tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             .flatten()
             .map(|p| p.meta.name)
             .unwrap_or_default();
-        let mut text = corelens_diagnose::report::for_model(&name, &report);
+        let mut text = for_model(&conn, &name, &report);
         for step in report.plan.iter().filter(|s| s.proposal_id.is_some()) {
             let id = step.proposal_id.as_deref().unwrap_or("");
             let now = changes::store::get(&conn, id)
@@ -1792,6 +2003,8 @@ pub async fn diagnose_start(
     symptom: Option<String>,
     budget: Option<usize>,
     specialists: Option<Vec<String>>,
+    client: Option<String>,
+    advisory_approval: Option<String>,
 ) -> CmdResult<String> {
     let args = RunArgs {
         scope,
@@ -1805,6 +2018,10 @@ pub async fn diagnose_start(
         budget,
         investigation_id: None,
         specialists,
+        client: client
+            .map(|c| c.trim().chars().take(128).collect())
+            .filter(|c: &String| !c.is_empty()),
+        advisory_approval: advisory_approval.filter(|a| !a.trim().is_empty()),
     };
     let state = app.state::<AppState>();
     crate::licence::permit(&state, crate::licence::Action::Diagnose)?;
@@ -1895,6 +2112,8 @@ pub fn preview(
     Ok(lib
         .playbooks
         .iter()
+        // An API playbook asks no device anything.
+        .filter(|pb| !pb.reads_over_api())
         .map(|pb| {
             let narrowed = only
                 .as_deref()

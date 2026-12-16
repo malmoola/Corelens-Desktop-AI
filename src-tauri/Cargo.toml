@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.30.0"
+version = "2.30.1"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
@@ -19,6 +19,7 @@ corelens-discover = { path = "../crates/corelens-discover" }
 corelens-meraki = { path = "../crates/corelens-meraki" }
 corelens-catalog = { path = "../crates/corelens-catalog" }
 corelens-collect = { path = "../crates/corelens-collect" }
+corelens-ise = { path = "../crates/corelens-ise" }
 corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
 corelens-intent = { path = "../crates/corelens-intent" }
@@ -27,6 +28,7 @@ corelens-impact = { path = "../crates/corelens-impact" }
 corelens-policy = { path = "../crates/corelens-policy" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
+corelens-advisories = { path = "../crates/corelens-advisories" }
 corelens-endpoints = { path = "../crates/corelens-endpoints" }
 corelens-query = { path = "../crates/corelens-query" }
 corelens-macos = { path = "../crates/corelens-macos" }

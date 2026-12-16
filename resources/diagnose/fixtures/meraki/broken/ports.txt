@@ -1,0 +1,1 @@
+{"switch_serial": "Q2SW-FAKE-0001", "switch": "SW-ACCESS-1", "port": "5", "status": "Connected", "errors": "CRC align errors", "warnings": "", "crc": "412", "poe": "on", "clients": "1", "bad": "yes"}

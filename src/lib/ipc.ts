@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -720,7 +720,101 @@ export interface DiagnoseArgs {
   budget?: number | null;
   /** Call on these domain specialists alone; none for all of them. */
   specialists?: string[] | null;
+  /** For one client's complaint: its MAC address or user name, which each
+   *  saved ISE is asked about. */
+  client?: string | null;
+  /** The person's approval to ask the online advisory sources about the
+   *  run's devices (from `advisoriesPlan`). */
+  advisoryApproval?: string | null;
 }
+// ------------------------------------------------------- known advisories
+
+/** Where an advisory came from. */
+export type AdvisorySource = 'builtin' | 'ciscoPsirt' | 'nvd' | 'cisaKev' | 'paloAlto';
+/** A device for a known-advisory check. Only the platform, model and
+ *  version read from it may be sent online; `key` and `label` never are. */
+export interface AdvisoryDevice {
+  key: string;
+  label: string;
+  vendor?: string;
+  model?: string;
+  software?: string;
+  platform?: string | null;
+  version?: string | null;
+}
+export interface Advisory {
+  id: string;
+  cves: string[];
+  title: string;
+  severity: 'Critical' | 'High' | 'Medium' | 'Low' | 'Unknown';
+  cvss: number | null;
+  affected: string | null;
+  fixed: string[];
+  exploited: boolean;
+  source: AdvisorySource;
+  url: string;
+  condition: string | null;
+}
+/** Why a device, or one source for it, was not checked. */
+export interface AdvisoryUnchecked {
+  source: AdvisorySource | null;
+  reason: 'noVersion' | 'unknownPlatform' | 'notCovered' | 'notApproved' | 'off' | 'noCredentials' | 'failed';
+  detail: string;
+}
+/** One request an online source would make: everything it carries. */
+export interface AdvisoryRequest {
+  source: AdvisorySource;
+  host: string;
+  platform: string;
+  model: string | null;
+  version: string;
+  sent: string;
+}
+export interface AdvisoryDevicePlan {
+  key: string;
+  label: string;
+  platform: string | null;
+  platformLabel: string | null;
+  version: string | null;
+  model: string;
+  requests: AdvisoryRequest[];
+  unchecked: AdvisoryUnchecked[];
+}
+export interface AdvisoryPlanOut {
+  plan: {
+    devices: AdvisoryDevicePlan[];
+    requests: AdvisoryRequest[];
+    downloads: { source: AdvisorySource; host: string; sent: string }[];
+  };
+  /** The id the person approves the online part by; null when nothing
+   *  would be sent. */
+  approval: string | null;
+  localOnly: boolean;
+  sources: AdvisorySource[];
+}
+export interface AdvisoryDeviceResult {
+  key: string;
+  label: string;
+  platform: string | null;
+  platformLabel: string | null;
+  version: string | null;
+  advisories: Advisory[];
+  checked: AdvisorySource[];
+  unchecked: AdvisoryUnchecked[];
+}
+export interface AdvisorySettings {
+  cisco: boolean;
+  nvd: boolean;
+  kev: boolean;
+  paloAlto: boolean;
+  ciscoClientId: boolean;
+  ciscoClientSecret: boolean;
+  nvdKey: boolean;
+  localOnly: boolean;
+}
+export type AdvisoryKey = 'ciscoClientId' | 'ciscoClientSecret' | 'nvdKey';
+export type AdvisoryToggle = 'cisco' | 'nvd' | 'kev' | 'paloAlto';
+
 /** A domain specialist a run can be focused on. */
 export interface DiagnoseSpecialist {
   id: string;
@@ -791,11 +885,20 @@ export interface DiagnoseCause {
   supporting: string[];
   rulingOut: string[];
 }
+/** The application's Meraki key, without the key. */
+export interface MerakiAppKey {
+  set: boolean;
+  label: string;
+  /** A project's key just adopted as the application's: said once. */
+  movedFrom: string | null;
+}
+/** The id that asks the backend for the application's Meraki key. */
+export const MERAKI_APP_KEY_ID = 'meraki-application-key';
 export interface DiagnosePlanStep {
   seq: number;
   cause: string;
   device: string;
-  kind: 'change' | 'save';
+  kind: 'change' | 'save' | 'api';
   title: string;
   commands: string[];
   verify: string[];
@@ -805,6 +908,26 @@ export interface DiagnosePlanStep {
   status: 'ready' | 'proposed' | 'manual';
   note: string;
   proposalId: string | null;
+  /** The API change (Meraki, FMC) this step was proposed as. */
+  apiProposalId?: string | null;
+  /** What applies an API step: `meraki`. */
+  target?: string;
+  /** A fix made through a vendor's API (Meraki, an FMC, ISE): the request
+   *  that would make it and, for an FMC, the deployment after it. */
+  api?: DiagnoseApiCall;
+}
+/** One request to a vendor's API, as a fix plan proposes it. Nothing sends
+ *  it from Diagnose. */
+export interface DiagnoseApiCall {
+  target: 'meraki' | 'fmc' | 'cdfmc' | 'ise' | '';
+  method: string;
+  path: string;
+  body?: unknown;
+  /** Each setting the body changes and its value now. */
+  before?: Record<string, string>;
+  merge?: boolean;
+  note?: string;
+  then?: DiagnoseApiCall;
 }
 export interface DiagnoseHopCheck {
   what: string;
@@ -991,6 +1114,77 @@ export interface DiagnoseProgress {
   command: string;
   summary: string[];
   error: string;
+}
+
+/** Which vendor API an API change goes through. */
+export type ApiTarget = 'meraki' | 'fmc' | 'cdfmc';
+export type ApiMethod = 'PUT' | 'POST' | 'DELETE';
+export interface ApiStep {
+  method: ApiMethod;
+  path: string;
+  body?: unknown;
+  /** The GET that reads the object first; its answer is what a rollback puts back. */
+  read?: string | null;
+  what: string;
+}
+export interface ApiSetting { name: string; before: string; after: string }
+export interface ApiExpect { path: string; pointer: string; value: unknown }
+export interface ApiDeployDevice { id: string; name: string }
+export interface ApiTouches { organization?: string | null; network?: string | null; device?: string | null; object?: string | null; name: string }
+export interface ApiProposal {
+  target: ApiTarget;
+  host?: string | null;
+  credentialId: string;
+  touches: ApiTouches;
+  title: string;
+  why: string;
+  evidence: string[];
+  settings: ApiSetting[];
+  steps: ApiStep[];
+  expect: ApiExpect[];
+  risk: string;
+  blastRadius: string;
+  deployTo: ApiDeployDevice[];
+  manualSteps: string[];
+  undoSteps: string[];
+}
+export type ApiChangeStatus = 'pending' | 'denied' | 'running' | 'verified' | 'failed' | 'rollbackFailed' | 'rolledBack' | 'interrupted' | 'unverified' | 'notDeployed';
+export interface ApiExchange { atMs: number; phase: string; method: string; path: string; ok: boolean; said: string }
+export interface ApiSnapshot { step: number; path: string; body: unknown }
+export interface ApiVerified { path: string; pointer: string; expected: unknown; found: unknown; ok: boolean; /** The object could not be read back. */ unread?: boolean }
+export interface ApiDeployment { task: string | null; status: string; ok: boolean; said: string; nothingPending?: boolean }
+/** A device an FMC change deploys to, as the FMC names it, and what already waits on it. */
+export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[] }
+/** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
+export interface ApiChange {
+  id: string;
+  projectId: string | null;
+  source: string;
+  proposer: string;
+  createdMs: number;
+  proposal: ApiProposal;
+  touchesSecret: boolean;
+  status: ApiChangeStatus;
+  decidedMs: number | null;
+  decidedBy: string;
+  note: string;
+  downloads: { atMs: number; format: string }[];
+  before: ApiSnapshot[];
+  beforeTouchesSecret: boolean;
+  after: ApiSnapshot[];
+  created: [number, string][];
+  applied: number;
+  /** Steps sent without a clear answer. */
+  uncertain?: number[];
+  /** What a rollback cannot put back, each in plain words. */
+  rollbackLimits?: string[];
+  /** A rollback put the steps back but its deployment did not end well. */
+  redeployPending?: boolean;
+  exchanges: ApiExchange[];
+  deployment: ApiDeployment | null;
+  verification: ApiVerified[];
+  rollbackDeployment: ApiDeployment | null;
+  updatedMs: number;
 }
 
 export interface Change {
@@ -1210,6 +1404,21 @@ export interface DiscoveryProposal {
   maxDevices: number;
   /** Subnets a follow stays inside; empty, only the limits hold it. */
   within: string[];
+  why: string;
+  askedBy: string;
+  createdMs: number;
+}
+
+/** A Meraki live-tool run the AI asked for, waiting for the engineer's approval. */
+export interface MerakiLiveProposal {
+  id: string;
+  projectId: string;
+  serial: string;
+  tool: 'ping' | 'arpTable' | 'macTable' | 'cableTest';
+  /** What it does, in a sentence. */
+  what: string;
+  /** It drops links while it runs (a cable test). */
+  disruptive: boolean;
   why: string;
   askedBy: string;
   createdMs: number;
@@ -2757,6 +2966,17 @@ export type TracertProgress = { device: string; target: string; hops: MeasuredTr
 /** The leg a device hashes a flow onto. */
 export type MeasuredLeg = { nextHop: string; interface: string | null; command: string };
 
+/** An FMC, cloud-delivered FMC or ISE the application reads from. Never its secret. */
+export type ManagerConnection = {
+  id: string;
+  kind: 'fmc' | 'cdfmc' | 'ise';
+  label: string;
+  host: string;
+  username: string;
+  /** A certificate was seen and is now required. */
+  pinned: boolean;
+};
+
 export type CredentialSummary = {
   id: string;
   label: string;
@@ -2784,6 +3004,14 @@ export type MerakiNetwork = {
   tags: string[];
 };
 
+/** The organisation a project is limited to for Meraki, and the networks
+ *  in it when some are named (none named: all of them). */
+export type MerakiScope = {
+  organizationId: string;
+  organizationName: string;
+  networks: { id: string; name: string }[];
+};
+
 /** The bars a profile judges against. */
 export type MerakiThresholds = {
   latencyMs: number;
@@ -2808,7 +3036,14 @@ export type MerakiProfile = {
 
 export type MerakiFinding = { code: string; severity: 'action' | 'advisory' };
 
-export type MerakiDetail = { label: string; columns: string[]; rows: string[][] };
+/** `client`, where present, names the columns that identify a client (its
+ *  name and its MAC), so a report shared further can mask them. */
+export type MerakiDetail = {
+  label: string;
+  columns: string[];
+  rows: string[][];
+  client?: { name: number; mac: number };
+};
 
 /** `manual` means the API returned nothing for this item — a statement about
  *  what could be read, never a task handed back to the reader. */
@@ -3793,6 +4028,34 @@ export const ipc = {
   changeExport(format: 'md' | 'csv', id: string | null = null) {
     return invoke<string>('change_export', { format, id });
   },
+  // API changes (Meraki Dashboard, FMC): proposed by a tool or a fix plan,
+  // approved, downloaded or denied only here.
+  async apiChangeList(limit = 200): Promise<ApiChange[]> {
+    if (!isDesktop) return [];
+    return invoke<ApiChange[]>('api_change_list', { limit });
+  },
+  /** Approve with the name typed, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
+  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null) {
+    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note });
+  },
+  /** Puts back the state read before a change that went through, with the name typed. */
+  apiChangeRollback(id: string, typed: string) {
+    return invoke<ApiChange>('api_change_rollback', { id, typed });
+  },
+  /** For an FMC change waiting for its decision: each device it deploys to as the FMC names it, and what already waits there. Reads only. */
+  async apiChangePreflight(id: string): Promise<ApiDeployCheck[]> {
+    if (!isDesktop) return [];
+    return invoke<ApiDeployCheck[]>('api_change_preflight', { id });
+  },
+  /** A proposal (API or command line) as a document to carry out by hand. Sends nothing; the ledger records the download. */
+  async proposalDownload(id: string, format: 'md' | 'pdf'): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('proposal_download', { id, format }));
+  },
+  async onApiChange(handler: (c: ApiChange) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://api-change', (e) => handler(e.payload as ApiChange));
+  },
   async onChange(handler: (c: Change) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -3827,6 +4090,18 @@ export const ipc = {
   discoveryDecide(id: string, approve: boolean, runId: string | null, problem: string | null, note: string | null) {
     return invoke<void>('discovery_decide', { id, approve, runId, problem, note });
   },
+  merakiLiveProposals() {
+    if (!isDesktop) return Promise.resolve([] as MerakiLiveProposal[]);
+    return invoke<MerakiLiveProposal[]>('meraki_live_proposals');
+  },
+  merakiLiveDecide(id: string, approve: boolean, note: string | null) {
+    return invoke<void>('meraki_live_decide', { id, approve, note });
+  },
+  async onMerakiLiveProposals(handler: (list: MerakiLiveProposal[]) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://meraki-live-proposals', (e) => handler(e.payload as MerakiLiveProposal[]));
+  },
   async onDiscoveryProposals(handler: (list: DiscoveryProposal[]) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -3839,6 +4114,14 @@ export const ipc = {
   },
 
   // Diagnose network.
+  /** Diagnoses the chosen Meraki networks with a saved Meraki key; progress arrives as Diagnose's events. */
+  diagnoseMerakiStart(credentialId: string, networkIds: string[], depth: 'quick' | 'full', symptom: string | null) {
+    return invoke<string>('diagnose_meraki_start', { credentialId, networkIds, depth, symptom });
+  },
+  /** One Meraki step of a kept diagnosis as a proposal for the change path. */
+  diagnoseMerakiProposal(runId: string, seq: number, credentialId: string) {
+    return invoke<Record<string, unknown>>('diagnose_meraki_proposal', { runId, seq, credentialId });
+  },
   diagnoseStart(a: DiagnoseArgs) {
     return invoke<string>('diagnose_start', {
       scope: a.scope,
@@ -3851,7 +4134,28 @@ export const ipc = {
       symptom: a.symptom ?? null,
       budget: a.budget ?? null,
       specialists: a.specialists?.length ? a.specialists : null,
+      client: a.client?.trim() ? a.client.trim() : null,
+      advisoryApproval: a.advisoryApproval ?? null,
     });
+  },
+  async managerConnections(): Promise<ManagerConnection[]> {
+    return isDesktop ? invoke<ManagerConnection[]>('manager_connections') : [];
+  },
+  managerConnectionSave(c: { id?: string; kind: ManagerConnection['kind']; label: string; host: string; username: string; secret?: string }) {
+    return invoke<string>('manager_connection_save', {
+      id: c.id ?? null,
+      kind: c.kind,
+      label: c.label,
+      host: c.host,
+      username: c.username,
+      secret: c.secret ? c.secret : null,
+    });
+  },
+  managerConnectionDelete(id: string) {
+    return invoke<void>('manager_connection_delete', { id });
+  },
+  managerConnectionForgetPin(id: string) {
+    return invoke<void>('manager_connection_forget_pin', { id });
   },
   diagnosePatternSave(runId: string, seq: number) {
     return invoke<DiagnosePattern[]>('diagnose_pattern_save', { runId, seq });
@@ -3910,6 +4214,31 @@ export const ipc = {
     const out = readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
     if (key === 'aiLocalOnly') privacyChanged();
     return out;
+  },
+  advisoriesSettings() {
+    return invoke<AdvisorySettings>('advisories_settings');
+  },
+  advisoriesSettingSet(source: AdvisoryToggle, on: boolean) {
+    return invoke<AdvisorySettings>('advisories_setting_set', { source, on });
+  },
+  /** Rust reads the value from the clipboard into the keychain and empties
+   *  the clipboard; it never passes through here. */
+  advisoriesKeyImport(which: AdvisoryKey) {
+    return invoke<AdvisorySettings>('advisories_key_import', { which });
+  },
+  advisoriesKeyForget(which: AdvisoryKey) {
+    return invoke<AdvisorySettings>('advisories_key_forget', { which });
+  },
+  /** What a check would send, before anything is. */
+  advisoriesPlan(devices: AdvisoryDevice[]) {
+    return invoke<AdvisoryPlanOut>('advisories_plan', { devices: devices.map(advisoryDevice) });
+  },
+  advisoriesDecline(approval: string) {
+    return invoke<void>('advisories_decline', { approval });
+  },
+  /** The built-in list alone with no approval; the online sources too with one. */
+  advisoriesCheck(devices: AdvisoryDevice[], approval: string | null) {
+    return invoke<{ results: AdvisoryDeviceResult[]; online: boolean }>('advisories_check', { devices: devices.map(advisoryDevice), approval });
   },
   /** Rust reads the key from the clipboard, keeps it in the keychain and
    *  empties the clipboard; the key never passes through here. */
@@ -4535,6 +4864,17 @@ export const ipc = {
   // ── Meraki. Read-only, and every call carries the
   // id of a vault credential rather than a key: the key never reaches the
   // page, in either direction.
+  /** The application's Meraki key: set or not and its label, never the key. */
+  merakiAppKey() {
+    return invoke<MerakiAppKey>('meraki_app_key');
+  },
+  /** Seals the key on the clipboard as the application's Meraki key and empties the clipboard. */
+  merakiAppKeySave(label: string | null) {
+    return invoke<void>('meraki_app_key_save', { label });
+  },
+  merakiAppKeyForget() {
+    return invoke<void>('meraki_app_key_forget');
+  },
   merakiOrganizations(credentialId: string) {
     return invoke<MerakiOrganization[]>('meraki_organizations', { credentialId });
   },
@@ -4554,6 +4894,22 @@ export const ipc = {
    *  crawl returns so the merge path is shared. */
   merakiDiscover(credentialId: string, organizationId: string, networkIds: string[]) {
     return invoke<MerakiDiscovered>('meraki_discover', { credentialId, organizationId, networkIds });
+  },
+  /** The organisation (and networks) the open project is limited to, or null. */
+  merakiScope() {
+    return isDesktop ? invoke<MerakiScope | null>('meraki_scope', { projectId: forProject() }) : Promise.resolve(null);
+  },
+  /** Limits the open project to one organisation and, optionally, some of
+   *  its networks (none: all). Rust reads both from the Dashboard first. */
+  merakiScopeSet(organizationId: string, networkIds: string[]) {
+    return invoke<MerakiScope>('meraki_scope_set', { projectId: forProject(), organizationId, networkIds });
+  },
+  merakiScopeClear() {
+    return invoke<void>('meraki_scope_clear', { projectId: forProject() });
+  },
+  /** The networks in the open project's scope, as the Dashboard lists them now. */
+  merakiScopeNetworks() {
+    return invoke<MerakiNetwork[]>('meraki_scope_networks', { projectId: forProject() });
   },
   /** The vault as ciphertext, for moving it to another machine. Opening it
    *  elsewhere still needs the passphrase. */

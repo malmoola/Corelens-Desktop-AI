@@ -22,6 +22,7 @@ pub mod ledger_sign;
 pub mod ledger_view;
 #[cfg(test)]
 pub(crate) mod local_only_tests;
+pub mod meraki_tools;
 pub mod openwrt;
 #[cfg(test)]
 mod phase6_tests;
@@ -81,7 +82,7 @@ pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
         return redact::Secrets::default();
     };
     let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
-    let mut values = Vec::new();
+    let mut values = crate::managers::secrets(&conn, vault_key);
     for stored in every {
         let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else {
             continue;
@@ -662,6 +663,7 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
+        Some(p) if tool == "propose_api_change" => changes::api::tool(host, p, &arguments).await,
         Some(p) if tool == "get_change_status" => changes::status(host, p, &arguments).await,
         Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &without_investigation(&arguments)).await,
         Some(p) if tool == "get_diagnosis" => crate::diagnose::get_tool(host, p, &arguments),
@@ -675,8 +677,10 @@ pub(crate) async fn execute_in(
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
         Some(p) if tool == "list_connected_devices" => Raw { result: crate::connected::list_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &arguments).await,
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
         Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
+        Some(p) if meraki_tools::TOOLS.contains(&tool) => meraki_tools::tool(host, p, tool, &arguments).await,
         Some(p) => run_read(state, p, tool, &arguments),
     };
     // Another project opened, the project moved, local only turned on or

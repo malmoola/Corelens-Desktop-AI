@@ -1,0 +1,4 @@
+{"network_id": "L_100000000000000001", "ssid": "0", "ssid_name": "Staff", "step": "assoc", "count": "25", "aps": "3"}
+{"network_id": "L_100000000000000001", "ssid": "0", "ssid_name": "Staff", "step": "auth", "count": "30", "aps": "3"}
+{"network_id": "L_100000000000000001", "ssid": "1", "ssid_name": "Guest", "step": "dhcp", "count": "12", "aps": "2"}
+{"network_id": "L_100000000000000001", "ssid": "1", "ssid_name": "Guest", "step": "dns", "count": "15", "aps": "2"}

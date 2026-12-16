@@ -3,10 +3,14 @@
 //! to the host the operator named, over TLS, with the certificate pinned
 //! the way an SSH host key is: the first sight is recorded, every later
 //! one must match, and a change is refused before a token is sent again.
-//! Meraki stays in `corelens-meraki`.
+//! Meraki stays in `corelens-meraki`. The one exception to reading is
+//! [`fmc_write`]: an FMC change the engineer approved, sent only with the
+//! approval the change pipeline makes for it.
 
 pub mod aoscx;
 pub mod fmc;
+pub mod fmc_troubleshoot;
+pub mod fmc_write;
 pub mod fortios;
 pub mod panos;
 mod pin;

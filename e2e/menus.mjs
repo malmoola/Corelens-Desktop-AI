@@ -231,6 +231,35 @@ for (const width of [1000, 900]) {
     return out;
   });
   check(`at ${width} px every top-bar control can be clicked`, covered.length === 0, JSON.stringify(covered));
+  // The canvas strip is one row clipped sideways: a control past its right
+  // edge, or off its row, is one that cannot be reached. With nothing
+  // selected, and with a device's inspector open beside the canvas.
+  const stripOut = () => page.evaluate(() => {
+    const bar = document.querySelector(".cv-canvas-tools");
+    if (!bar) return null;
+    const b = bar.getBoundingClientRect();
+    const out = [];
+    for (const el of bar.querySelectorAll("button, summary")) {
+      const d = el.closest("details");
+      if (d && !d.open && el.tagName !== "SUMMARY") continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const mid = r.top + r.height / 2;
+      if (r.right > b.right + 0.5 || r.left < b.left - 0.5 || mid < b.top || mid > b.bottom) {
+        out.push(`${(el.getAttribute("aria-label") ?? el.getAttribute("title") ?? el.textContent ?? "").trim().slice(0, 30)} @${Math.round(r.left)}-${Math.round(r.right)}/${Math.round(b.right)}`);
+      }
+    }
+    return out;
+  });
+  await page.evaluate(() => window.__cvStore.getState().select(null, null));
+  await settle(page);
+  const bare = await stripOut();
+  check(`at ${width} px the canvas strip is one row with every control inside it`, bare !== null && bare.length === 0, JSON.stringify(bare));
+  await page.evaluate(() => window.__cvStore.getState().select("n0", null));
+  await settle(page);
+  const docked = await stripOut();
+  const inspectorOpen = (await page.locator(".cv-inspector").count()) > 0;
+  check(`and with a device's inspector open beside it`, inspectorOpen && docked !== null && docked.length === 0, JSON.stringify({ inspectorOpen, docked }));
 }
 await page.setViewportSize({ width: W, height: H });
 await settle(page);

@@ -26,6 +26,9 @@ fn step(seq: u32, kind: FixKind, commands: &[&str]) -> PlanStep {
         status: StepStatus::Ready,
         note: String::new(),
         proposal_id: None,
+        api_proposal_id: None,
+        target: None,
+        api: None,
     }
 }
 

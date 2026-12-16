@@ -1,13 +1,19 @@
-//! The Cisco Meraki Dashboard API, read-only.
+//! The Cisco Meraki Dashboard API: reading, and approved changes.
 //!
 //! Meraki MR, MS and MX have no command line. A crawl can never log into one,
 //! so everything Corelens can know about a Meraki estate comes from this API
 //! or from what a neighbouring switch happens to say about it.
 //!
-//! **Read-only by construction.** Every call here is a GET, and [`http`] has
-//! no other method — not "does not currently send a POST", but no code that
-//! could. That is what makes the promise checkable rather than a claim:
-//! this cannot change a customer's configuration however it is called.
+//! **Reading is GET-only by construction.** Every read here is a GET, and
+//! [`http`] has no other method: not "does not currently send a POST", but no
+//! code that could. **A change goes only through [`write`]**, whose every
+//! call takes a [`write::Approved`]: the value the change pipeline makes
+//! once the engineer approved that one change, with its name typed. Nothing
+//! that reads can change a customer's configuration however it is called.
+//! The one other exception is [`live`], a separate client that sends a
+//! POST to start a live tool (ping, ARP table, MAC table, cable test) and
+//! nothing else: a test run on the device, never a configuration change,
+//! and only with an approved run in hand.
 //!
 //! **One named family of hosts.** `api.meraki.com`, and the regional shards it
 //! redirects an organisation to — `nNNN.meraki.com`, `api.meraki.ca`,
@@ -31,6 +37,9 @@ pub mod collect;
 pub mod discover;
 pub mod health;
 mod http;
+pub mod live;
+pub mod troubleshoot;
+pub mod write;
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -389,7 +398,7 @@ pub fn is_meraki_host(host: &str) -> bool {
 
 /// A `Location` against the URL that was asked: absolute as it is, or a path
 /// on the same host.
-fn resolve(from: &Url, location: &str) -> Option<Url> {
+pub(crate) fn resolve(from: &Url, location: &str) -> Option<Url> {
     if location.contains("://") {
         return Url::parse(location);
     }

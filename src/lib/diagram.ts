@@ -50,7 +50,7 @@ import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
 import { lineColourOf } from './drawnLinks';
 import { diagramLegend, legendLabel, type LegendEntry } from './diagramLegend';
 import { layoutSheet } from './paper';
-import { nameBlockHeight, placePortChip } from './portLabels';
+import { nameBlockHeight, placePortChip, shortPortLabel, type PortLabelMode } from './portLabels';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type {
   DeviceNodeData,
@@ -122,6 +122,9 @@ export interface DiagramInput {
   /** Hops where links cross. Mirrors the page's canvas setting, so
    *  the file matches the screen; on unless it is turned off. */
   lineJumps?: boolean;
+  /** When port labels show, as the project draws them. A picture cannot be
+   *  pointed at: only `always` (the default) writes them into the file. */
+  portLabels?: PortLabelMode;
   /** Outline or solid device glyphs, as the page draws them. */
   glyphVariant?: 'outline' | 'solid';
   /** Parallel links folded into one line labelled with their count, as
@@ -740,6 +743,9 @@ function edgeMarkup(
   /** On a line that stands for several links of the same cable: how many,
    *  as written (`3 links`). */
   count?: string,
+  /** Whether the port labels are written: a picture cannot be pointed at,
+   *  so only `always` writes them. */
+  ports: PortLabelMode = 'always',
 ): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
   if (!geometry) return { line: '', labels: '' };
@@ -848,7 +854,9 @@ function edgeMarkup(
 
   // The same placement the canvas makes — a fixed way along, beside
   // the line, past the device's name when the link leaves down through it.
-  const portLabel = (text: string, from: { x: number; y: number }, toward: { x: number; y: number }, nameBottom: number | null, at: number | undefined) => {
+  const portLabel = (full: string, from: { x: number; y: number }, toward: { x: number; y: number }, nameBottom: number | null, at: number | undefined) => {
+    // In the short form the canvas writes it in.
+    const text = shortPortLabel(full);
     const w = text.length * 5.6 + 10;
     const ux = (toward.x - from.x) / len;
     const uy = (toward.y - from.y) / len;
@@ -867,8 +875,8 @@ function edgeMarkup(
   };
   const sNode = nodes.get(e.source);
   const tNode = nodes.get(e.target);
-  if (data.sourcePortLabel) labels.push(portLabel(data.sourcePortLabel, a, b, sNode ? nameBottomOf(sNode, nodeStyle) : null, data.sourcePortAt));
-  if (data.targetPortLabel) labels.push(portLabel(data.targetPortLabel, b, a, tNode ? nameBottomOf(tNode, nodeStyle) : null, data.targetPortAt));
+  if (ports === 'always' && data.sourcePortLabel) labels.push(portLabel(data.sourcePortLabel, a, b, sNode ? nameBottomOf(sNode, nodeStyle) : null, data.sourcePortAt));
+  if (ports === 'always' && data.targetPortLabel) labels.push(portLabel(data.targetPortLabel, b, a, tNode ? nameBottomOf(tNode, nodeStyle) : null, data.targetPortAt));
 
   // Text written straight on the line, where it was put along it. None of
   // it used to be exported.
@@ -1268,7 +1276,7 @@ function renderInColour(input: DiagramInput): string {
   const links = drawnEdges.map((e) => {
     const same = sameOf(e);
     return edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id), bp,
-      same ? t('link.fold', { count: same.length + 1 }) : undefined);
+      same ? t('link.fold', { count: same.length + 1 }) : undefined, input.portLabels);
   });
   const body =
     under.map(({ n }) => draw(n)).join('') +

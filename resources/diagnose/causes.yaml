@@ -427,6 +427,193 @@ causes:
       - { check: l1.crc_errors, join: { device: device, interface: port } }
       - { check: l1.crc_errors, join: { device: peer, interface: peer_port } }
     fix: none
+  # Meraki networks, read through the Dashboard API (meraki.yaml). Each
+  # anchors on a Meraki check; the failure-step findings are what they
+  # explain, joined on the network.
+  - id: meraki_dhcp_pool_exhausted
+    anchor: meraki.dhcp_pool_exhausted
+    title: "The DHCP pool of VLAN {vlan} on {device} is used up"
+    confidence: 0.85
+    why: "The appliance serves VLAN {vlan} ({subnet}) and has given out nearly every address it has ({used_pct}%) with leases of {lease}, so a new client associates and authenticates and then waits for an address that never comes."
+    explains:
+      - { check: meraki.wireless_dhcp_failures, join: { device: device } }
+  - id: meraki_dhcp_relay_silent
+    anchor: meraki.dhcp_relay_silent
+    title: "The DHCP relay servers of VLAN {vlan} on {device} do not answer"
+    confidence: 0.8
+    why: "The appliance relays DHCP for VLAN {vlan} to {relay}, and clients on it fail at DHCP: the servers are down, unreachable from the appliance, or have no scope for this subnet."
+    explains:
+      - { check: meraki.wireless_dhcp_failures, join: { device: device } }
+  - id: meraki_vlan_not_on_ap_uplink
+    anchor: meraki.vlan_not_on_ap_uplink
+    title: "VLAN {vlan} is not allowed on {switch} {port}, the uplink of access point {ap_name}"
+    confidence: 0.9
+    why: "The SSID puts its clients in VLAN {vlan}, and the switch port the access point hangs off does not carry that VLAN, so their DHCP requests go nowhere. Clients of the same SSID on other access points are not affected."
+    explains:
+      - { check: meraki.wireless_dhcp_failures, join: { device: device } }
+  - id: meraki_radius_unreachable
+    anchor: meraki.radius_unreachable
+    title: "The RADIUS servers of {device} do not answer"
+    confidence: 0.85
+    why: "The access points send 802.1X requests and get no answer, so clients fail at authentication. The server is down, unreachable from the access points' VLAN, or does not know the access points as clients."
+    explains:
+      - { check: meraki.wireless_auth_failures, join: { device: device } }
+      - { check: meraki.radius_rejects, join: { device: device } }
+  - id: meraki_radius_rejects
+    anchor: meraki.radius_rejects
+    title: "The RADIUS server rejects clients of {device}"
+    confidence: 0.7
+    why: "The server answers and refuses: wrong credentials, expired certificates, or a policy that does not match this network."
+    explains:
+      - { check: meraki.wireless_auth_failures, join: { device: device } }
+  - id: meraki_ssid_radius_missing
+    anchor: meraki.auth_radius_missing
+    title: "SSID {ssid_name} on {device} needs RADIUS and has no server"
+    confidence: 0.9
+    why: "Its authentication mode is {auth_mode}, which sends every client to a RADIUS server, and none is named, so nobody can authenticate."
+    explains:
+      - { check: meraki.wireless_auth_failures, join: { device: device } }
+  - id: meraki_ssid_wpa3_only
+    anchor: meraki.auth_wpa3_only
+    title: "SSID {ssid_name} on {device} accepts WPA3 only"
+    confidence: 0.75
+    why: "Clients without WPA3 support (older laptops, phones, printers, scanners) cannot join an SSID set to WPA3 only, and fail at association or authentication."
+    explains:
+      - { check: meraki.wireless_auth_failures, join: { device: device } }
+      - { check: meraki.wireless_assoc_failures, join: { device: device } }
+  - id: meraki_channel_busy
+    anchor: meraki.wireless_channel_busy
+    title: "The {band} channel of access point {ap_name} is congested"
+    confidence: 0.65
+    why: "The channel is busy {util}% of the time, so clients wait to talk, retry, and drop: association fails and latency climbs."
+    explains:
+      - { check: meraki.wireless_assoc_failures, join: { device: device } }
+      - { check: meraki.wireless_latency_high, join: { device: device } }
+  - id: meraki_weak_signal
+    anchor: meraki.wireless_weak_signal
+    title: "Weak signal at access point {ap_name}"
+    confidence: 0.6
+    why: "Its clients hear it at an SNR of {snr} dB: too weak for the higher data rates, so connections are slow and fail at association."
+    explains:
+      - { check: meraki.wireless_assoc_failures, join: { device: device } }
+  - id: meraki_band_steering_off
+    anchor: meraki.wireless_band_steering_off
+    title: "SSID {ssid_name} on {device} does not steer clients to 5 GHz"
+    confidence: 0.5
+    why: "Dual-band clients stay on the crowded 2.4 GHz band, where association fails more often."
+    explains:
+      - { check: meraki.wireless_assoc_failures, join: { device: device } }
+  - id: meraki_roaming_latency
+    anchor: meraki.wireless_latency_high
+    title: "High latency on SSID {ssid_name} of {device}"
+    confidence: 0.55
+    why: "{class} traffic averages {avg_ms} ms. Without fast roaming each move between access points re-authenticates in full, which calls and video feel as a gap."
+  - id: meraki_port_errors
+    anchor: meraki.port_errors
+    title: "Switch {switch} port {port} has errors"
+    confidence: 0.75
+    why: "The port reports {errors} with {crc} CRC error(s): damaged frames from the cable, the patch panel or the far end's port."
+  - id: meraki_wan_down
+    anchor: meraki.wan_down
+    title: "Uplink {uplink} of {appliance} is down"
+    confidence: 0.85
+    why: "The appliance has lost that internet line; traffic is on another uplink if there is one, and VPN peers reached over it drop."
+    explains:
+      - { check: meraki.vpn_peer_down, join: { device: device } }
+  - id: meraki_wan_loss
+    anchor: meraki.wan_loss
+    title: "Uplink {uplink} of {appliance} is losing packets"
+    confidence: 0.7
+    why: "{loss_pct}% loss and {latency_ms} ms latency to the internet: everything that leaves the site over it is slow, and tunnels over it flap."
+    explains:
+      - { check: meraki.vpn_peer_down, join: { device: device } }
+  - id: meraki_vpn_down
+    anchor: meraki.vpn_peer_down
+    title: "The VPN from {appliance} to {peer} is down"
+    confidence: 0.75
+    why: "The peer is unreachable over the tunnel: the peer is down, its internet line is, or (for a non-Meraki peer) the two ends' settings disagree."
+  - id: fmc_rule_blocks
+    anchor: fw.fmc_rule_blocks
+    title: "Access rule {rule} on {ftd} blocks {src} to {dst} port {port}"
+    confidence: 0.85
+    why: "Rule number {index} of {policy} is the first rule that takes this flow, and its action is {action}, so the FTD drops it before any later rule could allow it. Its hit count ({hits}) shows it has matched traffic."
+    explains:
+      - { check: fw.fmc_nat_none, join: { device_id: device_id } }
+    fix: fmc_allow_above
+  - id: fmc_nat_disabled
+    anchor: fw.fmc_nat_disabled
+    title: "The NAT rule for {orig_src} {orig_dst} on {ftd} is disabled"
+    confidence: 0.75
+    why: "A NAT rule that covers the flow exists but is disabled, so the traffic is not translated and the far side cannot answer it."
+    fix: fmc_nat_enable
+  - id: fmc_nat_missing
+    anchor: fw.fmc_nat_none
+    title: "No NAT rule on {ftd} covers {src} to {dst}"
+    confidence: 0.5
+    why: "No NAT rule names either address. Where the flow must be translated (to the internet, or to a published server) it leaves untranslated and its replies do not come back; where it is internal, nothing is missing, which is why this is not more certain."
+    fix: fmc_nat_add
+  - id: fmc_route_missing
+    anchor: l3.fmc_no_route
+    title: "{ftd} has no route to {dst}"
+    confidence: 0.55
+    why: "None of the FTD's static routes, the default route included, covers the destination, so it has nowhere to send the flow unless it learns a route dynamically."
+    explains:
+      - { check: fw.fmc_nat_none, join: { device_id: device_id } }
+    fix: fmc_route_add
+  - id: fmc_vpn_down
+    anchor: fw.fmc_vpn_down
+    title: "VPN tunnel {peer_a} to {peer_b} ({topology}) is down"
+    confidence: 0.85
+    why: "The FMC reports the tunnel down ({message}). A tunnel that never comes up is almost always a mismatch between the peers: phase 1 (IKE version, policy, key) or phase 2 (IPsec proposal, PFS, protected networks), or UDP 500/4500 blocked between them."
+    explains:
+      - { check: l1.fmc_interface_disabled, join: { ftd: peer_a } }
+    fix: fmc_vpn
+  - id: fmc_interface_disabled
+    anchor: l1.fmc_interface_disabled
+    title: "{ftd} {port} ({ifname}) is disabled in the FMC"
+    confidence: 0.8
+    why: "The interface has a name and a zone, so it is meant to carry traffic, but its enabled setting is off: everything routed over {ifname} stops at the FTD."
+    fix: fmc_interface_enable
+  - id: fmc_interface_down
+    anchor: l1.fmc_interface_alert
+    title: "An interface of {ftd} is down"
+    confidence: 0.7
+    why: "The FMC's health monitor reports {description}: the interface is configured but its link is down, so the cable, the optic or the far end."
+    fix: fmc_interface_link
+  - id: fmc_ha_split
+    anchor: fw.fmc_ha_split
+    title: "HA pair {pair} has two active units"
+    confidence: 0.9
+    why: "Both units claim the same addresses and MACs, so traffic goes to either and sessions break both ways. Two units become active when they lose each other on the failover link."
+    fix: fmc_ha_split
+  - id: fmc_ha_failover
+    anchor: fw.fmc_ha_failed_over
+    title: "HA pair {pair} has failed over to {secondary}"
+    confidence: 0.6
+    why: "The secondary unit carries traffic. That is the pair working as designed, but something made the primary give up: a monitored interface, its health, or a reload; until that is found it can happen again, and the pair may have no standby."
+    explains:
+      - { check: fw.fmc_ha_unit_bad, join: { pair_id: pair_id } }
+    fix: fmc_ha_failover
+  - id: fmc_ha_unit_bad
+    anchor: fw.fmc_ha_unit_bad
+    title: "HA pair {pair} has no working standby"
+    confidence: 0.75
+    why: "One unit is neither active nor standby ({secondary_status}), so a failure of the active unit would take traffic down."
+    fix: fmc_ha_failover
+  - id: fmc_deploy_pending
+    anchor: fw.fmc_deploy_pending
+    title: "{ftd} does not run what the FMC has ({pending})"
+    confidence: 0.6
+    why: "The configuration was changed in the FMC and not deployed, so the device still runs the previous version: a fix made in the FMC has not reached it, or the device's behaviour does not match what the FMC shows."
+    fix: fmc_deploy
+  - id: ise_auth_rejected
+    anchor: aaa.ise_auth_failed
+    title: "ISE refuses {mac} {user}: {reason}"
+    confidence: 0.85
+    why: "The switch, access point or controller asked ISE about this endpoint and ISE answered with a reject, so the port or SSID gives it no network whatever the rest of the path does. ISE's reason names what failed ({category})."
+    explains:
+      - { check: aaa.ise_endpoint_unknown, join: { mac: mac } }
+    fix: ise_auth_fix
 symptoms:
   - { words: [slow, latency, lag, "packet loss", drops, dropping, errors, choppy], layers: [l1, l2] }
   - { words: [dhcp, "no ip", "ip address", apipa, "169.254", "self-assigned"], layers: [services, l2] }
@@ -436,3 +623,5 @@ symptoms:
   - { words: [login, radius, tacacs, authentication, "can't log in"], layers: [services] }
   - { words: [clock, time, ntp, certificate], layers: [services] }
   - { words: [reboot, reload, restart, crash, power], layers: [health] }
+  - { words: [meraki, wifi, wi-fi, wireless, ssid, "can't connect", roaming, "access point"], layers: [l2, services] }
+  - { words: [wan, uplink, isp, "internet slow"], layers: [l3, firewall] }

@@ -1,6 +1,6 @@
 // What a link is, drawn into its stroke: a bundle doubled, a tunnel dashed,
-// a logical hop dotted, a transit circuit heavier. Port chips round a crowded
-// device wait to be asked for and the device says how many links it has;
+// a logical hop dotted, a transit circuit heavier. Port chips show always,
+// or on hover, when they wait to be asked for; a crowded device says how many links it has;
 // chips that would land on each other are pushed apart; a traced path points
 // its links the way it goes. Stubbed backend. Invented names only.
 //
@@ -131,17 +131,28 @@ const st = (fn, arg) => page.evaluate(fn, arg);
 }
 
 // --- a crowded device ---------------------------------------------------
+// Port labels show always by default, at every zoom, a crowded device's too;
+// the strip's Ports menu sets them to show on hover, when they wait to be
+// asked for, or not at all.
 const zoomNow = () => page.evaluate(() => Number(/scale\(([^)]+)\)/.exec(document.querySelector(".react-flow__viewport").style.transform)?.[1] ?? 1));
 const chip = (text) => page.locator(".cv-edge-port", { hasText: text }).first();
-const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyle(el).visibility)) === "visible";
+const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyle(el).visibility).catch(() => "absent")) === "visible";
+const portsMode = async (mode) => {
+  await page.locator('[data-region="ports-menu"]').click();
+  await page.locator(`[data-region="ports-${mode}"]`).click();
+  await settle(page);
+};
 {
   // Fitted, the canvas is well under 120 %.
   await page.keyboard.press("f");
   await settle(page);
   check("a device with five links says so under its name", (await page.locator('[data-id="hub"] [data-region="node-links"]').textContent()) === "5 links");
   check("a device with one link says nothing", (await page.locator('[data-id="h1"] [data-region="node-links"]').count()) === 0);
-  check("its port chips wait to be asked for", !(await shown("Te1/1/3")));
-  check("the far end's chip, at a device with one link, still shows", await shown("Gi0/3"));
+  check("shown always (the default), a crowded device's port chips show zoomed out", (await shown("Te1/1/3")) && (await shown("Te1/1/5")));
+  check("the far end's chip, at a device with one link, shows", await shown("Gi0/3"));
+  await portsMode("hover");
+  check("shown on hover, its port chips wait to be asked for", !(await shown("Te1/1/3")));
+  check("and so does every other link's", !(await shown("Gi0/3")));
   await st(() => window.__cvStore.getState().select(null, "eh3"));
   await settle(page);
   check("selecting the link shows its chip", await shown("Te1/1/3"));
@@ -151,7 +162,7 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
   check("selecting the device shows all of its chips", (await shown("Te1/1/1")) && (await shown("Te1/1/5")));
   await st(() => window.__cvStore.getState().select(null, null));
   await settle(page);
-  // Close up there is room for every chip, and the count goes.
+  // Close up the count goes; shown on hover, the chips still wait.
   const hub = await page.locator('[data-id="hub"]').boundingBox();
   await page.mouse.move(hub.x + hub.width / 2, hub.y + hub.height / 2);
   for (let i = 0; i < 8; i += 1) {
@@ -160,13 +171,17 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
   }
   await settle(page);
   check("zoomed in past 120 % the canvas says so", (await page.locator(".cv-canvas.is-close").count()) === 1);
-  check("and every chip shows", await shown("Te1/1/4"));
+  check("and shown on hover, the chips still wait close up", !(await shown("Te1/1/4")));
   check("and the count is gone", !(await page.locator('[data-id="hub"] [data-region="node-links"]').isVisible()));
+  await portsMode("hidden");
+  check("hidden, no chip is drawn at all", (await page.locator(".cv-edge-port").count()) === 0);
+  await portsMode("always");
+  check("shown always again, every chip shows close up", await shown("Te1/1/4"));
   await page.keyboard.press("f");
   await settle(page);
   // The same by the wheel: the canvas follows once the wheel has stopped,
   // and what it shows then is what the keys gave.
-  check("fitted again, the chips wait again", !(await shown("Te1/1/4")) && (await page.locator(".cv-canvas.is-close").count()) === 0);
+  check("fitted again, the chips still show", (await shown("Te1/1/4")) && (await page.locator(".cv-canvas.is-close").count()) === 0);
   const hub2 = await page.locator('[data-id="hub"]').boundingBox();
   await page.mouse.move(hub2.x + hub2.width / 2, hub2.y + hub2.height / 2);
   for (let i = 0; i < 30 && (await zoomNow()) <= 1.3; i += 1) {
@@ -182,7 +197,7 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
     await settle(page);
   }
   await settle(page);
-  check("and back out below it by the wheel, the chips wait again", (await page.locator(".cv-canvas.is-close").count()) === 0 && !(await shown("Te1/1/4")), String(await zoomNow()));
+  check("and back out below it by the wheel, the chips still show", (await page.locator(".cv-canvas.is-close").count()) === 0 && (await shown("Te1/1/4")), String(await zoomNow()));
   await page.keyboard.press("f");
   await settle(page);
 }
@@ -190,8 +205,13 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
 // --- chips pushed apart ---------------------------------------------------
 {
   await settle(page);
-  const a = await chip("GigabitEthernet1/0/11").boundingBox();
-  const b = await chip("GigabitEthernet1/0/12").boundingBox();
+  // A long interface name is written in its short form; the full name is
+  // the chip's tooltip.
+  check("a port chip writes the interface's short name, the full one in its tooltip",
+    (await chip("Gi1/0/11").count()) === 1 && (await chip("Gi1/0/11").getAttribute("title")) === "GigabitEthernet1/0/11"
+      && (await page.locator(".cv-edge-port", { hasText: "GigabitEthernet" }).count()) === 0);
+  const a = await chip("Gi1/0/11").boundingBox();
+  const b = await chip("Gi1/0/12").boundingBox();
   const overlap = a && b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
   check("the chips of neighbouring devices do not land on each other", a && b && !overlap, JSON.stringify({ a, b }));
 }

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, findingSources, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
-import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
+import { MAX_DIAGNOSE_NETWORKS, merakiRunChoice, toggled } from '../lib/merakiScope';
+import { ipc, isDesktop, MERAKI_APP_KEY_ID, type MerakiNetwork, type MerakiScope, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { legsOf, pagesFor, reportLegs } from '../lib/diagnosisOverlay';
 import { diagnosisMapSvg } from '../lib/diagnosisMap';
@@ -11,6 +12,9 @@ import { allNodes } from '../lib/pages';
 import { artworkSummary } from '../lib/thirdPartyArt';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
+import { advisoryDeviceOf, approveAdvisoriesForDiagnosis } from './AdvisoryCheck';
+import type { DeviceNodeData } from '../types/domain';
+import type { AdvisoryDevice } from '../lib/ipc';
 
 /**
  * Diagnose network: choose what to diagnose, watch the read-only sweep
@@ -35,6 +39,32 @@ export function DiagnosePanel() {
   const [history, setHistory] = useState<DiagnoseSummary[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [preview, setPreview] = useState<DiagnosePreview[]>([]);
+  // Off by default: asking the online advisory sources is chosen per run,
+  // and approved before anything is sent.
+  const [onlineAdvisories, setOnlineAdvisories] = useState(false);
+
+  // Meraki networks, offered when the project has a Meraki scope: the
+  // scope's networks are read only once the choice is made.
+  const [meraki, setMeraki] = useState(false);
+  const [merakiScope, setMerakiScope] = useState<MerakiScope | null>(null);
+  const [merakiNets, setMerakiNets] = useState<MerakiNetwork[] | null>(null);
+  const [merakiTicks, setMerakiTicks] = useState<string[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    // A project opened since starts over: its own scope, its own networks.
+    const fresh = (s: MerakiScope | null) => { if (!live) return; setMerakiScope(s); setMerakiNets(null); setMerakiTicks([]); if (!s) setMeraki(false); };
+    ipc.merakiScope().then(fresh).catch(() => fresh(null));
+    return () => { live = false; };
+  }, [open, projectId]);
+  useEffect(() => {
+    if (!open || !meraki || merakiNets !== null) return;
+    let live = true;
+    ipc.merakiScopeNetworks()
+      .then((n) => { if (live) setMerakiNets(n); })
+      .catch((e) => { if (live) { setMerakiNets([]); setProblem(e instanceof Error ? e.message : String(e)); } });
+    return () => { live = false; };
+  }, [open, meraki, merakiNets]);
 
   const [specialists, setSpecialists] = useState<DiagnoseSpecialist[]>([]);
   useEffect(() => {
@@ -79,11 +109,47 @@ export function DiagnosePanel() {
     }
   }, []);
 
+  /** The devices a run of this scope may reach, for the advisory approval. */
+  const scopeDevices = useCallback((a: DiagnoseArgs): AdvisoryDevice[] => {
+    const seen = new Set<string>();
+    const out: AdvisoryDevice[] = [];
+    for (const page of doc.pages) {
+      for (const n of page.nodes) {
+        if (n.type !== 'device') continue;
+        const d = n.data as DeviceNodeData;
+        const label = String(d.label ?? '');
+        if (!label || seen.has(label)) continue;
+        if (a.scope === 'site' && (d.site ?? '') !== a.site) continue;
+        if (a.scope === 'devices' && !(a.targets ?? []).includes(label)) continue;
+        seen.add(label);
+        out.push(advisoryDeviceOf(n.id, d));
+      }
+    }
+    return out;
+  }, [doc]);
+
   const start = useCallback(async (a: DiagnoseArgs) => {
     setProblem(null);
     setReport(null);
     try {
+      if (onlineAdvisories) {
+        const approval = await approveAdvisoriesForDiagnosis(scopeDevices(a));
+        // Cancelled: the run does not start.
+        if (approval === undefined) return;
+        a = { ...a, advisoryApproval: approval };
+      }
       const id = await ipc.diagnoseStart(a);
+      setRun(startRun(id));
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  }, [onlineAdvisories, scopeDevices]);
+
+  const startMeraki = useCallback(async (ids: string[], depth: DiagnoseArgs['depth'], symptom: string | null | undefined) => {
+    setProblem(null);
+    setReport(null);
+    try {
+      const id = await ipc.diagnoseMerakiStart(MERAKI_APP_KEY_ID, ids, depth === 'full' ? 'full' : 'quick', symptom?.trim() || null);
       setRun(startRun(id));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
@@ -167,11 +233,12 @@ export function DiagnosePanel() {
   if (!open || !projectId) return null;
   const running = run && !run.finished;
   const kinds: DiagnoseScopeKind[] = ['project', 'site', 'devices', 'path'];
+  const merakiChoice = merakiRunChoice(merakiTicks, merakiNets ?? []);
   const canRun =
     isDesktop &&
     !running &&
-    (args.budget == null || args.budget >= 3) &&
-    (args.scope === 'project' || (args.scope === 'site' && !!args.site) || (args.scope === 'devices' && (args.targets?.length || selected.length) > 0) || (args.scope === 'path' && !!args.src?.trim() && !!args.dst?.trim()));
+    (meraki ? merakiChoice.canRun : (args.budget == null || args.budget >= 3) &&
+    (args.scope === 'project' || (args.scope === 'site' && !!args.site) || (args.scope === 'devices' && (args.targets?.length || selected.length) > 0) || (args.scope === 'path' && !!args.src?.trim() && !!args.dst?.trim())));
   const runArgs = (): DiagnoseArgs => (args.scope === 'devices' && !args.targets?.length ? { ...args, targets: selected } : args);
 
   const exportMd = async (r: DiagnoseReport) => {
@@ -210,17 +277,38 @@ export function DiagnosePanel() {
         {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="diagnose-problem">{problem}</p>}
 
         {!run && !report && (
-          <form className="cv-diagnose-form" onSubmit={(e) => { e.preventDefault(); if (canRun) void start(runArgs()); }}>
+          <form className="cv-diagnose-form" onSubmit={(e) => { e.preventDefault(); if (!canRun) return; if (meraki) void startMeraki(merakiChoice.ids, args.depth, args.symptom); else void start(runArgs()); }}>
             <fieldset>
               <legend>{t('diagnose.scope')}</legend>
               {kinds.map((k) => (
                 <label key={k} className="cv-check">
-                  <input type="radio" name="diagnose-scope" value={k} data-field={`diagnose-scope-${k}`} checked={args.scope === k} onChange={() => setArgs({ ...args, scope: k, targets: k === 'devices' ? selected : null })} />
+                  <input type="radio" name="diagnose-scope" value={k} data-field={`diagnose-scope-${k}`} checked={!meraki && args.scope === k} onChange={() => { setMeraki(false); setArgs({ ...args, scope: k, targets: k === 'devices' ? selected : null }); }} />
                   {t(`diagnose.scope.${k}`)}
                 </label>
               ))}
+              {merakiScope && (
+                <label className="cv-check">
+                  <input type="radio" name="diagnose-scope" value="meraki" data-field="diagnose-scope-meraki" checked={meraki} onChange={() => setMeraki(true)} />
+                  {t('diagnose.scope.meraki')}
+                </label>
+              )}
             </fieldset>
-            {args.scope === 'site' && (
+            {meraki && merakiScope && (
+              <fieldset className="cv-diagnose-meraki" data-region="diagnose-meraki">
+                <legend>{t('diagnose.scope.meraki')}</legend>
+                <p className="cv-help">{t('diagnose.meraki.hint', { name: merakiScope.organizationName })}</p>
+                {merakiNets === null && <p className="cv-help">{t('diagnose.meraki.loading')}</p>}
+                {merakiNets !== null && merakiNets.length === 0 && <p className="cv-help" data-hint="diagnose-meraki-none">{t('diagnose.meraki.none')}</p>}
+                {(merakiNets ?? []).map((n) => (
+                  <label key={n.id} className="cv-check">
+                    <input type="checkbox" data-field={`diagnose-meraki-${n.id}`} checked={merakiTicks.includes(n.id)} onChange={() => setMerakiTicks(toggled(merakiTicks, n.id))} />
+                    {n.name}
+                  </label>
+                ))}
+                {merakiChoice.tooMany && <p className="cv-help cv-update-problem" data-hint="diagnose-meraki-too-many">{t('diagnose.meraki.tooMany', { max: MAX_DIAGNOSE_NETWORKS })}</p>}
+              </fieldset>
+            )}
+            {!meraki && args.scope === 'site' && (
               <label className="cv-field">
                 {t('diagnose.site')}
                 <select className="cv-input" data-field="diagnose-site" value={args.site ?? ''} onChange={(e) => setArgs({ ...args, site: e.target.value })}>
@@ -229,12 +317,12 @@ export function DiagnosePanel() {
                 </select>
               </label>
             )}
-            {args.scope === 'devices' && (
+            {!meraki && args.scope === 'devices' && (
               <p className="cv-help" data-hint="diagnose-targets">
                 {(args.targets?.length ? args.targets : selected).join(', ') || t('diagnose.noSelection')}
               </p>
             )}
-            {args.scope === 'path' && (
+            {!meraki && args.scope === 'path' && (
               <>
                 <label className="cv-field">{t('diagnose.src')}<input className="cv-input" data-field="diagnose-src" list="cv-diagnose-devices" value={args.src ?? ''} onChange={(e) => setArgs({ ...args, src: e.target.value })} /></label>
                 <label className="cv-field">{t('diagnose.dst')}<input className="cv-input" data-field="diagnose-dst" list="cv-diagnose-devices" value={args.dst ?? ''} onChange={(e) => setArgs({ ...args, dst: e.target.value })} /></label>
@@ -250,6 +338,7 @@ export function DiagnosePanel() {
                 <option value="full">{t('diagnose.depth.full')}</option>
               </select>
             </label>
+            {!meraki && (<>
             <label className="cv-field">
               {t('diagnose.budget')}
               <input className="cv-input" data-field="diagnose-budget" inputMode="numeric" placeholder={t('diagnose.budgetNone')} title={t('diagnose.budgetHint')} value={args.budget ?? ''}
@@ -291,10 +380,21 @@ export function DiagnosePanel() {
                 })}
               </fieldset>
             )}
+            </>)}
             <label className="cv-field">
               {t('diagnose.symptom')}
               <input className="cv-input" data-field="diagnose-symptom" value={args.symptom ?? ''} title={t('diagnose.symptomHint')} onChange={(e) => setArgs({ ...args, symptom: e.target.value })} />
             </label>
+            {!meraki && (<>
+            <label className="cv-field">
+              {t('diagnose.client')}
+              <input className="cv-input" data-field="diagnose-client" value={args.client ?? ''} title={t('diagnose.clientHint')} onChange={(e) => setArgs({ ...args, client: e.target.value })} />
+            </label>
+            <label className="cv-check" title={t('advisories.diagnoseHint')}>
+              <input type="checkbox" data-field="diagnose-online-advisories" checked={onlineAdvisories} onChange={(e) => setOnlineAdvisories(e.target.checked)} />
+              {t('advisories.diagnoseOption')}
+            </label>
+            </>)}
             <p className="cv-help">{t('diagnose.readOnly')}</p>
             <button type="submit" className="cv-btn cv-btn-primary" data-action="diagnose-run" disabled={!canRun}>{t('diagnose.run')}</button>
             <h4>{t('diagnose.history')}</h4>
@@ -429,6 +529,19 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
 }) {
   const waiting = waitingProposals(report, changes);
   const titleOf = (id: string) => report.findings.find((f) => f.id === id);
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
+  const [downloadProblem, setDownloadProblem] = useState<string | null>(null);
+  // One step's proposal as a document to carry out by hand; nothing is sent.
+  const downloadStep = async (id: string) => {
+    if (!id) return;
+    setDownloadProblem(null);
+    try {
+      const bytes = await ipc.proposalDownload(id, 'md');
+      await saveExport(`${slug(projectName)}-proposal-${id}.md`, bytes, 'text/markdown');
+    } catch (e) {
+      setDownloadProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
   return (
     <div className="cv-diagnose-report" data-region="diagnose-report" data-run={report.id}>
       <div className="cv-diagnose-actions">
@@ -523,6 +636,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <p className="cv-help">{t('diagnose.reviewHint')}</p>
         </>
       )}
+      {downloadProblem && <p className="cv-help cv-update-problem" role="alert">{downloadProblem}</p>}
       <ol className="cv-diagnose-plan" data-region="diagnose-plan">
         {report.plan.map((s) => {
           const state = stepState(s, changes);
@@ -537,6 +651,12 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
               {s.note && <p className="cv-help">{s.note}</p>}
               {state === 'pending' && s.proposalId && (
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-open-step" onClick={() => onReview(s.proposalId)}>{t('aiChat.openApproval')}</button>
+              )}
+              {s.apiProposalId && (
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-open-api-step" onClick={() => onReview(s.apiProposalId ?? null)}>{t('aiChat.openApproval')}</button>
+              )}
+              {(s.apiProposalId ?? s.proposalId) && (
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-download-step" title={t('changes.downloadHint')} onClick={() => void downloadStep(s.apiProposalId ?? s.proposalId ?? '')}>{t('changes.downloadProposal')}</button>
               )}
               {canProposeAgain(state) && (
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{t('diagnose.proposeAgain')}</button>

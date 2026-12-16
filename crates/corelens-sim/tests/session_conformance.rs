@@ -390,6 +390,16 @@ fn diagnose_cases(catalogs: &[Catalog]) -> Vec<ReplyCase> {
                 ))
             })
             .collect();
+        // A playbook read over a manager's API (Meraki, FMC, ISE) has no
+        // device commands for a session to answer; its replies are API
+        // answers, tested where those playbooks are.
+        let over_api = playbook.get("api").is_some()
+            || playbook["commands"]
+                .as_sequence()
+                .is_some_and(|cs| cs.iter().all(|c| c.get("api").is_some()));
+        if over_api {
+            continue;
+        }
         let os = diagnose_os(&name);
         let catalog = catalogs.iter().find(|c| c.os == os).unwrap();
         let mut files = Vec::new();
@@ -1819,6 +1829,9 @@ fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, 
         ("crates/corelens-diagnose/fixtures", "Diagnose complaints, not device replies"),
         ("src-tauri/fixtures", "IPC, workbook, drawing and AI-agreement inputs; not device replies"),
         ("src/lib/fixtures", "the page's copy of a collection's view as the topology builder gives it; not device replies"),
+        ("resources/diagnose/fixtures/meraki", "the Meraki Dashboard API's answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
+        ("resources/diagnose/fixtures/cisco_fmc", "a Firewall Management Center's API answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
+        ("resources/diagnose/fixtures/cisco_ise", "ISE's API answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
     ] {
         files_under(&repo().join(dir), &mut others);
         for f in others.drain(..) {

@@ -232,6 +232,54 @@ fn save() -> Value {
     })
 }
 
+fn propose_api() -> Value {
+    let step = json!({
+        "type": "object",
+        "properties": {
+            "method": { "type": "string", "enum": ["PUT", "POST", "DELETE"] },
+            "api_path": { "type": "string", "minLength": 2, "maxLength": 512, "description": "Under the API's base: Meraki /api/v1 (/networks/{networkId}/wireless/ssids/3), or the FMC domain (/object/networks/{id})." },
+            "body": { "description": "The JSON body of a PUT or POST: only the fields that change, for a PUT." },
+            "read": { "type": "string", "maxLength": 512, "description": "The GET that reads the object before it changes; its answer is kept and is what a rollback puts back. Default: api_path itself for PUT and DELETE." },
+            "what": { "type": "string", "maxLength": 300, "description": "What this step does, in plain words." }
+        },
+        "required": ["method", "api_path"],
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "properties": {
+            "api": { "type": "string", "enum": ["meraki", "fmc", "cdfmc"], "description": "The API the change is made through: the Meraki Dashboard, an FMC, or a cloud-delivered FMC." },
+            "manager_host": { "type": "string", "maxLength": 255, "description": "The FMC's host (fmc, cdfmc); not for meraki." },
+            "credential_id": { "type": "string", "minLength": 1, "description": "The saved login the read-only troubleshooting used: the Meraki API key, the FMC's API login, or the cloud-delivered FMC's API token." },
+            "touches": {
+                "type": "object",
+                "properties": {
+                    "organization": { "type": "string" },
+                    "network": { "type": "string" },
+                    "device_name": { "type": "string" },
+                    "object": { "type": "string" },
+                    "name": { "type": "string", "minLength": 1, "description": "The name the engineer types to approve: the network's, device's or object's." }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            },
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "why": { "type": "string", "minLength": 1, "description": "Why, tied to the evidence." },
+            "evidence": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+            "settings": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "name": { "type": "string" }, "before": { "type": "string" }, "after": { "type": "string" } }, "required": ["name", "before", "after"], "additionalProperties": false } },
+            "steps": { "type": "array", "minItems": 1, "maxItems": 50, "items": step },
+            "expect": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "api_path": { "type": "string" }, "pointer": { "type": "string", "description": "A JSON pointer into the GET's answer; empty: the whole answer." }, "value": {} }, "required": ["api_path", "value"], "additionalProperties": false }, "description": "What the state after must read. Default: every field a PUT set, read again." },
+            "risk": { "type": "string", "maxLength": 600 },
+            "blast_radius": { "type": "string", "maxLength": 600, "description": "What else the change reaches: clients, sites, devices, traffic." },
+            "deploy_to": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "device_id": { "type": "string" }, "name": { "type": "string" } }, "required": ["device_id", "name"], "additionalProperties": false }, "description": "FMC: the devices the change is deployed to." },
+            "manual_steps": { "type": "array", "maxItems": 50, "items": { "type": "string" }, "description": "The same change in the vendor's own interface, step by step (Dashboard or FMC menu path)." },
+            "undo_steps": { "type": "array", "maxItems": 50, "items": { "type": "string" }, "description": "How to undo it by hand." }
+        },
+        "required": ["api", "credential_id", "touches", "title", "why", "steps"],
+        "additionalProperties": false
+    })
+}
+
 fn trace() -> Value {
     json!({
         "type": "object",
@@ -286,7 +334,8 @@ fn diagnose() -> Value {
             "budget": { "type": "integer", "minimum": 3, "description": "The most commands any one device is asked over the run; commands past it are listed as not asked. None: as many as the playbook has." },
             "specialists": { "type": "array", "items": { "type": "string", "enum": ["vpn", "firewall", "evpn", "routing", "gateways", "switching", "wireless", "aaa", "platform"] }, "uniqueItems": true, "description": "Call on these domain specialists alone, each asking only the commands its checks read: vpn, firewall (policy and NAT), evpn (VXLAN EVPN), routing (OSPF, BGP, EIGRP), gateways (FHRP, DHCP relay, duplicates), switching (ports, VLANs, spanning tree), wireless, aaa (RADIUS, TACACS+, NTP), platform (health, advisories, drift). Omit for all of them." },
             "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." },
-            "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." }
+            "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." },
+            "client": { "type": "string", "maxLength": 128, "description": "For one client's complaint: its MAC address or user name, which each saved ISE is asked about." }
         },
         "required": ["scope"],
         "additionalProperties": false
@@ -481,10 +530,175 @@ fn propose_discovery() -> Value {
     })
 }
 
+fn fmc_arg() -> Value {
+    json!({ "type": "string", "maxLength": 120, "description": "Which saved FMC (on premises or cloud-delivered), by its name or host; omit when only one is saved." })
+}
+
+fn fmc_only() -> Value {
+    json!({ "type": "object", "properties": { "fmc": fmc_arg() }, "additionalProperties": false })
+}
+
+fn fmc_device() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fmc": fmc_arg(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "The FTD, by its name or host in the FMC." }
+        },
+        "required": ["ftd"],
+        "additionalProperties": false
+    })
+}
+
+fn fmc_health() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fmc": fmc_arg(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "One FTD; omit for all." }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn fmc_flow() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fmc": fmc_arg(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "The FTD, by its name or host in the FMC." },
+            "source": { "type": "string", "maxLength": 200, "description": "An IPv4 address (rules that take it, in order) or words in an object's name." },
+            "destination": { "type": "string", "maxLength": 200, "description": "As source." },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "protocol": { "type": "string", "enum": ["tcp", "udp", "icmp"] }
+        },
+        "required": ["ftd"],
+        "additionalProperties": false
+    })
+}
+
+fn ise_identity() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ise": { "type": "string", "maxLength": 120, "description": "Which saved ISE, by name or host; omit when only one is saved." },
+            "mac": { "type": "string", "maxLength": 32, "description": "The endpoint's MAC address." },
+            "user": { "type": "string", "maxLength": 128, "description": "The user name it signed in with." },
+            "hours": { "type": "integer", "minimum": 1, "maximum": 120, "description": "How far back; 24 if not given." }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn discovery_status() -> Value {
     json!({
         "type": "object",
         "properties": { "run": { "type": "string", "description": "a collection run id; none: the newest" } },
+        "additionalProperties": false
+    })
+}
+
+fn meraki_props(extra: Value) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("credential".into(), json!({ "type": "string", "description": "The saved Meraki API key's label; needed only when the project has more than one." }));
+    m.insert("network".into(), json!({ "type": "string", "description": "The Meraki network: its id (L_... or N_...) or its exact name." }));
+    if let Value::Object(e) = extra {
+        m.extend(e);
+    }
+    m
+}
+
+fn meraki_schema(extra: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": meraki_props(extra),
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+fn hours() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": 744, "description": "How far back, in hours; 24 when not given." })
+}
+
+fn meraki_find_client() -> Value {
+    meraki_schema(
+        json!({
+            "mac": { "type": "string", "description": "The client's MAC address." },
+            "ip": { "type": "string", "description": "The client's IP address." },
+            "name": { "type": "string", "description": "The client's name or hostname as the Dashboard describes it." },
+            "days": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Seen in the last this many days; 7 when not given." }
+        }),
+        &["network"],
+    )
+}
+
+fn meraki_client() -> Value {
+    meraki_schema(
+        json!({
+            "client": { "type": "string", "description": "The client id meraki_find_client returned." },
+            "hours": hours()
+        }),
+        &["network", "client"],
+    )
+}
+
+fn meraki_failures() -> Value {
+    meraki_schema(
+        json!({
+            "ssid": { "type": "integer", "minimum": 0, "maximum": 14, "description": "Only this SSID number." },
+            "ap": { "type": "string", "description": "Only this access point (its serial)." },
+            "client": { "type": "string", "description": "Only this client id." },
+            "hours": hours()
+        }),
+        &["network"],
+    )
+}
+
+fn meraki_events() -> Value {
+    meraki_schema(
+        json!({
+            "topic": { "type": "string", "enum": ["8021x", "radius", "dhcp"], "description": "Keep only 802.1X, RADIUS or DHCP events." },
+            "product_type": { "type": "string", "enum": ["appliance", "switch", "wireless", "cellularGateway", "camera", "systemsManager"], "description": "Needed on a network of more than one product." },
+            "event_types": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Exact Dashboard event type names to include." },
+            "client_mac": { "type": "string", "description": "Only this client's events." },
+            "ap": { "type": "string", "description": "Only this device's events (its serial)." }
+        }),
+        &["network"],
+    )
+}
+
+fn meraki_network_only() -> Value {
+    meraki_schema(json!({}), &["network"])
+}
+
+fn meraki_switch_port() -> Value {
+    json!({
+        "type": "object",
+        "properties": meraki_props(json!({
+            "switch": { "type": "string", "description": "The switch's serial." },
+            "port": { "type": "string", "description": "The port as the Dashboard names it, e.g. 12." },
+            "hours": hours()
+        })),
+        "required": ["switch", "port"],
+        "additionalProperties": false
+    })
+}
+
+fn meraki_live() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "credential": { "type": "string", "description": "The saved Meraki API key's label; needed only when the project has more than one." },
+            "tool": { "type": "string", "enum": ["ping", "arpTable", "macTable", "cableTest"] },
+            "serial": { "type": "string", "description": "The device to run it on." },
+            "ping_target": { "type": "string", "description": "ping: the address or name to ping." },
+            "count": { "type": "integer", "minimum": 1, "maximum": 5, "description": "ping: how many packets; 5 when not given." },
+            "mac": { "type": "string", "description": "macTable: only this MAC." },
+            "ports": { "type": "array", "items": { "type": "string" }, "maxItems": 8, "description": "cableTest: the switch ports to test." },
+            "why": { "type": "string", "description": "One sentence the engineer reads before approving." }
+        },
+        "required": ["tool", "serial", "why"],
         "additionalProperties": false
     })
 }
@@ -620,6 +834,16 @@ pub const TOOLS: &[Tool] = &[
         long_running: true,
         records: false,
         schema: save,
+    },
+    Tool {
+        name: "propose_api_change",
+        title: "Propose a change through the Meraki or FMC API",
+        description: "Proposes a change to a Meraki network (Dashboard API) or through an FMC or cloud-delivered FMC (REST API): the API steps (method, path, body), the GET that reads each object first, what the state after must read, the settings before and after, the steps in the vendor's own interface, how to undo it, and for an FMC the devices to deploy to. Returns at once; nothing is sent. The engineer approves it in Corelens with the name typed, downloads it as a document to carry out by hand, or denies it. On approval Corelens reads and keeps each object's state, sends the steps once each, deploys on an FMC and follows the deployment, reads back and compares; a refusal or a mismatch puts the state read before back. Never include a key, token or password in a body unless the change sets one.",
+        open_world: true,
+        changes: true,
+        long_running: false,
+        records: false,
+        schema: propose_api,
     },
     Tool {
         name: "get_change_status",
@@ -811,6 +1035,196 @@ pub const TOOLS: &[Tool] = &[
         records: false,
         schema: discovery_status,
     },
+    Tool {
+        name: "meraki_find_client",
+        title: "Find a Meraki client",
+        description: "Looks a client up in a Meraki network by MAC, IP or name: its id (for meraki_client_health), VLAN, SSID or switch port, the AP or switch it was last on, status and last seen. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_find_client,
+    },
+    Tool {
+        name: "meraki_client_health",
+        title: "A Meraki client's health",
+        description: "One client in full: details, where its wireless connections failed (assoc, auth, DHCP, DNS), latency per traffic class and its recent connectivity events. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_client,
+    },
+    Tool {
+        name: "meraki_wireless_failures",
+        title: "Meraki wireless failures",
+        description: "A network's failed wireless connections counted by step (assoc, auth, dhcp, dns), SSID, AP and VLAN, narrowed by SSID, AP or client, with examples. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_failures,
+    },
+    Tool {
+        name: "meraki_events",
+        title: "Meraki event log",
+        description: "A network's event log narrowed by product, event types, client or device, or to 802.1X, RADIUS or DHCP events. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_events,
+    },
+    Tool {
+        name: "meraki_dhcp_settings",
+        title: "Meraki DHCP settings",
+        description: "The appliance's VLANs with DHCP handling, lease time, relay servers, reserved ranges and pool use from the clients seen. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_network_only,
+    },
+    Tool {
+        name: "meraki_ssid_auth",
+        title: "Meraki SSID authentication",
+        description: "Each SSID's authentication mode, encryption, RADIUS servers (host and port; secrets and pre-shared keys are never read), failover, VLAN, band selection and fast roaming, with per-AP channel utilisation and signal. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_network_only,
+    },
+    Tool {
+        name: "meraki_switch_port",
+        title: "A Meraki switch port",
+        description: "One switch port: status, errors and warnings, CRC count, speed, duplex, PoE, VLANs and the clients on it. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_switch_port,
+    },
+    Tool {
+        name: "meraki_uplinks",
+        title: "Meraki uplinks and VPN",
+        description: "A network's appliance uplinks: state, loss and latency over the last minutes, and every VPN peer's reachability. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_network_only,
+    },
+    Tool {
+        name: "meraki_live_tool",
+        title: "Run a Meraki live tool",
+        description: "Asks the engineer to approve one run of a Dashboard live tool on one device, then waits: ping, arpTable, macTable or cableTest (a cable test drops the tested ports' links while it runs). None changes a configuration. Each run is approved on its own, in Corelens; the call returns the result or the decision.",
+        open_world: true,
+        changes: false,
+        long_running: true,
+        records: false,
+        schema: meraki_live,
+    },
+    Tool {
+        name: "fmc_device_health",
+        title: "FTD health from the FMC",
+        description: "Read live from a saved FMC (on premises or cloud-delivered): its FTDs with model, version, health and deployment status, and the health alerts not green. Read only.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_health,
+    },
+    Tool {
+        name: "fmc_interfaces",
+        title: "FTD interfaces from the FMC",
+        description: "One FTD's physical interfaces, subinterfaces and EtherChannels as the FMC configures them (enabled, name, zone, address), with its interface health alerts. Link state and counters are not in the FMC's configuration.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_device,
+    },
+    Tool {
+        name: "fmc_deployment_state",
+        title: "What the FMC has not deployed",
+        description: "The FTDs whose configuration was changed in the FMC and not deployed, which policies, and the newest audit records (without user names).",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_only,
+    },
+    Tool {
+        name: "fmc_access_rules",
+        title: "Access rules and hit counts",
+        description: "One FTD's access rules in order with this device's hit counts. With source and destination addresses (and port), only the rules that may take that flow, the first marked decides=yes; otherwise filtered by words in the rules' objects.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_flow,
+    },
+    Tool {
+        name: "fmc_nat",
+        title: "NAT rules from the FMC",
+        description: "One FTD's manual and auto NAT rules; with addresses, those that may cover the flow.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_flow,
+    },
+    Tool {
+        name: "fmc_routes",
+        title: "Static routes from the FMC",
+        description: "One FTD's IPv4 static routes; with a destination address, which cover it. Dynamic routes are not in the FMC.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_flow,
+    },
+    Tool {
+        name: "fmc_vpn_status",
+        title: "Site-to-site VPN status",
+        description: "The FMC's site-to-site VPN topologies with each tunnel's state, peers and IKE versions.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_only,
+    },
+    Tool {
+        name: "fmc_ha_state",
+        title: "FTD HA pairs",
+        description: "The FTD HA pairs with which unit is active and which standby.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_only,
+    },
+    Tool {
+        name: "ise_auth_failures",
+        title: "Why ISE refused an endpoint",
+        description: "Read live from a saved ISE: one endpoint's recent authentications by MAC address (or a user's, through the user's sessions), each refusal with ISE's failure reason, the authentication and authorization rules matched, the profile, whether ISE knows the endpoint, and what to change. Refused unless the engineer lets the AI use connected devices.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: ise_identity,
+    },
+    Tool {
+        name: "ise_sessions",
+        title: "ISE sessions",
+        description: "ISE's active sessions, or one MAC address's or user's: address, network device, profile, posture. The full list leaves user names out. Refused unless the engineer lets the AI use connected devices.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: ise_identity,
+    },
 ];
 
 /// The keys of an arguments object, sorted, for an argument error or the
@@ -969,9 +1383,14 @@ mod tests {
             assert_eq!(schema["type"], "object", "{}", t.name);
             assert_eq!(schema["additionalProperties"], false, "{}", t.name);
         }
-        // Exactly the two proposals ask for a change, and say so; every
-        // other tool but the runbook record and the report reads and says that.
-        let changing = ["propose_config_change", "propose_save_config"];
+        // Exactly the three proposals (two by command line, one through a
+        // vendor API) ask for a change, and say so; every other tool but the
+        // runbook record and the report reads and says that.
+        let changing = [
+            "propose_config_change",
+            "propose_save_config",
+            "propose_api_change",
+        ];
         for t in list().as_array().unwrap() {
             let changes = changing.contains(&t["name"].as_str().unwrap());
             let records = ["record_step", "write_report", "export_connected_devices"]
@@ -1014,9 +1433,32 @@ mod tests {
                 "run_show_command",
                 "propose_config_change",
                 "propose_save_config",
+                // Through a vendor's API, once the engineer approves it.
+                "propose_api_change",
                 "run_diagnostic",
                 // It reaches devices, once the engineer approves the run.
-                "propose_discovery"
+                "propose_discovery",
+                // The Meraki Dashboard, with the project's saved key.
+                "meraki_find_client",
+                "meraki_client_health",
+                "meraki_wireless_failures",
+                "meraki_events",
+                "meraki_dhcp_settings",
+                "meraki_ssid_auth",
+                "meraki_switch_port",
+                "meraki_uplinks",
+                "meraki_live_tool",
+                // A saved FMC or ISE, read only.
+                "fmc_device_health",
+                "fmc_interfaces",
+                "fmc_deployment_state",
+                "fmc_access_rules",
+                "fmc_nat",
+                "fmc_routes",
+                "fmc_vpn_status",
+                "fmc_ha_state",
+                "ise_auth_failures",
+                "ise_sessions"
             ]
         );
         assert_eq!(
@@ -1032,7 +1474,8 @@ mod tests {
                 "get_change_status",
                 "run_diagnostic",
                 // It waits for the engineer's approval, as the proposals do.
-                "propose_discovery"
+                "propose_discovery",
+                "meraki_live_tool"
             ]
         );
     }
@@ -1099,7 +1542,11 @@ mod tests {
     // +1_236: what_if and intents together, after the descriptions were tightened without losing any safety or refusal wording.
     // +3_900: the two connected-devices tools and the two discovery tools,
     // each refused unless the engineer allowed it in Settings.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900;
+    // +11_000: the nine Meraki Dashboard tools; +6_200: the eight FMC
+    // tools and two ISE tools, read only, each reaching only a manager
+    // the engineer saved. +5_300: propose_api_change, whose schema carries
+    // the steps, the read-back, the deployment and the manual steps.
+    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200 + 5_300;
 
     #[test]
     fn the_list_stays_within_its_budget() {

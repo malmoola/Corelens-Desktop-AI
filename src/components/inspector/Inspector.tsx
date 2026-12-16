@@ -61,6 +61,7 @@ import {
 } from '../../types/domain';
 
 import { ChromeIcon } from '../chromeIcons';
+import { advisoryDeviceOf, checkAdvisories } from '../AdvisoryCheck';
 const CAP_OPTIONS: [string, string][] = [
   ['none', 'Nothing'],
   ['arrow', 'Arrow'],
@@ -1538,6 +1539,12 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-device" title={tr('diagnose.open')}
             onClick={() => useStore.getState().requestDiagnose({ scope: 'devices', targets: [deviceLabel] }, true)}>
             {tr('diagnose.button')}
+          </button>
+        )}
+        {isDesktop && (
+          <button type="button" className="cv-btn cv-btn-small" data-action="advisories-device" title={tr('advisories.checkDeviceHint')}
+            onClick={() => checkAdvisories([advisoryDeviceOf(nodeId, d)])}>
+            {tr('advisories.checkDevice')}
           </button>
         )}
         {/* The same sections, at a width this rail cannot give. */}

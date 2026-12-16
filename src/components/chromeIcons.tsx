@@ -16,7 +16,8 @@ export type ChromeIconName =
   | 'note' | 'sticky' | 'pop-out' | 'maximise' | 'hide' | 'play' | 'stop'
   | 'plus' | 'minus' | 'lock' | 'pin' | 'terminal' | 'backup' | 'find'
   | 'import' | 'export' | 'eye' | 'eye-off' | 'menu' | 'settings' | 'copy' | 'unlock' | 'link' | 'comment' | 'print'
-  | 'layers' | 'chat' | 'pulse' | 'window' | 'blueprint' | 'legend' | 'attach';
+  | 'layers' | 'chat' | 'pulse' | 'window' | 'blueprint' | 'legend' | 'attach'
+  | 'colour' | 'ports';
 
 /** Each glyph as the children of a 16×16 SVG. A filled part says so. */
 const GLYPHS: Record<ChromeIconName, JSX.Element> = {
@@ -80,6 +81,10 @@ const GLYPHS: Record<ChromeIconName, JSX.Element> = {
   pulse: <path d="M1.5 8.5h3l1.5-4 3 7.5 1.5-3.5h4" />,
   /* A paper clip, for a document attached. */
   attach: <path d="M10.5 5.5 6 10a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4L4 8a4.2 4.2 0 0 0 6 6l3.5-3.5" />,
+  /* A painter's palette with three wells, for colouring devices. */
+  colour: <><path d="M8 2a6 6 0 1 0 0 12c.9 0 1.4-.6 1.4-1.3 0-.9.7-1.5 1.6-1.5h1.2A2.3 2.3 0 0 0 14 8.9C14 5 11.3 2 8 2z" /><path d="M5 8h.01M6.5 5h.01M10 5h.01" strokeWidth="2" /></>,
+  /* A link ending in a tag, for the port names at a link's ends. */
+  ports: <><path d="M2 14 7.5 8.5" /><rect x="7.5" y="2.5" width="6.5" height="5" rx="1" /><path d="M9.5 5h2.5" /></>,
 };
 
 export const CHROME_ICON_NAMES = Object.keys(GLYPHS) as ChromeIconName[];

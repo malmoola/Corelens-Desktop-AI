@@ -4,7 +4,7 @@ version = "2.5.0"
 authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"
-description = "Read-only client for the Cisco Meraki Dashboard API: organisations, networks, devices and topology"
+description = "Client for the Cisco Meraki Dashboard API: GET-only reads of organisations, networks, devices and topology, and approved changes through its write module"
 license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false

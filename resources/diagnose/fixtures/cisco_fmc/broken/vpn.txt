@@ -1,0 +1,1 @@
+vpn	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	topology_id=4444dddd-0000-0000-0000-000000000001	topology=HQ-BRANCH	peer_a=FTD-EDGE-1	peer_b=FTD-BRANCH-1	state=TUNNEL_DOWN	message=IKE negotiation failed	ike_v1=false	ike_v2=true	route_based=false

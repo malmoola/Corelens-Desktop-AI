@@ -1,0 +1,1 @@
+auth	mac=00:00:5E:00:53:01	user=host/laptop-01.example.net	passed=false	reason=15039 Rejected per authorization profile	category=policy_rule	authz_rule=Default	authn_rule=Dot1X	profile=DenyAccess	network_device=SW-ACCESS-1	at=2099-01-01T10:00:00Z	hint=Change the authorization rule's result to the permit profile.

@@ -282,6 +282,8 @@ pub(crate) fn discard(state: &AppState) -> CmdResult<usize> {
     let mut slot = state.vault_key.lock().map_err(db_err)?;
     let conn = state.db.lock().map_err(db_err)?;
     let removed = db::destroy_vault(&conn).map_err(db_err)?;
+    // The FMC and ISE connections were sealed under the same key.
+    let _ = crate::managers::discard(&conn);
     *slot = None;
     drop(slot);
     if !db::erase_deleted(&conn).unwrap_or(false) {

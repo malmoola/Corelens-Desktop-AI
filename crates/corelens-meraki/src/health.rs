@@ -165,6 +165,13 @@ impl Code {
         }
     }
 
+    /// A finding that is worth a look under any profile and never an action:
+    /// a PoE-enabled port with a client and no PoE draw is as often a device
+    /// with its own power supply as a fault.
+    pub fn advisory_at_most(self) -> bool {
+        matches!(self, Code::PoeDarkPort)
+    }
+
     /// Every code there is. The Python's `ALL_FINDING_CODES`.
     pub fn all() -> &'static [Code] {
         use Code::*;
@@ -345,6 +352,9 @@ pub struct Profile {
 impl Profile {
     /// How this profile grades one finding.
     pub fn severity(&self, code: Code) -> Severity {
+        if code.advisory_at_most() {
+            return Severity::Advisory;
+        }
         if self.actions.contains(&code) {
             Severity::Action
         } else {
@@ -567,6 +577,18 @@ pub struct Detail {
     pub label: String,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Where a table names clients: which column holds a client's name and
+    /// which its MAC, so a report shared further can mask them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<ClientColumns>,
+}
+
+/// The columns of a table that identify a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientColumns {
+    pub name: usize,
+    pub mac: usize,
 }
 
 /// One check's result.

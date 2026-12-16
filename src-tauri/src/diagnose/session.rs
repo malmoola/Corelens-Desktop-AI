@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn a_platform_names_its_family_back() {
         let lib = corelens_diagnose::Library::embedded();
-        for pb in &lib.playbooks {
+        for pb in lib.playbooks.iter().filter(|p| !p.reads_over_api()) {
             let f =
                 family_for(&pb.platform).unwrap_or_else(|| panic!("{} has no family", pb.platform));
             assert_eq!(ntc_platform(f), Some(pb.platform.as_str()));

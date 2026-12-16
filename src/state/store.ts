@@ -79,6 +79,7 @@ import { maintenanceKey, probesForEngine } from '../lib/enginePlan';
 import { guideSteps, type GuideKind } from '../lib/guide';
 import { hangsOffLinks } from '../lib/hangsOff';
 import type { ColourBy } from '../lib/tinting';
+import type { PortLabelMode } from '../lib/portLabels';
 import type { TerminalAttachment } from '../lib/copilot';
 import {
   linkStatus as computeLinkStatus,
@@ -276,6 +277,11 @@ export interface ProjectDocument {
   /** Snap a dragged object to the grid where no alignment guide applies
    *  (the amendment). A project setting, off by default. */
   gridSnap?: boolean;
+  /** When a link's port labels are drawn: always (the default), only
+   *  while the link or one of its devices is pointed at or selected, or
+   *  never. A view of the project, kept with it and outside undo; exports
+   *  follow it. */
+  portLabels?: PortLabelMode;
   /** The project's racks. A device is in one when its `rack` names
    *  it; where, is its `rackU`. Absent on projects saved before racks. */
   racks?: Rack[];
@@ -1014,6 +1020,7 @@ interface Store {
   dockFilterRequest: 'all' | 'problems' | 'down' | null;
   requestDockFilter: (f: 'all' | 'problems' | 'down' | null) => void;
   setGridSnap: (on: boolean) => void;
+  setPortLabels: (mode: PortLabelMode) => void;
   /** The project's credential rules by subnet or vendor. */
   setCredentialRules: (rules: CredentialRule[]) => void;
   /** Records guided-tour steps as done, or hides the tour. No-ops on
@@ -4432,6 +4439,10 @@ export const useStore = create<Store>((set, get) => ({
 
   setGridSnap(on) {
     set((s) => ({ doc: { ...s.doc, gridSnap: on }, dirty: true }));
+  },
+
+  setPortLabels(mode) {
+    set((s) => ({ doc: { ...s.doc, portLabels: mode === 'always' ? undefined : mode }, dirty: true }));
   },
 
   setActivePage(id) {

@@ -207,9 +207,16 @@ fn answer(
                 }).to_string(),
                 "/policy/accesspolicies/pol-1/accessrules" => items(json!([{"name": "ssh-admin", "action": "BLOCK", "enabled": true, "metadata": {"ruleIndex": 2},
                     "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "22", "protocol": "6"}]}}])),
+                // As an FMC 7.7 answers: an interface names its zone by id
+                // alone, and a subinterface's name is its parent's.
                 "/devices/devicerecords/dev-1/physicalinterfaces" => items(json!([
-                    {"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}},
-                    {"name": "GigabitEthernet0/1", "ifname": "inside", "securityZone": {"name": "INSIDE"}}])),
+                    {"type": "PhysicalInterface", "name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"id": "zone-out", "type": "SecurityZone"}},
+                    {"type": "PhysicalInterface", "name": "GigabitEthernet0/1", "ifname": "inside", "securityZone": {"id": "zone-in", "type": "SecurityZone"}}])),
+                "/devices/devicerecords/dev-1/subinterfaces" => items(json!([
+                    {"type": "SubInterface", "name": "GigabitEthernet0/1", "subIntfId": 46, "vlanId": 46, "ifname": "lab", "securityZone": {"id": "zone-in", "type": "SecurityZone"}}])),
+                "/object/securityzones" => items(json!([
+                    {"id": "zone-out", "name": "OUTSIDE", "type": "SecurityZone", "interfaceMode": "ROUTED"},
+                    {"id": "zone-in", "name": "INSIDE", "type": "SecurityZone", "interfaceMode": "ROUTED"}])),
                 "/object/networkaddresses" => items(json!([{"name": "WEB-01", "value": "10.9.9.20", "type": "Host"}])),
                 "/object/networkgroups" => items(json!([])),
                 "/object/protocolportobjects" => items(json!([{"name": "HTTPS", "protocol": "TCP", "port": "443"}])),
@@ -375,6 +382,19 @@ async fn an_ftds_policy_is_read_from_its_fmc_and_a_changed_certificate_is_refuse
     assert_eq!(
         zones[0].columns.get("interfaces").map(String::as_str),
         Some("GigabitEthernet0/0, outside")
+    );
+    assert_eq!(
+        zones[0].columns.get("name").map(String::as_str),
+        Some("OUTSIDE")
+    );
+    // A subinterface is named with its number, in the zone its id names.
+    assert!(
+        zones.iter().any(
+            |z| z.columns.get("name").map(String::as_str) == Some("INSIDE")
+                && z.columns.get("interfaces").map(String::as_str)
+                    == Some("GigabitEthernet0/1.46, lab")
+        ),
+        "{zones:?}"
     );
     let objects = normalise_all(&["fw_object".to_string()], &by("fmc_objects").outcome.rows);
     assert!(objects.iter().any(

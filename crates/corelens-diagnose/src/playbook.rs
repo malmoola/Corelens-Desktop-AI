@@ -93,6 +93,9 @@ pub enum Named {
     Ntc,
     /// No rows: the checks on it read the text.
     Text,
+    /// One row per line, each line a JSON object: what an API query
+    /// answers with once Corelens has shaped it.
+    Json,
 }
 
 /// One row per line matching `pattern`; its named groups are the fields.
@@ -153,6 +156,12 @@ pub struct CommandSpec {
     /// device known to be another class. Empty: every class.
     #[serde(default)]
     pub on: Vec<String>,
+    /// Read from a manager's REST API (an FMC, ISE) rather than typed on a
+    /// device: the GET path it is read with. Corelens's own reader turns
+    /// the answer into one line per row for `parser` to read; `command`
+    /// then only describes it.
+    #[serde(default)]
+    pub api: Option<String>,
 }
 
 /// What path mode fills a path command with.
@@ -296,6 +305,19 @@ pub enum Placeholder {
     Vlan,
     Ipv4,
     Priority,
+    /// A Meraki identifier in a Dashboard path: a network id, a serial, an
+    /// SSID number, a port.
+    MerakiId,
+    /// A trunk's allowed VLANs: `all`, or numbers and ranges by commas.
+    VlanList,
+    /// A Meraki DHCP lease time, one of the Dashboard's own values.
+    LeaseTime,
+    /// An identifier a manager gave: hexadecimal digits and hyphens.
+    Uuid,
+    /// A whole number of at most twenty digits.
+    Number,
+    /// An object's name: letters, digits, and `_ - . /` only.
+    Name,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,7 +327,54 @@ pub enum FixKind {
     Change,
     /// Saving the configuration, its own proposal.
     Save,
+    /// A setting changed through a vendor's API (`api`), proposed for the
+    /// change path that applies such settings; never typed on a device.
+    Api,
 }
+
+/// The API call a fix would make: which API, the method, the path and the
+/// body, with `{placeholders}` from the finding. It is a proposal: this
+/// crate sends nothing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiFix {
+    /// `meraki`, `fmc` (the run fills `cdfmc` for a cloud-delivered one)
+    /// or `ise`.
+    pub target: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub body: Option<serde_json::Value>,
+    /// The body holds only the fields to change: the object is read with
+    /// GET at the same path first, these fields laid over it, and the
+    /// whole object PUT back.
+    #[serde(default)]
+    pub merge: bool,
+    /// An FMC change takes effect only once deployed to the device.
+    #[serde(default)]
+    pub deploy: bool,
+    /// Each setting the body changes, with the finding's field that holds
+    /// its value now (`{lease}`), so the proposal can say before and after.
+    /// Said, never sent: its fields are not checked as placeholders are.
+    #[serde(default)]
+    pub before: BTreeMap<String, String>,
+}
+
+/// The Meraki Dashboard queries a Meraki playbook's commands may name, by
+/// command id; Corelens runs each and shapes its answer into rows.
+pub const MERAKI_QUERIES: &[&str] = &[
+    "failures",
+    "ap_dhcp",
+    "channel",
+    "signal",
+    "latency",
+    "dhcp",
+    "ssids",
+    "auth_events",
+    "ports",
+    "uplinks",
+    "vpn",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,7 +390,18 @@ pub struct FixSpec {
     pub impact: String,
     #[serde(default)]
     pub params: BTreeMap<String, Placeholder>,
+    /// A fix made through a manager's REST API rather than typed: the
+    /// request that would make it, filled from the finding.
+    #[serde(default)]
+    pub api: Option<ApiFix>,
+    /// A fix the engineer makes by hand, in plain words, filled from the
+    /// finding.
+    #[serde(default)]
+    pub by_hand: Option<String>,
 }
+
+/// The paths an API fix may be written to.
+pub const API_FIX_PREFIX: &str = "/api/fmc_config/v1/domain/{domain}/";
 
 fn change_kind() -> FixKind {
     FixKind::Change
@@ -346,6 +426,10 @@ pub struct Playbook {
     /// How this platform's configurations are compared.
     #[serde(default)]
     pub drift: Option<DriftSpec>,
+    /// The API the commands are queries of (`meraki`), for a platform with
+    /// no command line; none for a playbook of commands.
+    #[serde(default)]
+    pub api: Option<String>,
 }
 
 /// The running configuration against the saved one and against the last
@@ -372,6 +456,12 @@ impl Playbook {
     }
     pub fn fix(&self, id: &str) -> Option<&FixSpec> {
         self.fixes.iter().find(|f| f.id == id)
+    }
+    /// Whether this playbook is read over a vendor's API (Meraki's, or a
+    /// manager's such as an FMC or ISE) rather than over a device's command
+    /// line: no SSH session ever sends its commands.
+    pub fn reads_over_api(&self) -> bool {
+        self.api.is_some() || self.commands.iter().any(|c| c.api.is_some())
     }
     /// The commands a run of this depth asks, in order; path commands
     /// only when it is a path.
@@ -405,7 +495,28 @@ impl Playbook {
                 proto: "6".into(),
             };
             let line = c.line(Some(&sample)).unwrap_or_default();
-            if !corelens_catalog::allowlist::verdict(&line).is_ok() {
+            if let Some(api) = &self.api {
+                if api != "meraki" {
+                    return Err(at(&format!("api {api} is not one this build queries")));
+                }
+                if !MERAKI_QUERIES.contains(&c.id.as_str()) || !c.command.starts_with("GET /") {
+                    return Err(at(&format!(
+                        "{} is not a Meraki query this build runs (a GET it knows by id)",
+                        c.id
+                    )));
+                }
+            } else if let Some(api) = &c.api {
+                if !api.starts_with("/api/")
+                    && !api.starts_with("/admin/API/mnt/")
+                    && !api.starts_with("/ers/config/")
+                    || api.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+                {
+                    return Err(at(&format!(
+                        "{}: `{api}` is not a manager's read path",
+                        c.id
+                    )));
+                }
+            } else if !corelens_catalog::allowlist::verdict(&line).is_ok() {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
             }
             crate::investigate::valid_classes(&c.on).map_err(|e| at(&format!("{}: {e}", c.id)))?;
@@ -498,8 +609,89 @@ impl Playbook {
                     return Err(at(&format!("fix {}: verify `{v}` is not read-only", f.id)));
                 }
             }
+            if let Some(api) = f.api.as_ref().filter(|a| a.target != "meraki") {
+                if !matches!(api.target.as_str(), "fmc" | "ise")
+                    || !matches!(api.method.as_str(), "POST" | "PUT")
+                    || !api.path.starts_with(API_FIX_PREFIX)
+                    || !f.commands.is_empty()
+                {
+                    return Err(at(&format!("fix {}: an API fix is a POST or PUT under {API_FIX_PREFIX} to fmc or ise, and has no commands", f.id)));
+                }
+                // Only the playbook of a manager read over its own API has
+                // such a fix: not a Meraki one, and not one typed on a device.
+                if self.api.is_some() || !self.reads_over_api() {
+                    return Err(at(&format!(
+                        "fix {}: an fmc or ise fix belongs to that manager's own playbook",
+                        f.id
+                    )));
+                }
+                let mut strings = vec![api.path.clone()];
+                if let Some(b) = &api.body {
+                    json_strings_into(b, &mut strings);
+                }
+                for line in &strings {
+                    for name in placeholders(line) {
+                        if !f.params.contains_key(&name) {
+                            return Err(at(&format!(
+                                "fix {} uses {{{name}}} without declaring it",
+                                f.id
+                            )));
+                        }
+                    }
+                }
+                if api.deploy
+                    && !(f.params.contains_key("device_id") && f.params.contains_key("domain"))
+                {
+                    return Err(at(&format!(
+                        "fix {}: a deployment needs device_id and domain",
+                        f.id
+                    )));
+                }
+                continue;
+            }
+            if f.by_hand.is_some() {
+                if !f.commands.is_empty() {
+                    return Err(at(&format!("fix {} is by hand and has commands", f.id)));
+                }
+                continue;
+            }
             if f.kind == FixKind::Change && f.commands.is_empty() {
                 return Err(at(&format!("fix {} has no commands", f.id)));
+            }
+            if f.kind == FixKind::Api {
+                if self.api.is_none() || !f.commands.is_empty() {
+                    return Err(at(&format!(
+                        "fix {} is an API fix, which only an API playbook has, with no commands",
+                        f.id
+                    )));
+                }
+                if let Some(a) = &f.api {
+                    let path_ok =
+                        a.path.starts_with("/networks/{") || a.path.starts_with("/devices/{");
+                    if a.target != "meraki" || a.method != "PUT" || !path_ok {
+                        return Err(at(&format!(
+                            "fix {}: an API fix is a PUT to a Meraki network or device path",
+                            f.id
+                        )));
+                    }
+                    let mut used = placeholders(&a.path);
+                    if let Some(b) = &a.body {
+                        json_strings(b, &mut |s| used.extend(placeholders(s)));
+                    }
+                    for name in used {
+                        if !f.params.contains_key(&name) {
+                            return Err(at(&format!(
+                                "fix {} uses {{{name}}} without declaring it",
+                                f.id
+                            )));
+                        }
+                    }
+                }
+            } else if f.api.is_some() {
+                return Err(at(&format!(
+                    "fix {} has an API call but is not an API fix",
+                    f.id
+                )));
             }
         }
         Ok(())
@@ -509,6 +701,16 @@ impl Playbook {
 pub fn rule_conditions(rule: &Rule) -> &[Condition] {
     match rule {
         Rule::Each { when } | Rule::None { when } | Rule::Text { when, .. } => when,
+    }
+}
+
+/// Calls `f` with every string inside a JSON value.
+pub fn json_strings(v: &serde_json::Value, f: &mut dyn FnMut(&str)) {
+    match v {
+        serde_json::Value::String(s) => f(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| json_strings(x, f)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| json_strings(x, f)),
+        _ => {}
     }
 }
 
@@ -524,4 +726,9 @@ pub fn placeholders(line: &str) -> Vec<String> {
         rest = &rest[start + end + 1..];
     }
     out
+}
+
+/// Every string inside a JSON value.
+pub fn json_strings_into(v: &serde_json::Value, out: &mut Vec<String>) {
+    json_strings(v, &mut |s| out.push(s.to_string()));
 }

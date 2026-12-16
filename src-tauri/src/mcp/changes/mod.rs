@@ -53,6 +53,7 @@
 //! alone; the record, the ledger and the exports hold them through the
 //! gate.
 
+pub mod api;
 pub mod checks;
 pub mod decide;
 pub mod diff;
@@ -208,6 +209,8 @@ pub struct ChangeHub {
     pub investigations: super::investigations::Waits,
     /// The discovery runs the AI proposed, waiting for the engineer.
     pub discoveries: super::discovery::Waits,
+    /// The Meraki live-tool runs the AI asked for, waiting for the engineer.
+    pub meraki_live: super::meraki_tools::Waits,
     waiting: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Woken whenever a change moves, for `get_change_status`.

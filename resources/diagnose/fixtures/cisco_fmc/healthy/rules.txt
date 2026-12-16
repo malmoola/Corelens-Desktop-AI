@@ -1,0 +1,1 @@
+rules	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	device_id=1111aaaa-0000-0000-0000-000000000001	ftd=FTD-EDGE-1	policy_id=5555eeee-0000-0000-0000-000000000001	policy=EDGE-POLICY	rule_id=6666ffff-0000-0000-0000-000000000001	index=3	rule=deny-web	action=BLOCK	enabled=yes	hits=0	path_match=no	decides=no	src=192.0.2.10	dst=198.51.100.20	port=443

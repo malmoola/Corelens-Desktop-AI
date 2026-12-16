@@ -39,7 +39,8 @@ import { anySelected } from '../../lib/sameLinks';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
-import { centreLabelFraction, chipWidthOf, placePortChip } from '../../lib/portLabels';
+import { CHIP_H, centreLabelFraction, chipWidthOf, placePortChip, shortPortLabel } from '../../lib/portLabels';
+import { portScale, subscribePortScale } from './portScale';
 import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from './chipRegistry';
 import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
@@ -102,16 +103,13 @@ export function nearestFractionOnPath(edgePath: string, x: number, y: number): n
 /** A chip's resting place, and the way along its link away from its device. */
 interface ChipAt { x: number; y: number; ux: number; uy: number }
 
-/** A port chip's height on the canvas: the 11 px mono line and its padding. */
-const CHIP_H = 18;
-
 const noSubscribe = () => () => {};
 const NO_HOPS: readonly { x: number; y: number }[] = [];
 
 function portAnchors(
   edgePath: string,
   rank: number,
-  ends: { source: { nameBottom: number | null; chipW: number }; target: { nameBottom: number | null; chipW: number }; centreW: number },
+  ends: { source: { nameBottom: number | null; chipW: number }; target: { nameBottom: number | null; chipW: number }; centreW: number; chipH: number },
 ): { s: ChipAt; t: ChipAt } | null {
   {
     const measured = measurePath(edgePath);
@@ -134,7 +132,7 @@ function portAnchors(
     const place = (end: 'source' | 'target') => {
       const leaving = end === 'source' ? unit(at(0), at(4)) : unit(at(len), at(len - 4));
       const endY = end === 'source' ? at(0).y : at(len).y;
-      const { along, off } = placePortChip({ len, rank, endY, dirY: leaving.y, nameBottom: ends[end].nameBottom, centreW: ends.centreW, chipW: ends[end].chipW });
+      const { along, off } = placePortChip({ len, rank, endY, dirY: leaving.y, nameBottom: ends[end].nameBottom, centreW: ends.centreW, chipW: ends[end].chipW, chipH: ends.chipH });
       const l = end === 'source' ? along : len - along;
       const pt = at(l);
       // The direction of travel away from this end, and the chip to its left
@@ -330,7 +328,25 @@ function LiveEdgeInner(props: EdgeProps) {
   // group opened by hand, the fold it can go back into.
   const fold = (props.data as { fold?: { count: number; members: string[] } } | undefined)?.fold;
   const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
-  const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
+  // The project's choice of when port labels show. Hidden, there are no
+  // chips to draw, place or push apart; the names stay on the link and in
+  // the inspector.
+  const portMode = useStore((s) => s.doc.portLabels ?? 'always');
+  const sourcePortFull = portMode === 'hidden' ? undefined : data.sourcePortLabel || undefined;
+  const targetPortFull = portMode === 'hidden' ? undefined : data.targetPortLabel || undefined;
+  // Written in the short form a diagram uses; the full name is the chip's
+  // tooltip.
+  const sourcePortText = useMemo(() => (sourcePortFull ? shortPortLabel(sourcePortFull) : undefined), [sourcePortFull]);
+  const targetPortText = useMemo(() => (targetPortFull ? shortPortLabel(targetPortFull) : undefined), [targetPortFull]);
+  const wantsPortChips = Boolean(sourcePortFull || targetPortFull);
+  // Shown always, a chip grows as the view zooms out, in a few steps and
+  // within a limit, so it stays readable rather than shrinking to nothing.
+  // Its size on the page is what it is placed and pushed apart by, so
+  // chips that grow still keep off each other and off the device's name.
+  const scales = wantsPortChips && portMode === 'always';
+  const portK = useSyncExternalStore(scales ? subscribePortScale : noSubscribe, () => (scales ? portScale() : 1));
+  const chipH = CHIP_H * portK;
+  const chipW = (text: string) => chipWidthOf(text) * portK;
   // The links that are this same cable written again: drawn as this line.
   const laid = useLinkLayout(id);
   const same = fold ? undefined : laid?.same;
@@ -343,7 +359,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
-    sourceCrowded, targetCrowded, picked, fills, live,
+    picked, fills, live,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
     ...(fold ? { members: fold.members } : sameMembers ? { members: sameMembers } : {}),
@@ -513,12 +529,13 @@ function LiveEdgeInner(props: EdgeProps) {
   const anchors = useMemo(
     () => (wantsPortChips
       ? portAnchors(edgePath, rank, {
-        source: { nameBottom: sourceNameBottom, chipW: chipWidthOf(data.sourcePortLabel ?? '') },
-        target: { nameBottom: targetNameBottom, chipW: chipWidthOf(data.targetPortLabel ?? '') },
+        source: { nameBottom: sourceNameBottom, chipW: chipWidthOf(sourcePortText ?? '') * portK },
+        target: { nameBottom: targetNameBottom, chipW: chipWidthOf(targetPortText ?? '') * portK },
         centreW,
+        chipH: CHIP_H * portK,
       })
       : null),
-    [wantsPortChips, edgePath, rank, sourceNameBottom, targetNameBottom, centreW, data.sourcePortLabel, data.targetPortLabel],
+    [wantsPortChips, edgePath, rank, sourceNameBottom, targetNameBottom, centreW, sourcePortText, targetPortText, portK],
   );
   // Each chip is registered where it would rest, and pushed clear of every
   // other link's chips in one pass. A chip dragged into place is registered
@@ -531,14 +548,14 @@ function LiveEdgeInner(props: EdgeProps) {
   const chipBox = (end: 's' | 't', label: string | undefined, at: number | undefined) => {
     if (!label || !anchors) return null;
     const a = anchors[end];
-    if (at === undefined) return { key: `${id}:${end}`, x: a.x, y: a.y, w: chipWidthOf(label), h: CHIP_H, ux: a.ux, uy: a.uy };
+    if (at === undefined) return { key: `${id}:${end}`, x: a.x, y: a.y, w: chipW(label), h: chipH, ux: a.ux, uy: a.uy };
     const p = pointAt(edgePath, at);
-    return p ? { key: `${id}:${end}`, x: p.x, y: p.y, w: chipWidthOf(label), h: CHIP_H, ux: 0, uy: 0, fixed: true } : null;
+    return p ? { key: `${id}:${end}`, x: p.x, y: p.y, w: chipW(label), h: chipH, ux: 0, uy: 0, fixed: true } : null;
   };
-  const sourceChip = chipBox('s', data.sourcePortLabel, data.sourcePortAt);
-  const targetChip = chipBox('t', data.targetPortLabel, data.targetPortAt);
-  const sourceChipKey = sourceChip && `${sourceChip.x},${sourceChip.y},${sourceChip.w},${sourceChip.ux},${sourceChip.uy},${sourceChip.fixed ?? false}`;
-  const targetChipKey = targetChip && `${targetChip.x},${targetChip.y},${targetChip.w},${targetChip.ux},${targetChip.uy},${targetChip.fixed ?? false}`;
+  const sourceChip = chipBox('s', sourcePortText, data.sourcePortAt);
+  const targetChip = chipBox('t', targetPortText, data.targetPortAt);
+  const sourceChipKey = sourceChip && `${sourceChip.x},${sourceChip.y},${sourceChip.w},${sourceChip.h},${sourceChip.ux},${sourceChip.uy},${sourceChip.fixed ?? false}`;
+  const targetChipKey = targetChip && `${targetChip.x},${targetChip.y},${targetChip.w},${targetChip.h},${targetChip.ux},${targetChip.uy},${targetChip.fixed ?? false}`;
   useEffect(() => {
     if (sourceChip) registerChip(sourceChip);
     else forgetChip(`${id}:s`);
@@ -553,14 +570,18 @@ function LiveEdgeInner(props: EdgeProps) {
     forgetChip(`${id}:s`);
     forgetChip(`${id}:t`);
   }, [id]);
-  // A device with more links than CROWDED_LINKS has too many chips round it
-  // to read (`sourceCrowded`, `targetCrowded`): its chips show when the link
-  // or the device is selected or pointed at, or close up (the stylesheet's
-  // part), and the device says how many it has.
+  // Shown on hover, a chip waits until its link or the device at its end
+  // is selected or pointed at (`is-on-hover`; the pointed-at half is the
+  // traced link's stylesheet rule). Shown always, every chip is drawn at
+  // every zoom the labels are drawn at, a crowded device's too: the chips
+  // grow and are pushed apart along their links instead.
   // Selected (`picked`) means either way it can be: on the canvas, or
   // through the store from a table row or the inspector.
-  const chipClass = (crowded: boolean, end: 'source' | 'target', endSelected: boolean) =>
-    `cv-edge-label cv-edge-port nodrag nopan${crowded && !selected && !endSelected && picked !== 'link' && picked !== end ? ' is-crowded' : ''}`;
+  const chipClass = (end: 'source' | 'target', endSelected: boolean) =>
+    `cv-edge-label cv-edge-port nodrag nopan${portMode === 'hover' && !selected && !endSelected && picked !== 'link' && picked !== end ? ' is-on-hover' : ''}`;
+  // Grown with the zoom, from the canvas's own size for the text; a size
+  // set on the link's port labels by hand still has the last word.
+  const chipSize = portK === 1 ? undefined : { fontSize: `calc(var(--canvas-text-xs) * ${portK})` };
   const sourcePush = chipPush(`${id}:s`);
   const targetPush = chipPush(`${id}:t`);
 
@@ -829,8 +850,8 @@ function LiveEdgeInner(props: EdgeProps) {
   const targetInkY = targetPortPoint ? targetPortPoint.y : targetPortAnchorY;
   const centreInkX = (labelPoint ? labelPoint.x : labelX) + labelShiftX;
   const centreInkY = (labelPoint ? labelPoint.y : labelY) + labelShift;
-  const sourceInk = useMemo(() => (data.sourcePortLabel ? fillAmong(fills, sourceInkX, sourceInkY) : undefined), [data.sourcePortLabel, fills, sourceInkX, sourceInkY]);
-  const targetInk = useMemo(() => (data.targetPortLabel ? fillAmong(fills, targetInkX, targetInkY) : undefined), [data.targetPortLabel, fills, targetInkX, targetInkY]);
+  const sourceInk = useMemo(() => (sourcePortText ? fillAmong(fills, sourceInkX, sourceInkY) : undefined), [sourcePortText, fills, sourceInkX, sourceInkY]);
+  const targetInk = useMemo(() => (targetPortText ? fillAmong(fills, targetInkX, targetInkY) : undefined), [targetPortText, fills, targetInkX, targetInkY]);
   const centreInk = useMemo(() => (data.label ? fillAmong(fills, centreInkX, centreInkY) : undefined), [data.label, fills, centreInkX, centreInkY]);
   const livePath = wpDrag
     ? lay
@@ -1093,11 +1114,13 @@ function LiveEdgeInner(props: EdgeProps) {
             {t('link.foldBack')}
           </button>
         )}
-        {data.sourcePortLabel ? (
+        {sourcePortText ? (
           <div
-            className={chipClass(sourceCrowded, 'source', sourceSelected)}
+            className={chipClass('source', sourceSelected)}
             data-edge={id}
+            title={sourcePortFull}
             style={{
+              ...chipSize,
               transform: `translate(-50%, -50%) translate(${
                 sourcePortPoint ? sourcePortPoint.x : sourcePortAnchorX
               }px, ${sourcePortPoint ? sourcePortPoint.y : sourcePortAnchorY}px)`,
@@ -1109,7 +1132,7 @@ function LiveEdgeInner(props: EdgeProps) {
               () => sourcePortFraction ?? nearestFractionOnPath(edgePath, sourcePortAnchorX, sourcePortAnchorY) ?? 0.1,
             )}
           >
-            {data.sourcePortLabel}
+            {sourcePortText}
           </div>
         ) : null}
 
@@ -1311,11 +1334,13 @@ function LiveEdgeInner(props: EdgeProps) {
           </>
         )}
 
-        {data.targetPortLabel ? (
+        {targetPortText ? (
           <div
-            className={chipClass(targetCrowded, 'target', targetSelected)}
+            className={chipClass('target', targetSelected)}
             data-edge={id}
+            title={targetPortFull}
             style={{
+              ...chipSize,
               transform: `translate(-50%, -50%) translate(${
                 targetPortPoint ? targetPortPoint.x : targetPortAnchorX
               }px, ${targetPortPoint ? targetPortPoint.y : targetPortAnchorY}px)`,
@@ -1327,7 +1352,7 @@ function LiveEdgeInner(props: EdgeProps) {
               () => targetPortFraction ?? nearestFractionOnPath(edgePath, targetPortAnchorX, targetPortAnchorY) ?? 0.9,
             )}
           >
-            {data.targetPortLabel}
+            {targetPortText}
           </div>
         ) : null}
       </InLabelLayer>

@@ -1,0 +1,9 @@
+{
+  "key": "node-1",
+  "label": "EDGE-FW1",
+  "vendor": "Example Vendor",
+  "model": "EX-100",
+  "software": "Example OS Version 1.2.3",
+  "platform": "cisco_ios",
+  "version": "17.9.4a"
+}

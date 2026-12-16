@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { activePage } from '../lib/pages';
@@ -7,14 +7,17 @@ import { foldedMessage } from '../lib/earlierDraws';
 import { buildTopology } from '../lib/topology';
 import {
   ipc,
-  type CredentialSummary,
+  MERAKI_APP_KEY_ID,
   type MerakiNetwork,
   type MerakiOrganization,
   type MerakiProfile,
   type MerakiReport,
+  type MerakiScope,
 } from '../lib/ipc';
+import { scopedIds, scopeOffer, toggled } from '../lib/merakiScope';
 import { useStore } from '../state/store';
 import { MerakiReportView } from './MerakiReport';
+import { sayMerakiKeyMoved } from './MerakiKeySettings';
 
 /**
  * Meraki, on the Settings screen.
@@ -25,14 +28,15 @@ import { MerakiReportView } from './MerakiReport';
  * is an `L_` followed by eighteen digits; asking anyone to type one is asking
  * for a support conversation.
  *
- * **The key never reaches this component.** It is a vault credential, and
- * every call below passes its *id*. The page cannot read a Meraki key any
- * more than it can read an SSH password, which is the same rule and the same
- * mechanism.
+ * **The key never reaches this component.** It is the application's,
+ * set in the application's Settings and sealed in the vault, and every
+ * call below passes only the id that names it. The page cannot read a
+ * Meraki key any more than it can read an SSH password.
  */
-export function MerakiSettings({ credentials }: { credentials: CredentialSummary[] }) {
-  const keys = useMemo(() => credentials.filter((c) => c.kind === 'meraki'), [credentials]);
-  const [credentialId, setCredentialId] = useState('');
+export function MerakiSettings() {
+  const [keyLabel, setKeyLabel] = useState<string | null>(null);
+  const [keyChecked, setKeyChecked] = useState(false);
+  const credentialId = keyLabel !== null ? MERAKI_APP_KEY_ID : '';
   const [organizations, setOrganizations] = useState<MerakiOrganization[]>([]);
   const [organizationId, setOrganizationId] = useState('');
   const [networks, setNetworks] = useState<MerakiNetwork[]>([]);
@@ -43,13 +47,35 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [report, setReport] = useState<MerakiReport | null>(null);
+  // The organisation (and networks) this project is limited to: what the
+  // assistant and Diagnose may reach, enforced in Rust.
+  const [scope, setScope] = useState<MerakiScope | null>(null);
+  const [declined, setDeclined] = useState<ReadonlySet<string>>(() => new Set());
+  const [ticks, setTicks] = useState<string[]>([]);
+  const [scopeBusy, setScopeBusy] = useState(false);
 
-  // One saved key is the common case, so it is chosen rather than making
-  // somebody pick from a list of one.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
-    if (!credentialId && keys.length > 0) setCredentialId(keys[0]!.id);
-  }, [keys, credentialId]);
+    ipc
+      .merakiScope()
+      .then((s) => {
+        setScope(s);
+        setTicks(scopedIds(s));
+      })
+      .catch(() => setScope(null));
+  }, []);
+
+  // The application's key, if one is set; a key saved in this project
+  // before is adopted as it the first time the vault is open.
+  useEffect(() => {
+    ipc
+      .merakiAppKey()
+      .then((status) => {
+        sayMerakiKeyMoved(status);
+        setKeyLabel(status.set ? status.label : null);
+      })
+      .catch(() => setKeyLabel(null))
+      .finally(() => setKeyChecked(true));
+  }, []);
 
   useEffect(() => {
     void ipc.merakiProfiles().then(setProfiles).catch(() => setProfiles([]));
@@ -67,14 +93,17 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
       setNetworks([]);
       setOrganizationId('');
       setNetworkId('');
-      if (found.length === 1) setOrganizationId(found[0]!.id);
+      // The project's own organisation first, when it has one.
+      const mine = scope && found.find((o) => o.id === scope.organizationId);
+      if (mine) setOrganizationId(mine.id);
+      else if (found.length === 1) setOrganizationId(found[0]!.id);
     } catch (e) {
       setOrganizations([]);
       setError(String(e));
     } finally {
       setBusy('');
     }
-  }, [credentialId]);
+  }, [credentialId, scope]);
 
   // Choosing a customer loads its networks; nothing else needs a button.
   useEffect(() => {
@@ -206,31 +235,49 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
   }, [credentialId, organizationId, networkId, networks]);
 
   const profile = profiles.find((p) => p.id === profileId);
+  const offer = scopeOffer(scope, organizationId, declined);
+  const chosenName = organizations.find((o) => o.id === organizationId)?.name ?? organizationId;
+
+  const setProjectScope = async (orgId: string, networkIds: string[]) => {
+    setScopeBusy(true);
+    setError('');
+    try {
+      const kept = await ipc.merakiScopeSet(orgId, networkIds);
+      setScope(kept);
+      setTicks(scopedIds(kept));
+      setNote(t('meraki.scope.saved', { name: kept.organizationName }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+  const clearProjectScope = async () => {
+    setScopeBusy(true);
+    setError('');
+    try {
+      await ipc.merakiScopeClear();
+      setScope(null);
+      setTicks([]);
+      setDeclined(new Set());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setScopeBusy(false);
+    }
+  };
 
   return (
     <section className="cv-meraki">
       <h2>{t('meraki.title')}</h2>
       <p className="cv-help">{t('meraki.hint')}</p>
 
-      {keys.length === 0 ? (
-        <p className="cv-notice">{t('meraki.noKey')}</p>
+      {keyLabel === null ? (
+        keyChecked && <p className="cv-notice" data-hint="meraki-no-key">{t('meraki.noKey')}</p>
       ) : (
         <>
           <div className="cv-meraki-row">
-            <label>
-              {t('meraki.key')}
-              <select
-                value={credentialId}
-                onChange={(e) => setCredentialId(e.target.value)}
-                disabled={busy !== ''}
-              >
-                {keys.map((k) => (
-                  <option key={k.id} value={k.id}>
-                    {k.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <span>{t('meraki.usingKey', { label: keyLabel })}</span>
             <button type="button" onClick={() => void connect()} disabled={!credentialId || busy !== ''}>
               {busy === 'organizations' ? t('meraki.loading') : t('meraki.load')}
             </button>
@@ -282,6 +329,58 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
               </span>
             </div>
           )}
+
+          <fieldset className="cv-meraki-scope" data-region="meraki-scope">
+            <legend>{t('meraki.scope.title')}</legend>
+            {scope ? (
+              <p data-hint="meraki-scope-now">
+                {scope.networks.length > 0
+                  ? t('meraki.scope.limitedNetworks', { name: scope.organizationName, networks: scope.networks.map((n) => n.name).join(', ') })
+                  : t('meraki.scope.limitedAll', { name: scope.organizationName })}
+              </p>
+            ) : (
+              <p className="cv-notice" data-hint="meraki-scope-none">{t('meraki.scope.none')}</p>
+            )}
+            {offer === 'ask' && (
+              <div className="cv-meraki-row" data-region="meraki-scope-ask">
+                <span>{t('meraki.scope.ask', { name: chosenName })}</span>
+                <button type="button" data-action="meraki-scope-yes" disabled={scopeBusy} onClick={() => void setProjectScope(organizationId, [])}>
+                  {t('meraki.scope.limit')}
+                </button>
+                <button type="button" data-action="meraki-scope-not-now" onClick={() => setDeclined(new Set([...declined, organizationId]))}>
+                  {t('meraki.scope.notNow')}
+                </button>
+              </div>
+            )}
+            {offer === 'change' && (
+              <div className="cv-meraki-row">
+                <button type="button" data-action="meraki-scope-change" disabled={scopeBusy} onClick={() => void setProjectScope(organizationId, [])}>
+                  {t('meraki.scope.change', { name: chosenName })}
+                </button>
+                <span className="cv-help">{t('meraki.scope.outside', { name: scope?.organizationName ?? '' })}</span>
+              </div>
+            )}
+            {offer === 'networks' && networks.length > 0 && (
+              <div data-region="meraki-scope-networks">
+                <p className="cv-help">{t('meraki.scope.networksHint')}</p>
+                {networks.map((n) => (
+                  <label key={n.id} className="cv-check">
+                    <input type="checkbox" data-field={`meraki-scope-network-${n.id}`} checked={ticks.includes(n.id)} onChange={() => setTicks(toggled(ticks, n.id))} />
+                    {n.name}
+                  </label>
+                ))}
+                <button type="button" data-action="meraki-scope-save-networks" disabled={scopeBusy} onClick={() => void setProjectScope(organizationId, ticks)}>
+                  {t('meraki.scope.saveNetworks')}
+                </button>
+              </div>
+            )}
+            {scope && (
+              <button type="button" data-action="meraki-scope-clear" disabled={scopeBusy} onClick={() => void clearProjectScope()}>
+                {t('meraki.scope.clear')}
+              </button>
+            )}
+            <p className="cv-help">{t('meraki.scope.hint')}</p>
+          </fieldset>
 
           {organizationId && (
             <>

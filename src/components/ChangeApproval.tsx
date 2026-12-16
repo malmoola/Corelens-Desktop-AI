@@ -167,6 +167,20 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
     }
   };
   const recordable = change.kind === 'change' && !['pending', 'timedOut', 'withdrawn'].includes(change.status);
+  // A proposal as a document to carry out by hand: nothing is sent, and the
+  // ledger records the download.
+  const downloadProposal = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const bytes = await ipc.proposalDownload(change.id, 'md');
+      await saveExport(`${slug(projectName)}-proposal-${change.id}.md`, bytes, 'text/markdown');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const toggle = (seq: number, on: boolean) => {
     const next = new Set(ticked);
@@ -228,6 +242,11 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
               {change.targets.length > 1 && (
                 <button type="button" className="cv-btn" data-action="change-approve-all" disabled={busy || allOk.length !== change.targets.length} onClick={() => void decide(allOk)}>
                   {t('changes.approveAll', { count: change.targets.length })}
+                </button>
+              )}
+              {change.kind === 'change' && (
+                <button type="button" className="cv-btn" data-action="change-download-proposal" disabled={busy} title={t('changes.downloadHint')} onClick={() => void downloadProposal()}>
+                  {t('changes.downloadProposal')}
                 </button>
               )}
               <button type="button" className="cv-btn cv-btn-primary" data-action="change-approve" disabled={busy || ok.length === 0} onClick={() => void decide(ok)}>

@@ -22,7 +22,8 @@ use serde_json::Value;
 use crate::api::DeviceKind;
 use crate::collect::Collected;
 use crate::health::{
-    CheckResult, Code, Detail, Eval, Flags, Profile, Report, Section, Status, DATA_WINDOWS,
+    CheckResult, ClientColumns, Code, Detail, Eval, Flags, Profile, Report, Section, Status,
+    DATA_WINDOWS, MANUAL_HINT,
 };
 
 /// A cell, with the same em dash the reference script uses for "nothing here".
@@ -47,9 +48,22 @@ fn truthy(v: Option<&Value>, name: &str) -> Option<bool> {
     v?.get(name)?.as_bool()
 }
 
+/// A count and its noun, in the singular or the plural form.
+///
+/// The report's sentences are made here rather than in the page's catalogue,
+/// so the English plural forms are applied here too: "1 category", "25
+/// categories", "2 switches", "3 days".
 fn plural(n: usize, one: &str) -> String {
+    let consonant_y = one.ends_with('y')
+        && !one
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(|c| "aeiouAEIOU".contains(c));
     if n == 1 {
         format!("{n} {one}")
+    } else if consonant_y {
+        format!("{n} {}ies", &one[..one.len() - 1])
     } else if one.ends_with("ch") || one.ends_with("sh") || one.ends_with('s') || one.ends_with('x')
     {
         // "switches", which was written "switchs".
@@ -70,6 +84,7 @@ fn detail(label: &str, columns: &[&str], rows: Vec<Vec<String>>) -> Detail {
         label: label.into(),
         columns: columns.iter().map(|c| c.to_string()).collect(),
         rows,
+        client: None,
     }
 }
 
@@ -147,14 +162,29 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
 
     let mut flags = Flags::new(p);
     let mut rows = Vec::new();
+    let mut failed = 0usize;
+    // Which uplinks are carrying traffic, by appliance serial and interface:
+    // only those are judged on loss and latency.
+    let mut seen: Vec<(String, String, bool)> = Vec::new();
     for row in &mine {
+        let serial = field(row, "serial");
         for uplink in array(row.get("uplinks")) {
             let status = field(uplink, "status");
             let interface = field(uplink, "interface");
-            if !status.eq_ignore_ascii_case("active") && !status.eq_ignore_ascii_case("ready") {
+            seen.push((
+                serial.clone(),
+                interface.clone(),
+                status.eq_ignore_ascii_case("active"),
+            ));
+            // "failed" is the one status that is a fault. "ready" is a
+            // standby uplink, "not connected" a WAN port with nothing in it,
+            // and "connecting" an uplink on its way up.
+            if status.eq_ignore_ascii_case("failed") {
                 flags.add(Code::UplinkDown);
+                failed += 1;
             }
             rows.push(vec![
+                c.name_of(&serial),
                 interface,
                 status,
                 field(uplink, "ip"),
@@ -176,11 +206,27 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
         None => Vec::new(),
     };
     for row in rows_here {
+        // A standby or unused uplink measures loss to nothing; only one that
+        // is carrying traffic is judged. A row is set aside only when the
+        // statuses name its uplink and none of those is active; where they
+        // say nothing about it, the figures are judged as they stand.
+        let serial = field(row, "serial");
+        let interface = field(row, "uplink");
+        let same = |a: &str, b: &str| a == "—" || b == "—" || a.eq_ignore_ascii_case(b);
+        let matching: Vec<bool> = seen
+            .iter()
+            .filter(|(s, i, _)| same(s, &serial) && same(i, &interface))
+            .map(|(_, _, is_active)| *is_active)
+            .collect();
+        if !matching.is_empty() && !matching.iter().any(|a| *a) {
+            continue;
+        }
         let (loss, latency) = loss_and_latency(row);
         if loss > p.thresholds.loss_pct || latency > p.thresholds.latency_ms {
             flags.add(Code::UplinkDegraded);
             degraded.push(vec![
-                field(row, "serial"),
+                c.name_of(&serial),
+                interface,
                 field(row, "ip"),
                 format!("{loss:.1}%"),
                 format!("{latency:.0} ms"),
@@ -188,16 +234,37 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
         }
     }
 
-    let summary = if flags.any() {
-        "One or more uplinks are down or performing below this profile's bar.".to_string()
+    let summary = if failed > 0 && !degraded.is_empty() {
+        format!(
+            "{} failed, and an active uplink is performing below this profile's bar.",
+            plural(failed, "uplink")
+        )
+    } else if failed > 0 {
+        format!("{} failed.", plural(failed, "uplink"))
+    } else if !degraded.is_empty() {
+        "An active uplink is performing below this profile's bar.".to_string()
     } else {
         format!("{} reporting normally.", plural(rows.len(), "uplink"))
     };
     let mut eval = Eval::graded(flags, summary).showing(detail(
         "Uplinks",
-        &["Interface", "Status", "Address", "Gateway"],
+        &["Appliance", "Interface", "Status", "Address", "Gateway"],
         rows,
     ));
+    if failed > 0 {
+        eval = eval.to_do(&[
+            "Open Security & SD-WAN > Appliance status and select the uplink reported as failed.",
+            "Confirm the cable to the modem or ISP handoff is seated and the modem shows a link light.",
+            "If the interface uses DHCP, check the ISP is handing out an address; if it is static, re-check the address, mask and gateway.",
+            "If that WAN port is a spare with nothing plugged into it, disable it so it stops reporting as failed.",
+        ]);
+    } else if !degraded.is_empty() {
+        eval = eval.to_do(&[
+            "Open Security & SD-WAN > Appliance status > Uplink and read the loss and latency graph for the uplink named below.",
+            "Compare the times of the loss with the traffic graph; loss only at busy times points to a saturated line.",
+            "Raise loss that persists on an idle line with the ISP, quoting the times and figures.",
+        ]);
+    }
     if !degraded.is_empty() {
         eval = eval
             .saying(format!(
@@ -206,7 +273,7 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
             ))
             .showing(detail(
                 "Below the bar",
-                &["Serial", "Address", "Loss", "Latency"],
+                &["Appliance", "Uplink", "Address", "Loss", "Latency"],
                 degraded,
             ));
     }
@@ -252,6 +319,17 @@ fn switches_read(c: &Collected) -> Option<(usize, usize)> {
 
 /// Are the VPN peers reachable?
 fn vpn(c: &Collected, p: &Profile) -> Eval {
+    if c.vpn_not_enabled {
+        return Eval::na("Site-to-site VPN is not enabled in this organisation.");
+    }
+    // The network's own VPN setting says it takes no part in one.
+    if c.site_to_site_vpn
+        .as_ref()
+        .is_some_and(|v| field(v, "mode").eq_ignore_ascii_case("none"))
+        && c.vpn_statuses.is_none()
+    {
+        return Eval::na("This network is not in a site-to-site VPN.");
+    }
     let Some(statuses) = c.vpn_statuses.as_ref() else {
         return if c.network.as_ref().is_some_and(|n| n.has("appliance")) {
             Eval::manual("VPN statuses were not returned.")
@@ -288,7 +366,17 @@ fn vpn(c: &Collected, p: &Profile) -> Eval {
     } else {
         format!("All {} reachable.", plural(rows.len(), "VPN peer"))
     };
-    Eval::graded(flags, summary).showing(detail("VPN peers", &["Peer", "Reachability"], rows))
+    let mut eval =
+        Eval::graded(flags, summary).showing(detail("VPN peers", &["Peer", "Reachability"], rows));
+    if unreachable > 0 {
+        eval = eval.to_do(&[
+            "Open Security & SD-WAN > VPN status and select the peer shown as unreachable.",
+            "Confirm the peer's appliance is online and its uplink is active.",
+            "For a non-Meraki peer, compare the IKE and IPsec settings and the shared secret at both ends, and check the remote firewall allows UDP 500 and 4500.",
+            "Check the subnets advertised at both ends do not overlap.",
+        ]);
+    }
+    eval
 }
 
 /// Licensing — is it in order, and is it about to stop being?
@@ -336,6 +424,13 @@ fn licensing(c: &Collected, p: &Profile) -> Eval {
             "This profile warns at {} days.",
             p.thresholds.licence_days
         ));
+    }
+    if eval.status != Status::Pass {
+        eval = eval.to_do(&[
+            "Open Organization > License info and read the status and expiry shown there.",
+            "Order the renewal or the missing licences with enough time for them to be applied before the expiry date.",
+            "Once applied, confirm the status reads OK and the new expiry date is shown.",
+        ]);
     }
     eval
 }
@@ -504,11 +599,17 @@ fn security_events(c: &Collected, p: &Profile) -> Eval {
     };
     let mut eval = Eval::graded(flags, summary);
     if !rows.is_empty() {
-        eval = eval.showing(detail(
-            "Not blocked",
-            &["When", "Type", "Message", "Client"],
-            rows,
-        ));
+        eval = eval
+            .showing(detail(
+                "Not blocked",
+                &["When", "Type", "Message", "Client"],
+                rows,
+            ))
+            .to_do(&[
+                "Open Security & SD-WAN > Security center and filter to the events that were not blocked.",
+                "Check the clients named above for malware, starting with the one that appears most often.",
+                "If intrusion detection is in Detection mode, set it to Prevention so these are stopped rather than recorded.",
+            ]);
     }
     eval
 }
@@ -671,6 +772,12 @@ fn alerting(c: &Collected, p: &Profile) -> Eval {
             "Add at least one monitored recipient address, SNMP trap destination or webhook.",
             "Send a test alert and confirm it arrives.",
         ]);
+    } else if flags_had(&eval, Code::AlertsMissing) {
+        eval = eval.to_do(&[
+            "Open Network-wide > Alerts.",
+            "Turn on alerts for a device going offline, an uplink failing, a VPN tunnel going down and a threat being detected.",
+            "Send a test alert and confirm it arrives.",
+        ]);
     }
     eval
 }
@@ -702,20 +809,44 @@ fn firmware(c: &Collected, p: &Profile) -> Eval {
             .get("currentVersion")
             .map(|v| field(v, "shortName"))
             .unwrap_or_else(|| "—".into());
+        let current_date = p_obj
+            .get("currentVersion")
+            .and_then(|v| v.get("releaseDate"))
+            .and_then(|d| d.as_str())
+            .unwrap_or("");
         let available = array(p_obj.get("availableVersions"));
         // "Available" alone is not news — Meraki always lists some. What
-        // matters is a version newer than the one running.
+        // matters is a stable version newer than the one running; where both
+        // carry a release date, an older one offered is not newer.
         let newer: Vec<&&Value> = available
             .iter()
             .filter(|v| {
+                let date = v.get("releaseDate").and_then(|d| d.as_str()).unwrap_or("");
                 field(v, "shortName") != current
                     && field(v, "releaseType").eq_ignore_ascii_case("stable")
+                    && (date.is_empty() || current_date.is_empty() || date > current_date)
             })
             .collect();
         if !newer.is_empty() {
             flags.add(Code::FirmwareUpdateAvailable);
         }
-        rows.push(vec![product.into(), current, newer.len().to_string()]);
+        // The newest of them by release date (ISO 8601 sorts as text), or the
+        // last listed where no dates are given.
+        let newest = newer
+            .iter()
+            .enumerate()
+            .max_by(|(ia, a), (ib, b)| {
+                let date = |v: &Value| {
+                    v.get("releaseDate")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                date(a).cmp(&date(b)).then(ia.cmp(ib))
+            })
+            .map(|(_, v)| field(v, "shortName"))
+            .unwrap_or_else(|| "—".into());
+        rows.push(vec![product.into(), current, newest]);
     }
 
     if rows.is_empty() {
@@ -816,10 +947,12 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
     let (mut errors, mut duplex, mut blocked, mut uplinks_down, mut dark) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
-    for (serial, statuses) in &c.port_statuses {
+    for (serial_id, statuses) in &c.port_statuses {
+        // Tables name the switch as the dashboard does.
+        let serial = &c.name_of(serial_id);
         // The configuration for the same switch, so a port's *intent* can be
         // compared with what it is doing. PoE is the case that needs both.
-        let config = c.ports.iter().find(|(s, _)| s == serial).map(|(_, v)| v);
+        let config = c.ports.iter().find(|(s, _)| s == serial_id).map(|(_, v)| v);
         let poe_enabled = |port_id: &str| -> Option<bool> {
             array(config)
                 .into_iter()
@@ -833,19 +966,22 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
             let connected = status.eq_ignore_ascii_case("Connected");
             let is_uplink = truthy(Some(port), "isUplink") == Some(true);
 
-            // Errors and warnings the switch itself raises.
-            let problems = array(port.get("errors"));
+            // Errors and warnings the switch itself raises. A port with
+            // nothing plugged in, or switched off on purpose, carries
+            // "Port disconnected" or "Port disabled" as its error: that is its
+            // state, not a fault, and is not counted.
+            let problems: Vec<String> = array(port.get("errors"))
+                .into_iter()
+                .chain(array(port.get("warnings")))
+                .map(|e| s(Some(e)))
+                .filter(|e| {
+                    let e = e.trim().to_ascii_lowercase();
+                    e != "port disconnected" && e != "port disabled" && e != "—"
+                })
+                .collect();
             if !problems.is_empty() {
                 flags.add(Code::PortErrors);
-                errors.push(vec![
-                    serial.clone(),
-                    id.clone(),
-                    problems
-                        .iter()
-                        .map(|e| s(Some(e)))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                ]);
+                errors.push(vec![serial.clone(), id.clone(), problems.join(", ")]);
             }
 
             // Half duplex on a switched port is a negotiation that went wrong.
@@ -893,8 +1029,19 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
         .sum();
     let partial = switches_read(c);
     let summary = if flags.any() {
-        "Some ports are reporting errors, half duplex, blocking, a down uplink or no PoE draw."
-            .to_string()
+        let mut found = Vec::new();
+        for (rows, what) in [
+            (&errors, "reporting errors or warnings"),
+            (&duplex, "at half duplex"),
+            (&blocked, "blocked by spanning tree"),
+            (&uplinks_down, "an uplink not connected"),
+            (&dark, "PoE-enabled with a client and no PoE draw"),
+        ] {
+            if !rows.is_empty() {
+                found.push(format!("{} {what}", plural(rows.len(), "port")));
+            }
+        }
+        format!("{}.", found.join("; "))
     } else if let Some((read, of)) = partial {
         format!(
             "{} across {read} of {} reporting normally; the rest were not read.",
@@ -916,19 +1063,38 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
             plural(of, "switch")
         ));
     }
-    if eval.status != Status::Pass {
-        eval = eval.to_do(&[
+    // Steps for what was actually found, the most urgent first.
+    let mut steps: Vec<&str> = Vec::new();
+    if !uplinks_down.is_empty() {
+        steps.extend([
+            "Open Switch > Switches, select the switch named below and check its uplink port's link and the device at the far end.",
+            "Re-seat or replace the uplink lead, or the transceiver for a fibre uplink.",
+        ]);
+    }
+    if !errors.is_empty() {
+        steps.extend([
             "Open Switch > Switch ports and filter to the ports reporting errors.",
             "Re-seat both ends of the patch lead, clear the counters, then watch for an hour.",
             "If errors come back, replace the patch lead. If they persist, test the cabling in the wall.",
             "For fibre links, clean or swap the transceiver and the fibre patch lead.",
-            "For a port at half duplex, set both the switch port and the device's network card back to auto-negotiate — a speed hard-set on one end only is the usual cause.",
         ]);
+    }
+    if !duplex.is_empty() {
+        steps.push("For a port at half duplex, set both the switch port and the device's network card back to auto-negotiate — a speed hard-set on one end only is the usual cause.");
+    }
+    if !blocked.is_empty() {
+        steps.push("For a port blocked by spanning tree, find the second path it closes (often a loop through an unmanaged switch or a doubled patch lead) and remove the one that is not meant to be there.");
+    }
+    if !dark.is_empty() {
+        steps.push("For a PoE-enabled port drawing no power, confirm whether the device has its own power supply; if it does, nothing is wrong, and if it expects PoE, check the port's PoE setting and the lead.");
+    }
+    if !steps.is_empty() {
+        eval = eval.to_do(&steps);
     }
     for (label, columns, rows) in [
         (
             "Ports reporting errors",
-            vec!["Switch", "Port", "Errors"],
+            vec!["Switch", "Port", "Errors and warnings"],
             errors,
         ),
         (
@@ -947,7 +1113,7 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
             uplinks_down,
         ),
         (
-            "PoE ports drawing nothing",
+            "PoE-enabled ports with a client and no PoE draw",
             vec!["Switch", "Port", "Clients"],
             dark,
         ),
@@ -981,7 +1147,11 @@ fn stacks(c: &Collected, p: &Profile) -> Eval {
             if !status.eq_ignore_ascii_case("online") {
                 flags.add(Code::SwitchStackMemberDown);
             }
-            rows.push(vec![field(stack, "name"), serial, status.into()]);
+            rows.push(vec![
+                field(stack, "name"),
+                c.name_of(&serial),
+                status.into(),
+            ]);
         }
     }
 
@@ -990,11 +1160,19 @@ fn stacks(c: &Collected, p: &Profile) -> Eval {
     } else {
         format!("{}, every member online.", plural(list.len(), "stack"))
     };
-    Eval::graded(flags, summary).showing(detail(
+    let mut eval = Eval::graded(flags, summary).showing(detail(
         "Stack members",
-        &["Stack", "Serial", "Status"],
+        &["Stack", "Switch", "Status"],
         rows,
-    ))
+    ));
+    if eval.status != Status::Pass {
+        eval = eval.to_do(&[
+            "Open Switch > Switch stacks and select the stack with the member shown as not online.",
+            "Confirm the member has power and check both stacking cables are seated at each end.",
+            "If it stays out of the stack, check it runs the same firmware as the other members.",
+        ]);
+    }
+    eval
 }
 
 /// Spanning tree: is RSTP on, and is the topology settled?
@@ -1107,11 +1285,17 @@ fn topology(c: &Collected, p: &Profile) -> Eval {
     };
     let mut eval = Eval::graded(flags, summary);
     if !rows.is_empty() {
-        eval = eval.showing(detail(
-            "Unresolved links",
-            &["End", "End", "Last reported"],
-            rows,
-        ));
+        eval = eval
+            .showing(detail(
+                "Unresolved links",
+                &["End", "End", "Last reported"],
+                rows,
+            ))
+            .to_do(&[
+                "Open Network-wide > Topology and find the links ending in an unidentified device.",
+                "Identify what is plugged in at that end; an unmanaged switch or a device not sending LLDP or CDP is the usual cause.",
+                "Where it is a managed device, enable LLDP or CDP on it so the topology can name it.",
+            ]);
     }
     eval
 }
@@ -1197,6 +1381,20 @@ fn event_log(c: &Collected, p: &Profile) -> Eval {
     if !denied.is_empty() {
         let d: Vec<&Value> = denied.iter().map(|e| **e).collect();
         eval = eval.showing(detail("802.1X denials", &columns, rows(&d)));
+    }
+    let mut steps: Vec<&str> = Vec::new();
+    if !reboots.is_empty() {
+        steps.push("Open Network-wide > Event log, filter to the reboots and failovers listed, and match each with a planned change or a power cut.");
+        steps.push("A device that reboots without a reason given: check its power supply and its uptime, and raise it with the vendor if it repeats.");
+    }
+    if !power.is_empty() {
+        steps.push("For the power events, check the supply named and, for PoE overloads, the switch's PoE budget against what is drawn.");
+    }
+    if !denied.is_empty() {
+        steps.push("For the 802.1X denials, check the RADIUS server's log for the same times to see why each was refused.");
+    }
+    if !steps.is_empty() {
+        eval = eval.to_do(&steps);
     }
     eval
 }
@@ -1290,6 +1488,15 @@ fn wireless_health(c: &Collected, p: &Profile) -> Eval {
             client_rows,
         ));
     }
+    if eval.status != Status::Pass {
+        eval = eval.to_do(&[
+            "Open Wireless > Wireless health and read which connection stage fails most: association, authentication, DHCP or DNS.",
+            "Authentication failures: check the RADIUS server or the pre-shared key the failing clients use.",
+            "DHCP failures: check the scope for the SSID's VLAN is not exhausted and the DHCP server is reachable from it.",
+            "DNS failures: check the DNS servers handed out answer from the SSID's VLAN.",
+            "For a client listed as failing repeatedly, look at that device itself (driver, saved settings) before the network.",
+        ]);
+    }
     eval
 }
 
@@ -1307,19 +1514,29 @@ fn radio_environment(c: &Collected, p: &Profile) -> Eval {
     let mut worst_total: f64 = 0.0;
     let mut worst_non_wifi: f64 = 0.0;
 
+    // Each access point's own busiest ten-minute sample, and the worst of
+    // them for the verdict. The documented fields are `utilizationTotal` and
+    // `utilizationNon80211`; the older names are read where they appear.
     for ap in array(Some(util)) {
-        for band in ["wifi0", "wifi1"] {
+        let (mut ap_total, mut ap_non_wifi): (f64, f64) = (0.0, 0.0);
+        for band in ["wifi0", "wifi1", "wifi2"] {
             for sample in array(ap.get(band)) {
-                let total = num(sample, "utilization").unwrap_or(0.0);
-                let non_wifi = num(sample, "nonWifi").unwrap_or(0.0);
-                worst_total = worst_total.max(total);
-                worst_non_wifi = worst_non_wifi.max(non_wifi);
+                let total = num(sample, "utilizationTotal")
+                    .or_else(|| num(sample, "utilization"))
+                    .unwrap_or(0.0);
+                let non_wifi = num(sample, "utilizationNon80211")
+                    .or_else(|| num(sample, "nonWifi"))
+                    .unwrap_or(0.0);
+                ap_total = ap_total.max(total);
+                ap_non_wifi = ap_non_wifi.max(non_wifi);
             }
         }
+        worst_total = worst_total.max(ap_total);
+        worst_non_wifi = worst_non_wifi.max(ap_non_wifi);
         rows.push(vec![
-            field(ap, "serial"),
-            format!("{worst_total:.0}%"),
-            format!("{worst_non_wifi:.0}%"),
+            c.name_of(&field(ap, "serial")),
+            format!("{ap_total:.0}%"),
+            format!("{ap_non_wifi:.0}%"),
         ]);
     }
 
@@ -1337,16 +1554,36 @@ fn radio_environment(c: &Collected, p: &Profile) -> Eval {
     } else {
         format!("Channel utilisation peaks at {worst_total:.0}%, within this profile's bar.")
     };
-    Eval::graded(flags, summary)
+    let high = worst_total > p.thresholds.chan_util_pct;
+    let noisy = worst_non_wifi > p.thresholds.non_wifi_pct;
+    let mut eval = Eval::graded(flags, summary)
         .saying(format!(
-            "This profile's bars are {}% total and {}% non-Wi-Fi.",
+            "This profile's bars are {}% total and {}% non-Wi-Fi, judged on ten-minute samples over 24 hours.",
             p.thresholds.chan_util_pct, p.thresholds.non_wifi_pct
         ))
         .showing(detail(
             "Busiest sample per access point",
             &["Access point", "Peak", "Not Wi-Fi"],
             rows,
-        ))
+        ));
+    let mut steps: Vec<&str> = Vec::new();
+    if high {
+        steps.extend([
+            "Open Wireless > Radio settings and check the busiest access points' channel width; on 5 GHz, 20 or 40 MHz usually serves a dense site better than 80 MHz.",
+            "Confirm auto channel and auto power are on, or that a manual plan gives neighbouring access points different channels.",
+            "Turn off the lowest data rates and legacy 802.11b support on the SSIDs, which take the most airtime.",
+        ]);
+    }
+    if noisy {
+        steps.extend([
+            "Open Wireless > RF spectrum for the access points with the most non-Wi-Fi use and note the times it peaks.",
+            "Look near them for the usual sources (microwave ovens, wireless cameras, Bluetooth, cordless phones) and move or replace them, or move the access point's clients to 5 GHz.",
+        ]);
+    }
+    if !steps.is_empty() {
+        eval = eval.to_do(&steps);
+    }
+    eval
 }
 
 /// Signal: are clients actually in range of something?
@@ -1354,18 +1591,11 @@ fn signal(c: &Collected, p: &Profile) -> Eval {
     if !c.network.as_ref().is_some_and(|n| n.has("wireless")) {
         return Eval::na("No wireless in this network.");
     }
-    let Some(history) = c.signal_quality.as_ref() else {
+    // The history is asked per access point, because the endpoint answers
+    // only for one device or one client.
+    let Some(per_ap) = c.signal_quality.as_ref() else {
         return Eval::manual("Signal quality history was not returned.");
     };
-
-    let samples = array(Some(history));
-    if samples.is_empty() {
-        return Eval::manual("Signal quality history returned no samples.");
-    }
-
-    let mut flags = Flags::new(p);
-    let rssi: Vec<f64> = samples.iter().filter_map(|s| num(s, "rssi")).collect();
-    let snr: Vec<f64> = samples.iter().filter_map(|s| num(s, "snr")).collect();
     let mean = |v: &[f64]| {
         if v.is_empty() {
             None
@@ -1376,41 +1606,77 @@ fn signal(c: &Collected, p: &Profile) -> Eval {
 
     // −67 dBm is the roaming target the checklist is written against.
     const ROAMING_TARGET_DBM: f64 = -67.0;
-    if let Some(avg) = mean(&rssi) {
-        if avg < ROAMING_TARGET_DBM {
-            flags.add(Code::WifiWeakSignal);
+    let mut flags = Flags::new(p);
+    let mut rows = Vec::new();
+    let (mut all_rssi, mut all_snr) = (Vec::new(), Vec::new());
+    let mut weak = 0usize;
+    for (serial, history) in per_ap {
+        let samples = array(Some(history));
+        let rssi: Vec<f64> = samples.iter().filter_map(|s| num(s, "rssi")).collect();
+        let snr: Vec<f64> = samples.iter().filter_map(|s| num(s, "snr")).collect();
+        if rssi.is_empty() && snr.is_empty() {
+            continue;
         }
-    }
-
-    let rows = vec![
-        vec![
-            "Mean RSSI".into(),
-            mean(&rssi)
+        let ap_rssi = mean(&rssi);
+        if ap_rssi.is_some_and(|v| v < ROAMING_TARGET_DBM) {
+            weak += 1;
+        }
+        rows.push(vec![
+            c.name_of(serial),
+            ap_rssi
                 .map(|v| format!("{v:.0} dBm"))
                 .unwrap_or_else(|| "—".into()),
-        ],
-        vec![
-            "Mean SNR".into(),
             mean(&snr)
                 .map(|v| format!("{v:.0} dB"))
                 .unwrap_or_else(|| "—".into()),
-        ],
-        vec!["Samples".into(), samples.len().to_string()],
-    ];
-    let summary = match mean(&rssi) {
-        Some(avg) if avg < ROAMING_TARGET_DBM => {
-            format!("Mean client signal is {avg:.0} dBm, below the −67 dBm roaming target.")
-        }
-        Some(avg) => {
-            format!("Mean client signal is {avg:.0} dBm, at or above the −67 dBm roaming target.")
-        }
-        None => "No RSSI was reported in the last 24 hours.".to_string(),
+        ]);
+        all_rssi.extend(rssi);
+        all_snr.extend(snr);
+    }
+    if rows.is_empty() {
+        return Eval::manual("Signal quality history returned no samples.");
+    }
+    if weak > 0 {
+        flags.add(Code::WifiWeakSignal);
+    }
+
+    let overall = mean(&all_rssi);
+    let summary = match (weak, overall) {
+        (0, Some(avg)) => format!(
+            "Mean client signal is {avg:.0} dBm, and every access point's clients average at or above the −67 dBm roaming target."
+        ),
+        (n, Some(avg)) => format!(
+            "Mean client signal is {avg:.0} dBm; clients of {} of {} average below the −67 dBm roaming target.",
+            plural(n, "access point"),
+            rows.len()
+        ),
+        (_, None) => "No RSSI was reported in the last 24 hours.".to_string(),
     };
-    Eval::graded(flags, summary).showing(detail(
-        "Signal over 24 hours",
-        &["Measure", "Value"],
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Signal over 24 hours, per access point",
+        &["Access point", "Mean RSSI", "Mean SNR"],
         rows,
-    ))
+    ));
+    if let Some(snr) = mean(&all_snr) {
+        eval = eval.saying(format!(
+            "Mean SNR across the access points read is {snr:.0} dB."
+        ));
+    }
+    if c.signal_quality_skipped > 0 {
+        eval = eval.saying(format!(
+            "Signal is read one access point at a time, up to {}; {} more online were not read.",
+            crate::collect::DEVICE_FANOUT_CAP,
+            plural(c.signal_quality_skipped, "access point")
+        ));
+    }
+    if weak > 0 {
+        eval = eval.to_do(&[
+            "Open Wireless > Access points and look at where the clients of the access points listed sit relative to them.",
+            "Where clients sit far from every access point, add one or move one closer, rather than raising transmit power.",
+            "Check the minimum bitrate on the SSIDs: a low one lets clients cling to a distant access point instead of roaming.",
+        ]);
+    }
+    eval
 }
 
 /// Two readings of one item, as one verdict.
@@ -1443,6 +1709,12 @@ fn both(a: Eval, b: Eval) -> Eval {
         if !steps.contains(&step) {
             steps.push(step);
         }
+    }
+    // The note that a figure was not returned belongs to an item that was
+    // not read. Where the other half was read and graded, its own steps are
+    // the item's steps; the half not read is still said in the summary.
+    if status != Status::Manual {
+        steps.retain(|s| s != MANUAL_HINT);
     }
     Eval {
         status,
@@ -1590,11 +1862,19 @@ fn access_point_status(c: &Collected, p: &Profile) -> Eval {
         plural(aps.len(), "access point"),
         plural(total, "client"),
     );
-    Eval::graded(flags, summary).showing(detail(
+    let mut eval = Eval::graded(flags, summary).showing(detail(
         "Access points",
         &["Name", "Model", "Status", "Clients"],
         rows,
-    ))
+    ));
+    if eval.status != Status::Pass {
+        eval = eval.to_do(&[
+            "Confirm the access point shown as not online has power and that its switch port is live.",
+            "If it is powered over Ethernet, confirm the switch port is still supplying power.",
+            "If it stays offline with a good link, raise it with the vendor with the serial from Wireless > Access points.",
+        ]);
+    }
+    eval
 }
 
 /// Switch item 5: PoE.
@@ -1606,11 +1886,15 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
         return Eval::manual("Port statuses were not returned, so PoE draw could not be read.");
     }
 
+    // Port statuses are read over one day, and `powerUsageInWh` is the energy
+    // each port delivered over that time, not a rate.
+    const HOURS: f64 = 24.0;
     let mut flags = Flags::new(p);
     let mut rows = Vec::new();
     let mut dark = Vec::new();
-    for (serial, statuses) in &c.port_statuses {
-        let config = c.ports.iter().find(|(s, _)| s == serial).map(|(_, v)| v);
+    for (serial_id, statuses) in &c.port_statuses {
+        let serial = &c.name_of(serial_id);
+        let config = c.ports.iter().find(|(s, _)| s == serial_id).map(|(_, v)| v);
         let mut total = 0.0;
         let mut powered = 0usize;
         for port in array(Some(statuses)) {
@@ -1638,14 +1922,15 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
         rows.push(vec![
             serial.clone(),
             powered.to_string(),
-            format!("{total:.1} W"),
+            format!("{total:.1} Wh"),
+            format!("{:.1} W", total / HOURS),
         ]);
     }
 
     let partial = switches_read(c);
     let summary = if !dark.is_empty() {
         format!(
-            "{} configured for PoE and drawing nothing.",
+            "{} PoE-enabled with a client and no PoE draw; a device with its own power supply draws none, so these are worth checking rather than faults.",
             plural(dark.len(), "port")
         )
     } else if let Some((read, of)) = partial {
@@ -1656,11 +1941,15 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
     } else {
         "Every PoE port with something plugged into it is drawing power.".to_string()
     };
-    let mut eval = Eval::graded(flags, summary).showing(detail(
-        "Power drawn per switch",
-        &["Switch", "Ports powered", "Total draw"],
-        rows,
-    ));
+    let mut eval = Eval::graded(flags, summary)
+        .saying(
+            "PoE energy is what the ports delivered over the 24 hours read; the average draw is that energy divided by 24 hours.",
+        )
+        .showing(detail(
+            "PoE energy per switch over 24 hours",
+            &["Switch", "Ports drawing power", "Energy", "Average draw"],
+            rows,
+        ));
     if let Some((read, of)) = partial {
         eval = eval.saying(format!(
             "Ports were read for {read} of {}. The others were not looked at, so this says nothing about them.",
@@ -1669,9 +1958,13 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
     }
     if !dark.is_empty() {
         eval = eval
-            .showing(detail("PoE ports drawing nothing", &["Switch", "Port"], dark))
+            .showing(detail(
+                "PoE-enabled ports with a client and no PoE draw",
+                &["Switch", "Port"],
+                dark,
+            ))
             .to_do(&[
-                "Confirm the device on that port expects power over Ethernet rather than its own supply.",
+                "Confirm whether the device on that port expects power over Ethernet or has its own supply; if it has its own, nothing is wrong.",
                 "Check the port's PoE setting is still enabled and not capped below what the device needs.",
                 "Re-seat the lead at both ends; a partly seated plug links at data and not at power.",
                 "Try the device on a known-good PoE port to tell a port fault from a device fault.",
@@ -1713,6 +2006,7 @@ fn clients(c: &Collected, p: &Profile) -> Eval {
         .map(|cl| {
             vec![
                 field(cl, "description"),
+                field(cl, "mac"),
                 field(cl, "ip"),
                 field(cl, "vlan"),
                 field(cl, "switchport"),
@@ -1722,6 +2016,13 @@ fn clients(c: &Collected, p: &Profile) -> Eval {
         .collect();
 
     let flags = Flags::new(p);
+    let mut busiest = detail(
+        "Busiest clients",
+        &["Client", "MAC", "Address", "VLAN", "Port", "Usage"],
+        rows,
+    );
+    // The client's name and MAC, which a report shared further can mask.
+    busiest.client = Some(ClientColumns { name: 0, mac: 1 });
     Eval::graded(
         flags,
         format!(
@@ -1729,11 +2030,7 @@ fn clients(c: &Collected, p: &Profile) -> Eval {
             plural(clients.len(), "client")
         ),
     )
-    .showing(detail(
-        "Busiest clients",
-        &["Client", "Address", "VLAN", "Port", "Usage"],
-        rows,
-    ))
+    .showing(busiest)
 }
 
 /// Every check, in the order they are reported.
@@ -2051,7 +2348,14 @@ pub fn run(collected: &Collected, profile: &Profile) -> Report {
             title: d.title.into(),
             navigation: d.navigation.into(),
             checklist: d.checklist.iter().map(|c| c.to_string()).collect(),
-            eval: (d.run)(collected, profile),
+            eval: {
+                let mut eval = (d.run)(collected, profile);
+                // The not-returned note is only ever an unread item's.
+                if eval.status != Status::Manual {
+                    eval.steps.retain(|s| s != MANUAL_HINT);
+                }
+                eval
+            },
         })
         .collect();
 
@@ -2499,8 +2803,9 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.code == Code::FirmwareUpdateAvailable));
-        // The beta does not count.
-        assert_eq!(behind.details[0].rows[0][2], "1");
+        // The column names the newest stable version offered, not a count,
+        // and the beta does not count as newer.
+        assert_eq!(behind.details[0].rows[0][2], "MS 16.4");
     }
 
     #[test]
@@ -2730,7 +3035,7 @@ mod tests {
         let dark = e
             .details
             .iter()
-            .find(|d| d.label == "PoE ports drawing nothing")
+            .find(|d| d.label == "PoE-enabled ports with a client and no PoE draw")
             .expect("the table");
         assert_eq!(
             dark.rows.len(),
@@ -2739,6 +3044,12 @@ mod tests {
             dark.rows
         );
         assert_eq!(dark.rows[0][1], "1");
+        // A device with its own power supply draws nothing too, so the port
+        // is worth a look and never an action, even under the strictest bar.
+        let strict = find(&run(&c, &profile("regulated")), "sw-ports")
+            .eval
+            .clone();
+        assert_eq!(strict.status, Status::Advisory, "{}", strict.summary);
     }
 
     #[test]

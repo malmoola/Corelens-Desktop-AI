@@ -28,6 +28,7 @@ mod visio;
 mod sim_tests {
     mod phase6;
 }
+mod advisories;
 mod ai;
 mod asbuilt;
 mod baselines;
@@ -47,8 +48,10 @@ mod incident;
 mod intent;
 mod library;
 mod licence;
+mod managers;
 mod mcp;
 mod meraki;
+mod meraki_scope;
 mod migrate;
 mod query;
 #[cfg(feature = "sandbox-check")]
@@ -305,6 +308,17 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
             &format!("could not close interrupted changes: {e}"),
         ),
     }
+    match mcp::changes::api::store::close_interrupted(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info(
+            "change",
+            &format!("{n} API change(s) running when the app last closed were marked interrupted"),
+        ),
+        Err(e) => applog::warn(
+            "change",
+            &format!("could not close interrupted API changes: {e}"),
+        ),
+    }
     match db::mark_abandoned_runs(conn) {
         Ok(0) => {}
         Ok(n) => applog::info(
@@ -445,6 +459,7 @@ fn main() {
         .manage(updater::Pending::default())
         .manage(mcp::McpState::default())
         .manage(mcp::changes::ChangeHub::default())
+        .manage(mcp::changes::api::ApiHub::default())
         .manage(diagnose::DiagnoseHub::default())
         .manage(ai::AiState::default())
         .manage(AppState {
@@ -499,6 +514,14 @@ fn main() {
                 .report_to(move |list| {
                     use tauri::Emitter;
                     let _ = discoveries_window.emit(mcp::discovery::EVENT, list);
+                });
+            // So do the Meraki live-tool runs it asked for.
+            let meraki_live_window = app.handle().clone();
+            app.state::<mcp::changes::ChangeHub>()
+                .meraki_live
+                .report_to(move |list| {
+                    use tauri::Emitter;
+                    let _ = meraki_live_window.emit(mcp::meraki_tools::EVENT, list);
                 });
             mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
@@ -608,6 +631,13 @@ fn main() {
             ai::ai_setting_set,
             ai::ai_key_import,
             ai::ai_key_forget,
+            advisories::advisories_settings,
+            advisories::advisories_setting_set,
+            advisories::advisories_key_import,
+            advisories::advisories_key_forget,
+            advisories::advisories_plan,
+            advisories::advisories_decline,
+            advisories::advisories_check,
             ai::ai_models,
             ai::ai_test_connection,
             ai::ai_chat_history,
@@ -636,7 +666,14 @@ fn main() {
             mcp::changes::decide::change_read_back,
             mcp::changes::change_export,
             mcp::changes::record::change_record_export,
+            mcp::changes::api::api_change_list,
+            mcp::changes::api::api_change_decide,
+            mcp::changes::api::api_change_rollback,
+            mcp::changes::api::api_change_preflight,
+            mcp::changes::api::proposal_download,
             diagnose::diagnose_start,
+            diagnose::meraki::diagnose_meraki_start,
+            diagnose::meraki::diagnose_meraki_proposal,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,
             mcp::investigation_list,
@@ -761,6 +798,8 @@ fn main() {
             connected::connected_device_note_set,
             mcp::discovery::discovery_proposals,
             mcp::discovery::discovery_decide,
+            mcp::meraki_tools::meraki_live_proposals,
+            mcp::meraki_tools::meraki_live_decide,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,
@@ -797,11 +836,22 @@ fn main() {
             vault_commands::discard_vault,
             vault_commands::save_credential,
             meraki::meraki_organizations,
+            meraki::meraki_app_key,
+            meraki::meraki_app_key_save,
+            meraki::meraki_app_key_forget,
             meraki::meraki_networks,
             meraki::meraki_profiles,
+            managers::manager_connections,
+            managers::manager_connection_save,
+            managers::manager_connection_delete,
+            managers::manager_connection_forget_pin,
             meraki::meraki_backup,
             meraki::meraki_health_check,
             meraki::meraki_discover,
+            meraki_scope::meraki_scope,
+            meraki_scope::meraki_scope_set,
+            meraki_scope::meraki_scope_clear,
+            meraki_scope::meraki_scope_networks,
             vault_commands::list_credentials,
             vault_commands::export_vault,
             vault_commands::import_vault,

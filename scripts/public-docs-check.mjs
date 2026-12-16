@@ -49,6 +49,10 @@ const ALLOWED_HOSTS = [
   /^reactflow\.dev$/,
   /^api\.(?:anthropic|openai|meraki)\.com$/,
   /^api\.github\.com$/,
+  /^api\.(?:us|eu|apj|au|in|uae)\.security\.cisco\.com$/,
+  /^(?:id|apix)\.cisco\.com$/,
+  /^services\.nvd\.nist\.gov$/,
+  /^www\.cisa\.gov$/,
   // Application identifiers and extended-attribute names, not hosts.
   /^com\.(?:ritajit|apple)(?:\.[a-z0-9.-]+)?$/,
 ];
