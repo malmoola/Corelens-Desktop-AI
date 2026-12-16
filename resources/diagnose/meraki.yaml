@@ -1,0 +1,311 @@
+# Diagnose playbook: Cisco Meraki, read through the Dashboard API. Meraki
+# has no command line, so each command here is a Dashboard query Corelens
+# knows by id; Corelens runs it with the project's saved key (GET only) and
+# shapes the answer into one JSON row per line, with the fields the checks
+# below read. One Meraki network is one "device" of the run.
+#
+# Fixes are proposals only. An `api` fix names the exact Dashboard setting
+# and the value it would set, as the call that would set it; the change
+# path applies it after the engineer approves. A fix whose new value
+# Corelens cannot know (a RADIUS server, a relay address, a cable) names
+# the setting and is done by hand.
+#
+# Built from the Dashboard API v1 documentation; not yet met on a network.
+format: 1
+version: 1
+platform: meraki
+name: Cisco Meraki (Dashboard API)
+verified: docs
+api: meraki
+source: Meraki Dashboard API v1 (developer.cisco.com/meraki/api-v1) and its OpenAPI description.
+commands:
+  - { id: failures, command: "GET /networks/{network}/wireless/failedConnections", parser: json, depth: quick, optional: true }
+  - { id: ap_dhcp, command: "GET /networks/{network}/wireless/failedConnections (DHCP, by access point and its switch port)", parser: json, depth: full, optional: true }
+  - { id: channel, command: "GET /networks/{network}/networkHealth/channelUtilization", parser: json, depth: quick, optional: true }
+  - { id: signal, command: "GET /networks/{network}/wireless/signalQualityHistory", parser: json, depth: full, optional: true }
+  - { id: latency, command: "GET /networks/{network}/wireless/latencyStats", parser: json, depth: full, optional: true }
+  - { id: dhcp, command: "GET /networks/{network}/appliance/vlans", parser: json, depth: quick, optional: true }
+  - { id: ssids, command: "GET /networks/{network}/wireless/ssids", parser: json, depth: quick, optional: true }
+  - { id: auth_events, command: "GET /networks/{network}/events (802.1X and RADIUS)", parser: json, depth: quick, optional: true }
+  - { id: ports, command: "GET /devices/{serial}/switch/ports/statuses", parser: json, depth: quick, optional: true }
+  - { id: uplinks, command: "GET /organizations/{organization}/appliance/uplink/statuses", parser: json, depth: quick, optional: true }
+  - { id: vpn, command: "GET /organizations/{organization}/appliance/vpn/statuses", parser: json, depth: quick, optional: true }
+checks:
+  # What the clients see: where their connections end.
+  - id: meraki.wireless_assoc_failures
+    title: Clients failing to associate
+    layer: l2
+    command: failures
+    rule: { kind: each, when: [{ field: step, op: eq, value: assoc }, { field: count, op: ge, value: 10 }] }
+    severity: warning
+    says: "{count} connection(s) to SSID {ssid_name} on {device} failed at association, across {aps} access point(s)."
+    key: [ssid, step]
+    evidence: [ssid_name, step, count, aps]
+    passed: Fewer than 10 association failures on each SSID.
+  - id: meraki.wireless_auth_failures
+    title: Clients failing to authenticate
+    layer: services
+    command: failures
+    rule: { kind: each, when: [{ field: step, op: eq, value: auth }, { field: count, op: ge, value: 10 }] }
+    severity: warning
+    says: "{count} connection(s) to SSID {ssid_name} on {device} failed at authentication."
+    key: [ssid, step]
+    evidence: [ssid_name, step, count, aps]
+    passed: Fewer than 10 authentication failures on each SSID.
+  - id: meraki.wireless_dhcp_failures
+    title: Clients getting no address
+    layer: services
+    command: failures
+    rule: { kind: each, when: [{ field: step, op: eq, value: dhcp }, { field: count, op: ge, value: 5 }] }
+    severity: warning
+    says: "{count} connection(s) to SSID {ssid_name} on {device} failed at DHCP: the client associated and authenticated but got no address."
+    key: [ssid, step]
+    evidence: [ssid_name, step, count, aps]
+    passed: Fewer than 5 DHCP failures on each SSID.
+  - id: meraki.wireless_dns_failures
+    title: Clients failing at DNS
+    layer: services
+    command: failures
+    rule: { kind: each, when: [{ field: step, op: eq, value: dns }, { field: count, op: ge, value: 10 }] }
+    severity: info
+    says: "{count} connection(s) to SSID {ssid_name} on {device} got an address but no name resolution."
+    key: [ssid, step]
+    evidence: [ssid_name, step, count]
+    passed: Fewer than 10 DNS failures on each SSID.
+  # DHCP on the appliance.
+  - id: meraki.dhcp_pool_exhausted
+    title: DHCP pool nearly used up
+    layer: services
+    command: dhcp
+    rule: { kind: each, when: [{ field: handling, op: eq, value: "Run a DHCP server" }, { field: used_pct, op: ge, value: 90 }] }
+    severity: critical
+    says: "VLAN {vlan} ({name}, {subnet}) on {device} has {clients} clients seen in a day for {pool_size} addresses to give ({used_pct}% used), with leases of {lease}: new clients get no address."
+    key: [vlan]
+    evidence: [vlan, name, subnet, pool_size, clients, used_pct, lease]
+    fix: meraki_dhcp_lease
+    passed: Every VLAN the appliance serves has addresses to spare.
+  - id: meraki.dhcp_relay_silent
+    title: DHCP relay not answering
+    layer: services
+    command: dhcp
+    rule: { kind: each, when: [{ field: handling, op: eq, value: "Relay DHCP to another server" }, { field: dhcp_failures, op: ge, value: 5 }] }
+    severity: critical
+    says: "VLAN {vlan} ({name}) on {device} relays DHCP to {relay}, and {dhcp_failures} wireless client(s) on it failed at DHCP: the relay servers are not answering."
+    key: [vlan]
+    evidence: [vlan, name, relay, dhcp_failures]
+    fix: meraki_dhcp_relay
+    passed: No relayed VLAN with clients failing at DHCP.
+  - id: meraki.vlan_not_on_ap_uplink
+    title: An SSID's VLAN not allowed on an access point's switch port
+    layer: l2
+    command: ap_dhcp
+    rule: { kind: each, when: [{ field: vlan_allowed, op: eq, value: "no" }] }
+    severity: critical
+    says: "Clients of SSID {ssid_name} on access point {ap_name} fail at DHCP ({count} times), and VLAN {vlan} is not allowed on its switch port {switch} {port} (allowed: {allowed_vlans})."
+    key: [ap, vlan]
+    evidence: [ap_name, ssid_name, vlan, switch, port, allowed_vlans, count]
+    fix: meraki_allow_vlan
+    passed: Every access point with DHCP failures has the SSID's VLAN on its switch port.
+  # Authentication.
+  - id: meraki.radius_unreachable
+    title: RADIUS servers not answering
+    layer: services
+    command: auth_events
+    rule: { kind: each, when: [{ field: kind, op: eq, value: unreachable }, { field: count, op: ge, value: 1 }] }
+    severity: critical
+    says: "{device} logged {count} event(s) of a RADIUS server not answering ({type}): {sample}"
+    key: [type]
+    evidence: [type, count, sample]
+    fix: meraki_radius_reach
+    passed: No RADIUS timeouts in the event log.
+  - id: meraki.radius_rejects
+    title: RADIUS rejecting clients
+    layer: services
+    command: auth_events
+    rule: { kind: each, when: [{ field: kind, op: eq, value: reject }, { field: count, op: ge, value: 5 }] }
+    severity: warning
+    says: "{device} logged {count} 802.1X/RADIUS rejection(s) ({type}): {sample}"
+    key: [type]
+    evidence: [type, count, sample]
+    fix: meraki_radius_reject
+    passed: Fewer than 5 RADIUS rejections in the event log.
+  - id: meraki.auth_wpa3_only
+    title: An SSID set to WPA3 only while clients fail to join
+    layer: services
+    command: ssids
+    rule: { kind: each, when: [{ field: wpa_mode, op: eq, value: "WPA3 only" }, { field: join_failures, op: ge, value: 10 }] }
+    severity: warning
+    says: "SSID {ssid_name} on {device} accepts WPA3 only, and {join_failures} connection(s) failed at association or authentication: clients without WPA3 cannot join."
+    key: [ssid]
+    evidence: [ssid_name, auth_mode, wpa_mode, join_failures]
+    fix: meraki_wpa3_transition
+    passed: No WPA3-only SSID with clients failing to join.
+  - id: meraki.auth_radius_missing
+    title: An SSID needing RADIUS with no server
+    layer: services
+    command: ssids
+    rule: { kind: each, when: [{ field: needs_radius, op: eq, value: "yes" }, { field: radius_count, op: eq, value: "0" }] }
+    severity: critical
+    says: "SSID {ssid_name} on {device} uses {auth_mode}, which needs a RADIUS server, and has none."
+    key: [ssid]
+    evidence: [ssid_name, auth_mode, radius_count]
+    fix: meraki_radius_missing
+    passed: Every SSID that needs RADIUS names a server.
+  # Radio.
+  - id: meraki.wireless_channel_busy
+    title: A busy channel
+    layer: l2
+    command: channel
+    rule: { kind: each, when: [{ field: util, op: ge, value: 70 }] }
+    severity: warning
+    says: "Access point {ap_name}'s {band} channel was {util}% busy on average over the last day ({non_wifi}% of it not Wi-Fi)."
+    key: [ap, band]
+    evidence: [ap_name, band, util, non_wifi]
+    fix: meraki_channel
+    passed: Every radio's channel under 70% busy on average.
+  - id: meraki.wireless_weak_signal
+    title: Weak signal at an access point
+    layer: l2
+    command: signal
+    rule: { kind: each, when: [{ field: snr, op: lt, value: 20 }] }
+    severity: warning
+    says: "Clients of access point {ap_name} averaged an SNR of {snr} dB (RSSI {rssi} dBm) over the last day: too weak for a steady connection."
+    key: [ap]
+    evidence: [ap_name, snr, rssi]
+    fix: meraki_signal
+    passed: Every access point's clients averaged an SNR of 20 dB or more.
+  - id: meraki.wireless_band_steering_off
+    title: No band steering while clients fail to associate
+    layer: l2
+    command: ssids
+    rule: { kind: each, when: [{ field: band_selection, op: eq, value: "Dual band operation" }, { field: assoc_failures, op: ge, value: 10 }] }
+    severity: info
+    says: "SSID {ssid_name} on {device} leaves clients on 2.4 GHz without steering, and {assoc_failures} connection(s) failed at association."
+    key: [ssid]
+    evidence: [ssid_name, band_selection, assoc_failures]
+    fix: meraki_band_steering
+    passed: Band steering is on, or clients associate without trouble.
+  - id: meraki.wireless_latency_high
+    title: High wireless latency
+    layer: l2
+    command: latency
+    rule: { kind: each, when: [{ field: avg_ms, op: gt, value: 100 }] }
+    severity: warning
+    says: "{class} traffic on SSID {ssid_name} averaged {avg_ms} ms over the last day; fast roaming (802.11r) is {dot11r}."
+    key: [ssid, class]
+    evidence: [ssid_name, class, avg_ms, dot11r]
+    fix: meraki_fast_roaming
+    passed: Every traffic class averaged 100 ms or less.
+  # Switching.
+  - id: meraki.port_errors
+    title: Switch port errors
+    layer: l1
+    command: ports
+    rule: { kind: each, when: [{ field: bad, op: eq, value: "yes" }] }
+    severity: warning
+    says: "Switch {switch} port {port} ({status}) reports {errors}; {crc} CRC error(s); PoE {poe}."
+    key: [switch_serial, port]
+    evidence: [switch, port, status, errors, warnings, crc, poe, clients]
+    fix: meraki_port_cable
+    passed: No switch port reports errors or CRC errors.
+  # The way out.
+  - id: meraki.wan_down
+    title: An uplink down
+    layer: l3
+    command: uplinks
+    rule: { kind: each, when: [{ field: status, op: in, value: [failed, "not connected"] }] }
+    severity: critical
+    says: "Uplink {uplink} of appliance {appliance} is {status}."
+    key: [appliance, uplink]
+    evidence: [appliance, uplink, status, ip]
+    fix: meraki_wan
+    passed: Every uplink in use is up.
+  - id: meraki.wan_loss
+    title: Loss or latency on an uplink
+    layer: l3
+    command: uplinks
+    rule: { kind: each, when: [{ field: degraded, op: eq, value: "yes" }] }
+    severity: warning
+    says: "Uplink {uplink} of appliance {appliance} lost {loss_pct}% of probes with {latency_ms} ms latency over the last five minutes."
+    key: [appliance, uplink]
+    evidence: [appliance, uplink, loss_pct, latency_ms]
+    fix: meraki_wan
+    passed: Every uplink under 2% loss and 150 ms latency.
+  - id: meraki.vpn_peer_down
+    title: A VPN peer unreachable
+    layer: firewall
+    command: vpn
+    rule: { kind: each, when: [{ field: reachability, op: eq, value: unreachable }] }
+    severity: critical
+    says: "The {peer_kind} VPN peer {peer} of appliance {appliance} is unreachable."
+    key: [appliance, peer]
+    evidence: [appliance, peer, peer_kind, reachability]
+    fix: meraki_vpn
+    passed: Every VPN peer is reachable.
+fixes:
+  - id: meraki_dhcp_lease
+    kind: api
+    title: "Shorten the DHCP lease of VLAN {vlan} on {device} from {lease} to {lease_suggest}"
+    impact: "Sets dhcpLeaseTime of appliance VLAN {vlan} to {lease_suggest}: addresses of clients that have left come back sooner. Clients renew more often; nothing else changes. If the VLAN is simply too small, widen its subnet instead."
+    params: { network_id: meraki_id, vlan: meraki_id, lease_suggest: lease_time }
+    api: { target: meraki, method: PUT, path: "/networks/{network_id}/appliance/vlans/{vlan}", body: { dhcpLeaseTime: "{lease_suggest}" }, before: { dhcpLeaseTime: "{lease}" } }
+  - id: meraki_dhcp_relay
+    kind: api
+    title: "Make the DHCP relay of VLAN {vlan} on {device} answer"
+    impact: "Check that the servers in dhcpRelayServerIps of appliance VLAN {vlan} ({relay}) answer from the appliance, and set dhcpRelayServerIps to servers that do; or set dhcpHandling to \"Run a DHCP server\" if the appliance should serve this VLAN itself."
+  - id: meraki_allow_vlan
+    kind: api
+    title: "Allow VLAN {vlan} on switch {switch} port {port}, the uplink of access point {ap_name}"
+    impact: "Sets allowedVlans of switch {switch} port {port} from {allowed_vlans} to {new_allowed}: clients of the access point on VLAN {vlan} reach DHCP. The other VLANs on the port are kept."
+    params: { switch_serial: meraki_id, port: meraki_id, new_allowed: vlan_list }
+    api: { target: meraki, method: PUT, path: "/devices/{switch_serial}/switch/ports/{port}", body: { allowedVlans: "{new_allowed}" }, before: { allowedVlans: "{allowed_vlans}" } }
+  - id: meraki_radius_reach
+    kind: api
+    title: "Make the RADIUS servers reachable from the access points of {device}"
+    impact: "Check that each server in the SSID's radiusServers answers from the access points (address, port, and that the access points are RADIUS clients with the shared secret), and replace one that does not; radiusFailoverPolicy decides whether clients are let in while none answers."
+  - id: meraki_radius_reject
+    kind: api
+    title: "Look at why the RADIUS server rejects clients of {device}"
+    impact: "The server answers and refuses: check the rejected users' credentials or certificates and the server's policy for this network. No Dashboard setting fixes a rejection."
+  - id: meraki_wpa3_transition
+    kind: api
+    title: "Let WPA2 clients join SSID {ssid_name} on {device}"
+    impact: "Sets wpaEncryptionMode of SSID {ssid} from \"WPA3 only\" to \"WPA3 Transition Mode\": clients with WPA3 keep it, clients without it join with WPA2."
+    params: { network_id: meraki_id, ssid: meraki_id }
+    api: { target: meraki, method: PUT, path: "/networks/{network_id}/wireless/ssids/{ssid}", body: { wpaEncryptionMode: "WPA3 Transition Mode" }, before: { wpaEncryptionMode: "{wpa_mode}" } }
+  - id: meraki_radius_missing
+    kind: api
+    title: "Give SSID {ssid_name} on {device} a RADIUS server"
+    impact: "Add the RADIUS server to radiusServers of SSID {ssid} (host, port and shared secret, under Wireless > Access control), or set authMode to one that needs none if this SSID should not use RADIUS."
+  - id: meraki_channel
+    kind: api
+    title: "Relieve the busy {band} channel of access point {ap_name}"
+    impact: "In the access point's RF profile, narrow the {band} channel width (20 MHz on 2.4 GHz, 20 or 40 MHz on 5 GHz) and let auto channel move it; where the busy part is not Wi-Fi ({non_wifi}%), find the interfering device."
+  - id: meraki_signal
+    kind: api
+    title: "Improve coverage at access point {ap_name}"
+    impact: "Clients reach it weakly: raise minBitrate of the SSID (12 Mbps) so clients move to a nearer access point, or add or move an access point. A power change belongs in the RF profile."
+  - id: meraki_band_steering
+    kind: api
+    title: "Steer dual-band clients of SSID {ssid_name} on {device} to 5 GHz"
+    impact: "Sets bandSelection of SSID {ssid} from \"Dual band operation\" to \"Dual band operation with Band Steering\": clients that can use 5 GHz are steered there, off the crowded 2.4 GHz band."
+    params: { network_id: meraki_id, ssid: meraki_id }
+    api: { target: meraki, method: PUT, path: "/networks/{network_id}/wireless/ssids/{ssid}", body: { bandSelection: "Dual band operation with Band Steering" }, before: { bandSelection: "{band_selection}" } }
+  - id: meraki_fast_roaming
+    kind: api
+    title: "Turn on fast roaming (802.11r) for SSID {ssid_name} on {device}"
+    impact: "Sets dot11r of SSID {ssid} to enabled, adaptive: clients roam between access points without a full re-authentication. Adaptive keeps older clients that do not speak 802.11r joining."
+    params: { network_id: meraki_id, ssid: meraki_id }
+    api: { target: meraki, method: PUT, path: "/networks/{network_id}/wireless/ssids/{ssid}", body: { dot11r: { enabled: true, adaptive: true } }, before: { dot11r: "{dot11r}" } }
+  - id: meraki_port_cable
+    kind: api
+    title: "Replace the cable on switch {switch} port {port}"
+    impact: "Errors and CRC errors on a port are a cable, a patch panel or the far end's port: run a cable test (the assistant's meraki_live_tool, approved) and replace what it finds. No setting fixes a bad cable."
+  - id: meraki_wan
+    kind: api
+    title: "Bring uplink {uplink} of appliance {appliance} back"
+    impact: "The provider's line: check its modem and the provider's status, and that the uplink settings (address, gateway) match what the provider gives. Traffic is on the other uplink where there is one."
+  - id: meraki_vpn
+    kind: api
+    title: "Bring the VPN to {peer} back"
+    impact: "Check that peer {peer} is up and reachable over the internet from the appliance, and for a non-Meraki peer that its address, pre-shared key and IKE settings match on both ends."

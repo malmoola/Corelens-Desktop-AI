@@ -93,6 +93,9 @@ pub enum Named {
     Ntc,
     /// No rows: the checks on it read the text.
     Text,
+    /// One row per line, each line a JSON object: what an API query
+    /// answers with once Corelens has shaped it.
+    Json,
 }
 
 /// One row per line matching `pattern`; its named groups are the fields.
@@ -296,6 +299,13 @@ pub enum Placeholder {
     Vlan,
     Ipv4,
     Priority,
+    /// A Meraki identifier in a Dashboard path: a network id, a serial, an
+    /// SSID number, a port.
+    MerakiId,
+    /// A trunk's allowed VLANs: `all`, or numbers and ranges by commas.
+    VlanList,
+    /// A Meraki DHCP lease time, one of the Dashboard's own values.
+    LeaseTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,7 +315,44 @@ pub enum FixKind {
     Change,
     /// Saving the configuration, its own proposal.
     Save,
+    /// A setting changed through a vendor's API (`api`), proposed for the
+    /// change path that applies such settings; never typed on a device.
+    Api,
 }
+
+/// The API call a fix would make: which API, the method, the path and the
+/// body, with `{placeholders}` from the finding.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiFix {
+    /// `meraki`.
+    pub target: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub body: serde_json::Value,
+    /// Each setting the body changes, with the finding's field that holds
+    /// its value now (`{lease}`), so the proposal can say before and after.
+    /// Said, never sent: its fields are not checked as placeholders are.
+    #[serde(default)]
+    pub before: BTreeMap<String, String>,
+}
+
+/// The Meraki Dashboard queries a Meraki playbook's commands may name, by
+/// command id; Corelens runs each and shapes its answer into rows.
+pub const MERAKI_QUERIES: &[&str] = &[
+    "failures",
+    "ap_dhcp",
+    "channel",
+    "signal",
+    "latency",
+    "dhcp",
+    "ssids",
+    "auth_events",
+    "ports",
+    "uplinks",
+    "vpn",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,6 +368,10 @@ pub struct FixSpec {
     pub impact: String,
     #[serde(default)]
     pub params: BTreeMap<String, Placeholder>,
+    /// For an `api` fix: the call that would apply it. Without one the
+    /// step names the setting and is done by hand.
+    #[serde(default)]
+    pub api: Option<ApiFix>,
 }
 
 fn change_kind() -> FixKind {
@@ -346,6 +397,10 @@ pub struct Playbook {
     /// How this platform's configurations are compared.
     #[serde(default)]
     pub drift: Option<DriftSpec>,
+    /// The API the commands are queries of (`meraki`), for a platform with
+    /// no command line; none for a playbook of commands.
+    #[serde(default)]
+    pub api: Option<String>,
 }
 
 /// The running configuration against the saved one and against the last
@@ -405,7 +460,17 @@ impl Playbook {
                 proto: "6".into(),
             };
             let line = c.line(Some(&sample)).unwrap_or_default();
-            if !corelens_catalog::allowlist::verdict(&line).is_ok() {
+            if let Some(api) = &self.api {
+                if api != "meraki" {
+                    return Err(at(&format!("api {api} is not one this build queries")));
+                }
+                if !MERAKI_QUERIES.contains(&c.id.as_str()) || !c.command.starts_with("GET /") {
+                    return Err(at(&format!(
+                        "{} is not a Meraki query this build runs (a GET it knows by id)",
+                        c.id
+                    )));
+                }
+            } else if !corelens_catalog::allowlist::verdict(&line).is_ok() {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
             }
             crate::investigate::valid_classes(&c.on).map_err(|e| at(&format!("{}: {e}", c.id)))?;
@@ -501,6 +566,39 @@ impl Playbook {
             if f.kind == FixKind::Change && f.commands.is_empty() {
                 return Err(at(&format!("fix {} has no commands", f.id)));
             }
+            if f.kind == FixKind::Api {
+                if self.api.is_none() || !f.commands.is_empty() {
+                    return Err(at(&format!(
+                        "fix {} is an API fix, which only an API playbook has, with no commands",
+                        f.id
+                    )));
+                }
+                if let Some(a) = &f.api {
+                    let path_ok =
+                        a.path.starts_with("/networks/{") || a.path.starts_with("/devices/{");
+                    if a.target != "meraki" || a.method != "PUT" || !path_ok {
+                        return Err(at(&format!(
+                            "fix {}: an API fix is a PUT to a Meraki network or device path",
+                            f.id
+                        )));
+                    }
+                    let mut used = placeholders(&a.path);
+                    json_strings(&a.body, &mut |s| used.extend(placeholders(s)));
+                    for name in used {
+                        if !f.params.contains_key(&name) {
+                            return Err(at(&format!(
+                                "fix {} uses {{{name}}} without declaring it",
+                                f.id
+                            )));
+                        }
+                    }
+                }
+            } else if f.api.is_some() {
+                return Err(at(&format!(
+                    "fix {} has an API call but is not an API fix",
+                    f.id
+                )));
+            }
         }
         Ok(())
     }
@@ -509,6 +607,16 @@ impl Playbook {
 pub fn rule_conditions(rule: &Rule) -> &[Condition] {
     match rule {
         Rule::Each { when } | Rule::None { when } | Rule::Text { when, .. } => when,
+    }
+}
+
+/// Calls `f` with every string inside a JSON value.
+pub fn json_strings(v: &serde_json::Value, f: &mut dyn FnMut(&str)) {
+    match v {
+        serde_json::Value::String(s) => f(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| json_strings(x, f)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| json_strings(x, f)),
+        _ => {}
     }
 }
 

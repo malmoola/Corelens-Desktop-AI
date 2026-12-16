@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::correlate::Ranked;
-use crate::model::{PlanStep, StepStatus};
+use crate::model::{ApiCall, PlanStep, StepStatus};
 use crate::playbook::{FixKind, Placeholder, Playbook};
 
 /// Whether `value` is safe to put into a command as a `class`.
@@ -36,6 +36,55 @@ pub fn safe(class: Placeholder, value: &str) -> bool {
         Placeholder::Priority => value
             .parse::<u32>()
             .is_ok_and(|p| p <= 61440 && p % 4096 == 0),
+        Placeholder::MerakiId => {
+            !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && value != "."
+                && value != ".."
+        }
+        Placeholder::VlanList => {
+            value == "all"
+                || (!value.is_empty()
+                    && value.len() <= 256
+                    && value.split(',').all(|part| {
+                        let vlan = |v: &str| {
+                            v.parse::<u16>().is_ok_and(|v| (1..=4094).contains(&v))
+                                && !v.starts_with('0')
+                        };
+                        match part.split_once('-') {
+                            Some((a, b)) => vlan(a) && vlan(b),
+                            None => vlan(part),
+                        }
+                    }))
+        }
+        Placeholder::LeaseTime => matches!(
+            value,
+            "30 minutes" | "1 hour" | "4 hours" | "12 hours" | "1 day" | "1 week"
+        ),
+    }
+}
+
+const API_ROLLBACK: &str = "The setting's value before the change is in the finding's evidence; putting it back is the same call with that value.";
+
+/// A JSON body with each string's `{placeholders}` filled.
+fn fill_json(
+    v: &serde_json::Value,
+    device: &str,
+    values: &BTreeMap<String, String>,
+) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => Value::String(crate::rules::fill(s, device, values)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| fill_json(x, device, values)).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), fill_json(x, device, values)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -65,6 +114,8 @@ pub fn build<'a>(
             status: StepStatus::Ready,
             note: String::new(),
             proposal_id: None,
+            target: None,
+            api: None,
         };
         let Some(pb) = playbook_of(&device) else {
             step.title = format!("Fix by hand on {device}");
@@ -100,6 +151,39 @@ pub fn build<'a>(
             step.status = StepStatus::Manual;
             step.note = format!("What the device said for {} is not a value Corelens will put into a command, so none is written; fix it by hand.", unsafe_.join(", "));
             steps.push(step);
+            continue;
+        }
+        if step.kind == FixKind::Api {
+            match &fix.api {
+                Some(a) => {
+                    step.target = Some(a.target.clone());
+                    step.api = Some(ApiCall {
+                        method: a.method.clone(),
+                        path: crate::rules::fill(&a.path, &device, &values),
+                        body: fill_json(&a.body, &device, &values),
+                        before: a
+                            .before
+                            .iter()
+                            .map(|(k, v)| {
+                                (k.clone(), crate::rules::fill(v, &device, &r.anchor.fields))
+                            })
+                            .collect(),
+                    });
+                    step.rollback = API_ROLLBACK.into();
+                }
+                None => {
+                    // The setting is named in the title and the impact, but
+                    // its new value is not one Corelens can know.
+                    step.status = StepStatus::Manual;
+                    step.note = step.impact.clone();
+                }
+            }
+            let same = steps.iter().any(|s| {
+                s.kind == step.kind && s.api == step.api && s.title == step.title
+            });
+            if !same {
+                steps.push(step);
+            }
             continue;
         }
         step.commands = fix

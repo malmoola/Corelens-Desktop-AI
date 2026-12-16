@@ -61,6 +61,10 @@ const PLAYBOOKS: &[(&str, &str)] = &[
         "cisco_asa",
         include_str!("../../../resources/diagnose/cisco_asa.yaml"),
     ),
+    (
+        "meraki",
+        include_str!("../../../resources/diagnose/meraki.yaml"),
+    ),
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");

@@ -500,6 +500,14 @@ fn main() {
                     use tauri::Emitter;
                     let _ = discoveries_window.emit(mcp::discovery::EVENT, list);
                 });
+            // So do the Meraki live-tool runs it asked for.
+            let meraki_live_window = app.handle().clone();
+            app.state::<mcp::changes::ChangeHub>()
+                .meraki_live
+                .report_to(move |list| {
+                    use tauri::Emitter;
+                    let _ = meraki_live_window.emit(mcp::meraki_tools::EVENT, list);
+                });
             mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
             register_snmp_uptime(app.handle().clone());
@@ -637,6 +645,8 @@ fn main() {
             mcp::changes::change_export,
             mcp::changes::record::change_record_export,
             diagnose::diagnose_start,
+            diagnose::meraki::diagnose_meraki_start,
+            diagnose::meraki::diagnose_meraki_proposal,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,
             mcp::investigation_list,
@@ -761,6 +771,8 @@ fn main() {
             connected::connected_device_note_set,
             mcp::discovery::discovery_proposals,
             mcp::discovery::discovery_decide,
+            mcp::meraki_tools::meraki_live_proposals,
+            mcp::meraki_tools::meraki_live_decide,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

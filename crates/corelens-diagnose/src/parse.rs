@@ -87,6 +87,16 @@ pub fn rows(
             .ok_or("the parser templates are not available")?
             .parse(platform, command, &output),
         Parser::Named(Named::Text) => Ok(Vec::new()),
+        Parser::Named(Named::Json) => output
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| match serde_json::from_str::<Value>(l) {
+                Ok(Value::Object(m)) => Ok(m),
+                Ok(_) => Err("a line is not a JSON object".to_string()),
+                Err(e) => Err(e.to_string()),
+            })
+            .collect(),
         Parser::Lines {
             lines: LinesSpec { pattern, after },
         } => {
