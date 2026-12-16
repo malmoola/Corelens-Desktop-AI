@@ -1,0 +1,1162 @@
+//! The managers Corelens reads from beside the devices themselves: an FMC
+//! on premises, a cloud-delivered FMC, and Cisco ISE.
+//!
+//! **The connections are the application's**, not a project's: one FMC or
+//! ISE serves many customers' projects, so each is kept once, on the
+//! application's Settings page. The login or API token is sealed under the
+//! vault's key in its own table and opened only while the vault is
+//! unlocked; the page never receives it. Each connection keeps the
+//! certificate fingerprint it was first shown (and, for ISE, the ERS
+//! port's), and a different certificate later stops the login being sent.
+//!
+//! Every read is a GET. The assistant's tools here go through the same
+//! gate, redaction, audit record and ledger as every other tool; Diagnose
+//! adds what the managers say to a run as devices of their own
+//! ([`diagnose_inputs`]).
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use corelens_collect::api::fmc_troubleshoot::{self as fmct, Fmc, Flow, Objects};
+use corelens_collect::api::{ApiError, PinPolicy};
+use corelens_diagnose::model::{DeviceInput, Output};
+use corelens_discover::vault::{self, SealedSecret};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::State;
+use zeroize::Zeroizing;
+
+use crate::commands::AppState;
+use crate::mcp::{Host, Raw};
+use crate::vault_commands::db_err;
+
+type CmdResult<T> = Result<T, String>;
+
+/// The kinds of connection.
+pub const KINDS: [&str; 3] = ["fmc", "cdfmc", "ise"];
+
+/// The assistant's tools that read a manager.
+pub const TOOLS: &[&str] = &[
+    "fmc_device_health",
+    "fmc_interfaces",
+    "fmc_deployment_state",
+    "fmc_access_rules",
+    "fmc_nat",
+    "fmc_routes",
+    "fmc_vpn_status",
+    "fmc_ha_state",
+    "ise_auth_failures",
+    "ise_sessions",
+];
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The table. Idempotent; made where it is first used.
+fn table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS manager_connections (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL,
+            host TEXT NOT NULL,
+            username TEXT NOT NULL,
+            nonce BLOB NOT NULL,
+            cipher BLOB NOT NULL,
+            pin TEXT,
+            pin_ers TEXT,
+            saved_ms INTEGER NOT NULL
+        );",
+    )
+}
+
+/// A connection as the page sees it: never its secret.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionSummary {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub host: String,
+    pub username: String,
+    /// Whether a certificate has been seen and is now required.
+    pub pinned: bool,
+}
+
+struct Row {
+    id: String,
+    kind: String,
+    label: String,
+    host: String,
+    username: String,
+    nonce: Vec<u8>,
+    cipher: Vec<u8>,
+    pin: Option<String>,
+    pin_ers: Option<String>,
+}
+
+fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
+    table(conn)?;
+    let mut st = conn.prepare(
+        "SELECT id, kind, label, host, username, nonce, cipher, pin, pin_ers
+         FROM manager_connections ORDER BY kind, label",
+    )?;
+    let out = st
+        .query_map([], |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                label: r.get(2)?,
+                host: r.get(3)?,
+                username: r.get(4)?,
+                nonce: r.get(5)?,
+                cipher: r.get(6)?,
+                pin: r.get(7)?,
+                pin_ers: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(out)
+}
+
+/// Every connection's secret, for the redaction of what a tool returns.
+pub(crate) fn secrets(conn: &Connection, key: &vault::VaultKey) -> Vec<String> {
+    rows(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            vault::open(
+                key,
+                &SealedSecret {
+                    nonce: r.nonce,
+                    ciphertext: r.cipher,
+                },
+            )
+            .ok()
+        })
+        .collect()
+}
+
+/// Removes every connection, as the vault they were sealed under goes.
+pub(crate) fn discard(conn: &Connection) -> rusqlite::Result<usize> {
+    table(conn)?;
+    conn.execute("DELETE FROM manager_connections", [])
+}
+
+/// The host a connection of `kind` may be saved with, as it is kept.
+fn checked_host(kind: &str, host: &str) -> CmdResult<String> {
+    let h = host
+        .trim()
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    match kind {
+        "cdfmc" => fmct::cdfmc_host(&h).map(str::to_string).ok_or_else(|| {
+            let known: Vec<&str> = fmct::CDFMC_HOSTS.iter().map(|(_, h)| *h).collect();
+            format!(
+                "A cloud-delivered FMC is reached at one of Cisco's regional API hosts: {}.",
+                known.join(", ")
+            )
+        }),
+        "fmc" | "ise" if corelens_ise::host_ok(&h) && !h.contains('/') => Ok(h),
+        "fmc" | "ise" => Err("That is not an address or a host name (with an optional :port).".into()),
+        _ => Err(format!("{kind} is not a kind of connection Corelens has.")),
+    }
+}
+
+/// The application's FMC and ISE connections.
+#[tauri::command(async)]
+pub fn manager_connections(state: State<'_, AppState>) -> CmdResult<Vec<ConnectionSummary>> {
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(rows(&conn)
+        .map_err(db_err)?
+        .into_iter()
+        .map(|r| ConnectionSummary {
+            id: r.id,
+            kind: r.kind,
+            label: r.label,
+            host: r.host,
+            username: r.username,
+            pinned: r.pin.is_some(),
+        })
+        .collect())
+}
+
+/// Saves a connection, its secret sealed under the vault's key. A changed
+/// connection given no secret keeps the one it had; a changed host
+/// forgets the certificate seen for the old one.
+#[tauri::command(async)]
+pub fn manager_connection_save(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    kind: String,
+    label: String,
+    host: String,
+    username: String,
+    secret: Option<String>,
+) -> CmdResult<String> {
+    if !KINDS.contains(&kind.as_str()) {
+        return Err(format!("{kind} is not a kind of connection Corelens has."));
+    }
+    let host = checked_host(&kind, &host)?;
+    let label = label.trim().chars().take(80).collect::<String>();
+    if label.is_empty() {
+        return Err("Give the connection a name.".into());
+    }
+    let username = if kind == "cdfmc" {
+        String::new()
+    } else {
+        let u = username.trim().to_string();
+        if u.is_empty() || u.len() > 128 {
+            return Err("Give the user name the connection signs in with.".into());
+        }
+        u
+    };
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let conn = state.db.lock().map_err(db_err)?;
+    table(&conn).map_err(db_err)?;
+    let was: Option<(String, String)> = match &id {
+        Some(i) => conn
+            .query_row(
+                "SELECT host, kind FROM manager_connections WHERE id = ?1",
+                params![i],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?,
+        None => None,
+    };
+    let id = match (&id, &was) {
+        (Some(i), Some(_)) => i.clone(),
+        _ => uuid::Uuid::new_v4().to_string(),
+    };
+    let secret = secret.filter(|s| !s.is_empty());
+    match (secret, &was) {
+        (Some(s), _) => {
+            if s.chars().any(|c| c.is_control()) || s.len() > 4096 {
+                return Err("The password or token is not one line.".into());
+            }
+            let sealed = vault::seal(key, &s).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8)
+                 ON CONFLICT(id) DO UPDATE SET kind = ?2, label = ?3, host = ?4, username = ?5, nonce = ?6, cipher = ?7, saved_ms = ?8",
+                params![id, kind, label, host, username, sealed.nonce, sealed.ciphertext, now_ms()],
+            )
+            .map_err(db_err)?;
+        }
+        (None, Some(_)) => {
+            conn.execute(
+                "UPDATE manager_connections SET kind = ?2, label = ?3, host = ?4, username = ?5, saved_ms = ?6 WHERE id = ?1",
+                params![id, kind, label, host, username, now_ms()],
+            )
+            .map_err(db_err)?;
+        }
+        (None, None) => return Err("Give the password or API token.".into()),
+    }
+    if let Some((old_host, old_kind)) = was {
+        if old_host != host || old_kind != kind {
+            conn.execute(
+                "UPDATE manager_connections SET pin = NULL, pin_ers = NULL WHERE id = ?1",
+                params![id],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    Ok(id)
+}
+
+#[tauri::command(async)]
+pub fn manager_connection_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    table(&conn).map_err(db_err)?;
+    conn.execute("DELETE FROM manager_connections WHERE id = ?1", params![id])
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Forgets the certificates a connection was shown, after the person has
+/// checked that a new one is genuine: the next connection records it.
+#[tauri::command(async)]
+pub fn manager_connection_forget_pin(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    table(&conn).map_err(db_err)?;
+    conn.execute(
+        "UPDATE manager_connections SET pin = NULL, pin_ers = NULL WHERE id = ?1",
+        params![id],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+// ------------------------------------------------------------ opening
+
+/// A connection with its secret, for the length of one read.
+pub struct Opened {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub host: String,
+    pub username: String,
+    secret: Zeroizing<String>,
+    pin: Option<String>,
+    pin_ers: Option<String>,
+}
+
+/// The connection of one of `kinds` named `name` (its name or host), or
+/// the only one there is.
+pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Opened, String> {
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let key = guard
+        .as_ref()
+        .ok_or("The vault in Corelens is locked, so no FMC or ISE login can be used. The engineer unlocks it in the Corelens window.")?;
+    let all: Vec<Row> = {
+        let conn = state.db.lock().map_err(db_err)?;
+        rows(&conn).map_err(db_err)?
+    }
+    .into_iter()
+    .filter(|r| kinds.contains(&r.kind.as_str()))
+    .collect();
+    let what = if kinds.contains(&"ise") { "ISE" } else { "FMC" };
+    let saved = all.iter().map(|r| format!("{} ({})", r.label, r.host)).collect::<Vec<_>>().join(", ");
+    let names = || saved.clone();
+    let chosen = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => all
+            .into_iter()
+            .find(|r| r.label.eq_ignore_ascii_case(n) || r.host.eq_ignore_ascii_case(n) || r.id == n),
+        None if all.len() == 1 => all.into_iter().next(),
+        None if all.is_empty() => None,
+        None => {
+            return Err(format!(
+                "More than one {what} connection is saved: name one of {}.",
+                names()
+            ))
+        }
+    };
+    let Some(r) = chosen else {
+        return Err(format!(
+            "No such {what} connection is saved. The engineer adds one in Settings > FMC and ISE on the start screen.{}",
+            if names().is_empty() { String::new() } else { format!(" Saved: {}.", names()) }
+        ));
+    };
+    let secret = vault::open(
+        key,
+        &SealedSecret {
+            nonce: r.nonce.clone(),
+            ciphertext: r.cipher.clone(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    crate::applog::remember_secret(&secret);
+    Ok(Opened {
+        id: r.id,
+        kind: r.kind,
+        label: r.label,
+        host: r.host,
+        username: r.username,
+        secret: Zeroizing::new(secret),
+        pin: r.pin,
+        pin_ers: r.pin_ers,
+    })
+}
+
+fn remember_pin(state: &AppState, id: &str, column: &str, fingerprint: &str) {
+    let column = if column == "pin_ers" { "pin_ers" } else { "pin" };
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            &format!("UPDATE manager_connections SET {column} = ?2 WHERE id = ?1 AND {column} IS NULL"),
+            params![id, fingerprint],
+        );
+    }
+}
+
+fn api_error(label: &str, e: ApiError) -> String {
+    match e {
+        ApiError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent. If the change is expected, the engineer forgets the old certificate in Settings > FMC and ISE."),
+        ApiError::Auth(why) => format!("{label} refused the login or token ({why})."),
+        other => format!("{label}: {other}"),
+    }
+}
+
+/// Signs in to the FMC connection named (or the only one).
+pub async fn sign_in_fmc(state: &AppState, name: Option<&str>) -> Result<(Fmc, Opened), String> {
+    let c = open(state, &["fmc", "cdfmc"], name)?;
+    let policy = c
+        .pin
+        .clone()
+        .map(PinPolicy::Pinned)
+        .unwrap_or(PinPolicy::TrustOnFirstUse);
+    let signed = if c.kind == "cdfmc" {
+        Fmc::cloud(&c.host, &c.secret, policy).await
+    } else {
+        Fmc::on_prem(&c.host, &c.username, &c.secret, policy).await
+    };
+    let fmc = signed.map_err(|e| api_error(&c.label, e))?;
+    if c.pin.is_none() {
+        if let Some(fp) = fmc.seen() {
+            remember_pin(state, &c.id, "pin", &fp);
+        }
+    }
+    Ok((fmc, c))
+}
+
+fn ise_pin(p: &Option<String>) -> corelens_ise::Pin {
+    p.clone().map(corelens_ise::Pin::Known).unwrap_or(corelens_ise::Pin::FirstUse)
+}
+
+/// The ISE connection named (or the only one), at its own port, and the
+/// same node at the ERS port.
+fn ise_clients(state: &AppState, name: Option<&str>) -> Result<(corelens_ise::Ise, corelens_ise::Ise, Opened), String> {
+    let c = open(state, &["ise"], name)?;
+    let (host, port) = match c.host.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse::<u16>().ok()),
+        _ => (c.host.clone(), None),
+    };
+    let mnt = corelens_ise::Ise::new(&host, port, &c.username, &c.secret, ise_pin(&c.pin)).map_err(|e| e.to_string())?;
+    let ers = corelens_ise::Ise::new(&host, Some(corelens_ise::ERS_PORT), &c.username, &c.secret, ise_pin(&c.pin_ers))
+        .map_err(|e| e.to_string())?;
+    Ok((mnt, ers, c))
+}
+
+fn keep_ise_pins(state: &AppState, c: &Opened, mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise) {
+    if c.pin.is_none() {
+        if let Some(fp) = mnt.seen() {
+            remember_pin(state, &c.id, "pin", &fp);
+        }
+    }
+    if c.pin_ers.is_none() {
+        if let Some(fp) = ers.seen() {
+            remember_pin(state, &c.id, "pin_ers", &fp);
+        }
+    }
+}
+
+fn ise_error(label: &str, e: corelens_ise::IseError) -> String {
+    match e {
+        corelens_ise::IseError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent. If the change is expected, the engineer forgets the old certificate in Settings > FMC and ISE."),
+        other => format!("{label}: {other}"),
+    }
+}
+
+// --------------------------------------------------------------- tools
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FmcArgs {
+    fmc: Option<String>,
+    ftd: Option<String>,
+    source: Option<String>,
+    destination: Option<String>,
+    port: Option<u16>,
+    protocol: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IseArgs {
+    ise: Option<String>,
+    mac: Option<String>,
+    user: Option<String>,
+    hours: Option<u32>,
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// One line per row: `column value` pairs, empty ones left out.
+fn lines(rows: &[Value], cols: &[&str]) -> String {
+    rows.iter()
+        .map(|r| {
+            cols.iter()
+                .filter_map(|c| {
+                    let v = text(r, c);
+                    (!v.is_empty()).then(|| format!("{c}={v}"))
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn device_of(fmc: &Fmc, want: Option<&str>) -> Result<(String, String, Vec<Value>), String> {
+    let devices = fmc.devices().await.map_err(|e| api_error(fmc.host(), e))?;
+    let Some(want) = want.map(str::trim).filter(|w| !w.is_empty()) else {
+        return Err("Name the FTD (ftd), as fmc_device_health lists it.".into());
+    };
+    let found = devices.iter().find(|d| {
+        ["name", "host"].iter().any(|k| text(d, k).eq_ignore_ascii_case(want))
+    });
+    match found {
+        Some(d) => Ok((text(d, "id"), text(d, "name"), devices.clone())),
+        None => Err(format!(
+            "The FMC manages no device named {want}. It manages: {}.",
+            devices.iter().map(|d| text(d, "name")).take(40).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+fn ipv4(v: Option<&str>) -> Option<Ipv4Addr> {
+    v.and_then(|s| s.trim().parse().ok())
+}
+
+fn flow_of(a: &FmcArgs) -> Option<Flow> {
+    let (src, dst) = (ipv4(a.source.as_deref()), ipv4(a.destination.as_deref()));
+    if src.is_none() && dst.is_none() {
+        return None;
+    }
+    Some(Flow {
+        src: src.unwrap_or(Ipv4Addr::UNSPECIFIED),
+        dst: dst.unwrap_or(Ipv4Addr::UNSPECIFIED),
+        proto: a.protocol.clone().unwrap_or_else(|| "tcp".into()).to_ascii_lowercase(),
+        port: a.port,
+    })
+}
+
+/// Marks the first rule that takes the flow, and every one before an
+/// earlier rule that may.
+fn mark_decider(rows: &mut [Value]) {
+    let mut unsure = false;
+    for r in rows.iter_mut() {
+        match r.get("path_match").and_then(Value::as_str) {
+            Some("yes") => {
+                r["decides"] = Value::String(if unsure { "maybe" } else { "yes" }.into());
+                break;
+            }
+            Some("unknown") => unsure = true,
+            _ => {}
+        }
+    }
+}
+
+/// One of the manager tools, by name.
+pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value) -> Raw {
+    let state = host.state;
+    let raw = |result: Result<String, String>, device: String, address: String, command: &str| Raw {
+        result,
+        device,
+        address,
+        command: command.into(),
+    };
+    if name.starts_with("ise_") {
+        let a: IseArgs = match crate::mcp::tools::args(name, arguments) {
+            Ok(a) => a,
+            Err(e) => return raw(Err(e), String::new(), String::new(), name),
+        };
+        // An endpoint's MAC address and its user's name are personal
+        // identifiers: the same setting that opens connected devices to
+        // the AI opens these.
+        let refused = state.db.lock().ok().and_then(|c| crate::connected::ai_refused(&c));
+        if let Some(why) = refused {
+            return raw(Err(why), String::new(), String::new(), name);
+        }
+        let (mnt, ers, c) = match ise_clients(state, a.ise.as_deref()) {
+            Ok(x) => x,
+            Err(e) => return raw(Err(e), String::new(), String::new(), name),
+        };
+        let result = match name {
+            "ise_auth_failures" => ise_failures(&mnt, &ers, &c, &a).await,
+            _ => ise_sessions(&mnt, &c, &a).await,
+        };
+        keep_ise_pins(state, &c, &mnt, &ers);
+        return raw(result, c.label.clone(), c.host.clone(), name);
+    }
+    let a: FmcArgs = match crate::mcp::tools::args(name, arguments) {
+        Ok(a) => a,
+        Err(e) => return raw(Err(e), String::new(), String::new(), name),
+    };
+    let (fmc, c) = match sign_in_fmc(state, a.fmc.as_deref()).await {
+        Ok(x) => x,
+        Err(e) => return raw(Err(e), String::new(), String::new(), name),
+    };
+    let head = format!("{} {} ({}), read live:\n", if c.kind == "cdfmc" { "Cloud-delivered FMC" } else { "FMC" }, c.label, c.host);
+    let result = fmc_tool(&fmc, name, &a).await.map(|t| format!("{head}{t}"));
+    raw(result, a.ftd.clone().unwrap_or_else(|| c.label.clone()), c.host.clone(), name)
+}
+
+async fn fmc_tool(fmc: &Fmc, name: &str, a: &FmcArgs) -> Result<String, String> {
+    let e = |x: ApiError| api_error(fmc.host(), x);
+    match name {
+        "fmc_device_health" => {
+            let devices = fmc.devices().await.map_err(e)?;
+            let mut devices: Vec<Value> = match a.ftd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                Some(w) => devices.into_iter().filter(|d| text(d, "name").eq_ignore_ascii_case(w) || text(d, "host").eq_ignore_ascii_case(w)).collect(),
+                None => devices,
+            };
+            devices.truncate(200);
+            let names: BTreeMap<String, String> = devices.iter().map(|d| (text(d, "id"), text(d, "name"))).collect();
+            let alerts: Vec<Value> = fmc
+                .alerts(None)
+                .await
+                .map_err(e)?
+                .into_iter()
+                .filter(|al| !matches!(text(al, "status").as_str(), "GREEN" | "RECOVERED" | "DISABLED"))
+                .filter(|al| a.ftd.is_none() || names.contains_key(&text(al, "device_id")))
+                .map(|mut al| {
+                    let n = names.get(&text(&al, "device_id")).cloned().unwrap_or_else(|| "the FMC".into());
+                    al["device"] = Value::String(n);
+                    al
+                })
+                .take(100)
+                .collect();
+            Ok(format!(
+                "Devices ({}):\n{}\n\nHealth alerts not green ({}):\n{}",
+                devices.len(),
+                lines(&devices, &["name", "host", "model", "version", "health", "deploy", "mode"]),
+                alerts.len(),
+                if alerts.is_empty() { "none".into() } else { lines(&alerts, &["device", "module", "status", "name", "description", "at"]) }
+            ))
+        }
+        "fmc_interfaces" => {
+            let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
+            let rows = fmc.interfaces(&id).await.map_err(e)?;
+            let alerts: Vec<Value> = fmc
+                .alerts(Some(&id))
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|al| text(al, "module").to_ascii_lowercase().contains("interface"))
+                .collect();
+            Ok(format!(
+                "{dev}: {} interfaces as configured (the FMC's configuration does not hold link state or counters; interface health alerts below do):\n{}\n\nInterface health alerts:\n{}",
+                rows.len(),
+                lines(&rows, &["name", "kind", "ifname", "enabled", "zone", "ip", "mode", "vlan", "members", "mtu", "description"]),
+                if alerts.is_empty() { "none".into() } else { lines(&alerts, &["status", "name", "description", "at"]) }
+            ))
+        }
+        "fmc_deployment_state" => {
+            let rows = fmc.deployable().await.map_err(e)?;
+            let audit = fmc.audit(15).await.unwrap_or_default();
+            Ok(format!(
+                "Devices with changes not deployed ({}):\n{}\n\nNewest audit records (who is left out):\n{}",
+                rows.len(),
+                if rows.is_empty() { "none: every device runs what the FMC has".into() } else { lines(&rows, &["device", "up_to_date", "pending", "interruption", "can_deploy", "message"]) },
+                if audit.is_empty() { "none read".into() } else { lines(&audit, &["time", "subsystem", "message", "source"]) }
+            ))
+        }
+        "fmc_access_rules" => {
+            let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
+            let objects = fmc.objects().await.map_err(e)?;
+            let flow = flow_of(a);
+            let Some((_, policy, mut rows)) = fmc.access_rules(&id, &objects, flow.as_ref()).await.map_err(e)? else {
+                return Ok(format!("{dev} has no access policy assigned in the FMC."));
+            };
+            mark_decider(&mut rows);
+            let wanted = |r: &Value| -> bool {
+                if flow.is_some() {
+                    return text(r, "path_match") != "no";
+                }
+                let has = |field: &str, want: &Option<String>| match want {
+                    Some(w) => text(r, field).to_ascii_lowercase().contains(&w.trim().to_ascii_lowercase()) || text(r, field).is_empty(),
+                    None => true,
+                };
+                has("sources", &a.source)
+                    && has("destinations", &a.destination)
+                    && a.port.map(|p| text(r, "ports").contains(&p.to_string()) || text(r, "ports").is_empty()).unwrap_or(true)
+            };
+            let shown: Vec<Value> = rows.iter().filter(|r| wanted(r)).take(300).cloned().collect();
+            Ok(format!(
+                "{dev}, access policy {policy}: {} rules, {} shown{}. hits is this device's hit count; decides=yes marks the first rule that takes the flow.\n{}",
+                rows.len(),
+                shown.len(),
+                if flow.is_some() { " (those that may take the flow, in order)" } else { "" },
+                lines(&shown, &["index", "name", "action", "enabled", "src_zones", "dst_zones", "sources", "destinations", "ports", "source_ports", "hits", "last_hit", "path_match", "decides"])
+            ))
+        }
+        "fmc_nat" => {
+            let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
+            let objects = fmc.objects().await.map_err(e)?;
+            let flow = flow_of(a);
+            let Some((_, policy, rows)) = fmc.nat(&id, &objects, flow.as_ref()).await.map_err(e)? else {
+                return Ok(format!("{dev} has no NAT policy assigned in the FMC."));
+            };
+            let shown: Vec<Value> = rows
+                .iter()
+                .filter(|r| flow.is_none() || text(r, "path_match") != "no")
+                .take(300)
+                .cloned()
+                .collect();
+            Ok(format!(
+                "{dev}, NAT policy {policy}: {} rules, {} shown.\n{}",
+                rows.len(),
+                shown.len(),
+                lines(&shown, &["kind", "section", "nat_type", "enabled", "src_if", "dst_if", "orig_src", "orig_dst", "trans_src", "trans_dst", "orig_port", "trans_port", "path_match"])
+            ))
+        }
+        "fmc_routes" => {
+            let (id, dev, _) = device_of(fmc, a.ftd.as_deref()).await?;
+            let objects = fmc.objects().await.map_err(e)?;
+            let flow = ipv4(a.destination.as_deref()).map(|dst| Flow { src: Ipv4Addr::UNSPECIFIED, dst, proto: "tcp".into(), port: None });
+            let rows = fmc.static_routes(&id, &objects, flow.as_ref()).await.map_err(e)?;
+            Ok(format!(
+                "{dev}: {} IPv4 static routes (routes learnt by OSPF or BGP are not in the FMC's configuration).\n{}",
+                rows.len(),
+                lines(&rows, &["interface", "networks", "gateway", "metric", "tunneled", "covers_dst"])
+            ))
+        }
+        "fmc_vpn_status" => {
+            let rows = fmc.vpn().await.map_err(e)?;
+            Ok(format!(
+                "Site-to-site VPN tunnels ({}):\n{}",
+                rows.len(),
+                lines(&rows, &["topology", "topology_type", "route_based", "ike_v1", "ike_v2", "peer_a", "peer_a_ip", "peer_b", "peer_b_ip", "state", "message", "last_change"])
+            ))
+        }
+        "fmc_ha_state" => {
+            let rows = fmc.ha_pairs().await.map_err(e)?;
+            Ok(format!(
+                "FTD HA pairs ({}):\n{}",
+                rows.len(),
+                if rows.is_empty() { "none".into() } else { lines(&rows, &["name", "primary", "primary_status", "secondary", "secondary_status"]) }
+            ))
+        }
+        other => Err(format!("{other} is not a tool this version of Corelens has.")),
+    }
+}
+
+async fn macs_for(mnt: &corelens_ise::Ise, a: &IseArgs) -> Result<Vec<String>, corelens_ise::IseError> {
+    if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty()) {
+        return Ok(vec![m.trim().to_string()]);
+    }
+    if let Some(u) = a.user.as_deref().filter(|u| !u.trim().is_empty()) {
+        let mut macs: Vec<String> = mnt
+            .sessions_by_user(u)
+            .await?
+            .into_iter()
+            .map(|s| s.mac)
+            .filter(|m| corelens_ise::mac_colons(m).is_some())
+            .collect();
+        macs.sort();
+        macs.dedup();
+        macs.truncate(10);
+        return Ok(macs);
+    }
+    Err(corelens_ise::IseError::Input("Give a MAC address or a user name.".into()))
+}
+
+async fn ise_failures(mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Result<String, String> {
+    let macs = macs_for(mnt, a).await.map_err(|e| ise_error(&c.label, e))?;
+    if macs.is_empty() {
+        return Ok("ISE has no session for that user name, so no MAC address to ask about. Ask again with the endpoint's MAC address.".into());
+    }
+    let seconds = a.hours.unwrap_or(24).clamp(1, 120) * 3600;
+    let mut out = Vec::new();
+    for mac in &macs {
+        let records = mnt.auth_status(mac, seconds, 25).await.map_err(|e| ise_error(&c.label, e))?;
+        let failed: Vec<&corelens_ise::AuthRecord> = records.iter().filter(|r| !r.passed).collect();
+        let endpoint = match ers.endpoint(mac).await {
+            Ok(Some(ep)) => format!("ISE knows the endpoint (identity group {}{}).", if ep.group.is_empty() { "not read" } else { &ep.group }, if ep.static_group { ", assigned by hand" } else { "" }),
+            Ok(None) => "ISE has no endpoint record for it.".into(),
+            Err(e) => format!("The endpoint record could not be read over ERS ({e})."),
+        };
+        out.push(format!(
+            "{mac}: {} authentications in the last {} hours, {} refused. {endpoint}",
+            records.len(),
+            seconds / 3600,
+            failed.len()
+        ));
+        for r in failed.iter().take(10) {
+            out.push(format!(
+                "  {} | user={} | reason={} | authentication rule={} | authorization rule={} | profile={} | method={} {} | network device={} ({}) | what to change: {}",
+                r.at, r.user, r.failure_reason, r.authentication_rule, r.authorization_rule, r.profile, r.method, r.protocol, r.network_device, r.nas_ip, r.hint
+            ));
+        }
+        if let Some(ok) = records.iter().find(|r| r.passed) {
+            out.push(format!("  newest accepted: {} | authorization rule={} | profile={}", ok.at, ok.authorization_rule, ok.profile));
+        }
+    }
+    if let Ok(sets) = mnt.policy_sets().await {
+        if !sets.is_empty() {
+            out.push(format!("Network access policy sets: {}.", sets.join(", ")));
+        }
+    }
+    Ok(format!("ISE {} ({}), read live:\n{}", c.label, c.host, out.join("\n")))
+}
+
+async fn ise_sessions(mnt: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Result<String, String> {
+    let e = |x| ise_error(&c.label, x);
+    let (sessions, by_identity) = if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty()) {
+        (mnt.sessions_by_mac(m).await.map_err(e)?, true)
+    } else if let Some(u) = a.user.as_deref().filter(|u| !u.trim().is_empty()) {
+        (mnt.sessions_by_user(u).await.map_err(e)?, true)
+    } else {
+        (mnt.active_sessions().await.map_err(e)?, false)
+    };
+    let total = sessions.len();
+    let shown: Vec<String> = sessions
+        .iter()
+        .take(300)
+        .map(|s| {
+            // The whole list goes without user names, as the
+            // connected-devices workbook does; a session asked for by
+            // its MAC or user shows its own.
+            let user = if by_identity { s.user.as_str() } else { "" };
+            [("user", user), ("mac", s.mac.as_str()), ("ip", s.ip.as_str()), ("network device", s.nas_ip.as_str()), ("server", s.server.as_str()), ("profile", s.profile.as_str()), ("posture", s.posture.as_str())]
+                .iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .collect();
+    Ok(format!(
+        "ISE {} ({}), read live: {total} sessions{}.\n{}",
+        c.label,
+        c.host,
+        if by_identity { "" } else { ", user names left out" },
+        shown.join("\n")
+    ))
+}
+
+// ------------------------------------------------------------ Diagnose
+
+/// Each Diagnose command's fields, in the order its playbook's pattern
+/// reads them (`resources/diagnose/cisco_fmc.yaml`, `cisco_ise.yaml`).
+const FIELDS: &[(&str, &str, &[&str])] = &[
+    ("fmc", "devices", &["manager", "domain", "device_id", "ftd", "health", "model", "version", "deploy"]),
+    ("fmc", "alerts", &["manager", "domain", "device_id", "ftd", "module", "status", "name", "description"]),
+    ("fmc", "interfaces", &["manager", "domain", "device_id", "ftd", "iface_id", "kind", "path_seg", "port", "ifname", "enabled", "zone", "ip"]),
+    ("fmc", "deploy", &["manager", "domain", "device_id", "ftd", "up_to_date", "can_deploy", "version", "interruption", "pending"]),
+    ("fmc", "ha", &["manager", "domain", "pair_id", "pair", "primary", "secondary", "primary_status", "secondary_status"]),
+    ("fmc", "vpn", &["manager", "domain", "topology_id", "topology", "peer_a", "peer_b", "state", "message", "ike_v1", "ike_v2", "route_based"]),
+    ("fmc", "rules", &["manager", "domain", "device_id", "ftd", "policy_id", "policy", "rule_id", "index", "rule", "action", "enabled", "hits", "path_match", "decides", "src", "dst", "port"]),
+    ("fmc", "nat", &["manager", "domain", "device_id", "ftd", "policy_id", "rule_id", "kind", "sub", "nat_type", "enabled", "orig_src", "orig_dst", "trans_src", "trans_dst", "path_match"]),
+    ("fmc", "nat_path", &["manager", "domain", "device_id", "ftd", "policy_id", "src", "dst", "covered", "rules"]),
+    ("fmc", "route_path", &["manager", "domain", "device_id", "ftd", "dst", "covered", "routes"]),
+    ("ise", "auth", &["mac", "user", "passed", "reason", "category", "authz_rule", "authn_rule", "profile", "network_device", "at", "hint"]),
+    ("ise", "endpoint", &["mac", "known", "group"]),
+];
+
+fn clean(v: &str) -> String {
+    v.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// Rows as the lines a playbook's pattern reads.
+fn as_lines(command: &str, rows: &[Value]) -> String {
+    let Some((_, _, fields)) = FIELDS.iter().find(|(_, c, _)| *c == command) else {
+        return String::new();
+    };
+    rows.iter()
+        .map(|r| {
+            let mut line = command.to_string();
+            for f in *fields {
+                line.push('\t');
+                line.push_str(f);
+                line.push('=');
+                line.push_str(&clean(&text(r, f)));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn output(command: &str, label: &str, got: Result<Vec<Value>, String>) -> Output {
+    let (text_, error) = match got {
+        Ok(rows) => (Some(as_lines(command, &rows)), None),
+        Err(e) => (None, Some(e)),
+    };
+    Output {
+        command_id: command.into(),
+        command: label.into(),
+        text: text_,
+        error,
+        at_ms: now_ms(),
+    }
+}
+
+fn with(mut v: Value, extra: &[(&str, &str)]) -> Value {
+    if let Value::Object(m) = &mut v {
+        for (k, x) in extra {
+            m.insert((*k).into(), Value::String((*x).into()));
+        }
+    }
+    v
+}
+
+fn rename(mut v: Value, from: &str, to: &str) -> Value {
+    if let Value::Object(m) = &mut v {
+        if let Some(x) = m.remove(from) {
+            m.insert(to.into(), x);
+        }
+    }
+    v
+}
+
+/// What a path asks of the managers: its two addresses, port and protocol.
+pub struct PathAsk {
+    pub src: String,
+    pub dst: String,
+    pub port: String,
+    pub proto: String,
+}
+
+/// The managers' part of a Diagnose run: for each FMC connection that
+/// manages one of `targets` (by name or address), a device of its own
+/// with what the FMC says about those FTDs; and, when `client` names an
+/// endpoint (a MAC address or a user name), each ISE's word on it.
+pub async fn diagnose_inputs(
+    state: &AppState,
+    project_id: &str,
+    targets: &[(String, String)],
+    path: Option<&PathAsk>,
+    client: Option<&str>,
+) -> Vec<DeviceInput> {
+    let mut out = Vec::new();
+    let conns: Vec<(String, String)> = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| rows(&c).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.id, r.kind))
+        .collect();
+    if conns.is_empty() || state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
+        return out;
+    }
+    let wanted: Vec<String> = targets
+        .iter()
+        .flat_map(|(n, a)| [n.to_ascii_lowercase(), a.to_ascii_lowercase()])
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (id, kind) in conns.iter().filter(|(_, k)| k != "ise") {
+        let Ok((fmc, c)) = sign_in_fmc(state, Some(id)).await else {
+            continue;
+        };
+        let Ok(devices) = fmc.devices().await else { continue };
+        let ftds: Vec<&Value> = devices
+            .iter()
+            .filter(|d| {
+                let name = text(d, "name").to_ascii_lowercase();
+                let host = text(d, "host").to_ascii_lowercase();
+                wanted.iter().any(|w| *w == name || *w == host)
+            })
+            .collect();
+        if ftds.is_empty() {
+            continue;
+        }
+        note_use(state, project_id, &c, "Diagnose: FMC reads");
+        let base = [("manager", fmct::Manager::word(fmc.manager)), ("domain", fmc.domain.as_str())];
+        let tag = |v: Value, d: &Value| with(v, &[base[0], base[1], ("device_id", &text(d, "id")), ("ftd", &text(d, "name"))]);
+        let mut outputs = Vec::new();
+        outputs.push(output("devices", "FMC device records", Ok(ftds.iter().map(|d| rename(tag((*d).clone(), d), "id", "device_id")).collect())));
+        let mut alerts = Ok(Vec::new());
+        let mut ifaces = Ok(Vec::new());
+        for d in &ftds {
+            let dev = text(d, "id");
+            match fmc.alerts(Some(&dev)).await {
+                Ok(rows) => {
+                    if let Ok(all) = alerts.as_mut() {
+                        all.extend(rows.into_iter().map(|r| tag(r, d)));
+                    }
+                }
+                Err(e) => alerts = Err(api_error(&c.label, e)),
+            }
+            match fmc.interfaces(&dev).await {
+                Ok(rows) => {
+                    if let Ok(all) = ifaces.as_mut() {
+                        all.extend(rows.into_iter().map(|r| {
+                            let seg = match text(&r, "kind").as_str() {
+                                "subinterface" => "subinterfaces",
+                                "etherchannel" => "etherchannelinterfaces",
+                                _ => "physicalinterfaces",
+                            };
+                            let r = rename(rename(r, "id", "iface_id"), "name", "port");
+                            with(tag(r, d), &[("path_seg", seg)])
+                        }));
+                    }
+                }
+                Err(e) => ifaces = Err(api_error(&c.label, e)),
+            }
+        }
+        outputs.push(output("alerts", "FMC health alerts", alerts));
+        outputs.push(output("interfaces", "FMC device interfaces", ifaces));
+        let ids: Vec<String> = ftds.iter().map(|d| text(d, "id")).collect();
+        outputs.push(output(
+            "deploy",
+            "FMC devices with changes not deployed",
+            fmc.deployable()
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| ids.contains(&text(r, "device_id")))
+                        .map(|r| with(rename(r, "device", "ftd"), &base))
+                        .collect()
+                })
+                .map_err(|e| api_error(&c.label, e)),
+        ));
+        let names: Vec<String> = ftds.iter().map(|d| text(d, "name")).collect();
+        outputs.push(output(
+            "ha",
+            "FMC FTD HA pairs",
+            fmc.ha_pairs()
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| names.contains(&text(r, "primary")) || names.contains(&text(r, "secondary")))
+                        .map(|r| with(rename(r, "name", "pair"), &base))
+                        .collect()
+                })
+                .map_err(|e| api_error(&c.label, e)),
+        ));
+        outputs.push(output(
+            "vpn",
+            "FMC site-to-site VPN tunnel status",
+            fmc.vpn()
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| names.contains(&text(r, "peer_a")) || names.contains(&text(r, "peer_b")))
+                        .map(|r| with(r, &base))
+                        .collect()
+                })
+                .map_err(|e| api_error(&c.label, e)),
+        ));
+        if let Some(p) = path {
+            if let (Some(src), Some(dst)) = (ipv4(Some(&p.src)), ipv4(Some(&p.dst))) {
+                let proto = match p.proto.as_str() {
+                    "17" => "udp",
+                    "1" => "icmp",
+                    _ => "tcp",
+                };
+                let flow = Flow { src, dst, proto: proto.into(), port: p.port.parse().ok() };
+                let objects = fmc.objects().await.unwrap_or_else(|_| Objects::default());
+                let (mut rules_all, mut nat_all, mut nat_sum, mut route_sum) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                let mut failed: Option<String> = None;
+                for d in &ftds {
+                    let dev = text(d, "id");
+                    let flow_fields = [("src", p.src.as_str()), ("dst", p.dst.as_str()), ("port", p.port.as_str())];
+                    match fmc.access_rules(&dev, &objects, Some(&flow)).await {
+                        Ok(Some((_, _, mut rows))) => {
+                            mark_decider(&mut rows);
+                            rules_all.extend(rows.into_iter().map(|r| with(tag(rename(r, "name", "rule"), d), &flow_fields)));
+                        }
+                        Ok(None) => {}
+                        Err(e) => failed = Some(api_error(&c.label, e)),
+                    }
+                    match fmc.nat(&dev, &objects, Some(&flow)).await {
+                        Ok(Some((policy_id, _, rows))) => {
+                            let covered = if rows.iter().any(|r| text(r, "path_match") == "yes") {
+                                "yes"
+                            } else if rows.iter().any(|r| text(r, "path_match") == "unknown") {
+                                "unknown"
+                            } else {
+                                "no"
+                            };
+                            let n = rows.len().to_string();
+                            nat_sum.push(with(tag(Value::Object(Default::default()), d), &[("policy_id", &policy_id), ("src", &p.src), ("dst", &p.dst), ("covered", covered), ("rules", &n)]));
+                            nat_all.extend(rows.into_iter().map(|r| tag(r, d)));
+                        }
+                        Ok(None) => {}
+                        Err(e) => failed = Some(api_error(&c.label, e)),
+                    }
+                    match fmc.static_routes(&dev, &objects, Some(&flow)).await {
+                        Ok(rows) => {
+                            let covered = if rows.iter().any(|r| text(r, "covers_dst") == "yes") {
+                                "yes"
+                            } else if rows.iter().any(|r| text(r, "covers_dst") == "unknown") {
+                                "unknown"
+                            } else {
+                                "no"
+                            };
+                            let n = rows.len().to_string();
+                            route_sum.push(with(tag(Value::Object(Default::default()), d), &[("dst", &p.dst), ("covered", covered), ("routes", &n)]));
+                        }
+                        Err(e) => failed = Some(api_error(&c.label, e)),
+                    }
+                }
+                let res = |rows: Vec<Value>| match (&failed, rows.is_empty()) {
+                    (Some(e), true) => Err(e.clone()),
+                    _ => Ok(rows),
+                };
+                outputs.push(output("rules", "FMC access rules with hit counts", res(rules_all)));
+                outputs.push(output("nat", "FMC NAT rules", res(nat_all)));
+                outputs.push(output("nat_path", "FMC NAT rules that cover the path", res(nat_sum)));
+                outputs.push(output("route_path", "FMC static routes that cover the destination", res(route_sum)));
+            }
+        }
+        out.push(DeviceInput {
+            name: format!("{} ({})", c.label, if kind == "cdfmc" { "cloud-delivered FMC" } else { "FMC" }),
+            address: c.host.clone(),
+            platform: "cisco_fmc".into(),
+            outputs,
+            class: "firewall".into(),
+            ..Default::default()
+        });
+    }
+    if let Some(client) = client.map(str::trim).filter(|c| !c.is_empty()) {
+        for (id, _) in conns.iter().filter(|(_, k)| k == "ise") {
+            let Ok((mnt, ers, c)) = ise_clients(state, Some(id)) else { continue };
+            note_use(state, project_id, &c, "Diagnose: ISE reads");
+            let args = if corelens_ise::mac_colons(client).is_some() {
+                IseArgs { ise: None, mac: Some(client.into()), user: None, hours: None }
+            } else {
+                IseArgs { ise: None, mac: None, user: Some(client.into()), hours: None }
+            };
+            let mut outputs = Vec::new();
+            match macs_for(&mnt, &args).await {
+                Ok(macs) => {
+                    let mut auth = Vec::new();
+                    let mut endpoints = Vec::new();
+                    let mut failed = None;
+                    for mac in &macs {
+                        match mnt.auth_status(mac, 86_400, 25).await {
+                            Ok(records) => auth.extend(records.into_iter().map(|r| {
+                                serde_json::json!({
+                                    "mac": r.mac, "user": r.user, "passed": r.passed.to_string(), "reason": r.failure_reason,
+                                    "category": r.category, "authz_rule": r.authorization_rule, "authn_rule": r.authentication_rule,
+                                    "profile": r.profile, "network_device": r.network_device, "at": r.at, "hint": r.hint,
+                                })
+                            })),
+                            Err(e) => failed = Some(ise_error(&c.label, e)),
+                        }
+                        if let Ok(ep) = ers.endpoint(mac).await {
+                            endpoints.push(serde_json::json!({
+                                "mac": corelens_ise::mac_colons(mac).unwrap_or_default(),
+                                "known": if ep.is_some() { "yes" } else { "no" },
+                                "group": ep.map(|e| e.group).unwrap_or_default(),
+                            }));
+                        }
+                    }
+                    outputs.push(output("auth", "ISE authentication status", match failed {
+                        Some(e) if auth.is_empty() => Err(e),
+                        _ => Ok(auth),
+                    }));
+                    outputs.push(output("endpoint", "ISE endpoint record", Ok(endpoints)));
+                }
+                Err(e) => outputs.push(output("auth", "ISE authentication status", Err(ise_error(&c.label, e)))),
+            }
+            keep_ise_pins(state, &c, &mnt, &ers);
+            out.push(DeviceInput {
+                name: format!("{} (ISE)", c.label),
+                address: c.host.clone(),
+                platform: "cisco_ise".into(),
+                outputs,
+                ..Default::default()
+            });
+        }
+    }
+    out
+}
+
+/// Records in the ledger that a connection's login was used, and for what.
+fn note_use(state: &AppState, project_id: &str, c: &Opened, purpose: &str) {
+    crate::mcp::ledger::note_logged(
+        state,
+        &crate::mcp::redact::Secrets::default(),
+        Some(project_id),
+        crate::device_ledger::CREDENTIAL_USED,
+        "Diagnose",
+        serde_json::json!({ "connection": c.label, "kind": c.kind, "host": c.host, "purpose": purpose }),
+    );
+}

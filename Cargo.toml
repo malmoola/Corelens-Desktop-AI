@@ -18,6 +18,7 @@ members = [
     "crates/corelens-probe",
     "crates/corelens-discover",
     "crates/corelens-meraki",
+    "crates/corelens-ise",
     "crates/corelens-formats",
     "crates/corelens-catalog",
     "crates/corelens-collect",

@@ -1152,6 +1152,7 @@ dependencies = [
  "corelens-formats",
  "corelens-impact",
  "corelens-intent",
+ "corelens-ise",
  "corelens-licence",
  "corelens-machine",
  "corelens-macos",
@@ -1285,6 +1286,19 @@ dependencies = [
  "corelens-topology",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "corelens-ise"
+version = "2.5.0"
+dependencies = [
+ "reqwest",
+ "roxmltree",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

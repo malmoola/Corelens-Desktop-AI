@@ -566,7 +566,7 @@ pub fn proposal_for_step(report: &Report, seq: u32, credential_id: &str) -> Opti
             }
             _ => {}
         }
-        if let Some(body) = api.body.as_object() {
+        if let Some(body) = api.body.as_ref().and_then(|b| b.as_object()) {
             for (k, v) in body {
                 let before = api.before.get(k).cloned().unwrap_or_default();
                 settings.push(json!({ "name": k, "before": before, "after": v }));

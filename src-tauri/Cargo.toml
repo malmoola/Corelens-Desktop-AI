@@ -19,6 +19,7 @@ corelens-discover = { path = "../crates/corelens-discover" }
 corelens-meraki = { path = "../crates/corelens-meraki" }
 corelens-catalog = { path = "../crates/corelens-catalog" }
 corelens-collect = { path = "../crates/corelens-collect" }
+corelens-ise = { path = "../crates/corelens-ise" }
 corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
 corelens-intent = { path = "../crates/corelens-intent" }

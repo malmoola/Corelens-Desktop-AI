@@ -334,7 +334,8 @@ fn diagnose() -> Value {
             "budget": { "type": "integer", "minimum": 3, "description": "The most commands any one device is asked over the run; commands past it are listed as not asked. None: as many as the playbook has." },
             "specialists": { "type": "array", "items": { "type": "string", "enum": ["vpn", "firewall", "evpn", "routing", "gateways", "switching", "wireless", "aaa", "platform"] }, "uniqueItems": true, "description": "Call on these domain specialists alone, each asking only the commands its checks read: vpn, firewall (policy and NAT), evpn (VXLAN EVPN), routing (OSPF, BGP, EIGRP), gateways (FHRP, DHCP relay, duplicates), switching (ports, VLANs, spanning tree), wireless, aaa (RADIUS, TACACS+, NTP), platform (health, advisories, drift). Omit for all of them." },
             "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." },
-            "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." }
+            "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." },
+            "client": { "type": "string", "maxLength": 128, "description": "For one client's complaint: its MAC address or user name, which each saved ISE is asked about." }
         },
         "required": ["scope"],
         "additionalProperties": false
@@ -525,6 +526,66 @@ fn propose_discovery() -> Value {
             "why": { "type": "string" }
         },
         "required": ["engine", "targets", "why"],
+        "additionalProperties": false
+    })
+}
+
+fn fmc_arg() -> Value {
+    json!({ "type": "string", "maxLength": 120, "description": "Which saved FMC (on premises or cloud-delivered), by its name or host; omit when only one is saved." })
+}
+
+fn fmc_only() -> Value {
+    json!({ "type": "object", "properties": { "fmc": fmc_arg() }, "additionalProperties": false })
+}
+
+fn fmc_device() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fmc": fmc_arg(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "The FTD, by its name or host in the FMC." }
+        },
+        "required": ["ftd"],
+        "additionalProperties": false
+    })
+}
+
+fn fmc_health() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fmc": fmc_arg(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "One FTD; omit for all." }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn fmc_flow() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "fmc": fmc_arg(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "The FTD, by its name or host in the FMC." },
+            "source": { "type": "string", "maxLength": 200, "description": "An IPv4 address (rules that take it, in order) or words in an object's name." },
+            "destination": { "type": "string", "maxLength": 200, "description": "As source." },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "protocol": { "type": "string", "enum": ["tcp", "udp", "icmp"] }
+        },
+        "required": ["ftd"],
+        "additionalProperties": false
+    })
+}
+
+fn ise_identity() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ise": { "type": "string", "maxLength": 120, "description": "Which saved ISE, by name or host; omit when only one is saved." },
+            "mac": { "type": "string", "maxLength": 32, "description": "The endpoint's MAC address." },
+            "user": { "type": "string", "maxLength": 128, "description": "The user name it signed in with." },
+            "hours": { "type": "integer", "minimum": 1, "maximum": 120, "description": "How far back; 24 if not given." }
+        },
         "additionalProperties": false
     })
 }
@@ -1064,6 +1125,106 @@ pub const TOOLS: &[Tool] = &[
         records: false,
         schema: meraki_live,
     },
+    Tool {
+        name: "fmc_device_health",
+        title: "FTD health from the FMC",
+        description: "Read live from a saved FMC (on premises or cloud-delivered): its FTDs with model, version, health and deployment status, and the health alerts not green. Read only.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_health,
+    },
+    Tool {
+        name: "fmc_interfaces",
+        title: "FTD interfaces from the FMC",
+        description: "One FTD's physical interfaces, subinterfaces and EtherChannels as the FMC configures them (enabled, name, zone, address), with its interface health alerts. Link state and counters are not in the FMC's configuration.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_device,
+    },
+    Tool {
+        name: "fmc_deployment_state",
+        title: "What the FMC has not deployed",
+        description: "The FTDs whose configuration was changed in the FMC and not deployed, which policies, and the newest audit records (without user names).",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_only,
+    },
+    Tool {
+        name: "fmc_access_rules",
+        title: "Access rules and hit counts",
+        description: "One FTD's access rules in order with this device's hit counts. With source and destination addresses (and port), only the rules that may take that flow, the first marked decides=yes; otherwise filtered by words in the rules' objects.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_flow,
+    },
+    Tool {
+        name: "fmc_nat",
+        title: "NAT rules from the FMC",
+        description: "One FTD's manual and auto NAT rules; with addresses, those that may cover the flow.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_flow,
+    },
+    Tool {
+        name: "fmc_routes",
+        title: "Static routes from the FMC",
+        description: "One FTD's IPv4 static routes; with a destination address, which cover it. Dynamic routes are not in the FMC.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_flow,
+    },
+    Tool {
+        name: "fmc_vpn_status",
+        title: "Site-to-site VPN status",
+        description: "The FMC's site-to-site VPN topologies with each tunnel's state, peers and IKE versions.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_only,
+    },
+    Tool {
+        name: "fmc_ha_state",
+        title: "FTD HA pairs",
+        description: "The FTD HA pairs with which unit is active and which standby.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: fmc_only,
+    },
+    Tool {
+        name: "ise_auth_failures",
+        title: "Why ISE refused an endpoint",
+        description: "Read live from a saved ISE: one endpoint's recent authentications by MAC address (or a user's, through the user's sessions), each refusal with ISE's failure reason, the authentication and authorization rules matched, the profile, whether ISE knows the endpoint, and what to change. Refused unless the engineer lets the AI use connected devices.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: ise_identity,
+    },
+    Tool {
+        name: "ise_sessions",
+        title: "ISE sessions",
+        description: "ISE's active sessions, or one MAC address's or user's: address, network device, profile, posture. The full list leaves user names out. Refused unless the engineer lets the AI use connected devices.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: ise_identity,
+    },
 ];
 
 /// The keys of an arguments object, sorted, for an argument error or the
@@ -1363,8 +1524,10 @@ mod tests {
     // +1_236: what_if and intents together, after the descriptions were tightened without losing any safety or refusal wording.
     // +3_900: the two connected-devices tools and the two discovery tools,
     // each refused unless the engineer allowed it in Settings.
-    // +11_000: the nine Meraki Dashboard tools.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000;
+    // +11_000: the nine Meraki Dashboard tools; +6_200: the eight FMC
+    // tools and two ISE tools, read only, each reaching only a manager
+    // the engineer saved.
+    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200;
 
     #[test]
     fn the_list_stays_within_its_budget() {

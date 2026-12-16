@@ -10,6 +10,7 @@
 pub mod aoscx;
 pub mod fmc;
 pub mod fmc_write;
+pub mod fmc_troubleshoot;
 pub mod fortios;
 pub mod panos;
 mod pin;

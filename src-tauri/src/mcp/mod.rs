@@ -82,7 +82,7 @@ pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
         return redact::Secrets::default();
     };
     let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
-    let mut values = Vec::new();
+    let mut values = crate::managers::secrets(&conn, vault_key);
     for stored in every {
         let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else {
             continue;
@@ -677,6 +677,7 @@ pub(crate) async fn execute_in(
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
         Some(p) if tool == "list_connected_devices" => Raw { result: crate::connected::list_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &arguments).await,
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
         Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
         Some(p) if meraki_tools::TOOLS.contains(&tool) => meraki_tools::tool(host, p, tool, &arguments).await,

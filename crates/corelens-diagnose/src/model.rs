@@ -264,21 +264,39 @@ pub struct PlanStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// The API call that would apply it, for the change path to take.
+    /// A fix made through a manager's REST API: the request that would
+    /// make it and, for an FMC, the deployment after it. Nothing here is
+    /// sent by Diagnose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<ApiCall>,
 }
 
 /// One API call a plan step proposes, filled in from the finding.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiCall {
+    /// `meraki`, `fmc`, `cdfmc` or `ise`.
+    #[serde(default)]
+    pub target: String,
     pub method: String,
+    /// Under the API's own address; for `cdfmc`, the regional host's
+    /// cloud-delivered FMC prefix is already in front.
     pub path: String,
-    pub body: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
     /// Each setting the body changes and its value now, where the finding
     /// says it.
     #[serde(default)]
     pub before: std::collections::BTreeMap<String, String>,
+    /// GET the object at `path` first, lay `body` over it, PUT the whole.
+    #[serde(default)]
+    pub merge: bool,
+    /// What must be read or decided when it is applied, in plain words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// The deployment that makes an FMC change take effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Box<ApiCall>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

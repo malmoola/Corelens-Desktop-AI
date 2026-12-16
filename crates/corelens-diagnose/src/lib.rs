@@ -65,6 +65,14 @@ const PLAYBOOKS: &[(&str, &str)] = &[
         "meraki",
         include_str!("../../../resources/diagnose/meraki.yaml"),
     ),
+    (
+        "cisco_fmc",
+        include_str!("../../../resources/diagnose/cisco_fmc.yaml"),
+    ),
+    (
+        "cisco_ise",
+        include_str!("../../../resources/diagnose/cisco_ise.yaml"),
+    ),
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");

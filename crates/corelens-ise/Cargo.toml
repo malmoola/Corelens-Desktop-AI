@@ -1,0 +1,20 @@
+[package]
+name = "corelens-ise"
+version = "2.5.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "Read-only client for Cisco ISE: authentication status and failure reasons, sessions, endpoints and policy-set names, from the one ISE host named, its certificate pinned. GET only."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+sha2 = "0.10"
+roxmltree = "0.20"
+# The same HTTP and TLS stack the API collectors use, already in the tree.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
