@@ -134,7 +134,9 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     // A device that advertises no capabilities and no description can
     // still have said what it is, in LLDP-MED.
     let class = match classify(
-        classing_words(description.as_deref()).as_deref(),
+        banner_words(description.as_deref())
+            .or_else(|| classing_words(description.as_deref()))
+            .as_deref(),
         &capabilities,
         description.as_deref(),
     ) {
@@ -153,6 +155,15 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         peer_mac = peer_mac.or(mac);
     }
 
+    // "Port id" on many platforms is a MAC address or an ifIndex, and the
+    // readable port is in "Port Description" then. Where the port id names
+    // the port it is the port: IOS-XE sends a described port's description
+    // as its Port Description, which names no port at all.
+    let remote_interface = match remote_interface {
+        Some(id) if names_a_port(&id) => Some(id),
+        id => port_description.or(id),
+    };
+
     Some(Neighbor {
         // FortiOS and LLDP do not advertise one.
         serial: None,
@@ -160,9 +171,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         short_name,
         addresses,
         local_interface,
-        // "Port id" on many platforms is a MAC address, and the human-readable
-        // port is in "Port Description". Prefer the readable one for a label.
-        remote_interface: port_description.or(remote_interface),
+        remote_interface,
         platform,
         capabilities,
         version: description,
@@ -192,6 +201,34 @@ fn class_from_med_device_type(device_type: &str) -> Option<DeviceClass> {
         "i" | "ii" | "1" | "2" => Some(DeviceClass::Endpoint),
         _ => None,
     }
+}
+
+/// Whether a port ID is a port's name: not a MAC, not a bare number (an
+/// ifIndex, or a port number the description spells out), and not the
+/// word `Port` a UniFi switch sends for every port. The collector's
+/// builder reads a port ID the same way.
+fn names_a_port(port_id: &str) -> bool {
+    let t = port_id.trim();
+    !t.is_empty()
+        && !is_bare_mac(t)
+        && !t.chars().all(|c| c.is_ascii_digit())
+        && !t.eq_ignore_ascii_case("port")
+}
+
+/// What a Cisco IOS or IOS-XE banner says before its version clause, for
+/// the classifier: `Cisco IOS Software [Cupertino], C9800 Software
+/// (C9800_IOSXE-K9)`. The first clause alone names the operating system,
+/// not the box, and a Catalyst 9800 advertises Bridge and Router like a
+/// layer-3 switch; the image clause is what tells them apart, and it is
+/// what the collector, which classes on the whole description line, reads
+/// too.
+fn banner_words(desc: Option<&str>) -> Option<String> {
+    let desc = desc?.trim();
+    if !desc.starts_with("Cisco IOS Software") {
+        return None;
+    }
+    let (text, version) = described(desc);
+    version.map(|_| text)
 }
 
 /// Whether a port ID is a MAC address and nothing else, in any of the
@@ -643,6 +680,74 @@ Total entries displayed: 1
             "kept, as what an ARP table knows it by"
         );
         assert!(n.capabilities.is_empty(), "{:?}", n.capabilities);
+    }
+
+    /// A Catalyst 9000 access stack on IOS-XE 17, reconstructed from
+    /// public output; sources in `reconstructed/catalyst9000/README.md`.
+    const CATALYST_9000: &str =
+        include_str!("../reconstructed/catalyst9000/show_lldp_neighbors_detail.txt");
+
+    #[test]
+    fn reads_a_catalyst_9000_on_ios_xe_17() {
+        let all = parse_lldp_detail(CATALYST_9000);
+        assert_eq!(all.len(), 4, "{all:#?}");
+
+        let b = &all[0];
+        assert_eq!(b.short_name, "C9K-CORE-B");
+        assert_eq!(b.local_interface.as_deref(), Some("Twe1/1/1"));
+        assert_eq!(b.class, DeviceClass::Switch);
+        assert_eq!(b.address(), Some("192.0.2.12"));
+        assert_eq!(b.chassis_id.as_deref(), Some("0200.5e00.5300"));
+        // Straight after `Vlan ID`, with no blank line between.
+        assert_eq!(b.peer_mac.as_deref(), Some("0200.5e00.5301"));
+        assert_eq!(
+            b.version.as_deref(),
+            Some("Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)")
+        );
+
+        assert_eq!(all[1].local_interface.as_deref(), Some("Twe2/1/1"));
+        assert_eq!(all[3].local_interface.as_deref(), Some("Tw1/0/13"));
+        assert_eq!(all[3].class, DeviceClass::Switch);
+    }
+
+    #[test]
+    fn a_port_id_that_names_the_port_beats_the_ports_description() {
+        // IOS-XE sends a described port's description as its Port
+        // Description: the far port is the port id, not that text.
+        let all = parse_lldp_detail(CATALYST_9000);
+        assert_eq!(all[0].remote_interface.as_deref(), Some("Twe1/0/1"));
+        assert_eq!(all[1].remote_interface.as_deref(), Some("Twe1/0/2"));
+        assert_eq!(all[2].remote_interface.as_deref(), Some("Te0/1/0"));
+    }
+
+    #[test]
+    fn a_catalyst_9800_over_lldp_is_a_wireless_controller() {
+        // It advertises Bridge and Router like a layer-3 switch; its
+        // banner names the controller.
+        let wlc = &parse_lldp_detail(CATALYST_9000)[2];
+        assert_eq!(wlc.short_name, "C9K-WLC-1");
+        assert_eq!(wlc.platform.as_deref(), Some("C9800"));
+        assert_eq!(wlc.class, DeviceClass::WirelessController);
+        // The virtual one, by the banner a real capture carries.
+        let cl = "\
+------------------------------------------------
+Local Intf: Te1/0/47
+Chassis id: 0200.5e00.5341
+Port id: Gi1
+Port Description: GigabitEthernet1
+System Name: wlc-cl
+
+System Description:
+Cisco IOS Software [IOSXE], C9800-CL Software (C9800-CL-K9_IOSXE), Version 17.15.6, RELEASE SOFTWARE (fc2)
+
+Time remaining: 95 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+";
+        assert_eq!(
+            parse_lldp_detail(cl)[0].class,
+            DeviceClass::WirelessController
+        );
     }
 
     #[test]

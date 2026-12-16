@@ -164,6 +164,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let mut capabilities: Vec<String> = Vec::new();
     let mut version: Option<String> = None;
     let mut addresses: Vec<DeviceAddress> = Vec::new();
+    let mut peer_mac: Option<String> = None;
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut in_version = false;
     // Everything after the "Management address(es)" heading (NX-OS:
@@ -185,6 +186,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
                 || field(line, "Management address(es)").is_some()
                 || field(line, "Mgmt address(es)").is_some()
                 || field(line, "Protocol Hello").is_some()
+                || field(line, "Peer Source MAC").is_some()
             {
                 in_version = false;
             } else {
@@ -224,6 +226,12 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
                 local_interface = Some(local.to_string());
             }
             remote_interface = remote;
+        } else if let Some(v) = field(line, "Peer Source MAC") {
+            // IOS-XE 17 prints the MAC the frames came from, as its LLDP
+            // does: a key to the neighbour in an ARP table.
+            if !v.is_empty() {
+                peer_mac = Some(v.to_string());
+            }
         } else if field(line, "Version").is_some() {
             in_version = true;
         } else if field(line, "Management address(es)").is_some()
@@ -269,7 +277,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         class,
         discovered_by: Protocol::Cdp,
         chassis_id: None,
-        peer_mac: None,
+        peer_mac,
         address_source: None,
         vendor: None,
     })
@@ -528,6 +536,53 @@ Mgmt address(es):
             Some("198.51.100.11"),
             "the management address, not the link's"
         );
+    }
+
+    /// A Catalyst 9000 access stack on IOS-XE 17, reconstructed from
+    /// public output; sources in `reconstructed/catalyst9000/README.md`.
+    const CATALYST_9000: &str =
+        include_str!("../reconstructed/catalyst9000/show_cdp_neighbors_detail.txt");
+
+    #[test]
+    fn reads_a_catalyst_9000_on_ios_xe_17() {
+        let all = parse_cdp_detail(CATALYST_9000);
+        assert_eq!(all.len(), 4, "{all:#?}");
+
+        let b = &all[0];
+        assert_eq!(b.short_name, "C9K-CORE-B");
+        assert_eq!(b.local_interface.as_deref(), Some("TwentyFiveGigE1/1/1"));
+        assert_eq!(b.remote_interface.as_deref(), Some("TwentyFiveGigE1/0/1"));
+        assert_eq!(b.platform.as_deref(), Some("C9500-48Y4C"));
+        assert_eq!(b.class, crate::types::DeviceClass::Switch);
+        // IPv4 only, the entry address and the management one the same.
+        let ips: Vec<&str> = b.addresses.iter().map(|a| a.ip.as_str()).collect();
+        assert_eq!(ips, vec!["192.0.2.12"]);
+        assert!(b.addresses[0].is_management);
+        assert_eq!(
+            b.version.as_deref(),
+            Some("Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4, RELEASE SOFTWARE (fc5)")
+        );
+        // IOS-XE 17 names the MAC the frames came from, as its LLDP does.
+        assert_eq!(b.peer_mac.as_deref(), Some("0200.5e00.5301"));
+
+        // The second member's uplink, from an entry with no version block.
+        let b2 = &all[1];
+        assert_eq!(b2.local_interface.as_deref(), Some("TwentyFiveGigE2/1/1"));
+        assert_eq!(b2.remote_interface.as_deref(), Some("TwentyFiveGigE1/0/2"));
+        assert_eq!(b2.version, None);
+        assert_eq!(b2.peer_mac, None);
+
+        let wlc = &all[2];
+        assert_eq!(wlc.platform.as_deref(), Some("C9800-40-K9"));
+        assert_eq!(wlc.class, crate::types::DeviceClass::WirelessController);
+
+        let c = &all[3];
+        assert_eq!(
+            c.local_interface.as_deref(),
+            Some("TwoGigabitEthernet1/0/13")
+        );
+        assert_eq!(c.platform.as_deref(), Some("C9300-24UX"));
+        assert_eq!(c.class, crate::types::DeviceClass::Switch);
     }
 
     #[test]

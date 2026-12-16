@@ -5163,6 +5163,10 @@ pub(crate) fn can_name_a_box(ip: &str) -> bool {
 /// longer. That makes `Gi` match `GigabitEthernet`, `Te` match
 /// `TenGigabitEthernet` and `Po` match `Port-channel`, without inventing a
 /// table of abbreviations that would go stale.
+///
+/// One exception, from the Catalyst 9000: `Tw` is TwoGigabitEthernet and
+/// `Twe` TwentyFiveGigE, so `Tw` is a prefix of the other type's names
+/// without being a short form of them.
 pub fn same_interface(a: &str, b: &str) -> bool {
     let split = |s: &str| {
         let s = s.trim().to_ascii_lowercase();
@@ -5187,7 +5191,21 @@ pub fn same_interface(a: &str, b: &str) -> bool {
         // number is not treated as matching everything.
         return ha == hb && !ta.is_empty();
     }
-    ha.starts_with(&hb) || hb.starts_with(&ha)
+    let (short, long) = if ha.len() <= hb.len() {
+        (&ha, &hb)
+    } else {
+        (&hb, &ha)
+    };
+    // A short form that is a prefix of another type's names: the long
+    // name must not go on the way the other type's does.
+    const NOT_SHORT_FOR: [(&str, &str); 1] = [("tw", "twe")];
+    if NOT_SHORT_FOR
+        .iter()
+        .any(|(s, other)| short.as_str() == *s && long.starts_with(other))
+    {
+        return false;
+    }
+    long.starts_with(short.as_str())
 }
 
 pub(crate) fn first_line(text: &str) -> Option<&str> {
@@ -6155,6 +6173,27 @@ mod tests {
             "different media, same number"
         );
         assert!(!same_interface("", ""));
+        // Catalyst 9000 names: `Tw` is TwoGigabitEthernet and `Twe`
+        // TwentyFiveGigE, and the shorter is not a short form of the longer.
+        assert!(!same_interface("Tw1/1/1", "TwentyFiveGigE1/1/1"));
+        assert!(!same_interface("TwentyFiveGigE1/1/1", "Tw1/1/1"));
+        assert!(!same_interface("Tw1/1/1", "Twe1/1/1"));
+        assert!(!same_interface("TwoGigabitEthernet1/0/1", "Twe1/0/1"));
+    }
+
+    #[test]
+    fn catalyst_9000_names_for_one_port_are_the_same_port() {
+        for (a, b) in [
+            ("TwentyFiveGigE1/1/1", "Twe1/1/1"),
+            ("TwoGigabitEthernet2/0/10", "Tw2/0/10"),
+            ("HundredGigE1/0/25", "Hu1/0/25"),
+            ("FortyGigabitEthernet1/1/1", "Fo1/1/1"),
+            ("AppGigabitEthernet1/0/1", "Ap1/0/1"),
+            ("TenGigabitEthernet2/1/4", "Te2/1/4"),
+        ] {
+            assert!(same_interface(a, b), "{a} vs {b}");
+            assert!(same_interface(b, a), "{b} vs {a}");
+        }
     }
 
     #[test]

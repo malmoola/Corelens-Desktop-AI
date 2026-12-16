@@ -1032,9 +1032,7 @@ pub(crate) fn settle_with(
     if outcome.status != "ok" && outcome.status != "parse_error" {
         return;
     }
-    let rust = engine
-        .parse(template, also, &outcome.raw)
-        .map(|rows| rows.into_iter().map(Value::Object).collect::<Vec<_>>());
+    let rust = parse_with_template(engine, template, also, &outcome.raw);
     if rust_primary {
         match rust {
             Ok(rows) => {
@@ -1078,6 +1076,70 @@ pub(crate) fn settle_with(
             },
         });
     }
+}
+
+/// Templates that write an entry out only when one particular line of it
+/// appears, so an entry without that line is lost, or its fields carried
+/// into the next. A reply to one of these is read one entry at a time.
+/// IOS's CDP detail template writes an entry at its `Version :` block,
+/// and IOS-XE 17 prints entries with no such block.
+const READ_ONE_ENTRY_AT_A_TIME: [&str; 1] = ["cisco_ios_show_cdp_neighbors_detail"];
+
+/// A reply read with a template, as rows.
+fn parse_with_template(
+    engine: &corelens_catalog::textfsm::Engine,
+    template: &str,
+    also: &[String],
+    raw: &str,
+) -> Result<Vec<Value>, String> {
+    let entries = if READ_ONE_ENTRY_AT_A_TIME.contains(&template) {
+        cdp_entries(raw)
+    } else {
+        Vec::new()
+    };
+    if entries.len() < 2 {
+        return engine
+            .parse(template, also, raw)
+            .map(|rows| rows.into_iter().map(Value::Object).collect());
+    }
+    let mut rows = Vec::new();
+    for entry in entries {
+        rows.extend(
+            engine
+                .parse(template, also, &entry)?
+                .into_iter()
+                .map(Value::Object),
+        );
+    }
+    Ok(rows)
+}
+
+/// A `show cdp neighbors detail` reply cut into its entries: each begins
+/// at a run of dashes or, where the device printed none before it, at its
+/// `Device ID:` line.
+fn cdp_entries(raw: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut named = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        let dashes = t.len() >= 4 && t.chars().all(|c| c == '-');
+        let device = t.starts_with("Device ID:");
+        if (dashes || (device && named)) && !current.trim().is_empty() {
+            entries.push(std::mem::take(&mut current));
+            named = false;
+        }
+        if dashes {
+            continue;
+        }
+        named |= device;
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        entries.push(current);
+    }
+    entries
 }
 
 /// A step's other form, its placeholders filled the way the plan
