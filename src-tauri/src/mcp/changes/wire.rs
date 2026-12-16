@@ -60,9 +60,23 @@ pub struct Wire<'s> {
     /// The commands sent most recently, as typed: what the next one is gated
     /// with. Kept in memory only.
     typed: VecDeque<String>,
+    /// What the running configuration is read as for the change this
+    /// session serves, where not the whole of it: [`super::platform::baseline_reads`].
+    baseline: Option<Vec<String>>,
 }
 
 impl<'s> Wire<'s> {
+    /// Reads the running configuration as `reads` from here on; `None`,
+    /// the whole of it.
+    pub fn read_baseline_as(&mut self, reads: Option<Vec<String>>) {
+        self.baseline = reads;
+    }
+
+    /// What the running configuration is read as, where not the whole.
+    pub fn baseline(&self) -> Option<&[String]> {
+        self.baseline.as_deref()
+    }
+
     /// Takes the session, and records first what its login sent on its own.
     pub fn new(device: Device, name: &str, address: &str, trail: Trail<'s>) -> Wire<'s> {
         let mut wire = Wire {
@@ -72,6 +86,7 @@ impl<'s> Wire<'s> {
             trail,
             failures: Vec::new(),
             typed: VecDeque::new(),
+            baseline: None,
         };
         let at = now_ms();
         let login: Vec<(String, Result<String, String>)> = wire.device.sent_at_login().to_vec();

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, isDesktop, type ManagerConnection } from '../lib/ipc';
+import { ipc, isDesktop, type ManagerConnection, type ManagerConnectionTest } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
 import { useSettingsSection } from './settingsSection';
@@ -36,6 +36,60 @@ function HowTo({ id, text }: { id: string; text: string }) {
 }
 
 /**
+ * What a connection test found, under its connection: reachable or where it
+ * failed, the certificate and whether it is the one kept, and the sign-in.
+ * A new or changed certificate is offered for trust; nothing has been sent
+ * with the login until it is.
+ */
+function TestResult({ r, busy, onTrust }: { r: ManagerConnectionTest; busy: boolean; onTrust: (fingerprint: string) => void }) {
+  const cert = r.certificate;
+  return (
+    <div className="cv-help" data-hint="managers-test">
+      <div data-hint="managers-test-when">{t('managers.testedAt', { when: new Date(r.testedMs).toLocaleString() })}</div>
+      {r.reachable ? (
+        <div data-hint="managers-test-reach">{t('managers.reachable')}</div>
+      ) : (
+        <div className="cv-error" role="alert" data-hint="managers-test-reach">
+          {t('managers.unreachable', { stage: t(`managers.stage.${r.failedAt ?? 'tcp'}`), why: r.reachMessage ?? '' })}
+        </div>
+      )}
+      {cert && (
+        <ul data-hint="managers-test-cert">
+          {cert.subject && <li>{t('managers.certSubject', { value: cert.subject })}</li>}
+          {cert.issuer && <li>{t('managers.certIssuer', { value: cert.issuer })}</li>}
+          {cert.validUntil && <li className={cert.expired ? 'cv-warn' : undefined}>{t(cert.expired ? 'managers.certExpired' : 'managers.certValidUntil', { when: cert.validUntil })}</li>}
+          {r.certificateState === 'changed' ? (
+            <>
+              <li className="cv-mono">{t('managers.certWas', { fingerprint: r.keptFingerprint ?? '' })}</li>
+              <li className="cv-mono">{t('managers.certNow', { fingerprint: cert.fingerprint })}</li>
+            </>
+          ) : (
+            <li className="cv-mono">{t('managers.certFingerprint', { fingerprint: cert.fingerprint })}</li>
+          )}
+        </ul>
+      )}
+      {r.certificateState === 'kept' && <div>{t('managers.certKept')}</div>}
+      {r.certificateState === 'trusted' && <div>{t('managers.certTrusted')}</div>}
+      {r.needsTrust && cert && (
+        <div className={r.certificateState === 'changed' ? 'cv-warn' : undefined} role={r.certificateState === 'changed' ? 'alert' : undefined} data-hint="managers-test-trust">
+          <p>{t(r.certificateState === 'changed' ? 'managers.certChanged' : 'managers.certNew')}</p>
+          {r.notes.map((n) => <p key={n}>{n}</p>)}
+          <button type="button" className="cv-btn cv-btn-small" data-action="managers-trust" title={t('managers.trustHint')} disabled={busy}
+            onClick={() => onTrust(cert.fingerprint)}>{t('managers.trust')}</button>
+        </div>
+      )}
+      {r.signedIn === true && <div data-hint="managers-test-signin">{t('managers.signInOk')}</div>}
+      {r.signedIn === false && <div className="cv-error" role="alert" data-hint="managers-test-signin">{t('managers.signInRefused', { why: r.signInMessage ?? '' })}</div>}
+      {r.signedIn === null && r.signInMessage && <div className="cv-warn" data-hint="managers-test-signin">{t('managers.signInNotDone', { why: r.signInMessage })}</div>}
+      {r.version && <div data-hint="managers-test-version">{t('managers.version', { version: r.version })}</div>}
+      {r.domains.length > 0 && <div data-hint="managers-test-domains">{t('managers.domains', { list: r.domains.join(', ') })}</div>}
+      {r.node && <div data-hint="managers-test-node">{r.node}</div>}
+      {!r.needsTrust && r.notes.map((n) => <div key={n}>{n}</div>)}
+    </div>
+  );
+}
+
+/**
  * The FMCs, cloud-delivered FMCs and ISE nodes this application reads
  * from, on the application's Settings page: one connection serves every
  * project. The password or token goes to Rust, sealed under the vault's
@@ -54,6 +108,8 @@ export function ManagerSettings() {
   const [secret, setSecret] = useState('');
   const [problem, setProblem] = useState('');
   const [note, setNote] = useState('');
+  const [tests, setTests] = useState<Record<string, ManagerConnectionTest>>({});
+  const [testing, setTesting] = useState<string | null>(null);
 
   const reload = useCallback(() => {
     ipc.managerConnections().then(setList).catch((e: unknown) => setProblem(String(e)));
@@ -110,6 +166,16 @@ export function ManagerSettings() {
   const forgetPin = (c: ManagerConnection) => {
     ipc.managerConnectionForgetPin(c.id).then(() => { setNote(t('managers.pinForgotten', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(String(e)));
   };
+  const test = (c: ManagerConnection, trust?: string) => {
+    setProblem('');
+    setNote('');
+    setTesting(c.id);
+    ipc
+      .managerConnectionTest(c.id, trust)
+      .then((r) => { setTests((all) => ({ ...all, [c.id]: r })); reload(); })
+      .catch((e: unknown) => setProblem(String(e)))
+      .finally(() => setTesting(null));
+  };
 
   if (!isDesktop) return null;
   const kindName = (k: Kind) => t(k === 'fmc' ? 'managers.kindFmc' : k === 'cdfmc' ? 'managers.kindCdfmc' : 'managers.kindIse');
@@ -131,18 +197,29 @@ export function ManagerSettings() {
           </thead>
           <tbody>
             {list.map((c) => (
-              <tr key={c.id}>
-                <td>{c.label}</td>
-                <td>{kindName(c.kind)}</td>
-                <td>{c.host}</td>
-                <td>{c.username}</td>
-                <td>{c.pinned ? t('managers.pinned') : t('managers.notPinned')}</td>
-                <td>
-                  <button type="button" className="cv-btn cv-btn-small" onClick={() => edit(c)}>{t('managers.edit')}</button>
-                  {c.pinned && <button type="button" className="cv-btn cv-btn-small" title={t('managers.forgetPinHint')} onClick={() => forgetPin(c)}>{t('managers.forgetPin')}</button>}
-                  <button type="button" className="cv-btn cv-btn-small" onClick={() => remove(c)}>{t('managers.delete')}</button>
-                </td>
-              </tr>
+              <Fragment key={c.id}>
+                <tr data-id={c.id}>
+                  <td>{c.label}</td>
+                  <td>{kindName(c.kind)}</td>
+                  <td>{c.host}</td>
+                  <td>{c.username}</td>
+                  <td>{c.pinned ? t('managers.pinned') : t('managers.notPinned')}</td>
+                  <td>
+                    <button type="button" className="cv-btn cv-btn-small" data-action="managers-test" title={t('managers.testHint')}
+                      disabled={testing !== null} onClick={() => test(c)}>{testing === c.id ? t('managers.testing') : t('managers.test')}</button>
+                    <button type="button" className="cv-btn cv-btn-small" onClick={() => edit(c)}>{t('managers.edit')}</button>
+                    {c.pinned && <button type="button" className="cv-btn cv-btn-small" title={t('managers.forgetPinHint')} onClick={() => forgetPin(c)}>{t('managers.forgetPin')}</button>}
+                    <button type="button" className="cv-btn cv-btn-small" onClick={() => remove(c)}>{t('managers.delete')}</button>
+                  </td>
+                </tr>
+                {tests[c.id] && (
+                  <tr data-region="managers-test-result" data-id={c.id}>
+                    <td colSpan={6}>
+                      <TestResult r={tests[c.id]!} busy={testing !== null} onTrust={(fp) => test(c, fp)} />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>

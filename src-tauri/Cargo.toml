@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.30.1"
+version = "2.30.2"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
@@ -153,3 +153,5 @@ roxmltree = "0.20"
 # A syslog server with a small receive buffer, so a connection to it
 # fills after little.
 socket2 = "0.6"
+# Reads the requests a fake SNMP agent answers in the Diagnose tests.
+snmp2 = "0.5"

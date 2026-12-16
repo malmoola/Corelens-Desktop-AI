@@ -1,0 +1,1 @@
+ap	name=FAP-LOBBY	serial=FP231FFAKE00001	address=192.0.2.41	state=connected	version=FP231F-v7.4.3-build0123	uplink=SW-ACCESS-1 port5	radios=2

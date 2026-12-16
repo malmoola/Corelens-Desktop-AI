@@ -38,7 +38,7 @@ const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let version = 0;
 let pushedAt = -1;
-let pushed = new Map<string, { dx: number; dy: number }>();
+let pushed = new Map<string, Pushed>();
 
 const QUIET_MS = 90;
 
@@ -52,7 +52,15 @@ function scheduleNotify(): void {
 }
 
 const same = (a: ChipBox | undefined, b: ChipBox) =>
-  !!a && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h && a.ux === b.ux && a.uy === b.uy && a.fixed === b.fixed;
+  !!a && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h && a.ux === b.ux && a.uy === b.uy && a.fixed === b.fixed && a.track === b.track;
+
+/** How far a chip is moved from where it would rest, and whether it found
+ *  no free place on its link and is not drawn. */
+export interface Pushed {
+  dx: number;
+  dy: number;
+  hidden?: true;
+}
 
 export function registerChip(c: ChipBox): void {
   if (same(chips.get(c.key), c)) return;
@@ -80,19 +88,20 @@ export function subscribeChips(listener: () => void): () => void {
  *  register. An offset rather than a place, so a chip whose device is
  *  being dragged follows it at once instead of waiting for the register to
  *  settle; the offset itself catches up when it does. */
-export function chipPush(key: string): { dx: number; dy: number } {
+export function chipPush(key: string): Pushed {
   if (pushedAt !== version) {
     pushed = new Map();
     for (const [k, at] of pushChips([...chips.values()], obstacles)) {
       const c = chips.get(k)!;
-      if (at.x !== c.x || at.y !== c.y) pushed.set(k, { dx: at.x - c.x, dy: at.y - c.y });
+      if (at.hidden) pushed.set(k, { dx: 0, dy: 0, hidden: true });
+      else if (at.x !== c.x || at.y !== c.y) pushed.set(k, { dx: at.x - c.x, dy: at.y - c.y });
     }
     pushedAt = version;
   }
   return pushed.get(key) ?? NONE;
 }
 
-const NONE = { dx: 0, dy: 0 };
+const NONE: Pushed = { dx: 0, dy: 0 };
 
 /** Both of a link's chip offsets as one string — something a link can
  *  subscribe to and hear about only when its own chips are pushed somewhere
@@ -100,7 +109,7 @@ const NONE = { dx: 0, dy: 0 };
 export function chipPushKey(edgeId: string): string {
   const s = chipPush(`${edgeId}:s`);
   const t = chipPush(`${edgeId}:t`);
-  return s === NONE && t === NONE ? '' : `${s.dx},${s.dy};${t.dx},${t.dy}`;
+  return s === NONE && t === NONE ? '' : `${s.dx},${s.dy},${s.hidden ?? ''};${t.dx},${t.dy},${t.hidden ?? ''}`;
 }
 
 /** Test seam: the register is module state. */

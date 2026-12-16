@@ -2031,6 +2031,49 @@ fn rows_for_table(table: &str, rows: &[Value]) -> Option<Vec<Value>> {
     )
 }
 
+/// A wireless client a controller's station list gives with a BSSID of the
+/// AP it is on (`ap_bssid`) and no AP serial: the serial of the `ap` row
+/// with the radio whose base BSSID (`radio_bssids`) the BSSID lies nearest
+/// above. A FortiGate's station list numbers its APs as its AP list does
+/// not; the BSSIDs are what the two share.
+fn access_points_by_bssid<S>(rows: &mut [(S, Normalised)]) {
+    let radios: Vec<(String, String)> = rows
+        .iter()
+        .filter(|(_, n)| n.table == "ap")
+        .flat_map(|(_, n)| {
+            let serial = n.extra.get("serial").and_then(Value::as_str);
+            n.extra
+                .get("radio_bssids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(move |b| Some((serial?.to_string(), b.to_string())))
+        })
+        .collect();
+    if radios.is_empty() {
+        return;
+    }
+    for (_, n) in rows.iter_mut().filter(|(_, n)| n.table == "endpoint") {
+        if n.extra.contains_key("ap_serial") {
+            continue;
+        }
+        let Some(bssid) = n.extra.get("ap_bssid").and_then(Value::as_str) else {
+            continue;
+        };
+        let nearest = radios
+            .iter()
+            .filter_map(|(serial, base)| {
+                corelens_discover::fortigate_wifi::bssid_offset(base, bssid).map(|d| (d, serial))
+            })
+            .min_by_key(|(d, _)| *d)
+            .map(|(_, serial)| serial.clone());
+        if let Some(serial) = nearest {
+            n.extra.insert("ap_serial".into(), Value::String(serial));
+        }
+    }
+}
+
 /// A counter's packets and bytes, summed over its copies, and the command
 /// that gave them.
 struct Counted {
@@ -2056,6 +2099,7 @@ struct Counted {
 /// name in `inet` and `inet6` counting into one counter name is a counter
 /// those terms share, the other family's term named with its family.
 pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) -> &str) {
+    access_points_by_bssid(rows);
     let is_counter = |n: &Normalised| {
         n.table == "acl" && n.columns.get("type").map(String::as_str) == Some("counter")
     };
@@ -2341,6 +2385,10 @@ pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Norma
 /// whose values are objects keyed by name; a plain list of objects is rows
 /// already. The key an object was under becomes `name` when the row has none.
 pub fn rows_from_json(value: &Value) -> Vec<Value> {
+    let stp = eos_stp_rows(value);
+    if !stp.is_empty() {
+        return stp;
+    }
     let mut out = Vec::new();
     collect_json(value, None, &mut out, 0);
     let partners = eos_lacp_partners(value);
@@ -2356,6 +2404,124 @@ pub fn rows_from_json(value: &Value) -> Vec<Value> {
     if out.is_empty() {
         if let Value::Object(o) = value {
             out.push(Value::Object(o.clone()));
+        }
+    }
+    out
+}
+
+/// A JSON leaf as text: a string trimmed, a number as written.
+fn json_text(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// A MAC that is one: all zeros is a redacted or unset address.
+fn real_mac(m: Option<String>) -> Option<String> {
+    m.filter(|m| m.chars().any(|c| c.is_ascii_hexdigit() && c != '0'))
+}
+
+/// A spanning-tree port ID as `priority.number`, the way IOS prints it.
+fn stp_port_id(priority: Option<String>, number: Option<String>) -> Option<String> {
+    match (priority, number) {
+        (Some(p), Some(n)) => Some(format!("{p}.{n}")),
+        (None, Some(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// EOS `show spanning-tree` and `show spanning-tree detail` in JSON:
+/// `spanningTreeInstances.<instance>` (`spanningTreeMstInstances` for the
+/// `mst` forms) holds the bridge's own `bridge`, the `rootBridge`, the
+/// `rootPort`, and `interfaces.<port>`: the port's own `priority` and
+/// `portNumber`, its role, state and cost, and under `detail` the
+/// designated bridge and port it hears. One row per instance and port,
+/// each with the instance's bridge and root; an instance without ports is
+/// one row of those. Laid out after a published cEOS-lab capture and a
+/// DCS-7050TX-64 recording of `show spanning-tree detail`. A port's own
+/// priority is kept as `port_priority`, never as the bridge's. Empty for
+/// any other document.
+fn eos_stp_rows(value: &Value) -> Vec<Value> {
+    let Some(instances) = ["spanningTreeInstances", "spanningTreeMstInstances"]
+        .iter()
+        .find_map(|k| value.get(*k))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (instance, body) in instances {
+        let mut common = Map::new();
+        common.insert("instance".into(), json!(instance));
+        let put = |m: &mut Map<String, Value>, k: &str, v: Option<String>| {
+            if let Some(v) = v {
+                m.insert(k.into(), json!(v));
+            }
+        };
+        put(&mut common, "protocol", json_text(body.get("protocol")));
+        put(
+            &mut common,
+            "bridge_mac",
+            real_mac(json_text(body.pointer("/bridge/macAddress"))),
+        );
+        put(
+            &mut common,
+            "bridge_priority",
+            json_text(body.pointer("/bridge/priority")),
+        );
+        put(
+            &mut common,
+            "root_bridge",
+            real_mac(json_text(body.pointer("/rootBridge/macAddress"))),
+        );
+        put(
+            &mut common,
+            "root_bridge_priority",
+            json_text(body.pointer("/rootBridge/priority")),
+        );
+        put(
+            &mut common,
+            "root_port",
+            json_text(body.pointer("/rootPort/interface")),
+        );
+        let ports = body.get("interfaces").and_then(Value::as_object);
+        if ports.is_none_or(|p| p.is_empty()) {
+            out.push(Value::Object(common));
+            continue;
+        }
+        for (port, p) in ports.into_iter().flatten() {
+            let mut row = common.clone();
+            row.insert("interface".into(), json!(port));
+            put(&mut row, "role", json_text(p.get("role")));
+            put(&mut row, "state", json_text(p.get("state")));
+            put(&mut row, "cost", json_text(p.get("cost")));
+            put(&mut row, "port_priority", json_text(p.get("priority")));
+            put(
+                &mut row,
+                "port_id",
+                stp_port_id(json_text(p.get("priority")), json_text(p.get("portNumber"))),
+            );
+            put(
+                &mut row,
+                "designated_bridge_mac",
+                real_mac(json_text(p.pointer("/detail/designatedBridgeAddress"))),
+            );
+            put(
+                &mut row,
+                "designated_bridge_priority",
+                json_text(p.pointer("/detail/designatedBridgePriority")),
+            );
+            put(
+                &mut row,
+                "designated_port_id",
+                stp_port_id(
+                    json_text(p.pointer("/detail/designatedPortPriority")),
+                    json_text(p.pointer("/detail/designatedPortNumber")),
+                ),
+            );
+            out.push(Value::Object(row));
         }
     }
     out
@@ -2736,6 +2902,23 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
     }) {
         return Ok(junos_chassis_row(chassis));
     }
+    // Junos spanning tree: a port per `stp-interface-entry`, an instance
+    // per bridge-parameters block. The generic rule made one row of all.
+    if root
+        .descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "stp-interface-entry")
+    {
+        return Ok(junos_stp_interface_rows(root));
+    }
+    if root
+        .descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "stp-bridge")
+    {
+        let rows = junos_stp_bridge_rows(root);
+        if !rows.is_empty() {
+            return Ok(rows);
+        }
+    }
     let mut node = root;
     // Junos ends a reply with `<cli><banner>…</banner></cli>` beside the
     // answer: the CLI's own, never part of a row.
@@ -2781,6 +2964,152 @@ fn xml_elements<'a, 'i>(n: roxmltree::Node<'a, 'i>) -> Vec<roxmltree::Node<'a, '
     n.children()
         .filter(|c| c.is_element() && !(reply && c.tag_name().name() == "cli"))
         .collect()
+}
+
+/// The trimmed text of `node`'s child element `tag`, when it has some.
+fn xml_leaf(node: roxmltree::Node, tag: &str) -> Option<String> {
+    node.children()
+        .find(|c| c.is_element() && c.tag_name().name() == tag)
+        .and_then(|c| c.text())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// `node`'s child element `tag`.
+fn xml_child<'a, 'i>(node: roxmltree::Node<'a, 'i>, tag: &str) -> Option<roxmltree::Node<'a, 'i>> {
+    node.children()
+        .find(|c| c.is_element() && c.tag_name().name() == tag)
+}
+
+/// A Junos bridge MAC, without a `priority.` in front should one be there.
+fn junos_bridge_mac(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let mac = match raw.split_once('.') {
+        Some((p, m)) if p.chars().all(|c| c.is_ascii_digit()) && m.contains(':') => m.to_string(),
+        _ => raw,
+    };
+    real_mac(Some(mac))
+}
+
+/// Junos `show spanning-tree interface | display xml`
+/// (`get-stp-interface-information`): each `stp-interface-entry` under its
+/// `stp-instance` is one `stp` row with the port's own priority and number,
+/// its role, state and cost, and the designated bridge and port it hears.
+/// Element names from Juniper's YANG for the RPC; no capture has met it.
+/// A logical unit (`ge-0/0/1.0`) stands for its port, which the cable is
+/// on. Rows go to the `stp` table only: the command feeds `interface` too,
+/// and a spanning-tree port says nothing an interface row would.
+fn junos_stp_interface_rows(root: roxmltree::Node) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for e in root
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "stp-interface-entry")
+    {
+        let Some(name) = xml_leaf(e, "interface-name") else {
+            continue;
+        };
+        let name = match name.rsplit_once('.') {
+            Some((port, unit)) if !unit.is_empty() && unit.chars().all(|c| c.is_ascii_digit()) => {
+                port.to_string()
+            }
+            _ => name,
+        };
+        let instance = e
+            .ancestors()
+            .find(|a| a.is_element() && a.tag_name().name() == "stp-instance")
+            .and_then(|i| xml_leaf(i, "vlan-id").or_else(|| xml_leaf(i, "instance-id")));
+        let mut m = Map::new();
+        m.insert(TABLE_KEY.into(), json!("stp"));
+        m.insert("interface".into(), json!(name));
+        let mut put = |k: &str, v: Option<String>| {
+            if let Some(v) = v {
+                m.insert(k.into(), json!(v));
+            }
+        };
+        put("instance", instance);
+        put("role", xml_leaf(e, "port-role"));
+        put("state", xml_leaf(e, "port-state"));
+        put("cost", xml_leaf(e, "port-cost"));
+        put("link_type", xml_leaf(e, "link-type"));
+        put(
+            "port_id",
+            stp_port_id(xml_leaf(e, "port-priority"), xml_leaf(e, "port-number")),
+        );
+        put(
+            "designated_bridge_mac",
+            junos_bridge_mac(xml_leaf(e, "designated-bridge-mac")),
+        );
+        put(
+            "designated_bridge_priority",
+            xml_leaf(e, "designated-bridge-priority"),
+        );
+        put(
+            "designated_port_id",
+            stp_port_id(
+                xml_leaf(e, "designated-port-priority"),
+                xml_leaf(e, "designated-port-number"),
+            ),
+        );
+        rows.push(Value::Object(m));
+    }
+    rows
+}
+
+/// Junos `show spanning-tree bridge | display xml`
+/// (`get-stp-bridge-information`): one `stp` row per instance, the CIST's
+/// `cist-bridge-parameters`, each MSTI's `msti-bridge-parameters`, each
+/// VLAN's `vst-bridge-parameters`, with the bridge's own MAC and priority
+/// (`this-bridge`), the root bridge and the root port. Element names from
+/// Juniper's YANG for the RPC; no capture has met it.
+fn junos_stp_bridge_rows(root: roxmltree::Node) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for b in root
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "stp-bridge")
+    {
+        let protocol = xml_leaf(b, "protocol");
+        for p in b.children().filter(|c| c.is_element()) {
+            let instance = match p.tag_name().name() {
+                "cist-bridge-parameters" => xml_leaf(p, "cist-id").or_else(|| Some("0".into())),
+                "msti-bridge-parameters" => xml_leaf(p, "msti-id"),
+                "vst-bridge-parameters" => xml_leaf(p, "vlan-id"),
+                _ => continue,
+            };
+            let mut m = Map::new();
+            m.insert(TABLE_KEY.into(), json!("stp"));
+            let mut put = |k: &str, v: Option<String>| {
+                if let Some(v) = v {
+                    m.insert(k.into(), json!(v));
+                }
+            };
+            put("instance", instance);
+            put("protocol", protocol.clone());
+            put("root_port", xml_leaf(p, "root-port"));
+            put("root_cost", xml_leaf(p, "root-cost"));
+            let root_bridge =
+                xml_child(p, "root-bridge").or_else(|| xml_child(p, "msti-regional-root-bridge"));
+            put(
+                "root_bridge",
+                junos_bridge_mac(root_bridge.and_then(|r| xml_leaf(r, "bridge-mac"))),
+            );
+            put(
+                "root_bridge_priority",
+                root_bridge.and_then(|r| xml_leaf(r, "bridge-priority")),
+            );
+            let this = xml_child(p, "this-bridge");
+            put(
+                "bridge_mac",
+                junos_bridge_mac(this.and_then(|t| xml_leaf(t, "bridge-mac"))),
+            );
+            put(
+                "bridge_priority",
+                this.and_then(|t| xml_leaf(t, "bridge-priority")),
+            );
+            rows.push(Value::Object(m));
+        }
+    }
+    rows
 }
 
 /// The chassis's own serial and model from `show chassis hardware | display
@@ -3493,6 +3822,219 @@ mod tests {
         assert_eq!(n.columns["name"], "Ethernet1");
         assert_eq!(n.columns["mac"], "00:00:00:00:00:01");
         assert_eq!(n.columns["mtu"], "9214");
+    }
+
+    /// The `result` of `show spanning-tree detail` in JSON from a cEOS-lab
+    /// 4.28.14M container, as published with its capture metadata at
+    /// https://github.com/svaj/vibe-arista-webui/blob/38857ab1c7590b79667d8be64d2a467048f9792a/arista-api-client/test/fixtures/live/ceos-4.28.14M/show-spanning-tree-detail.json
+    /// (MIT). Its publisher zeroed every value under a key naming a MAC,
+    /// which is why the bridge's own address reads as zeros here. The
+    /// same layout, `detail` and `rootPort` included, is in that
+    /// project's DCS-7050TX-64 4.28.13.1M recording.
+    ///
+    /// That sample is used under its licence:
+    ///
+    /// MIT License
+    ///
+    /// Copyright (c) 2026 Chris Svajlenka DBA Devhax Heavy Industries
+    ///
+    /// Permission is hereby granted, free of charge, to any person obtaining a copy
+    /// of this software and associated documentation files (the "Software"), to deal
+    /// in the Software without restriction, including without limitation the rights
+    /// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    /// copies of the Software, and to permit persons to whom the Software is
+    /// furnished to do so, subject to the following conditions:
+    ///
+    /// The above copyright notice and this permission notice shall be included in all
+    /// copies or substantial portions of the Software.
+    ///
+    /// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    /// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    /// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    /// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    /// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    /// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    /// SOFTWARE.
+    const EOS_STP_DETAIL_CEOS: &str = r#"{
+  "spanningTreeInstances": {
+    "MST0": {
+      "bridge": {"priority": 4096, "macAddress": "00:00:00:00:00:00", "systemIdExtension": 0,
+        "detail": {"transmitHoldCount": 6}, "forwardDelay": 15, "helloTime": 2, "maxAge": 20},
+      "protocol": "mstp",
+      "interfaces": {
+        "Ethernet1": {
+          "priority": 128, "linkType": "p2p", "state": "forwarding", "cost": 20000, "role": "designated",
+          "inconsistentFeatures": {"loopGuard": false, "rootGuard": false, "mstPvstBorder": false, "bridgeAssurance": false},
+          "portNumber": 1, "isEdgePort": true,
+          "detail": {
+            "messageAge": 0, "designatedBridgePriority": 4096, "rateLimitInterval": 10,
+            "features": {"linkType": {"default": true, "value": "p2p"}, "bpduGuard": {"default": false, "value": "enabled"}, "bpduFilter": {"default": false, "value": "disabled"}},
+            "designatedBridgeAddress": "0e:70:6d:d7:03:fa", "forwardDelay": 15, "maxAge": 20,
+            "designatedRootAddress": "0e:70:6d:d7:03:fa", "rateLimitMaxCount": 400, "rateLimitEnabled": true,
+            "transitionsToForwarding": 1, "designatedRootPriority": 4096, "designatedPortNumber": 1,
+            "designatedPortPriority": 128, "designatedPathCost": {"internalCost": 0, "externalCost": 0},
+            "counters": {"bpduRateLimitCount": 0, "bpduOtherError": 0, "bpduReceived": 0, "bpduTaggedError": 0, "bpduSent": 11}
+          },
+          "boundaryType": "none"
+        }
+      },
+      "detail": {"topologyChanges": 0}
+    }
+  }
+}"#;
+
+    /// EOS's spanning tree in JSON is one row per instance and port: the
+    /// port's own priority and number, its role and state, and, in
+    /// `detail`, the bridge and port it hears, which name the far end of
+    /// the cable. A port's own priority is never the bridge's. It was one
+    /// row of nested objects, which no column read.
+    #[test]
+    fn eos_spanning_tree_detail_is_a_row_per_port_with_the_bridge_and_port_it_hears() {
+        let v: Value = serde_json::from_str(EOS_STP_DETAIL_CEOS).unwrap();
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        let n = normalise("stp", &rows[0]);
+        assert_eq!(n.columns["instance"], "MST0");
+        assert_eq!(n.columns["interface"], "Ethernet1");
+        assert_eq!(n.columns["role"], "designated");
+        assert_eq!(n.columns["state"], "forwarding");
+        assert_eq!(n.columns["cost"], "20000");
+        assert_eq!(n.columns["bridge_prio"], "4096");
+        assert_eq!(n.extra["port_id"], "128.1");
+        assert_eq!(n.extra["designated_bridge_mac"], "0e:70:6d:d7:03:fa");
+        assert_eq!(n.extra["designated_bridge_priority"], "4096");
+        assert_eq!(n.extra["designated_port_id"], "128.1");
+        // Zeros are no address: the publisher's redaction, never a bridge.
+        assert!(!n.extra.contains_key("bridge_mac"), "{:?}", n.extra);
+
+        // The plain `show spanning-tree` has no `detail`; a root port and
+        // the root bridge are said once per instance and reach each row.
+        let plain = json!({"spanningTreeInstances": {"MST0": {
+        "protocol": "rstp",
+        "bridge": {"priority": 32768, "macAddress": "02:00:00:00:00:3c"},
+        "rootBridge": {"priority": 4096, "macAddress": "02:00:00:00:00:01"},
+        "rootPort": {"portNumber": 13, "interface": "Ethernet13"},
+        "interfaces": {
+            "Ethernet13": {"priority": 128, "portNumber": 13, "role": "root", "state": "forwarding", "cost": 2000},
+            "Ethernet14": {"priority": 128, "portNumber": 14, "role": "alternate", "state": "discarding", "cost": 2000}
+        }}}});
+        let rows: Vec<Normalised> = rows_from_json(&plain)
+            .iter()
+            .map(|r| normalise("stp", r))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let alt = rows
+            .iter()
+            .find(|n| n.columns["interface"] == "Ethernet14")
+            .unwrap();
+        assert_eq!(alt.columns["state"], "discarding");
+        assert_eq!(alt.columns["root_bridge"], "02:00:00:00:00:01");
+        assert_eq!(alt.columns["root_port"], "Ethernet13");
+        assert_eq!(alt.extra["bridge_mac"], "02:00:00:00:00:3c");
+        assert_eq!(alt.extra["port_id"], "128.14");
+        assert!(!alt.extra.contains_key("designated_port_id"));
+    }
+
+    /// Junos `show spanning-tree interface | display xml`, reconstructed
+    /// from documentation: the element names are those of Juniper's own
+    /// YANG for the `get-stp-interface-information` RPC
+    /// (https://github.com/Juniper/yang/blob/master/23.2/23.2R1/junos-ex/rpc/junos-ex-rpc-spanning-tree%402023-01-01.yang),
+    /// the values invented. Not a capture: unverified until one replaces it.
+    const JUNOS_STP_INTERFACE: &str = r#"<rpc-reply xmlns:junos="http://xml.juniper.net/junos/23.2R1/junos">
+<stp-interface-information>
+<stp-instance>
+<instance-id>0</instance-id>
+<stp-interfaces>
+<stp-interface-entry>
+<interface-name>ge-0/0/46</interface-name>
+<port-number>559</port-number>
+<designated-port-number>513</designated-port-number>
+<designated-bridge-mac>02:00:00:00:0d:01</designated-bridge-mac>
+<port-cost>20000</port-cost>
+<port-state>FWD</port-state>
+<port-role>ROOT</port-role>
+<port-priority>128</port-priority>
+<designated-port-priority>128</designated-port-priority>
+<designated-bridge-priority>4096</designated-bridge-priority>
+<link-type>Pt-Pt/NONEDGE</link-type>
+</stp-interface-entry>
+<stp-interface-entry>
+<interface-name>ge-0/0/47.0</interface-name>
+<port-number>560</port-number>
+<designated-port-number>514</designated-port-number>
+<designated-bridge-mac>02:00:00:00:0d:01</designated-bridge-mac>
+<port-cost>20000</port-cost>
+<port-state>BLK</port-state>
+<port-role>ALT</port-role>
+<port-priority>128</port-priority>
+<designated-port-priority>128</designated-port-priority>
+<designated-bridge-priority>4096</designated-bridge-priority>
+<link-type>Pt-Pt/NONEDGE</link-type>
+</stp-interface-entry>
+</stp-interfaces>
+</stp-instance>
+</stp-interface-information>
+<cli><banner>{master:0}</banner></cli>
+</rpc-reply>"#;
+
+    /// Junos `show spanning-tree bridge | display xml`, reconstructed from
+    /// the same YANG (`get-stp-bridge-information`): the CIST's own bridge
+    /// and root bridge. Values invented.
+    const JUNOS_STP_BRIDGE: &str = r#"<rpc-reply xmlns:junos="http://xml.juniper.net/junos/23.2R1/junos">
+<stp-bridge>
+<context-id>0</context-id>
+<protocol>RSTP</protocol>
+<cist-bridge-parameters>
+<cist-id>0</cist-id>
+<root-port>ge-0/0/46</root-port>
+<root-cost>20000</root-cost>
+<root-bridge><bridge-priority>4096</bridge-priority><bridge-mac>02:00:00:00:0d:01</bridge-mac></root-bridge>
+<this-bridge><bridge-priority>32768</bridge-priority><bridge-mac>02:00:00:00:0a:01</bridge-mac></this-bridge>
+<msg-age>1</msg-age>
+</cist-bridge-parameters>
+</stp-bridge>
+<cli><banner>{master:0}</banner></cli>
+</rpc-reply>"#;
+
+    /// Each Junos spanning-tree port is a row of the `stp` table only,
+    /// with its own port ID and the designated bridge and port it hears;
+    /// a logical unit's name is its port's. The bridge reply gives the
+    /// bridge's own MAC and the root. Both were one row of everything, in
+    /// keys no column or link read.
+    #[test]
+    fn junos_spanning_tree_xml_names_each_ports_designated_bridge_and_port() {
+        let rows = normalise_all(
+            &["interface".to_string(), "stp".to_string()],
+            &rows_from_xml(JUNOS_STP_INTERFACE).unwrap(),
+        );
+        assert!(
+            rows.iter().all(|n| n.table == "stp"),
+            "a spanning-tree port is no interface row: {rows:#?}"
+        );
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let root = &rows[0];
+        assert_eq!(root.columns["interface"], "ge-0/0/46");
+        assert_eq!(root.columns["instance"], "0");
+        assert_eq!(root.columns["role"], "ROOT");
+        assert_eq!(root.columns["state"], "FWD");
+        assert_eq!(root.columns["cost"], "20000");
+        assert_eq!(root.extra["port_id"], "128.559");
+        assert_eq!(root.extra["designated_bridge_mac"], "02:00:00:00:0d:01");
+        assert_eq!(root.extra["designated_port_id"], "128.513");
+        assert_eq!(rows[1].columns["interface"], "ge-0/0/47");
+        assert_eq!(rows[1].columns["state"], "BLK");
+
+        let bridge: Vec<Normalised> = rows_from_xml(JUNOS_STP_BRIDGE)
+            .unwrap()
+            .iter()
+            .map(|r| normalise("stp", r))
+            .collect();
+        assert_eq!(bridge.len(), 1, "{bridge:#?}");
+        assert_eq!(bridge[0].columns["instance"], "0");
+        assert_eq!(bridge[0].columns["root_bridge"], "02:00:00:00:0d:01");
+        assert_eq!(bridge[0].columns["root_port"], "ge-0/0/46");
+        assert_eq!(bridge[0].columns["bridge_prio"], "32768");
+        assert_eq!(bridge[0].extra["bridge_mac"], "02:00:00:00:0a:01");
     }
 
     #[test]

@@ -73,6 +73,18 @@ const PLAYBOOKS: &[(&str, &str)] = &[
         "cisco_ise",
         include_str!("../../../resources/diagnose/cisco_ise.yaml"),
     ),
+    (
+        "fortinet_fortiap",
+        include_str!("../../../resources/diagnose/fortinet_fortiap.yaml"),
+    ),
+    (
+        "fortinet_fortiswitch",
+        include_str!("../../../resources/diagnose/fortinet_fortiswitch.yaml"),
+    ),
+    (
+        "snmp",
+        include_str!("../../../resources/diagnose/snmp.yaml"),
+    ),
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");
@@ -614,6 +626,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             name: dev.name.clone(),
             address: dev.address.clone(),
             platform: dev.platform.clone(),
+            via: dev.via.clone(),
             ..Default::default()
         };
         if let Some(why) = &dev.unreachable {
@@ -629,6 +642,12 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         res.reached = true;
         res.commands_run = dev.outputs.iter().filter(|o| o.text.is_some()).count();
         res.commands_failed = dev.outputs.iter().filter(|o| o.text.is_none()).count();
+        // Read under another device of the run (its manager's): judged
+        // there, by that device's playbook.
+        if dev.via.is_some() && dev.outputs.is_empty() {
+            results.push(res);
+            continue;
+        }
         let Some(pb) = lib.playbook(&dev.platform) else {
             not_checked.push(NotChecked {
                 device: dev.name.clone(),

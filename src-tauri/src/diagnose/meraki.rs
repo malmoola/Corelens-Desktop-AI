@@ -230,11 +230,16 @@ fn auth_kind(text: &str) -> &'static str {
     }
 }
 
-async fn auth_rows(client: &Client, net: &Network) -> Result<Rows, String> {
+async fn auth_rows(
+    client: &Client,
+    net: &Network,
+    device_serial: Option<&str>,
+) -> Result<Rows, String> {
     let filter = EventFilter {
         product_type: (net.product_types.len() > 1).then(|| "wireless".to_string()),
         topics: vec![EventTopic::Dot1x, EventTopic::Radius],
         per_page: Some(1000),
+        device_serial: device_serial.map(str::to_string),
         ..Default::default()
     };
     let events = client
@@ -415,6 +420,105 @@ async fn ap_dhcp_rows(
         .collect())
 }
 
+/// What one network's queries share: its devices, its SSIDs and its
+/// failed wireless connections.
+async fn read_network(client: &Client, net: &Network) -> Read {
+    let devices = client.devices(&net.id).await.unwrap_or_default();
+    let mut read = Read {
+        devices,
+        ssids: None,
+        failures: None,
+    };
+    if net.has("wireless") {
+        read.ssids = Some(client.ssid_auth(&net.id).await.map_err(|e| e.to_string()));
+        read.failures = Some(
+            client
+                .wireless_failures(&net.id, &FailureFilter::default())
+                .await
+                .map_err(|e| e.to_string()),
+        );
+    }
+    read
+}
+
+/// Latency per traffic class of each enabled SSID.
+async fn latency_rows(client: &Client, net: &Network, ssids: &[SsidAuth]) -> Rows {
+    let mut rows = Vec::new();
+    for s in ssids.iter().filter(|s| s.enabled == Some(true)) {
+        let Ok(classes) = client.network_latency(&net.id, Some(s.number), None).await else {
+            continue;
+        };
+        let dot11r = s
+            .dot11r
+            .as_ref()
+            .and_then(|d| d.enabled)
+            .map(|e| if e { "on" } else { "off" })
+            .unwrap_or("off");
+        for (class, l) in classes {
+            if let Some(avg) = l.avg {
+                rows.push(json!({
+                    "network_id": net.id, "ssid": s.number.to_string(), "ssid_name": s.name,
+                    "class": class, "avg_ms": (avg * 10.0).round() / 10.0, "dot11r": dot11r
+                }));
+            }
+        }
+    }
+    rows
+}
+
+/// The appliances' uplinks (`uplinks`) or VPN peers (`vpn`), of one
+/// appliance when `only` names its serial.
+async fn wan_rows(
+    client: &Client,
+    net: &Network,
+    devices: &[Device],
+    id: &str,
+    only: Option<&str>,
+) -> Result<Rows, String> {
+    let u = client.uplinks(&net.id).await.map_err(|e| e.to_string())?;
+    let mine = |serial: &str| only.is_none_or(|o| o.eq_ignore_ascii_case(serial));
+    if id == "uplinks" {
+        return Ok(u
+            .statuses
+            .iter()
+            .filter(|s| mine(&s.serial))
+            .flat_map(|s| {
+                s.uplinks.iter().map(|i| {
+                    let q = u
+                        .quality
+                        .iter()
+                        .find(|q| q.serial == s.serial && q.uplink == i.interface);
+                    let loss = q.and_then(|q| q.loss_avg);
+                    let lat = q.and_then(|q| q.latency_avg);
+                    let degraded = loss.is_some_and(|l| l > 2.0) || lat.is_some_and(|l| l > 150.0);
+                    json!({
+                        "appliance": name_of(devices, &s.serial), "uplink": i.interface,
+                        "status": i.status, "ip": i.ip, "loss_pct": loss, "latency_ms": lat,
+                        "degraded": if degraded { "yes" } else { "no" }
+                    })
+                })
+            })
+            .collect());
+    }
+    Ok(u.vpn
+        .iter()
+        .filter(|v| v.device_serial.as_deref().is_none_or(mine))
+        .flat_map(|v| {
+            let appliance = v
+                .device_serial
+                .as_deref()
+                .map(|s| name_of(devices, s))
+                .unwrap_or_default();
+            let meraki = v.meraki_vpn_peers.iter().map({
+                let appliance = appliance.clone();
+                move |p| json!({ "appliance": appliance, "peer": p.network_name, "peer_kind": "Meraki", "reachability": p.reachability })
+            });
+            let other = v.third_party_vpn_peers.iter().map(move |p| json!({ "appliance": appliance, "peer": p.name, "peer_kind": "non-Meraki", "reachability": p.reachability }));
+            meraki.chain(other).collect::<Vec<_>>()
+        })
+        .collect())
+}
+
 /// One network's answers to the playbook's queries at this depth.
 pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceInput {
     let pb = Library::embedded().playbook("meraki");
@@ -427,21 +531,7 @@ pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceIn
             .unwrap_or_default()
     };
     let wireless = net.has("wireless");
-    let devices = client.devices(&net.id).await.unwrap_or_default();
-    let mut read = Read {
-        devices,
-        ssids: None,
-        failures: None,
-    };
-    if wireless {
-        read.ssids = Some(client.ssid_auth(&net.id).await.map_err(|e| e.to_string()));
-        read.failures = Some(
-            client
-                .wireless_failures(&net.id, &FailureFilter::default())
-                .await
-                .map_err(|e| e.to_string()),
-        );
-    }
+    let read = read_network(client, net).await;
     let ssids: Vec<SsidAuth> = match &read.ssids {
         Some(Ok(s)) => s.clone(),
         _ => Vec::new(),
@@ -456,10 +546,14 @@ pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceIn
                 None => absent("wireless"),
             },
             "ssids" if wireless => match &read.ssids {
-                Some(Ok(s)) => Ok(ssid_rows(net, s, match &read.failures {
-                    Some(Ok(f)) => Some(f),
-                    _ => None,
-                })),
+                Some(Ok(s)) => Ok(ssid_rows(
+                    net,
+                    s,
+                    match &read.failures {
+                        Some(Ok(f)) => Some(f),
+                        _ => None,
+                    },
+                )),
                 Some(Err(e)) => Err(e.clone()),
                 None => absent("wireless"),
             },
@@ -470,7 +564,12 @@ pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceIn
                 .map_err(|e| e.to_string()),
             "signal" if wireless => {
                 let mut rows = Vec::new();
-                for d in read.devices.iter().filter(|d| d.kind() == DeviceKind::Wireless).take(MAX_DEVICES) {
+                for d in read
+                    .devices
+                    .iter()
+                    .filter(|d| d.kind() == DeviceKind::Wireless)
+                    .take(MAX_DEVICES)
+                {
                     if let Ok(s) = client.ap_signal(&net.id, &d.serial, None).await {
                         if s.samples > 0 {
                             rows.push(json!({ "ap": d.serial, "ap_name": name_of(&read.devices, &d.serial), "snr": s.snr, "rssi": s.rssi }));
@@ -479,27 +578,16 @@ pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceIn
                 }
                 Ok(rows)
             }
-            "latency" if wireless => {
-                let mut rows = Vec::new();
-                for s in ssids.iter().filter(|s| s.enabled == Some(true)) {
-                    let Ok(classes) = client.network_latency(&net.id, Some(s.number), None).await else { continue };
-                    let dot11r = s.dot11r.as_ref().and_then(|d| d.enabled).map(|e| if e { "on" } else { "off" }).unwrap_or("off");
-                    for (class, l) in classes {
-                        if let Some(avg) = l.avg {
-                            rows.push(json!({
-                                "network_id": net.id, "ssid": s.number.to_string(), "ssid_name": s.name,
-                                "class": class, "avg_ms": (avg * 10.0).round() / 10.0, "dot11r": dot11r
-                            }));
-                        }
-                    }
-                }
-                Ok(rows)
-            }
-            "auth_events" if wireless => auth_rows(client, net).await,
+            "latency" if wireless => Ok(latency_rows(client, net, &ssids).await),
+            "auth_events" if wireless => auth_rows(client, net, None).await,
             "ap_dhcp" if wireless => ap_dhcp_rows(client, net, &read, &ssids).await,
             "dhcp" if net.has("appliance") => dhcp_rows(client, net, &read).await,
             "ports" if net.has("switch") => {
-                let switches: Vec<&Device> = read.devices.iter().filter(|d| d.kind() == DeviceKind::Switch).collect();
+                let switches: Vec<&Device> = read
+                    .devices
+                    .iter()
+                    .filter(|d| d.kind() == DeviceKind::Switch)
+                    .collect();
                 let (rows, notes) = port_rows(client, &switches).await;
                 if rows.is_empty() && !notes.is_empty() {
                     Err(notes.join("; "))
@@ -507,43 +595,9 @@ pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceIn
                     Ok(rows)
                 }
             }
-            "uplinks" | "vpn" if net.has("appliance") => match client.uplinks(&net.id).await {
-                Err(e) => Err(e.to_string()),
-                Ok(u) if id == "uplinks" => Ok(u
-                    .statuses
-                    .iter()
-                    .flat_map(|s| {
-                        s.uplinks.iter().map(|i| {
-                            let q = u.quality.iter().find(|q| q.serial == s.serial && q.uplink == i.interface);
-                            let loss = q.and_then(|q| q.loss_avg);
-                            let lat = q.and_then(|q| q.latency_avg);
-                            let degraded = loss.is_some_and(|l| l > 2.0) || lat.is_some_and(|l| l > 150.0);
-                            json!({
-                                "appliance": name_of(&read.devices, &s.serial), "uplink": i.interface,
-                                "status": i.status, "ip": i.ip, "loss_pct": loss, "latency_ms": lat,
-                                "degraded": if degraded { "yes" } else { "no" }
-                            })
-                        })
-                    })
-                    .collect()),
-                Ok(u) => Ok(u
-                    .vpn
-                    .iter()
-                    .flat_map(|v| {
-                        let appliance = v
-                            .device_serial
-                            .as_deref()
-                            .map(|s| name_of(&read.devices, s))
-                            .unwrap_or_default();
-                        let meraki = v.meraki_vpn_peers.iter().map({
-                            let appliance = appliance.clone();
-                            move |p| json!({ "appliance": appliance, "peer": p.network_name, "peer_kind": "Meraki", "reachability": p.reachability })
-                        });
-                        let other = v.third_party_vpn_peers.iter().map(move |p| json!({ "appliance": appliance, "peer": p.name, "peer_kind": "non-Meraki", "reachability": p.reachability }));
-                        meraki.chain(other).collect::<Vec<_>>()
-                    })
-                    .collect()),
-            },
+            "uplinks" | "vpn" if net.has("appliance") => {
+                wan_rows(client, net, &read.devices, id, None).await
+            }
             "uplinks" | "vpn" | "dhcp" => absent("appliance"),
             "ports" => absent("switch"),
             _ => absent("wireless"),
@@ -569,6 +623,344 @@ pub async fn input_for(client: &Client, net: &Network, depth: Depth) -> DeviceIn
         outputs,
         ..Default::default()
     }
+}
+
+// ---- The Meraki devices of a run over the project's devices ----
+
+/// Whether a switch port's LLDP or CDP neighbour is this access point, by
+/// its name or its MAC address.
+fn names_ap(p: &corelens_meraki::troubleshoot::PortStatus, ap: &Device) -> bool {
+    let neighbour = format!(
+        "{} {}",
+        p.lldp.as_ref().map(|v| v.to_string()).unwrap_or_default(),
+        p.cdp.as_ref().map(|v| v.to_string()).unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    let by_name = ap
+        .name
+        .as_deref()
+        .is_some_and(|n| !n.is_empty() && neighbour.contains(&n.to_ascii_lowercase()));
+    let by_mac = ap
+        .mac
+        .as_deref()
+        .is_some_and(|m| !m.is_empty() && neighbour.contains(&m.to_ascii_lowercase()));
+    by_name || by_mac
+}
+
+/// The switch port an access point hangs off, as a port row: its status,
+/// errors, CRC count and PoE, whether or not anything is wrong with it.
+async fn ap_uplink_rows(client: &Client, read: &Read, ap: &Device) -> Result<Rows, String> {
+    for sw in read
+        .devices
+        .iter()
+        .filter(|d| d.kind() == DeviceKind::Switch)
+        .take(MAX_DEVICES)
+    {
+        let Ok(statuses) = client.port_statuses(&sw.serial, None).await else {
+            continue;
+        };
+        let Some(p) = statuses.into_iter().find(|p| names_ap(p, ap)) else {
+            continue;
+        };
+        let packets = client
+            .port_packets(&sw.serial, None)
+            .await
+            .unwrap_or_default();
+        let crc = packets
+            .get(&p.port_id)
+            .and_then(|pk| crc_of(pk))
+            .unwrap_or(0);
+        let poe = match p.poe.as_ref().and_then(|x| x.is_allocated) {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "n/a",
+        };
+        let bad = !p.errors.is_empty() || crc > 0;
+        return Ok(vec![json!({
+            "switch": sw.name.clone().unwrap_or_else(|| sw.serial.clone()), "switch_serial": sw.serial,
+            "port": p.port_id, "status": p.status,
+            "errors": if p.errors.is_empty() { "no error list".to_string() } else { p.errors.join("; ") },
+            "warnings": p.warnings.join("; "), "crc": crc, "poe": poe, "clients": p.client_count,
+            "uplink_of": name_of(&read.devices, &ap.serial),
+            "bad": if bad { "yes" } else { "no" }
+        })]);
+    }
+    Err("no switch port in its network names this access point as its LLDP or CDP neighbour".into())
+}
+
+/// The playbook's queries asked of one device in its network, narrowed to
+/// it: an access point's failed connections, radio, signal, event log and
+/// the switch port it hangs off; a switch's ports; an appliance's uplinks,
+/// VPN peers and DHCP. A query that does not apply to what it is is not
+/// asked.
+async fn device_outputs(
+    client: &Client,
+    net: &Network,
+    depth: Depth,
+    read: &Read,
+    serial: &str,
+    model: Option<&str>,
+) -> Vec<Output> {
+    let pb = Library::embedded().playbook("meraki");
+    let wanted: Vec<String> = pb
+        .map(|p| p.commands_for(depth, false).map(|c| c.id.clone()).collect())
+        .unwrap_or_default();
+    let command_of = |id: &str| {
+        pb.and_then(|p| p.command(id))
+            .map(|c| c.command.clone())
+            .unwrap_or_default()
+    };
+    let me = read
+        .devices
+        .iter()
+        .find(|d| d.serial.eq_ignore_ascii_case(serial))
+        .cloned()
+        .unwrap_or_else(|| Device {
+            serial: serial.to_string(),
+            name: None,
+            model: model.map(str::to_string),
+            mac: None,
+            lan_ip: None,
+            network_id: Some(net.id.clone()),
+            firmware: None,
+            tags: Vec::new(),
+            notes: None,
+        });
+    let kind = me.kind();
+    let ssids: Vec<SsidAuth> = match &read.ssids {
+        Some(Ok(s)) => s.clone(),
+        _ => Vec::new(),
+    };
+    let mine = match &read.failures {
+        Some(Ok(f)) => Some(Ok(corelens_meraki::troubleshoot::summarise_failures(
+            f.all
+                .iter()
+                .filter(|c| {
+                    c.serial
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(serial))
+                })
+                .cloned()
+                .collect(),
+        ))),
+        Some(Err(e)) => Some(Err(e.clone())),
+        None => None,
+    };
+    let mut outputs = Vec::new();
+    for id in &wanted {
+        let rows: Result<Rows, String> = match (id.as_str(), kind) {
+            ("failures", DeviceKind::Wireless) => match &mine {
+                Some(Ok(f)) => Ok(failure_rows(net, f, &ssids)),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err("its network reports no wireless".into()),
+            },
+            ("ssids", DeviceKind::Wireless) => match &read.ssids {
+                Some(Ok(s)) => Ok(ssid_rows(
+                    net,
+                    s,
+                    match &mine {
+                        Some(Ok(f)) => Some(f),
+                        _ => None,
+                    },
+                )),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err("its network reports no wireless".into()),
+            },
+            ("channel", DeviceKind::Wireless) => client
+                .channel_utilisation(&net.id, None)
+                .await
+                .map(|aps| {
+                    let aps: Vec<ApUtilisation> = aps
+                        .into_iter()
+                        .filter(|a| a.serial.eq_ignore_ascii_case(serial))
+                        .collect();
+                    channel_rows(&aps, &read.devices)
+                })
+                .map_err(|e| e.to_string()),
+            ("signal", DeviceKind::Wireless) => client
+                .ap_signal(&net.id, serial, None)
+                .await
+                .map(|s| {
+                    if s.samples > 0 {
+                        vec![json!({ "ap": serial, "ap_name": name_of(&read.devices, serial), "snr": s.snr, "rssi": s.rssi })]
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .map_err(|e| e.to_string()),
+            ("latency", DeviceKind::Wireless) => Ok(latency_rows(client, net, &ssids).await),
+            ("auth_events", DeviceKind::Wireless) => auth_rows(client, net, Some(serial)).await,
+            ("ap_dhcp", DeviceKind::Wireless) => ap_dhcp_rows(client, net, read, &ssids)
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| {
+                            r.get("ap")
+                                .and_then(Value::as_str)
+                                .is_some_and(|a| a.eq_ignore_ascii_case(serial))
+                        })
+                        .collect()
+                }),
+            ("ports", DeviceKind::Wireless) => ap_uplink_rows(client, read, &me).await,
+            ("ports", DeviceKind::Switch) => {
+                let (rows, notes) = port_rows(client, &[&me]).await;
+                if rows.is_empty() && !notes.is_empty() {
+                    Err(notes.join("; "))
+                } else {
+                    Ok(rows)
+                }
+            }
+            ("dhcp", DeviceKind::Appliance) => dhcp_rows(client, net, read).await,
+            ("uplinks" | "vpn", DeviceKind::Appliance) => {
+                wan_rows(client, net, &read.devices, id, Some(serial)).await
+            }
+            _ => continue,
+        };
+        let (text, error) = match rows {
+            Ok(r) => (Some(lines(&r)), None),
+            Err(e) => (None, Some(e)),
+        };
+        outputs.push(Output {
+            command_id: id.clone(),
+            command: command_of(id),
+            text,
+            error,
+            at_ms: now_ms(),
+        });
+    }
+    outputs
+}
+
+fn role_of(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Wireless => "meraki access point",
+        DeviceKind::Switch => "meraki switch",
+        DeviceKind::Appliance => "meraki appliance",
+        DeviceKind::Camera => "meraki camera",
+        DeviceKind::Cellular => "meraki cellular gateway",
+        DeviceKind::Sensor => "meraki sensor",
+        DeviceKind::Other => "meraki device",
+    }
+}
+
+fn not_read(name: &str, serial: &str, why: String) -> DeviceInput {
+    DeviceInput {
+        name: name.to_string(),
+        address: serial.to_string(),
+        platform: "meraki".into(),
+        role: "meraki device".into(),
+        unreachable: Some(why),
+        ..Default::default()
+    }
+}
+
+/// The devices of a run that the Meraki Dashboard manages, diagnosed
+/// through its API with the application's key and never over SSH: each
+/// placed in its network (only within the organisations chosen for the
+/// project; one not chosen is named and not read), then asked the
+/// playbook's queries narrowed to it. `progress` hears each device's name
+/// as it starts (`running`) and ends (`done`, `unreachable`).
+pub(crate) async fn device_inputs(
+    state: &AppState,
+    project_id: &str,
+    devices: &[crate::mcp::project::Device],
+    depth: Depth,
+    progress: &(dyn Fn(&str, &str) + Send + Sync),
+) -> Vec<DeviceInput> {
+    use crate::meraki_scope as scope;
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    let serial_or_empty = |d: &crate::mcp::project::Device| scope::serial_of(d).unwrap_or_default();
+    let client =
+        match crate::meraki::client_for(state, crate::meraki::APP_KEY_ID, "diagnose network") {
+            Ok(c) => c,
+            Err(e) => {
+                return devices
+                    .iter()
+                    .map(|d| {
+                        progress(d.label(), "unreachable");
+                        not_read(d.label(), &serial_or_empty(d), e.clone())
+                    })
+                    .collect()
+            }
+        };
+    let mut gate = scope::Gate::new(
+        scope::current(state, project_id).unwrap_or_default(),
+        &client,
+    );
+    let mut out = Vec::new();
+    // Each network read once, with the devices of the run in it: label,
+    // serial and model.
+    type InNetwork = Vec<(String, String, String)>;
+    let mut groups: BTreeMap<String, (Network, InNetwork)> = BTreeMap::new();
+    for d in devices {
+        let label = d.label().to_string();
+        let Some(serial) = scope::serial_of(d) else {
+            progress(&label, "unreachable");
+            out.push(not_read(&label, "", format!("{label} is a Meraki device with no serial in the project, so Corelens cannot find it in the Dashboard. Add to diagram on the project's Meraki page records its serial.")));
+            continue;
+        };
+        match scope::place_device(state, project_id, &mut gate, &label, &serial).await {
+            Ok(placed) => {
+                groups
+                    .entry(placed.network.id.clone())
+                    .or_insert_with(|| (placed.network.clone(), Vec::new()))
+                    .1
+                    .push((label, serial, d.field("model").to_string()));
+            }
+            Err(e) => {
+                progress(&label, "unreachable");
+                out.push(not_read(&label, &serial, e));
+            }
+        }
+    }
+    for (net, list) in groups.into_values() {
+        let read = read_network(&client, &net).await;
+        for (label, serial, model) in list {
+            progress(&label, "running");
+            let outputs = device_outputs(
+                &client,
+                &net,
+                depth,
+                &read,
+                &serial,
+                Some(model.as_str()).filter(|m| !m.is_empty()),
+            )
+            .await;
+            let kind = read
+                .devices
+                .iter()
+                .find(|d| d.serial.eq_ignore_ascii_case(&serial))
+                .map(Device::kind)
+                .unwrap_or_else(|| {
+                    Device {
+                        serial: serial.clone(),
+                        name: None,
+                        model: Some(model.clone()),
+                        mac: None,
+                        lan_ip: None,
+                        network_id: None,
+                        firmware: None,
+                        tags: Vec::new(),
+                        notes: None,
+                    }
+                    .kind()
+                });
+            out.push(DeviceInput {
+                name: label.clone(),
+                address: serial.clone(),
+                platform: "meraki".into(),
+                role: role_of(kind).into(),
+                site: net.name.clone(),
+                unreachable: None,
+                outputs,
+                ..Default::default()
+            });
+            progress(&label, "done");
+        }
+    }
+    out
 }
 
 /// A Meraki plan step as the change path takes a proposal: what it
@@ -665,7 +1057,7 @@ fn propose_api_steps(
     project_id: &str,
     report: &mut Report,
     credential_id: &str,
-    scope: &crate::meraki_scope::MerakiScope,
+    organization_of: &BTreeMap<String, String>,
 ) -> Vec<crate::mcp::changes::api::model::ApiChange> {
     let seqs: Vec<u32> = report
         .plan
@@ -678,7 +1070,15 @@ fn propose_api_steps(
         let Some(mut v) = proposal_for_step(report, seq, credential_id) else {
             continue;
         };
-        v["touches"]["organization"] = json!(scope.organization_id);
+        let device = report
+            .plan
+            .iter()
+            .find(|s| s.seq == seq)
+            .map(|s| s.device.clone())
+            .unwrap_or_default();
+        if let Some(org) = organization_of.get(&device) {
+            v["touches"]["organization"] = json!(org);
+        }
         let run_id = report.id.clone();
         let Some(step) = report.plan.iter_mut().find(|s| s.seq == seq) else {
             continue;
@@ -715,7 +1115,10 @@ pub async fn diagnose_meraki_start(
         return Err("Pick 1 to 25 Meraki networks.".into());
     }
     // Diagnose reaches Meraki only within the project's scope.
-    let scope = crate::meraki_scope::required(&state, &project_id)?;
+    let scope = crate::meraki_scope::current(&state, &project_id)?;
+    if scope.is_empty() {
+        return Err(crate::meraki_scope::NO_SCOPE.to_string());
+    }
     let depth = match depth.as_deref().unwrap_or("quick") {
         "full" => Depth::Full,
         _ => Depth::Quick,
@@ -725,9 +1128,13 @@ pub async fn diagnose_meraki_start(
     }
     state.limiter.allow(crate::ratelimit::Job::Diagnose)?;
     let client = crate::meraki::client_for(&state, &credential_id, "diagnose network")?;
-    let networks = crate::meraki_scope::Gate::new(scope.clone(), &client)
+    let networks = crate::meraki_scope::Gate::new(scope, &client)
         .chosen(&network_ids)
         .await?;
+    let organization_of: BTreeMap<String, String> = networks
+        .iter()
+        .filter_map(|n| Some((n.name.clone(), n.organization_id.clone()?)))
+        .collect();
     let run_id = super::new_run_id();
     let cancel = app.state::<DiagnoseHub>().register(&run_id);
     let id = run_id.clone();
@@ -830,7 +1237,7 @@ pub async fn diagnose_meraki_start(
             &project_id,
             &mut report,
             &credential_id,
-            &scope,
+            &organization_of,
         );
         let stored = state.db.lock().map_err(db_err).and_then(|conn| {
             super::store::put(&conn, &project_id, "operator", &report).map_err(db_err)
@@ -882,3 +1289,7 @@ pub fn diagnose_meraki_proposal(
     proposal_for_step(&report, seq, &credential_id)
         .ok_or_else(|| "That step is not a Meraki setting.".to_string())
 }
+
+#[cfg(test)]
+#[path = "meraki_tests.rs"]
+mod tests;

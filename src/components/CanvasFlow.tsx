@@ -448,17 +448,24 @@ export const CanvasFlow = memo(function CanvasFlow({
   }
   useLayoutEffect(() => notifyLinkLayout(), [shownLayout, labelShifts]);
 
-  // Port chips keep off the devices: their boxes, from the page's shape, so
-  // a drag frame does not work them out again.
+  // Port chips keep off the devices and the names hanging under them: their
+  // boxes, from the page's shape, so a drag frame does not work them out
+  // again. A name is as wide as its text at the canvas's 12 px, up to the
+  // 190 px it wraps at.
   const structureNodes = structure.view.nodes;
   useLayoutEffect(() => {
     const shapeOf = canvasShapeOf(nodeStyle);
     const boxes = structureNodes
       .filter((n) => !(n.type === 'device' && (n.data as { deviceType?: string }).deviceType === 'zone'))
-      .map((n) => {
+      .flatMap((n) => {
         const b = shapeOf(n);
         const ring = b.round ? 12 : 0;
-        return { x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w + ring, h: b.h + ring };
+        const box = { x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w + ring, h: b.h + ring };
+        if (!b.round) return [box];
+        const d = n.data as DeviceNodeData;
+        const h = nameBlockHeight(d);
+        const w = Math.min(190, Math.max(b.w, (d.label ?? '').length * 7.2 + 4));
+        return [box, { x: b.x + b.w / 2, y: b.y + b.h + h / 2, w, h }];
       });
     setChipObstacles(boxes);
   }, [structureNodes, nodeStyle]);

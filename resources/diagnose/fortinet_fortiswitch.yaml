@@ -1,0 +1,41 @@
+# Diagnose playbook: a FortiSwitch read through the FortiGate that manages
+# it over FortiLink. The command is typed on the FortiGate; Corelens's
+# reader keeps the one switch being diagnosed out of the managed-switch
+# list and writes it as one line, which these patterns read. The list's
+# layout is the one the collector reads (met on a FortiGate 60F on FortiOS
+# 7.6.7); the checks are written from Fortinet's documentation.
+format: 1
+version: 1
+platform: fortinet_fortiswitch
+name: FortiSwitch (through its FortiGate)
+verified: docs
+via: fortigate
+source: FortiOS 7.x CLI reference (execute switch-controller get-conn-status), the switch's entry in its FortiGate's switch controller.
+commands:
+  - id: switch
+    command: execute switch-controller get-conn-status
+    depth: quick
+    parser:
+      lines:
+        pattern: '^switch\tname=(?P<name>[^\t]*)\tserial=(?P<serial>[^\t]*)\taddress=(?P<address>[^\t]*)\tstatus=(?P<status>[^\t]*)\tstate=(?P<state>[^\t]*)\tversion=(?P<version>[^\t]*)$'
+checks:
+  - id: l1.fortiswitch_down
+    title: FortiSwitch not up on FortiLink
+    layer: l1
+    command: switch
+    rule: { kind: each, when: [{ field: state, op: eq, value: "down" }] }
+    severity: critical
+    says: "{device} ({serial}) is authorized on its FortiGate but its FortiLink is not up ({status})."
+    key: [serial]
+    evidence: [name, serial, status, address]
+    passed: Up on FortiLink.
+  - id: l1.fortiswitch_not_listed
+    title: FortiSwitch not managed by its FortiGate
+    layer: l1
+    command: switch
+    rule: { kind: each, when: [{ field: state, op: eq, value: "not listed" }] }
+    severity: warning
+    says: "{device} is not among the switches its FortiGate's switch controller lists."
+    key: [name]
+    evidence: [name, state]
+    passed: Listed by its FortiGate.

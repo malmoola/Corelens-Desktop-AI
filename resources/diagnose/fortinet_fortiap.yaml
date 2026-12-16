@@ -1,0 +1,51 @@
+# Diagnose playbook: a FortiAP read through the FortiGate that manages it.
+# The command is typed on the FortiGate; Corelens's reader keeps the one
+# access point being diagnosed out of the controller's list and writes it
+# as one line, which these patterns read. The list's layout is the one the
+# classic crawler reads (met on a FortiGate 60F on FortiOS 7.6.8 managing
+# FortiAPs); the checks are written from Fortinet's documentation.
+format: 1
+version: 1
+platform: fortinet_fortiap
+name: FortiAP (through its FortiGate)
+verified: docs
+via: fortigate
+source: FortiOS 7.x CLI reference (diagnose wireless-controller wlac), the FortiAP's entry in its FortiGate's wireless controller.
+commands:
+  - id: ap
+    command: diagnose wireless-controller wlac -c wtp
+    depth: quick
+    parser:
+      lines:
+        pattern: '^ap\tname=(?P<name>[^\t]*)\tserial=(?P<serial>[^\t]*)\taddress=(?P<address>[^\t]*)\tstate=(?P<state>[^\t]*)\tversion=(?P<version>[^\t]*)\tuplink=(?P<uplink>[^\t]*)\tradios=(?P<radios>\d+)$'
+checks:
+  - id: wireless.fortiap_not_connected
+    title: FortiAP not connected to its FortiGate
+    layer: health
+    command: ap
+    rule: { kind: each, when: [{ field: state, op: eq, value: "disconnected" }] }
+    severity: critical
+    says: "{device} ({serial}) is known to its FortiGate but not connected to it, so it serves no clients."
+    key: [serial]
+    evidence: [name, serial, address, state, uplink]
+    passed: Connected to its FortiGate.
+  - id: wireless.fortiap_not_listed
+    title: FortiAP not known to its FortiGate
+    layer: health
+    command: ap
+    rule: { kind: each, when: [{ field: state, op: eq, value: "not listed" }] }
+    severity: warning
+    says: "{device} is not among the access points its FortiGate's wireless controller lists: it is not managed by it, or it has not joined."
+    key: [name]
+    evidence: [name, state]
+    passed: Listed by its FortiGate.
+  - id: wireless.fortiap_no_radio
+    title: FortiAP with no radio serving
+    layer: health
+    command: ap
+    rule: { kind: each, when: [{ field: state, op: eq, value: "connected" }, { field: radios, op: eq, value: "0" }] }
+    severity: warning
+    says: "{device} is connected to its FortiGate but none of its radios is serving clients."
+    key: [serial]
+    evidence: [name, serial, radios]
+    passed: At least one radio serving.

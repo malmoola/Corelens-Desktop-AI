@@ -8,6 +8,7 @@
 //! approval the change pipeline makes for it.
 
 pub mod aoscx;
+pub mod conntest;
 pub mod fmc;
 pub mod fmc_troubleshoot;
 pub mod fmc_write;

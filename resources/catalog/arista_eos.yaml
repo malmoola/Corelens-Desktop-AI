@@ -208,6 +208,18 @@ commands:
     timeout: 30
     verified: docs
     evidence: structured output (`| json` / eAPI); field mapping from documentation
+  - id: show_spanning_tree_detail
+    cmd: show spanning-tree detail
+    gate: cap.switching
+    # Each port's designated bridge and port: the far end of a cable with
+    # LLDP off, and across a switch that runs no spanning tree.
+    parser: json
+    feeds:
+      - stp
+    weight: heavy
+    timeout: 120
+    verified: docs
+    evidence: structured output (`| json` / eAPI); layout from a published cEOS-lab capture and DCS-7050TX-64 recording (github.com/svaj/vibe-arista-webui, MIT)
   - id: show_port_channel_summary
     cmd: show port-channel summary
     gate: cap.switching
@@ -225,8 +237,10 @@ commands:
     cmd: show lacp neighbor
     gate: cap.switching
     # Each bundle, and each member's partner system and port number, which
-    # name the switch at the far end where LLDP is off.
+    # name the switch at the far end where LLDP is off. Newer EOS refuses
+    # it as deprecated by `show lacp peer`, which answers in the same keys.
     parser: json
+    fallback: show lacp peer | json
     feeds:
       - lag
       - neighbor

@@ -447,7 +447,7 @@ pub const TABLES: &[&str] = &[
 /// The `foreach` kinds a device fills by listing the things itself in the
 /// reply to another command (`names_from`): a firewall's NICs. Such a name
 /// is a word put into the command, never a context the session enters.
-pub const LISTED_KINDS: &[&str] = &["nic"];
+pub const LISTED_KINDS: &[&str] = &["nic", "aggregate"];
 
 /// Every word a command's `foreach` may be.
 pub const FOREACH_KINDS: &[&str] = &[
@@ -459,6 +459,7 @@ pub const FOREACH_KINDS: &[&str] = &[
     "radius_server",
     "tacacs_server",
     "nic",
+    "aggregate",
 ];
 
 /// The capability flags the spec defines, plus the few the catalogs needed.

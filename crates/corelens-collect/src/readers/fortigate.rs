@@ -316,9 +316,127 @@ pub fn hardware_nic(raw: &str) -> Vec<Value> {
     vec![row]
 }
 
+/// `show system virtual-switch`: a FortiGate's hardware switches, read by
+/// the parser the classic crawl reads the same reply with. An `interface`
+/// row for each hardware switch with its `members`, and one for each of
+/// its ports naming the switch it is a port of (`hardware_switch`): a
+/// neighbour heard on `internal2` is on the `internal` network.
+pub fn virtual_switch(raw: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for g in corelens_discover::fortigate_ports::parse_virtual_switches(raw) {
+        let members: Vec<&str> = g.members.iter().map(|m| m.port.as_str()).collect();
+        out.push(json!({"name": g.name, "type": "hard-switch", "members": members}));
+        for m in &members {
+            out.push(json!({"name": m, "hardware_switch": g.name}));
+        }
+    }
+    out
+}
+
+/// `diagnose netlink aggregate list`: a `lag` row per aggregate with its
+/// `name`, which `diagnose netlink aggregate name <name>` is then asked
+/// with, its LACP mode and whether it is up. Read by the parser the
+/// classic crawl reads the same reply with.
+pub fn aggregate_list(raw: &str) -> Vec<Value> {
+    corelens_discover::fortigate_ports::parse_aggregate_list(raw)
+        .into_iter()
+        .map(|g| {
+            let mut row = json!({"name": g.name});
+            if let Some(m) = g.lacp_mode {
+                row["proto"] = json!(if m == "static" {
+                    "static".to_string()
+                } else {
+                    format!("lacp {m}")
+                });
+            }
+            if let Some(up) = g.up {
+                row["state"] = json!(if up { "up" } else { "down" });
+            }
+            row
+        })
+        .collect()
+}
+
+/// `diagnose netlink aggregate name <name>`: one `lag` row with the
+/// aggregate's `members` and each member's link state
+/// (`member_states`). The reply does not name the aggregate; the row is
+/// given the name it was asked with by the run. Read by the parser the
+/// classic crawl reads the same reply with.
+pub fn aggregate(raw: &str) -> Vec<Value> {
+    let members = corelens_discover::fortigate_ports::parse_aggregate_members(raw);
+    if members.is_empty() {
+        return Vec::new();
+    }
+    let states: Map<String, Value> = members
+        .iter()
+        .filter_map(|m| {
+            m.up.map(|up| (m.port.clone(), json!(if up { "up" } else { "down" })))
+        })
+        .collect();
+    let names: Vec<&str> = members.iter().map(|m| m.port.as_str()).collect();
+    vec![json!({"members": names, "member_states": states})]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 60F's hardware switch and its FortiLink aggregate, as the
+    /// collection stores them: the switch with its ports and each port
+    /// naming its switch; the aggregate down, static, its one member down.
+    #[test]
+    fn a_fortigate_s_hardware_switch_and_aggregate_are_read() {
+        let site = |f: &str| {
+            std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../corelens-discover/fixtures/fortigate_site")
+                    .join(f),
+            )
+            .unwrap()
+        };
+        let rows = crate::readers::read(
+            "fortios_virtual_switch",
+            &site("show_system_virtual_switch.txt"),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 6, "{rows:#?}");
+        assert_eq!(
+            rows[0],
+            json!({"name": "internal", "type": "hard-switch",
+                   "members": ["a", "internal1", "internal2", "internal3", "internal4"]})
+        );
+        assert_eq!(
+            rows[3],
+            json!({"name": "internal2", "hardware_switch": "internal"})
+        );
+        let list = crate::readers::read(
+            "fortios_aggregate_list",
+            &site("diagnose_netlink_aggregate_list.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            list,
+            [json!({"name": "Fortilink", "proto": "static", "state": "down"})]
+        );
+        let one = crate::readers::read(
+            "fortios_aggregate",
+            &site("diagnose_netlink_aggregate_name_fortilink.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            one,
+            [json!({"members": ["b"], "member_states": {"b": "down"}})]
+        );
+        for reader in [
+            "fortios_virtual_switch",
+            "fortios_aggregate_list",
+            "fortios_aggregate",
+        ] {
+            assert!(crate::readers::read(reader, "Unknown action 0\n")
+                .unwrap()
+                .is_empty());
+        }
+    }
 
     /// The list as the device prints it: a heading and a tab before each
     /// name. Every name is invented.

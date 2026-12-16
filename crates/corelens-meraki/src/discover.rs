@@ -118,7 +118,13 @@ pub fn devices_of(
 /// turn before an end is left without one; that is what keeps the switch's
 /// port on the switch's end when only CDP named it. An end that carries only
 /// a node reference is resolved through the topology's `nodes` list.
-pub fn links_of(topology: &Value) -> Vec<FoundLink> {
+///
+/// Which end a reported port is filed under is not always the end that owns
+/// it: one estate's topology gave an access point's own "Port 0" under its
+/// switch's end on some links and under the access point's end on others.
+/// So each report's two ports are checked against what each device's ports
+/// can be called (`settle_ends`) before the report is merged with any other.
+pub fn links_of(topology: &Value, devices: &[FoundDevice]) -> Vec<FoundLink> {
     let Some(links) = topology.get("links").and_then(|l| l.as_array()) else {
         return Vec::new();
     };
@@ -170,7 +176,12 @@ pub fn links_of(topology: &Value) -> Vec<FoundLink> {
         if a == b {
             continue;
         }
-        let (a_port, b_port) = (port_of(&ends[0]), port_of(&ends[1]));
+        let (a_port, b_port) = settle_ends(
+            devices.iter().find(|d| d.serial == a),
+            devices.iter().find(|d| d.serial == b),
+            port_of(&ends[0]),
+            port_of(&ends[1]),
+        );
 
         // The same cable is reported from both ends; one link is one line.
         // The second report fills in a port the first lacked, each port
@@ -207,6 +218,66 @@ pub fn links_of(topology: &Value) -> Vec<FoundLink> {
         });
     }
     out
+}
+
+/// Whether a device's own ports are known never to carry an IOS interface
+/// name: a Meraki access point, camera, sensor, appliance or classic MS
+/// switch, whose ports are "Port 0", "port1", "wired0", "eth0" or a bare
+/// number. An MS390, and any Catalyst the Dashboard manages or monitors, may
+/// well name its ports the IOS way, so it gives no evidence either way.
+fn meraki_named(device: Option<&FoundDevice>) -> bool {
+    let Some(d) = device else {
+        return false;
+    };
+    if matches!(d.kind.as_str(), "wireless" | "camera" | "sensor") {
+        return true;
+    }
+    let model = d.model.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+    let classic_ms = model.starts_with("MS")
+        && !model.starts_with("MS390")
+        && model[2..].starts_with(|c: char| c.is_ascii_digit());
+    let appliance = model.starts_with("MX") || model.starts_with("MG") || model.starts_with('Z');
+    classic_ms || appliance
+}
+
+/// Whether a port is written as an IOS interface: a word, then numbers with
+/// slashes between them (`Fi1/0/15`, `TenGigabitEthernet1/1/5`).
+fn is_ios_interface(port: &str) -> bool {
+    let p = port.trim();
+    let digits = p.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '-');
+    digits.len() < p.len()
+        && digits.contains('/')
+        && digits
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '/' || c == '.' || c == ':')
+}
+
+/// Whether `port` could be a port of `device`: `Some(false)` only where the
+/// device's own naming rules it out.
+fn could_own(device: Option<&FoundDevice>, port: &Option<String>) -> Option<bool> {
+    let port = port.as_deref()?;
+    meraki_named(device).then(|| !is_ios_interface(port))
+}
+
+/// The two ports of one report, each on the end that owns it.
+///
+/// Turned round only on evidence: where a port filed under one end cannot be
+/// that device's (an IOS interface name on an access point or a classic MS
+/// switch) and, turned round, neither port is ruled out. Anything less
+/// certain is left as reported.
+pub(crate) fn settle_ends(
+    a: Option<&FoundDevice>,
+    b: Option<&FoundDevice>,
+    a_port: Option<String>,
+    b_port: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let wrong = could_own(a, &a_port) == Some(false) || could_own(b, &b_port) == Some(false);
+    let turned_fits = could_own(a, &b_port) != Some(false) && could_own(b, &a_port) != Some(false);
+    if wrong && turned_fits {
+        (b_port, a_port)
+    } else {
+        (a_port, b_port)
+    }
 }
 
 impl Client {
@@ -261,7 +332,10 @@ impl Client {
                 .get::<Value>(&format!("/networks/{}/topology/linkLayer", network.id), &[])
                 .await
             {
-                Ok(topology) => found.links.extend(links_of(&topology)),
+                Ok(topology) => {
+                    let links = links_of(&topology, &found.devices);
+                    found.links.extend(links);
+                }
                 Err(e) => found.notes.push(format!(
                     "{}: the topology could not be read, so its links are not drawn: {e}",
                     network.name
@@ -326,9 +400,177 @@ mod tests {
                 {"device": {"serial": "Q1"}, "discovered": {"lldp": {"portId": "1"}}}
             ]}
         ]});
-        let links = links_of(&topology);
+        let links = links_of(&topology, &[]);
         assert_eq!(links.len(), 1, "one cable is one line: {links:#?}");
         assert_eq!(links[0].from_port.as_deref(), Some("1"));
+    }
+
+    fn found(serial: &str, kind: &str, model: &str) -> FoundDevice {
+        FoundDevice {
+            name: format!("dev-{serial}"),
+            serial: serial.into(),
+            model: Some(model.into()),
+            mac: None,
+            address: None,
+            kind: kind.into(),
+            status: None,
+            firmware: None,
+            network: "Site".into(),
+            notes: None,
+        }
+    }
+
+    /// An invented estate: a core switch with IOS-named ports, two access
+    /// points and a classic MS access switch.
+    fn estate() -> Vec<FoundDevice> {
+        vec![
+            found("QC-CORE", "switch", "C9300-48UXM"),
+            found("QA-AP1", "wireless", "MR46"),
+            found("QA-AP2", "wireless", "MR36"),
+            found("QS-ACC", "switch", "MS225-48FP"),
+        ]
+    }
+
+    fn end(serial: &str, port: Option<&str>) -> Value {
+        match port {
+            Some(p) => json!({"device": {"serial": serial}, "discovered": {"lldp": {"portId": p}}}),
+            None => json!({"device": {"serial": serial}}),
+        }
+    }
+
+    /// The ports of every link between `x` and `y`, as (x's, y's).
+    fn ports_of(links: &[FoundLink], x: &str, y: &str) -> Vec<(Option<String>, Option<String>)> {
+        links
+            .iter()
+            .filter_map(|l| {
+                if l.from_serial == x && l.to_serial == y {
+                    Some((l.from_port.clone(), l.to_port.clone()))
+                } else if l.from_serial == y && l.to_serial == x {
+                    Some((l.to_port.clone(), l.from_port.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn port(p: &str) -> Option<String> {
+        Some(p.to_string())
+    }
+
+    #[test]
+    fn each_port_stays_with_its_own_device_whichever_end_is_listed_first() {
+        let devices = estate();
+        for ends in [
+            [
+                end("QC-CORE", Some("Fi1/0/15")),
+                end("QA-AP1", Some("Port 0")),
+            ],
+            [
+                end("QA-AP1", Some("Port 0")),
+                end("QC-CORE", Some("Fi1/0/15")),
+            ],
+        ] {
+            let links = links_of(&json!({"links": [{"ends": ends}]}), &devices);
+            assert_eq!(
+                ports_of(&links, "QC-CORE", "QA-AP1"),
+                vec![(port("Fi1/0/15"), port("Port 0"))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_port_filed_under_the_wrong_end_goes_back_to_its_own_device() {
+        let devices = estate();
+        // The access point's "Port 0" under the core's end and the core's
+        // port under the access point's, in either order of the ends.
+        for ends in [
+            [
+                end("QC-CORE", Some("Port 0")),
+                end("QA-AP2", Some("Fi1/0/9")),
+            ],
+            [
+                end("QA-AP2", Some("Fi1/0/9")),
+                end("QC-CORE", Some("Port 0")),
+            ],
+        ] {
+            let links = links_of(&json!({"links": [{"ends": ends}]}), &devices);
+            assert_eq!(
+                ports_of(&links, "QC-CORE", "QA-AP2"),
+                vec![(port("Fi1/0/9"), port("Port 0"))]
+            );
+        }
+        // Switch to switch: a classic MS's own port is never an IOS name.
+        for ends in [
+            [
+                end("QC-CORE", Some("Port 49")),
+                end("QS-ACC", Some("Te1/1/5")),
+            ],
+            [
+                end("QS-ACC", Some("Te1/1/5")),
+                end("QC-CORE", Some("Port 49")),
+            ],
+        ] {
+            let links = links_of(&json!({"links": [{"ends": ends}]}), &devices);
+            assert_eq!(
+                ports_of(&links, "QC-CORE", "QS-ACC"),
+                vec![(port("Te1/1/5"), port("Port 49"))]
+            );
+        }
+        // A single port under the wrong end moves to its own.
+        let links = links_of(
+            &json!({"links": [{"ends": [end("QA-AP2", Some("Fi1/0/9")), end("QC-CORE", None)]}]}),
+            &devices,
+        );
+        assert_eq!(
+            ports_of(&links, "QC-CORE", "QA-AP2"),
+            vec![(port("Fi1/0/9"), None)]
+        );
+    }
+
+    #[test]
+    fn a_cable_reported_from_both_ends_one_report_turned_round_is_one_line_with_its_ports_right() {
+        let devices = estate();
+        for topology in [
+            json!({"links": [
+                {"ends": [end("QC-CORE", Some("Fi1/0/9")), end("QA-AP2", Some("Port 0"))]},
+                {"ends": [end("QA-AP2", Some("Fi1/0/9")), end("QC-CORE", Some("Port 0"))]}
+            ]}),
+            json!({"links": [
+                {"ends": [end("QA-AP2", Some("Fi1/0/9")), end("QC-CORE", Some("Port 0"))]},
+                {"ends": [end("QC-CORE", None), end("QA-AP2", Some("Port 0"))]}
+            ]}),
+        ] {
+            let links = links_of(&topology, &devices);
+            assert_eq!(
+                ports_of(&links, "QC-CORE", "QA-AP2"),
+                vec![(port("Fi1/0/9"), port("Port 0"))],
+                "{links:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_evidence_the_ports_stay_where_they_were_reported() {
+        let devices = [estate(), vec![found("QS-ACC2", "switch", "MS120-8")]].concat();
+        // Two classic MS ports: nothing says either is misfiled.
+        let links = links_of(
+            &json!({"links": [{"ends": [end("QS-ACC", Some("Port 1")), end("QS-ACC2", Some("Port 8"))]}]}),
+            &devices,
+        );
+        assert_eq!(
+            ports_of(&links, "QS-ACC", "QS-ACC2"),
+            vec![(port("Port 1"), port("Port 8"))]
+        );
+        // A device the estate's list does not hold gives no evidence.
+        let links = links_of(
+            &json!({"links": [{"ends": [end("QX-1", Some("Gi1/0/1")), end("QX-2", Some("Port 0"))]}]}),
+            &devices,
+        );
+        assert_eq!(
+            ports_of(&links, "QX-1", "QX-2"),
+            vec![(port("Gi1/0/1"), port("Port 0"))]
+        );
     }
 
     #[test]
@@ -340,13 +582,13 @@ mod tests {
             {"ends": [{"device": {"serial": "Q1"}}, {"device": {"serial": ""}}]},
             {"ends": [{"device": {"serial": "Q1"}}, {"device": {"serial": "Q1"}}]}
         ]});
-        assert!(links_of(&topology).is_empty());
+        assert!(links_of(&topology, &[]).is_empty());
     }
 
     #[test]
     fn a_topology_that_was_not_returned_is_no_links_rather_than_a_panic() {
-        assert!(links_of(&json!({})).is_empty());
-        assert!(links_of(&json!({"links": null})).is_empty());
-        assert!(links_of(&json!([])).is_empty());
+        assert!(links_of(&json!({}), &[]).is_empty());
+        assert!(links_of(&json!({"links": null}), &[]).is_empty());
+        assert!(links_of(&json!([]), &[]).is_empty());
     }
 }

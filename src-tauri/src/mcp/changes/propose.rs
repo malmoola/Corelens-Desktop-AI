@@ -269,7 +269,11 @@ pub(super) async fn open_target<'h>(
     if address != t.address {
         return Err(format!("{} is at {address} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address));
     }
-    let s = open_session_as(host, project_id, &t.device, purpose, rec).await?;
+    let mut s = open_session_as(host, project_id, &t.device, purpose, rec).await?;
+    // Read as the change's own reads were, so that what is read now
+    // compares with what was read then.
+    s.wire
+        .read_baseline_as(platform::baseline_reads(t.platform, &t.commands));
     if s.address != t.address || s.platform != t.platform {
         s.wire.close().await;
         return Err(format!(
@@ -404,6 +408,21 @@ pub(super) async fn open_session_as<'h>(
 }
 
 pub(super) async fn read_running(s: &mut Session<'_>) -> Result<String, String> {
+    // The blocks the change touches, where the session was given them;
+    // the whole configuration where one of them is refused on its own.
+    if let Some(reads) = s.wire.baseline().map(<[String]>::to_vec) {
+        let mut parts = Vec::new();
+        for read in &reads {
+            let out = s.wire.run(read).await.map_err(|e| e.to_string())?;
+            if platform::refused(&out).is_some() {
+                break;
+            }
+            parts.push(out);
+        }
+        if parts.len() == reads.len() {
+            return Ok(platform::joined_blocks(&parts));
+        }
+    }
     let out = s
         .wire
         .run(s.platform.running_command())
@@ -470,6 +489,11 @@ pub(super) async fn plan_target(
         },
     )
     .await?;
+    // Read as the change will be read before and after its push.
+    let reads = normalise(s.platform, &item.commands)
+        .ok()
+        .and_then(|c| platform::baseline_reads(s.platform, &c));
+    s.wire.read_baseline_as(reads);
     let read = read_running(&mut s).await;
     let staged = match read {
         Err(e) => Err(e),

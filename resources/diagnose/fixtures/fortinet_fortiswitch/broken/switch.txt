@@ -1,0 +1,2 @@
+switch	name=FSW-1	serial=S124FFAKE000001	address=192.0.2.51	status=Authorized/Down	state=down	version=v7.4.3
+switch	name=FSW-2	serial=	address=	status=	state=not listed	version=

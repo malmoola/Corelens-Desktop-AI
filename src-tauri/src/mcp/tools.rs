@@ -429,6 +429,11 @@ fn get_device(ctx: &Ctx, name: &str) -> Result<String, String> {
             "none saved for this device (the project's logins are tried)"
         }
     ));
+    let reach = crate::diagnose::reach::of_named(ctx.conn, &ctx.project.meta.id, &all, d);
+    out.push_str(&format!("Reached by: {}\n", reach.line()));
+    if !reach.has_login() && !reach.ways.is_empty() {
+        out.push_str("No login reaches it, so run_show_command cannot ask it; run_diagnostic reads it the way above.\n");
+    }
     let notes = d.field("notes");
     if !notes.is_empty() {
         out.push_str(&format!("Notes: {notes}\n"));

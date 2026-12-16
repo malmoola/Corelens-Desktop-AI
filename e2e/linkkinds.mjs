@@ -150,6 +150,40 @@ const portsMode = async (mode) => {
   check("a device with one link says nothing", (await page.locator('[data-id="h1"] [data-region="node-links"]').count()) === 0);
   check("shown always (the default), a crowded device's port chips show zoomed out", (await shown("Te1/1/3")) && (await shown("Te1/1/5")));
   check("the far end's chip, at a device with one link, shows", await shown("Gi0/3"));
+  // Zoomed out, where the chips are drawn larger, each one shown lies
+  // beside its own link, a few pixels off the line on the screen at most,
+  // and in the half of the link at its own device.
+  {
+    await page.keyboard.press("Control+-");
+    await settle(page);
+    await page.waitForTimeout(300);
+    const placed = await page.evaluate(() => {
+      const k = Number(/scale\(([^)]+)\)/.exec(document.querySelector(".react-flow__viewport").style.transform)?.[1] ?? 1);
+      const out = [];
+      for (const chip of document.querySelectorAll(".cv-edge-port")) {
+        if (getComputedStyle(chip).visibility !== "visible") continue;
+        const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)\s*$/.exec(chip.style.transform);
+        const line = document.querySelector(`.react-flow__edge[data-id="${chip.getAttribute("data-edge")}"] .react-flow__edge-path`);
+        if (!m || !line) continue;
+        const r = chip.getBoundingClientRect();
+        const box = { x: Number(m[1]), y: Number(m[2]), w: r.width / k, h: r.height / k };
+        const len = line.getTotalLength();
+        let gap = Infinity;
+        let at = 0;
+        for (let l = 0; l <= len; l += 1) {
+          const p = line.getPointAtLength(l);
+          const g = Math.hypot(Math.max(0, Math.abs(p.x - box.x) - box.w / 2), Math.max(0, Math.abs(p.y - box.y) - box.h / 2));
+          if (g < gap) { gap = g; at = l / len; }
+        }
+        out.push({ text: chip.textContent, end: chip.getAttribute("data-end"), gap: Math.round(gap * k * 10) / 10, at: Math.round(at * 100) / 100, k });
+      }
+      return out;
+    });
+    const off = placed.filter((c) => c.gap > 6 || (c.end === "source" ? c.at >= 0.5 : c.at <= 0.5));
+    check("zoomed out, every port chip shown lies beside its own link, at its own end", placed.length >= 10 && off.length === 0, JSON.stringify({ zoom: placed[0]?.k, off, count: placed.length }));
+    await page.keyboard.press("f");
+    await settle(page);
+  }
   await portsMode("hover");
   check("shown on hover, its port chips wait to be asked for", !(await shown("Te1/1/3")));
   check("and so does every other link's", !(await shown("Gi0/3")));

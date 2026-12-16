@@ -1,40 +1,52 @@
-//! A project's Meraki scope: the one organisation, and optionally some of
-//! its networks, that the assistant and Diagnose may reach for this
+//! A project's Meraki scope: the organisations, and optionally some of
+//! their networks, that the assistant and Diagnose may reach for this
 //! project.
 //!
 //! The Meraki key is the application's and sees every organisation its
-//! owner administers, so without a scope a question asked in one customer's
-//! project could read, or propose a change to, another customer's estate.
-//! The scope is kept with the project (a project setting, written only by
-//! [`meraki_scope_set`], which reads the organisation and its networks from
-//! the Dashboard first) and enforced here, in the backend: every Meraki
-//! path the assistant and Diagnose reach goes through a [`Gate`], which
-//! answers for organisations, networks, device serials and API paths, and
-//! refuses anything outside with a sentence naming the organisation the
-//! project is limited to.
+//! owner administers, so a question asked in one customer's project could
+//! otherwise read, or propose a change to, another customer's estate. A
+//! project reaches only the organisations the person chose for it: on the
+//! project's Meraki page (picking a customer for Add to diagram, a backup or
+//! a health check chooses it) or with "Allow ... for this project" in the
+//! window. An organisation chosen with no networks ticked means all of its
+//! networks; ticking narrows it.
 //!
-//! With no scope set the assistant and Diagnose are refused Meraki
-//! altogether ([`required`]). The person's own buttons on the project's
-//! Meraki section still work without one; with one, they keep to it too.
+//! The scope is kept with the project (a project setting) and enforced here,
+//! in the backend: every Meraki path the assistant and Diagnose reach goes
+//! through a [`Gate`], which answers for organisations, networks, device
+//! serials and API paths, and refuses anything outside with a sentence
+//! naming what the project is limited to.
+//!
+//! One call is allowed outside the scope, and only for a device of the
+//! project: finding which network and organisation its serial belongs to
+//! ([`Gate::place`]). When that organisation has not been chosen, nothing
+//! more is read; the organisation is remembered as asked for, and the
+//! window offers to allow it. No assistant tool can allow one.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::State;
 
-use corelens_meraki::api::Network;
+use corelens_meraki::api::{Network, Organization};
 use corelens_meraki::Client;
 
+use crate::mcp::project;
 use crate::vault_commands::db_err;
 use crate::AppState;
 
 /// The project setting the scope is kept under, as JSON.
 pub const KEY: &str = "merakiScope";
+/// The project setting holding the organisations a device of the project
+/// was found in that the project has not been allowed to use.
+pub const ASKED_KEY: &str = "merakiScopeAsked";
 
 /// The most networks a scope names one by one.
 const MAX_NETWORKS: usize = 500;
+/// The most organisations one project is allowed.
+const MAX_ORGANIZATIONS: usize = 50;
 
 /// One network a scope names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,27 +56,24 @@ pub struct ScopedNetwork {
     pub name: String,
 }
 
-/// The organisation a project is limited to and, when any are named, the
+/// One organisation a project may reach and, when any are named, the
 /// networks in it; none named means every network of the organisation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MerakiScope {
+pub struct ScopedOrganization {
     pub organization_id: String,
     pub organization_name: String,
     #[serde(default)]
     pub networks: Vec<ScopedNetwork>,
 }
 
-/// What the assistant and Diagnose are told when a project has no scope.
-pub const NO_SCOPE: &str = "This project has no Meraki scope, so the assistant and Diagnose may not use Meraki for it. Choose the organisation under \"Limit this project to\" in the project's Settings, Meraki section, first.";
-
-impl MerakiScope {
+impl ScopedOrganization {
     /// Whether every network of the organisation is in scope.
     pub fn all_networks(&self) -> bool {
         self.networks.is_empty()
     }
 
-    /// "Contoso", or "Contoso (2 of its networks)".
+    /// "Contoso", or "Contoso (networks: HQ, Branch)".
     pub fn describe(&self) -> String {
         if self.all_networks() {
             self.organization_name.clone()
@@ -78,18 +87,86 @@ impl MerakiScope {
         }
     }
 
-    /// A refusal of `what`, saying what the project is limited to.
-    pub fn refuse(&self, what: &str) -> String {
-        format!(
-            "{what} is outside this project's Meraki scope: the project is limited to {}.",
-            self.describe()
-        )
+    fn is(&self, asked: &str) -> bool {
+        let asked = asked.trim();
+        !asked.is_empty()
+            && (asked == self.organization_id
+                || asked.eq_ignore_ascii_case(&self.organization_name))
+    }
+}
+
+/// The organisations a project may reach. Kept as
+/// `{"organizations": [...]}`; a scope kept before a project could have
+/// more than one organisation (one organisation's fields at the top) still
+/// reads, as that one organisation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "StoredScope")]
+pub struct MerakiScope {
+    pub organizations: Vec<ScopedOrganization>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredScope {
+    Many {
+        organizations: Vec<ScopedOrganization>,
+    },
+    One(ScopedOrganization),
+}
+
+impl From<StoredScope> for MerakiScope {
+    fn from(s: StoredScope) -> Self {
+        let organizations = match s {
+            StoredScope::Many { organizations } => organizations,
+            StoredScope::One(o) => vec![o],
+        };
+        MerakiScope {
+            organizations: organizations
+                .into_iter()
+                .filter(|o| !o.organization_id.trim().is_empty())
+                .collect(),
+        }
+    }
+}
+
+/// What the assistant and Diagnose are told when a project has no
+/// organisation chosen and nothing names a device of it.
+pub const NO_SCOPE: &str = "No Meraki organisation has been chosen for this project, so the assistant and Diagnose may not read Meraki for it yet. Name a device of the project (its name or serial): Corelens finds its organisation, and the person allows it in the Corelens window. Or the person picks the customer on the project's Meraki page.";
+
+impl MerakiScope {
+    pub fn is_empty(&self) -> bool {
+        self.organizations.is_empty()
     }
 
-    /// Whether an organisation id, or its name, is the scope's.
+    /// The organisation named by id or name, when it is in scope.
+    pub fn organization(&self, asked: &str) -> Option<&ScopedOrganization> {
+        self.organizations.iter().find(|o| o.is(asked))
+    }
+
+    /// "Contoso; Fabrikam (networks: HQ)".
+    pub fn describe(&self) -> String {
+        self.organizations
+            .iter()
+            .map(ScopedOrganization::describe)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// A refusal of `what`, saying what the project is limited to.
+    pub fn refuse(&self, what: &str) -> String {
+        if self.is_empty() {
+            format!("{what} is refused. {NO_SCOPE}")
+        } else {
+            format!(
+                "{what} is outside this project's Meraki scope: the project is limited to {}.",
+                self.describe()
+            )
+        }
+    }
+
+    /// Whether an organisation id, or its name, is in scope.
     pub fn is_organization(&self, asked: &str) -> bool {
-        let asked = asked.trim();
-        asked == self.organization_id || asked.eq_ignore_ascii_case(&self.organization_name)
+        self.organization(asked).is_some()
     }
 
     pub fn check_organization(&self, id: &str) -> Result<(), String> {
@@ -100,27 +177,60 @@ impl MerakiScope {
         }
     }
 
-    /// The networks in scope out of the organisation's list.
-    pub fn networks_of(&self, all: Vec<Network>) -> Vec<Network> {
+    /// The networks in scope out of one organisation's list.
+    pub fn networks_of(&self, organization_id: &str, all: Vec<Network>) -> Vec<Network> {
+        let Some(org) = self
+            .organizations
+            .iter()
+            .find(|o| o.organization_id == organization_id)
+        else {
+            return Vec::new();
+        };
         all.into_iter()
             .filter(|n| {
                 n.organization_id
                     .as_deref()
-                    .is_none_or(|o| o == self.organization_id)
+                    .is_none_or(|o| o == org.organization_id)
             })
-            .filter(|n| self.all_networks() || self.networks.iter().any(|s| s.id == n.id))
+            .filter(|n| org.all_networks() || org.networks.iter().any(|s| s.id == n.id))
             .collect()
     }
 
     /// Whether a network id the scope already names, without asking the
-    /// Dashboard; `None` when every network of the organisation is in
-    /// scope and only the Dashboard can say.
+    /// Dashboard; `None` when an organisation in scope has every network
+    /// in scope and only the Dashboard can say.
     pub fn names_network(&self, id: &str) -> Option<bool> {
-        if self.all_networks() {
+        if self
+            .organizations
+            .iter()
+            .any(ScopedOrganization::all_networks)
+        {
             None
         } else {
-            Some(self.networks.iter().any(|n| n.id == id))
+            Some(
+                self.organizations
+                    .iter()
+                    .any(|o| o.networks.iter().any(|n| n.id == id)),
+            )
         }
+    }
+
+    /// Adds an organisation, every network of it, unless it is in already
+    /// (its ticked networks are then kept).
+    pub fn add(&mut self, organization_id: &str, organization_name: &str) -> bool {
+        if self
+            .organizations
+            .iter()
+            .any(|o| o.organization_id == organization_id)
+        {
+            return false;
+        }
+        self.organizations.push(ScopedOrganization {
+            organization_id: organization_id.into(),
+            organization_name: organization_name.into(),
+            networks: Vec::new(),
+        });
+        true
     }
 }
 
@@ -130,16 +240,18 @@ pub fn load(conn: &rusqlite::Connection, project: &str) -> rusqlite::Result<Opti
     Ok(crate::db::project_settings(conn, project)?
         .get(KEY)
         .and_then(|v| serde_json::from_str::<MerakiScope>(v).ok())
-        .filter(|s| !s.organization_id.trim().is_empty()))
+        .filter(|s| !s.is_empty()))
 }
 
-/// Keeps a project's scope, or clears it with `None`.
+/// Keeps a project's scope, or clears it with `None` (or an empty one).
 pub fn save(
     conn: &rusqlite::Connection,
     project: &str,
     scope: Option<&MerakiScope>,
 ) -> rusqlite::Result<()> {
-    let value = scope.map(|s| serde_json::to_string(s).unwrap_or_default());
+    let value = scope
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::to_string(s).unwrap_or_default());
     crate::db::set_project_setting(conn, project, KEY, value.as_deref())
 }
 
@@ -149,16 +261,207 @@ pub fn of_project(state: &AppState, project: &str) -> Result<Option<MerakiScope>
     load(&conn, project).map_err(db_err)
 }
 
-/// The scope the assistant and Diagnose must keep to; refused when the
-/// project has none.
-pub fn required(state: &AppState, project: &str) -> Result<MerakiScope, String> {
-    of_project(state, project)?.ok_or_else(|| NO_SCOPE.to_string())
+/// The scope the assistant and Diagnose keep to: the organisations chosen
+/// for the project, none when nothing is (every path then refused).
+pub fn current(state: &AppState, project: &str) -> Result<MerakiScope, String> {
+    Ok(of_project(state, project)?.unwrap_or_default())
+}
+
+/// An organisation a device of the project was found in, not yet allowed
+/// for the project, and the devices found there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedOrganization {
+    pub organization_id: String,
+    pub organization_name: String,
+    #[serde(default)]
+    pub devices: Vec<String>,
+}
+
+pub fn asked(
+    conn: &rusqlite::Connection,
+    project: &str,
+) -> rusqlite::Result<Vec<AskedOrganization>> {
+    Ok(crate::db::project_settings(conn, project)?
+        .get(ASKED_KEY)
+        .and_then(|v| serde_json::from_str::<Vec<AskedOrganization>>(v).ok())
+        .unwrap_or_default())
+}
+
+fn save_asked(
+    conn: &rusqlite::Connection,
+    project: &str,
+    list: &[AskedOrganization],
+) -> rusqlite::Result<()> {
+    let value = (!list.is_empty()).then(|| serde_json::to_string(list).unwrap_or_default());
+    crate::db::set_project_setting(conn, project, ASKED_KEY, value.as_deref())
+}
+
+/// Remembers that a device of the project is in an organisation the
+/// project has not been allowed to use, for the window to offer.
+fn note_asked(state: &AppState, project: &str, org_id: &str, org_name: &str, device: &str) {
+    let Ok(conn) = state.db.lock() else {
+        return;
+    };
+    let mut list = asked(&conn, project).unwrap_or_default();
+    match list.iter_mut().find(|a| a.organization_id == org_id) {
+        Some(a) => {
+            if !a.devices.iter().any(|d| d == device) && a.devices.len() < 50 {
+                a.devices.push(device.to_string());
+            }
+            a.organization_name = org_name.to_string();
+        }
+        None => list.push(AskedOrganization {
+            organization_id: org_id.into(),
+            organization_name: org_name.into(),
+            devices: vec![device.to_string()],
+        }),
+    }
+    list.truncate(MAX_ORGANIZATIONS);
+    let _ = save_asked(&conn, project, &list);
+}
+
+/// Adds an organisation to a project's scope (every network of it) and
+/// takes it off the asked list. Only the window and the person's own
+/// buttons on the project's Meraki page come here.
+pub(crate) fn choose(
+    state: &AppState,
+    project: &str,
+    organization_id: &str,
+    organization_name: &str,
+) -> Result<MerakiScope, String> {
+    let conn = state.db.lock().map_err(db_err)?;
+    let mut scope = load(&conn, project).map_err(db_err)?.unwrap_or_default();
+    if scope.add(organization_id, organization_name) {
+        if scope.organizations.len() > MAX_ORGANIZATIONS {
+            return Err(format!(
+                "A project reaches at most {MAX_ORGANIZATIONS} organisations."
+            ));
+        }
+        save(&conn, project, Some(&scope)).map_err(db_err)?;
+    }
+    let mut list = asked(&conn, project).map_err(db_err)?;
+    list.retain(|a| a.organization_id != organization_id);
+    save_asked(&conn, project, &list).map_err(db_err)?;
+    Ok(scope)
+}
+
+// ---- Which devices of a project are Meraki ----
+
+/// A Meraki serial: `Q` and three, then two groups of four, letters and
+/// digits (`Q2XX-0000-0001`).
+pub fn is_meraki_serial(s: &str) -> bool {
+    let s = s.trim().to_ascii_uppercase();
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_alphanumeric()))
+        && parts[0].starts_with('Q')
+}
+
+/// Whether a model number is one the Dashboard manages: MR, MS, MX, MV,
+/// MT, MG, Z, a Catalyst Wireless CW9 access point, or a Catalyst switch
+/// sold for the Dashboard (C9xxx-M).
+pub fn is_meraki_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_uppercase();
+    let digit_after = |p: &str| {
+        m.strip_prefix(p)
+            .and_then(|r| r.chars().next())
+            .is_some_and(|c| c.is_ascii_digit())
+    };
+    ["MR", "MS", "MX", "MV", "MT", "MG", "Z"]
+        .iter()
+        .any(|p| digit_after(p))
+        || m.starts_with("CW9")
+        || (m.starts_with("C9") && m.ends_with("-M"))
+}
+
+/// Firmware as the Dashboard names it: `wireless-32-2-5`, `switch-17-1`.
+fn is_meraki_firmware(v: &str) -> bool {
+    let v = v.trim().to_ascii_lowercase();
+    [
+        "wireless-",
+        "switch-",
+        "appliance-",
+        "camera-",
+        "cellular-gateway-",
+        "sensor-",
+    ]
+    .iter()
+    .any(|p| {
+        v.strip_prefix(p)
+            .and_then(|r| r.chars().next())
+            .is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// Whether a device of the project is managed by the Meraki Dashboard: by
+/// its serial, vendor, model or firmware, or because the Dashboard itself
+/// is where it came from (Add to diagram records that).
+pub fn looks_meraki(d: &project::Device) -> bool {
+    let dashboard = d
+        .data
+        .get("evidence")
+        .and_then(Value::as_object)
+        .is_some_and(|e| {
+            e.values()
+                .any(|x| x.get("source").and_then(Value::as_str) == Some("meraki:dashboard"))
+        });
+    dashboard
+        || is_meraki_serial(d.field("serial"))
+        || d.field("vendor").to_ascii_lowercase().contains("meraki")
+        || is_meraki_model(d.field("model"))
+        || is_meraki_firmware(d.field("osVersion"))
+}
+
+/// A Meraki device's serial as the project holds it, upper-case.
+pub fn serial_of(d: &project::Device) -> Option<String> {
+    Some(d.field("serial").trim().to_ascii_uppercase()).filter(|s| !s.is_empty())
+}
+
+/// A device of the open project named by its name, hostname, address, id
+/// or serial: its label and serial, for a Meraki device; refused for any
+/// other.
+pub(crate) fn project_device(
+    state: &AppState,
+    project_id: &str,
+    asked: &str,
+) -> Result<(String, String), String> {
+    let package = {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .ok_or("The project open in Corelens could not be read.")?
+    };
+    let all = project::devices(&package.document);
+    let wanted = asked.trim();
+    let d = match all
+        .iter()
+        .find(|d| serial_of(d).is_some_and(|s| s.eq_ignore_ascii_case(wanted)))
+    {
+        Some(d) => d,
+        None => project::resolve(&all, wanted)?,
+    };
+    if !looks_meraki(d) {
+        return Err(format!(
+            "{} is not a Meraki device as the project records it (no Meraki serial, model or vendor).",
+            d.label()
+        ));
+    }
+    let serial = serial_of(d).ok_or_else(|| {
+        format!(
+            "{} has no serial in the project, so Corelens cannot find it in the Meraki Dashboard. Add to diagram on the project's Meraki page records it.",
+            d.label()
+        )
+    })?;
+    Ok((d.label().to_string(), serial))
 }
 
 // ---- The Dashboard, as the gate asks it ----
 
-/// The three questions a gate asks the Dashboard. The client answers them
-/// over the API; a test answers them from a table.
+/// The questions a gate asks the Dashboard. The client answers them over
+/// the API; a test answers them from a table.
 pub(crate) trait Dashboard: Sync {
     /// Every network of an organisation.
     fn org_networks(&self, org: &str) -> impl Future<Output = Result<Vec<Network>, String>> + Send;
@@ -173,6 +476,22 @@ pub(crate) trait Dashboard: Sync {
         &self,
         serial: &str,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    /// One network's own record (its organisation among it); `None` when
+    /// the key cannot see it.
+    fn network(&self, id: &str) -> impl Future<Output = Result<Option<Network>, String>> + Send;
+    /// One organisation's name; `None` when the key cannot see it.
+    fn organization_name(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send;
+}
+
+fn absent<T>(r: corelens_meraki::Result<T>) -> Result<Option<T>, String> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(corelens_meraki::Error::Api { status: 404, .. }) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 impl Dashboard for Client {
@@ -195,13 +514,56 @@ impl Dashboard for Client {
     async fn device_network(&self, serial: &str) -> Result<Option<String>, String> {
         let s =
             corelens_meraki::troubleshoot::segment("serial", serial).map_err(|e| e.to_string())?;
-        match self.get::<Value>(&format!("/devices/{s}"), &[]).await {
-            Ok(v) => Ok(v
-                .get("networkId")
-                .and_then(Value::as_str)
-                .map(str::to_string)),
-            Err(corelens_meraki::Error::Api { status: 404, .. }) => Ok(None),
-            Err(e) => Err(e.to_string()),
+        Ok(
+            absent(self.get::<Value>(&format!("/devices/{s}"), &[]).await)?.and_then(|v| {
+                v.get("networkId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }),
+        )
+    }
+
+    async fn network(&self, id: &str) -> Result<Option<Network>, String> {
+        let n =
+            corelens_meraki::troubleshoot::segment("network id", id).map_err(|e| e.to_string())?;
+        absent(self.get::<Network>(&format!("/networks/{n}"), &[]).await)
+    }
+
+    async fn organization_name(&self, id: &str) -> Result<Option<String>, String> {
+        let o = corelens_meraki::troubleshoot::segment("organisation id", id)
+            .map_err(|e| e.to_string())?;
+        Ok(absent(
+            self.get::<Organization>(&format!("/organizations/{o}"), &[])
+                .await,
+        )?
+        .map(|o| o.name))
+    }
+}
+
+/// Where a device is, as the Dashboard says: its network and organisation.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Placed {
+    pub network: Network,
+    pub organization_id: String,
+}
+
+/// Why a device of the project was not placed in scope.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NotPlaced {
+    /// In an organisation the project has not been allowed to use.
+    NotAllowed {
+        organization_id: String,
+        organization_name: String,
+        message: String,
+    },
+    /// Anything else, said in a sentence.
+    Refused(String),
+}
+
+impl NotPlaced {
+    pub fn message(&self) -> &str {
+        match self {
+            NotPlaced::NotAllowed { message, .. } | NotPlaced::Refused(message) => message,
         }
     }
 }
@@ -213,6 +575,7 @@ pub(crate) struct Gate<'a, D: Dashboard> {
     api: &'a D,
     networks: Option<Vec<Network>>,
     devices: BTreeMap<String, Vec<String>>,
+    placed: BTreeMap<String, Result<Placed, NotPlaced>>,
 }
 
 impl<'a, D: Dashboard> Gate<'a, D> {
@@ -222,6 +585,7 @@ impl<'a, D: Dashboard> Gate<'a, D> {
             api,
             networks: None,
             devices: BTreeMap::new(),
+            placed: BTreeMap::new(),
         }
     }
 
@@ -234,8 +598,11 @@ impl<'a, D: Dashboard> Gate<'a, D> {
         if let Some(n) = &self.networks {
             return Ok(n.clone());
         }
-        let all = self.api.org_networks(&self.scope.organization_id).await?;
-        let mine = self.scope.networks_of(all);
+        let mut mine = Vec::new();
+        for org in &self.scope.organizations {
+            let all = self.api.org_networks(&org.organization_id).await?;
+            mine.extend(self.scope.networks_of(&org.organization_id, all));
+        }
         self.networks = Some(mine.clone());
         Ok(mine)
     }
@@ -245,7 +612,10 @@ impl<'a, D: Dashboard> Gate<'a, D> {
     pub async fn network(&mut self, asked: &str) -> Result<Network, String> {
         let asked = asked.trim();
         if asked.is_empty() {
-            return Err("network is missing: the Meraki network's id or name.".into());
+            return Err("network is missing: the Meraki network's id or name, or name a device of the project in device.".into());
+        }
+        if self.scope.is_empty() {
+            return Err(self.scope.refuse(&format!("Network {asked:?}")));
         }
         let nets = self.networks().await?;
         if let Some(n) = nets
@@ -296,6 +666,9 @@ impl<'a, D: Dashboard> Gate<'a, D> {
     /// network's own device list.
     pub async fn serial(&mut self, serial: &str, within: Option<&str>) -> Result<(), String> {
         let serial = serial.trim();
+        if self.scope.is_empty() {
+            return Err(self.scope.refuse(&format!("Device {serial}")));
+        }
         let network = match within {
             Some(n) => n.to_string(),
             None => self
@@ -318,7 +691,78 @@ impl<'a, D: Dashboard> Gate<'a, D> {
         }
     }
 
-    /// A Dashboard API path that is read: under the scope's organisation,
+    /// Where a device of the project is, when that is in scope. The one
+    /// reading allowed before an organisation is chosen: the device's own
+    /// record (its network), that network's record (its organisation) and,
+    /// only when that organisation is not in scope, the organisation's
+    /// name to say so. Nothing else of it is read.
+    pub async fn place(&mut self, label: &str, serial: &str) -> Result<Placed, NotPlaced> {
+        let serial = serial.trim().to_ascii_uppercase();
+        if let Some(p) = self.placed.get(&serial) {
+            return p.clone();
+        }
+        let placed = self.place_once(label, &serial).await;
+        self.placed.insert(serial, placed.clone());
+        placed
+    }
+
+    async fn place_once(&mut self, label: &str, serial: &str) -> Result<Placed, NotPlaced> {
+        let refused = NotPlaced::Refused;
+        let network_id = self
+            .api
+            .device_network(serial)
+            .await
+            .map_err(refused)?
+            .ok_or_else(|| {
+                NotPlaced::Refused(format!(
+                    "{label} ({serial}) is not a device the Meraki API key can see."
+                ))
+            })?;
+        let network = self
+            .api
+            .network(&network_id)
+            .await
+            .map_err(refused)?
+            .ok_or_else(|| {
+                NotPlaced::Refused(format!(
+                    "{label} ({serial}) is in network {network_id}, which the Meraki API key cannot read."
+                ))
+            })?;
+        let organization_id = network.organization_id.clone().unwrap_or_default();
+        if organization_id.is_empty() {
+            return Err(NotPlaced::Refused(format!(
+                "The Dashboard did not say which organisation network {} is in.",
+                network.name
+            )));
+        }
+        if self.scope.organization(&organization_id).is_none() {
+            let organization_name = self
+                .api
+                .organization_name(&organization_id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| format!("organisation {organization_id}"));
+            let message = format!(
+                "{label} is in {organization_name}, which this project has not been allowed to use. Nothing more was read from it. The person allows it in the Corelens window (Allow {organization_name} for this project); an assistant cannot."
+            );
+            return Err(NotPlaced::NotAllowed {
+                organization_id,
+                organization_name,
+                message,
+            });
+        }
+        let network = self
+            .network_id(&network.id)
+            .await
+            .map_err(NotPlaced::Refused)?;
+        Ok(Placed {
+            network,
+            organization_id,
+        })
+    }
+
+    /// A Dashboard API path that is read: under an organisation in scope,
     /// a network in scope, or a device in one. Anything else is refused.
     pub async fn path(&mut self, path: &str) -> Result<(), String> {
         self.checked_path(path, false).await
@@ -342,13 +786,16 @@ impl<'a, D: Dashboard> Gate<'a, D> {
         };
         match parts.as_slice() {
             ["organizations", id, rest @ ..] => {
-                self.scope.check_organization(id)?;
+                let Some(org) = self.scope.organization(id) else {
+                    return Err(self.scope.refuse(&format!("Organisation {id}")));
+                };
+                let all = org.all_networks();
                 if rest.iter().any(|s| s.eq_ignore_ascii_case("actionBatches")) {
                     return Err(format!(
                         "Action batches are not sent through Corelens ({path}): propose each change on its own network or device path instead."
                     ));
                 }
-                if self.scope.all_networks() || (!write && open_to_any_scope(rest)) {
+                if all || (!write && open_to_any_scope(rest)) {
                     Ok(())
                 } else {
                     Err(self.scope.refuse(&format!(
@@ -389,6 +836,32 @@ impl<'a, D: Dashboard> Gate<'a, D> {
             .into_iter()
             .find(|n| n.id == id)
             .ok_or_else(|| self.scope.refuse(&format!("Network {id}")))
+    }
+}
+
+/// [`Gate::place`] for a device of the project, remembering an
+/// organisation it is in that the project has not been allowed to use so
+/// the window can offer it.
+pub(crate) async fn place_device<D: Dashboard>(
+    state: &AppState,
+    project: &str,
+    gate: &mut Gate<'_, D>,
+    label: &str,
+    serial: &str,
+) -> Result<Placed, String> {
+    match gate.place(label, serial).await {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            if let NotPlaced::NotAllowed {
+                organization_id,
+                organization_name,
+                ..
+            } = &e
+            {
+                note_asked(state, project, organization_id, organization_name, label);
+            }
+            Err(e.message().to_string())
+        }
     }
 }
 
@@ -486,7 +959,10 @@ pub(crate) async fn check_api_change_for(
     let project = project
         .filter(|p| !p.trim().is_empty())
         .ok_or("A Meraki change belongs to a project, and this one names none.")?;
-    let scope = required(state, project)?;
+    let scope = current(state, project)?;
+    if scope.is_empty() {
+        return Err(NO_SCOPE.to_string());
+    }
     let client = crate::meraki::client_for(state, &p.credential_id, "API change scope")?;
     check_api_change(&mut Gate::new(scope, &client), p).await
 }
@@ -503,68 +979,157 @@ pub fn meraki_scope(
     of_project(&state, &project_id)
 }
 
-/// Limits the project to one organisation and, optionally, some of its
-/// networks (none: all of them). The organisation and the networks are read
-/// from the Dashboard with the application's key, so what is kept is what
-/// the key can see, with the names the Dashboard gives them.
+/// One organisation of a scope as the page sends it: its id and the
+/// networks ticked (none: all of them).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeChoice {
+    pub organization_id: String,
+    #[serde(default)]
+    pub network_ids: Vec<String>,
+}
+
+/// Sets the organisations the project may reach and, for each, optionally
+/// some of its networks (none: all of them). Each organisation and network
+/// is read from the Dashboard with the application's key, so what is kept
+/// is what the key can see, with the names the Dashboard gives them. An
+/// empty list takes the scope away.
 #[tauri::command]
 pub async fn meraki_scope_set(
     state: State<'_, AppState>,
     project_id: String,
-    organization_id: String,
-    network_ids: Vec<String>,
-) -> Result<MerakiScope, String> {
+    organizations: Vec<ScopeChoice>,
+) -> Result<Option<MerakiScope>, String> {
     crate::commands::not_another_project(&state, &project_id)?;
     if project_id.trim().is_empty() {
         return Err("Open a project first.".into());
     }
-    if network_ids.len() > MAX_NETWORKS {
-        return Err(format!("A scope names at most {MAX_NETWORKS} networks; leave them all unticked to mean every network."));
+    if organizations.len() > MAX_ORGANIZATIONS {
+        return Err(format!(
+            "A project reaches at most {MAX_ORGANIZATIONS} organisations."
+        ));
     }
-    let client = crate::meraki::client_for(&state, crate::meraki::APP_KEY_ID, "meraki scope")?;
-    let organization = client
-        .organizations()
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|o| o.id == organization_id)
-        .ok_or("That organisation is not one this key can see.")?;
-    let mut networks = Vec::new();
-    if !network_ids.is_empty() {
-        let all = client
-            .networks(&organization.id)
-            .await
-            .map_err(|e| e.to_string())?;
-        for id in &network_ids {
-            let n = all
+    if organizations
+        .iter()
+        .map(|o| o.network_ids.len())
+        .sum::<usize>()
+        > MAX_NETWORKS
+    {
+        return Err(format!("A scope names at most {MAX_NETWORKS} networks; leave an organisation's networks unticked to mean all of them."));
+    }
+    let mut scope = MerakiScope::default();
+    if !organizations.is_empty() {
+        let client = crate::meraki::client_for(&state, crate::meraki::APP_KEY_ID, "meraki scope")?;
+        let visible = client.organizations().await.map_err(|e| e.to_string())?;
+        for choice in &organizations {
+            if scope
+                .organizations
                 .iter()
-                .find(|n| &n.id == id)
-                .ok_or_else(|| format!("Network {id} is not in {}.", organization.name))?;
-            if !networks.iter().any(|s: &ScopedNetwork| s.id == n.id) {
-                networks.push(ScopedNetwork {
-                    id: n.id.clone(),
-                    name: n.name.clone(),
-                });
+                .any(|o| o.organization_id == choice.organization_id)
+            {
+                continue;
             }
+            let organization = visible
+                .iter()
+                .find(|o| o.id == choice.organization_id)
+                .ok_or("That organisation is not one this key can see.")?;
+            let mut networks = Vec::new();
+            if !choice.network_ids.is_empty() {
+                let all = client
+                    .networks(&organization.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for id in &choice.network_ids {
+                    let n = all
+                        .iter()
+                        .find(|n| &n.id == id)
+                        .ok_or_else(|| format!("Network {id} is not in {}.", organization.name))?;
+                    if !networks.iter().any(|s: &ScopedNetwork| s.id == n.id) {
+                        networks.push(ScopedNetwork {
+                            id: n.id.clone(),
+                            name: n.name.clone(),
+                        });
+                    }
+                }
+            }
+            scope.organizations.push(ScopedOrganization {
+                organization_id: organization.id.clone(),
+                organization_name: organization.name.clone(),
+                networks,
+            });
         }
     }
-    let scope = MerakiScope {
-        organization_id: organization.id,
-        organization_name: organization.name,
-        networks,
-    };
     let conn = state.db.lock().map_err(db_err)?;
     save(&conn, &project_id, Some(&scope)).map_err(db_err)?;
-    Ok(scope)
+    let mut list = asked(&conn, &project_id).map_err(db_err)?;
+    list.retain(|a| !scope.is_organization(&a.organization_id));
+    save_asked(&conn, &project_id, &list).map_err(db_err)?;
+    Ok(Some(scope).filter(|s| !s.is_empty()))
 }
 
 /// Takes the project's scope away: the assistant and Diagnose are refused
-/// Meraki for it until one is chosen again.
+/// Meraki for it until an organisation is chosen again.
 #[tauri::command(async)]
 pub fn meraki_scope_clear(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(db_err)?;
     save(&conn, &project_id, None).map_err(db_err)
+}
+
+/// The organisations devices of the open project were found in that the
+/// project has not been allowed to use: what the window offers to allow.
+#[tauri::command(async)]
+pub fn meraki_scope_asked(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<AskedOrganization>, String> {
+    crate::commands::not_another_project(&state, &project_id)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    asked(&conn, &project_id).map_err(db_err)
+}
+
+/// Allows one more organisation for the open project, every network of
+/// it: the person's answer to "Allow ... for this project". A window
+/// command only; no assistant tool reaches it. The organisation is read
+/// from the Dashboard first, and the decision is kept in the ledger.
+#[tauri::command]
+pub async fn meraki_scope_allow(
+    state: State<'_, AppState>,
+    project_id: String,
+    organization_id: String,
+) -> Result<MerakiScope, String> {
+    crate::commands::not_another_project(&state, &project_id)?;
+    if project_id.trim().is_empty() {
+        return Err("Open a project first.".into());
+    }
+    let client =
+        crate::meraki::client_for(&state, crate::meraki::APP_KEY_ID, "meraki scope allow")?;
+    allow(&state, &project_id, &client, &organization_id).await
+}
+
+/// [`meraki_scope_allow`]'s work, with the client given.
+pub(crate) async fn allow<D: Dashboard>(
+    state: &AppState,
+    project_id: &str,
+    api: &D,
+    organization_id: &str,
+) -> Result<MerakiScope, String> {
+    let id = organization_id.trim();
+    let name = api
+        .organization_name(id)
+        .await?
+        .ok_or("That organisation is not one this key can see.")?;
+    let scope = choose(state, project_id, id, &name)?;
+    let secrets = crate::mcp::vault_secrets(state);
+    crate::mcp::ledger::note_logged(
+        state,
+        &secrets,
+        Some(project_id),
+        "meraki.scope_allowed",
+        "operator",
+        json!({ "organizationId": id, "organizationName": name }),
+    );
+    Ok(scope)
 }
 
 /// The networks in the open project's scope, as the Dashboard lists them
@@ -575,7 +1140,10 @@ pub async fn meraki_scope_networks(
     project_id: String,
 ) -> Result<Vec<Network>, String> {
     crate::commands::not_another_project(&state, &project_id)?;
-    let scope = required(&state, &project_id)?;
+    let scope = current(&state, &project_id)?;
+    if scope.is_empty() {
+        return Err(NO_SCOPE.to_string());
+    }
     let client =
         crate::meraki::client_for(&state, crate::meraki::APP_KEY_ID, "meraki scope networks")?;
     Gate::new(scope, &client).networks().await
@@ -624,6 +1192,23 @@ mod tests {
                 .find(|(_, s)| s.iter().any(|x| x == serial))
                 .map(|(n, _)| n.clone()))
         }
+        async fn network(&self, id: &str) -> Result<Option<Network>, String> {
+            self.ask(format!("network {id}"));
+            Ok(self
+                .networks
+                .values()
+                .flatten()
+                .find(|n| n.id == id)
+                .cloned())
+        }
+        async fn organization_name(&self, id: &str) -> Result<Option<String>, String> {
+            self.ask(format!("organisation {id}"));
+            Ok(match id {
+                "O1" => Some("Alpha".into()),
+                "O2" => Some("Beta".into()),
+                _ => None,
+            })
+        }
     }
 
     fn net(id: &str, name: &str, org: &str) -> Network {
@@ -657,15 +1242,17 @@ mod tests {
 
     fn alpha(networks: &[(&str, &str)]) -> MerakiScope {
         MerakiScope {
-            organization_id: "O1".into(),
-            organization_name: "Alpha".into(),
-            networks: networks
-                .iter()
-                .map(|(id, name)| ScopedNetwork {
-                    id: (*id).into(),
-                    name: (*name).into(),
-                })
-                .collect(),
+            organizations: vec![ScopedOrganization {
+                organization_id: "O1".into(),
+                organization_name: "Alpha".into(),
+                networks: networks
+                    .iter()
+                    .map(|(id, name)| ScopedNetwork {
+                        id: (*id).into(),
+                        name: (*name).into(),
+                    })
+                    .collect(),
+            }],
         }
     }
 
@@ -942,10 +1529,13 @@ mod tests {
         let s = alpha(&[]);
         assert!(s.is_organization("O1") && s.is_organization("alpha"));
         assert!(!s.is_organization("O2") && !s.is_organization("Beta"));
-        let nets = s.networks_of(vec![
-            net("L_1", "Alpha HQ", "O1"),
-            net("L_9", "Beta Office", "O2"),
-        ]);
+        let nets = s.networks_of(
+            "O1",
+            vec![
+                net("L_1", "Alpha HQ", "O1"),
+                net("L_9", "Beta Office", "O2"),
+            ],
+        );
         assert_eq!(nets.len(), 1);
         assert_eq!(nets[0].id, "L_1");
     }
@@ -964,6 +1554,154 @@ mod tests {
         assert_eq!(load(&conn, "p2").unwrap(), None, "another project has none");
         save(&conn, "p1", None).unwrap();
         assert_eq!(load(&conn, "p1").unwrap(), None);
-        assert!(NO_SCOPE.contains("Limit this project to"));
+        assert!(NO_SCOPE.contains("Meraki page"));
+        assert!(NO_SCOPE.contains("Name a device of the project"));
+    }
+
+    fn beta() -> ScopedOrganization {
+        ScopedOrganization {
+            organization_id: "O2".into(),
+            organization_name: "Beta".into(),
+            networks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_scope_kept_as_one_organisation_still_reads() {
+        let old = r#"{"organizationId":"O1","organizationName":"Alpha","networks":[{"id":"L_1","name":"Alpha HQ"}]}"#;
+        let s: MerakiScope = serde_json::from_str(old).unwrap();
+        assert_eq!(s, alpha(&[("L_1", "Alpha HQ")]));
+        let new = serde_json::to_string(&s).unwrap();
+        assert!(new.starts_with(r#"{"organizations":["#), "{new}");
+        assert_eq!(serde_json::from_str::<MerakiScope>(&new).unwrap(), s);
+    }
+
+    #[test]
+    fn two_organisations_chosen_are_both_reached() {
+        let d = dashboard();
+        let mut scope = alpha(&[]);
+        scope.organizations.push(beta());
+        let mut g = Gate::new(scope, &d);
+        block(async {
+            assert_eq!(g.network("Beta Office").await.unwrap().id, "L_9");
+            assert_eq!(g.network("Alpha HQ").await.unwrap().id, "L_1");
+            g.serial("Q2BB-0009", None).await.unwrap();
+            g.path("/organizations/O2/devices").await.unwrap();
+            assert_eq!(g.networks().await.unwrap().len(), 3);
+            assert_eq!(
+                g.place("Lobby AP", "Q2BB-0009")
+                    .await
+                    .unwrap()
+                    .organization_id,
+                "O2"
+            );
+        });
+    }
+
+    #[test]
+    fn a_device_in_an_organisation_not_chosen_is_found_and_nothing_more_is_read() {
+        let d = dashboard();
+        let mut g = Gate::new(alpha(&[]), &d);
+        block(async {
+            match g.place("Lobby AP", "Q2BB-0009").await {
+                Err(NotPlaced::NotAllowed {
+                    organization_id,
+                    organization_name,
+                    message,
+                }) => {
+                    assert_eq!(organization_id, "O2");
+                    assert_eq!(organization_name, "Beta");
+                    assert!(
+                        message.starts_with(
+                            "Lobby AP is in Beta, which this project has not been allowed to use."
+                        ),
+                        "{message}"
+                    );
+                    assert!(message.contains("Allow Beta for this project"), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            // Asked again in the same call: not read again.
+            assert!(g.place("Lobby AP", "q2bb-0009").await.is_err());
+        });
+        let asked = d.asked.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            ["device Q2BB-0009", "network L_9", "organisation O2"],
+            "only where the device is"
+        );
+    }
+
+    #[test]
+    fn with_no_organisation_chosen_everything_but_the_lookup_is_refused() {
+        let d = dashboard();
+        let mut g = Gate::new(MerakiScope::default(), &d);
+        block(async {
+            let e = g.network("Alpha HQ").await.unwrap_err();
+            assert!(e.contains(NO_SCOPE), "{e}");
+            assert!(g.serial("Q2AA-0001", None).await.is_err());
+            assert!(g.path("/organizations/O1").await.is_err());
+            assert!(matches!(
+                g.place("Core AP", "Q2AA-0001").await,
+                Err(NotPlaced::NotAllowed { .. })
+            ));
+        });
+        assert_eq!(d.count("networks"), 0, "no organisation's networks listed");
+        assert_eq!(d.count("devices"), 0, "no network's devices listed");
+    }
+
+    #[test]
+    fn ticked_networks_narrow_a_chosen_organisation() {
+        let d = dashboard();
+        let mut g = Gate::new(alpha(&[("L_1", "Alpha HQ")]), &d);
+        block(async {
+            assert!(g.place("HQ AP", "Q2AA-0001").await.is_ok());
+            match g.place("Branch AP", "Q2AA-0002").await {
+                Err(NotPlaced::Refused(e)) => {
+                    assert!(e.contains("limited to Alpha (networks: Alpha HQ)"), "{e}")
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn an_organisation_added_keeps_the_networks_of_those_already_there() {
+        let mut s = alpha(&[("L_1", "Alpha HQ")]);
+        assert!(!s.add("O1", "Alpha"), "already in");
+        assert!(s.add("O2", "Beta"));
+        assert_eq!(s.organizations[0].networks.len(), 1);
+        assert!(s.organizations[1].all_networks());
+        assert_eq!(s.describe(), "Alpha (networks: Alpha HQ); Beta");
+    }
+
+    #[test]
+    fn meraki_devices_are_told_by_serial_model_vendor_firmware_or_their_source() {
+        let dev = |data: Value| project::Device {
+            id: "n".into(),
+            page: "p".into(),
+            data,
+            aliases: Vec::new(),
+        };
+        for data in [
+            json!({ "label": "a", "serial": "Q2XX-0000-0001" }),
+            json!({ "label": "a", "model": "CW9176I" }),
+            json!({ "label": "a", "model": "MR46" }),
+            json!({ "label": "a", "model": "MS250-48FP" }),
+            json!({ "label": "a", "model": "Z4" }),
+            json!({ "label": "a", "model": "C9300-48UXM-M" }),
+            json!({ "label": "a", "vendor": "Cisco Meraki" }),
+            json!({ "label": "a", "osVersion": "wireless-32-2-5" }),
+            json!({ "label": "a", "evidence": { "class": { "source": "meraki:dashboard" } } }),
+        ] {
+            assert!(looks_meraki(&dev(data.clone())), "{data}");
+        }
+        for data in [
+            json!({ "label": "a", "serial": "FOC1234X0AB", "model": "WS-C2960X-24TS-L", "vendor": "Cisco", "osVersion": "15.2(4)E7" }),
+            json!({ "label": "a", "model": "C9300-48P" }),
+            json!({ "label": "a", "model": "MSA2040" }),
+        ] {
+            assert!(!looks_meraki(&dev(data.clone())), "{data}");
+        }
     }
 }

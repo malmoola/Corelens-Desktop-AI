@@ -69,10 +69,10 @@
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
-        "cmd": { "type": "string", "description": "sent as written; {vrf} {vdom} {vsys} {ctx} {nic} are filled per foreach; live-path placeholders are filled by the path builder" },
+        "cmd": { "type": "string", "description": "sent as written; {vrf} {vdom} {vsys} {ctx} {nic} {aggregate} are filled per foreach; live-path placeholders are filled by the path builder" },
         "gate": { "type": "string", "description": "always | cap.x | role.y | a && b | a || b | !a | (…)" },
-        "foreach": { "enum": ["vrf", "vdom", "vsys", "context", "instance", "radius_server", "tacacs_server", "nic"] },
-        "names_from": { "type": "string", "pattern": "^[a-z0-9_]+$", "description": "for a foreach over what the device itself lists (nic): the id of the command whose reply lists them, each row naming one in `name`" },
+        "foreach": { "enum": ["vrf", "vdom", "vsys", "context", "instance", "radius_server", "tacacs_server", "nic", "aggregate"] },
+        "names_from": { "type": "string", "pattern": "^[a-z0-9_]+$", "description": "for a foreach over what the device itself lists (nic, aggregate): the id of the command whose reply lists them, each row naming one in `name`" },
         "context": { "enum": ["global", "system"] },
         "parser": { "$ref": "#/$defs/parser" },
         "also": { "type": "array", "items": { "$ref": "#/$defs/parser" }, "description": "further templates run over the same output" },

@@ -74,6 +74,8 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "fortios_proute_list" => Ok(fortinet::proute_list(raw)),
         "fortios_performance_status" => Ok(fortinet::performance_status(raw)),
         "fortios_wtp_status" => Ok(fortinet::wtp_status(raw)),
+        "fortios_wlac_wtp" => Ok(fortinet::wlac_wtp(raw)),
+        "fortios_wlac_sta" => Ok(fortinet::wlac_sta(raw)),
         // A FortiGate's policy and objects over SSH, in the REST reply's rows.
         "fortios_cli" => fortios_cli::read(raw),
         // PAN-OS over SSH, its text or its XML.
@@ -175,6 +177,9 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "fortios_switch_conn_status" => Ok(fortigate::switch_conn_status(raw)),
         "fortios_nic_list" => Ok(fortigate::hardware_nic_list(raw)),
         "fortios_nic" => Ok(fortigate::hardware_nic(raw)),
+        "fortios_virtual_switch" => Ok(fortigate::virtual_switch(raw)),
+        "fortios_aggregate_list" => Ok(fortigate::aggregate_list(raw)),
+        "fortios_aggregate" => Ok(fortigate::aggregate(raw)),
         "fortios_system_interface_config" => Ok(fortinet::system_interface_config(raw)),
         // Junos configuration as XML.
         "junos_address_book" => Ok(junos::address_book(raw)),
@@ -215,6 +220,8 @@ pub fn exists(name: &str) -> bool {
             | "fortios_proute_list"
             | "fortios_performance_status"
             | "fortios_wtp_status"
+            | "fortios_wlac_wtp"
+            | "fortios_wlac_sta"
             | "fortios_cli"
     ) || matches!(
         name,
@@ -252,6 +259,9 @@ pub fn exists(name: &str) -> bool {
             | "fortios_switch_conn_status"
             | "fortios_nic_list"
             | "fortios_nic"
+            | "fortios_virtual_switch"
+            | "fortios_aggregate_list"
+            | "fortios_aggregate"
             | "fortios_system_interface_config"
             | "junos_address_book"
             | "junos_fbf"

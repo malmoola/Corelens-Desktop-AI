@@ -16,12 +16,16 @@ pub mod meraki;
 pub mod pdf;
 #[cfg(test)]
 mod plan_order_tests;
+pub mod reach;
+#[cfg(test)]
+mod reach_tests;
 #[cfg(test)]
 pub(crate) mod score;
 pub mod session;
 pub mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod through;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -291,6 +295,9 @@ pub(crate) struct Target {
 /// devices (by name), and for a path the hops.
 pub(crate) struct Resolved {
     pub(crate) targets: Vec<Target>,
+    /// The Meraki branch: devices the Dashboard manages, read through its
+    /// API ([`meraki::device_inputs`]) rather than over SSH.
+    pub(crate) meraki: Vec<project::Device>,
     links: Vec<TopoLink>,
     path: Option<(PathPlan, PathValues)>,
     pub(crate) note: String,
@@ -584,6 +591,11 @@ pub(crate) fn resolve(
     };
     let mut targets = Vec::new();
     let mut skipped = Vec::new();
+    // The Meraki branch: no address or login is needed for these.
+    let (meraki, chosen): (Vec<&project::Device>, Vec<&project::Device>) = chosen
+        .into_iter()
+        .partition(|d| crate::meraki_scope::looks_meraki(d));
+    let meraki: Vec<project::Device> = meraki.into_iter().cloned().collect();
     for d in chosen {
         match pick(d) {
             Some(t) => targets.push(t),
@@ -598,17 +610,18 @@ pub(crate) fn resolve(
         .trim()
         .to_string();
     }
-    if targets.is_empty() {
+    if targets.is_empty() && meraki.is_empty() {
         return Err(
             "None of those devices has an address in the project, so there is nothing to ask."
                 .into(),
         );
     }
-    if targets.len() > MAX_DEVICES {
-        return Err(format!("That is {} devices; one run asks at most {MAX_DEVICES}. Diagnose a site or a selection at a time.", targets.len()));
+    if targets.len() + meraki.len() > MAX_DEVICES {
+        return Err(format!("That is {} devices; one run asks at most {MAX_DEVICES}. Diagnose a site or a selection at a time.", targets.len() + meraki.len()));
     }
     Ok(Resolved {
         targets,
+        meraki,
         links,
         path,
         note,
@@ -746,9 +759,185 @@ struct Asker<'a, 'h> {
     progress: &'a (dyn Fn(&Progress) + Send + Sync),
     budget: Option<usize>,
     specialists: Option<&'a [String]>,
+    /// How each device of the run is reached, by its name.
+    reach: &'a BTreeMap<String, reach::Reach>,
+    /// What each device is, as far as the ways in care, by its name.
+    kinds: &'a BTreeMap<String, reach::Kind>,
+    /// The run's devices, by name: a manager outside them is not contacted
+    /// for an assistant, whose investigation names what it may reach.
+    in_run: &'a BTreeSet<String>,
+}
+
+/// What one device is asked with, whichever way it is reached.
+struct Way<'w> {
+    label: &'w str,
+    address: &'w str,
+    names: Vec<String>,
+    depth: Depth,
+    before: &'w BTreeSet<String>,
+    only: Option<&'w BTreeSet<String>>,
+    known: Option<&'w str>,
+    limit: Duration,
 }
 
 impl Asker<'_, '_> {
+    /// One device, through the first way that gets in: its login, then a
+    /// manager or SNMP. A way that cannot be used says why, and that is
+    /// part of what the report says when none got in.
+    async fn reach_one(
+        &self,
+        w: &Way<'_>,
+        on: &(dyn Fn(usize, usize, &str) + Send + Sync),
+    ) -> session::Collected {
+        let state = self.host.state;
+        let project_id = self.project_id;
+        let label = w.label;
+        let reach = self.reach.get(label).cloned().unwrap_or_default();
+        let kind = self.kinds.get(label).copied().unwrap_or(reach::Kind::Other);
+        let asked = through::Asked {
+            depth: w.depth,
+            asked_before: w.before,
+            budget: self.budget,
+            only: w.only,
+            specialists: self.specialists,
+        };
+        let timed_out = |what: &str| {
+            format!(
+                "{label} ({}) did not finish within {}s{what}; what it had answered is not kept. Is the VPN still connected?",
+                w.address,
+                w.limit.as_secs()
+            )
+        };
+        // A later stage asks a device the way the first one reached it.
+        let known_via = w
+            .known
+            .filter(|p| matches!(*p, "snmp" | "fortinet_fortiap" | "fortinet_fortiswitch"));
+        let mut tried: Vec<String> = Vec::new();
+        if known_via.is_none() && reach.has_login() {
+            match crate::mcp::login_for(state, project_id, label) {
+                Ok((_, address, chain)) => {
+                    for (id, _) in chain.iter().take(1) {
+                        crate::vault_commands::note_use(
+                            state,
+                            Some(project_id),
+                            id,
+                            "Diagnose: read-only commands",
+                            &address,
+                        );
+                    }
+                    let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
+                    let got = tokio::time::timeout(
+                        w.limit,
+                        session::collect(
+                            label,
+                            &address,
+                            self.host.ssh_port,
+                            &logins,
+                            Arc::clone(&self.store_keys),
+                            w.depth,
+                            self.path_values.as_ref(),
+                            w.before,
+                            self.budget,
+                            w.only,
+                            w.known,
+                            self.specialists,
+                            on,
+                        ),
+                    )
+                    .await
+                    .unwrap_or_else(|_| session::Collected {
+                        unreachable: Some(timed_out("")),
+                        ..Default::default()
+                    });
+                    // In, or nothing else to try: the login's answer stands.
+                    if got.unreachable.is_none()
+                        || reach.after_login().is_none()
+                        || w.known.is_some()
+                    {
+                        return got;
+                    }
+                    tried.push(format!(
+                        "the login: {}",
+                        got.unreachable.unwrap_or_default()
+                    ));
+                }
+                Err(e) => tried.push(format!("the login: {e}")),
+            }
+        }
+        let assistant = crate::mcp::needs_investigation(&self.host.source);
+        let mut fmc = false;
+        for way in reach
+            .ways
+            .iter()
+            .filter(|w| !matches!(w, reach::Way::Login { .. }))
+        {
+            if let Some(p) = known_via {
+                let fits = match way {
+                    reach::Way::Snmp { .. } => p == "snmp",
+                    reach::Way::FortiGate { .. } => p != "snmp",
+                    _ => false,
+                };
+                if !fits {
+                    continue;
+                }
+            }
+            match way {
+                reach::Way::Login { .. } => {}
+                reach::Way::FortiGate { name } => {
+                    if assistant && !self.in_run.contains(name) {
+                        tried.push(format!("its FortiGate {name}: it is not one of this diagnosis's devices, so it is not contacted; name {name} with {label}"));
+                        continue;
+                    }
+                    let got = tokio::time::timeout(
+                        w.limit,
+                        through::fortigate(state, project_id, self.host.ssh_port, Arc::clone(&self.store_keys), &w.names, kind, name, &asked, on),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(timed_out(&format!(" through its FortiGate {name}"))));
+                    match got {
+                        Ok(c) => return c,
+                        Err(e) => tried.push(e),
+                    }
+                }
+                reach::Way::Snmp { credential } => {
+                    let got = tokio::time::timeout(
+                        w.limit,
+                        through::snmp(state, project_id, w.address, credential, &asked, on),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(timed_out(" over SNMP")));
+                    match got {
+                        Ok(c) => return c,
+                        Err(e) => tried.push(e),
+                    }
+                }
+                reach::Way::Fmc { .. } => {
+                    // Asked once every device has been, with the run's other
+                    // FTDs: the FMC that lists it carries its answers.
+                    fmc = true;
+                    tried.push(format!(
+                        "{}: none of them lists {label} by its name or address",
+                        way.words()
+                    ));
+                }
+                reach::Way::WirelessController { name } => tried.push(format!(
+                    "its wireless controller {name}: its access points are checked on the controller itself; diagnose {name}"
+                )),
+                // A Meraki device never gets here: `resolve` puts it in
+                // `Resolved.meraki`, which `meraki::device_inputs` reads
+                // through the Dashboard API.
+                reach::Way::Meraki => tried.push(format!(
+                    "the Meraki Dashboard: {label} is read through the Dashboard API, not as a device with an address"
+                )),
+            }
+        }
+        session::Collected {
+            unreachable: Some(reach.not_checked(label, &tried)),
+            via: fmc.then(|| FMC_PENDING.to_string()),
+            ..Default::default()
+        }
+    }
+
     /// Asks these devices, a few at a time, each within `limit`; what each
     /// came to, in order. Nothing a device answered before is asked again.
     async fn ask(
@@ -776,12 +965,20 @@ impl Asker<'_, '_> {
             .collect();
         let none = BTreeSet::new();
         let (asked_before, none) = (&asked_before, &none);
+        // A device read under its manager's answers (an FMC's) has nothing
+        // of its own to ask again; one still waiting on an FMC has been
+        // asked every way it has.
+        let settled: BTreeSet<&str> = inputs
+            .iter()
+            .filter(|d| d.outputs.is_empty() && d.via.is_some())
+            .map(|d| d.name.as_str())
+            .collect();
         let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = asks
             .iter()
+            .filter(|a| !settled.contains(a.target.device.label()))
             .map(|a| {
                 let t = a.target;
                 let sem = Arc::clone(&self.sem);
-                let store_keys = Arc::clone(&self.store_keys);
                 let cancel = self.cancel.clone();
                 let base = self.base.clone();
                 let fut = async move {
@@ -793,19 +990,15 @@ impl Asker<'_, '_> {
                     say("waiting", 0, 0, "", "");
                     let work = async {
                         let _slot = sem.acquire().await;
-                        let (_, address, chain) = match crate::mcp::login_for(state, project_id, &label) {
-                            Ok(p) => p,
-                            Err(e) => return session::Collected { unreachable: Some(e), ..Default::default() },
-                        };
-                        for (id, _) in chain.iter().take(1) {
-                            crate::vault_commands::note_use(state, Some(project_id), id, "Diagnose: read-only commands", &address);
-                        }
-                        let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
                         let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
                         let before = asked_before.get(&label).unwrap_or(none);
-                        tokio::time::timeout(limit, session::collect(&label, &address, self.host.ssh_port, &logins, Arc::clone(&store_keys), depth, self.path_values.as_ref(), before, self.budget, a.only.as_ref(), a.known.as_deref(), self.specialists, &on))
-                            .await
-                            .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", limit.as_secs())), ..Default::default() })
+                        let names = std::iter::once(label.clone())
+                            .chain(t.device.names().into_iter().map(str::to_string))
+                            .chain(t.device.addresses().into_iter().map(|(_, a)| a))
+                            .chain(Some(t.device.field("serial").to_string()).filter(|s| !s.is_empty()))
+                            .collect();
+                        let way = Way { label: &label, address: &t.address, names, depth, before, only: a.only.as_ref(), known: a.known.as_deref(), limit };
+                        self.reach_one(&way, &on).await
                     };
                     let got = tokio::select! {
                         c = work => c,
@@ -815,7 +1008,8 @@ impl Asker<'_, '_> {
                     input.outputs = got.outputs;
                     input.unreachable = got.unreachable;
                     input.class = got.class;
-                    if input.unreachable.is_none() && a.known.is_none() {
+                    input.via = got.via;
+                    if input.unreachable.is_none() && a.known.is_none() && input.via.is_none() {
                         input.stored = stored_running(state, project_id, &t.device);
                     }
                     let secrets = crate::mcp::vault_secrets(state);
@@ -829,6 +1023,31 @@ impl Asker<'_, '_> {
         let got = join_all(futures).await;
         crate::discovery::persist_host_keys_to(state, &self.store_keys);
         got
+    }
+}
+
+/// Marks a device that no login reached and an FMC was to be asked about.
+const FMC_PENDING: &str = "an FMC";
+
+/// A device no login reached and an FMC lists is read through that FMC:
+/// its answers are the FMC's device of the run, whose findings name it.
+/// One no FMC lists keeps why nothing reached it.
+fn through_fmc(inputs: &mut [DeviceInput], covered: &BTreeMap<String, String>) {
+    for d in inputs.iter_mut() {
+        if d.via.as_deref() != Some(FMC_PENDING) {
+            continue;
+        }
+        match covered.get(&d.name) {
+            Some(fmc) if d.outputs.is_empty() => {
+                d.unreachable = None;
+                d.platform = String::new();
+                d.class = "firewall".into();
+                d.via = Some(format!(
+                    "the FMC that manages it: its findings are under {fmc}"
+                ));
+            }
+            _ => d.via = None,
+        }
     }
 }
 
@@ -978,6 +1197,25 @@ pub async fn run(
         ),
     );
     let store_keys = crate::discovery::load_host_keys(state)?;
+    // How each device is reached: its login, a manager, SNMP.
+    let (reach, kinds) = {
+        let conn = state.db.lock().map_err(db_err)?;
+        let logins = reach::Logins::read(&conn, project_id);
+        let mut all = db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .map(|p| project::devices(&p.document))
+            .unwrap_or_default();
+        project::with_discovered_names(&mut all, &crate::mcp::discovered_names(&conn, project_id));
+        let mut r = BTreeMap::new();
+        let mut k = BTreeMap::new();
+        for t in &resolved.targets {
+            let label = t.device.label().to_string();
+            r.insert(label.clone(), reach::of(&logins, &all, &t.device));
+            k.insert(label, reach::kind_of(&t.device));
+        }
+        (r, k)
+    };
+    let in_run: BTreeSet<String> = names.iter().cloned().collect();
     // The online advisory sources, where the person approved them for this
     // run: asked while the devices are, and waited for before judging.
     let advisory_answers = async {
@@ -1035,6 +1273,9 @@ pub async fn run(
         progress,
         budget,
         specialists: focus_on.as_deref(),
+        reach: &reach,
+        kinds: &kinds,
+        in_run: &in_run,
     };
     // Devices that answered and then could not be reached again: asked no more.
     let mut lost: BTreeSet<String> = BTreeSet::new();
@@ -1116,7 +1357,7 @@ pub async fn run(
             port: p.port.clone(),
             proto: p.proto.clone(),
         });
-        let managed = crate::managers::diagnose_inputs(
+        let (managed, covered) = crate::managers::diagnose_inputs_covering(
             state,
             project_id,
             &named,
@@ -1125,6 +1366,17 @@ pub async fn run(
             !matches!(host.source, crate::mcp::Source::Operator),
         )
         .await;
+        through_fmc(&mut inputs, &covered);
+        for d in inputs.iter().filter(|d| {
+            covered.contains_key(&d.name) && d.unreachable.is_none() && d.outputs.is_empty()
+        }) {
+            progress(&Progress {
+                kind: "device".into(),
+                device: d.name.clone(),
+                state: "done".into(),
+                ..base.clone()
+            });
+        }
         for m in managed {
             progress(&Progress {
                 kind: "device".into(),
@@ -1134,6 +1386,21 @@ pub async fn run(
             });
             inputs.push(m);
         }
+    } else {
+        through_fmc(&mut inputs, &BTreeMap::new());
+    }
+    // The Meraki branch: the Dashboard's devices, through its API.
+    if !*cancel.borrow() && !resolved.meraki.is_empty() {
+        let tell = |device: &str, state: &str| {
+            progress(&Progress {
+                kind: "device".into(),
+                device: device.into(),
+                state: state.into(),
+                ..base.clone()
+            })
+        };
+        inputs
+            .extend(meraki::device_inputs(state, project_id, &resolved.meraki, depth, &tell).await);
     }
     cancelled = *cancel.borrow();
     let mut report = judge(&inputs, depth, false, cancelled, &lost);
@@ -1485,6 +1752,7 @@ pub(crate) fn merge_stage(
                     d.platform = g.platform;
                     d.class = g.class;
                     d.stored = g.stored;
+                    d.via = g.via;
                 }
                 d.outputs.extend(g.outputs);
             }

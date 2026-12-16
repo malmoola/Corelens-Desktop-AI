@@ -349,6 +349,16 @@ impl Ise {
         Ok(records_of(&xml, "failureReason"))
     }
 
+    /// The node's own answer about itself: the MnT `Version` call, which
+    /// Cisco documents as the way to test the REST service and a node's
+    /// credentials. Harmless: it reads nothing about any endpoint.
+    pub async fn version(&self) -> Result<NodeVersion, IseError> {
+        let xml = self
+            .get("/admin/API/mnt/Version", "application/xml")
+            .await?;
+        NodeVersion::from_xml(&xml)
+    }
+
     // ----------------------------------------------- ERS and OpenAPI
 
     /// The endpoint record for a MAC address, from ERS: whether ISE knows
@@ -576,6 +586,55 @@ pub struct Endpoint {
     pub group: String,
     pub static_group: bool,
     pub profile_id: String,
+}
+
+/// What a node says about itself through the MnT `Version` call:
+/// `<product name="…"><version>…</version><type_of_node>…</type_of_node></product>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeVersion {
+    pub product: String,
+    pub version: String,
+    /// The MnT role as documented: 0 standalone, 1 active, 2 standby,
+    /// 3 not a Monitoring node.
+    pub type_of_node: Option<u8>,
+}
+
+impl NodeVersion {
+    pub fn from_xml(xml: &str) -> Result<NodeVersion, IseError> {
+        let doc = roxmltree::Document::parse(xml)
+            .map_err(|e| IseError::Body(format!("the Version answer is not XML: {e}")))?;
+        let root = doc.root_element();
+        if root.tag_name().name() != "product" {
+            return Err(IseError::Body(format!(
+                "the Version answer is a <{}>, not a <product>",
+                root.tag_name().name()
+            )));
+        }
+        let child = |name: &str| {
+            root.children()
+                .find(|c| c.tag_name().name() == name)
+                .and_then(|c| c.text())
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default()
+        };
+        Ok(NodeVersion {
+            product: root.attribute("name").unwrap_or("").trim().to_string(),
+            version: child("version"),
+            type_of_node: child("type_of_node").parse().ok(),
+        })
+    }
+
+    /// The node's Monitoring role in words.
+    pub fn role(&self) -> &'static str {
+        match self.type_of_node {
+            Some(0) => "a standalone Monitoring node",
+            Some(1) => "the active Monitoring node",
+            Some(2) => "the standby Monitoring node",
+            Some(3) => "not a Monitoring node: authentication status and sessions are read from the node with the Monitoring persona",
+            _ => "a node of unknown role",
+        }
+    }
 }
 
 /// Every element named `tag`, as its children's names and texts.
@@ -836,6 +895,30 @@ mod tests {
         assert!(Ise::new("ise.example.net@evil", None, "u", "p", Pin::FirstUse).is_err());
         let ise = Ise::new("ise.example.net", Some(9060), "u", "p", Pin::FirstUse).unwrap();
         assert_eq!(ise.authority(), "ise.example.net:9060");
+    }
+
+    /// The Version answer as the MnT API documentation shows it, and the
+    /// role each documented value names.
+    #[test]
+    fn the_version_answer_is_read_with_its_role() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<product name=\"Cisco Identity Services Engine\">\n<version>3.2.0.542</version>\n<type_of_node>1</type_of_node>\n</product>";
+        let v = NodeVersion::from_xml(xml).unwrap();
+        assert_eq!(
+            v,
+            NodeVersion {
+                product: "Cisco Identity Services Engine".into(),
+                version: "3.2.0.542".into(),
+                type_of_node: Some(1),
+            }
+        );
+        assert_eq!(v.role(), "the active Monitoring node");
+        let not_mnt = NodeVersion {
+            type_of_node: Some(3),
+            ..v
+        };
+        assert!(not_mnt.role().starts_with("not a Monitoring node"));
+        assert!(NodeVersion::from_xml("<html><body>Login</body></html>").is_err());
+        assert!(NodeVersion::from_xml("not xml").is_err());
     }
 
     /// The crate can send a GET and nothing else: the one request it makes

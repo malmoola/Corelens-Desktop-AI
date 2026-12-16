@@ -1,29 +1,40 @@
-import type { MerakiNetwork, MerakiScope } from './ipc';
+import type { MerakiNetwork, MerakiScope, MerakiScopeChoice, MerakiScopeOrganization } from './ipc';
 
 /** The most Meraki networks one diagnosis reads, as Rust allows. */
 export const MAX_DIAGNOSE_NETWORKS = 25;
 
-/**
- * What the project's Meraki section offers for the customer just chosen:
- * `ask` the first time a customer is chosen in a project with no scope
- * (Limit this project to this organisation?), `change` for a customer other
- * than the scope's, `networks` for the scope's own (its networks can be
- * ticked), `none` when nothing is chosen or the question was put aside.
- */
-export function scopeOffer(
-  scope: MerakiScope | null,
-  organizationId: string,
-  declined: ReadonlySet<string>,
-): 'ask' | 'change' | 'networks' | 'none' {
-  if (!organizationId) return 'none';
-  if (scope?.organizationId === organizationId) return 'networks';
-  if (declined.has(organizationId)) return 'none';
-  return scope ? 'change' : 'ask';
+/** The organisation of a scope with this id, if the project has it. */
+export function scopeOrganization(scope: MerakiScope | null, organizationId: string): MerakiScopeOrganization | null {
+  return scope?.organizations.find((o) => o.organizationId === organizationId) ?? null;
 }
 
-/** The network ids a scope names; empty means all of them. */
-export function scopedIds(scope: MerakiScope | null): string[] {
-  return scope ? scope.networks.map((n) => n.id) : [];
+/** The network ids ticked for one organisation of a scope; empty means all of them. */
+export function scopedIds(scope: MerakiScope | null, organizationId: string): string[] {
+  return scopeOrganization(scope, organizationId)?.networks.map((n) => n.id) ?? [];
+}
+
+/** A scope as the page sends it back to Rust. */
+export function choicesOf(scope: MerakiScope | null): MerakiScopeChoice[] {
+  return (scope?.organizations ?? []).map((o) => ({ organizationId: o.organizationId, networkIds: o.networks.map((n) => n.id) }));
+}
+
+/** The scope with one organisation's networks ticked anew (added when it is not in yet). */
+export function withNetworks(scope: MerakiScope | null, organizationId: string, networkIds: readonly string[]): MerakiScopeChoice[] {
+  const choices = choicesOf(scope);
+  const at = choices.findIndex((c) => c.organizationId === organizationId);
+  const next = { organizationId, networkIds: [...networkIds] };
+  if (at < 0) return [...choices, next];
+  return choices.map((c, i) => (i === at ? next : c));
+}
+
+/** The scope without one organisation. */
+export function withoutOrganization(scope: MerakiScope | null, organizationId: string): MerakiScopeChoice[] {
+  return choicesOf(scope).filter((c) => c.organizationId !== organizationId);
+}
+
+/** The organisations' names, for a sentence. */
+export function scopeNames(scope: MerakiScope | null): string {
+  return (scope?.organizations ?? []).map((o) => o.organizationName).join(', ');
 }
 
 /** A tick list with one id turned on or off, in a stable order. */

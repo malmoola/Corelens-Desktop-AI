@@ -323,15 +323,42 @@ pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> Strin
         return match lower.as_str() {
             "show" => render(&parse(&s.running)).iter().map(|l| format!("{l}\r\n")).collect(),
             "get system status" => STATUS.into(),
-            // The interface block of the running configuration, as `show`
-            // prints a block of its own.
-            "show system interface" => {
+            // One block of the running configuration, as `show <path>`
+            // prints a block of its own: its first and last line alone
+            // where nothing in it is set. A path outside the tree's own
+            // top-level words (`show version`, which the platform probes
+            // send) is refused as the unit refuses it.
+            l if l.strip_prefix("show ").is_some_and(|p| {
+                matches!(
+                    p.split_whitespace().next(),
+                    Some(
+                        "system"
+                            | "firewall"
+                            | "router"
+                            | "vpn"
+                            | "user"
+                            | "log"
+                            | "switch-controller"
+                            | "wireless-controller"
+                    )
+                )
+            }) =>
+            {
+                let head = canonical(&format!("config {}", &c[5..]));
                 let mut root = parse(&s.running);
-                root.children.retain(|n| n.head == "config system interface");
-                render(&root).iter().map(|l| format!("{l}\r\n")).collect()
+                root.children.retain(|n| n.head == head);
+                let mut lines = render(&root);
+                if lines.is_empty() {
+                    lines = vec![head, "end".into()];
+                }
+                lines.iter().map(|l| format!("{l}\r\n")).collect()
             }
             "get system interface physical" => include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface-physical.txt").replace('\n', "\r\n"),
             "get hardware nic" => nic_list(),
+            // Its FortiLink aggregate, as a 60F on 7.6.8 lists and
+            // describes one.
+            "diagnose netlink aggregate list" => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_list.txt").replace('\n', "\r\n"),
+            "diagnose netlink aggregate name Fortilink" => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_name_fortilink.txt").replace('\n', "\r\n"),
             // A name the unit does not list is refused as a real one refuses it.
             l if l.starts_with("get hardware nic ") => nic_page(&l["get hardware nic ".len()..])
                 .unwrap_or_else(|| "Command fail. Return code -1\r\n".into()),

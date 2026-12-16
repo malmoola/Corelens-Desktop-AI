@@ -90,6 +90,12 @@ pub struct DeviceInput {
     /// `firewall`, `wireless_controller`, or empty when not known.
     #[serde(default)]
     pub class: String,
+    /// What it was read through, where that is not its own command line:
+    /// `its FortiGate FGT-1`, `the FMC Lab FMC`, `SNMP`. Where its answers
+    /// are under another device of the run (an FMC's), it has no outputs
+    /// of its own and that device's findings name it.
+    #[serde(default)]
+    pub via: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -309,6 +315,9 @@ pub struct DeviceResult {
     pub error: Option<String>,
     pub commands_run: usize,
     pub commands_failed: usize,
+    /// What it was read through, where that is not its own command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

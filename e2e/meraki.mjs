@@ -106,6 +106,8 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
 await page.addInitScript(({ p, creds, orgs, nets, profs, rep, appKeyId }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   window.__cvCalls = [];
+  // A device of the project was found in an organisation not yet allowed.
+  window.__cvAsked = [{ organizationId: "222", organizationName: "Second Customer", devices: ["Lobby AP"] }];
   const listeners = {}, callbacks = {};
   let next = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -125,12 +127,23 @@ await page.addInitScript(({ p, creds, orgs, nets, profs, rep, appKeyId }) => {
 
       if (cmd === "meraki_profiles") return Promise.resolve(profs);
       if (cmd === "meraki_app_key") return Promise.resolve({ set: true, label: "Example Dashboard key", movedFrom: null });
-      if (cmd === "meraki_scope") return Promise.resolve(window.__cvScope ?? null);
+      // The project's organisations, as Rust keeps them: one picked for a
+      // backup, a health check or Add to diagram is added, every network.
+      const scopeOrg = (id, networkIds) => ({ organizationId: id, organizationName: orgs.find((o) => o.id === id)?.name ?? "",
+        networks: (nets[id] ?? []).filter((n) => networkIds.includes(n.id)).map((n) => ({ id: n.id, name: n.name })) });
+      const choose = (id) => {
+        const s = window.__cvScope ?? { organizations: [] };
+        if (!s.organizations.some((o) => o.organizationId === id)) s.organizations.push(scopeOrg(id, []));
+        window.__cvScope = s;
+        window.__cvAsked = (window.__cvAsked ?? []).filter((a) => a.organizationId !== id);
+      };
+      if (["meraki_backup", "meraki_health_check", "meraki_discover"].includes(cmd)) choose(args.organizationId);
+      if (cmd === "meraki_scope") return Promise.resolve(window.__cvScope?.organizations.length ? window.__cvScope : null);
+      if (cmd === "meraki_scope_asked") return Promise.resolve(window.__cvAsked);
+      if (cmd === "meraki_scope_allow") { choose(args.organizationId); return Promise.resolve(window.__cvScope); }
       if (cmd === "meraki_scope_set") {
-        const org = orgs.find((o) => o.id === args.organizationId);
-        window.__cvScope = { organizationId: args.organizationId, organizationName: org?.name ?? "",
-          networks: (nets[args.organizationId] ?? []).filter((n) => args.networkIds.includes(n.id)).map((n) => ({ id: n.id, name: n.name })) };
-        return Promise.resolve(window.__cvScope);
+        window.__cvScope = { organizations: args.organizations.map((c) => scopeOrg(c.organizationId, c.networkIds)) };
+        return Promise.resolve(window.__cvScope.organizations.length ? window.__cvScope : null);
       }
       if (cmd === "meraki_organizations") {
         // The page must send the id that names the application's key, never a key.
@@ -199,6 +212,12 @@ await openSettingsSection(page, "meraki");
 const meraki = page.locator(".cv-meraki");
 check("Meraki is on the Settings screen", (await meraki.count()) === 1);
 
+// The project's organisations: none yet, and the section says what that
+// means for Diagnose and the assistant.
+check("a project with no organisation chosen says so", (await meraki.locator('[data-hint="meraki-scope-none"]').count()) === 1);
+check("and that Diagnose and the assistant reach only the chosen organisations",
+  /reach only these organisations/.test(await meraki.locator('[data-region="meraki-scope"]').innerText().catch(() => "")));
+
 // Only the application's Meraki key is used: an SSH password must never be
 // sendable to api.meraki.com, and the first guard against that is not
 // offering any other credential as the key.
@@ -229,6 +248,8 @@ await settle(page);
 const note = await meraki.locator(".cv-saved-note").first().innerText().catch(() => "");
 check("a backup says where it was written", /Meraki-Example-Group/.test(note), note);
 check("and says so when the key could not read everything", /9 of 10/.test(note), note);
+check("picking the customer for a backup chose it for the project",
+  /Example Group, all of its networks/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
 
 await meraki.locator("select").nth(1).selectOption("N_1");
 await settle(page);
@@ -326,33 +347,46 @@ check("the devices are really on the canvas, not just counted",
 check("and the link the estate reported is drawn between them",
   (await page.locator(".react-flow__edge").count()) >= 1);
 
-// Limit this project to one organisation: asked when a customer is chosen
-// in a project with no limit, and then its networks can be ticked.
+// The project's organisations: a device found in one not chosen is offered
+// to allow; several may be chosen, each narrowed by its networks or removed.
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
 await openSettingsSection(page, "meraki");
-check("a project with no limit says so", (await meraki.locator('[data-hint="meraki-scope-none"]').count()) === 1);
+const askedRow = meraki.locator('[data-region="meraki-scope-asked"]');
+check("a device of the project in an organisation not chosen is named with the offer to allow it",
+  /Lobby AP of this project: in Second Customer, which this project has not been allowed to use/.test(await askedRow.innerText().catch(() => ""))
+    && (await meraki.locator('[data-action="meraki-scope-allow-222"]', { hasText: "Allow Second Customer for this project" }).count()) === 1);
+await meraki.locator('[data-action="meraki-scope-allow-222"]').click();
+await settle(page);
+const allowed = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "meraki_scope_allow").map((c) => c.args.organizationId));
+check("allowing it goes through the backend for that organisation", JSON.stringify(allowed) === JSON.stringify(["222"]), JSON.stringify(allowed));
+const nowText = await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "");
+check("and both organisations are listed for the project",
+  /Example Group, all of its networks/.test(nowText) && /Second Customer, all of its networks/.test(nowText), nowText);
+check("and the offer is gone", (await askedRow.count()) === 0);
 await meraki.locator("button", { hasText: "Connect" }).first().click();
 await settle(page);
 await meraki.locator("select").nth(0).selectOption("111");
 await settle(page);
-check("choosing a customer asks whether to limit the project to it",
-  /Limit this project to Example Group\?/.test(await meraki.locator('[data-region="meraki-scope-ask"]').innerText().catch(() => "")));
-await meraki.locator('[data-action="meraki-scope-yes"]').click();
-await settle(page);
-const scopeSet = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "meraki_scope_set").map((c) => c.args));
-check("the limit is kept through the backend, for the chosen organisation",
-  scopeSet.length === 1 && scopeSet[0].organizationId === "111" && scopeSet[0].networkIds.length === 0, JSON.stringify(scopeSet));
-check("and the section says what the project is limited to",
-  /limited to Example Group, all of its networks/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
-check("and offers the organisation's networks to tick",
+check("a chosen organisation's networks can be ticked",
   (await meraki.locator('[data-field="meraki-scope-network-N_1"]').count()) === 1
     && (await meraki.locator('[data-field="meraki-scope-network-N_2"]').count()) === 1);
 await meraki.locator('[data-field="meraki-scope-network-N_2"]').check();
 await meraki.locator('[data-action="meraki-scope-save-networks"]').click();
 await settle(page);
-check("ticked networks narrow the limit",
-  /these networks: Branch/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
+const scopeSet = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "meraki_scope_set").map((c) => c.args));
+check("the ticks are kept through the backend, the other organisation with them",
+  scopeSet.length === 1 && JSON.stringify(scopeSet[0].organizations) === JSON.stringify([{ organizationId: "111", networkIds: ["N_2"] }, { organizationId: "222", networkIds: [] }]),
+  JSON.stringify(scopeSet));
+check("ticked networks narrow that organisation",
+  /Example Group, these networks: Branch/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
+await meraki.locator('[data-action="meraki-scope-remove-222"]').click();
+await settle(page);
+const removed = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "meraki_scope_set").map((c) => c.args.organizations));
+check("an organisation can be removed, the rest kept",
+  JSON.stringify(removed.at(-1)) === JSON.stringify([{ organizationId: "111", networkIds: ["N_2"] }])
+    && !/Second Customer/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")),
+  JSON.stringify(removed));
 
 // The key itself must never cross the bridge in either direction.
 const sent = await page.evaluate(() => JSON.stringify(window.__cvCalls));

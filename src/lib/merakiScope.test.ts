@@ -1,31 +1,47 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MerakiNetwork, MerakiScope } from './ipc';
-import { MAX_DIAGNOSE_NETWORKS, merakiRunChoice, scopedIds, scopeOffer, toggled } from './merakiScope';
+import { choicesOf, MAX_DIAGNOSE_NETWORKS, merakiRunChoice, scopedIds, scopeNames, scopeOrganization, toggled, withNetworks, withoutOrganization } from './merakiScope';
 
-const scope: MerakiScope = { organizationId: 'O1', organizationName: 'Alpha', networks: [{ id: 'L_1', name: 'Alpha HQ' }] };
+const scope: MerakiScope = {
+  organizations: [
+    { organizationId: 'O1', organizationName: 'Alpha', networks: [{ id: 'L_1', name: 'Alpha HQ' }] },
+    { organizationId: 'O2', organizationName: 'Beta', networks: [] },
+  ],
+};
 const net = (id: string): MerakiNetwork => ({ id, name: id, productTypes: [], tags: [] });
 
-describe('scopeOffer', () => {
-  it('asks on the first customer chosen in a project with no scope', () => {
-    expect(scopeOffer(null, 'O1', new Set())).toBe('ask');
+describe('a project’s organisations', () => {
+  it('finds one by id and names them all', () => {
+    expect(scopeOrganization(scope, 'O2')?.organizationName).toBe('Beta');
+    expect(scopeOrganization(scope, 'O3')).toBeNull();
+    expect(scopeOrganization(null, 'O1')).toBeNull();
+    expect(scopeNames(scope)).toBe('Alpha, Beta');
   });
-  it('does not ask again once put aside, nor with nothing chosen', () => {
-    expect(scopeOffer(null, 'O1', new Set(['O1']))).toBe('none');
-    expect(scopeOffer(null, '', new Set())).toBe('none');
+  it('is sent back as each organisation with its ticked networks', () => {
+    expect(choicesOf(scope)).toEqual([
+      { organizationId: 'O1', networkIds: ['L_1'] },
+      { organizationId: 'O2', networkIds: [] },
+    ]);
+    expect(choicesOf(null)).toEqual([]);
   });
-  it('offers the networks of the scope’s own organisation and a change for another', () => {
-    expect(scopeOffer(scope, 'O1', new Set())).toBe('networks');
-    expect(scopeOffer(scope, 'O2', new Set())).toBe('change');
-    expect(scopeOffer(scope, 'O2', new Set(['O2']))).toBe('none');
+  it('ticks one organisation’s networks anew, adding it when it is not in yet', () => {
+    expect(withNetworks(scope, 'O2', ['L_9'])).toEqual([
+      { organizationId: 'O1', networkIds: ['L_1'] },
+      { organizationId: 'O2', networkIds: ['L_9'] },
+    ]);
+    expect(withNetworks(null, 'O3', [])).toEqual([{ organizationId: 'O3', networkIds: [] }]);
+  });
+  it('removes one and keeps the rest', () => {
+    expect(withoutOrganization(scope, 'O1')).toEqual([{ organizationId: 'O2', networkIds: [] }]);
   });
 });
 
 describe('the network ticks', () => {
-  it('reads a scope’s networks, none meaning all', () => {
-    expect(scopedIds(scope)).toEqual(['L_1']);
-    expect(scopedIds({ ...scope, networks: [] })).toEqual([]);
-    expect(scopedIds(null)).toEqual([]);
+  it('reads an organisation’s networks, none meaning all', () => {
+    expect(scopedIds(scope, 'O1')).toEqual(['L_1']);
+    expect(scopedIds(scope, 'O2')).toEqual([]);
+    expect(scopedIds(null, 'O1')).toEqual([]);
   });
   it('turns one on and off', () => {
     expect(toggled(['a'], 'b')).toEqual(['a', 'b']);

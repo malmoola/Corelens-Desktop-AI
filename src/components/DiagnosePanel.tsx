@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, findingSources, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
-import { MAX_DIAGNOSE_NETWORKS, merakiRunChoice, toggled } from '../lib/merakiScope';
-import { ipc, isDesktop, MERAKI_APP_KEY_ID, type MerakiNetwork, type MerakiScope, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
+import { MAX_DIAGNOSE_NETWORKS, merakiRunChoice, scopeNames, toggled } from '../lib/merakiScope';
+import { ipc, isDesktop, MERAKI_APP_KEY_ID, type MerakiNetwork, type MerakiScope, type MerakiScopeAsked, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { legsOf, pagesFor, reportLegs } from '../lib/diagnosisOverlay';
 import { diagnosisMapSvg } from '../lib/diagnosisMap';
@@ -49,6 +49,7 @@ export function DiagnosePanel() {
   const [merakiScope, setMerakiScope] = useState<MerakiScope | null>(null);
   const [merakiNets, setMerakiNets] = useState<MerakiNetwork[] | null>(null);
   const [merakiTicks, setMerakiTicks] = useState<string[]>([]);
+  const [merakiAllowed, setMerakiAllowed] = useState(0);
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -56,7 +57,24 @@ export function DiagnosePanel() {
     const fresh = (s: MerakiScope | null) => { if (!live) return; setMerakiScope(s); setMerakiNets(null); setMerakiTicks([]); if (!s) setMeraki(false); };
     ipc.merakiScope().then(fresh).catch(() => fresh(null));
     return () => { live = false; };
-  }, [open, projectId]);
+  }, [open, projectId, merakiAllowed]);
+  // Organisations a Meraki device of the project was found in that the
+  // project has not been allowed to use: offered here after a run names one.
+  const [merakiAsked, setMerakiAsked] = useState<MerakiScopeAsked[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    ipc.merakiScopeAsked().then((a) => { if (live) setMerakiAsked(a); }).catch(() => { if (live) setMerakiAsked([]); });
+    return () => { live = false; };
+  }, [open, projectId, report, merakiAllowed]);
+  const allowMeraki = async (organizationId: string) => {
+    try {
+      await ipc.merakiScopeAllow(organizationId);
+      setMerakiAllowed((n) => n + 1);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
   useEffect(() => {
     if (!open || !meraki || merakiNets !== null) return;
     let live = true;
@@ -275,6 +293,14 @@ export function DiagnosePanel() {
       </header>
       <div className="cv-diagnose-body">
         {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="diagnose-problem">{problem}</p>}
+        {merakiAsked.map((a) => (
+          <p key={a.organizationId} className="cv-help" data-region="diagnose-meraki-asked">
+            {t('meraki.scope.asked', { name: a.organizationName, devices: a.devices.join(', ') })}{' '}
+            <button type="button" data-action={`diagnose-meraki-allow-${a.organizationId}`} onClick={() => void allowMeraki(a.organizationId)}>
+              {t('meraki.scope.allow', { name: a.organizationName })}
+            </button>
+          </p>
+        ))}
 
         {!run && !report && (
           <form className="cv-diagnose-form" onSubmit={(e) => { e.preventDefault(); if (!canRun) return; if (meraki) void startMeraki(merakiChoice.ids, args.depth, args.symptom); else void start(runArgs()); }}>
@@ -296,7 +322,7 @@ export function DiagnosePanel() {
             {meraki && merakiScope && (
               <fieldset className="cv-diagnose-meraki" data-region="diagnose-meraki">
                 <legend>{t('diagnose.scope.meraki')}</legend>
-                <p className="cv-help">{t('diagnose.meraki.hint', { name: merakiScope.organizationName })}</p>
+                <p className="cv-help">{t('diagnose.meraki.hint', { name: scopeNames(merakiScope) })}</p>
                 {merakiNets === null && <p className="cv-help">{t('diagnose.meraki.loading')}</p>}
                 {merakiNets !== null && merakiNets.length === 0 && <p className="cv-help" data-hint="diagnose-meraki-none">{t('diagnose.meraki.none')}</p>}
                 {(merakiNets ?? []).map((n) => (
@@ -717,6 +743,12 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         <summary>{t('diagnose.passed')} ({report.passed.length})</summary>
         <ul>{report.passed.map((p) => <li key={p.check}>{p.title} — {p.says} <span className="cv-help">({p.devices.join(', ')})</span></li>)}</ul>
       </details>
+      {report.devices.some((d) => d.via) && (
+        <details>
+          <summary>{t('diagnose.readThrough')} ({report.devices.filter((d) => d.via).length})</summary>
+          <ul data-region="diagnose-read-through">{report.devices.filter((d) => d.via).map((d) => <li key={d.name}><strong>{d.name}</strong> {t('diagnose.readThroughLine', { via: d.via ?? '' })}</li>)}</ul>
+        </details>
+      )}
       <details open={report.notChecked.some((n) => n.check === '*')}>
         <summary>{t('diagnose.notChecked')} ({report.notChecked.length})</summary>
         <ul data-region="diagnose-not-checked">{report.notChecked.map((n, i) => <li key={i}><strong>{n.device}</strong> {n.check === '*' ? '' : `${n.check}: `}{n.why}</li>)}</ul>

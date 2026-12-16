@@ -102,7 +102,7 @@ fn word_bounded(text: &str, secret: &str) -> String {
 /// The text with the shapes of secrets removed (keys, hashes, API keys) —
 /// what the app's log is held to on top of the secrets it remembers.
 pub fn shapes_only(text: &str) -> String {
-    let mut out = key_blocks(text);
+    let mut out = corelens_discover::fortigate_ipsec::mask_sa_keys(&key_blocks(text));
     for (re, rep) in shapes() {
         out = re.replace_all(&out, *rep).into_owned();
     }
@@ -362,6 +362,41 @@ as if it contained one, so it was not sent. The engineer can see it in Corelens.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `diagnose vpn tunnel list`, which the assistant may run on a
+    /// FortiGate, prints each established SA's keys after `key=`. What the
+    /// gate passes (to the client, the activity list and the ledger), and
+    /// what the app's log is held to, carry none of them; the tunnel, its
+    /// selectors and its counters stay.
+    #[test]
+    fn no_ipsec_sa_key_passes_the_gate_or_reaches_the_log() {
+        let list = include_str!(
+            "../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_vpn_tunnel_list.txt"
+        );
+        let keys = [
+            "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "00112233445566778899aabbccddeeff00112233",
+            "fedcba98765432100123456789abcdef",
+            "ffeeddccbbaa99887766554433221100",
+        ];
+        let reply = format!(
+            "FGT (192.0.2.1) · FortiOS · `diagnose vpn tunnel list`\nOutput (31 line(s)):\n{list}"
+        );
+        let passed = gate(&reply, &Secrets::default()).expect("made safe, not withheld");
+        let logged = shapes_only(&reply);
+        for text in [&passed, &logged, &as_config(list)] {
+            for key in keys {
+                assert!(!text.contains(key), "{key} survived:\n{text}");
+            }
+        }
+        for kept in [
+            "enc: spi=4d3c2b1a esp=aes key=32",
+            "  src: 0:192.0.2.0-192.0.2.255:0",
+            "stat: rxp=12 txp=12 rxb=1008 txb=1008",
+        ] {
+            assert!(passed.contains(kept), "{kept} was lost:\n{passed}");
+        }
+    }
 
     #[test]
     fn a_cut_never_splits_a_mark_at_either_end() {

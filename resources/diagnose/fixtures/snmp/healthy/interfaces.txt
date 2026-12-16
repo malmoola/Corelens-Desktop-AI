@@ -1,0 +1,2 @@
+interface	port=Port1	description=Uplink to core	admin=up	oper=up	in_errors=0	out_errors=0	in_discards=0	out_discards=12
+interface	port=Port2	description=	admin=up	oper=down	in_errors=0	out_errors=0	in_discards=0	out_discards=0
