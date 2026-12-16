@@ -373,6 +373,16 @@ pub const DEVICE_TOOLS: &[&str] = &[
     "propose_save_config",
     "propose_investigation",
     "propose_discovery",
+    "fmc_device_health",
+    "fmc_interfaces",
+    "fmc_deployment_state",
+    "fmc_access_rules",
+    "fmc_nat",
+    "fmc_routes",
+    "fmc_vpn_status",
+    "fmc_ha_state",
+    "ise_auth_failures",
+    "ise_sessions",
 ];
 
 /// The licence state, held in memory for as long as the application runs.

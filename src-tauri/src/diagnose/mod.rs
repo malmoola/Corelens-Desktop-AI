@@ -177,6 +177,10 @@ pub struct RunArgs {
     /// none for all of them.
     #[serde(default)]
     pub specialists: Option<Vec<String>>,
+    /// An endpoint a client complaint is about, by MAC address or user
+    /// name: each saved ISE is asked why it was refused.
+    #[serde(default)]
+    pub client: Option<String>,
 }
 
 /// The smallest budget a run takes: enough to identify a device and read
@@ -1067,6 +1071,38 @@ pub async fn run(
         .collect();
     let got = asker.ask(&first, depth, per_device(depth), &inputs).await;
     lost.extend(merge_stage(&mut inputs, got, &BTreeMap::new()));
+    // What the FMCs that manage these devices, and ISE about the client
+    // named, say: each a device of its own in the run, read once.
+    if !*cancel.borrow() {
+        let named: Vec<(String, String)> = resolved
+            .targets
+            .iter()
+            .map(|t| (t.device.label().to_string(), t.address.clone()))
+            .collect();
+        let path_ask = path_values.as_ref().map(|p| crate::managers::PathAsk {
+            src: p.src.clone(),
+            dst: p.dst.clone(),
+            port: p.port.clone(),
+            proto: p.proto.clone(),
+        });
+        let managed = crate::managers::diagnose_inputs(
+            state,
+            project_id,
+            &named,
+            path_ask.as_ref(),
+            args.client.as_deref(),
+        )
+        .await;
+        for m in managed {
+            progress(&Progress {
+                kind: "device".into(),
+                device: m.name.clone(),
+                state: "done".into(),
+                ..base.clone()
+            });
+            inputs.push(m);
+        }
+    }
     cancelled = *cancel.borrow();
     let mut report = judge(&inputs, depth, false, cancelled, &lost);
     timeline.push(stage_step(
@@ -1792,6 +1828,7 @@ pub async fn diagnose_start(
     symptom: Option<String>,
     budget: Option<usize>,
     specialists: Option<Vec<String>>,
+    client: Option<String>,
 ) -> CmdResult<String> {
     let args = RunArgs {
         scope,
@@ -1805,6 +1842,7 @@ pub async fn diagnose_start(
         budget,
         investigation_id: None,
         specialists,
+        client: client.map(|c| c.trim().chars().take(128).collect()).filter(|c: &String| !c.is_empty()),
     };
     let state = app.state::<AppState>();
     crate::licence::permit(&state, crate::licence::Action::Diagnose)?;

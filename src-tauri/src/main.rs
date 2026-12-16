@@ -47,6 +47,7 @@ mod incident;
 mod intent;
 mod library;
 mod licence;
+mod managers;
 mod mcp;
 mod meraki;
 mod migrate;
@@ -799,6 +800,10 @@ fn main() {
             meraki::meraki_organizations,
             meraki::meraki_networks,
             meraki::meraki_profiles,
+            managers::manager_connections,
+            managers::manager_connection_save,
+            managers::manager_connection_delete,
+            managers::manager_connection_forget_pin,
             meraki::meraki_backup,
             meraki::meraki_health_check,
             meraki::meraki_discover,

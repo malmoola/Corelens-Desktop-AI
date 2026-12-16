@@ -1152,6 +1152,7 @@ dependencies = [
  "corelens-formats",
  "corelens-impact",
  "corelens-intent",
+ "corelens-ise",
  "corelens-licence",
  "corelens-machine",
  "corelens-macos",

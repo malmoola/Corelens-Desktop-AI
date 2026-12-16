@@ -586,6 +586,7 @@ impl Fmc {
                     "policy": policy,
                     "rule_id": s(r, "id"),
                     "kind": kind,
+                    "sub": sub,
                     "section": s(r, "section"),
                     "nat_type": s(r, "natType"),
                     "enabled": if r.get("enabled").and_then(Value::as_bool).unwrap_or(true) { "yes" } else { "no" },
