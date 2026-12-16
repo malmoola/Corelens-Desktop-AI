@@ -95,6 +95,20 @@ fn replies() -> Vec<(&'static str, String)> {
             "execute dhcp lease-list",
             fixture("fortigate_site", "execute_dhcp_lease_list.txt"),
         ),
+        (
+            "diagnose wireless-controller wlac -c wtp",
+            fixture(
+                "fortigate_site",
+                "diagnose_wireless_controller_wlac_c_wtp.txt",
+            ),
+        ),
+        (
+            "diagnose wireless-controller wlac -d sta",
+            fixture(
+                "fortigate_site",
+                "diagnose_wireless_controller_wlac_d_sta.txt",
+            ),
+        ),
     ]
 }
 
@@ -272,7 +286,8 @@ fn way_out(neighbors: &[Neighbor]) -> Value {
 /// whichever engine read its lease list and its ARP table: a host both
 /// tables have, a host only the lease list has, on the interface it was
 /// given its lease on; a wireless client on its network's interface, with
-/// the access point it is on by that access point's own name. The
+/// the access point it is on by that access point's own name, a client
+/// only the wireless controller's station list has among them. The
 /// switches, access points and routers the same replies name are devices,
 /// and no engine lists one as a host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -285,19 +300,30 @@ async fn both_engines_list_the_same_hosts_behind_a_firewall() {
             "address": address, "portPopulation": 0, "accessPoint": null,
         })
     };
-    let wireless = |mac: &str, address: &str| {
+    let wireless = |mac: &str, port: &str, address: &str, ap: Value| {
         json!({
-            "mac": mac, "port": "guest-wifi", "portKind": "ssid",
-            "address": address, "portPopulation": 0, "accessPoint": "LAB-AP-LOBBY",
+            "mac": mac, "port": port, "portKind": "ssid",
+            "address": address, "portPopulation": 0, "accessPoint": ap,
         })
     };
+    let lobby = || json!("LAB-AP-LOBBY");
     let expected = vec![
-        wireless("025e00000021", "198.51.100.21"),
+        wireless("025e00000021", "guest-wifi", "198.51.100.21", lobby()),
         // In the lease list alone: no ARP entry.
-        wireless("025e00000022", "198.51.100.22"),
+        wireless("025e00000022", "guest-wifi", "198.51.100.22", lobby()),
+        // In the controller's station list alone: its access point is the
+        // one whose radio the BSSIDs of its AP number belong to.
+        wireless(
+            "025e00000023",
+            "guest-wifi",
+            "198.51.100.23",
+            json!("LAB-AP-YARD"),
+        ),
         wired("025e00000031", "192.0.2.31"),
         // In the lease list alone.
         wired("025e00000032", "192.0.2.32"),
+        // On an access point the controller does not list.
+        wireless("025e00000035", "staff-wifi", "203.0.113.9", Value::Null),
     ];
     assert_eq!(hosts(&crawl), expected, "the classic crawl");
     assert_eq!(hosts(&collection), expected, "the collection");

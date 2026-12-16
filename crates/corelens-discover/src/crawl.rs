@@ -3255,12 +3255,30 @@ async fn visit(
         // Each managed AP reports what its own wired port is plugged into.
         // That is a cable, and on this network it is the only evidence of a
         // switch that speaks nothing else the crawler can use.
-        let access_points = crate::fortios::parse_wtp_status(
+        let status_aps = crate::fortios::parse_wtp_status(
             &device
                 .run("get wireless-controller wtp-status")
                 .await
                 .unwrap_or_default(),
         );
+        // The wireless controller's own list is the fuller one, radios and
+        // their BSSIDs included, and comes first; `wtp-status` fills its
+        // gaps and is all there is where `diagnose` is refused. A
+        // FortiSwitch has no wireless controller and is not asked.
+        let fortigate = !is_fortiswitch(&status);
+        let access_points = if fortigate {
+            crate::fortigate_wifi::merge_access_points(
+                crate::fortigate_wifi::parse_wlac_wtp(
+                    &device
+                        .run(crate::fortigate_wifi::WLAC_WTP)
+                        .await
+                        .unwrap_or_default(),
+                ),
+                status_aps,
+            )
+        } else {
+            status_aps
+        };
         // A FortiGate's own ARP table, which a FortiSwitch does not have.
         let arp_text = device.run("get system arp").await.unwrap_or_default();
         let forti_arp = read_arp(&arp_text);
@@ -3297,6 +3315,21 @@ async fn visit(
                 .unwrap_or_default(),
         );
         merge_endpoint_lists(&mut endpoints, leases);
+        // The clients the access points have now, each with its AP found
+        // through the BSSIDs the same list gives; after the leases, whose
+        // network names and AP serials stand where both have a client.
+        if fortigate {
+            let stations = crate::fortigate_wifi::parse_wlac_sta(
+                &device
+                    .run(crate::fortigate_wifi::WLAC_STA)
+                    .await
+                    .unwrap_or_default(),
+            );
+            merge_endpoint_lists(
+                &mut endpoints,
+                crate::fortigate_wifi::station_endpoints(&stations, &access_points),
+            );
+        }
         let forti_neighbors =
             crate::fortios::merge_lldp(crate::fortios::parse_lldp_summary(&neighbours), detail);
         // A FortiSwitch's own ports and VLANs. Until this it arrived

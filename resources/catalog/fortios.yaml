@@ -299,7 +299,35 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens fortios reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.7 managing three FortiAPs in a lab
+    evidence: Corelens fortios reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.7 managing three FortiAPs in a lab, and again on 7.6.8
+    corelens_reader: true
+  # The wireless controller's own list of its FortiAPs: the fuller source,
+  # each radio and its base BSSID among it. Refused to a profile short of
+  # super_admin, where `wtp-status` above still answers.
+  - id: diagnose_wireless_controller_wlac_wtp
+    cmd: diagnose wireless-controller wlac -c wtp
+    gate: always
+    parser: reader:fortios_wlac_wtp
+    feeds:
+      - ap
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate_wifi reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.8 managing three FortiAPs
+    corelens_reader: true
+  # The clients on the FortiAPs. A client's AP is numbered as the AP list
+  # does not number it; the APs' own BSSIDs in the same list name it.
+  - id: diagnose_wireless_controller_wlac_sta
+    cmd: diagnose wireless-controller wlac -d sta
+    gate: always
+    parser: reader:fortios_wlac_sta
+    feeds:
+      - endpoint
+      - endpoint_profile
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens fortigate_wifi reader (the classic crawler's), met a FortiGate 60F on FortiOS 7.6.8 — each client with its network, address, name and vendor class
     corelens_reader: true
   - id: diagnose_ip_address_list
     cmd: diagnose ip address list

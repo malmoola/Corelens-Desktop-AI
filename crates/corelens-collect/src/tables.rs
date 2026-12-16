@@ -2031,6 +2031,49 @@ fn rows_for_table(table: &str, rows: &[Value]) -> Option<Vec<Value>> {
     )
 }
 
+/// A wireless client a controller's station list gives with a BSSID of the
+/// AP it is on (`ap_bssid`) and no AP serial: the serial of the `ap` row
+/// with the radio whose base BSSID (`radio_bssids`) the BSSID lies nearest
+/// above. A FortiGate's station list numbers its APs as its AP list does
+/// not; the BSSIDs are what the two share.
+fn access_points_by_bssid<S>(rows: &mut [(S, Normalised)]) {
+    let radios: Vec<(String, String)> = rows
+        .iter()
+        .filter(|(_, n)| n.table == "ap")
+        .flat_map(|(_, n)| {
+            let serial = n.extra.get("serial").and_then(Value::as_str);
+            n.extra
+                .get("radio_bssids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(move |b| Some((serial?.to_string(), b.to_string())))
+        })
+        .collect();
+    if radios.is_empty() {
+        return;
+    }
+    for (_, n) in rows.iter_mut().filter(|(_, n)| n.table == "endpoint") {
+        if n.extra.contains_key("ap_serial") {
+            continue;
+        }
+        let Some(bssid) = n.extra.get("ap_bssid").and_then(Value::as_str) else {
+            continue;
+        };
+        let nearest = radios
+            .iter()
+            .filter_map(|(serial, base)| {
+                corelens_discover::fortigate_wifi::bssid_offset(base, bssid).map(|d| (d, serial))
+            })
+            .min_by_key(|(d, _)| *d)
+            .map(|(_, serial)| serial.clone());
+        if let Some(serial) = nearest {
+            n.extra.insert("ap_serial".into(), Value::String(serial));
+        }
+    }
+}
+
 /// A counter's packets and bytes, summed over its copies, and the command
 /// that gave them.
 struct Counted {
@@ -2056,6 +2099,7 @@ struct Counted {
 /// name in `inet` and `inet6` counting into one counter name is a counter
 /// those terms share, the other family's term named with its family.
 pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) -> &str) {
+    access_points_by_bssid(rows);
     let is_counter = |n: &Normalised| {
         n.table == "acl" && n.columns.get("type").map(String::as_str) == Some("counter")
     };
