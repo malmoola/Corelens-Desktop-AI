@@ -129,6 +129,7 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<corelens_discover::baseline::DeviceKeys>("device_keys");
     contract::<crate::connected::ConnectedScope>("connected_scope");
     contract::<crate::connected::DeviceNote>("device_note");
+    contract::<corelens_advisories::DeviceIn>("advisory_device");
 }
 
 /// Arbitrary JSON, a few levels deep.

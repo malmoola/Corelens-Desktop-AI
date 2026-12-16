@@ -61,6 +61,31 @@ pub struct Dataset {
     pub advisories: Vec<Advisory>,
 }
 
+/// One advisory an online source named for a device's version, as a run
+/// is given it (the sources themselves are outside this crate).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OnlineHit {
+    pub id: String,
+    pub cves: Vec<String>,
+    pub title: String,
+    pub severity: String,
+    pub fixed: Vec<String>,
+    pub url: String,
+    /// The source, as a reader names it.
+    pub source: String,
+    pub exploited: bool,
+    pub condition: Option<String>,
+}
+
+/// What the online sources said about one device: the version they were
+/// asked about, what they named, and why any of them could not answer.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Online {
+    pub version: String,
+    pub hits: Vec<OnlineHit>,
+    pub unchecked: Vec<String>,
+}
+
 /// A version as comparable parts: numbers as numbers, letters as letters.
 /// `17.9.4a` → 17 9 4 a; `10.2.9-h1` → 10 2 9 h 1; `21.4R3-S5.4` → 21 4 R 3 S 5 4.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -484,6 +484,9 @@ pub struct Run<'a> {
     pub targeted: bool,
     /// The most commands any one device is asked over the run.
     pub budget: Option<usize>,
+    /// What the online advisory sources said about each device's version,
+    /// by device name, where the person approved asking them for this run.
+    pub online_advisories: Option<&'a BTreeMap<String, advisories::Online>>,
 }
 
 /// The running configuration against the startup one and the last
@@ -653,9 +656,55 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             match version {
                 Some(v) => {
                     let hits = advisories::affecting(&lib.advisories, &dev.platform, &v);
-                    if hits.is_empty() {
+                    // What the online sources said, where the person approved
+                    // them for this run: only for the version they were asked
+                    // about, and only what the built-in list does not already say.
+                    let online: Vec<&advisories::OnlineHit> = match run.online_advisories.and_then(|m| m.get(&dev.name)) {
+                        Some(o) if advisories::compare(&o.version, &v) == std::cmp::Ordering::Equal => {
+                            for why in &o.unchecked {
+                                not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: why.clone() });
+                            }
+                            o.hits
+                                .iter()
+                                .filter(|h| !hits.iter().any(|(a, _)| a.id == h.id || (!h.cves.is_empty() && h.cves.iter().all(|c| a.cves.contains(c)))))
+                                .collect()
+                        }
+                        Some(o) => {
+                            not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: format!("the online sources were asked about version {}, but it reports {v}, so only the built-in list was used", o.version) });
+                            Vec::new()
+                        }
+                        None => Vec::new(),
+                    };
+                    if hits.is_empty() && online.is_empty() {
                         passed_on.entry(dev.name.clone()).or_default().insert("x.known_advisory".into());
                         passed_by_check.entry("x.known_advisory".into()).or_default().insert(dev.name.clone());
+                    }
+                    for h in online {
+                        let fixed = if h.fixed.is_empty() { "no fixed release named".to_string() } else { h.fixed.join(", ") };
+                        let mut condition = format!(" Source: {}.", h.source);
+                        if h.exploited {
+                            condition.push_str(" CISA lists it as exploited.");
+                        }
+                        if let Some(c) = &h.condition {
+                            condition.push_str(&format!(" It applies only with: {}.", c.trim_end_matches('.')));
+                        }
+                        let fields: BTreeMap<String, String> = [
+                            ("version", v.clone()),
+                            ("advisory", if h.cves.is_empty() || (h.cves.len() == 1 && h.cves[0] == h.id) { h.id.clone() } else { format!("{} ({})", h.id, h.cves.join(", ")) }),
+                            ("title", h.title.clone()),
+                            ("severity_vendor", h.severity.clone()),
+                            ("fixed", fixed.clone()),
+                            ("condition", condition),
+                            ("url", h.url.clone()),
+                        ]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect();
+                        let evidence = vec![format!("{} reports software {v}", dev.name), format!("{}: {} says {v} is affected, fixed in {fixed}", h.id, h.source), h.url.clone()];
+                        if let Some(mut f) = analyses::make(&lib.analyses, "x.known_advisory", &dev.name, fields, evidence) {
+                            f.cited(dev.outputs.iter().find(|o| o.command_id == command).map(|o| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, run: String::new() }).into_iter().collect());
+                            findings.push(f);
+                        }
                     }
                     for (a, r) in hits {
                         let fields: BTreeMap<String, String> = [

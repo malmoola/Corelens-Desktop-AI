@@ -140,8 +140,8 @@ check("after which Status says it has not been checked yet", (await kv())["Last 
 // ------------------------------------------------------------- the action row
 
 const actions = insp.locator(".cv-inspector-actions button");
-check("the action row is SSH, Backup, Where is, Ask AI, Diagnose, Open as drawer",
-  JSON.stringify(await actions.allInnerTexts()) === JSON.stringify(["SSH", "Backup", "Where is", "Ask AI", "Diagnose", "Open as drawer"]), (await actions.allInnerTexts()).join(" | "));
+check("the action row is SSH, Backup, Where is, Ask AI, Diagnose, Check known advisories, Open as drawer",
+  JSON.stringify(await actions.allInnerTexts()) === JSON.stringify(["SSH", "Backup", "Where is", "Ask AI", "Diagnose", "Advisories", "Open as drawer"]), (await actions.allInnerTexts()).join(" | "));
 check("above the tabs", (await actions.first().boundingBox()).y < (await tabNamed("Status").boundingBox()).y);
 
 await actions.filter({ hasText: /^Backup$/ }).click();

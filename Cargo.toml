@@ -26,6 +26,7 @@ members = [
     "crates/corelens-policy",
     "crates/corelens-mcp",
     "crates/corelens-diagnose",
+    "crates/corelens-advisories",
     "crates/corelens-endpoints",
     "crates/corelens-macos",
     "crates/corelens-sim",

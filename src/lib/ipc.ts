@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -720,7 +720,98 @@ export interface DiagnoseArgs {
   budget?: number | null;
   /** Call on these domain specialists alone; none for all of them. */
   specialists?: string[] | null;
+  /** The person's approval to ask the online advisory sources about the
+   *  run's devices (from `advisoriesPlan`). */
+  advisoryApproval?: string | null;
 }
+// ------------------------------------------------------- known advisories
+
+/** Where an advisory came from. */
+export type AdvisorySource = 'builtin' | 'ciscoPsirt' | 'nvd' | 'cisaKev' | 'paloAlto';
+/** A device for a known-advisory check. Only the platform, model and
+ *  version read from it may be sent online; `key` and `label` never are. */
+export interface AdvisoryDevice {
+  key: string;
+  label: string;
+  vendor?: string;
+  model?: string;
+  software?: string;
+  platform?: string | null;
+  version?: string | null;
+}
+export interface Advisory {
+  id: string;
+  cves: string[];
+  title: string;
+  severity: 'Critical' | 'High' | 'Medium' | 'Low' | 'Unknown';
+  cvss: number | null;
+  affected: string | null;
+  fixed: string[];
+  exploited: boolean;
+  source: AdvisorySource;
+  url: string;
+  condition: string | null;
+}
+/** Why a device, or one source for it, was not checked. */
+export interface AdvisoryUnchecked {
+  source: AdvisorySource | null;
+  reason: 'noVersion' | 'unknownPlatform' | 'notCovered' | 'notApproved' | 'off' | 'noCredentials' | 'failed';
+  detail: string;
+}
+/** One request an online source would make: everything it carries. */
+export interface AdvisoryRequest {
+  source: AdvisorySource;
+  host: string;
+  platform: string;
+  model: string | null;
+  version: string;
+  sent: string;
+}
+export interface AdvisoryDevicePlan {
+  key: string;
+  label: string;
+  platform: string | null;
+  platformLabel: string | null;
+  version: string | null;
+  model: string;
+  requests: AdvisoryRequest[];
+  unchecked: AdvisoryUnchecked[];
+}
+export interface AdvisoryPlanOut {
+  plan: {
+    devices: AdvisoryDevicePlan[];
+    requests: AdvisoryRequest[];
+    downloads: { source: AdvisorySource; host: string; sent: string }[];
+  };
+  /** The id the person approves the online part by; null when nothing
+   *  would be sent. */
+  approval: string | null;
+  localOnly: boolean;
+  sources: AdvisorySource[];
+}
+export interface AdvisoryDeviceResult {
+  key: string;
+  label: string;
+  platform: string | null;
+  platformLabel: string | null;
+  version: string | null;
+  advisories: Advisory[];
+  checked: AdvisorySource[];
+  unchecked: AdvisoryUnchecked[];
+}
+export interface AdvisorySettings {
+  cisco: boolean;
+  nvd: boolean;
+  kev: boolean;
+  paloAlto: boolean;
+  ciscoClientId: boolean;
+  ciscoClientSecret: boolean;
+  nvdKey: boolean;
+  localOnly: boolean;
+}
+export type AdvisoryKey = 'ciscoClientId' | 'ciscoClientSecret' | 'nvdKey';
+export type AdvisoryToggle = 'cisco' | 'nvd' | 'kev' | 'paloAlto';
+
 /** A domain specialist a run can be focused on. */
 export interface DiagnoseSpecialist {
   id: string;
@@ -3851,6 +3942,7 @@ export const ipc = {
       symptom: a.symptom ?? null,
       budget: a.budget ?? null,
       specialists: a.specialists?.length ? a.specialists : null,
+      advisoryApproval: a.advisoryApproval ?? null,
     });
   },
   diagnosePatternSave(runId: string, seq: number) {
@@ -3910,6 +4002,31 @@ export const ipc = {
     const out = readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
     if (key === 'aiLocalOnly') privacyChanged();
     return out;
+  },
+  advisoriesSettings() {
+    return invoke<AdvisorySettings>('advisories_settings');
+  },
+  advisoriesSettingSet(source: AdvisoryToggle, on: boolean) {
+    return invoke<AdvisorySettings>('advisories_setting_set', { source, on });
+  },
+  /** Rust reads the value from the clipboard into the keychain and empties
+   *  the clipboard; it never passes through here. */
+  advisoriesKeyImport(which: AdvisoryKey) {
+    return invoke<AdvisorySettings>('advisories_key_import', { which });
+  },
+  advisoriesKeyForget(which: AdvisoryKey) {
+    return invoke<AdvisorySettings>('advisories_key_forget', { which });
+  },
+  /** What a check would send, before anything is. */
+  advisoriesPlan(devices: AdvisoryDevice[]) {
+    return invoke<AdvisoryPlanOut>('advisories_plan', { devices: devices.map(advisoryDevice) });
+  },
+  advisoriesDecline(approval: string) {
+    return invoke<void>('advisories_decline', { approval });
+  },
+  /** The built-in list alone with no approval; the online sources too with one. */
+  advisoriesCheck(devices: AdvisoryDevice[], approval: string | null) {
+    return invoke<{ results: AdvisoryDeviceResult[]; online: boolean }>('advisories_check', { devices: devices.map(advisoryDevice), approval });
   },
   /** Rust reads the key from the clipboard, keeps it in the keychain and
    *  empties the clipboard; the key never passes through here. */

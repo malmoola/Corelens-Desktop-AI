@@ -428,6 +428,7 @@ fn judged(devices: &[DeviceInput]) -> Report {
             specialists: None,
             targeted: false,
             budget: None,
+            online_advisories: None,
         },
     )
 }

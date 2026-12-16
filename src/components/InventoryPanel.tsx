@@ -28,6 +28,7 @@ import { useStore } from '../state/store';
 import { t, type MessageKey } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
 import { ConnectedDevices } from './ConnectedDevices';
+import { checkAdvisories } from './AdvisoryCheck';
 import { LifecyclePanel } from './LifecyclePanel';
 
 // A stable empty list, so the selector's result compares equal render to render.
@@ -174,6 +175,12 @@ function NetworkInventory() {
               onClick={() => save(`${base}.csv`, inventoryCsv(shown), 'text/csv')}>{t('inventory.exportCsv')}</button>
             <button type="button" className="cv-btn cv-btn-small" title={t('inventory.exportTitle')} disabled={shown.length === 0}
               onClick={() => save(`${base}.xlsx`, inventoryWorkbook(shown), XLSX)}>{t('inventory.exportXlsx')}</button>
+            {isDesktop && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="advisories-all" title={t('advisories.checkAllHint')} disabled={shown.length === 0}
+                onClick={() => checkAdvisories(shown.map((r) => ({ key: r.nodeId, label: r.label, vendor: r.vendor, model: r.model, software: r.software })))}>
+                {t('advisories.checkAll')}
+              </button>
+            )}
           </div>
           <p className="cv-help">{t('inventory.filterHint')}</p>
           {problem && <p className="cv-discover-problem">{problem}</p>}

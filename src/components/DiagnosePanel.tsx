@@ -11,6 +11,9 @@ import { allNodes } from '../lib/pages';
 import { artworkSummary } from '../lib/thirdPartyArt';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
+import { advisoryDeviceOf, approveAdvisoriesForDiagnosis } from './AdvisoryCheck';
+import type { DeviceNodeData } from '../types/domain';
+import type { AdvisoryDevice } from '../lib/ipc';
 
 /**
  * Diagnose network: choose what to diagnose, watch the read-only sweep
@@ -35,6 +38,9 @@ export function DiagnosePanel() {
   const [history, setHistory] = useState<DiagnoseSummary[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [preview, setPreview] = useState<DiagnosePreview[]>([]);
+  // Off by default: asking the online advisory sources is chosen per run,
+  // and approved before anything is sent.
+  const [onlineAdvisories, setOnlineAdvisories] = useState(false);
 
   const [specialists, setSpecialists] = useState<DiagnoseSpecialist[]>([]);
   useEffect(() => {
@@ -79,16 +85,41 @@ export function DiagnosePanel() {
     }
   }, []);
 
+  /** The devices a run of this scope may reach, for the advisory approval. */
+  const scopeDevices = useCallback((a: DiagnoseArgs): AdvisoryDevice[] => {
+    const seen = new Set<string>();
+    const out: AdvisoryDevice[] = [];
+    for (const page of doc.pages) {
+      for (const n of page.nodes) {
+        if (n.type !== 'device') continue;
+        const d = n.data as DeviceNodeData;
+        const label = String(d.label ?? '');
+        if (!label || seen.has(label)) continue;
+        if (a.scope === 'site' && (d.site ?? '') !== a.site) continue;
+        if (a.scope === 'devices' && !(a.targets ?? []).includes(label)) continue;
+        seen.add(label);
+        out.push(advisoryDeviceOf(n.id, d));
+      }
+    }
+    return out;
+  }, [doc]);
+
   const start = useCallback(async (a: DiagnoseArgs) => {
     setProblem(null);
     setReport(null);
     try {
+      if (onlineAdvisories) {
+        const approval = await approveAdvisoriesForDiagnosis(scopeDevices(a));
+        // Cancelled: the run does not start.
+        if (approval === undefined) return;
+        a = { ...a, advisoryApproval: approval };
+      }
       const id = await ipc.diagnoseStart(a);
       setRun(startRun(id));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [onlineAdvisories, scopeDevices]);
 
   useEffect(() => {
     if (open) loadHistory();
@@ -294,6 +325,10 @@ export function DiagnosePanel() {
             <label className="cv-field">
               {t('diagnose.symptom')}
               <input className="cv-input" data-field="diagnose-symptom" value={args.symptom ?? ''} title={t('diagnose.symptomHint')} onChange={(e) => setArgs({ ...args, symptom: e.target.value })} />
+            </label>
+            <label className="cv-check" title={t('advisories.diagnoseHint')}>
+              <input type="checkbox" data-field="diagnose-online-advisories" checked={onlineAdvisories} onChange={(e) => setOnlineAdvisories(e.target.checked)} />
+              {t('advisories.diagnoseOption')}
             </label>
             <p className="cv-help">{t('diagnose.readOnly')}</p>
             <button type="submit" className="cv-btn cv-btn-primary" data-action="diagnose-run" disabled={!canRun}>{t('diagnose.run')}</button>
