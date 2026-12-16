@@ -295,6 +295,10 @@ export function DiagnosePanel() {
               {t('diagnose.symptom')}
               <input className="cv-input" data-field="diagnose-symptom" value={args.symptom ?? ''} title={t('diagnose.symptomHint')} onChange={(e) => setArgs({ ...args, symptom: e.target.value })} />
             </label>
+            <label className="cv-field">
+              {t('diagnose.client')}
+              <input className="cv-input" data-field="diagnose-client" value={args.client ?? ''} title={t('diagnose.clientHint')} onChange={(e) => setArgs({ ...args, client: e.target.value })} />
+            </label>
             <p className="cv-help">{t('diagnose.readOnly')}</p>
             <button type="submit" className="cv-btn cv-btn-primary" data-action="diagnose-run" disabled={!canRun}>{t('diagnose.run')}</button>
             <h4>{t('diagnose.history')}</h4>

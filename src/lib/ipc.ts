@@ -720,6 +720,9 @@ export interface DiagnoseArgs {
   budget?: number | null;
   /** Call on these domain specialists alone; none for all of them. */
   specialists?: string[] | null;
+  /** For one client's complaint: its MAC address or user name, which each
+   *  saved ISE is asked about. */
+  client?: string | null;
 }
 /** A domain specialist a run can be focused on. */
 export interface DiagnoseSpecialist {
@@ -805,6 +808,20 @@ export interface DiagnosePlanStep {
   status: 'ready' | 'proposed' | 'manual';
   note: string;
   proposalId: string | null;
+  /** A fix made through a manager's REST API (an FMC, ISE): the request
+   *  that would make it and, for an FMC, the deployment after it. */
+  api?: DiagnoseApiCall;
+}
+/** One request to a manager, as a fix plan proposes it. Nothing sends it
+ *  from Diagnose. */
+export interface DiagnoseApiCall {
+  target: 'fmc' | 'cdfmc' | 'ise';
+  method: string;
+  path: string;
+  body?: unknown;
+  merge: boolean;
+  note?: string;
+  then?: DiagnoseApiCall;
 }
 export interface DiagnoseHopCheck {
   what: string;
@@ -2757,6 +2774,17 @@ export type TracertProgress = { device: string; target: string; hops: MeasuredTr
 /** The leg a device hashes a flow onto. */
 export type MeasuredLeg = { nextHop: string; interface: string | null; command: string };
 
+/** An FMC, cloud-delivered FMC or ISE the application reads from. Never its secret. */
+export type ManagerConnection = {
+  id: string;
+  kind: 'fmc' | 'cdfmc' | 'ise';
+  label: string;
+  host: string;
+  username: string;
+  /** A certificate was seen and is now required. */
+  pinned: boolean;
+};
+
 export type CredentialSummary = {
   id: string;
   label: string;
@@ -3851,7 +3879,27 @@ export const ipc = {
       symptom: a.symptom ?? null,
       budget: a.budget ?? null,
       specialists: a.specialists?.length ? a.specialists : null,
+      client: a.client?.trim() ? a.client.trim() : null,
     });
+  },
+  async managerConnections(): Promise<ManagerConnection[]> {
+    return isDesktop ? invoke<ManagerConnection[]>('manager_connections') : [];
+  },
+  managerConnectionSave(c: { id?: string; kind: ManagerConnection['kind']; label: string; host: string; username: string; secret?: string }) {
+    return invoke<string>('manager_connection_save', {
+      id: c.id ?? null,
+      kind: c.kind,
+      label: c.label,
+      host: c.host,
+      username: c.username,
+      secret: c.secret ? c.secret : null,
+    });
+  },
+  managerConnectionDelete(id: string) {
+    return invoke<void>('manager_connection_delete', { id });
+  },
+  managerConnectionForgetPin(id: string) {
+    return invoke<void>('manager_connection_forget_pin', { id });
   },
   diagnosePatternSave(runId: string, seq: number) {
     return invoke<DiagnosePattern[]>('diagnose_pattern_save', { runId, seq });
