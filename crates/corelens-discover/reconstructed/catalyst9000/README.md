@@ -43,3 +43,9 @@ Both engines are held to reading the same facts from these: the classic
 crawler in `src/cdp.rs`, `src/lldp.rs` and `src/crawl.rs`, the collector
 through the ntc templates in
 `crates/corelens-topology/tests/catalyst_9000.rs`.
+
+The layouts above are rewritten here with invented names, addresses and
+MACs. The genieparser outputs they follow are published by Cisco under the
+Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the
+ntc-templates captures under the same licence, vendored whole with their
+LICENSE and NOTICE in resources/templates.
