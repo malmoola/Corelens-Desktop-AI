@@ -1523,6 +1523,12 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
         for n in &names {
+            // The Meraki live tool asks for one run and waits for the
+            // engineer; it starts no live session of an investigation, and
+            // what decides its run is held just below.
+            if n == "meraki_live_tool" {
+                continue;
+            }
             assert!(
                 !["approve", "decide", "live", "budget", "extend", "grant"]
                     .iter()
@@ -1530,6 +1536,23 @@ mod tests {
                 "tool {n}"
             );
         }
+        // A Meraki live-tool run is decided only by the window's own
+        // command: `meraki_live.decide(` is called there and nowhere else
+        // in shipped code.
+        let mut decides = Vec::new();
+        for (file, text) in &shipped {
+            for (i, _) in text.match_indices("meraki_live.decide(") {
+                decides.push((file.clone(), i));
+            }
+        }
+        assert_eq!(decides.len(), 1, "{decides:?}");
+        let (file, i) = &decides[0];
+        let text = &shipped.iter().find(|(f, _)| f == file).unwrap().1;
+        let (from, to) = body_of(text, "pub fn meraki_live_decide(");
+        assert!(
+            file.ends_with("/src/mcp/meraki_tools.rs") && (from..to).contains(i),
+            "{file}:{i}"
+        );
         assert_eq!(
             names
                 .iter()

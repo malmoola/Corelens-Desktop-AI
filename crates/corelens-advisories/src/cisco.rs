@@ -223,3 +223,54 @@ pub fn parse(v: &Value) -> Vec<Advisory> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A URL for any host but this source's own is refused before a
+    /// connection is opened.
+    #[tokio::test]
+    async fn only_this_sources_own_hosts_are_reached() {
+        assert_eq!(API.hosts, &[API_HOST]);
+        for url in [
+            "https://example.invalid/x".to_string(),
+            format!("https://{}.example.invalid/x", API_HOST),
+            format!("http://{}/x", API_HOST),
+            format!("https://user@{}/x", API_HOST),
+            format!("https://{}:8443/x", API_HOST),
+        ] {
+            let e = API.get(&url, &[]).await.expect_err(&url);
+            assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+                ),
+                "{url}: {e}"
+            );
+        }
+        assert_eq!(TOKEN.hosts, &[TOKEN_HOST]);
+        for url in [
+            "https://example.invalid/x".to_string(),
+            format!("https://{}.example.invalid/x", TOKEN_HOST),
+            format!("http://{}/x", TOKEN_HOST),
+            format!("https://user@{}/x", TOKEN_HOST),
+            format!("https://{}:8443/x", TOKEN_HOST),
+        ] {
+            let e = TOKEN.get(&url, &[]).await.expect_err(&url);
+            assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+                ),
+                "{url}: {e}"
+            );
+        }
+        // A form is posted to the token host only.
+        let e = TOKEN
+            .post_form(&format!("https://{API_HOST}/x"), &[], &[("a", "b")])
+            .await
+            .expect_err("the API host is not the token host");
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}

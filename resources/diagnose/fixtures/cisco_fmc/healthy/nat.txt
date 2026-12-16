@@ -1,0 +1,1 @@
+nat	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	device_id=1111aaaa-0000-0000-0000-000000000001	ftd=FTD-EDGE-1	policy_id=7777aaaa-0000-0000-0000-000000000001	rule_id=8888bbbb-0000-0000-0000-000000000001	kind=manual	sub=manualnatrules	nat_type=STATIC	enabled=yes	orig_src=INSIDE-NET	orig_dst=	trans_src=OUTSIDE-PAT	trans_dst=	path_match=yes

@@ -12,6 +12,12 @@ serials and addresses are invented (documentation ranges, `FAKE…`
 serials). When a capture from a real device replaces one, its folder's
 playbook can move from `verified: docs` to `verified: lab`.
 
+The API playbooks' folders (`meraki`, `cisco_fmc`, `cisco_ise`) hold what
+Corelens's own readers make of each API answer: one JSON object per line
+for the Meraki Dashboard, one tab-separated line per row for an FMC and
+ISE. They are written from the Dashboard API v1, FMC REST API and ISE
+MnT/ERS documentation, with invented values.
+
 The Catalyst 9800 access point and WLAN lists, the ASA's interface brief,
 tunnel groups and IKE security associations, FortiOS's conserve-mode and
 SD-WAN health-check outputs and Junos's ethernet-switching interfaces are

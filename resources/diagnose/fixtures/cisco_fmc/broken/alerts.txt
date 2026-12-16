@@ -1,0 +1,2 @@
+alerts	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	device_id=1111aaaa-0000-0000-0000-000000000001	ftd=FTD-EDGE-1	module=Disk Usage	status=RED	name=Disk	description=Disk usage at 96%
+alerts	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	device_id=1111aaaa-0000-0000-0000-000000000001	ftd=FTD-EDGE-1	module=Interface Status	status=RED	name=Interface	description=Interface Ethernet1/2 is not receiving any packets

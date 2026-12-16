@@ -99,6 +99,7 @@ fn run<'a>(
         specialists: None,
         targeted: false,
         budget: None,
+        online_advisories: None,
     }
 }
 
@@ -358,4 +359,175 @@ fn a_report_stored_before_hops_cited_their_answers_still_opens() {
     let again: serde_json::Value = serde_json::to_value(&r).unwrap();
     assert_eq!(again["path"]["legs"], serde_json::json!([]));
     assert_eq!(again["path"]["hops"][0]["checks"][0]["warn"], false);
+}
+
+/// The playbooks read over a manager's API: each validates, and says so.
+#[test]
+fn the_api_playbooks_validate_and_read_over_their_api() {
+    let lib = Library::load().unwrap();
+    for platform in ["meraki", "cisco_fmc", "cisco_ise"] {
+        let pb = lib.playbook(platform).unwrap();
+        assert_eq!(pb.validate(), Ok(()), "{platform}");
+        assert!(pb.reads_over_api(), "{platform}");
+    }
+    assert_eq!(
+        lib.playbook("meraki").unwrap().api.as_deref(),
+        Some("meraki")
+    );
+    assert!(!lib.playbook("cisco_ios").unwrap().reads_over_api());
+}
+
+fn plan_of(platform: &str) -> Vec<corelens_diagnose::model::PlanStep> {
+    let lib = Library::load().unwrap();
+    let t = templates();
+    let same = |s: &str| s.to_string();
+    let broken = [device(&lib, platform, true)];
+    diagnose(&lib, &run(&broken, &t, &same)).plan
+}
+
+fn step<'a>(
+    plan: &'a [corelens_diagnose::model::PlanStep],
+    fix: &str,
+) -> &'a corelens_diagnose::model::PlanStep {
+    plan.iter()
+        .find(|s| s.cause.starts_with(&format!("{fix}|")))
+        .unwrap_or_else(|| panic!("no step for {fix}: {plan:#?}"))
+}
+
+#[test]
+fn a_meraki_fix_becomes_a_put_to_its_path_with_the_values_filled() {
+    use corelens_diagnose::model::StepStatus;
+    let plan = plan_of("meraki");
+    let lease = step(&plan, "meraki_dhcp_pool_exhausted");
+    assert_eq!(lease.status, StepStatus::Ready);
+    let api = lease.api.as_ref().unwrap();
+    assert_eq!(
+        (api.target.as_str(), api.method.as_str(), api.path.as_str()),
+        (
+            "meraki",
+            "PUT",
+            "/networks/L_100000000000000001/appliance/vlans/20"
+        )
+    );
+    assert_eq!(
+        api.body,
+        Some(serde_json::json!({"dhcpLeaseTime": "4 hours"}))
+    );
+    assert_eq!(
+        api.before.get("dhcpLeaseTime").map(String::as_str),
+        Some("1 day")
+    );
+    assert!(api.then.is_none(), "a Dashboard change needs no deployment");
+
+    let port = step(&plan, "meraki_vlan_not_on_ap_uplink")
+        .api
+        .as_ref()
+        .unwrap();
+    assert_eq!(port.path, "/devices/Q2SW-FAKE-0001/switch/ports/5");
+    assert_eq!(
+        port.body,
+        Some(serde_json::json!({"allowedVlans": "1,20,30"}))
+    );
+
+    // Every request the plan writes is whole: no placeholder is left.
+    for s in &plan {
+        if let Some(a) = &s.api {
+            assert!(!a.path.contains('{'), "{}: {}", s.cause, a.path);
+            assert_eq!(a.target, "meraki", "{}", s.cause);
+        }
+    }
+}
+
+#[test]
+fn an_fmc_fix_carries_the_deployment_that_makes_it_take_effect() {
+    let plan = plan_of("cisco_fmc");
+    let nat = step(&plan, "fmc_nat_disabled").api.as_ref().unwrap();
+    assert_eq!((nat.target.as_str(), nat.method.as_str()), ("fmc", "PUT"));
+    assert_eq!(
+        nat.path,
+        "/api/fmc_config/v1/domain/0000aaaa-1111-2222-3333-444455556666/policy/ftdnatpolicies/7777aaaa-0000-0000-0000-000000000001/manualnatrules/8888bbbb-0000-0000-0000-000000000001"
+    );
+    assert!(
+        nat.merge,
+        "the object is read, laid over and put back whole"
+    );
+    let deploy = nat.then.as_ref().expect("a deployment after the change");
+    assert_eq!(deploy.method, "POST");
+    assert_eq!(
+        deploy.path,
+        "/api/fmc_config/v1/domain/0000aaaa-1111-2222-3333-444455556666/deployment/deploymentrequests"
+    );
+    assert_eq!(
+        deploy.body.as_ref().unwrap()["deviceList"],
+        serde_json::json!(["1111aaaa-0000-0000-0000-000000000001"])
+    );
+
+    let rule = step(&plan, "fmc_rule_blocks").api.as_ref().unwrap();
+    assert_eq!(rule.method, "POST");
+    assert!(
+        rule.path.ends_with("/accessrules?insertBefore=3"),
+        "{}",
+        rule.path
+    );
+    assert!(rule.then.is_some());
+
+    for s in &plan {
+        if let Some(a) = &s.api {
+            assert!(!a.path.contains('{'), "{}: {}", s.cause, a.path);
+            assert_eq!(a.target, "fmc", "{}", s.cause);
+        }
+    }
+}
+
+/// Each validator holds its own kind of fix: a Meraki fix in the FMC's
+/// playbook is refused, and an FMC fix in the Meraki playbook or in a
+/// device's playbook is refused, while each is accepted where it belongs.
+#[test]
+fn a_meraki_fix_is_refused_by_the_fmc_playbook_and_the_reverse() {
+    let lib = Library::load().unwrap();
+    let meraki = lib.playbook("meraki").unwrap();
+    let fmc = lib.playbook("cisco_fmc").unwrap();
+    let ios = lib.playbook("cisco_ios").unwrap();
+    let meraki_fix = meraki.fix("meraki_dhcp_lease").unwrap().clone();
+    let fmc_fix = fmc.fix("fmc_nat_enable").unwrap().clone();
+
+    let mut wrong = fmc.clone();
+    wrong.fixes.push(meraki_fix.clone());
+    assert!(
+        wrong.validate().is_err(),
+        "a Meraki fix in the FMC playbook"
+    );
+
+    let mut wrong = meraki.clone();
+    wrong.fixes.push(fmc_fix.clone());
+    let err = wrong.validate().unwrap_err();
+    assert!(err.contains("fmc_nat_enable"), "{err}");
+
+    let mut wrong = ios.clone();
+    wrong.fixes.push(fmc_fix.clone());
+    assert!(
+        wrong.validate().is_err(),
+        "an FMC fix in a device's playbook"
+    );
+    let mut wrong = ios.clone();
+    wrong.fixes.push(meraki_fix.clone());
+    assert!(
+        wrong.validate().is_err(),
+        "a Meraki fix in a device's playbook"
+    );
+
+    // A Meraki fix that is not a PUT to a network or device path, and an
+    // FMC fix outside the FMC's configuration API, are refused too.
+    let mut wrong = meraki.clone();
+    let mut f = meraki_fix.clone();
+    f.id = "meraki_elsewhere".into();
+    f.api.as_mut().unwrap().path = "/organizations/{network_id}/admins".into();
+    wrong.fixes.push(f);
+    assert!(wrong.validate().is_err());
+    let mut wrong = fmc.clone();
+    let mut f = fmc_fix;
+    f.id = "fmc_elsewhere".into();
+    f.api.as_mut().unwrap().path = "/api/fmc_platform/v1/auth/generatetoken".into();
+    wrong.fixes.push(f);
+    assert!(wrong.validate().is_err());
 }

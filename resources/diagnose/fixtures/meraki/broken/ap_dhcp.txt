@@ -1,0 +1,1 @@
+{"network_id": "L_100000000000000001", "ap": "Q2AA-FAKE-0001", "ap_name": "AP-LOBBY", "ssid": "1", "ssid_name": "Guest", "vlan": "30", "switch": "SW-ACCESS-1", "switch_serial": "Q2SW-FAKE-0001", "port": "5", "allowed_vlans": "1,20", "vlan_allowed": "no", "count": "9", "new_allowed": "1,20,30"}

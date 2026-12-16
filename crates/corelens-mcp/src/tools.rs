@@ -237,26 +237,26 @@ fn propose_api() -> Value {
         "type": "object",
         "properties": {
             "method": { "type": "string", "enum": ["PUT", "POST", "DELETE"] },
-            "path": { "type": "string", "minLength": 2, "maxLength": 512, "description": "Under the API's base: Meraki /api/v1 (/networks/{networkId}/wireless/ssids/3), or the FMC domain (/object/networks/{id})." },
+            "api_path": { "type": "string", "minLength": 2, "maxLength": 512, "description": "Under the API's base: Meraki /api/v1 (/networks/{networkId}/wireless/ssids/3), or the FMC domain (/object/networks/{id})." },
             "body": { "description": "The JSON body of a PUT or POST: only the fields that change, for a PUT." },
-            "read": { "type": "string", "maxLength": 512, "description": "The GET that reads the object before it changes; its answer is kept and is what a rollback puts back. Default: path itself for PUT and DELETE." },
+            "read": { "type": "string", "maxLength": 512, "description": "The GET that reads the object before it changes; its answer is kept and is what a rollback puts back. Default: api_path itself for PUT and DELETE." },
             "what": { "type": "string", "maxLength": 300, "description": "What this step does, in plain words." }
         },
-        "required": ["method", "path"],
+        "required": ["method", "api_path"],
         "additionalProperties": false
     });
     json!({
         "type": "object",
         "properties": {
-            "target": { "type": "string", "enum": ["meraki", "fmc", "cdfmc"] },
-            "host": { "type": "string", "maxLength": 255, "description": "The FMC's host (fmc, cdfmc); not for meraki." },
+            "api": { "type": "string", "enum": ["meraki", "fmc", "cdfmc"], "description": "The API the change is made through: the Meraki Dashboard, an FMC, or a cloud-delivered FMC." },
+            "manager_host": { "type": "string", "maxLength": 255, "description": "The FMC's host (fmc, cdfmc); not for meraki." },
             "credential_id": { "type": "string", "minLength": 1, "description": "The saved login the read-only troubleshooting used: the Meraki API key, the FMC's API login, or the cloud-delivered FMC's API token." },
             "touches": {
                 "type": "object",
                 "properties": {
                     "organization": { "type": "string" },
                     "network": { "type": "string" },
-                    "device": { "type": "string" },
+                    "device_name": { "type": "string" },
                     "object": { "type": "string" },
                     "name": { "type": "string", "minLength": 1, "description": "The name the engineer types to approve: the network's, device's or object's." }
                 },
@@ -268,14 +268,14 @@ fn propose_api() -> Value {
             "evidence": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
             "settings": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "name": { "type": "string" }, "before": { "type": "string" }, "after": { "type": "string" } }, "required": ["name", "before", "after"], "additionalProperties": false } },
             "steps": { "type": "array", "minItems": 1, "maxItems": 50, "items": step },
-            "expect": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "path": { "type": "string" }, "pointer": { "type": "string", "description": "A JSON pointer into the GET's answer; empty: the whole answer." }, "value": {} }, "required": ["path", "value"], "additionalProperties": false }, "description": "What the state after must read. Default: every field a PUT set, read again." },
+            "expect": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "api_path": { "type": "string" }, "pointer": { "type": "string", "description": "A JSON pointer into the GET's answer; empty: the whole answer." }, "value": {} }, "required": ["api_path", "value"], "additionalProperties": false }, "description": "What the state after must read. Default: every field a PUT set, read again." },
             "risk": { "type": "string", "maxLength": 600 },
             "blast_radius": { "type": "string", "maxLength": 600, "description": "What else the change reaches: clients, sites, devices, traffic." },
-            "deploy_to": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" } }, "required": ["id", "name"], "additionalProperties": false }, "description": "FMC: the devices the change is deployed to." },
+            "deploy_to": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "device_id": { "type": "string" }, "name": { "type": "string" } }, "required": ["device_id", "name"], "additionalProperties": false }, "description": "FMC: the devices the change is deployed to." },
             "manual_steps": { "type": "array", "maxItems": 50, "items": { "type": "string" }, "description": "The same change in the vendor's own interface, step by step (Dashboard or FMC menu path)." },
             "undo_steps": { "type": "array", "maxItems": 50, "items": { "type": "string" }, "description": "How to undo it by hand." }
         },
-        "required": ["target", "credential_id", "touches", "title", "why", "steps"],
+        "required": ["api", "credential_id", "touches", "title", "why", "steps"],
         "additionalProperties": false
     })
 }
@@ -1383,9 +1383,14 @@ mod tests {
             assert_eq!(schema["type"], "object", "{}", t.name);
             assert_eq!(schema["additionalProperties"], false, "{}", t.name);
         }
-        // Exactly the two proposals ask for a change, and say so; every
-        // other tool but the runbook record and the report reads and says that.
-        let changing = ["propose_config_change", "propose_save_config"];
+        // Exactly the three proposals (two by command line, one through a
+        // vendor API) ask for a change, and say so; every other tool but the
+        // runbook record and the report reads and says that.
+        let changing = [
+            "propose_config_change",
+            "propose_save_config",
+            "propose_api_change",
+        ];
         for t in list().as_array().unwrap() {
             let changes = changing.contains(&t["name"].as_str().unwrap());
             let records = ["record_step", "write_report", "export_connected_devices"]
@@ -1428,6 +1433,8 @@ mod tests {
                 "run_show_command",
                 "propose_config_change",
                 "propose_save_config",
+                // Through a vendor's API, once the engineer approves it.
+                "propose_api_change",
                 "run_diagnostic",
                 // It reaches devices, once the engineer approves the run.
                 "propose_discovery",
@@ -1440,7 +1447,18 @@ mod tests {
                 "meraki_ssid_auth",
                 "meraki_switch_port",
                 "meraki_uplinks",
-                "meraki_live_tool"
+                "meraki_live_tool",
+                // A saved FMC or ISE, read only.
+                "fmc_device_health",
+                "fmc_interfaces",
+                "fmc_deployment_state",
+                "fmc_access_rules",
+                "fmc_nat",
+                "fmc_routes",
+                "fmc_vpn_status",
+                "fmc_ha_state",
+                "ise_auth_failures",
+                "ise_sessions"
             ]
         );
         assert_eq!(
@@ -1526,8 +1544,9 @@ mod tests {
     // each refused unless the engineer allowed it in Settings.
     // +11_000: the nine Meraki Dashboard tools; +6_200: the eight FMC
     // tools and two ISE tools, read only, each reaching only a manager
-    // the engineer saved.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200;
+    // the engineer saved. +5_300: propose_api_change, whose schema carries
+    // the steps, the read-back, the deployment and the manual steps.
+    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200 + 5_300;
 
     #[test]
     fn the_list_stays_within_its_budget() {

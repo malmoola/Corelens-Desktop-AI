@@ -67,6 +67,9 @@ impl Method {
 #[serde(rename_all = "camelCase")]
 pub struct ApiStep {
     pub method: Method,
+    /// `api_path` in the assistant's tool, whose arguments avoid names a
+    /// client may keep for itself.
+    #[serde(alias = "api_path")]
     pub path: String,
     #[serde(default)]
     pub body: Option<Value>,
@@ -106,6 +109,7 @@ pub struct Setting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Expect {
+    #[serde(alias = "api_path")]
     pub path: String,
     #[serde(default)]
     pub pointer: String,
@@ -116,7 +120,8 @@ pub struct Expect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployDevice {
-    /// The FMC's id for the device.
+    /// The FMC's id for the device (`device_id` in the assistant's tool).
+    #[serde(alias = "device_id")]
     pub id: String,
     pub name: String,
 }
@@ -130,7 +135,7 @@ pub struct Touches {
     pub organization: Option<String>,
     #[serde(default)]
     pub network: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "device_name")]
     pub device: Option<String>,
     #[serde(default)]
     pub object: Option<String>,
@@ -142,9 +147,12 @@ pub struct Touches {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Proposal {
+    /// `api` in the assistant's tool: its `target` names a device.
+    #[serde(alias = "api")]
     pub target: ApiTarget,
     /// The FMC's host (and port, where not 443); none for Meraki.
-    #[serde(default)]
+    /// `manager_host` in the assistant's tool.
+    #[serde(default, alias = "manager_host")]
     pub host: Option<String>,
     /// The saved login the change is made with: a Meraki API key, an FMC's
     /// API login, a cloud-delivered FMC's API token (blank username).

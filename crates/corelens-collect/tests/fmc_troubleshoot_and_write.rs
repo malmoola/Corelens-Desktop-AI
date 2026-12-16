@@ -1,0 +1,590 @@
+//! The FMC troubleshooting reads and the FMC change module against a local
+//! TLS server with a throwaway certificate (made here, never committed).
+//! The answers are shaped on Cisco's FMC REST API documentation; ids,
+//! names and addresses are invented, and every secret is obviously fake.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use corelens_collect::api::fmc_troubleshoot::{cdfmc_host, Fmc, Objects};
+use corelens_collect::api::fmc_write::{self, Approved, Auth, Method};
+use corelens_collect::api::{fmc, ApiClient, PinPolicy};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const TOKEN: &str = "fake-token-not-a-secret";
+const DOMAIN: &str = "0000aaaa-1111-2222-3333-444455556666";
+const DEV1: &str = "1111aaaa-0000-0000-0000-000000000001";
+const DEV2: &str = "1111aaaa-0000-0000-0000-000000000002";
+const POLICY: &str = "5555eeee-0000-0000-0000-000000000001";
+
+/// One request as the server received it.
+#[derive(Debug, Clone)]
+struct Req {
+    method: String,
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+type Log = Arc<Mutex<Vec<Req>>>;
+type Handler = Arc<dyn Fn(&Req) -> (u16, String) + Send + Sync>;
+
+/// Answers the token request, refuses anything without the token, and
+/// hands the rest to `handler` with the path under the domain.
+async fn start(handler: Handler) -> (String, Log) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["fmc-test.invalid".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let der = rustls_pki_types::CertificateDer::from(cert.der().to_vec());
+    let key_der = rustls_pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![der], key_der)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let log: Log = Arc::default();
+    let seen = Arc::clone(&log);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            let seen = Arc::clone(&seen);
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                loop {
+                    let mut chunk = [0u8; 4096];
+                    let n = match tls.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                    while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                        let mut lines = head.lines();
+                        let mut first = lines.next().unwrap_or("").split_whitespace();
+                        let (method, path) = (
+                            first.next().unwrap_or("").to_string(),
+                            first.next().unwrap_or("").to_string(),
+                        );
+                        let headers: BTreeMap<String, String> = lines
+                            .filter_map(|l| l.split_once(':'))
+                            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+                            .collect();
+                        let len = headers
+                            .get("content-length")
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() < end + 4 + len {
+                            break;
+                        }
+                        buf.drain(..end + 4);
+                        let body = String::from_utf8_lossy(&buf[..len]).to_string();
+                        buf.drain(..len);
+                        let req = Req {
+                            method,
+                            path,
+                            headers,
+                            body,
+                        };
+                        seen.lock().unwrap().push(req.clone());
+                        let (status, extra, body) = answer(&req, &handler);
+                        let mut out = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\n",
+                            body.len()
+                        );
+                        for (k, v) in extra {
+                            out.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        out.push_str("\r\n");
+                        out.push_str(&body);
+                        if tls.write_all(out.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (format!("127.0.0.1:{port}"), log)
+}
+
+fn answer(req: &Req, handler: &Handler) -> (u16, Vec<(String, String)>, String) {
+    if req.path == "/api/fmc_platform/v1/auth/generatetoken" {
+        let basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("reader:not-a-real-password")
+        );
+        return if req.method == "POST" && req.headers.get("authorization") == Some(&basic) {
+            (
+                204,
+                vec![
+                    ("X-auth-access-token".into(), TOKEN.into()),
+                    ("DOMAIN_UUID".into(), DOMAIN.into()),
+                ],
+                String::new(),
+            )
+        } else {
+            (401, vec![], String::new())
+        };
+    }
+    if req.headers.get("x-auth-access-token").map(String::as_str) != Some(TOKEN) {
+        return (401, vec![], String::new());
+    }
+    let (status, body) = handler(req);
+    (status, vec![], body)
+}
+
+/// The path under the domain, without the query.
+fn under_domain(req: &Req) -> Option<(&str, &str)> {
+    let rest = req
+        .path
+        .strip_prefix(&format!("/api/fmc_config/v1/domain/{DOMAIN}"))?;
+    Some(rest.split_once('?').unwrap_or((rest, "")))
+}
+
+fn items(v: Value) -> String {
+    let n = v.as_array().map(Vec::len).unwrap_or(0);
+    json!({"items": v, "paging": {"offset": 0, "limit": 1000, "count": n, "pages": 1}}).to_string()
+}
+
+fn requests(log: &Log) -> Vec<Req> {
+    log.lock().unwrap().clone()
+}
+
+// ------------------------------------------------------------ the reads
+
+fn reads(req: &Req) -> (u16, String) {
+    let Some((p, q)) = under_domain(req) else {
+        return (404, String::new());
+    };
+    let body = match p {
+        "/devices/devicerecords" => items(json!([
+            {"id": DEV1, "name": "FTD-EDGE-1", "hostName": "192.0.2.60", "model": "Cisco Secure Firewall 1120",
+             "sw_version": "7.4.1", "healthStatus": "red", "deploymentStatus": "DEPLOYMENT_PENDING", "ftdMode": "ROUTED"},
+            {"id": DEV2, "name": "FTD-EDGE-2", "hostName": "192.0.2.61", "model": "Cisco Secure Firewall 1120",
+             "sw_version": "7.4.1", "healthStatus": "green", "deploymentStatus": "DEPLOYED", "ftdMode": "ROUTED"}
+        ])),
+        "/deployment/deployabledevices" => items(json!([{
+            "device": {"id": DEV1, "name": "FTD-EDGE-1"},
+            "upToDate": false, "canBeDeployed": true, "version": "1700000000001",
+            "trafficInterruption": "NO",
+            "policyStatusList": [
+                {"policy": {"name": "EDGE-POLICY", "type": "AccessPolicy"}, "upToDate": false},
+                {"policy": {"name": "EDGE-PLATFORM", "type": "FTDPlatformSettingsPolicy"}, "upToDate": true}
+            ]
+        }])),
+        "/devicehapairs/ftddevicehapairs" => items(json!([{
+            "id": "3333cccc-0000-0000-0000-000000000001", "name": "EDGE-HA",
+            "primary": {"name": "FTD-EDGE-1"}, "secondary": {"name": "FTD-EDGE-2"},
+            "metadata": {"primaryStatus": {"currentStatus": "Standby"}, "secondaryStatus": {"currentStatus": "Active"}}
+        }])),
+        "/policy/ftds2svpns" => items(json!([
+            {"id": "4444dddd-0000-0000-0000-000000000001", "name": "HQ-BRANCH", "topologyType": "POINT_TO_POINT",
+             "routeBased": false, "ikeV1Enabled": false, "ikeV2Enabled": true},
+            {"id": "4444dddd-0000-0000-0000-000000000002", "name": "HQ-LAB", "topologyType": "POINT_TO_POINT",
+             "routeBased": true, "ikeV1Enabled": false, "ikeV2Enabled": true}
+        ])),
+        "/health/tunnelstatuses/4444dddd-0000-0000-0000-000000000001" => json!({"items": [{
+            "peerA": {"device": {"name": "FTD-EDGE-1"}, "ipAddresses": {"v4": ["203.0.113.1"]}},
+            "peerB": {"device": {"name": "BRANCH-1"}, "ipAddresses": {"v4": ["198.51.100.1"]}},
+            "state": "tunnel_down", "message": "IKE negotiation failed", "lastChange": "2099-01-01T10:00:00Z"
+        }]}).to_string(),
+        "/assignment/policyassignments" => items(json!([
+            {"policy": {"type": "AccessPolicy", "id": POLICY, "name": "EDGE-POLICY"}, "targets": [{"id": DEV1, "type": "Device"}]}
+        ])),
+        p if p == format!("/policy/accesspolicies/{POLICY}/accessrules") => items(json!([
+            {"id": "6666ffff-0000-0000-0000-000000000001", "name": "web-in", "action": "ALLOW", "enabled": true,
+             "metadata": {"ruleIndex": 1},
+             "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
+             "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "443", "protocol": "6"}]}},
+            {"id": "6666ffff-0000-0000-0000-000000000002", "name": "deny-rest", "action": "BLOCK", "enabled": false,
+             "metadata": {"ruleIndex": 2}}
+        ])),
+        p if p == format!("/policy/accesspolicies/{POLICY}/operational/hitcounts") => {
+            assert!(q.contains(&format!("filter=deviceId:{DEV1}")), "{q}");
+            items(json!([
+                {"rule": {"id": "6666ffff-0000-0000-0000-000000000001"}, "hitCount": 4821, "lastHitTimeStamp": "2099-01-01T10:00:00Z"}
+            ]))
+        }
+        _ => return (404, String::new()),
+    };
+    (200, body)
+}
+
+async fn signed_in() -> (Fmc, Log) {
+    let (host, log) = start(Arc::new(reads)).await;
+    let fmc = Fmc::on_prem(
+        &host,
+        "reader",
+        "not-a-real-password",
+        PinPolicy::TrustOnFirstUse,
+    )
+    .await
+    .expect("signed in");
+    (fmc, log)
+}
+
+#[tokio::test]
+async fn device_health_and_what_waits_to_deploy_are_read() {
+    let (fmc, log) = signed_in().await;
+    assert_eq!(fmc.domain, DOMAIN);
+    assert_eq!(
+        fmc.seen().map(|f| f.len()),
+        Some(64),
+        "the certificate seen"
+    );
+
+    let devices = fmc.devices().await.expect("devices");
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0]["name"], "FTD-EDGE-1");
+    assert_eq!(devices[0]["health"], "red");
+    assert_eq!(devices[0]["version"], "7.4.1");
+    assert_eq!(devices[0]["deploy"], "DEPLOYMENT_PENDING");
+
+    let deployable = fmc.deployable().await.expect("deployable");
+    assert_eq!(deployable.len(), 1);
+    let d = &deployable[0];
+    assert_eq!(d["device_id"], DEV1);
+    assert_eq!(d["device"], "FTD-EDGE-1");
+    assert_eq!(d["up_to_date"], "no");
+    assert_eq!(d["can_deploy"], "yes");
+    assert_eq!(d["version"], "1700000000001");
+    // Only the policies not up to date are named as waiting.
+    assert_eq!(d["pending"], "EDGE-POLICY (AccessPolicy)");
+
+    // After the token request, every request was a GET.
+    let asked = requests(&log);
+    assert_eq!(asked[0].method, "POST");
+    assert!(asked[1..].iter().all(|r| r.method == "GET"), "{asked:?}");
+}
+
+#[tokio::test]
+async fn ha_pairs_and_vpn_tunnels_are_read_with_their_state() {
+    let (fmc, _log) = signed_in().await;
+    let ha = fmc.ha_pairs().await.expect("ha");
+    assert_eq!(ha.len(), 1);
+    assert_eq!(ha[0]["name"], "EDGE-HA");
+    assert_eq!(ha[0]["primary"], "FTD-EDGE-1");
+    assert_eq!(ha[0]["primary_status"], "Standby");
+    assert_eq!(ha[0]["secondary_status"], "Active");
+
+    let vpn = fmc.vpn().await.expect("vpn");
+    assert_eq!(vpn.len(), 2, "{vpn:?}");
+    assert_eq!(vpn[0]["topology"], "HQ-BRANCH");
+    assert_eq!(vpn[0]["peer_a"], "FTD-EDGE-1");
+    assert_eq!(vpn[0]["peer_a_ip"], "203.0.113.1");
+    assert_eq!(vpn[0]["peer_b_ip"], "198.51.100.1");
+    assert_eq!(vpn[0]["state"], "TUNNEL_DOWN");
+    assert_eq!(vpn[0]["message"], "IKE negotiation failed");
+    assert_eq!(vpn[0]["ike_v2"], "true");
+    // A topology the FMC reports no status for is unknown, not up.
+    assert_eq!(vpn[1]["topology"], "HQ-LAB");
+    assert_eq!(vpn[1]["state"], "UNKNOWN");
+}
+
+#[tokio::test]
+async fn access_rules_carry_their_hit_counts_on_the_device() {
+    let (fmc, _log) = signed_in().await;
+    let (policy_id, policy, rules) = fmc
+        .access_rules(DEV1, &Objects::default(), None)
+        .await
+        .expect("rules")
+        .expect("a policy assigned");
+    assert_eq!(
+        (policy_id.as_str(), policy.as_str()),
+        (POLICY, "EDGE-POLICY")
+    );
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0]["name"], "web-in");
+    assert_eq!(rules[0]["index"], "1");
+    assert_eq!(rules[0]["hits"], "4821");
+    assert_eq!(rules[0]["last_hit"], "2099-01-01T10:00:00Z");
+    assert_eq!(rules[0]["ports"], "tcp/443");
+    // A rule the hit counts do not name is unknown, not zero.
+    assert_eq!(rules[1]["hits"], "unknown");
+    assert_eq!(rules[1]["action"], "BLOCK");
+    assert_eq!(rules[1]["enabled"], "no");
+    // A device with no access policy assigned has none to read.
+    assert!(fmc
+        .access_rules(DEV2, &Objects::default(), None)
+        .await
+        .expect("read")
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_cloud_delivered_fmc_is_reached_only_at_ciscos_regional_hosts() {
+    assert_eq!(cdfmc_host("us"), Some("api.us.security.cisco.com"));
+    assert_eq!(
+        cdfmc_host("API.EU.SECURITY.CISCO.COM"),
+        Some("api.eu.security.cisco.com")
+    );
+    assert_eq!(cdfmc_host("api.us.security.cisco.com.example.net"), None);
+    assert_eq!(cdfmc_host("127.0.0.1"), None);
+    let refused = Fmc::cloud("fmc.example.net", "fake-token", PinPolicy::TrustOnFirstUse).await;
+    assert!(refused.is_err());
+    let blank = Fmc::cloud("us", " ", PinPolicy::TrustOnFirstUse).await;
+    assert!(blank.is_err());
+}
+
+// ------------------------------------------------------------ the changes
+
+/// The state of one network object and of the deployment, as the fake FMC
+/// keeps them.
+#[derive(Default)]
+struct World {
+    object_value: String,
+    task_reads: usize,
+    /// The task statuses answered in turn; the last repeats.
+    task_statuses: Vec<&'static str>,
+    deployable: Vec<Value>,
+}
+
+fn changes(world: Arc<Mutex<World>>) -> Handler {
+    Arc::new(move |req: &Req| {
+        let Some((p, _q)) = under_domain(req) else {
+            return (404, String::new());
+        };
+        let mut w = world.lock().unwrap();
+        match (req.method.as_str(), p) {
+            ("GET", "/object/networks/7777aaaa-0000-0000-0000-000000000001") => (
+                200,
+                json!({"id": "7777aaaa-0000-0000-0000-000000000001", "name": "WEB-NET", "value": w.object_value, "type": "Network",
+                       "links": {"self": "https://fmc.example.net/x"}, "metadata": {"domain": {"id": DOMAIN}}})
+                .to_string(),
+            ),
+            ("PUT", "/object/networks/7777aaaa-0000-0000-0000-000000000001") => {
+                let v: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+                w.object_value = v["value"].as_str().unwrap_or_default().to_string();
+                (200, v.to_string())
+            }
+            ("GET", "/deployment/deployabledevices") => (200, items(Value::Array(w.deployable.clone()))),
+            ("POST", "/deployment/deploymentrequests") => (
+                202,
+                json!({"type": "DeploymentRequest", "metadata": {"task": {"id": "8888", "taskType": "DEVICE_DEPLOYMENT"}}})
+                    .to_string(),
+            ),
+            ("GET", "/job/taskstatuses/8888") => {
+                let i = w.task_reads.min(w.task_statuses.len().saturating_sub(1));
+                w.task_reads += 1;
+                let status = w.task_statuses.get(i).copied().unwrap_or("Running");
+                (200, json!({"id": "8888", "status": status, "message": "Deploying to FTD-EDGE-1"}).to_string())
+            }
+            _ => (404, json!({"error": {"messages": [{"description": "Not found"}]}}).to_string()),
+        }
+    })
+}
+
+async fn change_session(world: Arc<Mutex<World>>) -> (ApiClient, Auth, Log) {
+    let (host, log) = start(changes(world)).await;
+    let client = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
+    let session = fmc::login(&client, "reader", "not-a-real-password")
+        .await
+        .expect("token");
+    (client, Auth::Token(session), log)
+}
+
+fn deployable(ids: &[(&str, &str)]) -> Vec<Value> {
+    ids.iter()
+        .map(|(id, version)| json!({"device": {"id": id, "name": id}, "version": version, "upToDate": false}))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_approved_change_is_sent_once_under_the_fmcs_own_domain() {
+    let world = Arc::new(Mutex::new(World {
+        object_value: "192.0.2.0/24".into(),
+        ..Default::default()
+    }));
+    let (client, auth, log) = change_session(Arc::clone(&world)).await;
+    let ok = Approved::after_approval("api-1", "WEB-NET", "WEB-NET").unwrap();
+    let path = "/object/networks/7777aaaa-0000-0000-0000-000000000001";
+    let before = fmc_write::read(&client, &auth, path).await.expect("before");
+    assert_eq!(before["value"], "192.0.2.0/24");
+    let body = json!({"id": "7777aaaa-0000-0000-0000-000000000001", "name": "WEB-NET", "value": "198.51.100.0/24", "type": "Network"});
+    // The whole path with its placeholder is the same path.
+    fmc_write::send(
+        &client,
+        &auth,
+        &ok,
+        Method::Put,
+        &format!("/api/fmc_config/v1/domain/{{domainUUID}}{path}"),
+        Some(&body),
+    )
+    .await
+    .expect("put");
+    assert_eq!(world.lock().unwrap().object_value, "198.51.100.0/24");
+    let puts: Vec<Req> = requests(&log)
+        .into_iter()
+        .filter(|r| r.method == "PUT")
+        .collect();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(
+        puts[0].path,
+        format!("/api/fmc_config/v1/domain/{DOMAIN}{path}")
+    );
+    assert_eq!(serde_json::from_str::<Value>(&puts[0].body).unwrap(), body);
+
+    // Another domain, a climb out or another host is refused before sending.
+    let before_count = requests(&log).len();
+    for bad in [
+        format!("/api/fmc_config/v1/domain/9999ffff-0000-0000-0000-000000000000{path}"),
+        "/object/../../fmc_platform/v1/x".to_string(),
+        "https://example.invalid/api".to_string(),
+        "object/networks".to_string(),
+    ] {
+        let r = fmc_write::send(&client, &auth, &ok, Method::Put, &bad, Some(&body)).await;
+        assert!(r.is_err(), "{bad} was sent");
+    }
+    assert_eq!(requests(&log).len(), before_count);
+
+    // A refused change is reported as the FMC said it, and not sent again.
+    let gone = "/object/networks/7777aaaa-0000-0000-0000-00000000dead";
+    let err = fmc_write::send(&client, &auth, &ok, Method::Delete, gone, None)
+        .await
+        .expect_err("404");
+    assert!(err.to_string().contains("Not found"), "{err}");
+    assert_eq!(
+        requests(&log)
+            .iter()
+            .filter(|r| r.method == "DELETE")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_deployment_goes_to_the_changed_devices_once_and_is_followed_to_its_end() {
+    let world = Arc::new(Mutex::new(World {
+        task_statuses: vec!["Running", "Running", "Deployed"],
+        deployable: deployable(&[
+            (DEV1, "1700000000001"),
+            (DEV2, "1700000000005"),
+            ("other", "1700000000009"),
+        ]),
+        ..Default::default()
+    }));
+    let (client, auth, log) = change_session(Arc::clone(&world)).await;
+    let ok = Approved::after_approval("api-1", "EDGE", "EDGE").unwrap();
+    let d = fmc_write::deploy_polling(
+        &client,
+        &auth,
+        &ok,
+        &[DEV1.to_string(), DEV2.to_string()],
+        Duration::from_secs(30),
+        Duration::from_millis(5),
+    )
+    .await
+    .expect("deployed");
+    assert!(d.ok, "{d:?}");
+    assert_eq!(d.task.as_deref(), Some("8888"));
+    assert_eq!(d.status, "Deployed");
+    let asked = requests(&log);
+    let posts: Vec<&Req> = asked
+        .iter()
+        .filter(|r| r.path.ends_with("/deployment/deploymentrequests"))
+        .collect();
+    assert_eq!(posts.len(), 1, "requested once");
+    let body: Value = serde_json::from_str(&posts[0].body).unwrap();
+    // Only the devices the change reaches, at the newest version listed.
+    assert_eq!(body["deviceList"], json!([DEV1, DEV2]));
+    assert_eq!(body["version"], "1700000000005");
+    assert_eq!(body["type"], "DeploymentRequest");
+    assert_eq!(world.lock().unwrap().task_reads, 3);
+}
+
+#[tokio::test]
+async fn a_deployment_that_does_not_end_is_followed_only_as_long_as_the_wait() {
+    let world = Arc::new(Mutex::new(World {
+        task_statuses: vec!["Running"],
+        deployable: deployable(&[(DEV1, "1700000000001")]),
+        ..Default::default()
+    }));
+    let (client, auth, log) = change_session(Arc::clone(&world)).await;
+    let ok = Approved::after_approval("api-1", "EDGE", "EDGE").unwrap();
+    let started = std::time::Instant::now();
+    let d = fmc_write::deploy_polling(
+        &client,
+        &auth,
+        &ok,
+        &[DEV1.to_string()],
+        Duration::from_millis(200),
+        Duration::from_millis(20),
+    )
+    .await
+    .expect("followed");
+    assert!(started.elapsed() < Duration::from_secs(10), "bounded");
+    assert!(!d.ok);
+    assert_eq!(d.status, "Running");
+    assert!(d.said.contains("still Running"), "{}", d.said);
+    let reads = world.lock().unwrap().task_reads;
+    assert!((1..=20).contains(&reads), "{reads} reads");
+    assert_eq!(
+        requests(&log)
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.contains("/deployment/"))
+            .count(),
+        1,
+        "the deployment is never requested twice"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_deployment_says_so_and_nothing_waiting_requests_none() {
+    let world = Arc::new(Mutex::new(World {
+        task_statuses: vec!["Failed"],
+        deployable: deployable(&[(DEV1, "1700000000001")]),
+        ..Default::default()
+    }));
+    let (client, auth, _log) = change_session(Arc::clone(&world)).await;
+    let ok = Approved::after_approval("api-1", "EDGE", "EDGE").unwrap();
+    let d = fmc_write::deploy_polling(
+        &client,
+        &auth,
+        &ok,
+        &[DEV1.to_string()],
+        Duration::from_secs(30),
+        Duration::from_millis(5),
+    )
+    .await
+    .expect("followed");
+    assert!(!d.ok);
+    assert_eq!(d.status, "Failed");
+    assert!(d.said.contains("Deploying to FTD-EDGE-1"), "{}", d.said);
+
+    // The devices the change reaches have nothing waiting: no request.
+    let world = Arc::new(Mutex::new(World {
+        deployable: deployable(&[("other", "1700000000001")]),
+        ..Default::default()
+    }));
+    let (client, auth, log) = change_session(Arc::clone(&world)).await;
+    let d = fmc_write::deploy_polling(
+        &client,
+        &auth,
+        &ok,
+        &[DEV1.to_string()],
+        Duration::from_secs(30),
+        Duration::from_millis(5),
+    )
+    .await
+    .expect("nothing to do");
+    assert!(d.ok && d.task.is_none(), "{d:?}");
+    assert!(requests(&log)
+        .iter()
+        .all(|r| !r.path.contains("deploymentrequests")));
+}

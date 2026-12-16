@@ -1,0 +1,1 @@
+ha	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	pair_id=3333cccc-0000-0000-0000-000000000001	pair=EDGE-HA	primary=FTD-EDGE-1	secondary=FTD-EDGE-2	primary_status=Active	secondary_status=Standby

@@ -213,7 +213,9 @@ checks:
     title: An uplink down
     layer: l3
     command: uplinks
-    rule: { kind: each, when: [{ field: status, op: in, value: [failed, "not connected"] }] }
+    # "failed" is the one status that is a fault: "ready" is a standby
+    # uplink and "not connected" a WAN port with nothing plugged into it.
+    rule: { kind: each, when: [{ field: status, op: eq, value: failed }] }
     severity: critical
     says: "Uplink {uplink} of appliance {appliance} is {status}."
     key: [appliance, uplink]

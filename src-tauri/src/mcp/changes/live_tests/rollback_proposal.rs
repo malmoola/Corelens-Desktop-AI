@@ -634,9 +634,14 @@ fn no_tool_can_approve_confirm_keep_or_roll_back() {
             "the tools' dispatch reaches {reached}"
         );
     }
+    // The Meraki, FMC and ISE tools are dispatched by their modules' lists.
+    assert!(body.contains("meraki_tools::TOOLS.contains(&tool)"));
+    assert!(body.contains("crate::managers::TOOLS.contains(&tool)"));
     for tool in &names {
         assert!(
             body.contains(&format!("\"{tool}\""))
+                || crate::mcp::meraki_tools::TOOLS.contains(tool)
+                || crate::managers::TOOLS.contains(tool)
                 || [
                     "corelens_status",
                     "list_devices",

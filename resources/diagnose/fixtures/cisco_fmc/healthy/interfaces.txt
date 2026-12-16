@@ -1,0 +1,1 @@
+interfaces	manager=fmc.example.net	domain=0000aaaa-1111-2222-3333-444455556666	device_id=1111aaaa-0000-0000-0000-000000000001	ftd=FTD-EDGE-1	iface_id=2222bbbb-0000-0000-0000-000000000002	kind=physical	path_seg=physicalinterfaces	port=Ethernet1/2	ifname=inside	enabled=yes	zone=INSIDE	ip=192.0.2.1/255.255.255.0

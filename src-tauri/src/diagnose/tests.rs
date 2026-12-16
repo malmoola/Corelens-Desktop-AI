@@ -2530,3 +2530,17 @@ fn the_score_filter_runs_only_on_what_diagnose_reads() {
     );
     assert!(!needed(&[]), "nothing changed, nothing to run");
 }
+
+/// The approval to ask the online advisory sources comes only from the
+/// window's own command: an assistant's `run_diagnostic` that names one is
+/// refused, and the field is never read from a tool's arguments.
+#[test]
+fn an_assistant_cannot_bring_an_advisory_approval() {
+    let with = json!({ "scope": "project", "advisory_approval": "adv-approved" });
+    assert!(crate::mcp::tools::args::<RunArgs>("run_diagnostic", &with).is_err());
+    let camel = json!({ "scope": "project", "advisoryApproval": "adv-approved" });
+    assert!(crate::mcp::tools::args::<RunArgs>("run_diagnostic", &camel).is_err());
+    let plain: RunArgs =
+        crate::mcp::tools::args("run_diagnostic", &json!({ "scope": "project" })).unwrap();
+    assert!(plain.advisory_approval.is_none());
+}
