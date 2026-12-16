@@ -1964,8 +1964,16 @@ mod tests {
             rejected: false,
         };
         let text = crate::showcmd::render("FGT", "192.0.2.1", "20260901-090000", &[section]);
-        let saved = write_show_capture(&root, "FGT", "192.0.2.1", "", None, "20260901-090000", &text)
-            .unwrap();
+        let saved = write_show_capture(
+            &root,
+            "FGT",
+            "192.0.2.1",
+            "",
+            None,
+            "20260901-090000",
+            &text,
+        )
+        .unwrap();
         let written = std::fs::read_to_string(&saved.path).unwrap();
         for key in [
             "0f1e2d3c4b5a69788796a5b4c3d2e1f0",

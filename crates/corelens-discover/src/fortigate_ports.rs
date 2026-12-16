@@ -169,7 +169,8 @@ pub fn parse_aggregate_members(out: &str) -> Vec<GroupMember> {
 mod tests {
     use super::*;
 
-    const SWITCHES: &str = include_str!("../fixtures/fortigate_site/show_system_virtual_switch.txt");
+    const SWITCHES: &str =
+        include_str!("../fixtures/fortigate_site/show_system_virtual_switch.txt");
     const AGGREGATES: &str =
         include_str!("../fixtures/fortigate_site/diagnose_netlink_aggregate_list.txt");
     const FORTILINK: &str =
@@ -182,7 +183,11 @@ mod tests {
         assert_eq!(groups[0].name, "internal");
         assert_eq!(groups[0].kind, "hardware-switch");
         assert_eq!(
-            groups[0].members.iter().map(|m| m.port.as_str()).collect::<Vec<_>>(),
+            groups[0]
+                .members
+                .iter()
+                .map(|m| m.port.as_str())
+                .collect::<Vec<_>>(),
             ["a", "internal1", "internal2", "internal3", "internal4"]
         );
         assert_eq!(
@@ -198,9 +203,17 @@ mod tests {
         let groups = parse_virtual_switches(text);
         let names: Vec<(&str, Vec<&str>)> = groups
             .iter()
-            .map(|g| (g.name.as_str(), g.members.iter().map(|m| m.port.as_str()).collect()))
+            .map(|g| {
+                (
+                    g.name.as_str(),
+                    g.members.iter().map(|m| m.port.as_str()).collect(),
+                )
+            })
             .collect();
-        assert_eq!(names, [("lan", vec!["port1", "port2"]), ("dmz-sw", vec!["port3"])]);
+        assert_eq!(
+            names,
+            [("lan", vec!["port1", "port2"]), ("dmz-sw", vec!["port3"])]
+        );
     }
 
     #[test]

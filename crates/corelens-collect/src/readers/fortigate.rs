@@ -343,7 +343,11 @@ pub fn aggregate_list(raw: &str) -> Vec<Value> {
         .map(|g| {
             let mut row = json!({"name": g.name});
             if let Some(m) = g.lacp_mode {
-                row["proto"] = json!(if m == "static" { "static".to_string() } else { format!("lacp {m}") });
+                row["proto"] = json!(if m == "static" {
+                    "static".to_string()
+                } else {
+                    format!("lacp {m}")
+                });
             }
             if let Some(up) = g.up {
                 row["state"] = json!(if up { "up" } else { "down" });
@@ -365,7 +369,9 @@ pub fn aggregate(raw: &str) -> Vec<Value> {
     }
     let states: Map<String, Value> = members
         .iter()
-        .filter_map(|m| m.up.map(|up| (m.port.clone(), json!(if up { "up" } else { "down" }))))
+        .filter_map(|m| {
+            m.up.map(|up| (m.port.clone(), json!(if up { "up" } else { "down" })))
+        })
         .collect();
     let names: Vec<&str> = members.iter().map(|m| m.port.as_str()).collect();
     vec![json!({"members": names, "member_states": states})]
@@ -421,7 +427,11 @@ mod tests {
             one,
             [json!({"members": ["b"], "member_states": {"b": "down"}})]
         );
-        for reader in ["fortios_virtual_switch", "fortios_aggregate_list", "fortios_aggregate"] {
+        for reader in [
+            "fortios_virtual_switch",
+            "fortios_aggregate_list",
+            "fortios_aggregate",
+        ] {
             assert!(crate::readers::read(reader, "Unknown action 0\n")
                 .unwrap()
                 .is_empty());

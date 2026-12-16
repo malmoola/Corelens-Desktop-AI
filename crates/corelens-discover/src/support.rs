@@ -259,8 +259,7 @@ mod tests {
     /// A FortiGate's tunnel list prints each SA's live keys after `key=`.
     #[test]
     fn the_keys_of_an_ipsec_sa_never_reach_the_file() {
-        let list =
-            include_str!("../fixtures/fortigate_site/diagnose_vpn_tunnel_list.txt");
+        let list = include_str!("../fixtures/fortigate_site/diagnose_vpn_tunnel_list.txt");
         let dir = tempfile::tempdir().unwrap();
         let cap = SupportCapture::open(dir.path().join("sup"), vec![]).unwrap();
         let file = cap

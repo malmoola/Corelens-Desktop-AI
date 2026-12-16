@@ -355,6 +355,10 @@ pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> Strin
             }
             "get system interface physical" => include_str!("../../../../crates/corelens-sim/networks/branch-fortigate/fgt-1/get-system-interface-physical.txt").replace('\n', "\r\n"),
             "get hardware nic" => nic_list(),
+            // Its FortiLink aggregate, as a 60F on 7.6.8 lists and
+            // describes one.
+            "diagnose netlink aggregate list" => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_list.txt").replace('\n', "\r\n"),
+            "diagnose netlink aggregate name Fortilink" => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_name_fortilink.txt").replace('\n', "\r\n"),
             // A name the unit does not list is refused as a real one refuses it.
             l if l.starts_with("get hardware nic ") => nic_page(&l["get hardware nic ".len()..])
                 .unwrap_or_else(|| "Command fail. Return code -1\r\n".into()),

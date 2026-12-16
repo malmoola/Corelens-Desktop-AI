@@ -314,7 +314,10 @@ fn sta_pairs(line: &str) -> BTreeMap<&'static str, String> {
     starts.sort();
     let mut out = BTreeMap::new();
     for (i, (_, value_at, key)) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).map(|(at, _, _)| *at).unwrap_or(line.len());
+        let end = starts
+            .get(i + 1)
+            .map(|(at, _, _)| *at)
+            .unwrap_or(line.len());
         out.insert(*key, line[*value_at..end.max(*value_at)].trim().to_string());
     }
     out
@@ -354,10 +357,7 @@ pub fn parse_wlac_sta(out: &str) -> StationList {
             continue;
         }
         let get = |k: &str| pairs.get(k).and_then(|v| some(v));
-        let ip6: Vec<String> = get("ip6")
-            .filter(|v| v != "::")
-            .into_iter()
-            .collect();
+        let ip6: Vec<String> = get("ip6").filter(|v| v != "::").into_iter().collect();
         list.clients.push(Station {
             mac,
             wtp,
@@ -489,7 +489,10 @@ mod tests {
         assert_eq!(yard.name, "LAB-AP-YARD");
         assert_eq!(yard.serial.as_deref(), Some("FP231FFAKE00003"));
         assert_eq!(
-            yard.radios.iter().map(|r| r.mode.as_str()).collect::<Vec<_>>(),
+            yard.radios
+                .iter()
+                .map(|r| r.mode.as_str())
+                .collect::<Vec<_>>(),
             ["AP", "AP", "Monitor", "Virtual Lan AP"]
         );
         // A UniFi switch's port id names nothing: its description is the port.
@@ -497,7 +500,10 @@ mod tests {
         assert_eq!(up.device_id, "EDGE-SW");
         assert_eq!(up.remote_interface.as_deref(), Some("Port 3"));
         assert_eq!(yard.uplink_port_id, None);
-        assert_eq!(up.addresses.first().map(|a| a.ip.as_str()), Some("192.0.2.50"));
+        assert_eq!(
+            up.addresses.first().map(|a| a.ip.as_str()),
+            Some("192.0.2.50")
+        );
     }
 
     /// The two lists say the same of each AP where both say it.
@@ -508,8 +514,22 @@ mod tests {
         assert_eq!(listed.len(), status.len());
         for (a, b) in listed.iter().zip(&status) {
             assert_eq!(
-                (&a.name, &a.serial, &a.address, &a.mac, &a.software_version, a.connected),
-                (&b.name, &b.serial, &b.address, &b.mac, &b.software_version, b.connected)
+                (
+                    &a.name,
+                    &a.serial,
+                    &a.address,
+                    &a.mac,
+                    &a.software_version,
+                    a.connected
+                ),
+                (
+                    &b.name,
+                    &b.serial,
+                    &b.address,
+                    &b.mac,
+                    &b.software_version,
+                    b.connected
+                )
             );
             assert_eq!(a.uplink, b.uplink, "{}", a.name);
             assert_eq!(a.uplink_port_id, b.uplink_port_id);
@@ -564,7 +584,11 @@ mod tests {
             "the address on the line and those carried on below it, once each"
         );
         let laptop = &list.clients[1];
-        assert_eq!(laptop.vci.as_deref(), Some("udhcp 1.27.2"), "a value with a space");
+        assert_eq!(
+            laptop.vci.as_deref(),
+            Some("udhcp 1.27.2"),
+            "a value with a space"
+        );
         assert_eq!(laptop.host, None);
         assert!(laptop.ip6.is_empty());
         assert_eq!(list.clients[2].ip6.len(), 3);
@@ -587,7 +611,8 @@ mod tests {
             ])
         );
         let endpoints = station_endpoints(&list, &aps);
-        let placed: Vec<(&str, Option<&str>, Option<&str>, Option<&str>)> = endpoints
+        type Placed<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+        let placed: Vec<Placed> = endpoints
             .iter()
             .map(|e| {
                 (
@@ -601,9 +626,24 @@ mod tests {
         assert_eq!(
             placed,
             [
-                ("025e00000021", Some("guest-wifi"), Some("198.51.100.21"), Some("FP231FFAKE00001")),
-                ("025e00000023", Some("guest-wifi"), Some("198.51.100.23"), Some("FP231FFAKE00003")),
-                ("025e00000035", Some("staff-wifi"), Some("203.0.113.9"), None),
+                (
+                    "025e00000021",
+                    Some("guest-wifi"),
+                    Some("198.51.100.21"),
+                    Some("FP231FFAKE00001")
+                ),
+                (
+                    "025e00000023",
+                    Some("guest-wifi"),
+                    Some("198.51.100.23"),
+                    Some("FP231FFAKE00003")
+                ),
+                (
+                    "025e00000035",
+                    Some("staff-wifi"),
+                    Some("203.0.113.9"),
+                    None
+                ),
             ]
         );
         assert_eq!(endpoints[1].os_name.as_deref(), Some("udhcp 1.27.2"));
@@ -612,7 +652,10 @@ mod tests {
 
     #[test]
     fn a_bssid_belongs_to_the_radio_it_lies_just_above() {
-        assert_eq!(bssid_offset("02:5e:00:00:01:b0", "02:5e:00:00:01:b5"), Some(5));
+        assert_eq!(
+            bssid_offset("02:5e:00:00:01:b0", "02:5e:00:00:01:b5"),
+            Some(5)
+        );
         assert_eq!(bssid_offset("025e000001b0", "025e000001b0"), Some(0));
         assert_eq!(bssid_offset("02:5e:00:00:01:b0", "02:5e:00:00:01:af"), None);
         assert_eq!(bssid_offset("02:5e:00:00:01:b0", "02:5e:00:00:01:c0"), None);
