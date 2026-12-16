@@ -763,10 +763,11 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const before = await order();
   const count = await nodeCount();
 
-  await paneMenu();
+  // Tidy is in the strip's layout menu, beside Arrange by layer.
+  await page.locator('[data-region="layout-menu"]').click();
   await settle(page);
-  const item = page.locator(".cv-menu button", { hasText: "Tidy the layout" });
-  check("the canvas menu offers a tidy", await item.count() === 1);
+  const item = page.locator(".cv-layout-menu .cv-dropdown-menu button", { hasText: "Tidy the layout" });
+  check("the strip's layout menu offers a tidy", await item.count() === 1);
   if (await item.count()) {
     await item.click();
     await settle(page);
@@ -1712,9 +1713,10 @@ await dismissRecovery();
     // The drag checks above leave devices stacked on one another, so a click
     // lands on whichever is on top. Tidying spreads them out again — which is
     // what it is for.
-    await paneMenu();
+    // Tidy is in the strip's layout menu, beside Arrange by layer.
+    await page.locator('[data-region="layout-menu"]').click();
     await settle(page);
-    await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
+    await page.locator('[data-region="layout-tidy"]').click();
     await settle(page);
     await page.locator("button", { hasText: "Fit view" }).first().click();
     await settle(page);
@@ -1897,8 +1899,6 @@ await dismissRecovery();
 
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 760, y: 200 } });
   await settle(page);
-  const item = page.locator(".cv-menu button", { hasText: "Colour devices by subnet" });
-  check("the canvas menu offers colouring by subnet", (await item.count()) === 1);
 
   // The menu has to fit on the screen. Opened near the bottom it used to run
   // off the edge, and the items past the edge were unreachable — worst for
@@ -1908,6 +1908,14 @@ await dismissRecovery();
   check("the menu stays inside the window",
     menuBox.y >= 0 && menuBox.y + menuBox.height <= viewport.height + 1,
     `${Math.round(menuBox.y)}..${Math.round(menuBox.y + menuBox.height)} of ${viewport.height}`);
+  await page.keyboard.press("Escape");
+  await settle(page);
+
+  // Colouring is the strip's Colour menu.
+  await page.locator('[data-region="colour-menu"]').click();
+  await settle(page);
+  const item = page.locator(".cv-colour-menu .cv-dropdown-menu button", { hasText: "Colour devices by subnet" });
+  check("the strip's Colour menu offers colouring by subnet", (await item.count()) === 1);
 
   if (await item.count()) {
     await item.click();
@@ -1981,9 +1989,10 @@ await dismissRecovery();
 // already placed and none of them quite in line, which is one command rather
 // than five careful drags.
 {
-  await paneMenu();
+  // Tidy is in the strip's layout menu, beside Arrange by layer.
+  await page.locator('[data-region="layout-menu"]').click();
   await settle(page);
-  await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
+  await page.locator('[data-region="layout-tidy"]').click();
   await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
   await settle(page);
@@ -2086,9 +2095,10 @@ await dismissRecovery();
 // Two switches and the link between them, repeated for eleven wiring closets,
 // is most of what drawing a real network consists of.
 {
-  await paneMenu();
+  // Tidy is in the strip's layout menu, beside Arrange by layer.
+  await page.locator('[data-region="layout-menu"]').click();
   await settle(page);
-  await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
+  await page.locator('[data-region="layout-tidy"]').click();
   await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
   await settle(page);
@@ -2151,9 +2161,10 @@ await dismissRecovery();
 // How it is driven, which is the way Lucidchart and Visio do it because that
 // is what anyone opening this already knows.
 {
-  await paneMenu();
+  // Tidy is in the strip's layout menu, beside Arrange by layer.
+  await page.locator('[data-region="layout-menu"]').click();
   await settle(page);
-  await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
+  await page.locator('[data-region="layout-tidy"]').click();
   await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
   await settle(page);
@@ -3684,9 +3695,10 @@ await dismissRecovery();
     (await page.getByText(/chassis — a stack/).count()) === 0);
 
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await paneMenu();
+  // In the strip's layout menu, beside the Arrange by layer button itself.
+  await page.locator('[data-region="layout-menu"]').click();
   await settle(page);
-  const arrange = page.locator(".cv-menu button", { hasText: "Arrange by layer" });
+  const arrange = page.locator(".cv-layout-menu .cv-dropdown-menu button", { hasText: "Arrange by layer" });
   check("the canvas offers the layered arrangement", (await arrange.count()) === 1);
   if (await arrange.count()) {
     await arrange.click();

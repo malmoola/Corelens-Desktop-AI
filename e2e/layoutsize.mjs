@@ -129,21 +129,16 @@ const open = async (p) => {
     return rect !== null && rect.x <= e.x && rect.y <= e.y && rect.x + rect.w >= e.x + e.w && rect.y + rect.h >= e.y + e.h
       && rect.w <= Math.max(1584, e.w + slack) && rect.h <= Math.max(1224, e.h + slack);
   };
+  // The layouts are in the canvas strip, behind the chevron beside Arrange
+  // by layer.
   const menu = async (label) => {
     await page.keyboard.press("Escape");
-    const bare = await page.evaluate(() => {
-      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
-      for (let y = r.top + 40; y < r.bottom - 40; y += 30)
-        for (let x = r.left + 40; x < r.right - 40; x += 30)
-          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
-      return null;
-    });
-    await page.mouse.click(bare.x, bare.y, { button: "right" });
+    await page.locator('[data-region="layout-menu"]').click();
     await settle(page);
-    const item = page.locator(".cv-menu button", { hasText: label });
-    const found = (await item.count()) > 0;
+    const item = page.locator(".cv-layout-menu .cv-dropdown-menu button", { hasText: label });
+    const found = (await item.count()) > 0 && (await item.first().isVisible());
     if (found) await item.first().click();
-    else await page.keyboard.press("Escape");
+    else await page.locator('[data-region="layout-menu"]').click();
     await settle(page);
     return found;
   };
@@ -163,7 +158,7 @@ const open = async (p) => {
   const strewn = await places();
   check("the diagram starts strewn over tens of thousands of pixels", extent(strewn).w > 30000, JSON.stringify(extent(strewn)));
 
-  check("the canvas menu offers the mesh layout", await menu("Lay out as a mesh"));
+  check("the strip's layout menu offers the mesh layout", await menu("Lay out as a mesh"));
   const first = await places();
   const e1 = extent(first);
   check("it brings the diagram together", e1.w < 5000 && e1.h < 5000, JSON.stringify(e1));

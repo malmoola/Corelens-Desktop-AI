@@ -476,6 +476,15 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
    strip's menus must hang over the canvas. */
 @media (max-width: 1080px) {
   .cv-canvas-tools .cv-icon-word { display: none; }
+  /* With a dock open beside the canvas the strip is narrower still, so the
+     spacing goes too: no gap between controls (each keeps its own padding
+     and its full hit area), tighter rules between groups, and a menu's
+     chevron, its button keeping its name and its menu. The split button's
+     chevron stays: it is the only way to its menu. */
+  .cv-canvas-tools, .cv-canvas-tools .cv-strip-group { gap: 0; }
+  .cv-canvas-tools { padding: 0 0.15384615rem; }
+  .cv-canvas-tools .cv-strip-sep { margin: 0 0.07692308rem; }
+  .cv-canvas-tools .cv-icon-btn.is-menu:not(.cv-split-caret) > .cv-icon-caret { display: none; }
 }
 .cv-page-menu .cv-seg button { width: auto; padding: 0.15384615rem 0.61538462rem; }
 /* Rulers over the pane's edge, and the print margin on the sheet. */

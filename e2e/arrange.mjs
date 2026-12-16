@@ -276,7 +276,20 @@ if (await front.count()) {
   await page.keyboard.press("f");
   await settle(page);
   const positions = () => st(() => Object.fromEntries(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, n.position])));
+  // The layouts are in the strip, behind the chevron beside Arrange by layer.
   const menu = async (label) => {
+    await page.locator('[data-region="layout-menu"]').click();
+    await settle(page);
+    const item = page.locator(".cv-layout-menu .cv-dropdown-menu button", { hasText: label });
+    const found = (await item.count()) > 0 && (await item.first().isVisible());
+    if (found) await item.first().click();
+    else await page.locator('[data-region="layout-menu"]').click();
+    await settle(page);
+    return found;
+  };
+  // And no longer in the canvas's right-click menu, which keeps to what is
+  // under the pointer.
+  {
     const bare = await page.evaluate(() => {
       const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
       for (let y = r.top + 40; y < r.bottom - 40; y += 30)
@@ -286,19 +299,19 @@ if (await front.count()) {
     });
     await page.mouse.click(bare.x, bare.y, { button: "right" });
     await settle(page);
-    const item = page.locator(".cv-menu button", { hasText: label });
-    const found = (await item.count()) > 0;
-    if (found) await item.first().click();
-    else await page.keyboard.press("Escape");
+    const items = await page.locator(".cv-menu button").allInnerTexts();
+    check("the canvas menu opens", items.length > 0, JSON.stringify(items));
+    check("and lists no layout or colouring: those are in the strip",
+      !items.some((x) => /^(Lay out|Tidy the layout|Arrange by layer|Layered \(ELK\)|Colour devices by)/.test(x)), JSON.stringify(items));
+    await page.keyboard.press("Escape");
     await settle(page);
-    return found;
-  };
+  }
   // Lock one box, which every layout must leave where it is.
   await st(() => window.__cvStore.getState().updateNodeData("c", { locked: true }));
   for (const [label, name] of [["Lay out radially", "radial"], ["Lay out as a mesh", "force-directed"], ["Lay out on a grid", "orthogonal"]]) {
     const before = await positions();
     const offered = await menu(label);
-    check(`the canvas menu offers the ${name} layout`, offered);
+    check(`the strip's layout menu offers the ${name} layout`, offered);
     const after = await positions();
     const movedIds = Object.keys(after).filter((id) => after[id].x !== before[id].x || after[id].y !== before[id].y);
     check(`the ${name} layout moves the page's devices`, movedIds.length >= 3, movedIds.join(","));
