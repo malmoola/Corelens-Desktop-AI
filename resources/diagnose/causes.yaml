@@ -427,6 +427,88 @@ causes:
       - { check: l1.crc_errors, join: { device: device, interface: port } }
       - { check: l1.crc_errors, join: { device: peer, interface: peer_port } }
     fix: none
+  - id: fmc_rule_blocks
+    anchor: fw.fmc_rule_blocks
+    title: "Access rule {rule} on {ftd} blocks {src} to {dst} port {port}"
+    confidence: 0.85
+    why: "Rule number {index} of {policy} is the first rule that takes this flow, and its action is {action}, so the FTD drops it before any later rule could allow it. Its hit count ({hits}) shows it has matched traffic."
+    explains:
+      - { check: fw.fmc_nat_none, join: { device_id: device_id } }
+    fix: fmc_allow_above
+  - id: fmc_nat_disabled
+    anchor: fw.fmc_nat_disabled
+    title: "The NAT rule for {orig_src} {orig_dst} on {ftd} is disabled"
+    confidence: 0.75
+    why: "A NAT rule that covers the flow exists but is disabled, so the traffic is not translated and the far side cannot answer it."
+    fix: fmc_nat_enable
+  - id: fmc_nat_missing
+    anchor: fw.fmc_nat_none
+    title: "No NAT rule on {ftd} covers {src} to {dst}"
+    confidence: 0.5
+    why: "No NAT rule names either address. Where the flow must be translated (to the internet, or to a published server) it leaves untranslated and its replies do not come back; where it is internal, nothing is missing, which is why this is not more certain."
+    fix: fmc_nat_add
+  - id: fmc_route_missing
+    anchor: l3.fmc_no_route
+    title: "{ftd} has no route to {dst}"
+    confidence: 0.55
+    why: "None of the FTD's static routes, the default route included, covers the destination, so it has nowhere to send the flow unless it learns a route dynamically."
+    explains:
+      - { check: fw.fmc_nat_none, join: { device_id: device_id } }
+    fix: fmc_route_add
+  - id: fmc_vpn_down
+    anchor: fw.fmc_vpn_down
+    title: "VPN tunnel {peer_a} to {peer_b} ({topology}) is down"
+    confidence: 0.85
+    why: "The FMC reports the tunnel down ({message}). A tunnel that never comes up is almost always a mismatch between the peers: phase 1 (IKE version, policy, key) or phase 2 (IPsec proposal, PFS, protected networks), or UDP 500/4500 blocked between them."
+    explains:
+      - { check: l1.fmc_interface_disabled, join: { ftd: peer_a } }
+    fix: fmc_vpn
+  - id: fmc_interface_disabled
+    anchor: l1.fmc_interface_disabled
+    title: "{ftd} {port} ({ifname}) is disabled in the FMC"
+    confidence: 0.8
+    why: "The interface has a name and a zone, so it is meant to carry traffic, but its enabled setting is off: everything routed over {ifname} stops at the FTD."
+    fix: fmc_interface_enable
+  - id: fmc_interface_down
+    anchor: l1.fmc_interface_alert
+    title: "An interface of {ftd} is down"
+    confidence: 0.7
+    why: "The FMC's health monitor reports {description}: the interface is configured but its link is down, so the cable, the optic or the far end."
+    fix: fmc_interface_link
+  - id: fmc_ha_split
+    anchor: fw.fmc_ha_split
+    title: "HA pair {pair} has two active units"
+    confidence: 0.9
+    why: "Both units claim the same addresses and MACs, so traffic goes to either and sessions break both ways. Two units become active when they lose each other on the failover link."
+    fix: fmc_ha_split
+  - id: fmc_ha_failover
+    anchor: fw.fmc_ha_failed_over
+    title: "HA pair {pair} has failed over to {secondary}"
+    confidence: 0.6
+    why: "The secondary unit carries traffic. That is the pair working as designed, but something made the primary give up: a monitored interface, its health, or a reload; until that is found it can happen again, and the pair may have no standby."
+    explains:
+      - { check: fw.fmc_ha_unit_bad, join: { pair_id: pair_id } }
+    fix: fmc_ha_failover
+  - id: fmc_ha_unit_bad
+    anchor: fw.fmc_ha_unit_bad
+    title: "HA pair {pair} has no working standby"
+    confidence: 0.75
+    why: "One unit is neither active nor standby ({secondary_status}), so a failure of the active unit would take traffic down."
+    fix: fmc_ha_failover
+  - id: fmc_deploy_pending
+    anchor: fw.fmc_deploy_pending
+    title: "{ftd} does not run what the FMC has ({pending})"
+    confidence: 0.6
+    why: "The configuration was changed in the FMC and not deployed, so the device still runs the previous version: a fix made in the FMC has not reached it, or the device's behaviour does not match what the FMC shows."
+    fix: fmc_deploy
+  - id: ise_auth_rejected
+    anchor: aaa.ise_auth_failed
+    title: "ISE refuses {mac} {user}: {reason}"
+    confidence: 0.85
+    why: "The switch, access point or controller asked ISE about this endpoint and ISE answered with a reject, so the port or SSID gives it no network whatever the rest of the path does. ISE's reason names what failed ({category})."
+    explains:
+      - { check: aaa.ise_endpoint_unknown, join: { mac: mac } }
+    fix: ise_auth_fix
 symptoms:
   - { words: [slow, latency, lag, "packet loss", drops, dropping, errors, choppy], layers: [l1, l2] }
   - { words: [dhcp, "no ip", "ip address", apipa, "169.254", "self-assigned"], layers: [services, l2] }

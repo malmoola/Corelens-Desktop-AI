@@ -1,0 +1,303 @@
+# Diagnose playbook: Cisco FTDs read through the FMC that manages them,
+# on premises or cloud-delivered (Security Cloud Control). Read over the
+# FMC REST API with GET only; each command's answer is turned into one
+# line per row by Corelens's own reader, which these patterns read. Paths
+# and fields from Cisco's FMC and Security Cloud Control API
+# documentation; not yet met on an FMC. Fixes are made through the same
+# API, so each is the request that would make it and the deployment after
+# it, or the setting to change by hand.
+format: 1
+version: 1
+platform: cisco_fmc
+name: Cisco FMC
+verified: docs
+source: Cisco Secure Firewall Management Center REST API and Security Cloud Control Firewall Manager API documentation.
+commands:
+  - id: devices
+    command: FMC device records (health, model, version)
+    api: /api/fmc_config/v1/domain/{domain}/devices/devicerecords
+    depth: quick
+    parser:
+      lines:
+        pattern: '^devices\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\thealth=(?P<health>[^\t]*)\tmodel=(?P<model>[^\t]*)\tversion=(?P<version>[^\t]*)\tdeploy=(?P<deploy>[^\t]*)$'
+  - id: alerts
+    command: FMC health alerts
+    api: /api/fmc_config/v1/domain/{domain}/health/alerts
+    depth: quick
+    parser:
+      lines:
+        pattern: '^alerts\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tmodule=(?P<module>[^\t]*)\tstatus=(?P<status>[^\t]*)\tname=(?P<name>[^\t]*)\tdescription=(?P<description>[^\t]*)$'
+  - id: interfaces
+    command: FMC device interfaces (physical, subinterfaces, EtherChannels)
+    api: /api/fmc_config/v1/domain/{domain}/devices/devicerecords/{id}/physicalinterfaces
+    depth: quick
+    parser:
+      lines:
+        pattern: '^interfaces\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tiface_id=(?P<iface_id>[^\t]*)\tkind=(?P<kind>[^\t]*)\tpath_seg=(?P<path_seg>[^\t]*)\tport=(?P<port>[^\t]*)\tifname=(?P<ifname>[^\t]*)\tenabled=(?P<enabled>[^\t]*)\tzone=(?P<zone>[^\t]*)\tip=(?P<ip>[^\t]*)$'
+  - id: deploy
+    command: FMC devices with changes not deployed
+    api: /api/fmc_config/v1/domain/{domain}/deployment/deployabledevices
+    depth: quick
+    parser:
+      lines:
+        pattern: '^deploy\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tup_to_date=(?P<up_to_date>[^\t]*)\tcan_deploy=(?P<can_deploy>[^\t]*)\tversion=(?P<version>[^\t]*)\tinterruption=(?P<interruption>[^\t]*)\tpending=(?P<pending>[^\t]*)$'
+  - id: ha
+    command: FMC FTD HA pairs
+    api: /api/fmc_config/v1/domain/{domain}/devicehapairs/ftddevicehapairs
+    depth: quick
+    parser:
+      lines:
+        pattern: '^ha\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tpair_id=(?P<pair_id>[^\t]*)\tpair=(?P<pair>[^\t]*)\tprimary=(?P<primary>[^\t]*)\tsecondary=(?P<secondary>[^\t]*)\tprimary_status=(?P<primary_status>[^\t]*)\tsecondary_status=(?P<secondary_status>[^\t]*)$'
+  - id: vpn
+    command: FMC site-to-site VPN tunnel status
+    api: /api/fmc_config/v1/domain/{domain}/health/tunnelstatuses/{id}
+    depth: quick
+    parser:
+      lines:
+        pattern: '^vpn\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\ttopology_id=(?P<topology_id>[^\t]*)\ttopology=(?P<topology>[^\t]*)\tpeer_a=(?P<peer_a>[^\t]*)\tpeer_b=(?P<peer_b>[^\t]*)\tstate=(?P<state>[^\t]*)\tmessage=(?P<message>[^\t]*)\tike_v1=(?P<ike_v1>[^\t]*)\tike_v2=(?P<ike_v2>[^\t]*)\troute_based=(?P<route_based>[^\t]*)$'
+  - id: rules
+    command: FMC access rules with hit counts
+    api: /api/fmc_config/v1/domain/{domain}/policy/accesspolicies/{id}/operational/hitcounts
+    depth: full
+    parser:
+      lines:
+        pattern: '^rules\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tpolicy_id=(?P<policy_id>[^\t]*)\tpolicy=(?P<policy>[^\t]*)\trule_id=(?P<rule_id>[^\t]*)\tindex=(?P<index>[^\t]*)\trule=(?P<rule>[^\t]*)\taction=(?P<action>[^\t]*)\tenabled=(?P<enabled>[^\t]*)\thits=(?P<hits>[^\t]*)\tpath_match=(?P<path_match>[^\t]*)\tdecides=(?P<decides>[^\t]*)\tsrc=(?P<src>[^\t]*)\tdst=(?P<dst>[^\t]*)\tport=(?P<port>[^\t]*)$'
+  - id: nat
+    command: FMC NAT rules
+    api: /api/fmc_config/v1/domain/{domain}/policy/ftdnatpolicies/{id}/manualnatrules
+    depth: full
+    parser:
+      lines:
+        pattern: '^nat\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tpolicy_id=(?P<policy_id>[^\t]*)\trule_id=(?P<rule_id>[^\t]*)\tkind=(?P<kind>[^\t]*)\tsub=(?P<sub>[^\t]*)\tnat_type=(?P<nat_type>[^\t]*)\tenabled=(?P<enabled>[^\t]*)\torig_src=(?P<orig_src>[^\t]*)\torig_dst=(?P<orig_dst>[^\t]*)\ttrans_src=(?P<trans_src>[^\t]*)\ttrans_dst=(?P<trans_dst>[^\t]*)\tpath_match=(?P<path_match>[^\t]*)$'
+  - id: nat_path
+    command: FMC NAT rules that cover the path
+    api: /api/fmc_config/v1/domain/{domain}/policy/ftdnatpolicies/{id}/autonatrules
+    depth: quick
+    path: true
+    parser:
+      lines:
+        pattern: '^nat_path\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tpolicy_id=(?P<policy_id>[^\t]*)\tsrc=(?P<src>[^\t]*)\tdst=(?P<dst>[^\t]*)\tcovered=(?P<covered>[^\t]*)\trules=(?P<rules>[^\t]*)$'
+  - id: route_path
+    command: FMC static routes that cover the destination
+    api: /api/fmc_config/v1/domain/{domain}/devices/devicerecords/{id}/routing/ipv4staticroutes
+    depth: quick
+    path: true
+    parser:
+      lines:
+        pattern: '^route_path\tmanager=(?P<manager>[^\t]*)\tdomain=(?P<domain>[^\t]*)\tdevice_id=(?P<device_id>[^\t]*)\tftd=(?P<ftd>[^\t]*)\tdst=(?P<dst>[^\t]*)\tcovered=(?P<covered>[^\t]*)\troutes=(?P<routes>[^\t]*)$'
+checks:
+  - id: health.fmc_device_red
+    title: FTD health is red in the FMC
+    layer: health
+    command: devices
+    rule: { kind: each, when: [{ field: health, op: matches, value: '(?i)^(red|critical)$' }] }
+    severity: warning
+    says: "The FMC reports {ftd} ({model}, {version}) with health {health}."
+    key: [device_id]
+    evidence: [ftd, health, model, version]
+    passed: Every managed device's health is not red.
+  - id: health.fmc_alert_red
+    title: Health alert in the FMC
+    layer: health
+    command: alerts
+    rule: { kind: each, when: [{ field: status, op: in, value: [RED, CRITICAL, FAILED, ERROR] }, { field: module, op: not_matches, value: '(?i)interface' }] }
+    severity: info
+    says: "{ftd}: {name} is {status}: {description}"
+    key: [device_id, module]
+    evidence: [ftd, module, status, description]
+    passed: No health alert is red.
+  - id: l1.fmc_interface_alert
+    title: Interface reported down by FMC health
+    layer: l1
+    command: alerts
+    rule: { kind: each, when: [{ field: status, op: in, value: [RED, CRITICAL, FAILED, ERROR] }, { field: module, op: matches, value: '(?i)interface' }] }
+    severity: warning
+    says: "{ftd}: {name} is {status}: {description}"
+    key: [device_id, description]
+    evidence: [ftd, module, status, description]
+    fix: fmc_interface_link
+    passed: FMC health reports no interface down.
+  - id: l1.fmc_interface_disabled
+    title: A named interface is disabled in the FMC
+    layer: l1
+    command: interfaces
+    rule: { kind: each, when: [{ field: enabled, op: eq, value: "no" }, { field: ifname, op: not_empty }] }
+    severity: warning
+    says: "{ftd} {port} ({ifname}, zone {zone}) has a name but is disabled in the FMC, so it passes no traffic."
+    key: [device_id, iface_id]
+    evidence: [ftd, port, ifname, zone, ip, enabled]
+    fix: fmc_interface_enable
+    passed: Every named interface is enabled.
+  - id: fw.fmc_deploy_pending
+    title: Changes in the FMC not deployed
+    layer: firewall
+    command: deploy
+    rule: { kind: each, when: [{ field: up_to_date, op: eq, value: "no" }] }
+    severity: warning
+    says: "{ftd} is not up to date with the FMC: {pending} changed and not deployed, so the device still runs the previous configuration."
+    key: [device_id]
+    evidence: [ftd, pending, interruption, can_deploy]
+    fix: fmc_deploy
+    passed: Every device runs what the FMC has.
+  - id: fw.fmc_ha_split
+    title: Both units of an HA pair are active
+    layer: firewall
+    command: ha
+    rule: { kind: each, when: [{ field: primary_status, op: matches, value: '(?i)^active' }, { field: secondary_status, op: matches, value: '(?i)^active' }] }
+    severity: critical
+    says: "HA pair {pair}: {primary} and {secondary} both report Active, so both answer for the same addresses (split brain)."
+    key: [pair_id]
+    evidence: [pair, primary, primary_status, secondary, secondary_status]
+    fix: fmc_ha_split
+    passed: No HA pair has two active units.
+  - id: fw.fmc_ha_failed_over
+    title: An HA pair has failed over
+    layer: firewall
+    command: ha
+    rule: { kind: each, when: [{ field: primary_status, op: matches, value: '(?i)^standby' }, { field: secondary_status, op: matches, value: '(?i)^active' }] }
+    severity: warning
+    says: "HA pair {pair} has failed over: the secondary {secondary} is active and the primary {primary} is standby."
+    key: [pair_id]
+    evidence: [pair, primary, primary_status, secondary, secondary_status]
+    fix: fmc_ha_failover
+    passed: Every HA pair's primary is active.
+  - id: fw.fmc_ha_unit_bad
+    title: An HA unit is neither active nor standby
+    layer: firewall
+    command: ha
+    rule: { kind: each, when: [{ field: secondary_status, op: not_empty }, { field: secondary_status, op: not_matches, value: '(?i)^(active|standby)' }] }
+    severity: critical
+    says: "HA pair {pair}: {secondary} reports {secondary_status} (primary {primary} reports {primary_status}), so the pair has no working standby."
+    key: [pair_id]
+    evidence: [pair, primary, primary_status, secondary, secondary_status]
+    fix: fmc_ha_failover
+    passed: Every HA unit is active or standby.
+  - id: fw.fmc_vpn_down
+    title: Site-to-site VPN tunnel down
+    layer: firewall
+    command: vpn
+    rule: { kind: each, when: [{ field: state, op: eq, value: TUNNEL_DOWN }] }
+    severity: critical
+    says: "VPN topology {topology}: the tunnel between {peer_a} and {peer_b} is down ({message})."
+    key: [topology_id, peer_a, peer_b]
+    evidence: [topology, peer_a, peer_b, state, message, ike_v1, ike_v2, route_based]
+    fix: fmc_vpn
+    passed: Every tunnel the FMC reports is up.
+  - id: fw.fmc_rule_blocks
+    title: An access rule blocks the flow
+    layer: firewall
+    command: rules
+    rule: { kind: each, when: [{ field: decides, op: eq, value: "yes" }, { field: action, op: in, value: [BLOCK, BLOCK_RESET, BLOCK_INTERACTIVE, BLOCK_RESET_INTERACTIVE] }] }
+    severity: critical
+    says: "{ftd}: the first access rule that takes {src} to {dst} port {port} is \"{rule}\" (number {index} in {policy}), which is {action}; it has {hits} hits."
+    key: [device_id, rule_id]
+    evidence: [ftd, policy, rule, index, action, hits]
+    fix: fmc_allow_above
+    passed: No access rule that takes the flow blocks it.
+  - id: fw.fmc_nat_disabled
+    title: A NAT rule for the flow is disabled
+    layer: firewall
+    command: nat
+    rule: { kind: each, when: [{ field: path_match, op: eq, value: "yes" }, { field: enabled, op: eq, value: "no" }] }
+    severity: warning
+    says: "{ftd}: the {kind} NAT rule translating {orig_src} {orig_dst} to {trans_src} {trans_dst} covers the flow and is disabled."
+    key: [device_id, rule_id]
+    evidence: [ftd, kind, nat_type, orig_src, orig_dst, trans_src, trans_dst]
+    fix: fmc_nat_enable
+    passed: No NAT rule that covers the flow is disabled.
+  - id: fw.fmc_nat_none
+    title: No NAT rule covers the flow
+    layer: firewall
+    command: nat_path
+    rule: { kind: each, when: [{ field: covered, op: eq, value: "no" }] }
+    severity: warning
+    says: "{ftd}: none of the {rules} NAT rules names {src} or {dst}; traffic that must be translated on {ftd} is sent untranslated."
+    key: [device_id]
+    evidence: [ftd, src, dst, rules]
+    fix: fmc_nat_add
+    passed: A NAT rule covers the flow's addresses.
+  - id: l3.fmc_no_route
+    title: No static route to the destination
+    layer: l3
+    command: route_path
+    rule: { kind: each, when: [{ field: covered, op: eq, value: "no" }] }
+    severity: warning
+    says: "{ftd}: none of its {routes} static routes covers {dst}. Routes it learns dynamically are not read from the FMC, so this holds only where the FTD routes statically."
+    key: [device_id]
+    evidence: [ftd, dst, routes]
+    fix: fmc_route_add
+    passed: A static route covers the destination.
+fixes:
+  - id: fmc_allow_above
+    title: "Allow {src} to {dst} port {port} above rule {rule} in {policy}"
+    impact: "A new access rule, Corelens-allow-{dst}-{port}, is inserted before rule number {index} of {policy}: action Allow, source {src}, destination {dst}, TCP port {port}. {rule} stays as it is for everything else. Takes effect on {ftd} once deployed."
+    params: { domain: uuid, policy_id: uuid, device_id: uuid, index: number, src: ipv4, dst: ipv4, port: number }
+    api:
+      target: fmc
+      method: POST
+      path: "/api/fmc_config/v1/domain/{domain}/policy/accesspolicies/{policy_id}/accessrules?insertBefore={index}"
+      body:
+        type: AccessRule
+        name: "Corelens-allow-{dst}-{port}"
+        action: ALLOW
+        enabled: true
+        sourceNetworks: { literals: [{ type: Host, value: "{src}" }] }
+        destinationNetworks: { literals: [{ type: Host, value: "{dst}" }] }
+        destinationPorts: { literals: [{ type: PortLiteral, protocol: "6", port: "{port}" }] }
+        logEnd: true
+      deploy: true
+  - id: fmc_nat_enable
+    title: "Enable the {kind} NAT rule {orig_src} {orig_dst} on {ftd}"
+    impact: "The NAT rule's enabled setting goes from false to true, so {orig_src} {orig_dst} is translated to {trans_src} {trans_dst} again. Takes effect once deployed."
+    params: { domain: uuid, policy_id: uuid, rule_id: uuid, device_id: uuid, sub: name }
+    api:
+      target: fmc
+      method: PUT
+      path: "/api/fmc_config/v1/domain/{domain}/policy/ftdnatpolicies/{policy_id}/{sub}/{rule_id}"
+      body: { id: "{rule_id}", enabled: true }
+      merge: true
+      deploy: true
+  - id: fmc_interface_enable
+    title: "Enable {port} ({ifname}) on {ftd}"
+    impact: "The interface's enabled setting goes from false to true; it passes traffic in zone {zone} once deployed and once its link is up."
+    params: { domain: uuid, device_id: uuid, iface_id: uuid, path_seg: name }
+    api:
+      target: fmc
+      method: PUT
+      path: "/api/fmc_config/v1/domain/{domain}/devices/devicerecords/{device_id}/{path_seg}/{iface_id}"
+      body: { id: "{iface_id}", enabled: true }
+      merge: true
+      deploy: true
+  - id: fmc_deploy
+    title: "Deploy the pending changes to {ftd}"
+    impact: "{ftd} receives {pending}. Traffic interruption the FMC expects: {interruption}."
+    params: { domain: uuid, device_id: uuid, version: number }
+    api:
+      target: fmc
+      method: POST
+      path: "/api/fmc_config/v1/domain/{domain}/deployment/deploymentrequests"
+      body: { type: DeploymentRequest, version: "{version}", forceDeploy: false, ignoreWarning: true, deviceList: ["{device_id}"] }
+  - id: fmc_interface_link
+    title: "Bring up the link reported down on {ftd}"
+    impact: "Restores the interface the FMC's health monitor reports down."
+    by_hand: "The FMC's interface health reports {description} on {ftd}. The interface is enabled in the configuration, so the link itself is down: check the cable and optic, and the far-end port (shut, err-disabled, speed or duplex forced on one side). No FMC setting changes."
+  - id: fmc_ha_split
+    title: "Recover HA pair {pair} from two active units"
+    impact: "One unit becomes standby again and the duplicate addresses stop."
+    by_hand: "Both units of {pair} are active, so they cannot hear each other on the failover link. Check the failover and state links between {primary} and {secondary} (cable, switch VLAN, interface up). Once they see each other, make {secondary} standby: in the FMC, Devices > Device Management > {pair} > Switch Active Peer, or on {secondary}'s CLI: no failover active."
+  - id: fmc_ha_failover
+    title: "Return HA pair {pair} to its primary"
+    impact: "The primary unit carries traffic again; the secondary is standby."
+    by_hand: "HA pair {pair} is running on {secondary} ({secondary_status}; primary {primary} is {primary_status}). Find why it failed over (FMC Devices > Device Management > {pair} > High Availability, failover history: interface monitoring, health, or a reload), fix that, then switch the active peer back to {primary} (Switch Active Peer in the FMC, API PUT /api/fmc_config/v1/domain/{domain}/devicehapairs/ftddevicehapairs/{pair_id} with action SWITCH)."
+  - id: fmc_vpn
+    title: "Bring up the {topology} tunnel between {peer_a} and {peer_b}"
+    impact: "Traffic between the two sites' protected networks passes again."
+    by_hand: "The tunnel between {peer_a} and {peer_b} in {topology} is down ({message}). If phase 1 (IKE) does not come up: both peers must use the same IKE version (IKEv1 {ike_v1}, IKEv2 {ike_v2} in this topology), the same IKE policy (encryption, integrity, PRF, Diffie-Hellman group, lifetime) and the same pre-shared key or a trusted certificate, and UDP 500/4500 must reach each peer's outside address. If phase 1 is up and phase 2 (IPsec) is not: the IPsec proposal (encryption and integrity), the PFS group, and the protected networks (route-based {route_based}: the VTI and its routes; policy-based: the crypto ACL) must mirror each other. Change the side that differs in Devices > VPN > Site To Site > {topology} (API: PUT /api/fmc_config/v1/domain/{domain}/policy/ftds2svpns/{topology_id}/ikesettings or ipsecsettings), then deploy to both peers."
+  - id: fmc_nat_add
+    title: "Add a NAT rule for {src} to {dst} on {ftd}"
+    impact: "The flow is translated as it must be to leave or reach the right side of {ftd}."
+    by_hand: "No NAT rule of {ftd}'s NAT policy names {src} or {dst}. If this traffic must be translated (to the outside interface's address, or a published server's mapped address), add a manual NAT rule in Devices > NAT > the policy for {ftd} with the original source, original destination and translated addresses as network objects (API: POST /api/fmc_config/v1/domain/{domain}/policy/ftdnatpolicies/{policy_id}/manualnatrules), then deploy. If it is traffic between inside networks that needs no translation, no rule is missing."
+  - id: fmc_route_add
+    title: "Add a route to {dst} on {ftd}"
+    impact: "{ftd} sends traffic for {dst} to the next hop that reaches it."
+    by_hand: "None of {ftd}'s static routes covers {dst}. Add one in Devices > Device Management > {ftd} > Routing > Static Route: the interface towards {dst}, a network object for its subnet, and the next-hop gateway on that interface (API: POST /api/fmc_config/v1/domain/{domain}/devices/devicerecords/{device_id}/routing/ipv4staticroutes with interfaceName, selectedNetworks and gateway), then deploy. If the FTD learns this subnet through OSPF or BGP, check that neighbour instead."

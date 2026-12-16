@@ -1,0 +1,55 @@
+# Diagnose playbook: Cisco ISE, for one endpoint or user the run names.
+# Read over ISE's Monitoring REST API and ERS with GET only; each answer
+# is turned into one line per row by Corelens's own reader, which these
+# patterns read. From Cisco's ISE API documentation; not yet met on an ISE.
+# Its cause stands beside any other platform's: an endpoint refused at the
+# port explains a client with no network, behind Meraki or Cisco switches
+# and FTDs alike.
+format: 1
+version: 1
+platform: cisco_ise
+name: Cisco ISE
+verified: docs
+source: Cisco ISE Monitoring REST API, ERS and OpenAPI documentation.
+commands:
+  - id: auth
+    command: ISE authentication status
+    api: /admin/API/mnt/AuthStatus/MACAddress/{mac}/{seconds}/{records}/All
+    depth: quick
+    parser:
+      lines:
+        pattern: '^auth\tmac=(?P<mac>[^\t]*)\tuser=(?P<user>[^\t]*)\tpassed=(?P<passed>[^\t]*)\treason=(?P<reason>[^\t]*)\tcategory=(?P<category>[^\t]*)\tauthz_rule=(?P<authz_rule>[^\t]*)\tauthn_rule=(?P<authn_rule>[^\t]*)\tprofile=(?P<profile>[^\t]*)\tnetwork_device=(?P<network_device>[^\t]*)\tat=(?P<at>[^\t]*)\thint=(?P<hint>[^\t]*)$'
+  - id: endpoint
+    command: ISE endpoint record
+    api: /ers/config/endpoint
+    depth: quick
+    parser:
+      lines:
+        pattern: '^endpoint\tmac=(?P<mac>[^\t]*)\tknown=(?P<known>[^\t]*)\tgroup=(?P<group>[^\t]*)$'
+checks:
+  - id: aaa.ise_auth_failed
+    title: ISE refused the endpoint
+    layer: services
+    command: auth
+    rule: { kind: each, when: [{ field: passed, op: eq, value: "false" }] }
+    severity: warning
+    says: "ISE refused {mac} {user} at {at} on {network_device}: {reason}. Authorization rule: {authz_rule}; authentication rule: {authn_rule}."
+    key: [mac, reason]
+    evidence: [mac, user, reason, authz_rule, authn_rule, network_device, at]
+    fix: ise_auth_fix
+    passed: ISE accepted the endpoint's recent authentications.
+  - id: aaa.ise_endpoint_unknown
+    title: ISE has no endpoint record
+    layer: services
+    command: endpoint
+    rule: { kind: each, when: [{ field: known, op: eq, value: "no" }] }
+    severity: info
+    says: "ISE has no endpoint record for {mac}, so a rule that matches on its identity group or profile never matches it."
+    key: [mac]
+    evidence: [mac, known]
+    passed: ISE knows the endpoint.
+fixes:
+  - id: ise_auth_fix
+    title: "Let {mac} {user} authenticate ({category})"
+    impact: "The endpoint is authorized at the port and gets its network."
+    by_hand: "{hint}"

@@ -11,9 +11,10 @@
 //! - **Cloud-delivered FMC** (Security Cloud Control). An API token sent as
 //!   `Authorization: Bearer`, to one of Cisco's documented regional API
 //!   hosts ([`CDFMC_HOSTS`]) under [`CDFMC_BASE`], where the FMC REST paths
-//!   are served unchanged. These are public hosts with certificates from a
-//!   public authority, so the platform's roots check them; no other host is
-//!   accepted, whoever names it.
+//!   are served unchanged. No other host is accepted, whoever names it,
+//!   and its certificate is pinned per host as an on-premises FMC's is, so
+//!   a change of certificate stops the token being sent until the person
+//!   accepts the new one.
 //!
 //! After sign-in every request is a GET. **Built from Cisco's FMC and
 //! Security Cloud Control API documentation, not from a capture**;
@@ -176,7 +177,7 @@ impl Fmc {
 
     /// The cloud-delivered FMC at one of Cisco's regional hosts, with an
     /// API token. Any other host is refused before anything is sent.
-    pub async fn cloud(region_or_host: &str, token: &str) -> Result<Fmc, ApiError> {
+    pub async fn cloud(region_or_host: &str, token: &str, pin: PinPolicy) -> Result<Fmc, ApiError> {
         let host = cdfmc_host(region_or_host).ok_or_else(|| {
             ApiError::Transport(format!(
                 "{region_or_host} is not one of Cisco's regional API hosts for the cloud-delivered FMC"
@@ -185,21 +186,15 @@ impl Fmc {
         if token.trim().is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(ApiError::Auth("the API token is empty or not one line".into()));
         }
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .https_only(true)
-            .user_agent("Corelens")
-            .build()
-            .map_err(|e| ApiError::Transport(e.to_string()))?;
+        let client = ApiClient::new(host, pin, 60)?;
         let mut fmc = Fmc {
-            http,
+            http: client.client.clone(),
             host: host.to_string(),
             base: CDFMC_BASE,
             header: ("Authorization", format!("Bearer {}", token.trim())),
             domain: String::new(),
             manager: Manager::Cloud,
-            pin: None,
+            pin: Some(client.pin.clone()),
         };
         let body = fmc.get(&fmc.url("/api/fmc_platform/v1/info/domain")).await?;
         let items = body.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -214,7 +209,7 @@ impl Fmc {
         Ok(fmc)
     }
 
-    /// The certificate fingerprint seen, for an on-premises FMC.
+    /// The certificate fingerprint seen on this connection.
     pub fn seen(&self) -> Option<String> {
         self.pin.as_ref().and_then(|p| p.seen())
     }

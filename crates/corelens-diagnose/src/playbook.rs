@@ -153,6 +153,12 @@ pub struct CommandSpec {
     /// device known to be another class. Empty: every class.
     #[serde(default)]
     pub on: Vec<String>,
+    /// Read from a manager's REST API (an FMC, ISE) rather than typed on a
+    /// device: the GET path it is read with. Corelens's own reader turns
+    /// the answer into one line per row for `parser` to read; `command`
+    /// then only describes it.
+    #[serde(default)]
+    pub api: Option<String>,
 }
 
 /// What path mode fills a path command with.
@@ -296,6 +302,12 @@ pub enum Placeholder {
     Vlan,
     Ipv4,
     Priority,
+    /// An identifier a manager gave: hexadecimal digits and hyphens.
+    Uuid,
+    /// A whole number of at most twenty digits.
+    Number,
+    /// An object's name: letters, digits, and `_ - . /` only.
+    Name,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,7 +333,40 @@ pub struct FixSpec {
     pub impact: String,
     #[serde(default)]
     pub params: BTreeMap<String, Placeholder>,
+    /// A fix made through a manager's REST API rather than typed: the
+    /// request that would make it, filled from the finding.
+    #[serde(default)]
+    pub api: Option<ApiFix>,
+    /// A fix the engineer makes by hand, in plain words, filled from the
+    /// finding.
+    #[serde(default)]
+    pub by_hand: Option<String>,
 }
+
+/// A request to a manager that would make a fix. It is a proposal: this
+/// crate sends nothing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiFix {
+    /// `fmc` (the run fills `cdfmc` for a cloud-delivered one) or `ise`.
+    pub target: String,
+    /// `POST` or `PUT`.
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub body: Option<serde_json::Value>,
+    /// The body holds only the fields to change: the object is read with
+    /// GET at the same path first, these fields laid over it, and the
+    /// whole object PUT back.
+    #[serde(default)]
+    pub merge: bool,
+    /// An FMC change takes effect only once deployed to the device.
+    #[serde(default)]
+    pub deploy: bool,
+}
+
+/// The paths an API fix may be written to.
+pub const API_FIX_PREFIX: &str = "/api/fmc_config/v1/domain/{domain}/";
 
 fn change_kind() -> FixKind {
     FixKind::Change
@@ -405,7 +450,13 @@ impl Playbook {
                 proto: "6".into(),
             };
             let line = c.line(Some(&sample)).unwrap_or_default();
-            if !corelens_catalog::allowlist::verdict(&line).is_ok() {
+            if let Some(api) = &c.api {
+                if !api.starts_with("/api/") && !api.starts_with("/admin/API/mnt/") && !api.starts_with("/ers/config/")
+                    || api.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+                {
+                    return Err(at(&format!("{}: `{api}` is not a manager's read path", c.id)));
+                }
+            } else if !corelens_catalog::allowlist::verdict(&line).is_ok() {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
             }
             crate::investigate::valid_classes(&c.on).map_err(|e| at(&format!("{}: {e}", c.id)))?;
@@ -498,6 +549,36 @@ impl Playbook {
                     return Err(at(&format!("fix {}: verify `{v}` is not read-only", f.id)));
                 }
             }
+            if let Some(api) = &f.api {
+                if !matches!(api.target.as_str(), "fmc" | "ise")
+                    || !matches!(api.method.as_str(), "POST" | "PUT")
+                    || !api.path.starts_with(API_FIX_PREFIX)
+                    || !f.commands.is_empty()
+                {
+                    return Err(at(&format!("fix {}: an API fix is a POST or PUT under {API_FIX_PREFIX} to fmc or ise, and has no commands", f.id)));
+                }
+                let mut strings = vec![api.path.clone()];
+                if let Some(b) = &api.body {
+                    json_strings(b, &mut strings);
+                }
+                for line in &strings {
+                    for name in placeholders(line) {
+                        if !f.params.contains_key(&name) {
+                            return Err(at(&format!("fix {} uses {{{name}}} without declaring it", f.id)));
+                        }
+                    }
+                }
+                if api.deploy && !(f.params.contains_key("device_id") && f.params.contains_key("domain")) {
+                    return Err(at(&format!("fix {}: a deployment needs device_id and domain", f.id)));
+                }
+                continue;
+            }
+            if f.by_hand.is_some() {
+                if !f.commands.is_empty() {
+                    return Err(at(&format!("fix {} is by hand and has commands", f.id)));
+                }
+                continue;
+            }
             if f.kind == FixKind::Change && f.commands.is_empty() {
                 return Err(at(&format!("fix {} has no commands", f.id)));
             }
@@ -524,4 +605,14 @@ pub fn placeholders(line: &str) -> Vec<String> {
         rest = &rest[start + end + 1..];
     }
     out
+}
+
+/// Every string inside a JSON value.
+pub fn json_strings(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| json_strings(x, out)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| json_strings(x, out)),
+        _ => {}
+    }
 }

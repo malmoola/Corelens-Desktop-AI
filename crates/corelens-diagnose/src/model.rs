@@ -256,6 +256,34 @@ pub struct PlanStep {
     pub status: StepStatus,
     pub note: String,
     pub proposal_id: Option<String>,
+    /// A fix made through a manager's REST API: the request that would
+    /// make it and, for an FMC, the deployment after it. Nothing here is
+    /// sent by Diagnose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<ApiCall>,
+}
+
+/// One request to a manager, as a fix plan proposes it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiCall {
+    /// `fmc`, `cdfmc` or `ise`.
+    pub target: String,
+    pub method: String,
+    /// Under the manager's own address; for `cdfmc`, the regional host's
+    /// cloud-delivered FMC prefix is already in front.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+    /// GET the object at `path` first, lay `body` over it, PUT the whole.
+    #[serde(default)]
+    pub merge: bool,
+    /// What must be read or decided when it is applied, in plain words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// The deployment that makes an FMC change take effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Box<ApiCall>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

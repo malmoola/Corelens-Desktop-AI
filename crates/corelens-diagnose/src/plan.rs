@@ -15,8 +15,35 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::correlate::Ranked;
-use crate::model::{PlanStep, StepStatus};
+use crate::model::{ApiCall, PlanStep, StepStatus};
 use crate::playbook::{FixKind, Placeholder, Playbook};
+
+/// Where the FMC paths sit on a cloud-delivered FMC's regional host.
+const CDFMC_BASE: &str = "/firewall/v1/cdfmc";
+
+const API_NOTE: &str = "Made through the manager's REST API, not typed on a device: the request below, and for an FMC the deployment after it, are what would make it. Diagnose sends neither.";
+
+/// A JSON value with `{name}` in each string filled from `values`.
+fn fill_json(
+    v: &serde_json::Value,
+    device: &str,
+    values: &BTreeMap<String, String>,
+) -> serde_json::Value {
+    match v {
+        serde_json::Value::String(s) => {
+            serde_json::Value::String(crate::rules::fill(s, device, values))
+        }
+        serde_json::Value::Array(a) => {
+            serde_json::Value::Array(a.iter().map(|x| fill_json(x, device, values)).collect())
+        }
+        serde_json::Value::Object(m) => serde_json::Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), fill_json(x, device, values)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
 
 /// Whether `value` is safe to put into a command as a `class`.
 pub fn safe(class: Placeholder, value: &str) -> bool {
@@ -36,6 +63,19 @@ pub fn safe(class: Placeholder, value: &str) -> bool {
         Placeholder::Priority => value
             .parse::<u32>()
             .is_ok_and(|p| p <= 61440 && p % 4096 == 0),
+        Placeholder::Uuid => {
+            (1..=64).contains(&value.len())
+                && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        }
+        Placeholder::Number => {
+            (1..=20).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit())
+        }
+        Placeholder::Name => {
+            (1..=128).contains(&value.len())
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+        }
     }
 }
 
@@ -65,6 +105,7 @@ pub fn build<'a>(
             status: StepStatus::Ready,
             note: String::new(),
             proposal_id: None,
+            api: None,
         };
         let Some(pb) = playbook_of(&device) else {
             step.title = format!("Fix by hand on {device}");
@@ -96,9 +137,23 @@ pub fn build<'a>(
                 unsafe_.push(name.clone());
             }
         }
+        if let Some(words) = &fix.by_hand {
+            step.status = StepStatus::Manual;
+            step.note = crate::rules::fill(words, &device, &r.anchor.fields);
+            steps.push(step);
+            continue;
+        }
         if !unsafe_.is_empty() {
             step.status = StepStatus::Manual;
             step.note = format!("What the device said for {} is not a value Corelens will put into a command, so none is written; fix it by hand.", unsafe_.join(", "));
+            steps.push(step);
+            continue;
+        }
+        if let Some(api) = &fix.api {
+            step.api = Some(api_call(api, &device, &values, &r.anchor.fields));
+            step.status = StepStatus::Manual;
+            step.note = API_NOTE.into();
+            step.rollback = "The FMC keeps the previous policy revision; until a change is deployed the device runs the old one.".into();
             steps.push(step);
             continue;
         }
@@ -122,6 +177,7 @@ pub fn build<'a>(
                 && s.kind == step.kind
                 && s.commands == step.commands
                 && s.status == step.status
+                && s.api == step.api
         });
         if !same {
             steps.push(step);
@@ -131,6 +187,56 @@ pub fn build<'a>(
         s.seq = i as u32 + 1;
     }
     steps
+}
+
+/// The request an API fix comes to, for the manager the finding came from.
+fn api_call(
+    api: &crate::playbook::ApiFix,
+    device: &str,
+    values: &BTreeMap<String, String>,
+    fields: &BTreeMap<String, String>,
+) -> ApiCall {
+    let target = match api.target.as_str() {
+        "ise" => "ise",
+        _ if fields.get("manager").map(String::as_str) == Some("cdfmc") => "cdfmc",
+        _ => "fmc",
+    };
+    let base = if target == "cdfmc" { CDFMC_BASE } else { "" };
+    let value = |k: &str| values.get(k).cloned().unwrap_or_default();
+    let then = api.deploy.then(|| {
+        Box::new(ApiCall {
+            target: target.into(),
+            method: "POST".into(),
+            path: format!(
+                "{base}/api/fmc_config/v1/domain/{}/deployment/deploymentrequests",
+                value("domain")
+            ),
+            body: Some(serde_json::json!({
+                "type": "DeploymentRequest",
+                "version": "",
+                "forceDeploy": false,
+                "ignoreWarning": true,
+                "deviceList": [value("device_id")],
+            })),
+            merge: false,
+            note: "version: the device's version from GET deployment/deployabledevices, read after the change above is made.".into(),
+            then: None,
+        })
+    });
+    ApiCall {
+        target: target.into(),
+        method: api.method.clone(),
+        path: format!("{base}{}", crate::rules::fill(&api.path, device, values)),
+        body: api.body.as_ref().map(|b| fill_json(b, device, values)),
+        merge: api.merge,
+        note: if api.merge {
+            "GET this path first, lay the body over the object, and PUT the whole object back."
+                .into()
+        } else {
+            String::new()
+        },
+        then,
+    }
 }
 
 #[cfg(test)]
