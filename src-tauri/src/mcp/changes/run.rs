@@ -318,6 +318,11 @@ pub(super) async fn run_on(
     lines: &Lines,
     secrets: &redact::Secrets,
 ) -> bool {
+    // Read as the proposal read it, before the push and after it.
+    s.wire.read_baseline_as(platform::baseline_reads(
+        change.targets[i].platform,
+        &change.targets[i].commands,
+    ));
     let before = match read_running(s).await {
         Ok(r) => r,
         Err(e) => {
@@ -1357,18 +1362,50 @@ pub(super) async fn read_running_within(
     platform: Platform,
     ms: i64,
 ) -> Result<String, String> {
-    let out = cli
-        .run_within(platform.running_command(), allowance(ms))
-        .await?;
-    let _ = cli.take();
-    Ok(out.replace("\r\n", "\n"))
+    read_running_limited(cli, platform, Some(allowance(ms))).await
 }
 
 pub(super) async fn read_running_cli(
     cli: &mut Cli<'_, '_>,
     platform: Platform,
 ) -> Result<String, String> {
-    let out = cli.run(platform.running_command()).await?;
+    read_running_limited(cli, platform, None).await
+}
+
+/// The running configuration as the session reads it for its change: the
+/// blocks the change touches where the session was given them
+/// ([`platform::baseline_reads`]), each read in turn; the whole of it
+/// otherwise, and where a block is refused on its own. All of it within
+/// `limit`, where one is given.
+async fn read_running_limited(
+    cli: &mut Cli<'_, '_>,
+    platform: Platform,
+    limit: Option<Duration>,
+) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let left = || limit.map(|l| l.saturating_sub(started.elapsed()));
+    if let Some(reads) = cli.baseline() {
+        let mut parts = Vec::new();
+        for read in &reads {
+            let out = match left() {
+                Some(l) => cli.run_within(read, l).await?,
+                None => cli.run(read).await?,
+            };
+            if platform::refused(&out).is_some() {
+                parts.clear();
+                break;
+            }
+            parts.push(out);
+        }
+        if parts.len() == reads.len() {
+            let _ = cli.take();
+            return Ok(platform::joined_blocks(&parts));
+        }
+    }
+    let out = match left() {
+        Some(l) => cli.run_within(platform.running_command(), l).await?,
+        None => cli.run(platform.running_command()).await?,
+    };
     let _ = cli.take();
     Ok(out.replace("\r\n", "\n"))
 }

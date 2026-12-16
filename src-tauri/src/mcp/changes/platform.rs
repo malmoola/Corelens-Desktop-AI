@@ -693,6 +693,71 @@ pub fn fortios_refused_line(commands: &[String]) -> Option<String> {
     None
 }
 
+/// What stands for a change's running configuration where reading all of
+/// it would be wasteful: on FortiOS, whose whole `show` on a firewall with
+/// many policies runs to tens of thousands of lines and most of a minute,
+/// `show <path>` for each top-level block the change's lines open, after
+/// `show system global`, which holds the save mode. The same lines give
+/// the same reads, so what is read before a push and after it compare
+/// block for block. `None`, the whole configuration, on every other
+/// platform, and wherever the blocks are not known from the lines: a line
+/// outside every block, an `end` with nothing open, a word that is not a
+/// plain path word, and the virtual-domain contexts (`config vdom`,
+/// `config global`), inside which a block cannot be shown from the top.
+pub fn baseline_reads(platform: Platform, commands: &[String]) -> Option<Vec<String>> {
+    if platform != Platform::FortiOs {
+        return None;
+    }
+    let plain = |w: &str| {
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    };
+    let mut reads = vec!["show system global".to_string()];
+    let mut depth = 0usize;
+    for line in commands.iter().flat_map(|c| c.lines()) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some(first) = words.first() else { continue };
+        match *first {
+            "config" => {
+                if depth == 0 {
+                    let path = &words[1..];
+                    if path.is_empty()
+                        || !path.iter().all(|w| plain(w))
+                        || matches!(path[0], "vdom" | "global")
+                    {
+                        return None;
+                    }
+                    let read = format!("show {}", path.join(" "));
+                    if !reads.contains(&read) {
+                        reads.push(read);
+                    }
+                }
+                depth += 1;
+            }
+            "end" => depth = depth.checked_sub(1)?,
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    (reads.len() > 1).then_some(reads)
+}
+
+/// Blocks read one at a time, joined as `show` prints them: each in turn,
+/// with the line ends of the rest of the procedure.
+pub fn joined_blocks(parts: &[String]) -> String {
+    let mut out = String::new();
+    for p in parts {
+        let p = p.replace("\r\n", "\n");
+        let p = p.trim_end();
+        if !p.is_empty() {
+            out.push_str(p);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Whether a device said no: the refusals every reader already knows,
 /// and the `error:` / `commit failed` of the commit-based platforms.
 pub fn refused(output: &str) -> Option<String> {
@@ -1062,6 +1127,12 @@ impl<'a, 's> Cli<'a, 's> {
             transcript: Vec::new(),
             config_reads: false,
         }
+    }
+
+    /// What the running configuration is read as on this session, where
+    /// not the whole of it.
+    pub fn baseline(&self) -> Option<Vec<String>> {
+        self.wire.baseline().map(<[String]>::to_vec)
     }
 
     /// The command as it is sent.
@@ -2507,6 +2578,80 @@ mod tests {
                 vec!["request config-lock remove", "request commit-lock remove"],
                 vec!["request config-lock remove"]
             )
+        );
+    }
+
+    #[test]
+    fn a_fortios_change_is_read_back_by_the_blocks_its_lines_open() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            baseline_reads(
+                Platform::FortiOs,
+                &lines(&[
+                    "config firewall policy",
+                    "edit 5",
+                    "config srcaddr",
+                    "edit \"all\"",
+                    "next",
+                    "end",
+                    "set action accept",
+                    "next",
+                    "end",
+                    "config system interface",
+                    "edit \"port5\"",
+                    "set description \"LAB\"",
+                    "next",
+                    "end",
+                    "config firewall policy",
+                    "edit 6",
+                    "end",
+                ])
+            ),
+            Some(lines(&[
+                "show system global",
+                "show firewall policy",
+                "show system interface",
+            ]))
+        );
+        // Blocks left open at the end are closed by the procedure.
+        assert_eq!(
+            baseline_reads(
+                Platform::FortiOs,
+                &lines(&["config router static", "edit 1", "set gateway 192.0.2.1"])
+            ),
+            Some(lines(&["show system global", "show router static"]))
+        );
+        // Where the blocks are not known, the whole configuration.
+        for l in [
+            &["config vdom", "edit root", "config system interface"][..],
+            &["config global", "config system global", "set timezone 1"],
+            &["set description x"],
+            &["config system interface", "end", "end"],
+            &["config"],
+            &["config system \"odd\""],
+            &[],
+        ] {
+            assert_eq!(baseline_reads(Platform::FortiOs, &lines(l)), None, "{l:?}");
+        }
+        // Other platforms read their running configuration whole.
+        assert_eq!(
+            baseline_reads(
+                Platform::CiscoIos,
+                &lines(&["interface Gi1/0/5", "description x"])
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn blocks_read_one_at_a_time_read_as_the_configuration_does() {
+        let joined = joined_blocks(&[
+            "config system global\r\n    set hostname \"FGT\"\r\nend\r\n".to_string(),
+            "config system interface\n    edit \"port5\"\n    next\nend\n\n".to_string(),
+        ]);
+        assert_eq!(
+            joined,
+            "config system global\n    set hostname \"FGT\"\nend\nconfig system interface\n    edit \"port5\"\n    next\nend\n"
         );
     }
 
