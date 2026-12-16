@@ -257,10 +257,12 @@ commands:
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (`| display xml`); field mapping from documentation
+    evidence: structured output (`| display xml`); element names from Juniper's YANG for get-stp-bridge-information (github.com/Juniper/yang)
   - id: show_spanning_tree_interface
     cmd: show spanning-tree interface
     gate: cap.switching
+    # Each port's designated bridge and port: the far end of a cable with
+    # LLDP off, and across a switch that runs no spanning tree.
     parser: xml
     feeds:
       - interface
@@ -268,7 +270,7 @@ commands:
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (`| display xml`); field mapping from documentation
+    evidence: structured output (`| display xml`); element names from Juniper's YANG for get-stp-interface-information (github.com/Juniper/yang)
   - id: show_ethernet_switching_table
     cmd: show ethernet-switching table
     gate: cap.switching

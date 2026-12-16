@@ -701,3 +701,153 @@ fn an_access_point_is_managed_by_its_controller_with_or_without_a_known_cable() 
     by_crawl.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(built, by_crawl);
 }
+
+/// A switch with one device row and the rows its catalog's replies gave.
+fn switch_of(id: &str, os: &str, name: &str, replies: Vec<(String, Row)>) -> DeviceIn {
+    let mut d = controller(os, "switch", name, replies);
+    d.device_id = id.into();
+    d.host = format!("192.0.2.{}", 10 + id.len());
+    d.prompt = format!("{name}#");
+    d
+}
+
+/// The spanning-tree cables `g` draws, as (node name, port) pairs.
+type Cable = ((String, String), (String, String));
+fn stp_cables(g: &Graph) -> Vec<Cable> {
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    g.links
+        .iter()
+        .filter(|l| l.kind == LinkKind::Stp)
+        .map(|l| {
+            let mut ends = [
+                (name(&l.a.node), l.a.port.clone().unwrap_or_default()),
+                (name(&l.b.node), l.b.port.clone().unwrap_or_default()),
+            ];
+            ends.sort();
+            let [a, b] = ends;
+            (a, b)
+        })
+        .collect()
+}
+
+/// Two Arista switches with LLDP off: the access switch's root port hears
+/// the distribution switch's bridge on its port 128.3, which is Ethernet3
+/// there, so spanning tree draws that cable with both ports. The replies
+/// are `show spanning-tree detail` in JSON in the layout of a published
+/// cEOS-lab capture (see `tables.rs`), with invented addresses: built
+/// from documentation, not met on hardware.
+#[test]
+fn eos_spanning_tree_detail_names_the_far_port_with_lldp_off() {
+    let port = |n: u32, role: &str, dmac: &str, dport: u32| {
+        format!(
+            r#""Ethernet{n}": {{"priority": 128, "linkType": "p2p", "state": "forwarding", "cost": 2000, "role": "{role}", "portNumber": {n}, "isEdgePort": false,
+                "detail": {{"designatedBridgePriority": 4096, "designatedBridgeAddress": "{dmac}", "designatedPortNumber": {dport}, "designatedPortPriority": 128}}, "boundaryType": "none"}}"#
+        )
+    };
+    let reply = |own: &str, ports: &[String]| {
+        format!(
+            r#"{{"spanningTreeInstances": {{"MST0": {{"bridge": {{"priority": 4096, "macAddress": "{own}", "systemIdExtension": 0}}, "protocol": "mstp",
+                "rootBridge": {{"priority": 4096, "macAddress": "02:00:00:00:0d:01", "systemIdExtension": 0}},
+                "interfaces": {{{}}}}}}}}}"#,
+            ports.join(",")
+        )
+    };
+    let dist = reply(
+        "02:00:00:00:0d:01",
+        &[
+            port(3, "designated", "02:00:00:00:0d:01", 3),
+            port(4, "designated", "02:00:00:00:0d:01", 4),
+        ],
+    );
+    let acc = reply(
+        "02:00:00:00:0a:01",
+        &[
+            port(49, "root", "02:00:00:00:0d:01", 3),
+            port(10, "designated", "02:00:00:00:0a:01", 10),
+        ],
+    );
+    let g = build(&[
+        switch_of(
+            "dist",
+            "arista_eos",
+            "DIST",
+            catalog_reply("arista_eos", "show_spanning_tree_detail", &dist),
+        ),
+        switch_of(
+            "acc",
+            "arista_eos",
+            "ACC",
+            catalog_reply("arista_eos", "show_spanning_tree_detail", &acc),
+        ),
+    ]);
+    assert_eq!(
+        stp_cables(&g),
+        vec![(
+            ("ACC".to_string(), "Ethernet49".to_string()),
+            ("DIST".to_string(), "Ethernet3".to_string())
+        )],
+        "{:#?}",
+        g.links
+    );
+}
+
+/// The same with two Junos switches: `show spanning-tree bridge` gives
+/// each bridge's own MAC, `show spanning-tree interface` each port's
+/// number and the designated bridge and port it hears. The replies follow
+/// Juniper's YANG for those RPCs (see `tables.rs`), values invented:
+/// built from documentation, not met on hardware.
+#[test]
+fn junos_spanning_tree_names_the_far_port_with_lldp_off() {
+    let bridge = |own: &str| {
+        format!(
+            "<rpc-reply><stp-bridge><context-id>0</context-id><protocol>RSTP</protocol><cist-bridge-parameters><cist-id>0</cist-id><root-bridge><bridge-priority>4096</bridge-priority><bridge-mac>02:00:00:00:0d:01</bridge-mac></root-bridge><this-bridge><bridge-priority>4096</bridge-priority><bridge-mac>{own}</bridge-mac></this-bridge></cist-bridge-parameters></stp-bridge></rpc-reply>"
+        )
+    };
+    let entry = |name: &str, n: u32, role: &str, dmac: &str, dn: u32| {
+        format!(
+            "<stp-interface-entry><interface-name>{name}</interface-name><port-number>{n}</port-number><designated-port-number>{dn}</designated-port-number><designated-bridge-mac>{dmac}</designated-bridge-mac><port-cost>20000</port-cost><port-state>FWD</port-state><port-role>{role}</port-role><port-priority>128</port-priority><designated-port-priority>128</designated-port-priority><designated-bridge-priority>4096</designated-bridge-priority></stp-interface-entry>"
+        )
+    };
+    let interfaces = |entries: &[String]| {
+        format!(
+            "<rpc-reply><stp-interface-information><stp-instance><instance-id>0</instance-id><stp-interfaces>{}</stp-interfaces></stp-instance></stp-interface-information></rpc-reply>",
+            entries.concat()
+        )
+    };
+    let replies = |own: &str, entries: &[String]| {
+        let mut r = catalog_reply("juniper_junos", "show_spanning_tree_bridge", &bridge(own));
+        r.extend(catalog_reply(
+            "juniper_junos",
+            "show_spanning_tree_interface",
+            &interfaces(entries),
+        ));
+        r
+    };
+    let dist = replies(
+        "02:00:00:00:0d:01",
+        &[
+            entry("ge-0/0/1", 514, "DESG", "02:00:00:00:0d:01", 514),
+            entry("ge-0/0/2", 515, "DESG", "02:00:00:00:0d:01", 515),
+        ],
+    );
+    let acc = replies(
+        "02:00:00:00:0a:01",
+        &[
+            entry("ge-0/0/47.0", 560, "ROOT", "02:00:00:00:0d:01", 514),
+            entry("ge-0/0/5", 518, "DESG", "02:00:00:00:0a:01", 518),
+        ],
+    );
+    let g = build(&[
+        switch_of("dist", "juniper_junos", "DIST", dist),
+        switch_of("acc", "juniper_junos", "ACC", acc),
+    ]);
+    assert_eq!(
+        stp_cables(&g),
+        vec![(
+            ("ACC".to_string(), "ge-0/0/47".to_string()),
+            ("DIST".to_string(), "ge-0/0/1".to_string())
+        )],
+        "{:#?}",
+        g.links
+    );
+}
