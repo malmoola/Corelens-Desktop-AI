@@ -791,11 +791,20 @@ export interface DiagnoseCause {
   supporting: string[];
   rulingOut: string[];
 }
+/** The application's Meraki key, without the key. */
+export interface MerakiAppKey {
+  set: boolean;
+  label: string;
+  /** A project's key just adopted as the application's: said once. */
+  movedFrom: string | null;
+}
+/** The id that asks the backend for the application's Meraki key. */
+export const MERAKI_APP_KEY_ID = 'meraki-application-key';
 export interface DiagnosePlanStep {
   seq: number;
   cause: string;
   device: string;
-  kind: 'change' | 'save';
+  kind: 'change' | 'save' | 'api';
   title: string;
   commands: string[];
   verify: string[];
@@ -807,6 +816,10 @@ export interface DiagnosePlanStep {
   proposalId: string | null;
   /** The API change (Meraki, FMC) this step was proposed as. */
   apiProposalId?: string | null;
+  /** What applies an API step: `meraki`. */
+  target?: string;
+  /** The call an API step would make, for the change path to take. */
+  api?: { method: string; path: string; body: unknown; before: Record<string, string> };
 }
 export interface DiagnoseHopCheck {
   what: string;
@@ -1275,6 +1288,21 @@ export interface DiscoveryProposal {
   maxDevices: number;
   /** Subnets a follow stays inside; empty, only the limits hold it. */
   within: string[];
+  why: string;
+  askedBy: string;
+  createdMs: number;
+}
+
+/** A Meraki live-tool run the AI asked for, waiting for the engineer's approval. */
+export interface MerakiLiveProposal {
+  id: string;
+  projectId: string;
+  serial: string;
+  tool: 'ping' | 'arpTable' | 'macTable' | 'cableTest';
+  /** What it does, in a sentence. */
+  what: string;
+  /** It drops links while it runs (a cable test). */
+  disruptive: boolean;
   why: string;
   askedBy: string;
   createdMs: number;
@@ -3915,6 +3943,18 @@ export const ipc = {
   discoveryDecide(id: string, approve: boolean, runId: string | null, problem: string | null, note: string | null) {
     return invoke<void>('discovery_decide', { id, approve, runId, problem, note });
   },
+  merakiLiveProposals() {
+    if (!isDesktop) return Promise.resolve([] as MerakiLiveProposal[]);
+    return invoke<MerakiLiveProposal[]>('meraki_live_proposals');
+  },
+  merakiLiveDecide(id: string, approve: boolean, note: string | null) {
+    return invoke<void>('meraki_live_decide', { id, approve, note });
+  },
+  async onMerakiLiveProposals(handler: (list: MerakiLiveProposal[]) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://meraki-live-proposals', (e) => handler(e.payload as MerakiLiveProposal[]));
+  },
   async onDiscoveryProposals(handler: (list: DiscoveryProposal[]) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -3927,6 +3967,14 @@ export const ipc = {
   },
 
   // Diagnose network.
+  /** Diagnoses the chosen Meraki networks with a saved Meraki key; progress arrives as Diagnose's events. */
+  diagnoseMerakiStart(credentialId: string, networkIds: string[], depth: 'quick' | 'full', symptom: string | null) {
+    return invoke<string>('diagnose_meraki_start', { credentialId, networkIds, depth, symptom });
+  },
+  /** One Meraki step of a kept diagnosis as a proposal for the change path. */
+  diagnoseMerakiProposal(runId: string, seq: number, credentialId: string) {
+    return invoke<Record<string, unknown>>('diagnose_meraki_proposal', { runId, seq, credentialId });
+  },
   diagnoseStart(a: DiagnoseArgs) {
     return invoke<string>('diagnose_start', {
       scope: a.scope,
@@ -4623,6 +4671,17 @@ export const ipc = {
   // ── Meraki. Read-only, and every call carries the
   // id of a vault credential rather than a key: the key never reaches the
   // page, in either direction.
+  /** The application's Meraki key: set or not and its label, never the key. */
+  merakiAppKey() {
+    return invoke<MerakiAppKey>('meraki_app_key');
+  },
+  /** Seals the key on the clipboard as the application's Meraki key and empties the clipboard. */
+  merakiAppKeySave(label: string | null) {
+    return invoke<void>('meraki_app_key_save', { label });
+  },
+  merakiAppKeyForget() {
+    return invoke<void>('meraki_app_key_forget');
+  },
   merakiOrganizations(credentialId: string) {
     return invoke<MerakiOrganization[]>('meraki_organizations', { credentialId });
   },

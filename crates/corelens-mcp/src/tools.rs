@@ -537,6 +537,111 @@ fn discovery_status() -> Value {
     })
 }
 
+fn meraki_props(extra: Value) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("credential".into(), json!({ "type": "string", "description": "The saved Meraki API key's label; needed only when the project has more than one." }));
+    m.insert("network".into(), json!({ "type": "string", "description": "The Meraki network: its id (L_... or N_...) or its exact name." }));
+    if let Value::Object(e) = extra {
+        m.extend(e);
+    }
+    m
+}
+
+fn meraki_schema(extra: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": meraki_props(extra),
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+fn hours() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": 744, "description": "How far back, in hours; 24 when not given." })
+}
+
+fn meraki_find_client() -> Value {
+    meraki_schema(
+        json!({
+            "mac": { "type": "string", "description": "The client's MAC address." },
+            "ip": { "type": "string", "description": "The client's IP address." },
+            "name": { "type": "string", "description": "The client's name or hostname as the Dashboard describes it." },
+            "days": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Seen in the last this many days; 7 when not given." }
+        }),
+        &["network"],
+    )
+}
+
+fn meraki_client() -> Value {
+    meraki_schema(
+        json!({
+            "client": { "type": "string", "description": "The client id meraki_find_client returned." },
+            "hours": hours()
+        }),
+        &["network", "client"],
+    )
+}
+
+fn meraki_failures() -> Value {
+    meraki_schema(
+        json!({
+            "ssid": { "type": "integer", "minimum": 0, "maximum": 14, "description": "Only this SSID number." },
+            "ap": { "type": "string", "description": "Only this access point (its serial)." },
+            "client": { "type": "string", "description": "Only this client id." },
+            "hours": hours()
+        }),
+        &["network"],
+    )
+}
+
+fn meraki_events() -> Value {
+    meraki_schema(
+        json!({
+            "topic": { "type": "string", "enum": ["8021x", "radius", "dhcp"], "description": "Keep only 802.1X, RADIUS or DHCP events." },
+            "product_type": { "type": "string", "enum": ["appliance", "switch", "wireless", "cellularGateway", "camera", "systemsManager"], "description": "Needed on a network of more than one product." },
+            "event_types": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Exact Dashboard event type names to include." },
+            "client_mac": { "type": "string", "description": "Only this client's events." },
+            "ap": { "type": "string", "description": "Only this device's events (its serial)." }
+        }),
+        &["network"],
+    )
+}
+
+fn meraki_network_only() -> Value {
+    meraki_schema(json!({}), &["network"])
+}
+
+fn meraki_switch_port() -> Value {
+    json!({
+        "type": "object",
+        "properties": meraki_props(json!({
+            "switch": { "type": "string", "description": "The switch's serial." },
+            "port": { "type": "string", "description": "The port as the Dashboard names it, e.g. 12." },
+            "hours": hours()
+        })),
+        "required": ["switch", "port"],
+        "additionalProperties": false
+    })
+}
+
+fn meraki_live() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "credential": { "type": "string", "description": "The saved Meraki API key's label; needed only when the project has more than one." },
+            "tool": { "type": "string", "enum": ["ping", "arpTable", "macTable", "cableTest"] },
+            "serial": { "type": "string", "description": "The device to run it on." },
+            "ping_target": { "type": "string", "description": "ping: the address or name to ping." },
+            "count": { "type": "integer", "minimum": 1, "maximum": 5, "description": "ping: how many packets; 5 when not given." },
+            "mac": { "type": "string", "description": "macTable: only this MAC." },
+            "ports": { "type": "array", "items": { "type": "string" }, "maxItems": 8, "description": "cableTest: the switch ports to test." },
+            "why": { "type": "string", "description": "One sentence the engineer reads before approving." }
+        },
+        "required": ["tool", "serial", "why"],
+        "additionalProperties": false
+    })
+}
+
 /// Every tool, in the order `tools/list` returns them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -869,6 +974,96 @@ pub const TOOLS: &[Tool] = &[
         records: false,
         schema: discovery_status,
     },
+    Tool {
+        name: "meraki_find_client",
+        title: "Find a Meraki client",
+        description: "Looks a client up in a Meraki network by MAC, IP or name: its id (for meraki_client_health), VLAN, SSID or switch port, the AP or switch it was last on, status and last seen. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_find_client,
+    },
+    Tool {
+        name: "meraki_client_health",
+        title: "A Meraki client's health",
+        description: "One client in full: details, where its wireless connections failed (assoc, auth, DHCP, DNS), latency per traffic class and its recent connectivity events. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_client,
+    },
+    Tool {
+        name: "meraki_wireless_failures",
+        title: "Meraki wireless failures",
+        description: "A network's failed wireless connections counted by step (assoc, auth, dhcp, dns), SSID, AP and VLAN, narrowed by SSID, AP or client, with examples. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_failures,
+    },
+    Tool {
+        name: "meraki_events",
+        title: "Meraki event log",
+        description: "A network's event log narrowed by product, event types, client or device, or to 802.1X, RADIUS or DHCP events. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_events,
+    },
+    Tool {
+        name: "meraki_dhcp_settings",
+        title: "Meraki DHCP settings",
+        description: "The appliance's VLANs with DHCP handling, lease time, relay servers, reserved ranges and pool use from the clients seen. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_network_only,
+    },
+    Tool {
+        name: "meraki_ssid_auth",
+        title: "Meraki SSID authentication",
+        description: "Each SSID's authentication mode, encryption, RADIUS servers (host and port; secrets and pre-shared keys are never read), failover, VLAN, band selection and fast roaming, with per-AP channel utilisation and signal. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_network_only,
+    },
+    Tool {
+        name: "meraki_switch_port",
+        title: "A Meraki switch port",
+        description: "One switch port: status, errors and warnings, CRC count, speed, duplex, PoE, VLANs and the clients on it. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_switch_port,
+    },
+    Tool {
+        name: "meraki_uplinks",
+        title: "Meraki uplinks and VPN",
+        description: "A network's appliance uplinks: state, loss and latency over the last minutes, and every VPN peer's reachability. Reads the Meraki Dashboard with the project's saved API key (GET only). Client names, MACs and user names are masked unless the chat runs on a local model.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: meraki_network_only,
+    },
+    Tool {
+        name: "meraki_live_tool",
+        title: "Run a Meraki live tool",
+        description: "Asks the engineer to approve one run of a Dashboard live tool on one device, then waits: ping, arpTable, macTable or cableTest (a cable test drops the tested ports' links while it runs). None changes a configuration. Each run is approved on its own, in Corelens; the call returns the result or the decision.",
+        open_world: true,
+        changes: false,
+        long_running: true,
+        records: false,
+        schema: meraki_live,
+    },
 ];
 
 /// The keys of an arguments object, sorted, for an argument error or the
@@ -1074,7 +1269,17 @@ mod tests {
                 "propose_save_config",
                 "run_diagnostic",
                 // It reaches devices, once the engineer approves the run.
-                "propose_discovery"
+                "propose_discovery",
+                // The Meraki Dashboard, with the project's saved key.
+                "meraki_find_client",
+                "meraki_client_health",
+                "meraki_wireless_failures",
+                "meraki_events",
+                "meraki_dhcp_settings",
+                "meraki_ssid_auth",
+                "meraki_switch_port",
+                "meraki_uplinks",
+                "meraki_live_tool"
             ]
         );
         assert_eq!(
@@ -1090,7 +1295,8 @@ mod tests {
                 "get_change_status",
                 "run_diagnostic",
                 // It waits for the engineer's approval, as the proposals do.
-                "propose_discovery"
+                "propose_discovery",
+                "meraki_live_tool"
             ]
         );
     }
@@ -1157,7 +1363,8 @@ mod tests {
     // +1_236: what_if and intents together, after the descriptions were tightened without losing any safety or refusal wording.
     // +3_900: the two connected-devices tools and the two discovery tools,
     // each refused unless the engineer allowed it in Settings.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900;
+    // +11_000: the nine Meraki Dashboard tools.
+    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000;
 
     #[test]
     fn the_list_stays_within_its_budget() {

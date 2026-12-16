@@ -363,6 +363,16 @@ pub fn markdown(project: &str, r: &Report) -> String {
                 "Saves the running configuration (a separate approval).\n"
             );
         }
+        if let Some(api) = &p.api {
+            let _ = writeln!(
+                s,
+                "Through the {} API:\n\n```text\n{} {}\n{}\n```\n",
+                md_escape(p.target.as_deref().unwrap_or("vendor")),
+                api.method,
+                api.path,
+                serde_json::to_string_pretty(&api.body).unwrap_or_default()
+            );
+        }
         if !p.commands.is_empty() {
             let _ = writeln!(s, "```text");
             for c in &p.commands {

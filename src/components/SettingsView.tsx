@@ -10,6 +10,7 @@ import { AiSettings } from './AiSettings';
 import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
+import { MerakiKeySettings } from './MerakiKeySettings';
 import { LicenceSettings } from './LicenceSettings';
 import { SessionEngineSettings } from './SessionEngineSettings';
 import { SettingsSectionContext, settingsTabId, useSettingsSection } from './settingsSection';
@@ -26,11 +27,11 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, saved logins, host keys and its AI record — are on the
  * rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'engines' | 'support';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'merakikey' | 'ai' | 'audit' | 'engines' | 'support';
 type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'engines', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'merakikey', 'ai', 'audit', 'engines', 'support'];
 /** A project's sections, inside the project. */
 const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
@@ -287,6 +288,10 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
             belongs to a project. */}
         <VaultSettings scope="machine" />
       </Section>
+      {/* The Meraki Dashboard API key, one for every project. */}
+      <Section id="merakikey" className="cv-settings-block" data-region="meraki-app-key">
+        <MerakiKeySettings id="meraki-app-key" />
+      </Section>
       <AiSettings scope="app" />
       {/* The ledger: the application's chain, or a workspace's. */}
       <AuditSettings where="app" />
@@ -478,7 +483,7 @@ export function SettingsView() {
       {/* "make sure it goes to the settings at the top menu with
           options to select the customers and networks". */}
       <Section id="meraki" className="cv-settings-block" data-region="meraki">
-        <MerakiSettings credentials={saved} />
+        <MerakiSettings />
       </Section>
 
       <Section id="credentials" className="cv-settings-block" data-region="project-credentials">

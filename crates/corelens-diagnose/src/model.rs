@@ -260,6 +260,25 @@ pub struct PlanStep {
     /// fix goes through a vendor's API rather than a command line.
     #[serde(default)]
     pub api_proposal_id: Option<String>,
+    /// What applies it when it is not a device's command line: `meraki`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The API call that would apply it, for the change path to take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<ApiCall>,
+}
+
+/// One API call a plan step proposes, filled in from the finding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiCall {
+    pub method: String,
+    pub path: String,
+    pub body: serde_json::Value,
+    /// Each setting the body changes and its value now, where the finding
+    /// says it.
+    #[serde(default)]
+    pub before: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

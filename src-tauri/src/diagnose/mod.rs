@@ -12,6 +12,7 @@
 //! the approval dialog runs, with every rule a proposal has — the device's
 //! name typed for every high-risk device, saving its own approval.
 
+pub mod meraki;
 pub mod pdf;
 #[cfg(test)]
 mod plan_order_tests;
@@ -1503,6 +1504,10 @@ fn step_arguments(report: &Report, seq: u32) -> Option<(FixKind, Value)> {
             FixKind::Change,
             json!({ "target": step.device, "commands": step.commands, "reason": reason, "verify_commands": step.verify }),
         ),
+        FixKind::Api => (
+            FixKind::Api,
+            json!({ "target": step.target, "api": step.api, "reason": reason }),
+        ),
     })
 }
 
@@ -1526,6 +1531,9 @@ pub async fn propose_step(
             .iter_mut()
             .find(|s| s.seq == seq)
             .ok_or("That diagnosis has no such step.")?;
+        if step.kind == FixKind::Api {
+            return Err("That step changes a setting through a vendor's API; it goes to the change path for API settings, not to a device.".into());
+        }
         if step.status == StepStatus::Manual
             || step.commands.is_empty() && step.kind == FixKind::Change
         {
@@ -1549,6 +1557,7 @@ pub async fn propose_step(
     let raw: Raw = match kind {
         FixKind::Save => changes::propose_save_as(host, project_id, &arguments, id.clone()).await,
         FixKind::Change => changes::propose_as(host, project_id, &arguments, id.clone()).await,
+        FixKind::Api => return Err("That step is not proposed to a device.".into()),
     };
     raw.result.map(|_| id)
 }
@@ -1574,7 +1583,8 @@ pub(crate) async fn propose_plan(
     let ready: Vec<&corelens_diagnose::model::PlanStep> = report
         .plan
         .iter()
-        .filter(|s| s.status == StepStatus::Ready)
+        // An API step is the API change path's to propose, not this one's.
+        .filter(|s| s.status == StepStatus::Ready && s.kind != FixKind::Api)
         .collect();
     let report_id = report.id.as_str();
     let (tells, ends): (Vec<watch::Sender<bool>>, Vec<watch::Receiver<bool>>) =
@@ -1596,7 +1606,7 @@ pub(crate) async fn propose_plan(
                         })
                         .map(|(_, rx)| rx.clone())
                         .collect(),
-                    FixKind::Change => Vec::new(),
+                    FixKind::Change | FixKind::Api => Vec::new(),
                 };
                 Box::pin(async move {
                     for mut rx in first {
@@ -1895,6 +1905,8 @@ pub fn preview(
     Ok(lib
         .playbooks
         .iter()
+        // An API playbook asks no device anything.
+        .filter(|pb| pb.api.is_none())
         .map(|pb| {
             let narrowed = only
                 .as_deref()
