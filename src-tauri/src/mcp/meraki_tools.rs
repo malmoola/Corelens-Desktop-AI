@@ -114,7 +114,16 @@ impl Mask {
         }
     }
 
-    fn mac(self, s: &str) -> String {
+    /// A user name, as a tag that is the same for the same name.
+    pub(crate) fn user(self, s: &str) -> String {
+        if self.on && !s.trim().is_empty() {
+            format!("user-{}", tag(s))
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub(crate) fn mac(self, s: &str) -> String {
         if !self.on {
             return s.to_string();
         }

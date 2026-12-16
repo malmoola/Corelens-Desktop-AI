@@ -2544,3 +2544,63 @@ fn an_assistant_cannot_bring_an_advisory_approval() {
         crate::mcp::tools::args("run_diagnostic", &json!({ "scope": "project" })).unwrap();
     assert!(plain.advisory_approval.is_none());
 }
+
+/// A report a person ran from the window keeps ISE's endpoint MAC address
+/// and user name whole for the window. While connected devices are closed
+/// to the AI, what the model is handed of it (`run_diagnostic`,
+/// `get_diagnosis`, and a later run's comparison with it) names neither.
+#[test]
+fn ise_identities_are_masked_for_the_model_while_connected_devices_are_closed_to_it() {
+    let ise = DeviceInput {
+        name: "Lab ISE (ISE)".into(),
+        address: "192.0.2.50".into(),
+        platform: "cisco_ise".into(),
+        outputs: vec![Output {
+            command_id: "auth".into(),
+            command: "ISE authentication status".into(),
+            text: Some("auth\tmac=AA:BB:CC:00:11:22\tuser=fixture.person\tpassed=false\treason=fixture reason\tcategory=dot1x\tauthz_rule=Fixture rule\tauthn_rule=Default\tprofile=\tnetwork_device=sw-1\tat=2026-12-01T00:00:00Z\thint=Fixture hint".into()),
+            error: None,
+            at_ms: 1,
+        }],
+        ..Default::default()
+    };
+    let mut first = judged(std::slice::from_ref(&ise));
+    first.id = "first".into();
+    assert!(
+        first
+            .findings
+            .iter()
+            .any(|f| f.check == "aaa.ise_auth_failed"),
+        "{:?}",
+        first.findings
+    );
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    db::migrate_for_tests(&conn);
+    store::put(&conn, "p1", "operator", &first).unwrap();
+    let seen = |text: &str| {
+        let low = text.to_ascii_lowercase();
+        low.contains("fixture.person") || low.contains("aa:bb:cc:00:11:22")
+    };
+    // The stored report is whole.
+    let (_, kept) = store::get(&conn, "first").unwrap().unwrap();
+    assert!(seen(&serde_json::to_string(&kept).unwrap()));
+    // What the model reads of it is not.
+    let text = for_model(&conn, "Lab", &kept);
+    assert!(!seen(&text), "{text}");
+    assert!(text.contains("aa:bb:cc:xx:xx:xx#"), "{text}");
+    // A later run compared with it does not quote it either.
+    let mut later = judged(&[]);
+    later.diff = Some(corelens_diagnose::model::RunDiff {
+        previous_id: "first".into(),
+        previous_ms: 0,
+        new: Vec::new(),
+        resolved: kept.findings.iter().map(|f| f.says.clone()).collect(),
+        unchanged: 0,
+    });
+    let text = for_model(&conn, "Lab", &later);
+    assert!(text.contains("resolved"), "{text}");
+    assert!(!seen(&text), "{text}");
+    // Opened to the AI, the model reads it as it is.
+    db::set_setting(&conn, crate::connected::AI_TOOLS_KEY, Some("1")).unwrap();
+    assert!(seen(&for_model(&conn, "Lab", &kept)));
+}
