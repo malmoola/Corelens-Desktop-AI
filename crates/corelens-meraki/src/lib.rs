@@ -8,6 +8,10 @@
 //! no other method — not "does not currently send a POST", but no code that
 //! could. That is what makes the promise checkable rather than a claim:
 //! this cannot change a customer's configuration however it is called.
+//! The one exception is [`live`], a separate client that sends a POST to
+//! start a live tool (ping, ARP table, MAC table, cable test) and nothing
+//! else: a test run on the device, never a configuration change, and only
+//! with an approved run in hand.
 //!
 //! **One named family of hosts.** `api.meraki.com`, and the regional shards it
 //! redirects an organisation to — `nNNN.meraki.com`, `api.meraki.ca`,
@@ -30,6 +34,8 @@ pub mod checks;
 pub mod collect;
 pub mod discover;
 pub mod health;
+pub mod live;
+pub mod troubleshoot;
 mod http;
 
 use std::sync::Mutex;
@@ -362,7 +368,7 @@ pub fn is_meraki_host(host: &str) -> bool {
 
 /// A `Location` against the URL that was asked: absolute as it is, or a path
 /// on the same host.
-fn resolve(from: &Url, location: &str) -> Option<Url> {
+pub(crate) fn resolve(from: &Url, location: &str) -> Option<Url> {
     if location.contains("://") {
         return Url::parse(location);
     }

@@ -95,7 +95,7 @@ impl Response {
     }
 }
 
-fn tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
     // Built once: setting up a root store per request is the slow part of a
     // TLS handshake done badly.
     static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
@@ -160,7 +160,7 @@ pub async fn get(url: &Url, headers: &[(&str, &str)], timeout: Duration) -> io::
     parse(&raw)
 }
 
-async fn read_all<S>(stream: &mut S, timeout: Duration) -> io::Result<Vec<u8>>
+pub(crate) async fn read_all<S>(stream: &mut S, timeout: Duration) -> io::Result<Vec<u8>>
 where
     S: tokio::io::AsyncRead + Unpin,
 {
@@ -171,7 +171,7 @@ where
     Ok(out)
 }
 
-fn parse(raw: &[u8]) -> io::Result<Response> {
+pub(crate) fn parse(raw: &[u8]) -> io::Result<Response> {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
