@@ -44,6 +44,7 @@ import { DiscoveryApproval } from './components/DiscoveryApproval';
 import { MerakiLiveApproval } from './components/MerakiLiveApproval';
 import { sayMerakiKeyMoved } from './components/MerakiKeySettings';
 import { DiagnosePanel } from './components/DiagnosePanel';
+import { AdvisoryCheck } from './components/AdvisoryCheck';
 
 import { DESKTOP_APP_URL } from './components/EmptyState';
 import { hearSessions } from './components/sshFeed';
@@ -402,6 +403,7 @@ export default function App() {
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine /></ErrorBoundary>
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
+        <ErrorBoundary what={t('advisories.title')}><AdvisoryCheck /></ErrorBoundary>
       </div>
     </ReactFlowProvider>
   );

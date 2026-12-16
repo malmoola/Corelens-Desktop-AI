@@ -1096,6 +1096,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-advisories"
+version = "2.30.0"
+dependencies = [
+ "corelens-diagnose",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "corelens-catalog"
 version = "2.5.0"
 dependencies = [
@@ -1144,6 +1158,7 @@ dependencies = [
  "arboard",
  "backtrace",
  "base64 0.22.1",
+ "corelens-advisories",
  "corelens-catalog",
  "corelens-collect",
  "corelens-diagnose",

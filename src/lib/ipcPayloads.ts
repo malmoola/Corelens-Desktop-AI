@@ -189,3 +189,8 @@ export const visioDrawing = (d: object) => {
 
 /** `ClientError` in `src-tauri/src/applog.rs`: an error in the page, for the app's log. */
 export const clientError = (e: object) => pickAll(e, ['where', 'kind', 'message', 'stack']);
+
+/** `DeviceIn` in `crates/corelens-advisories/src/lib.rs`: a device for a
+ *  known-advisory check. Only the platform, model and version read from it
+ *  may ever be sent online; the key and label stay on this computer. */
+export const advisoryDevice = (d: object) => pickAll(d, ['key', 'label', 'vendor', 'model', 'software', 'platform', 'version']);

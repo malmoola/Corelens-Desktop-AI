@@ -33,6 +33,7 @@ export function MerakiKeySettings({ id }: { id: string }) {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the key's state from the backend once when the section is shown
     void refresh();
   }, [refresh]);
 

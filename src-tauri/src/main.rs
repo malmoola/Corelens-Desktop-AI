@@ -28,6 +28,7 @@ mod visio;
 mod sim_tests {
     mod phase6;
 }
+mod advisories;
 mod ai;
 mod asbuilt;
 mod baselines;
@@ -629,6 +630,13 @@ fn main() {
             ai::ai_setting_set,
             ai::ai_key_import,
             ai::ai_key_forget,
+            advisories::advisories_settings,
+            advisories::advisories_setting_set,
+            advisories::advisories_key_import,
+            advisories::advisories_key_forget,
+            advisories::advisories_plan,
+            advisories::advisories_decline,
+            advisories::advisories_check,
             ai::ai_models,
             ai::ai_test_connection,
             ai::ai_chat_history,

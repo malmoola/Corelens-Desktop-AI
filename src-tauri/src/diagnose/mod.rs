@@ -182,6 +182,11 @@ pub struct RunArgs {
     /// name: each saved ISE is asked why it was refused.
     #[serde(default)]
     pub client: Option<String>,
+    /// The person's approval to ask the online advisory sources about the
+    /// run's devices. Set only by the window's own command, never read
+    /// from a tool's arguments.
+    #[serde(skip)]
+    pub advisory_approval: Option<String>,
 }
 
 /// The smallest budget a run takes: enough to identify a device and read
@@ -973,6 +978,16 @@ pub async fn run(
         ),
     );
     let store_keys = crate::discovery::load_host_keys(state)?;
+    // The online advisory sources, where the person approved them for this
+    // run: asked while the devices are, and waited for before judging.
+    let advisory_answers = async {
+        match args.advisory_approval.as_deref() {
+            Some(a) => Some(crate::advisories::for_diagnosis(state, a, &names).await),
+            None => None,
+        }
+    };
+    let online_advisories: std::sync::OnceLock<BTreeMap<String, corelens_diagnose::advisories::Online>> =
+        std::sync::OnceLock::new();
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
     let auto = args.auto();
@@ -1051,6 +1066,7 @@ pub async fn run(
                 specialists: focus_on.as_deref(),
                 targeted,
                 budget,
+                online_advisories: online_advisories.get(),
             },
         );
         if !lost.is_empty() && !report.hypotheses.is_empty() {
@@ -1070,7 +1086,17 @@ pub async fn run(
             known: None,
         })
         .collect();
-    let got = asker.ask(&first, depth, per_device(depth), &inputs).await;
+    let (got, answers) = tokio::join!(
+        asker.ask(&first, depth, per_device(depth), &inputs),
+        advisory_answers
+    );
+    match answers {
+        Some(Ok(m)) => {
+            let _ = online_advisories.set(m);
+        }
+        Some(Err(e)) => crate::applog::warn("diagnose", &format!("run {run_id}: online advisories not asked: {e}")),
+        None => {}
+    }
     lost.extend(merge_stage(&mut inputs, got, &BTreeMap::new()));
     // What the FMCs that manage these devices, and ISE about the client
     // named, say: each a device of its own in the run, read once.
@@ -1839,6 +1865,7 @@ pub async fn diagnose_start(
     budget: Option<usize>,
     specialists: Option<Vec<String>>,
     client: Option<String>,
+    advisory_approval: Option<String>,
 ) -> CmdResult<String> {
     let args = RunArgs {
         scope,
@@ -1853,6 +1880,7 @@ pub async fn diagnose_start(
         investigation_id: None,
         specialists,
         client: client.map(|c| c.trim().chars().take(128).collect()).filter(|c: &String| !c.is_empty()),
+        advisory_approval: advisory_approval.filter(|a| !a.trim().is_empty()),
     };
     let state = app.state::<AppState>();
     crate::licence::permit(&state, crate::licence::Action::Diagnose)?;

@@ -7,6 +7,7 @@ import { CredentialOverride } from './CredentialOverride';
 import { FolderSettings } from './FolderSettings';
 import { SharedSettings } from './SharedProjects';
 import { AiSettings } from './AiSettings';
+import { AdvisorySources } from './AdvisorySettings';
 import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
@@ -28,11 +29,11 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, saved logins, host keys and its AI record — are on the
  * rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'merakikey' | 'managers' | 'ai' | 'audit' | 'engines' | 'support';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'merakikey' | 'managers' | 'ai' | 'advisories' | 'audit' | 'engines' | 'support';
 type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'merakikey', 'managers', 'ai', 'audit', 'engines', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'merakikey', 'managers', 'ai', 'advisories', 'audit', 'engines', 'support'];
 /** A project's sections, inside the project. */
 const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
@@ -297,6 +298,11 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
           reads from, for every project. */}
       <ManagerSettings />
       <AiSettings scope="app" />
+      {/* Known advisories: the online sources and this computer's keys
+          for them. */}
+      <Section id="advisories" className="cv-settings-block" data-region="advisories">
+        <AdvisorySources />
+      </Section>
       {/* The ledger: the application's chain, or a workspace's. */}
       <AuditSettings where="app" />
       {/* The switch that lets the Rust session engine be used, which

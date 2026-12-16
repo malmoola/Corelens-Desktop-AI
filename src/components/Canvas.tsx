@@ -42,6 +42,7 @@ import { isDesktop } from '../lib/ipc';
 import { t, type MessageKey } from '../i18n';
 import { COLOUR_BY } from '../lib/tinting';
 import { diagnoseArgs } from '../lib/diagnose';
+import { advisoryDeviceOf, checkAdvisories } from './AdvisoryCheck';
 import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
 import { arrangeWithElk } from './elkArrange';
 import { uid } from '../lib/id';
@@ -731,6 +732,9 @@ export function Canvas() {
           : []),
         ...(node?.type === 'device' && isDesktop
           ? [{ label: t('diagnose.device'), onSelect: () => useStore.getState().requestDiagnose(diagnoseArgs.devices([String((node.data as DeviceNodeData).label)]), true) }]
+          : []),
+        ...(node?.type === 'device' && isDesktop
+          ? [{ label: t('advisories.checkDeviceMenu'), onSelect: () => checkAdvisories([advisoryDeviceOf(node.id, node.data as DeviceNodeData)]) }]
           : []),
         ...(node?.type === 'device' && isDesktop && pairForPath(node.id)
           ? [{ label: t('diagnose.path'), onSelect: () => { const [a, b] = pairForPath(node.id) ?? []; if (a && b) useStore.getState().requestDiagnose(diagnoseArgs.path(a, b), false); } }]
