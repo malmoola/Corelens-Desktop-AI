@@ -82,3 +82,9 @@ export function elkLayoutMessage(r: ElkLayoutOutcome): string {
     t('canvasTools.undoHint'),
   ].join(' ');
 }
+
+export function tidyMessage(r: { moved: number; rows: number; locked: number }): string {
+  if (r.moved === 0) return t('canvasTools.tidyNothing');
+  const out = t('canvasTools.tidied', { devices: t('plural.device', { count: r.moved }), rows: t('plural.row', { count: r.rows }) });
+  return r.locked ? `${out} ${t('canvasTools.tidyLocked', { devices: t('plural.lockedDevice', { count: r.locked }) })}` : out;
+}

@@ -458,6 +458,25 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
 .cv-page-menu .cv-dropdown-menu button.is-on { color: var(--accent); font-weight: 600; }
 .cv-page-menu .cv-check { padding: 0.30769231rem 0.61538462rem; }
 .cv-page-menu .cv-seg { margin: 0.23076923rem 0.61538462rem; }
+/* Arrange by layer as a split button: the icon acts, the narrow chevron
+   beside it opens every layout. The two read as one control. */
+.cv-split { display: inline-flex; align-items: center; }
+.cv-split > .cv-icon-btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.cv-split .cv-split-caret { min-width: 0; width: 1.07692308rem; padding: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.cv-split .cv-split-caret .cv-icon-caret { margin-left: 0; }
+.cv-layout-menu .cv-dropdown-menu, .cv-ports-menu .cv-dropdown-menu { left: 0; right: auto; }
+.cv-ports-menu .cv-dropdown-menu { min-width: 13rem; }
+.cv-ports-menu .cv-help { max-width: 18rem; padding: 0.30769231rem 0.61538462rem; margin: 0; }
+:is(.cv-layout-menu, .cv-ports-menu, .cv-colour-menu) .cv-dropdown-menu button.is-on { color: var(--accent); font-weight: 600; }
+/* In a narrow window the strip has no room for every control with its
+   word, so the words go and the icons stay: the strip is clipped sideways,
+   and a word is the cheapest thing to give up. Each control keeps its name
+   as its tooltip and for screen readers. A media query rather than a
+   container query: a query container is a stacking context, and the
+   strip's menus must hang over the canvas. */
+@media (max-width: 1080px) {
+  .cv-canvas-tools .cv-icon-word { display: none; }
+}
 .cv-page-menu .cv-seg button { width: auto; padding: 0.15384615rem 0.61538462rem; }
 /* Rulers over the pane's edge, and the print margin on the sheet. */
 .cv-rulers { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
@@ -2823,6 +2842,9 @@ img.cv-glyph-art { object-fit: contain; }
 .cv-node-links { font-size: var(--canvas-text-xs); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .cv-canvas.is-close .cv-node-links { display: none; }
 .cv-edge-labels:not(.is-close) .cv-edge-port.is-crowded { visibility: hidden; }
+/* Port labels shown on hover wait, at every zoom, until their link or the
+   device at their end is pointed at or selected. */
+.cv-edge-port.is-on-hover { visibility: hidden; }
 
 /* Typing on the diagram itself. Sized and coloured to match the text it
    replaces, so committing a rename does not make the label jump. */

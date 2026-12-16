@@ -19,9 +19,11 @@ import { CanvasFilterMenu } from './CanvasFilterMenu';
 import { CanvasTypeFilter } from './CanvasTypeFilter';
 import { ChromeIcon, IconButton } from './chromeIcons';
 import { BLUEPRINT_THEME } from '../themes/blueprint-classic';
-import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
+import { arrangeByLayerMessage, layoutMessage, tidyMessage } from './arrangeMessages';
 import { arrangeWithElk } from './elkArrange';
 import { foldableRoles, holdersBelow, holdersOfRole, ROLE_WORD, siteKeys } from '../lib/clusters';
+import { COLOUR_BY } from '../lib/tinting';
+import { PORT_LABEL_MODES } from '../lib/portLabels';
 
 /** The pen's inks. Chosen to read on both grounds. */
 const COLOURS: [string, string][] = [
@@ -49,6 +51,8 @@ export function CanvasToolbar() {
   const elkBusy = useStore((s) => s.elkBusy);
   const pinnedCount = pg.nodes.filter((n) => (n.data as { placedBy?: string }).placedBy === 'hand').length;
   const foldFans = useStore((s) => s.settings.foldFans);
+  const portMode = useStore((s) => s.doc.portLabels ?? 'always');
+  const colourBy = pg.canvas.colourBy ?? 'health';
   // What there is to fold, read when the menu opens rather than on every
   // change: every device's branch is walked to find the fans.
   const [folds, setFolds] = useState<{ sites: string[]; roles: ReturnType<typeof foldableRoles>; holders: Map<string, Set<string>> } | null>(null);
@@ -122,6 +126,8 @@ export function CanvasToolbar() {
 
   const pick = (mode: 'pen' | 'eraser') => setTool(tool?.mode === mode ? null : { mode, color, width });
   const arrangeByLayer = () => useStore.getState().setStatusMessage(arrangeByLayerMessage(useStore.getState().flowLayout()));
+  const layOut = (kind: 'radial' | 'force' | 'orthogonal') => useStore.getState().setStatusMessage(layoutMessage(useStore.getState().autoLayout(kind)));
+  const tidy = () => useStore.getState().setStatusMessage(tidyMessage(useStore.getState().tidyLayout()));
   const arrangeSelected = (how: 'left' | 'centre' | 'right' | 'top' | 'middle' | 'bottom' | 'across' | 'down') => {
     const ids = pg.nodes.filter((n) => n.selected).map((n) => n.id);
     const moved = useStore.getState().arrange(ids, how);
@@ -137,7 +143,37 @@ export function CanvasToolbar() {
         <IconButton icon="fit" label={t('canvasTools.fitView')} region="fit-view" onClick={fit} />
         {/* Beside Fit, because a crawl's first two moves are "arrange it"
             and "show me all of it". */}
-        <IconButton icon="layers" label={t('canvasTools.arrangeLayers')} region="arrange-layers" onClick={arrangeByLayer} className="cv-arrange-layers" />
+        {/* A split button: the icon arranges by layer, the chevron beside it
+            lists every layout. */}
+        <span className="cv-split">
+          <IconButton icon="layers" label={t('canvasTools.arrangeLayers')} region="arrange-layers" onClick={arrangeByLayer} className="cv-arrange-layers" />
+          <details className="cv-dropdown cv-layout-menu">
+            <summary className="cv-icon-btn is-menu cv-split-caret" aria-label={t('canvasTools.layouts')} title={t('canvasTools.layoutsHint')} data-region="layout-menu">
+              <ChromeIcon name="chevron-down" className="cv-icon-caret" />
+            </summary>
+            <div className="cv-dropdown-menu" role="menu">
+              <button type="button" role="menuitem" title={t('canvasTools.layouts.tidyHint')} data-region="layout-tidy" onClick={(e) => { closeMenus(e); tidy(); }}>
+                {t('canvasTools.layouts.tidy')}
+              </button>
+              <button type="button" role="menuitem" title={t('canvasTools.layoutRadialHint')} data-region="layout-radial" onClick={(e) => { closeMenus(e); layOut('radial'); }}>
+                {t('canvasTools.layouts.radial')}
+              </button>
+              <button type="button" role="menuitem" data-region="layout-force" onClick={(e) => { closeMenus(e); layOut('force'); }}>
+                {t('canvasTools.layouts.force')}
+              </button>
+              <button type="button" role="menuitem" data-region="layout-orthogonal" onClick={(e) => { closeMenus(e); layOut('orthogonal'); }}>
+                {t('canvasTools.layouts.orthogonal')}
+              </button>
+              <button type="button" role="menuitem" title={t('canvasTools.arrangeLayersHint')} data-region="layout-layers" onClick={(e) => { closeMenus(e); arrangeByLayer(); }}>
+                {t('canvasTools.arrangeLayers')}
+              </button>
+              <button type="button" role="menuitem" title={t('canvasTools.layoutElkHint')} data-region="layout-elk-menu" disabled={elkBusy}
+                onClick={(e) => { closeMenus(e); void arrangeWithElk(); }}>
+                {t('canvasTools.layoutElk')}
+              </button>
+            </div>
+          </details>
+        </span>
         <IconButton icon="zoom-out" label={t('canvasTools.zoomOut')} shortcut="Ctrl+−" region="zoom-out" onClick={() => void rf.zoomOut()} />
         {/* The zoom as a number, and the presets behind it. */}
         <ZoomMenu fit={fit} closeMenus={closeMenus} />
@@ -229,6 +265,24 @@ export function CanvasToolbar() {
             what this page exports too. */}
         <IconButton icon="legend" label={t('canvasTools.legend')} pressed={!legendHidden} region="legend-toggle"
           onClick={() => useStore.getState().setCanvas({ legendHidden: !legendHidden || undefined })} />
+        {/* When a link's port names show: always, on hover, or not at all.
+            Kept with the project; a view, so not an undo step. */}
+        <details className="cv-dropdown cv-ports-menu">
+          <summary className={`cv-icon-btn is-menu${portMode === 'always' ? '' : ' is-on'}`} aria-label={t('canvasTools.ports')} title={t('canvasTools.portsHint')} data-region="ports-menu">
+            <ChromeIcon name="ports" />
+            <span className="cv-sr">{t('canvasTools.ports')}: {t(`canvasTools.ports.${portMode}`)}</span>
+            <ChromeIcon name="chevron-down" className="cv-icon-caret" />
+          </summary>
+          <div className="cv-dropdown-menu" role="menu">
+            {PORT_LABEL_MODES.map((mode) => (
+              <button key={mode} type="button" role="menuitemradio" aria-checked={portMode === mode} className={portMode === mode ? 'is-on' : ''} data-region={`ports-${mode}`}
+                onClick={(e) => { closeMenus(e); useStore.getState().setPortLabels(mode); }}>
+                {t(`canvasTools.ports.${mode}`)}
+              </button>
+            ))}
+            <p className="cv-help">{t('canvasTools.portsHelp')}</p>
+          </div>
+        </details>
       </div>
       <span className="cv-strip-sep" />
 
@@ -319,6 +373,26 @@ export function CanvasToolbar() {
           <IconButton icon="stop" label={t('canvasTools.elkStopHint')} word={t('canvasTools.elkStop')} region="elk-stop"
             onClick={() => useStore.getState().stopElkLayout()} />
         )}
+        {/* What device colour means: health alone, or a property. */}
+        <details className="cv-dropdown cv-colour-menu">
+          <summary className={`cv-icon-btn is-menu${colourBy === 'health' ? '' : ' is-on'}`} aria-label={t('canvasTools.colour')} title={t('canvasTools.colourHint')} data-region="colour-menu">
+            <ChromeIcon name="colour" />
+            <span className="cv-sr">{t('canvasTools.colour')}: {colourBy === 'health' ? t('canvasTools.colourOff') : t(`colourBy.${colourBy}`)}</span>
+            <ChromeIcon name="chevron-down" className="cv-icon-caret" />
+          </summary>
+          <div className="cv-dropdown-menu" role="menu">
+            <button type="button" role="menuitemradio" aria-checked={colourBy === 'health'} className={colourBy === 'health' ? 'is-on' : ''} title={t('canvasTools.colourOffHint')} data-region="colour-off"
+              onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ colourBy: undefined }); }}>
+              {t('canvasTools.colourOff')}
+            </button>
+            {COLOUR_BY.filter((by) => by !== 'health').map((by) => (
+              <button key={by} type="button" role="menuitemradio" aria-checked={colourBy === by} className={colourBy === by ? 'is-on' : ''} data-region={`colour-${by}`}
+                onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ colourBy: by }); }}>
+                {t(`colourBy.menu.${by}`)}
+              </button>
+            ))}
+          </div>
+        </details>
         <CanvasFilterMenu />
         <IconButton icon="overview" label={t('canvasTools.overview')} pressed={minimap} region="overview-toggle"
           onClick={() => useStore.getState().setSettings({ minimap: !minimap })} />
