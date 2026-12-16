@@ -1,6 +1,8 @@
 //! Cisco FMC REST: an FTD's access policy, read from the FMC that
-//! manages it. **Built from Cisco's FMC REST API documentation, not from a
-//! capture**; unverified until the operator's FMC answers it.
+//! manages it. Built from Cisco's FMC REST API documentation, then run
+//! against an FMC 7.7 (virtual) managing two FTDs, whose answers corrected
+//! it: an interface names its zone by id alone, and a subinterface's
+//! record names its parent and its number apart.
 //!
 //! One login — `POST /api/fmc_platform/v1/auth/generatetoken` with HTTP
 //! Basic, the documented way to get a token, which answers with the token
@@ -10,7 +12,8 @@
 //!   address or its name);
 //! - the policy assignments, to find the access policy on that device;
 //! - that policy (its default action) and its rules, expanded;
-//! - the device's physical interfaces, for the zone each is in;
+//! - the device's physical interfaces and subinterfaces, and the security
+//!   zones, for the zone each is in (an interface names its zone by id);
 //! - the network and port objects and groups the rules name.
 //!
 //! What comes back is rows in the collection's own shapes: each enabled rule
@@ -27,7 +30,7 @@ use serde_json::{json, Value};
 use super::{ApiClient, ApiError, ApiOutcome};
 
 pub fn verified_against_hardware() -> bool {
-    false
+    true
 }
 
 /// A signed-in session: the token and the domain the FMC named.
@@ -250,15 +253,51 @@ pub fn policy_rows(rules: &[Value], default_action: Option<&str>) -> Vec<Value> 
     out
 }
 
+/// An interface's own name. A subinterface's record names its parent
+/// (`GigabitEthernet0/1`) and its number apart (`subIntfId`), as the FMC
+/// 7.7 answers it; its name is both, `GigabitEthernet0/1.46`.
+pub fn interface_name(i: &Value) -> Option<String> {
+    let name = s(i, "name")?;
+    match (s(i, "type").as_deref(), s(i, "subIntfId")) {
+        (Some("SubInterface"), Some(n)) if !name.ends_with(&format!(".{n}")) => {
+            Some(format!("{name}.{n}"))
+        }
+        _ => Some(name),
+    }
+}
+
+/// Puts the zone's name into each interface's `securityZone`. An FMC 7.7
+/// names an interface's zone by its id alone (`{"id", "type"}`), so the
+/// name comes from the zone list (`/object/securityzones`).
+pub fn name_zones(interfaces: &mut [Value], zones: &[Value]) {
+    for i in interfaces.iter_mut() {
+        let Some(id) = i.pointer("/securityZone/id").and_then(Value::as_str) else {
+            continue;
+        };
+        if i.pointer("/securityZone/name").is_some() {
+            continue;
+        }
+        if let Some(name) = zones
+            .iter()
+            .find(|z| z.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|z| s(z, "name"))
+        {
+            i["securityZone"]["name"] = json!(name);
+        }
+    }
+}
+
 /// Each interface in a security zone, as a zone row naming both its
-/// interface name and its `nameif` (the name routes and NAT use).
+/// interface name and its `nameif` (the name routes and NAT use). The
+/// zone's name is read from the interface; [`name_zones`] puts it there
+/// where the FMC gave only its id.
 pub fn zone_rows(interfaces: &[Value]) -> Vec<Value> {
     interfaces
         .iter()
         .filter_map(|i| {
             let zone = i.pointer("/securityZone/name").and_then(Value::as_str)?;
             let mut names: Vec<String> = Vec::new();
-            names.extend(s(i, "name"));
+            names.extend(interface_name(i));
             names.extend(s(i, "ifname"));
             (!names.is_empty()).then(|| json!({"name": zone, "interfaces": names.join(", ")}))
         })
@@ -428,16 +467,30 @@ pub async fn device_policy(
             ..Default::default()
         };
     }
-    let (ifaces, raw) = items(
+    let (mut ifaces, raw) = items(
         client,
         s_,
         &format!("/devices/devicerecords/{device_id}/physicalinterfaces"),
     )
     .await?;
+    // Subinterfaces and the zone list add to what the physical interfaces
+    // say; where either cannot be read, the zones are made without it.
+    let (subs, raw_subs) = items(
+        client,
+        s_,
+        &format!("/devices/devicerecords/{device_id}/subinterfaces"),
+    )
+    .await
+    .unwrap_or_default();
+    ifaces.extend(subs);
+    let (zones, raw_zones) = items(client, s_, "/object/securityzones")
+        .await
+        .unwrap_or_default();
+    name_zones(&mut ifaces, &zones);
     out.zones = ApiOutcome {
         status: "ok".into(),
         rows: zone_rows(&ifaces),
-        raw,
+        raw: [raw, raw_subs, raw_zones].concat(),
         duration_ms: started.elapsed().as_millis() as u64,
         error: None,
     };

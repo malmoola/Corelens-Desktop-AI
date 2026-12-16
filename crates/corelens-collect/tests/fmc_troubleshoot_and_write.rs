@@ -199,11 +199,21 @@ fn reads(req: &Req) -> (u16, String) {
             {"id": "4444dddd-0000-0000-0000-000000000002", "name": "HQ-LAB", "topologyType": "POINT_TO_POINT",
              "routeBased": true, "ikeV1Enabled": false, "ikeV2Enabled": true}
         ])),
-        "/health/tunnelstatuses/4444dddd-0000-0000-0000-000000000001" => json!({"items": [{
-            "peerA": {"device": {"name": "FTD-EDGE-1"}, "ipAddresses": {"v4": ["203.0.113.1"]}},
-            "peerB": {"device": {"name": "BRANCH-1"}, "ipAddresses": {"v4": ["198.51.100.1"]}},
-            "state": "tunnel_down", "message": "IKE negotiation failed", "lastChange": "2099-01-01T10:00:00Z"
-        }]}).to_string(),
+        // The listing filtered by topology. A topology with no tunnels is
+        // answered as an FMC 7.7 answers an empty listing: no `items`.
+        "/health/tunnelstatuses"
+            if q.contains("filter=vpnTopologyId:4444dddd-0000-0000-0000-000000000001") =>
+        {
+            items(json!([{
+                "peerA": {"device": {"name": "FTD-EDGE-1"}, "ipAddresses": {"v4": ["203.0.113.1"]}},
+                "peerB": {"device": {"name": "BRANCH-1"}, "ipAddresses": {"v4": ["198.51.100.1"]}},
+                "state": "tunnel_down", "message": "IKE negotiation failed", "lastChange": 4070944800u64
+            }]))
+        }
+        "/health/tunnelstatuses" => {
+            json!({"links": {}, "paging": {"count": 0, "limit": 0, "offset": 0, "pages": 0}})
+                .to_string()
+        }
         "/assignment/policyassignments" => items(json!([
             {"policy": {"type": "AccessPolicy", "id": POLICY, "name": "EDGE-POLICY"}, "targets": [{"id": DEV1, "type": "Device"}]}
         ])),
@@ -290,11 +300,261 @@ async fn ha_pairs_and_vpn_tunnels_are_read_with_their_state() {
     assert_eq!(vpn[0]["peer_a_ip"], "203.0.113.1");
     assert_eq!(vpn[0]["peer_b_ip"], "198.51.100.1");
     assert_eq!(vpn[0]["state"], "TUNNEL_DOWN");
+    assert_eq!(vpn[0]["last_change"], "4070944800");
     assert_eq!(vpn[0]["message"], "IKE negotiation failed");
     assert_eq!(vpn[0]["ike_v2"], "true");
     // A topology the FMC reports no status for is unknown, not up.
     assert_eq!(vpn[1]["topology"], "HQ-LAB");
     assert_eq!(vpn[1]["state"], "UNKNOWN");
+}
+
+// ------------------------------------------------ an FMC 7.7's own shapes
+
+const ZONE_OUT: &str = "9999aaaa-0000-0000-0000-000000000001";
+const ZONE_IN: &str = "9999aaaa-0000-0000-0000-000000000002";
+const NAT: &str = "5555eeee-0000-0000-0000-000000000002";
+
+/// Answers shaped on what an FMC 7.7 answered, reduced, with invented
+/// names, ids and addresses: an interface names its zone by id alone, a
+/// subinterface's name is its parent's, an alert has no name or
+/// description and its details are HTML, a NAT rule's section is in its
+/// metadata and an interface PAT names no translated object, a listing
+/// longer than a page names the next one, the audit writes `subSystem`,
+/// and the first hit-count read while the FMC is still fetching them is
+/// refused with HTTP 400.
+fn fmc77(busy: Arc<std::sync::atomic::AtomicUsize>) -> Handler {
+    Arc::new(move |req: &Req| {
+        if req.path.starts_with(&format!(
+            "/api/fmc_platform/v1/domain/{DOMAIN}/audit/auditrecords"
+        )) {
+            return (
+                200,
+                items(
+                    json!([{"time": 4070944800u64, "subSystem": "Login", "source": "192.0.2.5",
+                "username": "api-reader", "message": "Login Success"}]),
+                ),
+            );
+        }
+        let Some((p, q)) = under_domain(req) else {
+            return (404, String::new());
+        };
+        let page2 = format!(
+            "https://{}/api/fmc_config/v1/domain/{DOMAIN}/policy/ftdnatpolicies/{NAT}/manualnatrules?offset=1&limit=1&expanded=true",
+            req.headers.get("host").cloned().unwrap_or_default()
+        );
+        let body = match p {
+            "/object/securityzones" => items(json!([
+                {"id": ZONE_OUT, "name": "OUTSIDE", "type": "SecurityZone", "interfaceMode": "ROUTED",
+                 "interfaces": [{"id": "2222bbbb-0000-0000-0000-000000000001", "name": "GigabitEthernet0/0", "type": "PhysicalInterface"}]},
+                {"id": ZONE_IN, "name": "LAB", "type": "SecurityZone", "interfaceMode": "ROUTED",
+                 "interfaces": [{"id": "2222bbbb-0000-0000-0000-000000000003", "name": "GigabitEthernet0/1.46", "type": "SubInterface"}]}
+            ])),
+            p if p == format!("/devices/devicerecords/{DEV1}/physicalinterfaces") => items(json!([
+                {"type": "PhysicalInterface", "id": "2222bbbb-0000-0000-0000-000000000001", "name": "GigabitEthernet0/0",
+                 "ifname": "OUTSIDE", "enabled": true, "MTU": 1500, "mode": "NONE", "managementOnly": false,
+                 "ipv4": {"static": {"address": "203.0.113.2", "netmask": "30"}}, "ipv6": {},
+                 "securityZone": {"id": ZONE_OUT, "type": "SecurityZone"}},
+                {"type": "PhysicalInterface", "id": "2222bbbb-0000-0000-0000-000000000002", "name": "GigabitEthernet0/2",
+                 "enabled": false, "MTU": 1500, "mode": "NONE", "ipv4": {}, "ipv6": {}}
+            ])),
+            p if p == format!("/devices/devicerecords/{DEV1}/subinterfaces") => items(json!([
+                {"type": "SubInterface", "id": "2222bbbb-0000-0000-0000-000000000003", "name": "GigabitEthernet0/1",
+                 "subIntfId": 46, "vlanId": 46, "ifname": "LAB", "enabled": true, "MTU": 1500, "mode": "NONE",
+                 "ipv4": {"static": {"address": "198.51.100.1", "netmask": "29"}}, "ipv6": {},
+                 "securityZone": {"id": ZONE_IN, "type": "SecurityZone"}}
+            ])),
+            p if p == format!("/devices/devicerecords/{DEV1}/etherchannelinterfaces") => {
+                json!({"links": {}, "paging": {"count": 0, "limit": 0, "offset": 0, "pages": 0}}).to_string()
+            }
+            "/health/alerts" => {
+                assert!(q.contains(&format!("filter=deviceUUIDs:{DEV1}")), "{q}");
+                items(json!([
+                    {"type": "Alert", "deviceUUID": DEV1, "moduleID": "INTERFACE", "moduleUUID": "0000aaaa-0000-0000-0000-00000000000a",
+                     "status": "RED", "timestamp": 4070944800u64,
+                     "details": "Interface 'GigabitEthernet0/0' is not receiving any packets<br>1 subinterfaces of 'GigabitEthernet0/1' are not receiving any packets"},
+                    {"type": "Alert", "deviceUUID": DEV1, "moduleID": "FXOS_HEALTH", "moduleUUID": "0000aaaa-0000-0000-0000-00000000000b",
+                     "status": "GREEN", "timestamp": 4070944800u64, "details": "FXOS health check passed."}
+                ]))
+            }
+            "/assignment/policyassignments" => items(json!([
+                {"policy": {"type": "FTDNatPolicy", "id": NAT, "name": "EDGE-NAT"}, "targets": [{"id": DEV1, "type": "Device"}]}
+            ])),
+            p if p == format!("/policy/ftdnatpolicies/{NAT}/manualnatrules") && !q.contains("offset=1") => json!({
+                "items": [{"type": "FTDManualNatRule", "id": "6666ffff-0000-0000-0000-000000000011", "natType": "STATIC", "enabled": false,
+                    "metadata": {"index": 1, "section": "BEFORE_AUTO", "parentType": "FTDNatRule"},
+                    "sourceInterface": {"id": ZONE_IN, "name": "LAB", "type": "SecurityZone"},
+                    "destinationInterface": {"id": ZONE_OUT, "name": "OUTSIDE", "type": "SecurityZone"},
+                    "originalSource": {"id": "7777aaaa-0000-0000-0000-000000000011", "name": "SRV-WEB", "type": "Host"},
+                    "translatedSource": {"id": "7777aaaa-0000-0000-0000-000000000012", "name": "SRV-WEB-PUBLIC", "type": "Host"},
+                    "interfaceInTranslatedSource": false, "interfaceInOriginalDestination": false}],
+                "paging": {"offset": 0, "limit": 1, "count": 2, "pages": 2, "next": [page2]}
+            }).to_string(),
+            p if p == format!("/policy/ftdnatpolicies/{NAT}/manualnatrules") => items(json!([
+                {"type": "FTDManualNatRule", "id": "6666ffff-0000-0000-0000-000000000012", "natType": "DYNAMIC", "enabled": true,
+                 "metadata": {"index": 2, "section": "AFTER_AUTO", "parentType": "FTDNatRule"},
+                 "sourceInterface": {"id": ZONE_IN, "name": "LAB", "type": "SecurityZone"},
+                 "destinationInterface": {"id": ZONE_OUT, "name": "OUTSIDE", "type": "SecurityZone"},
+                 "originalSource": {"id": "7777aaaa-0000-0000-0000-000000000013", "name": "LAB-NET", "type": "Network"},
+                 "interfaceInTranslatedSource": true, "interfaceInOriginalDestination": false, "unidirectional": true}
+            ])),
+            p if p == format!("/policy/ftdnatpolicies/{NAT}/autonatrules") => {
+                json!({"links": {}, "paging": {"count": 0, "limit": 0, "offset": 0, "pages": 0}}).to_string()
+            }
+            p if p == format!("/policy/accesspolicies/{POLICY}/operational/hitcounts")
+                && busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 =>
+            {
+                return (400, json!({"error": {"category": "OTHER", "messages": [{"description": "Hit count operation is already under process."}], "severity": "ERROR"}}).to_string());
+            }
+            p if p == format!("/policy/accesspolicies/{POLICY}/operational/hitcounts") => items(json!([
+                {"type": "HitCount", "hitCount": 0, "firstHitTimeStamp": " ", "lastHitTimeStamp": " ",
+                 "rule": {"id": "6666ffff-0000-0000-0000-000000000001", "name": "web-in", "type": "AccessRule"},
+                 "metadata": {"ruleIndex": 1}},
+                {"type": "HitCount", "hitCount": 0, "firstHitTimeStamp": " ", "lastHitTimeStamp": " ",
+                 "rule": {"id": "5555eeee-0000-0000-0000-0000000000ff", "name": "Default Action", "type": "AccessPolicyDefaultAction"},
+                 "metadata": {"ruleIndex": 3}}
+            ])),
+            _ => return reads(req),
+        };
+        (200, body)
+    })
+}
+
+#[tokio::test]
+async fn an_fmc_7_7_is_read_as_it_answers() {
+    let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (host, log) = start(fmc77(Arc::clone(&busy))).await;
+    let fmc = Fmc::on_prem(
+        &host,
+        "reader",
+        "not-a-real-password",
+        PinPolicy::TrustOnFirstUse,
+    )
+    .await
+    .expect("signed in");
+
+    // Zones by id, subinterfaces by their own name.
+    let ifaces = fmc.interfaces(DEV1).await.expect("interfaces");
+    let by = |name: &str| {
+        ifaces
+            .iter()
+            .find(|i| i["name"] == name)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(by("GigabitEthernet0/0")["zone"], "OUTSIDE");
+    assert_eq!(by("GigabitEthernet0/0")["ip"], "203.0.113.2/30");
+    assert_eq!(by("GigabitEthernet0/2")["zone"], "");
+    assert_eq!(by("GigabitEthernet0/2")["enabled"], "no");
+    let sub = by("GigabitEthernet0/1.46");
+    assert_eq!(
+        (
+            sub["kind"].as_str(),
+            sub["zone"].as_str(),
+            sub["vlan"].as_str()
+        ),
+        (Some("subinterface"), Some("LAB"), Some("46"))
+    );
+    assert_eq!(ifaces.len(), 3, "an empty listing has no items: {ifaces:?}");
+
+    // An alert is named by its module and described by its details, as text.
+    let alerts = fmc.alerts(Some(DEV1)).await.expect("alerts");
+    assert_eq!(alerts[0]["name"], "INTERFACE");
+    assert_eq!(alerts[0]["status"], "RED");
+    assert_eq!(
+        alerts[0]["description"],
+        "Interface 'GigabitEthernet0/0' is not receiving any packets; 1 subinterfaces of 'GigabitEthernet0/1' are not receiving any packets"
+    );
+    assert_eq!(alerts[1]["description"], "FXOS health check passed.");
+
+    // Both pages of NAT rules; the section from the metadata; an interface PAT.
+    let (_, policy, nat) = fmc
+        .nat(DEV1, &Objects::default(), None)
+        .await
+        .expect("nat")
+        .expect("a NAT policy");
+    assert_eq!(policy, "EDGE-NAT");
+    assert_eq!(nat.len(), 2, "{nat:?}");
+    assert_eq!(
+        (
+            nat[0]["section"].as_str(),
+            nat[0]["enabled"].as_str(),
+            nat[0]["trans_src"].as_str()
+        ),
+        (Some("BEFORE_AUTO"), Some("no"), Some("SRV-WEB-PUBLIC"))
+    );
+    assert_eq!(
+        (
+            nat[1]["section"].as_str(),
+            nat[1]["trans_src"].as_str(),
+            nat[1]["src_if"].as_str()
+        ),
+        (Some("AFTER_AUTO"), Some("interface"), Some("LAB"))
+    );
+
+    // The audit's subsystem.
+    let audit = fmc.audit(5).await.expect("audit");
+    assert_eq!(
+        (audit[0]["subsystem"].as_str(), audit[0]["user"].as_str()),
+        (Some("Login"), Some("api-reader"))
+    );
+
+    // A hit-count read refused while the FMC fetches is made again; a rule
+    // never hit has no last hit.
+    let assigned = fmc77_with_access_policy(Arc::clone(&busy)).await;
+    let (_, _, rules) = assigned
+        .access_rules(DEV1, &Objects::default(), None)
+        .await
+        .expect("rules")
+        .expect("a policy");
+    assert_eq!(
+        (rules[0]["hits"].as_str(), rules[0]["last_hit"].as_str()),
+        (Some("0"), Some(""))
+    );
+    assert_eq!(
+        busy.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "refused once, read again once"
+    );
+
+    // Every request after the token request was a GET.
+    let asked = requests(&log);
+    assert!(asked[1..].iter().all(|r| r.method == "GET"), "{asked:?}");
+}
+
+/// The FMC of [`fmc77`] where the access policy is assigned (the shared
+/// reads' assignment), for the hit counts.
+async fn fmc77_with_access_policy(busy: Arc<std::sync::atomic::AtomicUsize>) -> Fmc {
+    let inner = fmc77(busy);
+    let handler: Handler = Arc::new(move |req: &Req| match under_domain(req) {
+        Some(("/assignment/policyassignments", _)) => reads(req),
+        _ => inner(req),
+    });
+    let (host, _log) = start(handler).await;
+    Fmc::on_prem(
+        &host,
+        "reader",
+        "not-a-real-password",
+        PinPolicy::TrustOnFirstUse,
+    )
+    .await
+    .expect("signed in")
+}
+
+#[test]
+fn an_fmc_health_message_reads_as_text() {
+    use corelens_collect::api::fmc_troubleshoot::plain_text;
+    assert_eq!(
+        plain_text("2 System feeds failed:<p><ul><li>* DNS Feed &quot;<b>Feed-A</b>&quot; failed</li><li>* URL Feed failed</li></ul>"),
+        "2 System feeds failed:; * DNS Feed \"Feed-A\" failed; * URL Feed failed"
+    );
+    assert_eq!(
+        plain_text("lina exited 1 time(s).<BR>"),
+        "lina exited 1 time(s)."
+    );
+    assert_eq!(
+        plain_text("no tags &amp; one entity"),
+        "no tags & one entity"
+    );
 }
 
 #[tokio::test]

@@ -17,9 +17,14 @@
 //!   accepts the new one.
 //!
 //! After sign-in every request is a GET. **Built from Cisco's FMC and
-//! Security Cloud Control API documentation, not from a capture**;
-//! unverified until an FMC answers it. A field the documentation does not
-//! promise is read where it is present and left blank where it is not.
+//! Security Cloud Control API documentation.** Devices, alerts, interfaces,
+//! what waits to deploy, access rules with hit counts, NAT, static routes
+//! and the audit log have since been read from an FMC 7.7 (virtual) and
+//! corrected to what it answered; HA pairs and tunnel states were empty
+//! there (no pair, no topology), and the cloud-delivered FMC has not
+//! answered at all, so those stay as documented. A field the documentation
+//! does not promise is read where it is present and left blank where it
+//! is not.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -83,6 +88,11 @@ pub struct Fmc {
     pub manager: Manager,
     pin: Option<Arc<CertPin>>,
 }
+
+/// How often, and how far apart, a hit-count read the FMC is still busy
+/// with is made again.
+const HIT_COUNT_TRIES: u32 = 4;
+const HIT_COUNT_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// An identifier from the FMC, checked before it goes into a path.
 pub fn id_ok(id: &str) -> bool {
@@ -151,6 +161,41 @@ fn object_name(v: &Value, key: &str) -> String {
     at(v, &format!("/{key}/value"))
 }
 
+/// An FMC health message as plain text: its line breaks and list items
+/// (`<br>`, `<li>`, `<p>`) become "; ", other tags go, and the few
+/// entities it uses are read.
+pub fn plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        };
+        let tag = rest[open + 1..open + close]
+            .trim_start_matches('/')
+            .trim()
+            .to_ascii_lowercase();
+        if ["br", "br/", "li", "p"].contains(&tag.as_str()) && !out.trim_end().is_empty() {
+            let trimmed = out.trim_end().trim_end_matches(';').trim_end().len();
+            out.truncate(trimmed);
+            out.push_str("; ");
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    let out = out
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    out.trim().trim_end_matches(';').trim().to_string()
+}
+
 fn proto_word(p: &str) -> String {
     match p.trim().to_ascii_uppercase().as_str() {
         "6" | "TCP" => "tcp".into(),
@@ -171,6 +216,12 @@ impl Fmc {
     ) -> Result<Fmc, ApiError> {
         let client = ApiClient::new(host, pin, 60)?;
         let session = super::fmc::login(&client, username, password).await?;
+        Fmc::from_session(&client, session)
+    }
+
+    /// An on-premises FMC already signed in to through `client`, so one
+    /// token serves these reads and a change through [`super::fmc_write`].
+    pub fn from_session(client: &ApiClient, session: super::fmc::Session) -> Result<Fmc, ApiError> {
         if !id_ok(&session.domain) {
             return Err(ApiError::Auth(
                 "the FMC named a domain that is not an identifier".into(),
@@ -178,7 +229,7 @@ impl Fmc {
         }
         Ok(Fmc {
             http: client.client.clone(),
-            host: host.to_string(),
+            host: client.host.clone(),
             base: "",
             header: ("X-auth-access-token", session.token),
             domain: session.domain,
@@ -321,6 +372,8 @@ impl Fmc {
                     "model": s(d, "model"),
                     "version": s(d, "sw_version"),
                     "health": s(d, "healthStatus"),
+                    "health_message": s(d, "healthMessage"),
+                    "connected": s(d, "isConnected"),
                     "deploy": s(d, "deploymentStatus"),
                     "mode": s(d, "ftdMode"),
                 })
@@ -339,13 +392,18 @@ impl Fmc {
         Ok(items
             .iter()
             .map(|a| {
+                // An FMC 7.7 alert has no name or description: the module
+                // names it and `details` says what it found, in HTML.
+                let module = s(a, "moduleID");
+                let details = plain_text(&s(a, "details"));
+                let or = |v: String, other: &str| if v.is_empty() { other.to_string() } else { v };
                 json!({
                     "device_id": s(a, "deviceUUID"),
-                    "module": s(a, "moduleID"),
+                    "module": module,
                     "status": s(a, "status").to_ascii_uppercase(),
-                    "name": s(a, "name"),
-                    "description": s(a, "description"),
-                    "details": s(a, "details"),
+                    "name": or(s(a, "name"), &module),
+                    "description": or(s(a, "description"), &details),
+                    "details": details,
                     "at": s(a, "timestamp"),
                 })
             })
@@ -360,14 +418,17 @@ impl Fmc {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
+        // An interface names its zone by id; the zones say their names.
+        let zones = self.list("/object/securityzones", "").await?;
         for (kind, path) in [
             ("physical", "physicalinterfaces"),
             ("subinterface", "subinterfaces"),
             ("etherchannel", "etherchannelinterfaces"),
         ] {
-            let items = self
+            let mut items = self
                 .list(&format!("/devices/devicerecords/{device_id}/{path}"), "")
                 .await?;
+            super::fmc::name_zones(&mut items, &zones);
             for i in &items {
                 let ip = {
                     let a = at(i, "/ipv4/static/address");
@@ -392,7 +453,7 @@ impl Fmc {
                 out.push(json!({
                     "kind": kind,
                     "id": s(i, "id"),
-                    "name": s(i, "name"),
+                    "name": super::fmc::interface_name(i).unwrap_or_default(),
                     "ifname": s(i, "ifname"),
                     "enabled": i.get("enabled").and_then(Value::as_bool).map(|b| if b { "yes" } else { "no" }).unwrap_or(""),
                     "zone": at(i, "/securityZone/name"),
@@ -528,25 +589,24 @@ impl Fmc {
             )
             .await?;
         // Hit counts on this device. An FMC too old for them still has its rules read.
-        let hits: HashMap<String, (String, String)> = match self
-            .list(
-                &format!("/policy/accesspolicies/{policy_id}/operational/hitcounts"),
-                &format!("filter=deviceId:{device_id}"),
-            )
-            .await
-        {
-            Ok(items) => items
-                .iter()
-                .map(|h| {
-                    (
-                        at(h, "/rule/id"),
-                        (s(h, "hitCount"), s(h, "lastHitTimeStamp")),
-                    )
-                })
-                .collect(),
-            Err(ApiError::Auth(e)) => return Err(ApiError::Auth(e)),
-            Err(_) => HashMap::new(),
-        };
+        let hits: HashMap<String, (String, String)> =
+            match self.hit_counts(&policy_id, device_id).await {
+                Ok(items) => items
+                    .iter()
+                    .map(|h| {
+                        (
+                            at(h, "/rule/id"),
+                            // A rule never hit has `" "` for its last hit.
+                            (
+                                s(h, "hitCount"),
+                                s(h, "lastHitTimeStamp").trim().to_string(),
+                            ),
+                        )
+                    })
+                    .collect(),
+                Err(ApiError::Auth(e)) => return Err(ApiError::Auth(e)),
+                Err(_) => HashMap::new(),
+            };
         let mut out = Vec::new();
         for (i, r) in rules.iter().enumerate() {
             let id = s(r, "id");
@@ -589,6 +649,28 @@ impl Fmc {
         Ok(Some((policy_id, policy, out)))
     }
 
+    /// The access policy's hit counts on one device. The FMC fetches them
+    /// from the device on the first request and answers any other request
+    /// in the meantime with HTTP 400 "Hit count operation is already under
+    /// process"; that read is made again, a few times, a few seconds apart.
+    /// Nothing else is.
+    async fn hit_counts(&self, policy_id: &str, device_id: &str) -> Result<Vec<Value>, ApiError> {
+        let path = format!("/policy/accesspolicies/{policy_id}/operational/hitcounts");
+        let query = format!("filter=deviceId:{device_id}");
+        let mut tries = 0;
+        loop {
+            match self.list(&path, &query).await {
+                Err(ApiError::Status(400, said))
+                    if said.contains("already under process") && tries < HIT_COUNT_TRIES =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(HIT_COUNT_PAUSE).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
     /// The device's NAT rules: the auto NAT rules (network object NAT) and
     /// the manual (twice) NAT rules of its NAT policy.
     pub async fn nat(
@@ -606,6 +688,16 @@ impl Fmc {
                 .list(&format!("/policy/ftdnatpolicies/{policy_id}/{sub}"), "")
                 .await?;
             for r in &rules {
+                // The rule translates to (or for) the interface's own address
+                // rather than an object: shown as `interface`, and matched as nothing.
+                let iface_flag = |k: &str| r.get(k).and_then(Value::as_bool) == Some(true);
+                let shown = |name: &str, flag: &str| {
+                    if name.is_empty() && iface_flag(flag) {
+                        "interface".to_string()
+                    } else {
+                        name.to_string()
+                    }
+                };
                 let (os, od, ts, td) = if kind == "auto" {
                     (
                         object_name(r, "originalNetwork"),
@@ -647,20 +739,25 @@ impl Fmc {
                         .to_string()
                     })
                     .unwrap_or_default();
+                // An FMC 7.7 puts the section in the metadata (BEFORE_AUTO, AFTER_AUTO).
+                let section = match s(r, "section") {
+                    top if top.is_empty() => at(r, "/metadata/section"),
+                    top => top,
+                };
                 out.push(json!({
                     "policy_id": policy_id,
                     "policy": policy,
                     "rule_id": s(r, "id"),
                     "kind": kind,
                     "sub": sub,
-                    "section": s(r, "section"),
+                    "section": section,
                     "nat_type": s(r, "natType"),
                     "enabled": if r.get("enabled").and_then(Value::as_bool).unwrap_or(true) { "yes" } else { "no" },
                     "src_if": object_name(r, "sourceInterface"),
                     "dst_if": object_name(r, "destinationInterface"),
                     "orig_src": os,
-                    "orig_dst": od,
-                    "trans_src": ts,
+                    "orig_dst": shown(&od, "interfaceInOriginalDestination"),
+                    "trans_src": shown(&ts, "interfaceInTranslatedSource"),
                     "trans_dst": td,
                     "orig_port": object_name(r, if kind == "auto" { "originalPort" } else { "originalDestinationPort" }),
                     "trans_port": object_name(r, if kind == "auto" { "translatedPort" } else { "translatedDestinationPort" }),
@@ -741,14 +838,17 @@ impl Fmc {
                 "ike_v2": s(t, "ikeV2Enabled"),
             });
             let statuses: Vec<Value> = if id_ok(&id) {
+                // The listing filtered by topology: every tunnel of it. (A GET
+                // of `/health/tunnelstatuses/{id}` with an id the FMC 7.7 does
+                // not know answers a body that is not JSON.)
                 match self
-                    .get(&self.config(&format!("/health/tunnelstatuses/{id}")))
+                    .list(
+                        "/health/tunnelstatuses",
+                        &format!("filter=vpnTopologyId:{id}"),
+                    )
                     .await
                 {
-                    Ok(body) => match body.get("items").and_then(Value::as_array) {
-                        Some(list) => list.clone(),
-                        None => vec![body],
-                    },
+                    Ok(list) => list,
                     Err(ApiError::Auth(e)) => return Err(ApiError::Auth(e)),
                     Err(_) => Vec::new(),
                 }
@@ -817,10 +917,15 @@ impl Fmc {
             .map(|l| {
                 l.iter()
                     .map(|a| {
+                        // An FMC 7.7 writes `subSystem`.
+                        let subsystem = match s(a, "subSystem") {
+                            v if v.is_empty() => s(a, "subsystem"),
+                            v => v,
+                        };
                         json!({
                             "time": s(a, "time"),
                             "user": s(a, "username"),
-                            "subsystem": s(a, "subsystem"),
+                            "subsystem": subsystem,
                             "message": s(a, "message"),
                             "source": s(a, "source"),
                         })
