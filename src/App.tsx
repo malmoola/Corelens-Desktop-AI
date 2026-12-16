@@ -38,6 +38,7 @@ import { AiChat } from './components/AiChat';
 import { AskDialog } from './components/AskDialog';
 import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
+import { ApiChangeApproval } from './components/ApiChangeApproval';
 import { InvestigationApproval } from './components/Investigations';
 import { DiscoveryApproval } from './components/DiscoveryApproval';
 import { DiagnosePanel } from './components/DiagnosePanel';
@@ -385,6 +386,7 @@ export default function App() {
             whichever screen is open. */}
         <ErrorBoundary what="The AI chat"><AiChat /></ErrorBoundary>
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
+        <ErrorBoundary what="The API change approval"><ApiChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>

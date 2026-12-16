@@ -805,6 +805,8 @@ export interface DiagnosePlanStep {
   status: 'ready' | 'proposed' | 'manual';
   note: string;
   proposalId: string | null;
+  /** The API change (Meraki, FMC) this step was proposed as. */
+  apiProposalId?: string | null;
 }
 export interface DiagnoseHopCheck {
   what: string;
@@ -991,6 +993,69 @@ export interface DiagnoseProgress {
   command: string;
   summary: string[];
   error: string;
+}
+
+/** Which vendor API an API change goes through. */
+export type ApiTarget = 'meraki' | 'fmc' | 'cdfmc';
+export type ApiMethod = 'PUT' | 'POST' | 'DELETE';
+export interface ApiStep {
+  method: ApiMethod;
+  path: string;
+  body?: unknown;
+  /** The GET that reads the object first; its answer is what a rollback puts back. */
+  read?: string | null;
+  what: string;
+}
+export interface ApiSetting { name: string; before: string; after: string }
+export interface ApiExpect { path: string; pointer: string; value: unknown }
+export interface ApiDeployDevice { id: string; name: string }
+export interface ApiTouches { organization?: string | null; network?: string | null; device?: string | null; object?: string | null; name: string }
+export interface ApiProposal {
+  target: ApiTarget;
+  host?: string | null;
+  credentialId: string;
+  touches: ApiTouches;
+  title: string;
+  why: string;
+  evidence: string[];
+  settings: ApiSetting[];
+  steps: ApiStep[];
+  expect: ApiExpect[];
+  risk: string;
+  blastRadius: string;
+  deployTo: ApiDeployDevice[];
+  manualSteps: string[];
+  undoSteps: string[];
+}
+export type ApiChangeStatus = 'pending' | 'denied' | 'running' | 'verified' | 'failed' | 'rollbackFailed' | 'rolledBack' | 'interrupted';
+export interface ApiExchange { atMs: number; phase: string; method: string; path: string; ok: boolean; said: string }
+export interface ApiSnapshot { step: number; path: string; body: unknown }
+export interface ApiVerified { path: string; pointer: string; expected: unknown; found: unknown; ok: boolean }
+export interface ApiDeployment { task: string | null; status: string; ok: boolean; said: string }
+/** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
+export interface ApiChange {
+  id: string;
+  projectId: string | null;
+  source: string;
+  proposer: string;
+  createdMs: number;
+  proposal: ApiProposal;
+  touchesSecret: boolean;
+  status: ApiChangeStatus;
+  decidedMs: number | null;
+  decidedBy: string;
+  note: string;
+  downloads: { atMs: number; format: string }[];
+  before: ApiSnapshot[];
+  beforeTouchesSecret: boolean;
+  after: ApiSnapshot[];
+  created: [number, string][];
+  applied: number;
+  exchanges: ApiExchange[];
+  deployment: ApiDeployment | null;
+  verification: ApiVerified[];
+  rollbackDeployment: ApiDeployment | null;
+  updatedMs: number;
 }
 
 export interface Change {
@@ -3792,6 +3857,29 @@ export const ipc = {
   },
   changeExport(format: 'md' | 'csv', id: string | null = null) {
     return invoke<string>('change_export', { format, id });
+  },
+  // API changes (Meraki Dashboard, FMC): proposed by a tool or a fix plan,
+  // approved, downloaded or denied only here.
+  async apiChangeList(limit = 200): Promise<ApiChange[]> {
+    if (!isDesktop) return [];
+    return invoke<ApiChange[]>('api_change_list', { limit });
+  },
+  /** Approve with the name typed, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
+  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null) {
+    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note });
+  },
+  /** Puts back the state read before a change that went through, with the name typed. */
+  apiChangeRollback(id: string, typed: string) {
+    return invoke<ApiChange>('api_change_rollback', { id, typed });
+  },
+  /** A proposal (API or command line) as a document to carry out by hand. Sends nothing; the ledger records the download. */
+  async proposalDownload(id: string, format: 'md' | 'pdf'): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('proposal_download', { id, format }));
+  },
+  async onApiChange(handler: (c: ApiChange) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://api-change', (e) => handler(e.payload as ApiChange));
   },
   async onChange(handler: (c: Change) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
