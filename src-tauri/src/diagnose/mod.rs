@@ -295,6 +295,9 @@ pub(crate) struct Target {
 /// devices (by name), and for a path the hops.
 pub(crate) struct Resolved {
     pub(crate) targets: Vec<Target>,
+    /// The Meraki branch: devices the Dashboard manages, read through its
+    /// API ([`meraki::device_inputs`]) rather than over SSH.
+    pub(crate) meraki: Vec<project::Device>,
     links: Vec<TopoLink>,
     path: Option<(PathPlan, PathValues)>,
     pub(crate) note: String,
@@ -588,6 +591,11 @@ pub(crate) fn resolve(
     };
     let mut targets = Vec::new();
     let mut skipped = Vec::new();
+    // The Meraki branch: no address or login is needed for these.
+    let (meraki, chosen): (Vec<&project::Device>, Vec<&project::Device>) = chosen
+        .into_iter()
+        .partition(|d| crate::meraki_scope::looks_meraki(d));
+    let meraki: Vec<project::Device> = meraki.into_iter().cloned().collect();
     for d in chosen {
         match pick(d) {
             Some(t) => targets.push(t),
@@ -602,17 +610,18 @@ pub(crate) fn resolve(
         .trim()
         .to_string();
     }
-    if targets.is_empty() {
+    if targets.is_empty() && meraki.is_empty() {
         return Err(
             "None of those devices has an address in the project, so there is nothing to ask."
                 .into(),
         );
     }
-    if targets.len() > MAX_DEVICES {
-        return Err(format!("That is {} devices; one run asks at most {MAX_DEVICES}. Diagnose a site or a selection at a time.", targets.len()));
+    if targets.len() + meraki.len() > MAX_DEVICES {
+        return Err(format!("That is {} devices; one run asks at most {MAX_DEVICES}. Diagnose a site or a selection at a time.", targets.len() + meraki.len()));
     }
     Ok(Resolved {
         targets,
+        meraki,
         links,
         path,
         note,
@@ -914,11 +923,11 @@ impl Asker<'_, '_> {
                 reach::Way::WirelessController { name } => tried.push(format!(
                     "its wireless controller {name}: its access points are checked on the controller itself; diagnose {name}"
                 )),
-                // The Meraki Dashboard is read by the Meraki diagnosis
-                // (`meraki::diagnose_meraki_start`), with the project's
-                // Meraki key and scope: a device it manages is handed there.
+                // A Meraki device never gets here: `resolve` puts it in
+                // `Resolved.meraki`, which `meraki::device_inputs` reads
+                // through the Dashboard API.
                 reach::Way::Meraki => tried.push(format!(
-                    "the Meraki Dashboard: {label} is read there; diagnose its Meraki network from the Meraki tab"
+                    "the Meraki Dashboard: {label} is read through the Dashboard API, not as a device with an address"
                 )),
             }
         }
@@ -1379,6 +1388,19 @@ pub async fn run(
         }
     } else {
         through_fmc(&mut inputs, &BTreeMap::new());
+    }
+    // The Meraki branch: the Dashboard's devices, through its API.
+    if !*cancel.borrow() && !resolved.meraki.is_empty() {
+        let tell = |device: &str, state: &str| {
+            progress(&Progress {
+                kind: "device".into(),
+                device: device.into(),
+                state: state.into(),
+                ..base.clone()
+            })
+        };
+        inputs
+            .extend(meraki::device_inputs(state, project_id, &resolved.meraki, depth, &tell).await);
     }
     cancelled = *cancel.borrow();
     let mut report = judge(&inputs, depth, false, cancelled, &lost);

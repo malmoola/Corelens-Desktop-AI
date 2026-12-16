@@ -36,10 +36,9 @@ pub enum Way {
     /// The Cisco wireless controller (9800 or AireOS) of this lightweight
     /// access point, a device of the project.
     WirelessController { name: String },
-    /// A device the Meraki Dashboard manages. Read through the Meraki
-    /// diagnosis (the `meraki` playbook over the Dashboard API), which
-    /// takes the project's Meraki key and scope: Diagnose hands such a
-    /// device there rather than trying a login.
+    /// A device the Meraki Dashboard manages: it has no login. Diagnose
+    /// reads it through the Dashboard API (`resolve` puts it in
+    /// `Resolved.meraki`, read by `meraki::device_inputs`), never over SSH.
     Meraki,
     /// SNMP, with this saved credential of the project.
     Snmp { credential: String },
@@ -137,20 +136,11 @@ fn lower(d: &Device, keys: &[&str]) -> String {
         .join(" ")
 }
 
-/// A Meraki model: `MR46`, `MS120-8`, `MX68`, `MG21`, `MV12`, `MT10`, `Z3`.
-fn meraki_model(model: &str) -> bool {
-    let m = model.trim().to_ascii_uppercase();
-    let rest = ["MR", "MS", "MX", "MG", "MV", "MT", "Z"]
-        .iter()
-        .find_map(|p| m.strip_prefix(p));
-    rest.is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_digit()))
-}
-
 pub fn kind_of(d: &Device) -> Kind {
     let what = lower(d, &["vendor", "model", "osVersion", "deviceType"]);
     let via = lower(d, &["discoveredVia", "managedBy"]);
     let model = d.field("model").to_ascii_lowercase();
-    if what.contains("meraki") || via.contains("meraki") || meraki_model(d.field("model")) {
+    if crate::meraki_scope::looks_meraki(d) || via.contains("meraki") {
         return Kind::Meraki;
     }
     if what.contains("fortiap") || model.starts_with("fap") {
@@ -252,6 +242,10 @@ impl Logins {
 pub fn of(logins: &Logins, all: &[Device], d: &Device) -> Reach {
     let mut r = Reach::default();
     let label = d.label();
+    if kind_of(d) == Kind::Meraki {
+        r.ways.push(Way::Meraki);
+        return r;
+    }
     match logins.login(d) {
         Some(w) => r.ways.push(w),
         None => {
@@ -307,7 +301,7 @@ pub fn of(logins: &Logins, all: &[Device], d: &Device) -> Reach {
                 );
             }
         },
-        Kind::Meraki => r.ways.push(Way::Meraki),
+        Kind::Meraki => {}
         Kind::Other => {}
     }
     match logins.snmp() {

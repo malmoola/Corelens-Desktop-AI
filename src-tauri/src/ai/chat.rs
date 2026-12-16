@@ -42,6 +42,10 @@ reads the device through the manager that owns it (the FMC for an FTD, the Forti
 FortiSwitches) or over SNMP with the project's SNMP credential: get_device says how a device is reached, \
 run_diagnostic uses that way by itself, and run_show_command needs a login. Never ask the engineer to log in, paste \
 output or give a login; where a device cannot be read at all, say what to set up as the diagnosis names it.\n\
+- A Meraki device (MR, MS, MX, CW9, a Q2xx- serial) has no login: Corelens reads it through the Dashboard API. \
+run_diagnostic diagnoses it that way; to look closer, call the meraki_* tools yourself with target set to its name or \
+serial, without asking for the network. If its organisation is not allowed for the project, say so: the engineer \
+allows it in the Corelens window.\n\
 - Propose only fixes tied to a root cause you have stated. A diagnosis's own plan steps are already pending in \
 Corelens for the engineer to approve; point to them, do not propose them again.\n\
 - Use the syntax of the platform you found: IOS is not NX-OS, AOS-CX or Junos. Before proposing configuration, read \

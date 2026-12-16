@@ -220,11 +220,26 @@ fn credential(state: &crate::AppState, project: &str, args: &Value) -> Result<St
             .iter()
             .find(|c| c.0 == asked || c.1.eq_ignore_ascii_case(&asked))
             .map(|c| c.0.clone())
-            .ok_or_else(|| format!("No saved Meraki API key is called {asked:?}. Saved Meraki keys: {}.", if keys.is_empty() { "none".into() } else { labels() })),
+            .ok_or_else(|| {
+                format!(
+                    "No saved Meraki API key is called {asked:?}. Saved Meraki keys: {}.",
+                    if keys.is_empty() {
+                        "none".into()
+                    } else {
+                        labels()
+                    }
+                )
+            }),
         None => match keys.as_slice() {
-            [] => Err("No Meraki API key is set. The engineer sets one in Corelens's Settings (the application's), under Meraki; never ask for the key in the chat.".into()),
+            [] => Err(format!(
+                "{} Never ask for the key in the chat.",
+                crate::meraki::NO_KEY
+            )),
             [one] => Ok(one.0.clone()),
-            _ => Err(format!("This project has more than one Meraki API key; name one in credential: {}.", labels())),
+            _ => Err(format!(
+                "This project has more than one Meraki API key; name one in credential: {}.",
+                labels()
+            )),
         },
     }
 }
@@ -243,11 +258,23 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
     }
     let state = host.state;
     let mask = Mask::for_host(host);
-    // The project's Meraki scope first: without one, no key is opened.
-    let scope = match crate::meraki_scope::required(state, project) {
+    // The organisations chosen for the project; with none, only the
+    // lookup of where a named device of the project is can be made.
+    let scope = match crate::meraki_scope::current(state, project) {
         Ok(s) => s,
         Err(e) => return raw(Err(e)),
     };
+    // A device of the project named: its serial, before any key is opened.
+    let named = match text(args, "target") {
+        Some(d) => match crate::meraki_scope::project_device(state, project, &d) {
+            Ok(found) => Some(found),
+            Err(e) => return raw(Err(e)),
+        },
+        None => None,
+    };
+    if scope.is_empty() && named.is_none() {
+        return raw(Err(crate::meraki_scope::NO_SCOPE.to_string()));
+    }
     let id = match credential(state, project, args) {
         Ok(id) => id,
         Err(e) => return raw(Err(e)),
@@ -257,6 +284,44 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
         Err(e) => return raw(Err(e)),
     };
     let mut gate = Gate::new(scope, &client);
+    let mut args = args.clone();
+    let mut device_net: Option<Network> = None;
+    if let Some((label, serial)) = &named {
+        match crate::meraki_scope::place_device(state, project, &mut gate, label, serial).await {
+            Ok(placed) => {
+                // The device stands in for the filter each tool takes.
+                let model = device_model(state, project, serial);
+                let kind = corelens_meraki::api::Device {
+                    serial: serial.clone(),
+                    name: None,
+                    model,
+                    mac: None,
+                    lan_ip: None,
+                    network_id: None,
+                    firmware: None,
+                    tags: Vec::new(),
+                    notes: None,
+                }
+                .kind();
+                if tool == "meraki_switch_port" && text(&args, "switch").is_none() {
+                    args["switch"] = json!(serial);
+                }
+                if kind == DeviceKind::Wireless
+                    && matches!(tool, "meraki_wireless_failures" | "meraki_events")
+                    && text(&args, "ap").is_none()
+                {
+                    args["ap"] = json!(serial);
+                }
+                device_net = Some(placed.network);
+            }
+            Err(e) => {
+                let mut r = raw(Err(e));
+                r.command = tool.to_string();
+                return r;
+            }
+        }
+    }
+    let args = &args;
     let result = if tool == "meraki_switch_port" {
         match gate
             .serial(&text(args, "switch").unwrap_or_default(), None)
@@ -266,10 +331,14 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
             Ok(()) => switch_port(&client, args, mask).await,
         }
     } else {
-        let checked = match gate
-            .network(&text(args, "network").unwrap_or_default())
-            .await
-        {
+        let checked = match device_net {
+            Some(net) if text(args, "network").is_none() => Ok(net),
+            _ => {
+                gate.network(&text(args, "network").unwrap_or_default())
+                    .await
+            }
+        };
+        let checked = match checked {
             Ok(net) => match text(args, "ap") {
                 // An access point named as a filter must be one of the
                 // network's own.
@@ -295,6 +364,17 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
     let mut r = raw(result);
     r.command = tool.to_string();
     r
+}
+
+/// The model the project records for a device of that serial.
+fn device_model(state: &crate::AppState, project: &str, serial: &str) -> Option<String> {
+    let conn = state.db.lock().ok()?;
+    let package = crate::db::load_project(&conn, project).ok()??;
+    super::project::devices(&package.document)
+        .into_iter()
+        .find(|d| crate::meraki_scope::serial_of(d).as_deref() == Some(serial))
+        .map(|d| d.field("model").to_string())
+        .filter(|m| !m.is_empty())
 }
 
 fn head(net: &Network) -> String {
@@ -778,10 +858,16 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
             "why is missing: one sentence the engineer reads before approving.".into(),
         ));
     };
-    let scope = match crate::meraki_scope::required(state, project) {
+    let scope = match crate::meraki_scope::current(state, project) {
         Ok(s) => s,
         Err(e) => return raw(Err(e)),
     };
+    // A device of the project is placed first: when its organisation has
+    // not been chosen for the project, that is what is said.
+    let named = crate::meraki_scope::project_device(state, project, &serial).ok();
+    if scope.is_empty() && named.is_none() {
+        return raw(Err(crate::meraki_scope::NO_SCOPE.to_string()));
+    }
     let cred = match credential(state, project, args) {
         Ok(c) => c,
         Err(e) => return raw(Err(e)),
@@ -793,7 +879,14 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
         Ok(c) => c,
         Err(e) => return raw(Err(e)),
     };
-    if let Err(e) = Gate::new(scope, &reader).serial(&serial, None).await {
+    let mut gate = Gate::new(scope, &reader);
+    if let Some((label, s)) = &named {
+        if let Err(e) = crate::meraki_scope::place_device(state, project, &mut gate, label, s).await
+        {
+            return raw(Err(e));
+        }
+    }
+    if let Err(e) = gate.serial(&serial, None).await {
         return raw(Err(e));
     }
     let asked_by = match &host.source {
