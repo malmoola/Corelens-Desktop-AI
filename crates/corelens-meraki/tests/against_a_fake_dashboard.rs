@@ -40,10 +40,9 @@ async fn dashboard(answers: impl FnOnce(&str) -> Vec<String>) -> (String, Asked)
             let read = socket.read(&mut buf).await.unwrap_or(0);
             let request = String::from_utf8_lossy(&buf[..read]).to_string();
             let first = request.lines().next().unwrap_or("").to_string();
-            let keyed = request.lines().any(|l| {
-                l.to_ascii_lowercase()
-                    .starts_with("authorization: bearer ")
-            });
+            let keyed = request
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("authorization: bearer "));
             seen.lock().expect("asked").push(if keyed {
                 format!("{first} +key")
             } else {
