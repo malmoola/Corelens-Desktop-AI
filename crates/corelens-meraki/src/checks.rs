@@ -2803,8 +2803,9 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.code == Code::FirmwareUpdateAvailable));
-        // The beta does not count.
-        assert_eq!(behind.details[0].rows[0][2], "1");
+        // The column names the newest stable version offered, not a count,
+        // and the beta does not count as newer.
+        assert_eq!(behind.details[0].rows[0][2], "MS 16.4");
     }
 
     #[test]
@@ -3034,7 +3035,7 @@ mod tests {
         let dark = e
             .details
             .iter()
-            .find(|d| d.label == "PoE ports drawing nothing")
+            .find(|d| d.label == "PoE-enabled ports with a client and no PoE draw")
             .expect("the table");
         assert_eq!(
             dark.rows.len(),
@@ -3043,6 +3044,12 @@ mod tests {
             dark.rows
         );
         assert_eq!(dark.rows[0][1], "1");
+        // A device with its own power supply draws nothing too, so the port
+        // is worth a look and never an action, even under the strictest bar.
+        let strict = find(&run(&c, &profile("regulated")), "sw-ports")
+            .eval
+            .clone();
+        assert_eq!(strict.status, Status::Advisory, "{}", strict.summary);
     }
 
     #[test]

@@ -244,6 +244,22 @@ pub async fn deploy(
     devices: &[String],
     wait: Duration,
 ) -> Result<Deployed, ApiError> {
+    deploy_polling(client, auth, approved, devices, wait, POLL).await
+}
+
+/// How often a deployment's task is read.
+const POLL: Duration = Duration::from_secs(10);
+
+/// [`deploy`], reading the task every `every` (a test's server answers at
+/// once, so it need not wait ten seconds a read).
+pub async fn deploy_polling(
+    client: &ApiClient,
+    auth: &Auth,
+    approved: &Approved,
+    devices: &[String],
+    wait: Duration,
+    every: Duration,
+) -> Result<Deployed, ApiError> {
     let listed = read(client, auth, "/deployment/deployabledevices?expanded=true").await?;
     let items = listed
         .get("items")
@@ -315,7 +331,7 @@ pub async fn deploy(
     let until = Instant::now() + wait;
     let mut last = String::from("requested");
     loop {
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::time::sleep(every).await;
         // A read that fails is tried again at the next interval: it changes
         // nothing.
         if let Ok(v) = read(client, auth, &format!("/job/taskstatuses/{task}")).await {

@@ -372,6 +372,11 @@ fn sample(key: &str, schema: &Value) -> Value {
             other => panic!("{key}: an array of {other:?} needs a sample here"),
         },
         Some("boolean") => json!(false),
+        Some("number") => schema.get("minimum").cloned().unwrap_or(json!(1.0)),
+        // Any JSON at all: an API change's body, the value a read-back must
+        // hold.
+        None if key == "body" => json!({ "enabled": true }),
+        None if key == "value" => json!(true),
         other => panic!("{key}: a property of type {other:?} needs a sample here"),
     }
 }

@@ -319,17 +319,33 @@ fn every_reader_reads_reaches_nothing_and_is_offered_as_it_should_be() {
         "a tool appended to the list is held by these tests too"
     );
     // After the readers come the connected-devices and discovery tools,
-    // each refused until the engineer allows it in Settings.
+    // each refused until the engineer allows it in Settings, then the
+    // Meraki Dashboard tools and the FMC and ISE tools, each answered by
+    // its own module.
+    let mut after: Vec<&str> = vec![
+        "list_connected_devices",
+        "export_connected_devices",
+        "propose_discovery",
+        "get_discovery_status",
+    ];
+    after.extend(crate::mcp::meraki_tools::TOOLS);
+    after.extend(crate::managers::TOOLS);
     assert_eq!(
         &names[names.iter().position(|n| *n == "intents").unwrap() + 1..],
-        [
-            "list_connected_devices",
-            "export_connected_devices",
-            "propose_discovery",
-            "get_discovery_status"
-        ],
+        after.as_slice(),
         "a tool appended to the list is held by a test too"
     );
+    // The Meraki, FMC and ISE tools reach the network the engineer saved a
+    // login for, and change nothing: the one that runs a live tool waits for
+    // the engineer's approval in the window.
+    for name in crate::mcp::meraki_tools::TOOLS
+        .iter()
+        .chain(crate::managers::TOOLS)
+    {
+        let t = mcp_tools::find(name).unwrap();
+        assert!(t.open_world && !t.changes && !t.records, "{name}");
+        assert!(!READERS.contains(name), "{name}");
+    }
     for name in READERS {
         let t = mcp_tools::find(name).unwrap();
         assert!(!t.changes && !t.open_world && !t.long_running, "{name}");

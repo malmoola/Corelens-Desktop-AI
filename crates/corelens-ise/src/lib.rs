@@ -694,3 +694,167 @@ pub fn hint(reason: &str, authorization_rule: &str, mac: &str) -> (&'static str,
     }
     ("other", "Look the reason up under Operations > RADIUS > Live Logs for this endpoint; its resolution text names the setting to change.".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An AuthStatus answer shaped on the MnT API documentation's example,
+    /// with invented names, a documentation MAC and documentation addresses.
+    const AUTH_STATUS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<authStatusOutputList xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <authStatusList key="00:00:5E:00:53:01">
+    <authStatusElements>
+      <passed xsi:type="xs:boolean">false</passed>
+      <failed_count>1</failed_count>
+      <user_name>00-00-5E-00-53-01</user_name>
+      <nas_ip_address>192.0.2.2</nas_ip_address>
+      <failure_reason>15039 Rejected per authorization profile</failure_reason>
+      <calling_station_id>00:00:5E:00:53:01</calling_station_id>
+      <nas_port>50101</nas_port>
+      <identity_group>Endpoint Identity Groups:Unknown</identity_group>
+      <network_device_name>SW-ACCESS-1</network_device_name>
+      <acs_server>ise-node-1</acs_server>
+      <authentication_method>Lookup</authentication_method>
+      <authentication_protocol>Lookup</authentication_protocol>
+      <selected_azn_profiles>DenyAccess</selected_azn_profiles>
+      <other_attributes>ConfigVersionId=12:!:AuthenticationPolicyMatchedRule=MAB:!:AuthorizationPolicyMatchedRule=Default</other_attributes>
+      <acs_timestamp>2099-01-01T10:00:00.000+00:00</acs_timestamp>
+    </authStatusElements>
+    <authStatusElements>
+      <passed xsi:type="xs:boolean">true</passed>
+      <user_name>00-00-5E-00-53-01</user_name>
+      <calling_station_id>00:00:5E:00:53:01</calling_station_id>
+      <azn_exp_pol_matched_rule>Corp-Printers</azn_exp_pol_matched_rule>
+      <identity_policy_matched_rule>MAB</identity_policy_matched_rule>
+      <selected_azn_profiles>PermitAccess</selected_azn_profiles>
+      <acs_timestamp>2099-01-01T09:00:00.000+00:00</acs_timestamp>
+    </authStatusElements>
+  </authStatusList>
+</authStatusOutputList>"#;
+
+    #[test]
+    fn an_auth_status_answer_becomes_records_with_a_category_and_a_hint() {
+        let records: Vec<AuthRecord> = records_of(AUTH_STATUS, "authStatusElements")
+            .into_iter()
+            .map(AuthRecord::from_fields)
+            .collect();
+        assert_eq!(records.len(), 2);
+        let refused = &records[0];
+        assert!(!refused.passed);
+        assert_eq!(refused.mac, "00:00:5E:00:53:01");
+        assert_eq!(refused.nas_ip, "192.0.2.2");
+        assert_eq!(refused.network_device, "SW-ACCESS-1");
+        assert_eq!(
+            refused.failure_reason,
+            "15039 Rejected per authorization profile"
+        );
+        // The rules come from `other_attributes` where the fields are absent.
+        assert_eq!(refused.authorization_rule, "Default");
+        assert_eq!(refused.authentication_rule, "MAB");
+        assert_eq!(refused.profile, "DenyAccess");
+        assert_eq!(refused.category, "policy_rule");
+        assert!(refused.hint.contains("\"Default\""), "{}", refused.hint);
+
+        let accepted = &records[1];
+        assert!(accepted.passed);
+        assert_eq!(accepted.authorization_rule, "Corp-Printers");
+        assert_eq!(accepted.authentication_rule, "MAB");
+        // A pass needs no hint.
+        assert!(accepted.category.is_empty() && accepted.hint.is_empty());
+    }
+
+    #[test]
+    fn the_failure_reasons_list_is_read_with_its_codes() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<failureReasonList>
+  <failureReason id="15039">
+    <code>15039</code>
+    <cause>Selected Authorization Profile is DenyAccess</cause>
+    <resolution>Check the authorization policy rules.</resolution>
+  </failureReason>
+  <failureReason id="22056">
+    <code>22056</code>
+    <cause>Subject not found in the applicable identity store(s).</cause>
+    <resolution>Check the identity store.</resolution>
+  </failureReason>
+</failureReasonList>"#;
+        let reasons = records_of(xml, "failureReason");
+        assert_eq!(reasons.len(), 2);
+        assert_eq!(reasons[0].get("id").map(String::as_str), Some("15039"));
+        assert_eq!(reasons[1].get("code").map(String::as_str), Some("22056"));
+        assert_eq!(
+            reasons[1].get("cause").map(String::as_str),
+            Some("Subject not found in the applicable identity store(s).")
+        );
+        // Not XML: nothing, rather than a panic.
+        assert!(records_of("<unclosed", "failureReason").is_empty());
+    }
+
+    #[test]
+    fn each_kind_of_failure_names_its_category() {
+        let mac = "00:00:5E:00:53:01";
+        for (reason, category) in [
+            ("22056 Subject not found in the applicable identity store(s)", "unknown_endpoint"),
+            ("12514 EAP-TLS failed SSL/TLS handshake because of an unknown CA", "certificate"),
+            ("15039 Rejected per authorization profile", "policy_rule"),
+            ("24408 User authentication against Active Directory failed since user has entered the wrong password", "credentials"),
+            ("11007 Could not locate Network Device or AAA Client", "unknown_device"),
+            ("5440 Endpoint abandoned EAP session and started new", "supplicant"),
+            ("12345 Something else entirely", "other"),
+        ] {
+            let (c, h) = hint(reason, "Corp-Wired", mac);
+            assert_eq!(c, category, "{reason}");
+            assert!(!h.is_empty(), "{reason}");
+        }
+        assert!(hint("22056 Subject not found", "", mac).1.contains(mac));
+    }
+
+    #[test]
+    fn a_mac_and_a_user_go_into_a_path_only_in_a_safe_form() {
+        assert_eq!(
+            mac_colons("0000.5e00.5301").as_deref(),
+            Some("00:00:5E:00:53:01")
+        );
+        assert_eq!(
+            mac_colons("00-00-5E-00-53-01").as_deref(),
+            Some("00:00:5E:00:53:01")
+        );
+        assert_eq!(
+            mac_colons("00005e005301").as_deref(),
+            Some("00:00:5E:00:53:01")
+        );
+        assert_eq!(mac_colons("00:00:5E:00:53"), None);
+        assert_eq!(mac_colons("00:00:5E:00:53:0G"), None);
+        assert_eq!(mac_colons("../../admin"), None);
+        assert_eq!(user_segment("CORP\\jdoe").as_deref(), Some("CORP%5Cjdoe"));
+        assert_eq!(user_segment("j doe").as_deref(), Some("j%20doe"));
+        for bad in ["", "a/b", "a?b", "a#b", "a\nb"] {
+            assert_eq!(user_segment(bad), None, "{bad:?}");
+        }
+        assert!(Ise::new("ise.example.net/admin", None, "u", "p", Pin::FirstUse).is_err());
+        assert!(Ise::new("ise.example.net@evil", None, "u", "p", Pin::FirstUse).is_err());
+        let ise = Ise::new("ise.example.net", Some(9060), "u", "p", Pin::FirstUse).unwrap();
+        assert_eq!(ise.authority(), "ise.example.net:9060");
+    }
+
+    /// The crate can send a GET and nothing else: the one request it makes
+    /// is [`Ise::get`], and no other method appears anywhere in its code.
+    #[test]
+    fn no_method_but_get_is_ever_sent() {
+        let source = include_str!("lib.rs");
+        let code = &source[..source.find("#[cfg(test)]").expect("the tests")];
+        for method in [
+            ".post(",
+            ".put(",
+            ".patch(",
+            ".delete(",
+            ".head(",
+            ".request(",
+            "Method::",
+        ] {
+            assert!(!code.contains(method), "{method} in the client");
+        }
+        assert_eq!(code.matches(".get(&url)").count(), 1, "one request, a GET");
+    }
+}

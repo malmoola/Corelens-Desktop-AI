@@ -31,6 +31,8 @@
 pub mod document;
 pub mod model;
 pub mod store;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -200,7 +202,7 @@ pub fn propose_api(
     let c = ApiChange {
         id: format!(
             "{ID_PREFIX}{}",
-            uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
         ),
         project_id: Some(project_id.to_string()),
         source: source.kind().to_string(),
@@ -898,7 +900,6 @@ async fn apply(
 ) {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
-    let secrets = crate::mcp::vault_secrets(&state);
     let fail = |c: &mut ApiChange, status: ApiStatus, note: String| {
         c.status = status;
         c.note = note;
@@ -921,6 +922,30 @@ async fn apply(
         );
         keep(&state, app, &mut c);
         return;
+    };
+
+    let keep_here = |c: &mut ApiChange| keep(&state, app, c);
+    carry_out(&state, hub.inner(), &session, &ok, c, &steps, &keep_here).await;
+}
+
+/// An approved change once signed in: the state before read and kept, the
+/// steps sent in order and each once, the deployment on an FMC, the
+/// read-back, and on a refusal or a mismatch the state before put back.
+/// `keep` is told the record each time it changes. Returns the record as
+/// it ended.
+async fn carry_out(
+    state: &AppState,
+    hub: &ApiHub,
+    session: &Session,
+    ok: &Approval,
+    mut c: ApiChange,
+    steps: &[ApiStep],
+    keep: &(dyn Fn(&mut ApiChange) + Sync),
+) -> ApiChange {
+    let secrets = crate::mcp::vault_secrets(state);
+    let fail = |c: &mut ApiChange, status: ApiStatus, note: String| {
+        c.status = status;
+        c.note = note;
     };
 
     // The state before, read and kept: what a rollback puts back.
@@ -962,9 +987,9 @@ async fn apply(
                         "Nothing was sent: the state before could not be read at {path} ({e})."
                     ),
                 );
-                note_outcome(&state, &c, "api_change_failed");
-                keep(&state, app, &mut c);
-                return;
+                note_outcome(state, &c, "api_change_failed");
+                keep(&mut c);
+                return c;
             }
         }
     }
@@ -972,7 +997,7 @@ async fn apply(
         m.insert(c.id.clone(), before.clone());
     }
     if let Err(e) = ledger::note(
-        &state,
+        state,
         &secrets,
         c.project_id.as_deref(),
         "api_change_push_started",
@@ -984,16 +1009,16 @@ async fn apply(
             ApiStatus::Failed,
             format!("Nothing was sent: the start could not be recorded ({e})."),
         );
-        keep(&state, app, &mut c);
-        return;
+        keep(&mut c);
+        return c;
     }
-    keep(&state, app, &mut c);
+    keep(&mut c);
 
     // The steps, in order, each once.
     let mut refused: Option<String> = None;
     for (i, st) in steps.iter().enumerate() {
         let answer = session
-            .send(&ok, st.method, &st.path, st.body.as_ref())
+            .send(ok, st.method, &st.path, st.body.as_ref())
             .await;
         let shown = gate_line(&st.path, &secrets);
         match answer {
@@ -1020,7 +1045,7 @@ async fn apply(
                 break;
             }
         }
-        keep(&state, app, &mut c);
+        keep(&mut c);
     }
 
     let mut why = refused;
@@ -1028,7 +1053,7 @@ async fn apply(
     // The deployment, on an FMC.
     if why.is_none() && c.proposal.target.deploys() {
         let ids: Vec<String> = c.proposal.deploy_to.iter().map(|d| d.id.clone()).collect();
-        match session.deploy(&ok, &ids).await {
+        match session.deploy(ok, &ids).await {
             Ok(d) => {
                 exchange(
                     &mut c,
@@ -1055,13 +1080,13 @@ async fn apply(
                 why = Some(format!("the deployment could not be requested: {e}"));
             }
         }
-        keep(&state, app, &mut c);
+        keep(&mut c);
     }
 
     // The read-back.
     if why.is_none() {
         let mut read: HashMap<String, Result<Value, String>> = HashMap::new();
-        for e in expectations(&c, &steps, &secrets) {
+        for e in expectations(&c, steps, &secrets) {
             if !read.contains_key(&e.path) {
                 let got = session.read(&e.path).await;
                 if let Ok(v) = &got {
@@ -1111,7 +1136,7 @@ async fn apply(
             } else {
                 "Made and read back as expected.".into()
             };
-            note_outcome(&state, &c, "api_change_verified");
+            note_outcome(state, &c, "api_change_verified");
         }
         Some(why) if c.applied == 0 => {
             fail(
@@ -1119,18 +1144,19 @@ async fn apply(
                 ApiStatus::Failed,
                 format!("Nothing was changed: {why}."),
             );
-            note_outcome(&state, &c, "api_change_failed");
+            note_outcome(state, &c, "api_change_failed");
         }
         Some(why) => {
             let upto = c.applied;
-            match put_back(&state, &session, &ok, &mut c, &steps, &before, upto).await {
+            match put_back(state, session, ok, &mut c, steps, &before, upto).await {
                 Ok(()) => fail(&mut c, ApiStatus::Failed, format!("{why}; the state read before was put back.")),
                 Err(e) => fail(&mut c, ApiStatus::RollbackFailed, format!("{why}; putting the state back did not complete: {e}. Undo the rest by hand, as the change's document says.")),
             }
-            note_outcome(&state, &c, "api_change_failed");
+            note_outcome(state, &c, "api_change_failed");
         }
     }
-    keep(&state, app, &mut c);
+    keep(&mut c);
+    c
 }
 
 /// Proposes one step of a diagnosis's fix plan as an API change, and marks

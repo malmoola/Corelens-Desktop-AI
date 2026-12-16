@@ -1978,7 +1978,7 @@ pub fn preview(
         .playbooks
         .iter()
         // An API playbook asks no device anything.
-        .filter(|pb| pb.api.is_none())
+        .filter(|pb| !pb.reads_over_api())
         .map(|pb| {
             let narrowed = only
                 .as_deref()

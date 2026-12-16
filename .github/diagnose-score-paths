@@ -14,7 +14,7 @@ src-tauri/
 resources/
 # The engine, the simulator, the collector and its readers, the parsers'
 # catalog crate, discovery, the topology and path builders, the tools'
-# bridge, the probe.
+# bridge, the probe, and the Meraki Dashboard reader its API playbook uses.
 crates/corelens-diagnose/
 crates/corelens-sim/
 crates/corelens-collect/
@@ -24,6 +24,7 @@ crates/corelens-topology/
 crates/corelens-path/
 crates/corelens-mcp/
 crates/corelens-probe/
+crates/corelens-meraki/
 # The Phase-1 parser bridge.
 sidecar/
 # Dependency versions and the toolchain.

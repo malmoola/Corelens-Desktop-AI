@@ -453,3 +453,38 @@ impl LiveClient {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A POST goes only to the start of one of the four tools, and a GET
+    /// only to one run's result.
+    #[test]
+    fn only_the_four_live_tool_paths_are_allowed() {
+        for tool in ["ping", "arpTable", "macTable", "cableTest"] {
+            let start = format!("/api/v1/devices/Q2XX-FAKE-0001/liveTools/{tool}");
+            assert!(LiveClient::path_allowed(&start, true), "{start}");
+            assert!(!LiveClient::path_allowed(&start, false), "a GET of {start}");
+            let result = format!("{start}/900");
+            assert!(LiveClient::path_allowed(&result, false), "{result}");
+            assert!(
+                !LiveClient::path_allowed(&result, true),
+                "a POST to {result}"
+            );
+        }
+        for path in [
+            "/api/v1/devices/Q2XX-FAKE-0001/liveTools/reboot",
+            "/api/v1/devices/Q2XX-FAKE-0001/liveTools/blinkLeds",
+            "/api/v1/devices/Q2XX-FAKE-0001/reboot",
+            "/api/v1/networks/N_1/liveTools/ping",
+            "/api/v1/devices/../liveTools/ping",
+            "/api/v1/devices/Q2XX-FAKE-0001/liveTools/ping/900/extra",
+            "/api/v1/devices/Q2XX-FAKE-0001/switch/ports/3",
+            "/api/v1/organizations/1/networks",
+        ] {
+            assert!(!LiveClient::path_allowed(path, true), "POST {path}");
+            assert!(!LiveClient::path_allowed(path, false), "GET {path}");
+        }
+    }
+}

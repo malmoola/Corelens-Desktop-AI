@@ -95,3 +95,31 @@ pub fn parse(v: &Value) -> Vec<Advisory> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A URL for any host but this source's own is refused before a
+    /// connection is opened.
+    #[tokio::test]
+    async fn only_this_sources_own_hosts_are_reached() {
+        assert_eq!(API.hosts, &[HOST]);
+        for url in [
+            "https://example.invalid/x".to_string(),
+            format!("https://{}.example.invalid/x", HOST),
+            format!("http://{}/x", HOST),
+            format!("https://user@{}/x", HOST),
+            format!("https://{}:8443/x", HOST),
+        ] {
+            let e = API.get(&url, &[]).await.expect_err(&url);
+            assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+                ),
+                "{url}: {e}"
+            );
+        }
+    }
+}

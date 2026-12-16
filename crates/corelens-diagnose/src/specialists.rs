@@ -117,5 +117,22 @@ mod tests {
                 .map(|s| s.id.as_str()),
             Some("routing")
         );
+        // The API playbooks' checks go where their command-line peers do.
+        for (id, owner) in [
+            ("fw.fmc_vpn_down", "vpn"),
+            ("fw.fmc_ha_split", "firewall"),
+            ("l3.fmc_no_route", "routing"),
+            ("aaa.ise_auth_failed", "aaa"),
+            ("meraki.radius_rejects", "aaa"),
+            ("meraki.wireless_auth_failures", "wireless"),
+            ("meraki.wan_down", "routing"),
+            ("meraki.vpn_peer_down", "vpn"),
+        ] {
+            assert_eq!(
+                lib.specialists.owner(id).map(|s| s.id.as_str()),
+                Some(owner),
+                "{id}"
+            );
+        }
     }
 }

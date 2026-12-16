@@ -457,6 +457,12 @@ impl Playbook {
     pub fn fix(&self, id: &str) -> Option<&FixSpec> {
         self.fixes.iter().find(|f| f.id == id)
     }
+    /// Whether this playbook is read over a vendor's API (Meraki's, or a
+    /// manager's such as an FMC or ISE) rather than over a device's command
+    /// line: no SSH session ever sends its commands.
+    pub fn reads_over_api(&self) -> bool {
+        self.api.is_some() || self.commands.iter().any(|c| c.api.is_some())
+    }
     /// The commands a run of this depth asks, in order; path commands
     /// only when it is a path.
     pub fn commands_for(&self, depth: Depth, path: bool) -> impl Iterator<Item = &CommandSpec> {
@@ -610,6 +616,14 @@ impl Playbook {
                     || !f.commands.is_empty()
                 {
                     return Err(at(&format!("fix {}: an API fix is a POST or PUT under {API_FIX_PREFIX} to fmc or ise, and has no commands", f.id)));
+                }
+                // Only the playbook of a manager read over its own API has
+                // such a fix: not a Meraki one, and not one typed on a device.
+                if self.api.is_some() || !self.reads_over_api() {
+                    return Err(at(&format!(
+                        "fix {}: an fmc or ise fix belongs to that manager's own playbook",
+                        f.id
+                    )));
                 }
                 let mut strings = vec![api.path.clone()];
                 if let Some(b) = &api.body {

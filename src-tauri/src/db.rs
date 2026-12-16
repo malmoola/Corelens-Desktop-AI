@@ -5824,7 +5824,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 38);
+        assert_eq!(SCHEMA_VERSION, 39);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -5941,15 +5941,22 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 38 with 33's to 38's shapes, and the
-    /// migrations are listed in order, 33 to 38.
+    /// A fresh database is made at 39 with 33's to 39's shapes, and the
+    /// migrations are listed in order, 33 to 39.
     #[test]
-    fn a_fresh_database_is_at_38_with_the_use_workspace_forwarding_shadows_sweeps_baselines_and_accepted_logins(
+    fn a_fresh_database_is_at_39_with_the_use_workspace_forwarding_shadows_sweeps_baselines_accepted_logins_and_api_changes(
     ) {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 38);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 39);
+        assert_eq!(
+            n(
+                &c,
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'api_changes'"
+            ),
+            1
+        );
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'accepted_logins'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sweep_runs', 'sweep_hosts')"), 2);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'config_baselines'"), 1);
@@ -5961,7 +5968,10 @@ mod upgrading_from_the_version_before {
             versions.windows(2).all(|w| w[0] < w[1]),
             "in order: {versions:?}"
         );
-        assert_eq!(&versions[versions.len() - 6..], &[33, 34, 35, 36, 37, 38]);
+        assert_eq!(
+            &versions[versions.len() - 7..],
+            &[33, 34, 35, 36, 37, 38, 39]
+        );
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
 
@@ -6233,6 +6243,42 @@ mod upgrading_from_the_version_before {
         );
     }
 
+    /// A database at schema 38 gains the record of API changes, once, and
+    /// deleting a project, or finding it gone, takes its own.
+    #[test]
+    fn a_schema_38_database_gains_the_api_changes() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE api_changes; UPDATE schema_info SET version = 38;")
+            .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has =
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'api_changes'";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+        for (id, project) in [("a1", "p1"), ("a2", "p2"), ("a3", "gone")] {
+            c.execute(
+                "INSERT INTO api_changes (id, project_id, created_ms, status, body) VALUES (?1, ?2, 0, 'proposed', '{}')",
+                params![id, project],
+            )
+            .unwrap();
+        }
+        c.execute_batch(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P1', 0, 0), ('p2', 'P2', 0, 0);",
+        )
+        .unwrap();
+        delete_project(&c, "p1").unwrap();
+        purge_orphans(&c).unwrap();
+        let left: String = c
+            .query_row("SELECT group_concat(id) FROM api_changes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, "a2", "only the open project's is left");
+    }
+
     /// A database at schema 35 gains the kept sweeps, once, at migration
     /// 36.
     #[test]
@@ -6244,7 +6290,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 2, "a fresh database has them");
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
-        assert_eq!(&versions[versions.len() - 4..], &[35, 36, 37, 38]);
+        assert_eq!(&versions[versions.len() - 5..], &[35, 36, 37, 38, 39]);
         c.execute_batch(
             "DROP TABLE sweep_hosts; DROP TABLE sweep_runs; UPDATE schema_info SET version = 35;",
         )
