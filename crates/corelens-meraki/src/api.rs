@@ -110,9 +110,10 @@ impl Client {
     }
 
     /// The networks in one organisation. Paged: a managed-service key can see
-    /// hundreds.
+    /// hundreds. An organisation that refuses (its API access off, the key
+    /// without rights there) says so rather than seeming to have none.
     pub async fn networks(&self, organization_id: &str) -> Result<Vec<Network>> {
-        self.get_paged(
+        self.get_paged_strict(
             &format!("/organizations/{organization_id}/networks"),
             &[("perPage", "1000".to_string())],
         )

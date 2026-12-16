@@ -4408,6 +4408,7 @@ export const en = {
   'meraki.customers': { one: '{count} customer', other: '{count} customers' },
   'meraki.networks': { one: '{count} network', other: '{count} networks' },
   'meraki.noNetworks': 'That customer has no networks this key can see.',
+  'meraki.organizationError': '{name}: {why}',
   'meraki.backup': 'Back up configuration',
   'meraki.backupHint': 'Writes the chosen networks — VLANs, firewall rules, SSIDs and switch ports — into the backup folder, beside the device backups.',
   'meraki.backupRunning': 'Backing up…',
