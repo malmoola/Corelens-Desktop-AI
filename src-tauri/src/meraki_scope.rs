@@ -318,22 +318,65 @@ impl<'a, D: Dashboard> Gate<'a, D> {
         }
     }
 
-    /// A Dashboard API path: under the scope's organisation, a network in
-    /// scope, or a device in one. Anything else is refused.
+    /// A Dashboard API path that is read: under the scope's organisation,
+    /// a network in scope, or a device in one. Anything else is refused.
     pub async fn path(&mut self, path: &str) -> Result<(), String> {
-        let parts: Vec<&str> = path
-            .split('?')
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches('/')
-            .split('/')
-            .collect();
+        self.checked_path(path, false).await
+    }
+
+    /// A Dashboard API path a change writes to. As [`Gate::path`], and an
+    /// organisation's own paths only when every one of its networks is in
+    /// scope: a write there (combining networks, releasing inventory) can
+    /// reach networks the scope leaves out. Action batches are refused
+    /// whatever the scope: each names its own resources, which this gate
+    /// does not read.
+    pub async fn write_path(&mut self, path: &str) -> Result<(), String> {
+        self.checked_path(path, true).await
+    }
+
+    async fn checked_path(&mut self, path: &str, write: bool) -> Result<(), String> {
+        let Some(parts) = segments(path) else {
+            return Err(format!(
+                "The call {path} is refused: a Meraki path is sent as written, without percent-encoding, backslashes or \".\" and \"..\" segments."
+            ));
+        };
         match parts.as_slice() {
-            ["organizations", id, ..] => self.scope.check_organization(id),
+            ["organizations", id, rest @ ..] => {
+                self.scope.check_organization(id)?;
+                if rest.iter().any(|s| s.eq_ignore_ascii_case("actionBatches")) {
+                    return Err(format!(
+                        "Action batches are not sent through Corelens ({path}): propose each change on its own network or device path instead."
+                    ));
+                }
+                if self.scope.all_networks() || (!write && open_to_any_scope(rest)) {
+                    Ok(())
+                } else {
+                    Err(self.scope.refuse(&format!(
+                        "The organisation-wide call {path}, which can reach networks other than those named,"
+                    )))
+                }
+            }
             ["networks", id, ..] => self.network_id(id).await.map(|_| ()),
             ["devices", serial, ..] => self.serial(serial, None).await,
             _ => Err(self.scope.refuse(&format!("The call {path}"))),
         }
+    }
+
+    /// The networks and organisations a change's body names, each in
+    /// scope: an organisation's path takes them in its body (`networkId`,
+    /// `networkIds`, `organizationId`), so its path alone does not say
+    /// what it reaches.
+    pub async fn body(&mut self, body: &Value) -> Result<(), String> {
+        let mut networks = Vec::new();
+        let mut organizations = Vec::new();
+        named_ids(body, &mut networks, &mut organizations);
+        for o in organizations {
+            self.scope.check_organization(&o)?;
+        }
+        for n in networks {
+            self.network_id(&n).await?;
+        }
+        Ok(())
     }
 
     /// A network in scope by id alone (not by name).
@@ -346,6 +389,51 @@ impl<'a, D: Dashboard> Gate<'a, D> {
             .into_iter()
             .find(|n| n.id == id)
             .ok_or_else(|| self.scope.refuse(&format!("Network {id}")))
+    }
+}
+
+/// A path's segments, before any query; `None` for a path that could be
+/// read as another one: percent-encoded, with a backslash, or with a `.`
+/// or `..` segment anywhere in it.
+fn segments(path: &str) -> Option<Vec<&str>> {
+    let path = path.split('?').next().unwrap_or_default();
+    if path.contains('%') || path.contains('\\') {
+        return None;
+    }
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if parts.iter().any(|s| *s == "." || *s == "..") {
+        return None;
+    }
+    Some(parts)
+}
+
+/// The organisation-wide reads open when only some networks are in scope:
+/// the organisation's own record, which says nothing of any network.
+fn open_to_any_scope(rest: &[&str]) -> bool {
+    rest.is_empty()
+}
+
+/// Every network and organisation id a body names, at any depth.
+fn named_ids(v: &Value, networks: &mut Vec<String>, organizations: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                let into = match k.as_str() {
+                    "networkId" | "networkIds" => Some(&mut *networks),
+                    "organizationId" | "organizationIds" => Some(&mut *organizations),
+                    _ => None,
+                };
+                match (into, x) {
+                    (Some(into), Value::String(s)) => into.push(s.clone()),
+                    (Some(into), Value::Array(a)) => {
+                        into.extend(a.iter().filter_map(Value::as_str).map(str::to_string))
+                    }
+                    _ => named_ids(x, networks, organizations),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| named_ids(x, networks, organizations)),
+        _ => {}
     }
 }
 
@@ -375,7 +463,10 @@ pub(crate) async fn check_api_change<D: Dashboard>(
         gate.network(net).await?;
     }
     for s in &p.steps {
-        gate.path(&s.path).await?;
+        gate.write_path(&s.path).await?;
+        if let Some(b) = &s.body {
+            gate.body(b).await?;
+        }
         if let Some(r) = s.read.as_deref().filter(|r| !r.trim().is_empty()) {
             gate.path(r).await?;
         }
@@ -716,6 +807,123 @@ mod tests {
             )
             .await
             .is_err());
+        });
+    }
+
+    fn change(steps: serde_json::Value) -> crate::mcp::changes::api::model::Proposal {
+        serde_json::from_value(serde_json::json!({
+            "target": "meraki",
+            "credentialId": "meraki-application-key",
+            "touches": { "name": "Alpha", "organization": "O1" },
+            "title": "Organisation-wide change",
+            "why": "A test.",
+            "steps": steps,
+            "expect": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_organisation_wide_write_is_refused_when_only_some_networks_are_in_scope() {
+        let d = dashboard();
+        let mut some = Gate::new(alpha(&[("L_1", "Alpha HQ")]), &d);
+        block(async {
+            for (method, path, body) in [
+                (
+                    "POST",
+                    "/organizations/O1/actionBatches",
+                    serde_json::json!({ "actions": [{ "resource": "/networks/L_2/appliance/vlans/10", "operation": "destroy" }] }),
+                ),
+                (
+                    "POST",
+                    "/organizations/O1/networks/combine",
+                    serde_json::json!({ "name": "One", "networkIds": ["L_1", "L_2"] }),
+                ),
+                (
+                    "POST",
+                    "/organizations/O1/inventory/release",
+                    serde_json::json!({ "serials": ["Q2AA-0002"] }),
+                ),
+            ] {
+                let p =
+                    change(serde_json::json!([{ "method": method, "path": path, "body": body }]));
+                let e = check_api_change(&mut some, &p).await.unwrap_err();
+                assert!(e.contains(path), "{path}: {e}");
+            }
+            // An organisation-wide read that lists other networks' things
+            // is refused too; the organisation's own record is not.
+            assert!(some.path("/organizations/O1/devices").await.is_err());
+            some.path("/organizations/O1").await.unwrap();
+        });
+    }
+
+    #[test]
+    fn action_batches_are_refused_whatever_the_scope() {
+        let d = dashboard();
+        let mut all = Gate::new(alpha(&[]), &d);
+        block(async {
+            let p = change(serde_json::json!([{
+                "method": "POST",
+                "path": "/organizations/O1/actionBatches",
+                "body": { "actions": [{ "resource": "/networks/L_1/appliance/vlans/10", "operation": "destroy" }] }
+            }]));
+            let e = check_api_change(&mut all, &p).await.unwrap_err();
+            assert!(e.contains("Action batches"), "{e}");
+        });
+    }
+
+    #[test]
+    fn an_organisation_wide_write_naming_another_network_in_its_body_is_refused() {
+        let d = dashboard();
+        let mut all = Gate::new(alpha(&[]), &d);
+        block(async {
+            let p = |ids: serde_json::Value| {
+                change(serde_json::json!([{
+                    "method": "POST",
+                    "path": "/organizations/O1/networks/combine",
+                    "body": { "name": "One", "networkIds": ids }
+                }]))
+            };
+            check_api_change(&mut all, &p(serde_json::json!(["L_1", "L_2"])))
+                .await
+                .unwrap();
+            let e = check_api_change(&mut all, &p(serde_json::json!(["L_1", "L_9"])))
+                .await
+                .unwrap_err();
+            assert!(e.contains("limited to Alpha"), "{e}");
+            let other_org = change(serde_json::json!([{
+                "method": "POST",
+                "path": "/organizations/O1/inventory/claim",
+                "body": { "organizationId": "O2", "serials": ["Q2ZZ-0001"] }
+            }]));
+            assert!(check_api_change(&mut all, &other_org).await.is_err());
+            let nested = change(serde_json::json!([{
+                "method": "PUT",
+                "path": "/organizations/O1/policyObjects/1",
+                "body": { "scope": { "networkId": "L_9" } }
+            }]));
+            assert!(check_api_change(&mut all, &nested).await.is_err());
+        });
+    }
+
+    #[test]
+    fn a_path_with_dot_segments_or_percent_encoding_is_refused() {
+        let d = dashboard();
+        let mut g = Gate::new(alpha(&[("L_1", "Alpha HQ")]), &d);
+        block(async {
+            for path in [
+                "/networks/L_1/%2e%2e/L_9/appliance/vlans/10",
+                "/networks/L_1/%2E%2E/%2E%2E/networks/L_9",
+                "/networks/L_1/../L_9/appliance/vlans/10",
+                "/networks/L_1/appliance/./../../L_9",
+                "/devices/Q2AA-0001/../../networks/L_9",
+                "/networks/L_1%2F..%2FL_9/appliance",
+                "/networks/L_1/..\\L_9",
+            ] {
+                assert!(g.path(path).await.is_err(), "{path}");
+                assert!(g.write_path(path).await.is_err(), "{path}");
+            }
+            g.path("/networks/L_1/appliance/vlans/10").await.unwrap();
         });
     }
 

@@ -688,11 +688,21 @@ impl Waits {
         }
     }
 
-    pub fn decide(&self, id: &str, decision: LiveDecision) -> Result<(), String> {
+    pub fn decide(
+        &self,
+        open: Option<&str>,
+        id: &str,
+        decision: LiveDecision,
+    ) -> Result<(), String> {
         let gone = "That live tool run is no longer waiting for a decision.";
         let tx = {
             let mut w = self.waiting.lock().map_err(|_| "busy")?;
             let at = w.iter().position(|(p, _)| p.id == id).ok_or(gone)?;
+            // Decided only from the project it was asked in: a run on one
+            // customer's device is not approved while another's is open.
+            if open.map(str::trim) != Some(w[at].0.project_id.as_str()) {
+                return Err("That live tool run belongs to a project other than the one that is open; open that project to decide it.".into());
+            }
             w.remove(at).1
         };
         self.changed();
@@ -889,12 +899,14 @@ pub fn meraki_live_proposals(
 /// The engineer's answer to a live-tool run.
 #[tauri::command]
 pub fn meraki_live_decide(
+    state: tauri::State<'_, crate::AppState>,
     hub: tauri::State<'_, super::changes::ChangeHub>,
     id: String,
     approve: bool,
     note: Option<String>,
 ) -> Result<(), String> {
     hub.meraki_live.decide(
+        crate::commands::open_project(&state).as_deref(),
         &id,
         LiveDecision {
             approved: approve,
@@ -903,4 +915,47 @@ pub fn meraki_live_decide(
                 .unwrap_or_default(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proposal(project: &str) -> LiveProposal {
+        LiveProposal {
+            id: "mlive-1".into(),
+            project_id: project.into(),
+            serial: "Q2AA-0001".into(),
+            tool: "ping".into(),
+            what: "Ping 192.0.2.1".into(),
+            disruptive: false,
+            why: "A test.".into(),
+            asked_by: String::new(),
+            created_ms: 1,
+        }
+    }
+
+    fn yes() -> LiveDecision {
+        LiveDecision {
+            approved: true,
+            note: String::new(),
+        }
+    }
+
+    /// A live run asked in one project is not approved from the window
+    /// while another project, or none, is open: the engineer would be
+    /// approving a run on a device of a customer they are not looking at.
+    #[test]
+    fn a_live_run_is_decided_only_while_its_project_is_open() {
+        let waits = Waits::default();
+        let mut rx = waits.add(proposal("p1")).unwrap();
+        let e = waits.decide(Some("p2"), "mlive-1", yes()).unwrap_err();
+        assert!(e.contains("project"), "{e}");
+        assert!(waits.decide(None, "mlive-1", yes()).is_err());
+        assert_eq!(waits.list().len(), 1, "it still waits");
+        assert!(rx.try_recv().is_err(), "no decision was sent");
+        waits.decide(Some("p1"), "mlive-1", yes()).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), yes());
+        assert!(waits.list().is_empty());
+    }
 }

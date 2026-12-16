@@ -1122,6 +1122,7 @@ pub async fn run(
             &named,
             path_ask.as_ref(),
             args.client.as_deref(),
+            !matches!(host.source, crate::mcp::Source::Operator),
         )
         .await;
         for m in managed {
