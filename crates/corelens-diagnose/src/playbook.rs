@@ -430,7 +430,18 @@ pub struct Playbook {
     /// no command line; none for a playbook of commands.
     #[serde(default)]
     pub api: Option<String>,
+    /// What a device of this playbook is read through, where that is not
+    /// its own command line: `fortigate` (the command line of the FortiGate
+    /// that manages it, each answer cut down to the device by Corelens's
+    /// reader) or `snmp` (the standard MIBs, read with the project's SNMP
+    /// credential and turned into one line per row by Corelens's reader).
+    #[serde(default)]
+    pub via: Option<String>,
 }
+
+/// The SNMP reads an SNMP playbook's commands may name, by command id;
+/// Corelens reads each from the standard MIBs and shapes it into rows.
+pub const SNMP_READS: &[&str] = &["system", "interfaces", "cpu", "memory"];
 
 /// The running configuration against the saved one and against the last
 /// backup. Lines matching `ignore` change by themselves and are not drift.
@@ -461,7 +472,7 @@ impl Playbook {
     /// manager's such as an FMC or ISE) rather than over a device's command
     /// line: no SSH session ever sends its commands.
     pub fn reads_over_api(&self) -> bool {
-        self.api.is_some() || self.commands.iter().any(|c| c.api.is_some())
+        self.api.is_some() || self.via.is_some() || self.commands.iter().any(|c| c.api.is_some())
     }
     /// The commands a run of this depth asks, in order; path commands
     /// only when it is a path.
@@ -495,7 +506,30 @@ impl Playbook {
                 proto: "6".into(),
             };
             let line = c.line(Some(&sample)).unwrap_or_default();
-            if let Some(api) = &self.api {
+            if let Some(via) = &self.via {
+                let ok = match via.as_str() {
+                    // Typed on the managing FortiGate: a read the allowlist passes.
+                    "fortigate" => {
+                        c.api.is_none() && corelens_catalog::allowlist::verdict(&line).is_ok()
+                    }
+                    "snmp" => {
+                        c.api.is_none()
+                            && SNMP_READS.contains(&c.id.as_str())
+                            && c.command.starts_with("SNMP ")
+                    }
+                    _ => {
+                        return Err(at(&format!(
+                            "via {via} is not one this build reads through"
+                        )))
+                    }
+                };
+                if !ok || self.api.is_some() {
+                    return Err(at(&format!(
+                        "{}: `{}` is not a read this build makes through {via}",
+                        c.id, c.command
+                    )));
+                }
+            } else if let Some(api) = &self.api {
                 if api != "meraki" {
                     return Err(at(&format!("api {api} is not one this build queries")));
                 }

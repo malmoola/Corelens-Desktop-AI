@@ -1,0 +1,1 @@
+memory	name=Physical memory	used=4100000	size=4194304

@@ -82,6 +82,8 @@ pub struct Collected {
     /// What the device is (`switch`, `router`, `firewall`,
     /// `wireless_controller`), when it was identified here; empty otherwise.
     pub class: String,
+    /// What it was read through, where not its own command line.
+    pub via: Option<String>,
 }
 
 /// Asks one device everything its playbook has for this depth.
@@ -238,6 +240,7 @@ pub async fn collect(
         outputs,
         unreachable: None,
         class,
+        via: None,
     }
 }
 

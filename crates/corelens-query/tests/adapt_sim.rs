@@ -174,6 +174,7 @@ fn diagnosed(net: &Network) -> Report {
                 outputs,
                 stored: None,
                 class: "switch".into(),
+                via: None,
             }
         })
         .collect();

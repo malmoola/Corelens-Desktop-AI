@@ -2986,6 +2986,8 @@ export const en = {
   'diagnose.findings': 'Findings',
   'diagnose.passed': 'What passed',
   'diagnose.notChecked': 'What could not be checked',
+  'diagnose.readThrough': 'Read without its own login',
+  'diagnose.readThroughLine': 'read through {via}',
   'diagnose.diff': 'Since the previous run',
   'diagnose.diffLine': '{new} new, {resolved} resolved, {unchanged} unchanged.',
   'diagnose.pathTitle': 'Path {src} → {dst}',

@@ -153,3 +153,5 @@ roxmltree = "0.20"
 # A syslog server with a small receive buffer, so a connection to it
 # fills after little.
 socket2 = "0.6"
+# Reads the requests a fake SNMP agent answers in the Diagnose tests.
+snmp2 = "0.5"

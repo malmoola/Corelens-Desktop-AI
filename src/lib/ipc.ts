@@ -966,7 +966,7 @@ export interface DiagnoseReport {
   finishedMs: number;
   cancelled: boolean;
   summary: string[];
-  devices: { name: string; address: string; platform: string; reached: boolean; error: string | null; commandsRun: number; commandsFailed: number }[];
+  devices: { name: string; address: string; platform: string; reached: boolean; error: string | null; commandsRun: number; commandsFailed: number; via?: string | null }[];
   causes: DiagnoseCause[];
   findings: DiagnoseFinding[];
   passed: { check: string; title: string; layer: DiagnoseLayer; devices: string[]; says: string }[];

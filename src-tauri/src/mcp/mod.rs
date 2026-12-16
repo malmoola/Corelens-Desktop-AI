@@ -263,8 +263,16 @@ pub(crate) fn login_for(
                 .find(|id| crate::vault_commands::credential_exists(state, id))
         })
         .ok_or_else(|| {
+            let other = state
+                .db
+                .lock()
+                .ok()
+                .map(|conn| crate::diagnose::reach::of_named(&conn, project_id, &all, &device))
+                .filter(|r| !r.ways.is_empty())
+                .map(|r| format!(" run_diagnostic reads it without one, through {}.", r.line()))
+                .unwrap_or_default();
             format!(
-                "No login is saved for {} or for the project, so Corelens cannot log in to it.",
+                "No login is saved for {} or for the project, so Corelens cannot log in to it.{other}",
                 device.label()
             )
         })?;
@@ -434,7 +442,7 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
 /// Whether a call reaches devices only inside an approved investigation:
 /// an assistant's, over the bridge or in the chat. The engineer's own work
 /// and a diagnosis's fix plan do not.
-fn needs_investigation(source: &Source) -> bool {
+pub(crate) fn needs_investigation(source: &Source) -> bool {
     matches!(source, Source::Mcp { .. } | Source::Chat { .. })
 }
 

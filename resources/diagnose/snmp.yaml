@@ -1,0 +1,99 @@
+# Diagnose playbook: any device read over SNMP, where no login or manager
+# reaches it. Read-only GETs and walks of the standard MIBs (SNMPv2-MIB,
+# IF-MIB, HOST-RESOURCES-MIB) with the project's SNMP credential; each
+# answer is turned into one line per row by Corelens's reader, which these
+# patterns read. The counters are since the agent started counting.
+format: 1
+version: 1
+platform: snmp
+name: SNMP (standard MIBs)
+verified: docs
+via: snmp
+source: RFC 3418 (SNMPv2-MIB), RFC 2863 (IF-MIB), RFC 2790 (HOST-RESOURCES-MIB).
+commands:
+  - id: system
+    command: SNMP sysName, sysDescr and sysUpTime (SNMPv2-MIB)
+    depth: quick
+    parser:
+      lines:
+        pattern: '^system\tname=(?P<name>[^\t]*)\tdescr=(?P<descr>[^\t]*)\tuptime=(?P<uptime>[^\t]*)\tuptime_minutes=(?P<uptime_minutes>\d+)$'
+  - id: interfaces
+    command: SNMP ifTable and ifXTable (IF-MIB)
+    depth: quick
+    parser:
+      lines:
+        pattern: '^interface\tport=(?P<port>[^\t]*)\tdescription=(?P<description>[^\t]*)\tadmin=(?P<admin>[^\t]*)\toper=(?P<oper>[^\t]*)\tin_errors=(?P<in_errors>\d*)\tout_errors=(?P<out_errors>\d*)\tin_discards=(?P<in_discards>\d*)\tout_discards=(?P<out_discards>\d*)$'
+  - id: cpu
+    command: SNMP hrProcessorLoad (HOST-RESOURCES-MIB)
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^cpu\tprocessor=(?P<processor>[^\t]*)\tload=(?P<load>\d+)$'
+  - id: memory
+    command: SNMP hrStorageTable, RAM (HOST-RESOURCES-MIB)
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^memory\tname=(?P<name>[^\t]*)\tused=(?P<used>\d+)\tsize=(?P<size>\d+)$'
+checks:
+  - id: health.snmp_recent_reload
+    title: Restarted in the last day
+    layer: health
+    command: system
+    rule: { kind: each, when: [{ field: uptime_minutes, op: lt, value: 1440 }] }
+    severity: warning
+    says: "{device} has been up only {uptime}, by its SNMP agent."
+    evidence: [uptime]
+    passed: Up for more than a day.
+  - id: l1.snmp_port_down
+    title: A described port enabled and down
+    layer: l1
+    command: interfaces
+    rule: { kind: each, when: [{ field: admin, op: eq, value: "up" }, { field: oper, op: eq, value: "down" }, { field: description, op: not_empty }] }
+    severity: warning
+    says: "{port} ({description}) on {device} is enabled and down."
+    key: [port]
+    evidence: [port, description, admin, oper]
+    passed: Every described, enabled port is up.
+  - id: l1.snmp_input_errors
+    title: Input errors on a port
+    layer: l1
+    command: interfaces
+    rule: { kind: each, when: [{ field: in_errors, op: gt, value: 100 }] }
+    severity: warning
+    says: "{port} on {device} has counted {in_errors} input errors: a cable, an optic or a duplex fault."
+    key: [port]
+    evidence: [port, in_errors, out_errors]
+    passed: No port with more than 100 input errors.
+  - id: l1.snmp_output_discards
+    title: Output discards on a port
+    layer: l1
+    command: interfaces
+    rule: { kind: each, when: [{ field: out_discards, op: gt, value: 10000 }] }
+    severity: info
+    says: "{port} on {device} has discarded {out_discards} packets on the way out: it is congested at times."
+    key: [port]
+    evidence: [port, out_discards, in_discards]
+    passed: No port with more than 10000 output discards.
+  - id: health.snmp_cpu_high
+    title: CPU busy
+    layer: health
+    command: cpu
+    rule: { kind: each, when: [{ field: load, op: gt, value: 80 }] }
+    severity: warning
+    says: "Processor {processor} of {device} is {load}% busy over the last minute."
+    key: [processor]
+    evidence: [processor, load]
+    passed: Every processor at or under 80%.
+  - id: health.snmp_memory_high
+    title: Memory nearly used up
+    layer: health
+    command: memory
+    rule: { kind: each, when: [{ field: used, op: pct_gt, of: size, value: 90 }] }
+    severity: warning
+    says: "{device}'s {name} is {used} of {size} units used."
+    key: [name]
+    evidence: [name, used, size]
+    passed: Memory under 90% used.

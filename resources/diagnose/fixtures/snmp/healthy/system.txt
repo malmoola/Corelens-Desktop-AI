@@ -1,0 +1,1 @@
+system	name=SW-SNMP-1	descr=Example switch software 1.0	uptime=40 days, 3:12:05	uptime_minutes=57792

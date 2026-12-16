@@ -717,6 +717,12 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         <summary>{t('diagnose.passed')} ({report.passed.length})</summary>
         <ul>{report.passed.map((p) => <li key={p.check}>{p.title} — {p.says} <span className="cv-help">({p.devices.join(', ')})</span></li>)}</ul>
       </details>
+      {report.devices.some((d) => d.via) && (
+        <details>
+          <summary>{t('diagnose.readThrough')} ({report.devices.filter((d) => d.via).length})</summary>
+          <ul data-region="diagnose-read-through">{report.devices.filter((d) => d.via).map((d) => <li key={d.name}><strong>{d.name}</strong> {t('diagnose.readThroughLine', { via: d.via ?? '' })}</li>)}</ul>
+        </details>
+      )}
       <details open={report.notChecked.some((n) => n.check === '*')}>
         <summary>{t('diagnose.notChecked')} ({report.notChecked.length})</summary>
         <ul data-region="diagnose-not-checked">{report.notChecked.map((n, i) => <li key={i}><strong>{n.device}</strong> {n.check === '*' ? '' : `${n.check}: `}{n.why}</li>)}</ul>

@@ -365,7 +365,14 @@ fn a_report_stored_before_hops_cited_their_answers_still_opens() {
 #[test]
 fn the_api_playbooks_validate_and_read_over_their_api() {
     let lib = Library::load().unwrap();
-    for platform in ["meraki", "cisco_fmc", "cisco_ise"] {
+    for platform in [
+        "meraki",
+        "cisco_fmc",
+        "cisco_ise",
+        "fortinet_fortiap",
+        "fortinet_fortiswitch",
+        "snmp",
+    ] {
         let pb = lib.playbook(platform).unwrap();
         assert_eq!(pb.validate(), Ok(()), "{platform}");
         assert!(pb.reads_over_api(), "{platform}");

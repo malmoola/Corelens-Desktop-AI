@@ -738,7 +738,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_device",
         title: "One device in detail",
-        description: "One device of the open project: identity, addresses, and what its last discovery read - ports with status, speed, VLAN and errors, VLANs, routes, spanning tree.",
+        description: "One device of the open project: identity, addresses, how it is reached, and what its last discovery read - ports with status, speed, VLAN and errors, VLANs, routes, spanning tree.",
         open_world: false,
         changes: false,
         long_running: false,

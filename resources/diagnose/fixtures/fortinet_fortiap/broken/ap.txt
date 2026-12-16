@@ -1,0 +1,3 @@
+ap	name=FAP-LOBBY	serial=FP231FFAKE00001	address=192.0.2.41	state=disconnected	version=FP231F-v7.4.3-build0123	uplink=	radios=0
+ap	name=FAP-STORE	serial=	address=	state=not listed	version=	uplink=	radios=0
+ap	name=FAP-HALL	serial=FP431FFAKE00002	address=192.0.2.42	state=connected	version=FP431F-v7.4.3-build0123	uplink=	radios=0

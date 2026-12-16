@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::model::{Finding, HypothesisGap, Investigation, Report, RunDiff, StepStatus};
+use crate::model::{
+    DeviceResult, Finding, HypothesisGap, Investigation, Report, RunDiff, StepStatus,
+};
 use crate::playbook::{FixKind, Severity};
 
 /// What moved since `previous`.
@@ -465,6 +467,19 @@ pub fn markdown(project: &str, r: &Report) -> String {
                 }
                 let _ = writeln!(s, "  ```");
             }
+        }
+        let _ = writeln!(s);
+    }
+    let through: Vec<&DeviceResult> = r.devices.iter().filter(|d| d.via.is_some()).collect();
+    if !through.is_empty() {
+        let _ = writeln!(s, "## Read without its own login\n");
+        for d in through {
+            let _ = writeln!(
+                s,
+                "- **{}**: read through {}",
+                md_escape(&d.name),
+                md_escape(d.via.as_deref().unwrap_or_default())
+            );
         }
         let _ = writeln!(s);
     }

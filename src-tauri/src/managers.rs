@@ -128,6 +128,17 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     Ok(out)
 }
 
+/// The saved FMC and cloud-delivered FMC connections, by name, for saying
+/// how a device is reached. Nothing is opened and no secret is read.
+pub(crate) fn fmc_names(conn: &Connection) -> Vec<String> {
+    rows(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.kind == "fmc" || r.kind == "cdfmc")
+        .map(|r| r.label)
+        .collect()
+}
+
 /// Every connection's secret, for the redaction of what a tool returns.
 pub(crate) fn secrets(conn: &Connection, key: &vault::VaultKey) -> Vec<String> {
     rows(conn)
@@ -1304,6 +1315,7 @@ pub struct PathAsk {
 /// endpoint (a MAC address or a user name), each ISE's word on it. A run
 /// the assistant started (`by_assistant`) asks ISE only while connected
 /// devices are open to the AI.
+#[cfg(test)]
 pub async fn diagnose_inputs(
     state: &AppState,
     project_id: &str,
@@ -1312,6 +1324,23 @@ pub async fn diagnose_inputs(
     client: Option<&str>,
     by_assistant: bool,
 ) -> Vec<DeviceInput> {
+    diagnose_inputs_covering(state, project_id, targets, path, client, by_assistant)
+        .await
+        .0
+}
+
+/// [`diagnose_inputs`], and which of `targets` (by the name given) each
+/// FMC's device covers, by that device's name in the run: what a device
+/// with no login of its own was read through.
+pub async fn diagnose_inputs_covering(
+    state: &AppState,
+    project_id: &str,
+    targets: &[(String, String)],
+    path: Option<&PathAsk>,
+    client: Option<&str>,
+    by_assistant: bool,
+) -> (Vec<DeviceInput>, BTreeMap<String, String>) {
+    let mut covered: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
     let conns: Vec<(String, String)> = state
         .db
@@ -1323,7 +1352,7 @@ pub async fn diagnose_inputs(
         .map(|r| (r.id, r.kind))
         .collect();
     if conns.is_empty() || state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
-        return out;
+        return (out, covered);
     }
     let wanted: Vec<String> = targets
         .iter()
@@ -1388,6 +1417,29 @@ pub async fn diagnose_inputs(
             .collect();
         if ftds.is_empty() {
             continue;
+        }
+        let device_name = format!(
+            "{} ({})",
+            c.label,
+            if kind == "cdfmc" {
+                "cloud-delivered FMC"
+            } else {
+                "FMC"
+            }
+        );
+        for (n, a) in targets {
+            let named = ftds.iter().any(|d| {
+                let name = text(d, "name");
+                let host = text(d, "host");
+                name.eq_ignore_ascii_case(n)
+                    || (!a.is_empty()
+                        && (host.eq_ignore_ascii_case(a) || name.eq_ignore_ascii_case(a)))
+            });
+            if named {
+                covered
+                    .entry(n.clone())
+                    .or_insert_with(|| device_name.clone());
+            }
         }
         let base = [
             ("manager", fmct::Manager::word(fmc.manager)),
@@ -1591,15 +1643,7 @@ pub async fn diagnose_inputs(
             }
         }
         out.push(DeviceInput {
-            name: format!(
-                "{} ({})",
-                c.label,
-                if kind == "cdfmc" {
-                    "cloud-delivered FMC"
-                } else {
-                    "FMC"
-                }
-            ),
+            name: device_name,
             address: c.host.clone(),
             platform: "cisco_fmc".into(),
             outputs,
@@ -1706,7 +1750,7 @@ pub async fn diagnose_inputs(
             });
         }
     }
-    out
+    (out, covered)
 }
 
 /// Records in the ledger that a connection's login was used, and for what:
@@ -1924,7 +1968,7 @@ async fn ise_after_gate(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -2046,13 +2090,14 @@ mod tests {
     /// A manager on a local port over TLS, with a throwaway certificate
     /// made here: an FMC's token request, version and domains, and an ISE
     /// node's Version. Every request's path is recorded.
-    struct Fake {
-        host: String,
-        fingerprint: String,
-        asked: Arc<Mutex<Vec<String>>>,
+    pub(crate) struct Fake {
+        pub(crate) host: String,
+        pub(crate) fingerprint: String,
+        pub(crate) asked: Arc<Mutex<Vec<String>>>,
     }
 
-    fn answer(path: &str, auth: &str, token: &str) -> (u16, String, String) {
+    fn answer(path: &str, auth: &str, token: &str, records: &str) -> (u16, String, String) {
+        let config = format!("/api/fmc_config/v1/domain/{DOMAIN}/");
         match path {
             "/api/fmc_platform/v1/auth/generatetoken" if auth == BASIC => (
                 204,
@@ -2075,11 +2120,25 @@ mod tests {
                 String::new(),
                 format!(r#"{{"items":[{{"uuid":"{DOMAIN}","name":"Global","type":"Domain"}}]}}"#),
             ),
+            p if !records.is_empty()
+                && p.starts_with(&format!("{config}devices/devicerecords?")) =>
+            {
+                (200, String::new(), format!(r#"{{"items":{records}}}"#))
+            }
+            p if !records.is_empty() && p.starts_with(&config) => {
+                (200, String::new(), r#"{"items":[]}"#.into())
+            }
             _ => (404, String::new(), String::new()),
         }
     }
 
     fn fake() -> Fake {
+        fake_serving("")
+    }
+
+    /// An FMC that also lists these device records (a JSON array, as the
+    /// FMC's `items`) and answers every other listing with none.
+    pub(crate) fn fake_serving(records: &'static str) -> Fake {
         use std::io::{Read, Write};
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec!["manager-test.invalid".to_string()])
@@ -2138,6 +2197,7 @@ mod tests {
                                 &path,
                                 &header("authorization"),
                                 &header("x-auth-access-token"),
+                                records,
                             );
                             let out = format!(
                                 "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\n{body}",
@@ -2156,6 +2216,22 @@ mod tests {
             fingerprint,
             asked,
         }
+    }
+
+    /// An FMC connection saved in `state` as `m1`, named `label`, at
+    /// `host` with its certificate's fingerprint `pin` kept, for the
+    /// fixture's user and password.
+    pub(crate) fn save_fmc(state: &AppState, label: &str, host: &str, pin: &str) {
+        let conn = state.db.lock().unwrap();
+        table(&conn).unwrap();
+        let key = state.vault_key.lock().unwrap();
+        let sealed = vault::seal(key.as_ref().unwrap(), "not-a-real-password").unwrap();
+        conn.execute(
+            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
+             VALUES ('m1', 'fmc', ?1, ?2, 'reader', ?3, ?4, ?5, ?5, 1)",
+            params![label, host, sealed.nonce, sealed.ciphertext, pin],
+        )
+        .unwrap();
     }
 
     /// The saved connection `m1` pointed at `host`, with `pin` kept.
