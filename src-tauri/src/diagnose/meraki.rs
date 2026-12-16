@@ -617,8 +617,16 @@ pub fn proposal_for_step(report: &Report, seq: u32, credential_id: &str) -> Opti
                     other => other.to_string(),
                 };
                 settings.push(json!({ "name": k, "before": before, "after": after }));
-                expect.push(json!({ "path": api.path, "pointer": format!("/{k}"), "value": v }));
-                undo.push(format!("Set {k} back to {before}"));
+                // A secret is not returned by a read, so it is not checked.
+                if !crate::mcp::changes::api::secret_key(k) {
+                    expect
+                        .push(json!({ "path": api.path, "pointer": format!("/{k}"), "value": v }));
+                }
+                undo.push(if crate::mcp::changes::api::secret_key(k) {
+                    format!("Set {k} back to its earlier value")
+                } else {
+                    format!("Set {k} back to {before}")
+                });
             }
         }
         steps.push(json!({

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, type ApiChange, type ApiStep, type ApiTouches } from '../lib/ipc';
+import { ipc, type ApiChange, type ApiDeployCheck, type ApiStep, type ApiTouches } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
@@ -91,21 +91,73 @@ export function bodyLines(step: ApiStep, before: unknown): string[] {
   );
 }
 
-function rollbackOf(step: ApiStep): string {
-  if (step.method === 'PUT') return t('apiChange.undoPut', { path: step.path });
+export function rollbackOf(step: ApiStep): string {
   if (step.method === 'POST') return t('apiChange.undoPost', { path: step.path });
-  return t('apiChange.undoDelete', { path: step.path });
+  const undo = step.method === 'PUT' ? t('apiChange.undoPut', { path: step.path }) : t('apiChange.undoDelete', { path: step.path });
+  const read = step.read?.trim();
+  return read && read !== step.path ? t('apiChange.undoRead', { undo, read }) : undo;
+}
+
+/** Whether Roll back is offered: as Rust's `may_roll_back` says. */
+export function mayRollBack(c: ApiChange): boolean {
+  const after = ['verified', 'rollbackFailed', 'interrupted', 'unverified', 'notDeployed'].includes(c.status);
+  return after && (c.applied > 0 || Boolean(c.redeployPending));
+}
+
+/** The devices an FMC change deploys to, read from the FMC before it is approved: their names there, and what else a deployment sends. */
+function DeployChecks({ change, onChecked }: { change: ApiChange; onChecked: (allNamed: boolean) => void }) {
+  const [checks, setChecks] = useState<ApiDeployCheck[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void ipc
+      .apiChangePreflight(change.id)
+      .then((c) => {
+        if (gone) return;
+        setChecks(c);
+        onChecked(c.every((d) => d.named === d.shown.trim()));
+      })
+      .catch((e: unknown) => {
+        if (!gone) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      gone = true;
+    };
+  }, [change.id, onChecked]);
+  if (error) return <p className="cv-help cv-update-problem" data-hint="api-change-deploy-check">{t('apiChange.deployCheckFailed', { error })}</p>;
+  if (!checks) return <p className="cv-help" data-hint="api-change-deploy-check">{t('apiChange.deployChecking')}</p>;
+  return (
+    <div data-region="api-change-deploy-check">
+      <p><em>{t('apiChange.deployCheck')}</em></p>
+      <ul>
+        {checks.map((d) => (
+          <li key={d.id} data-device={d.id} className={d.named === d.shown.trim() ? '' : 'is-failed'}>
+            {t('apiChange.deployDevice', { shown: d.shown, id: d.id })}
+            {' · '}
+            {d.named === null
+              ? t('apiChange.deployUnknown', { id: d.id })
+              : d.named !== d.shown.trim()
+                ? t('apiChange.deployMismatch', { id: d.id, named: d.named, shown: d.shown })
+                : d.pending.length > 0
+                  ? t('apiChange.deployWaiting', { pending: d.pending.join(', ') })
+                  : t('apiChange.deployNothingElse')}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () => void; onUpdate: (c: ApiChange) => void }) {
   const [typed, setTyped] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deployNamed, setDeployNamed] = useState(true);
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const p = change.proposal;
   const name = confirmName(change);
   const pending = change.status === 'pending';
-  const canRollBack = change.applied > 0 && ['verified', 'rollbackFailed', 'interrupted'].includes(change.status);
+  const canRollBack = mayRollBack(change);
   const typedOk = typed.trim() === name;
   // Where the change lands, beyond the one name typed: the organisation
   // and network on the Dashboard, the device or object on an FMC.
@@ -180,12 +232,19 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
         </ol>
         {(p.target === 'fmc' || p.target === 'cdfmc') && (
           <p data-hint="api-change-deploy">
-            <em>{t('apiChange.deploy')}</em> {p.deployTo.length > 0 ? p.deployTo.map((d) => d.name).join(', ') : t('apiChange.deployNone')}
+            <em>{t('apiChange.deploy')}</em> {p.deployTo.length > 0 ? p.deployTo.map((d) => t('apiChange.deployDevice', { shown: d.name, id: d.id })).join(', ') : t('apiChange.deployNone')}
           </p>
         )}
+        {pending && (p.target === 'fmc' || p.target === 'cdfmc') && p.deployTo.length > 0 && <DeployChecks change={change} onChecked={setDeployNamed} />}
         <details>
           <summary>{t('apiChange.rollback')}</summary>
           <ul>{[...p.steps].reverse().map((s, i) => <li key={i}>{rollbackOf(s)}</li>)}</ul>
+          {(change.rollbackLimits ?? []).length > 0 && (
+            <>
+              <p>{t('apiChange.rollbackLimits')}</p>
+              <ul data-region="api-change-rollback-limits">{(change.rollbackLimits ?? []).map((l, i) => <li key={i}>{l}</li>)}</ul>
+            </>
+          )}
           {p.undoSteps.length > 0 && <><p>{t('apiChange.undoByHand')}</p><ol>{p.undoSteps.map((u, i) => <li key={i}>{u}</li>)}</ol></>}
         </details>
         {p.manualSteps.length > 0 && (
@@ -206,7 +265,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
         {change.deployment && <p data-hint="api-change-deployment">{change.deployment.said}</p>}
         {change.verification.length > 0 && (
           <ul data-region="api-change-verification">
-            {change.verification.map((v, i) => <li key={i} className={v.ok ? '' : 'is-failed'}>{v.path}{v.pointer}: {show(v.found)} {v.ok ? '=' : '≠'} {show(v.expected)}</li>)}
+            {change.verification.map((v, i) => <li key={i} className={v.ok ? '' : 'is-failed'}>{v.path}{v.pointer}: {v.unread ? t('apiChange.notRead') : <>{show(v.found)} {v.ok ? '=' : '≠'} {show(v.expected)}</>}</li>)}
           </ul>
         )}
 
@@ -229,7 +288,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
               <button type="button" className="cv-btn is-danger" data-action="api-change-deny" disabled={busy} onClick={() => void act(() => ipc.apiChangeDecide(change.id, false, null, t('changes.deniedNote')))}>
                 {t('changes.deny')}
               </button>
-              <button type="button" className="cv-btn cv-btn-primary" data-action="api-change-approve" disabled={busy || !typedOk} onClick={() => void act(() => ipc.apiChangeDecide(change.id, true, typed))}>
+              <button type="button" className="cv-btn cv-btn-primary" data-action="api-change-approve" disabled={busy || !typedOk || !deployNamed} onClick={() => void act(() => ipc.apiChangeDecide(change.id, true, typed))}>
                 {t('changes.approve')}
               </button>
             </>

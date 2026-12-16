@@ -2,6 +2,30 @@
   "about": "Every host Corelens Desktop AI can contact, in three classes. Fixed hosts are written into the application and are listed by name. Hosts built at run time come from what the person types or what a crawl finds: they are described, not enumerated, because no list could name them. Ignored names appear in the source but are never contacted: namespaces, links a person opens in their own browser, text from devices' output, and names reserved for examples and tests. A test scans the source for host names written as addresses (scheme://host) or as a quoted name with a common top-level domain, and fails on one that no entry here classes.",
   "fixed": [
     {
+      "hosts": ["id.cisco.com", "apix.cisco.com"],
+      "what": "Cisco's PSIRT openVuln API for known advisories: a token request with the person's own API client, then one request per platform and version.",
+      "when": "Only when the person checks a device or all devices for known advisories, has turned the Cisco source on with its client saved, and has approved the request shown to them; the request carries only the platform, model and version.",
+      "files": ["crates/corelens-advisories/src/cisco.rs", "src-tauri/src/advisories.rs"]
+    },
+    {
+      "hosts": ["services.nvd.nist.gov"],
+      "what": "NIST's National Vulnerability Database: a search for the product and version's known vulnerabilities.",
+      "when": "Only when the person checks for known advisories with the NVD source turned on and has approved the request shown to them; it carries only the product and version, and the person's own NVD key if one is saved.",
+      "files": ["crates/corelens-advisories/src/nvd.rs", "src-tauri/src/advisories.rs"]
+    },
+    {
+      "hosts": ["www.cisa.gov"],
+      "what": "CISA's Known Exploited Vulnerabilities catalogue: one download of the published list, matched on this computer.",
+      "when": "Only when the person checks for known advisories with the CISA source turned on and has approved the check; nothing about the devices is sent.",
+      "files": ["crates/corelens-advisories/src/kev.rs", "src-tauri/src/advisories.rs"]
+    },
+    {
+      "hosts": ["api.us.security.cisco.com", "api.eu.security.cisco.com", "api.apj.security.cisco.com", "api.au.security.cisco.com", "api.in.security.cisco.com", "api.uae.security.cisco.com"],
+      "what": "A cloud-delivered Firewall Management Center's API in the region the person chooses, signed in with the API token the person saved.",
+      "when": "Only when the person has added a cloud-delivered FMC in Settings and then reads it, runs Diagnose over it, or approves a change to it.",
+      "files": ["crates/corelens-collect/src/api/fmc_troubleshoot.rs", "src/components/ManagerSettings.tsx"]
+    },
+    {
       "hosts": ["updates.ritajit.com"],
       "what": "The update check: one request for the file that names the newest release and its signatures.",
       "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default). The Mac App Store edition has no update check.",
@@ -95,6 +119,10 @@
   ],
   "ignore": [
     {
+      "hosts": ["apiconsole.cisco.com"],
+      "why": "Named in the instructions for creating a Cisco API client: the person opens it in a browser; the application never contacts it."
+    },
+    {
       "hosts": ["schemas.openxmlformats.org", "schemas.microsoft.com", "www.w3.org", "purl.org", "xml.juniper.net", "schema.tauri.app", "json-schema.org"],
       "why": "Namespaces and schema identifiers inside documents, XML replies and configuration files. They name a format; nothing is fetched from them."
     },
@@ -139,7 +167,7 @@
       "why": "Names and addresses reserved for examples and documentation (RFC 2606, RFC 6761, RFC 6762, RFC 5737), used in tests and placeholders. None is a real host on the internet."
     },
     {
-      "hosts": ["10.0.0.5", "meraki.co", "trailing-.com", "x", "host", "settings.ai", "settings.section.ai", "welcome.ai"],
+      "hosts": ["10.0.0.5", "meraki.co", "trailing-.com", "x", "host", "settings.ai", "settings.section.ai", "welcome.ai", "user"],
       "why": "Test values and words that only look like names: a private address standing for an Ollama elsewhere on the network, hosts a test expects to be refused or rejected as malformed, one-word placeholders, and translation keys."
     }
   ],

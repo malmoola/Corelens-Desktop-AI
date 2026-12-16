@@ -669,6 +669,7 @@ fn main() {
             mcp::changes::api::api_change_list,
             mcp::changes::api::api_change_decide,
             mcp::changes::api::api_change_rollback,
+            mcp::changes::api::api_change_preflight,
             mcp::changes::api::proposal_download,
             diagnose::diagnose_start,
             diagnose::meraki::diagnose_meraki_start,

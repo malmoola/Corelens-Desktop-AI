@@ -113,11 +113,14 @@ pub async fn cloud_auth(client: &ApiClient, token: &str) -> Result<Auth, ApiErro
 
 /// A path under the domain: relative (`/object/networks/{id}`), or the
 /// whole `/api/fmc_config/v1/domain/{domainUUID}/...` with the placeholder.
-/// Nothing that could name another host or climb out of the API.
+/// Nothing that could name another host or climb out of the API, plainly
+/// or percent-encoded.
 pub fn url_for(client: &ApiClient, auth: &Auth, path: &str) -> Result<String, ApiError> {
     let ok = path.starts_with('/')
         && !path.contains("://")
         && !path.contains("..")
+        && !path.contains('%')
+        && !path.contains('\\')
         && !path.chars().any(|c| c.is_whitespace() || c.is_control());
     if !ok {
         return Err(ApiError::Transport(format!(
@@ -231,6 +234,95 @@ pub struct Deployed {
     pub ok: bool,
     /// In words, for the record.
     pub said: String,
+    /// The FMC listed nothing waiting on the devices named, so nothing was
+    /// requested and nothing reached a device.
+    pub nothing_pending: bool,
+}
+
+/// A device a change is to be deployed to, as the FMC knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCheck {
+    pub id: String,
+    /// The FMC's name for the device; none where it has no such device.
+    pub named: Option<String>,
+    /// Whether the FMC lists the device as having something to deploy.
+    pub listed: bool,
+    /// What waits on the device, policy by policy (`name (type)`): a
+    /// deployment sends all of it.
+    pub pending: Vec<String>,
+}
+
+/// An FMC id as it goes into a path: letters, digits and dashes.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Reads, for each device a change would be deployed to, its name at
+/// `/devices/devicerecords/{id}` and what already waits on it in
+/// `/deployment/deployabledevices?expanded=true`. Sends nothing.
+pub async fn deploy_check(
+    client: &ApiClient,
+    auth: &Auth,
+    devices: &[String],
+) -> Result<Vec<DeviceCheck>, ApiError> {
+    let mut out = Vec::new();
+    for id in devices {
+        if !plain_id(id) {
+            return Err(ApiError::Transport(format!("{id} is not an FMC device id")));
+        }
+        let named = match read(client, auth, &format!("/devices/devicerecords/{id}")).await {
+            Ok(v) => v.get("name").and_then(Value::as_str).map(str::to_string),
+            Err(ApiError::Status(404, _)) => None,
+            Err(e) => return Err(e),
+        };
+        out.push(DeviceCheck {
+            id: id.clone(),
+            named,
+            listed: false,
+            pending: Vec::new(),
+        });
+    }
+    if out.is_empty() {
+        return Ok(out);
+    }
+    let listed = read(client, auth, "/deployment/deployabledevices?expanded=true").await?;
+    for it in listed
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = it
+            .pointer("/device/id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Some(d) = out.iter_mut().find(|d| d.id == id) else {
+            continue;
+        };
+        d.listed = true;
+        d.pending = it
+            .get("policyStatusList")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|p| p.get("upToDate").and_then(Value::as_bool) == Some(false))
+            .map(|p| {
+                let s = |ptr: &str| {
+                    p.pointer(ptr)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let (n, t) = (s("/policy/name"), s("/policy/type"));
+                if t.is_empty() {
+                    n
+                } else {
+                    format!("{n} ({t})")
+                }
+            })
+            .collect();
+    }
+    Ok(out)
 }
 
 /// Deploys what is waiting to `devices` (their FMC ids) and follows the
@@ -291,17 +383,28 @@ pub async fn deploy_polling(
         }
     }
     if ids.is_empty() {
+        let said = if devices.is_empty() {
+            "No devices were named to deploy to, so no deployment was requested.".to_string()
+        } else {
+            format!(
+                "The FMC listed no pending change for {}, so no deployment was requested; check that these are the devices this change reaches.",
+                devices.join(", ")
+            )
+        };
         return Ok(Deployed {
             task: None,
             status: "nothing to deploy".into(),
             ok: true,
-            said: "The FMC lists nothing waiting to deploy on the devices this change reaches, so no deployment was requested.".into(),
+            said,
+            nothing_pending: true,
         });
     }
+    // Warnings are not ignored: where the FMC has any, it refuses the
+    // request and says why, and that answer is what is reported.
     let mut body = json!({
         "type": "DeploymentRequest",
         "forceDeploy": false,
-        "ignoreWarning": true,
+        "ignoreWarning": false,
         "deviceList": ids,
     });
     if let Some(v) = &version {
@@ -326,6 +429,7 @@ pub async fn deploy_polling(
             status: "requested".into(),
             ok: false,
             said: "The FMC took the deployment request but named no task to follow; see Deploy > Deployment History in the FMC.".into(),
+            nothing_pending: false,
         });
     };
     let until = Instant::now() + wait;
@@ -347,6 +451,7 @@ pub async fn deploy_polling(
                         status: last.clone(),
                         ok: true,
                         said: format!("The deployment ended {last}."),
+                        nothing_pending: false,
                     })
                 }
                 "failed" | "failure" | "error" | "cancelled" | "aborted" => {
@@ -358,6 +463,7 @@ pub async fn deploy_polling(
                         said: format!("The deployment ended {last}. {message}")
                             .trim()
                             .to_string(),
+                        nothing_pending: false,
                     });
                 }
                 _ => {}
@@ -372,6 +478,7 @@ pub async fn deploy_polling(
                     "The deployment was still {last} after {} minutes. The FMC carries on with it; see Deploy > Deployment History in the FMC.",
                     wait.as_secs() / 60
                 ),
+                nothing_pending: false,
             });
         }
     }

@@ -16,9 +16,11 @@
 //!   in order through the write module of that API (which takes only the
 //!   approval made here), deploys to the affected devices on an FMC and
 //!   follows the deployment to its end, then reads the state again and
-//!   compares it with what was expected. A step refused, a deployment that
-//!   fails, or a read-back that does not match puts the state read before
-//!   back (and deploys again on an FMC). Nothing is ever sent twice.
+//!   compares it with what was expected. A step refused or left without a
+//!   clear answer, a deployment that fails, or a read-back that does not
+//!   match puts the state read before back (and deploys again on an FMC).
+//!   A read-back that cannot be read leaves the change unverified, not
+//!   rolled back. Nothing is ever sent twice.
 //! - **Deny** it.
 //!
 //! A change that went through can be rolled back by the engineer
@@ -26,7 +28,9 @@
 //!
 //! The bodies as given and the state read before are kept in memory for
 //! the apply and a rollback; the record, the ledger and the document hold
-//! them through the gate, so no key, token or password is written down.
+//! them through the gate, with every field a secret by its name (a PSK, a
+//! RADIUS secret, a password, a token, a key) masked, so no key, token or
+//! password is written down.
 
 pub mod document;
 pub mod model;
@@ -99,13 +103,160 @@ fn gate_line(text: &str, secrets: &redact::Secrets) -> String {
     redact::gate(text, secrets).unwrap_or_else(|_| redact::MARK.to_string())
 }
 
+/// Whether a JSON field's name says its value is a secret: a password, a
+/// pre-shared key, a RADIUS secret, a token, an API key.
+pub(crate) fn secret_key(name: &str) -> bool {
+    let k: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    k == "key"
+        || [
+            "password",
+            "passwd",
+            "passphrase",
+            "secret",
+            "psk",
+            "token",
+            "community",
+        ]
+        .iter()
+        .any(|w| k.contains(w))
+        || [
+            "apikey",
+            "privatekey",
+            "presharedkey",
+            "sharedkey",
+            "authkey",
+            "authenticationkey",
+            "encryptionkey",
+        ]
+        .iter()
+        .any(|w| k.ends_with(w))
+}
+
+/// Every field a secret by its name, masked; a null or a yes/no is no
+/// secret and stays.
+fn mask_secret_fields(v: Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .map(|(k, v)| {
+                    let v = match v {
+                        Value::Null | Value::Bool(_) => v,
+                        _ if secret_key(&k) => Value::String(redact::MARK.to_string()),
+                        v => mask_secret_fields(v),
+                    };
+                    (k, v)
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(mask_secret_fields).collect()),
+        other => other,
+    }
+}
+
+/// A body, a state read or an expected value as the record, the ledger and
+/// the document may hold it: every field a secret by its name masked, and
+/// the rest through the gate.
+pub(crate) fn sealed(v: Value, secrets: &redact::Secrets) -> Value {
+    ledger::gated(mask_secret_fields(v), secrets)
+}
+
+/// A value without the fields that are secrets by their name: what a
+/// read-back is compared with, since an API does not return them.
+fn without_secret_fields(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .filter(|(k, _)| !secret_key(k))
+                .map(|(k, v)| (k.clone(), without_secret_fields(v)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(without_secret_fields).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The secret fields a body sets, named by their place as a person reads
+/// it: `radiusServers[].secret`.
+fn secret_fields(v: &Value, at: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                let here = if at.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{at}.{k}")
+                };
+                if secret_key(k) && !v.is_null() && !v.is_boolean() {
+                    if !out.contains(&here) {
+                        out.push(here);
+                    }
+                } else {
+                    secret_fields(v, &here, out);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                secret_fields(v, &format!("{at}[]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `want` is found in `got`: an object's fields each found in the
+/// other's field of the same name, a list element by element at the same
+/// length, anything else equal. What an API adds to its answer (an id, its
+/// own defaults) is not a mismatch.
+fn within(want: &Value, got: &Value) -> bool {
+    match (want, got) {
+        (Value::Object(a), Value::Object(b)) => a
+            .iter()
+            .all(|(k, v)| b.get(k).is_some_and(|g| within(v, g))),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| within(x, y))
+        }
+        _ => want == got,
+    }
+}
+
+/// What a rollback of this proposal cannot put back, in plain words.
+fn rollback_limits(p: &Proposal) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, st) in p.steps.iter().enumerate() {
+        let n = i + 1;
+        if st.deletes_from_ordered_list(p.target) {
+            out.push(format!("Step {n} deletes a rule from an ordered list. A rollback does not re-create it, since a POST adds a rule at the end of the list and not in its place: re-create it in its place by hand."));
+            continue;
+        }
+        match st.method {
+            Method::Put => {
+                let mut fields = Vec::new();
+                if let Some(b) = &st.body {
+                    secret_fields(b, "", &mut fields);
+                }
+                for f in fields {
+                    out.push(format!("Step {n} sets {f}, a secret a read of the API does not return: a rollback cannot put its earlier value back. Set it by hand after a rollback."));
+                }
+            }
+            Method::Delete => out.push(format!("Step {n} is undone by re-creating the object from what was read before it; a secret it held (a key, a password), which a read does not return, is not put back.")),
+            Method::Post => {}
+        }
+    }
+    out
+}
+
 fn gated_steps(steps: &[ApiStep], secrets: &redact::Secrets) -> Vec<ApiStep> {
     steps
         .iter()
         .map(|s| ApiStep {
             method: s.method,
             path: gate_line(&s.path, secrets),
-            body: s.body.clone().map(|b| ledger::gated(b, secrets)),
+            body: s.body.clone().map(|b| sealed(b, secrets)),
             read: s.read.as_deref().map(|r| gate_line(r, secrets)),
             what: gate_line(&s.what, secrets),
         })
@@ -113,12 +264,14 @@ fn gated_steps(steps: &[ApiStep], secrets: &redact::Secrets) -> Vec<ApiStep> {
 }
 
 /// A path a step may name: under the API's base, nothing that could name
-/// another host or climb out of it.
+/// another host or climb out of it, plainly or percent-encoded.
 fn path_ok(path: &str) -> bool {
     path.starts_with('/')
         && path.len() <= 512
         && !path.contains("://")
         && !path.contains("..")
+        && !path.contains('%')
+        && !path.contains('\\')
         && !path.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
@@ -145,10 +298,31 @@ fn check(p: &Proposal) -> Result<(), String> {
         if s.method != Method::Delete && s.body.is_none() {
             return Err(format!("{} {} needs a body.", s.method.as_str(), s.path));
         }
+        // What a rollback puts back is what was read: for a PUT or a
+        // DELETE, that is the object the step changes, and no other.
+        if let (Method::Put | Method::Delete, Some(r)) = (s.method, s.read.as_deref()) {
+            if !r.trim().is_empty()
+                && without_query(r).trim_end_matches('/')
+                    != without_query(&s.path).trim_end_matches('/')
+            {
+                return Err(format!(
+                    "{} {} reads {r} first, but a rollback puts back what was read: read {} itself (a query may be added).",
+                    s.method.as_str(),
+                    s.path,
+                    without_query(&s.path)
+                ));
+            }
+        }
     }
     for e in &p.expect {
         if !path_ok(&e.path) {
             return Err(format!("{} is not a path to read back.", e.path));
+        }
+        if e.pointer.split('/').any(secret_key) || mask_secret_fields(e.value.clone()) != e.value {
+            return Err(format!(
+                "The check of {}{} names a secret, which Corelens does not keep to compare: leave it out.",
+                e.path, e.pointer
+            ));
         }
     }
     Ok(())
@@ -166,8 +340,16 @@ pub fn propose_api(
     crate::licence::permit(state, crate::licence::Action::Proposal)?;
     check(&proposal)?;
     let secrets = crate::mcp::vault_secrets(state);
+    if proposal
+        .expect
+        .iter()
+        .any(|e| ledger::gated(e.value.clone(), &secrets) != e.value)
+    {
+        return Err("A check of the state after holds a secret, which Corelens does not keep to compare: leave it out.".into());
+    }
     let steps = gated_steps(&proposal.steps, &secrets);
     let touches_secret = steps != proposal.steps;
+    let limits = rollback_limits(&proposal);
     let g = |s: &str| gate_line(s, &secrets);
     let kept = Proposal {
         steps,
@@ -177,10 +359,20 @@ pub fn propose_api(
         settings: proposal
             .settings
             .iter()
-            .map(|s| Setting {
-                name: g(&s.name),
-                before: g(&s.before),
-                after: g(&s.after),
+            .map(|s| {
+                // A setting that is a secret by its name shows neither value.
+                let hide = |v: &str| {
+                    if secret_key(&s.name) && !v.trim().is_empty() {
+                        redact::MARK.to_string()
+                    } else {
+                        g(v)
+                    }
+                };
+                Setting {
+                    name: g(&s.name),
+                    before: hide(&s.before),
+                    after: hide(&s.after),
+                }
             })
             .collect(),
         expect: proposal
@@ -189,7 +381,7 @@ pub fn propose_api(
             .map(|e| Expect {
                 path: g(&e.path),
                 pointer: g(&e.pointer),
-                value: ledger::gated(e.value.clone(), &secrets),
+                value: sealed(e.value.clone(), &secrets),
             })
             .collect(),
         risk: g(&proposal.risk),
@@ -220,6 +412,9 @@ pub fn propose_api(
         after: Vec::new(),
         created: Vec::new(),
         applied: 0,
+        uncertain: Vec::new(),
+        rollback_limits: limits,
+        redeploy_pending: false,
         exchanges: Vec::new(),
         deployment: None,
         verification: Vec::new(),
@@ -405,6 +600,24 @@ fn record_download(
     .map_err(|e| format!("The download was not recorded, so it is not given: {e}"))
 }
 
+/// Takes the change for this caller alone, then reads it again: a decision
+/// or a rollback made while this one waited is seen, and nothing is sent
+/// on a record that has moved on. `may` says whether the record as it is
+/// now allows what the caller is about to do.
+fn claim(
+    state: &AppState,
+    hub: &ApiHub,
+    id: &str,
+    may: impl Fn(&ApiChange) -> Result<(), String>,
+) -> CmdResult<ApiChange> {
+    hub.take_busy(id)?;
+    let c = load(state, id).and_then(|c| may(&c).map(|_| c));
+    if c.is_err() {
+        hub.done(id);
+    }
+    c
+}
+
 /// The engineer's decision on an API change: approve, with the name of what
 /// it touches typed exactly as shown, or deny.
 #[tauri::command(async)]
@@ -417,27 +630,40 @@ pub fn api_change_decide(
 ) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
-    let mut c = load(&state, &id)?;
+    let c = load(&state, &id)?;
     let project = of_open_project(&state, &c)?;
-    if c.status != ApiStatus::Pending {
-        return Err("That change was already decided.".into());
-    }
+    let pending = |c: &ApiChange| {
+        if c.status == ApiStatus::Pending {
+            Ok(())
+        } else {
+            Err("That change was already decided.".to_string())
+        }
+    };
+    pending(&c)?;
     let secrets = crate::mcp::vault_secrets(&state);
     if !approve {
-        ledger::note(
+        let mut c = claim(&state, &hub, &id, pending)?;
+        let denied = ledger::note(
             &state,
             &secrets,
             Some(&project),
             "api_change_decided",
             ledger::ENGINEER,
             json!({ "id": c.id, "decision": "denied", "note": note.clone().unwrap_or_default() }),
-        )?;
+        );
+        if let Err(e) = denied {
+            hub.done(&id);
+            return Err(e);
+        }
         c.status = ApiStatus::Denied;
         c.decided_ms = Some(now_ms());
         c.decided_by = "operator".into();
         c.note = note.unwrap_or_default();
-        hub.proposed.lock().map_err(db_err)?.remove(&c.id);
+        if let Ok(mut m) = hub.proposed.lock() {
+            m.remove(&c.id);
+        }
         keep(&state, &app, &mut c);
+        hub.done(&id);
         return Ok(c);
     }
     crate::licence::permit(&state, crate::licence::Action::Change)?;
@@ -446,12 +672,15 @@ pub fn api_change_decide(
     if typed.trim() != expected {
         return Err(format!("Type {expected} to approve this change."));
     }
+    let mut c = claim(&state, &hub, &id, pending)?;
     let steps = match hub.proposed.lock().map_err(db_err)?.get(&c.id).cloned() {
         Some(s) => s,
         None if !c.touches_secret => c.proposal.steps.clone(),
-        None => return Err("This proposal held a secret, which Corelens keeps in memory only, and Corelens has restarted since. Download it to carry it out by hand, or ask for it again.".into()),
+        None => {
+            hub.done(&id);
+            return Err("This proposal held a secret, which Corelens keeps in memory only, and Corelens has restarted since. Download it to carry it out by hand, or ask for it again.".into());
+        }
     };
-    hub.take_busy(&c.id)?;
     if let Err(e) = ledger::note(
         &state,
         &secrets,
@@ -478,37 +707,62 @@ pub fn api_change_decide(
     Ok(shown)
 }
 
+/// For an FMC change waiting for its decision: each device it would be
+/// deployed to as the FMC names it, and what else already waits on it,
+/// which the deployment sends too. Reads only.
+#[tauri::command]
+pub async fn api_change_preflight(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<DeployCheck>> {
+    let c = load(&state, &id)?;
+    of_open_project(&state, &c)?;
+    if !c.proposal.target.deploys() || c.proposal.deploy_to.is_empty() {
+        return Ok(Vec::new());
+    }
+    let session = Session::open(&state, &c, &c.proposal.steps).await?;
+    session.deploy_check(&c.proposal.deploy_to).await
+}
+
 /// Puts back the state read before a change that went through, on the
 /// engineer's word, with the name typed again.
 #[tauri::command(async)]
 pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
-    let mut c = load(&state, &id)?;
+    let c = load(&state, &id)?;
     let project = of_open_project(&state, &c)?;
-    if !c.may_roll_back() {
-        return Err("That change has nothing Corelens can put back.".into());
-    }
+    let may = |c: &ApiChange| {
+        if c.may_roll_back() {
+            Ok(())
+        } else {
+            Err("That change has nothing Corelens can put back.".to_string())
+        }
+    };
+    may(&c)?;
     let expected = c.confirm_name();
     if typed.trim() != expected {
         return Err(format!("Type {expected} to roll this change back."));
     }
-    let before = match hub.before.lock().map_err(db_err)?.get(&c.id).cloned() {
+    let mut c = claim(&state, &hub, &id, may)?;
+    let kept_before = hub.before.lock().ok().and_then(|m| m.get(&c.id).cloned());
+    let before = match kept_before {
         Some(b) => b,
         None if !c.before_touches_secret => {
             c.before.iter().map(|s| (s.step, s.body.clone())).collect()
         }
-        None => return Err("The state read before this change held a secret, which Corelens keeps in memory only, and Corelens has restarted since. Undo it by hand, as its document says.".into()),
+        None => {
+            hub.done(&id);
+            return Err("The state read before this change held a secret, which Corelens keeps in memory only, and Corelens has restarted since. Undo it by hand, as its document says.".into());
+        }
     };
     let steps = hub
         .proposed
         .lock()
-        .map_err(db_err)?
-        .get(&c.id)
-        .cloned()
+        .ok()
+        .and_then(|m| m.get(&c.id).cloned())
         .unwrap_or_else(|| c.proposal.steps.clone());
     let secrets = crate::mcp::vault_secrets(&state);
-    hub.take_busy(&c.id)?;
     if let Err(e) = ledger::note(
         &state,
         &secrets,
@@ -522,6 +776,7 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
             "Nothing was sent: the rollback could not be recorded ({e})."
         ));
     }
+    let was = c.status;
     c.status = ApiStatus::Running;
     keep(&state, &app, &mut c);
     let shown = c.clone();
@@ -530,25 +785,29 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
         let state = app2.state::<AppState>();
         match Session::open(&state, &c, &steps).await {
             Err(e) => {
-                c.status = ApiStatus::RollbackFailed;
-                c.note = format!("Nothing was sent: {e}");
+                c.status = was;
+                c.note = format!("The rollback was not started; nothing was sent: {e}");
             }
             Ok(session) => match approval(&c, &typed, &expected) {
                 None => {
-                    c.status = ApiStatus::RollbackFailed;
-                    c.note = "Nothing was sent: the approval did not match.".into();
+                    c.status = was;
+                    c.note = "The rollback was not started; nothing was sent: the approval did not match.".into();
                 }
                 Some(ok) => {
-                    let upto = c.applied;
-                    match put_back(&state, &session, &ok, &mut c, &steps, &before, upto).await {
+                    let keep_here = |c: &mut ApiChange| keep(&state, &app2, c);
+                    match put_back(&state, &session, &ok, &mut c, &steps, &before, &keep_here).await
+                    {
                         Ok(()) => {
                             c.status = ApiStatus::RolledBack;
                             c.note = "Rolled back: the state read before the change was put back."
                                 .into();
+                            if !c.rollback_limits.is_empty() {
+                                c.note.push_str(" What a rollback cannot put back is listed with the change: do that by hand.");
+                            }
                         }
                         Err(e) => {
                             c.status = ApiStatus::RollbackFailed;
-                            c.note = format!("The rollback did not complete: {e}. Undo the rest by hand, as the change's document says.");
+                            c.note = format!("The rollback did not complete: {e}. Roll back again to carry on from where it stopped, or undo the rest by hand, as the change's document says.");
                         }
                     }
                 }
@@ -578,6 +837,50 @@ enum Approval {
     Fmc(corelens_collect::api::fmc_write::Approved),
 }
 
+/// Why a call did not give what was asked.
+#[derive(Debug, Clone)]
+enum Fail {
+    /// The API answered no, or nothing was sent: nothing changed.
+    Refused(String),
+    /// The API answered that the object is not there.
+    NotFound(String),
+    /// No clear answer: the request may or may not have been carried out.
+    Unknown(String),
+}
+
+impl Fail {
+    fn text(&self) -> &str {
+        match self {
+            Fail::Refused(t) | Fail::NotFound(t) | Fail::Unknown(t) => t,
+        }
+    }
+
+    fn meraki(e: corelens_meraki::Error) -> Fail {
+        use corelens_meraki::Error as E;
+        let t = e.to_string();
+        match e {
+            E::Api { status: 404, .. } => Fail::NotFound(t),
+            E::Api { status, .. } if status < 500 => Fail::Refused(t),
+            E::Unauthorised | E::Refused(_) => Fail::Refused(t),
+            E::Api { .. } | E::Network(_) | E::Decode(_) => Fail::Unknown(t),
+        }
+    }
+
+    fn fmc(e: corelens_collect::api::ApiError) -> Fail {
+        use corelens_collect::api::ApiError as E;
+        let t = e.to_string();
+        match &e {
+            E::Status(404, _) => Fail::NotFound(t),
+            E::Status(s, _) if *s < 500 => Fail::Refused(t),
+            E::Auth(_) | E::Tls(_) | E::PinMismatch { .. } => Fail::Refused(t),
+            // Only a request that went out is in doubt; the write module
+            // says so of every one it sent and had no answer to.
+            E::Transport(m) if !m.contains("may or may not") => Fail::Refused(t),
+            E::Status(..) | E::Transport(_) | E::Body(_) => Fail::Unknown(t),
+        }
+    }
+}
+
 /// Made here, after the decision is recorded, and nowhere else.
 fn approval(c: &ApiChange, typed: &str, expected: &str) -> Option<Approval> {
     match c.proposal.target {
@@ -590,6 +893,23 @@ fn approval(c: &ApiChange, typed: &str, expected: &str) -> Option<Approval> {
                 .map(Approval::Fmc)
         }
     }
+}
+
+/// Where the devices an FMC change names are not the devices the FMC has
+/// under those ids: in words, one each.
+fn deploy_mismatch(checks: &[DeployCheck]) -> Option<String> {
+    let wrong: Vec<String> = checks
+        .iter()
+        .filter(|d| !d.matches())
+        .map(|d| match &d.named {
+            None => format!("the FMC has no device {} (shown as {})", d.id, d.shown),
+            Some(n) => format!(
+                "device {} is {n} on the FMC, not {} as the change shows",
+                d.id, d.shown
+            ),
+        })
+        .collect();
+    (!wrong.is_empty()).then(|| wrong.join("; "))
 }
 
 impl Session {
@@ -654,13 +974,13 @@ impl Session {
         }
     }
 
-    async fn read(&self, path: &str) -> Result<Value, String> {
+    async fn read(&self, path: &str) -> Result<Value, Fail> {
         match self {
-            Session::Meraki(c) => c.get::<Value>(path, &[]).await.map_err(|e| e.to_string()),
+            Session::Meraki(c) => c.get::<Value>(path, &[]).await.map_err(Fail::meraki),
             Session::Fmc { client, auth } => {
                 corelens_collect::api::fmc_write::read(client, auth, path)
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(Fail::fmc)
             }
         }
     }
@@ -671,7 +991,7 @@ impl Session {
         method: Method,
         path: &str,
         body: Option<&Value>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fail> {
         match (self, ok) {
             (Session::Meraki(c), Approval::Meraki(a)) => {
                 use corelens_meraki::write::{send, Method as M};
@@ -680,7 +1000,7 @@ impl Session {
                     Method::Post => M::Post,
                     Method::Delete => M::Delete,
                 };
-                send(c, a, m, path, body).await.map_err(|e| e.to_string())
+                send(c, a, m, path, body).await.map_err(Fail::meraki)
             }
             (Session::Fmc { client, auth }, Approval::Fmc(a)) => {
                 use corelens_collect::api::fmc_write::{send, Method as M};
@@ -691,9 +1011,9 @@ impl Session {
                 };
                 send(client, auth, a, m, path, body)
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(Fail::fmc)
             }
-            _ => Err("the approval is not for this API".into()),
+            _ => Err(Fail::Refused("the approval is not for this API".into())),
         }
     }
 
@@ -707,11 +1027,34 @@ impl Session {
                         status: d.status,
                         ok: d.ok,
                         said: d.said,
+                        nothing_pending: d.nothing_pending,
                     })
                     .map_err(|e| e.to_string())
             }
             _ => Err("nothing deploys through this API".into()),
         }
+    }
+
+    /// Each device named, as the FMC names it, with what waits on it.
+    async fn deploy_check(&self, devices: &[DeployDevice]) -> Result<Vec<DeployCheck>, String> {
+        let Session::Fmc { client, auth } = self else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+        let found = corelens_collect::api::fmc_write::deploy_check(client, auth, &ids)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(devices
+            .iter()
+            .zip(found)
+            .map(|(d, f)| DeployCheck {
+                id: d.id.clone(),
+                shown: d.name.clone(),
+                named: f.named,
+                listed: f.listed,
+                pending: f.pending,
+            })
+            .collect())
     }
 
     fn is_fmc(&self) -> bool {
@@ -767,14 +1110,17 @@ fn restorable(session: &Session, body: &Value, recreate: bool) -> Value {
 
 /// The collection a path's object is in: `/a/b/{id}` -> `/a/b`.
 fn parent(path: &str) -> String {
-    let p = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    let p = without_query(path).trim_end_matches('/');
     p.rsplit_once('/')
         .map(|(a, _)| a.to_string())
         .unwrap_or_default()
 }
 
-/// Undoes the first `upto` steps, last first, then deploys again where
-/// the API deploys. Stops at the first refusal and says which.
+/// Undoes the steps still standing (the first `applied`), last first,
+/// each once: a step undone is counted off at once, so a rollback stopped
+/// part way and started again carries on where it stopped and sends
+/// nothing twice. Then deploys again where the API deploys. Stops at the
+/// first refusal and says which.
 async fn put_back(
     state: &AppState,
     session: &Session,
@@ -782,11 +1128,19 @@ async fn put_back(
     c: &mut ApiChange,
     steps: &[ApiStep],
     before: &[(usize, Value)],
-    upto: usize,
+    keep: &(dyn Fn(&mut ApiChange) + Sync),
 ) -> Result<(), String> {
     let secrets = crate::mcp::vault_secrets(state);
-    for i in (0..upto.min(steps.len())).rev() {
-        let st = &steps[i];
+    let mut undid = c.redeploy_pending;
+    while c.applied > 0 {
+        let i = c.applied - 1;
+        let st = steps
+            .get(i)
+            .ok_or_else(|| format!("step {} is not in the change", i + 1))?;
+        let shown = gate_line(&st.path, &secrets);
+        if st.deletes_from_ordered_list(c.proposal.target) {
+            return Err(format!("step {} ({shown}) deleted a rule from an ordered list, which Corelens does not re-create: a POST would add it at the end of the list, not in its place. Re-create it in its place by hand", i + 1));
+        }
         let kept = before.iter().find(|(s, _)| *s == i).map(|(_, v)| v);
         let (method, path, body) = match st.method {
             Method::Put => {
@@ -806,20 +1160,51 @@ async fn put_back(
                     .ok_or_else(|| format!("step {} did not say what it created", i + 1))?;
                 (
                     Method::Delete,
-                    format!(
-                        "{}/{}",
-                        st.path
-                            .split('?')
-                            .next()
-                            .unwrap_or(&st.path)
-                            .trim_end_matches('/'),
-                        id
-                    ),
+                    format!("{}/{}", without_query(&st.path).trim_end_matches('/'), id),
                     None,
                 )
             }
             Method::Delete => {
                 let b = kept.ok_or_else(|| format!("no state was read before step {}", i + 1))?;
+                if c.uncertain.contains(&i) {
+                    // Whether the DELETE was made is read before anything
+                    // is re-created.
+                    let at = st.read_path().unwrap_or(&st.path).to_string();
+                    let at_shown = gate_line(&at, &secrets);
+                    match session.read(&at).await {
+                        Ok(_) => {
+                            exchange(
+                                c,
+                                "rollback",
+                                "GET",
+                                &at_shown,
+                                true,
+                                "still there: the DELETE was not made",
+                            );
+                            c.applied = i;
+                            keep(c);
+                            continue;
+                        }
+                        Err(Fail::NotFound(e)) => {
+                            exchange(
+                                c,
+                                "rollback",
+                                "GET",
+                                &at_shown,
+                                true,
+                                &format!("gone: the DELETE was made ({e})"),
+                            );
+                        }
+                        Err(e) => {
+                            exchange(c, "rollback", "GET", &at_shown, false, e.text());
+                            return Err(format!(
+                                "whether step {} ({shown}) was made could not be read: {}",
+                                i + 1,
+                                e.text()
+                            ));
+                        }
+                    }
+                }
                 (
                     Method::Post,
                     parent(&st.path),
@@ -828,23 +1213,37 @@ async fn put_back(
             }
         };
         let answer = session.send(ok, method, &path, body.as_ref()).await;
-        let (good, said) = match &answer {
-            Ok(_) => (true, "put back".to_string()),
-            Err(e) => (false, e.clone()),
-        };
-        exchange(
-            c,
-            "rollback",
-            method.as_str(),
-            &gate_line(&path, &secrets),
-            good,
-            &said,
-        );
-        if let Err(e) = answer {
-            return Err(format!("{} {} was refused: {e}", method.as_str(), path));
+        let path_shown = gate_line(&path, &secrets);
+        match answer {
+            Ok(_) => {
+                exchange(
+                    c,
+                    "rollback",
+                    method.as_str(),
+                    &path_shown,
+                    true,
+                    "put back",
+                );
+                c.applied = i;
+                undid = true;
+                keep(c);
+            }
+            Err(e) => {
+                exchange(c, "rollback", method.as_str(), &path_shown, false, e.text());
+                keep(c);
+                let how = match e {
+                    Fail::Unknown(_) => "got no clear answer",
+                    _ => "was refused",
+                };
+                return Err(format!(
+                    "{} {path_shown} {how}: {}",
+                    method.as_str(),
+                    e.text()
+                ));
+            }
         }
     }
-    if c.proposal.target.deploys() {
+    if c.proposal.target.deploys() && undid {
         let ids: Vec<String> = c.proposal.deploy_to.iter().map(|d| d.id.clone()).collect();
         let d = session.deploy(ok, &ids).await;
         exchange(
@@ -859,31 +1258,51 @@ async fn put_back(
             },
         );
         match d {
-            Ok(d) if d.ok => c.rollback_deployment = Some(d),
+            Ok(d) if d.ok => {
+                c.redeploy_pending = false;
+                c.rollback_deployment = Some(d);
+            }
             Ok(d) => {
                 let said = d.said.clone();
+                c.redeploy_pending = true;
                 c.rollback_deployment = Some(d);
+                keep(c);
                 return Err(format!(
                     "the state was put back but its deployment did not end well: {said}"
                 ));
             }
             Err(e) => {
+                c.redeploy_pending = true;
+                keep(c);
                 return Err(format!(
                     "the state was put back but could not be deployed: {e}"
-                ))
+                ));
             }
         }
+        keep(c);
     }
     Ok(())
 }
 
-/// What the read-back must show: the proposal's expectations, or, where it
-/// gave none, each field a PUT set, read again from its object. A field
-/// whose value the gate would remove is not compared, so no secret is kept
-/// in the record's comparison.
-fn expectations(c: &ApiChange, steps: &[ApiStep], secrets: &redact::Secrets) -> Vec<Expect> {
+/// What the read-back must show, each with whether it is compared as a
+/// part of what is read (`true`) or whole. The proposal's expectations are
+/// compared whole. Where it gave none, each field a PUT set is read again
+/// from its object and must be found there: what the API adds to its answer
+/// (an id) is no mismatch, and a field a secret by its name, which an API
+/// does not return, is not compared, nor is a field holding a vault
+/// secret, so no secret is kept in the record's comparison.
+fn expectations(
+    c: &ApiChange,
+    steps: &[ApiStep],
+    secrets: &redact::Secrets,
+) -> Vec<(Expect, bool)> {
     if !c.proposal.expect.is_empty() {
-        return c.proposal.expect.clone();
+        return c
+            .proposal
+            .expect
+            .iter()
+            .map(|e| (e.clone(), false))
+            .collect();
     }
     let mut out = Vec::new();
     for st in steps.iter().filter(|s| s.method == Method::Put) {
@@ -892,14 +1311,17 @@ fn expectations(c: &ApiChange, steps: &[ApiStep], secrets: &redact::Secrets) -> 
         };
         let path = st.read_path().unwrap_or(&st.path).to_string();
         for (k, v) in m {
-            if ledger::gated(v.clone(), secrets) != *v {
+            if secret_key(k) || ledger::gated(v.clone(), secrets) != *v {
                 continue;
             }
-            out.push(Expect {
-                path: path.clone(),
-                pointer: format!("/{}", k.replace('~', "~0").replace('/', "~1")),
-                value: v.clone(),
-            });
+            out.push((
+                Expect {
+                    path: path.clone(),
+                    pointer: format!("/{}", k.replace('~', "~0").replace('/', "~1")),
+                    value: without_secret_fields(v),
+                },
+                true,
+            ));
         }
     }
     out
@@ -942,11 +1364,12 @@ async fn apply(
     carry_out(&state, hub.inner(), &session, &ok, c, &steps, &keep_here).await;
 }
 
-/// An approved change once signed in: the state before read and kept, the
-/// steps sent in order and each once, the deployment on an FMC, the
-/// read-back, and on a refusal or a mismatch the state before put back.
-/// `keep` is told the record each time it changes. Returns the record as
-/// it ended.
+/// An approved change once signed in: on an FMC the devices it deploys to
+/// checked against the FMC's names for them, the state before read and
+/// kept, the steps sent in order and each once, the deployment on an FMC,
+/// the read-back, and on a refusal, an answer that never came or a
+/// mismatch the state before put back. `keep` is told the record each time
+/// it changes. Returns the record as it ended.
 async fn carry_out(
     state: &AppState,
     hub: &ApiHub,
@@ -962,13 +1385,34 @@ async fn carry_out(
         c.note = note;
     };
 
+    // The devices a deployment would reach are the ones the engineer saw.
+    if c.proposal.target.deploys() && !c.proposal.deploy_to.is_empty() {
+        let checked = session.deploy_check(&c.proposal.deploy_to).await;
+        let why = match &checked {
+            Err(e) => Some(format!(
+                "the devices to deploy to could not be read from the FMC ({e})"
+            )),
+            Ok(d) => deploy_mismatch(d),
+        };
+        if let Some(why) = why {
+            fail(
+                &mut c,
+                ApiStatus::Failed,
+                format!("Nothing was sent: {why}."),
+            );
+            note_outcome(state, &c, "api_change_failed");
+            keep(&mut c);
+            return c;
+        }
+    }
+
     // The state before, read and kept: what a rollback puts back.
     let mut before: Vec<(usize, Value)> = Vec::new();
     for (i, st) in steps.iter().enumerate() {
         let Some(path) = st.read_path() else { continue };
         match session.read(path).await {
             Ok(v) => {
-                let g = ledger::gated(v.clone(), &secrets);
+                let g = sealed(v.clone(), &secrets);
                 c.before_touches_secret |= g != v;
                 c.before.push(Snapshot {
                     step: i,
@@ -992,15 +1436,26 @@ async fn carry_out(
                     "GET",
                     &gate_line(path, &secrets),
                     false,
-                    &e,
+                    e.text(),
                 );
-                fail(
-                    &mut c,
-                    ApiStatus::Failed,
+                // A step on what an earlier POST of the same change creates
+                // has nothing to read until that POST is made.
+                let after_post = matches!(e, Fail::NotFound(_))
+                    && steps[..i].iter().any(|p| {
+                        p.method == Method::Post && {
+                            let list = without_query(&p.path).trim_end_matches('/');
+                            without_query(path).starts_with(&format!("{list}/"))
+                        }
+                    });
+                let note = if after_post {
+                    format!("Nothing was sent: step {} changes {path}, which is not there yet: an earlier step of this change creates it, and the state before each step is read before any is sent. Propose the creation and the change to what it creates as separate changes.", i + 1)
+                } else {
                     format!(
-                        "Nothing was sent: the state before could not be read at {path} ({e})."
-                    ),
-                );
+                        "Nothing was sent: the state before could not be read at {path} ({}).",
+                        e.text()
+                    )
+                };
+                fail(&mut c, ApiStatus::Failed, note);
                 note_outcome(state, &c, "api_change_failed");
                 keep(&mut c);
                 return c;
@@ -1030,6 +1485,8 @@ async fn carry_out(
 
     // The steps, in order, each once.
     let mut refused: Option<String> = None;
+    // A POST whose answer never came: what it may have created has no id.
+    let mut post_in_doubt: Option<String> = None;
     for (i, st) in steps.iter().enumerate() {
         let answer = session
             .send(ok, st.method, &st.path, st.body.as_ref())
@@ -1050,12 +1507,24 @@ async fn carry_out(
                 exchange(&mut c, "apply", st.method.as_str(), &shown, true, "done");
             }
             Err(e) => {
-                exchange(&mut c, "apply", st.method.as_str(), &shown, false, &e);
-                refused = Some(format!(
-                    "step {} ({} {shown}) was refused: {e}",
-                    i + 1,
-                    st.method.as_str()
-                ));
+                exchange(&mut c, "apply", st.method.as_str(), &shown, false, e.text());
+                let n = i + 1;
+                let m = st.method.as_str();
+                refused = Some(match (&e, st.method) {
+                    (Fail::Unknown(t), Method::Put | Method::Delete) => {
+                        // It may have been made: it is undone with the rest.
+                        c.applied = n;
+                        c.uncertain.push(i);
+                        format!("step {n} ({m} {shown}) got no clear answer ({t}), so it may have been made")
+                    }
+                    (Fail::Unknown(t), Method::Post) => {
+                        c.uncertain.push(i);
+                        post_in_doubt = Some(format!("step {n} ({m} {shown}) may have created an object Corelens cannot name, since its answer never came: look for it in the vendor's interface and delete it by hand if it is there"));
+                        format!("step {n} ({m} {shown}) got no clear answer ({t})")
+                    }
+                    (e, _) => format!("step {n} ({m} {shown}) was refused: {}", e.text()),
+                });
+                keep(&mut c);
                 break;
             }
         }
@@ -1065,6 +1534,7 @@ async fn carry_out(
     let mut why = refused;
 
     // The deployment, on an FMC.
+    let mut not_deployed: Option<String> = None;
     if why.is_none() && c.proposal.target.deploys() {
         let ids: Vec<String> = c.proposal.deploy_to.iter().map(|d| d.id.clone()).collect();
         match session.deploy(ok, &ids).await {
@@ -1079,6 +1549,8 @@ async fn carry_out(
                 );
                 if !d.ok {
                     why = Some(format!("the deployment did not end well: {}", d.said));
+                } else if d.nothing_pending {
+                    not_deployed = Some(d.said.clone());
                 }
                 c.deployment = Some(d);
             }
@@ -1098,16 +1570,17 @@ async fn carry_out(
     }
 
     // The read-back.
+    let mut unread: Option<String> = None;
     if why.is_none() {
-        let mut read: HashMap<String, Result<Value, String>> = HashMap::new();
-        for e in expectations(&c, steps, &secrets) {
+        let mut read: HashMap<String, Result<Value, Fail>> = HashMap::new();
+        for (e, part) in expectations(&c, steps, &secrets) {
             if !read.contains_key(&e.path) {
                 let got = session.read(&e.path).await;
                 if let Ok(v) = &got {
                     c.after.push(Snapshot {
                         step: 0,
                         path: gate_line(&e.path, &secrets),
-                        body: ledger::gated(v.clone(), &secrets),
+                        body: sealed(v.clone(), &secrets),
                     });
                 }
                 exchange(
@@ -1116,25 +1589,42 @@ async fn carry_out(
                     "GET",
                     &gate_line(&e.path, &secrets),
                     got.is_ok(),
-                    got.as_ref().err().map(String::as_str).unwrap_or("read"),
+                    got.as_ref().err().map(Fail::text).unwrap_or("read"),
                 );
                 read.insert(e.path.clone(), got);
             }
-            let found = match read.get(&e.path) {
-                Some(Ok(v)) if e.pointer.is_empty() => v.clone(),
-                Some(Ok(v)) => v.pointer(&e.pointer).cloned().unwrap_or(Value::Null),
-                _ => Value::Null,
+            let (found, good, missing) = match read.get(&e.path) {
+                Some(Ok(v)) => {
+                    let found = if e.pointer.is_empty() {
+                        v.clone()
+                    } else {
+                        v.pointer(&e.pointer).cloned().unwrap_or(Value::Null)
+                    };
+                    let good = if part {
+                        within(&e.value, &found)
+                    } else {
+                        found == e.value
+                    };
+                    (found, good, false)
+                }
+                Some(Err(f)) => {
+                    unread.get_or_insert_with(|| {
+                        format!("{} ({})", gate_line(&e.path, &secrets), f.text())
+                    });
+                    (Value::Null, false, true)
+                }
+                None => (Value::Null, false, true),
             };
-            let good = found == e.value;
             c.verification.push(Verified {
                 path: gate_line(&e.path, &secrets),
                 pointer: e.pointer.clone(),
-                expected: ledger::gated(e.value.clone(), &secrets),
-                found: ledger::gated(found, &secrets),
+                expected: sealed(e.value.clone(), &secrets),
+                found: sealed(found, &secrets),
                 ok: good,
+                unread: missing,
             });
         }
-        if let Some(bad) = c.verification.iter().find(|v| !v.ok) {
+        if let Some(bad) = c.verification.iter().find(|v| !v.ok && !v.unread) {
             why = Some(format!(
                 "the read-back did not match at {}{}",
                 bad.path, bad.pointer
@@ -1144,27 +1634,59 @@ async fn carry_out(
 
     match why {
         None => {
-            c.status = ApiStatus::Verified;
-            c.note = if c.proposal.target.deploys() {
-                "Made, deployed, and read back as expected.".into()
+            let deployed = c.proposal.target.deploys() && not_deployed.is_none();
+            let made = if deployed {
+                "Made and deployed"
             } else {
-                "Made and read back as expected.".into()
+                "Made"
             };
-            note_outcome(state, &c, "api_change_verified");
+            match (&unread, &not_deployed) {
+                (None, None) => {
+                    c.status = ApiStatus::Verified;
+                    c.note = if deployed {
+                        "Made, deployed, and read back as expected.".into()
+                    } else {
+                        "Made and read back as expected.".into()
+                    };
+                    note_outcome(state, &c, "api_change_verified");
+                }
+                (Some(at), _) => {
+                    c.status = ApiStatus::Unverified;
+                    c.note = format!("{made}, but {at} could not be read back, so whether it holds is not known. Corelens did not roll it back: read it in the vendor's interface, and Roll back if it is wrong.");
+                    if let Some(said) = &not_deployed {
+                        c.note.push_str(&format!(" Not deployed: {said}"));
+                    }
+                    note_outcome(state, &c, "api_change_unverified");
+                }
+                (None, Some(said)) => {
+                    c.status = ApiStatus::NotDeployed;
+                    c.note = format!("Made on the FMC and read back as expected, but not deployed: {said} Deploy it from Deploy > Deployment once the devices are right, or Roll back.");
+                    note_outcome(state, &c, "api_change_not_deployed");
+                }
+            }
         }
         Some(why) if c.applied == 0 => {
-            fail(
-                &mut c,
-                ApiStatus::Failed,
-                format!("Nothing was changed: {why}."),
-            );
+            match post_in_doubt {
+                Some(doubt) => fail(
+                    &mut c,
+                    ApiStatus::RollbackFailed,
+                    format!("{why}. Nothing else was changed, but {doubt}."),
+                ),
+                None => fail(
+                    &mut c,
+                    ApiStatus::Failed,
+                    format!("Nothing was changed: {why}."),
+                ),
+            }
             note_outcome(state, &c, "api_change_failed");
         }
         Some(why) => {
-            let upto = c.applied;
-            match put_back(state, session, ok, &mut c, steps, &before, upto).await {
-                Ok(()) => fail(&mut c, ApiStatus::Failed, format!("{why}; the state read before was put back.")),
-                Err(e) => fail(&mut c, ApiStatus::RollbackFailed, format!("{why}; putting the state back did not complete: {e}. Undo the rest by hand, as the change's document says.")),
+            match put_back(state, session, ok, &mut c, steps, &before, keep).await {
+                Ok(()) => match post_in_doubt {
+                    Some(doubt) => fail(&mut c, ApiStatus::RollbackFailed, format!("{why}; the steps before it were put back, but {doubt}.")),
+                    None => fail(&mut c, ApiStatus::Failed, format!("{why}; the state read before was put back.")),
+                },
+                Err(e) => fail(&mut c, ApiStatus::RollbackFailed, format!("{why}; putting the state back did not complete: {e}. Roll back to carry on from where it stopped, or undo the rest by hand, as the change's document says.")),
             }
             note_outcome(state, &c, "api_change_failed");
         }

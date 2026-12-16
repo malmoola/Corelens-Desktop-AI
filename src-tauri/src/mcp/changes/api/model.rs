@@ -84,7 +84,29 @@ pub struct ApiStep {
     pub what: String,
 }
 
+/// A path without its query string.
+pub fn without_query(path: &str) -> &str {
+    path.split('?').next().unwrap_or(path)
+}
+
 impl ApiStep {
+    /// Whether this step deletes a rule from a list whose order is what it
+    /// means (an FMC's access, prefilter and manual NAT rules). A POST to
+    /// the list adds a rule at its end, so a rollback cannot put such a
+    /// rule back where it was.
+    pub fn deletes_from_ordered_list(&self, target: ApiTarget) -> bool {
+        if self.method != Method::Delete || !target.deploys() {
+            return false;
+        }
+        let p = without_query(&self.path).trim_end_matches('/');
+        let Some((list, _)) = p.rsplit_once('/') else {
+            return false;
+        };
+        ["/accessrules", "/prefilterrules", "/manualnatrules"]
+            .iter()
+            .any(|l| list.ends_with(l))
+    }
+
     /// The read kept before this step, if any.
     pub fn read_path(&self) -> Option<&str> {
         match (&self.read, self.method) {
@@ -211,6 +233,12 @@ pub enum ApiStatus {
     RolledBack,
     /// Corelens closed while it ran.
     Interrupted,
+    /// Made, and deployed where it deploys, but the read-back could not be
+    /// read: nobody knows yet whether it holds.
+    Unverified,
+    /// Made on an FMC and read back, but not deployed: the FMC listed no
+    /// change waiting on the devices named, or none were named.
+    NotDeployed,
 }
 
 impl ApiStatus {
@@ -224,6 +252,8 @@ impl ApiStatus {
             ApiStatus::RollbackFailed => "rollbackFailed",
             ApiStatus::RolledBack => "rolledBack",
             ApiStatus::Interrupted => "interrupted",
+            ApiStatus::Unverified => "unverified",
+            ApiStatus::NotDeployed => "notDeployed",
         }
     }
 }
@@ -261,6 +291,9 @@ pub struct Verified {
     pub expected: Value,
     pub found: Value,
     pub ok: bool,
+    /// The object could not be read: neither a match nor a mismatch.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// How an FMC deployment went.
@@ -271,6 +304,32 @@ pub struct Deployment {
     pub status: String,
     pub ok: bool,
     pub said: String,
+    /// The FMC listed nothing waiting on the devices named, so nothing was
+    /// requested.
+    #[serde(default)]
+    pub nothing_pending: bool,
+}
+
+/// A device an FMC change deploys to, as the FMC names it, before approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployCheck {
+    pub id: String,
+    /// The name the proposal shows.
+    pub shown: String,
+    /// The FMC's name for that id; none where the FMC has no such device.
+    pub named: Option<String>,
+    /// Whether the FMC lists the device as having changes waiting.
+    pub listed: bool,
+    /// What else waits on the device, policy by policy: a deployment
+    /// sends it too.
+    pub pending: Vec<String>,
+}
+
+impl DeployCheck {
+    pub fn matches(&self) -> bool {
+        self.named.as_deref().map(str::trim) == Some(self.shown.trim())
+    }
 }
 
 /// A download of the proposal.
@@ -316,9 +375,23 @@ pub struct ApiChange {
     /// What each POST created, by step, for a rollback to delete.
     #[serde(default)]
     pub created: Vec<(usize, String)>,
-    /// How many steps were sent and answered.
+    /// How many steps, from the first, a rollback must undo: those sent
+    /// and answered, and a PUT or a DELETE sent without a clear answer. A
+    /// rollback lowers it as it undoes them, last first.
     #[serde(default)]
     pub applied: usize,
+    /// Steps sent without a clear answer: they may or may not have been
+    /// made.
+    #[serde(default)]
+    pub uncertain: Vec<usize>,
+    /// What a rollback cannot put back, each in plain words, known when the
+    /// change is proposed.
+    #[serde(default)]
+    pub rollback_limits: Vec<String>,
+    /// A rollback put the steps back but its deployment did not end well:
+    /// Roll back again deploys.
+    #[serde(default)]
+    pub redeploy_pending: bool,
     #[serde(default)]
     pub exchanges: Vec<Exchange>,
     #[serde(default)]
@@ -349,7 +422,11 @@ impl ApiChange {
     pub fn may_roll_back(&self) -> bool {
         matches!(
             self.status,
-            ApiStatus::Verified | ApiStatus::RollbackFailed | ApiStatus::Interrupted
-        ) && self.applied > 0
+            ApiStatus::Verified
+                | ApiStatus::RollbackFailed
+                | ApiStatus::Interrupted
+                | ApiStatus::Unverified
+                | ApiStatus::NotDeployed
+        ) && (self.applied > 0 || self.redeploy_pending)
     }
 }
