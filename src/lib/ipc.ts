@@ -791,6 +791,15 @@ export interface DiagnoseCause {
   supporting: string[];
   rulingOut: string[];
 }
+/** The application's Meraki key, without the key. */
+export interface MerakiAppKey {
+  set: boolean;
+  label: string;
+  /** A project's key just adopted as the application's: said once. */
+  movedFrom: string | null;
+}
+/** The id that asks the backend for the application's Meraki key. */
+export const MERAKI_APP_KEY_ID = 'meraki-application-key';
 export interface DiagnosePlanStep {
   seq: number;
   cause: string;
@@ -4574,6 +4583,17 @@ export const ipc = {
   // ── Meraki. Read-only, and every call carries the
   // id of a vault credential rather than a key: the key never reaches the
   // page, in either direction.
+  /** The application's Meraki key: set or not and its label, never the key. */
+  merakiAppKey() {
+    return invoke<MerakiAppKey>('meraki_app_key');
+  },
+  /** Seals the key on the clipboard as the application's Meraki key and empties the clipboard. */
+  merakiAppKeySave(label: string | null) {
+    return invoke<void>('meraki_app_key_save', { label });
+  },
+  merakiAppKeyForget() {
+    return invoke<void>('meraki_app_key_forget');
+  },
   merakiOrganizations(credentialId: string) {
     return invoke<MerakiOrganization[]>('meraki_organizations', { credentialId });
   },

@@ -41,6 +41,7 @@ import { ChangeApproval } from './components/ChangeApproval';
 import { InvestigationApproval } from './components/Investigations';
 import { DiscoveryApproval } from './components/DiscoveryApproval';
 import { MerakiLiveApproval } from './components/MerakiLiveApproval';
+import { sayMerakiKeyMoved } from './components/MerakiKeySettings';
 import { DiagnosePanel } from './components/DiagnosePanel';
 
 import { DESKTOP_APP_URL } from './components/EmptyState';
@@ -81,6 +82,12 @@ export default function App() {
   // What reads this computer's settings at start waits for that too: the
   // backend answers a page with no project only once it has none open.
   const settingsReadable = reopening === 'done';
+  // A Meraki key saved in a project before there was an application key
+  // becomes the application's once the vault is open; said once.
+  useEffect(() => {
+    if (!settingsReadable || !isDesktop) return;
+    void ipc.merakiAppKey().then(sayMerakiKeyMoved).catch(() => undefined);
+  }, [settingsReadable]);
   useEffect(() => {
     const on = () => setVw(window.innerWidth);
     window.addEventListener('resize', on);

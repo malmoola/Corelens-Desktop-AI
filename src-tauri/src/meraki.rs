@@ -7,10 +7,16 @@
 //! (`corelens-meraki` has no HTTP verb but GET), the key lives in the vault,
 //! and it talks to one named host.
 //!
-//! **The key is an ordinary vault credential**, saved with `save_credential`
-//! and kind `meraki`, sealed with everything else. No new storage, no new
-//! export path, no new way to leak it — and `list_credential_use` records each
-//! time it is opened, the same as an SSH login.
+//! **The key is the application's**, one for every project: a vault
+//! credential of kind `meraki`, sealed under the vault's key like every
+//! other login and kept under an owner no project or workspace is
+//! ([`APP_OWNER`]), so no project lists it, exports it or deletes it with
+//! itself. It is set in the application's Settings. A key saved in a project
+//! before there was an application key still works: the first time the
+//! vault is open and no application key is set, the oldest such key is
+//! sealed again as the application's (and left where it was), and the page
+//! is told once that it moved. `list_credential_use` records each time a
+//! key is opened, the same as an SSH login.
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -26,12 +32,179 @@ type CmdResult<T> = Result<T, String>;
 /// The credential kind a Meraki key is saved under.
 pub const KIND: &str = "meraki";
 
-/// Opens the API key out of the vault.
+/// The owner the application's own Meraki key is kept under: not a project
+/// id, and not empty, which is a login left over from before owners.
+pub const APP_OWNER: &str = "@application";
+/// The id the application's key is saved and asked for by.
+pub const APP_KEY_ID: &str = "meraki-application-key";
+/// The app setting holding the label of a project's key adopted as the
+/// application's, until the page has said so once.
+const MOVED_SETTING: &str = "merakiKeyMovedFrom";
+
+fn app_owner() -> crate::db::LoginOwner {
+    crate::db::LoginOwner::Project(APP_OWNER.to_string())
+}
+
+/// Seals `secret` under the vault's key as the application's Meraki key.
+fn store_app_key(
+    conn: &rusqlite::Connection,
+    vault_key: &corelens_discover::vault::VaultKey,
+    secret: &str,
+    label: &str,
+) -> CmdResult<()> {
+    let sealed = corelens_discover::vault::seal(vault_key, secret).map_err(|e| e.to_string())?;
+    let stored = crate::db::StoredCredential {
+        id: APP_KEY_ID.into(),
+        label: label.into(),
+        kind: KIND.into(),
+        username: String::new(),
+        secret: (sealed.nonce, sealed.ciphertext),
+        extra: None,
+        detail: String::new(),
+        workspace_key: None,
+    };
+    crate::db::save_credential_of(conn, &app_owner(), &stored, crate::db::now_ms()).map_err(db_err)
+}
+
+/// Adopts the oldest Meraki key a project or workspace saved as the
+/// application's, when the application has none and the vault is open.
+/// The project's own copy is left where it was.
+fn adopt_project_key(state: &AppState) -> CmdResult<()> {
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let Some(vault_key) = guard.as_ref() else {
+        return Ok(());
+    };
+    let conn = state.db.lock().map_err(db_err)?;
+    if crate::db::credential_of(&conn, &app_owner(), APP_KEY_ID)
+        .map_err(db_err)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let found: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT project_id, workspace_id, id FROM credentials
+              WHERE kind = ?1 AND project_id <> ?2 AND (project_id <> '' OR workspace_id <> '')
+              ORDER BY created_ms LIMIT 1",
+            rusqlite::params![KIND, APP_OWNER],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let Some((project, workspace, id)) = found else {
+        return Ok(());
+    };
+    let owner = if workspace.is_empty() {
+        crate::db::LoginOwner::Project(project)
+    } else {
+        crate::db::LoginOwner::Workspace(workspace)
+    };
+    let Some(stored) = crate::db::credential_of(&conn, &owner, &id).map_err(db_err)? else {
+        return Ok(());
+    };
+    let seal_key = crate::vault_commands::login_key(&conn, vault_key, &stored)?;
+    let secret = crate::vault_commands::open_secret(&seal_key, &stored.secret)?;
+    store_app_key(&conn, vault_key, &secret, &stored.label)?;
+    crate::db::set_setting(&conn, MOVED_SETTING, Some(&stored.label)).map_err(db_err)?;
+    Ok(())
+}
+
+/// The application's key, opened; `None` when none is set.
+fn app_key(state: &AppState) -> CmdResult<Option<String>> {
+    adopt_project_key(state)?;
+    let stored = {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::db::credential_of(&conn, &app_owner(), APP_KEY_ID).map_err(db_err)?
+    };
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let key = guard.as_ref().ok_or("The vault is locked.")?;
+    crate::vault_commands::open_secret(key, &stored.secret).map(Some)
+}
+
+/// Whether the application has a Meraki key, without the key.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppKeyStatus {
+    pub set: bool,
+    pub label: String,
+    /// The label of a project's key just adopted as the application's, said
+    /// once.
+    pub moved_from: Option<String>,
+}
+
+/// The application's Meraki key: set or not, its label, and whether a
+/// project's key has just become it. Adopts one first when it can.
+#[tauri::command(async)]
+pub fn meraki_app_key(state: State<'_, AppState>) -> CmdResult<AppKeyStatus> {
+    let _ = adopt_project_key(&state);
+    let conn = state.db.lock().map_err(db_err)?;
+    let stored = crate::db::credential_of(&conn, &app_owner(), APP_KEY_ID).map_err(db_err)?;
+    let moved_from = crate::db::all_settings(&conn)
+        .unwrap_or_default()
+        .get(MOVED_SETTING)
+        .cloned()
+        .filter(|s| !s.is_empty());
+    if moved_from.is_some() {
+        crate::db::set_setting(&conn, MOVED_SETTING, None).map_err(db_err)?;
+    }
+    Ok(AppKeyStatus {
+        set: stored.is_some(),
+        label: stored.map(|s| s.label).unwrap_or_default(),
+        moved_from,
+    })
+}
+
+/// Sets the application's Meraki key from the clipboard, replacing the one
+/// before, and empties the clipboard. The key never passes through the
+/// page: the engineer copies it and presses Paste key.
+#[tauri::command(async)]
+pub fn meraki_app_key_save(state: State<'_, AppState>, label: Option<String>) -> CmdResult<()> {
+    let mut clip =
+        arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be read: {e}"))?;
+    let text = zeroize::Zeroizing::new(
+        clip.get_text()
+            .map_err(|_| "The clipboard holds no text: copy the API key first.".to_string())?,
+    );
+    let key = zeroize::Zeroizing::new(text.trim().to_string());
+    if key.len() < 20 || key.len() > 128 || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("The clipboard does not hold a Meraki Dashboard API key: copy the key, a string of letters and digits, then press Paste key.".into());
+    }
+    crate::applog::remember_secret(&key);
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let vault_key = guard.as_ref().ok_or("The vault is locked.")?;
+    let conn = state.db.lock().map_err(db_err)?;
+    let label = label
+        .map(|l| l.trim().chars().take(80).collect::<String>())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| "Meraki Dashboard API key".into());
+    store_app_key(&conn, vault_key, &key, &label)?;
+    let _ = clip.clear();
+    Ok(())
+}
+
+/// Removes the application's Meraki key. Keys saved in projects are not
+/// touched, so the next open vault adopts one again if there is one.
+#[tauri::command(async)]
+pub fn meraki_app_key_forget(state: State<'_, AppState>) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    crate::db::delete_credential_of(&conn, &app_owner(), APP_KEY_ID).map_err(db_err)?;
+    Ok(())
+}
+
+/// Opens the API key out of the vault: the application's for
+/// [`APP_KEY_ID`], else a project's saved key.
 ///
 /// Refuses a credential of any other kind: an SSH password sent to
 /// `api.meraki.com` would be a password disclosed to a third party, and "the
 /// caller passed the wrong id" is exactly how that would happen.
 fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
+    if credential_id == APP_KEY_ID {
+        return app_key(state)?.ok_or_else(|| {
+            "No Meraki API key is set. Set one in Settings (the application's), under Meraki.".to_string()
+        });
+    }
     let stored = {
         let conn = state.db.lock().map_err(db_err)?;
         // Another project's API key, or another workspace's, is refused

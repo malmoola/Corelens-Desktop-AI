@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { activePage } from '../lib/pages';
@@ -7,7 +7,7 @@ import { foldedMessage } from '../lib/earlierDraws';
 import { buildTopology } from '../lib/topology';
 import {
   ipc,
-  type CredentialSummary,
+  MERAKI_APP_KEY_ID,
   type MerakiNetwork,
   type MerakiOrganization,
   type MerakiProfile,
@@ -15,6 +15,7 @@ import {
 } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { MerakiReportView } from './MerakiReport';
+import { sayMerakiKeyMoved } from './MerakiKeySettings';
 
 /**
  * Meraki, on the Settings screen.
@@ -25,14 +26,15 @@ import { MerakiReportView } from './MerakiReport';
  * is an `L_` followed by eighteen digits; asking anyone to type one is asking
  * for a support conversation.
  *
- * **The key never reaches this component.** It is a vault credential, and
- * every call below passes its *id*. The page cannot read a Meraki key any
- * more than it can read an SSH password, which is the same rule and the same
- * mechanism.
+ * **The key never reaches this component.** It is the application's,
+ * set in the application's Settings and sealed in the vault, and every
+ * call below passes only the id that names it. The page cannot read a
+ * Meraki key any more than it can read an SSH password.
  */
-export function MerakiSettings({ credentials }: { credentials: CredentialSummary[] }) {
-  const keys = useMemo(() => credentials.filter((c) => c.kind === 'meraki'), [credentials]);
-  const [credentialId, setCredentialId] = useState('');
+export function MerakiSettings() {
+  const [keyLabel, setKeyLabel] = useState<string | null>(null);
+  const [keyChecked, setKeyChecked] = useState(false);
+  const credentialId = keyLabel !== null ? MERAKI_APP_KEY_ID : '';
   const [organizations, setOrganizations] = useState<MerakiOrganization[]>([]);
   const [organizationId, setOrganizationId] = useState('');
   const [networks, setNetworks] = useState<MerakiNetwork[]>([]);
@@ -44,12 +46,18 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
   const [note, setNote] = useState('');
   const [report, setReport] = useState<MerakiReport | null>(null);
 
-  // One saved key is the common case, so it is chosen rather than making
-  // somebody pick from a list of one.
+  // The application's key, if one is set; a key saved in this project
+  // before is adopted as it the first time the vault is open.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
-    if (!credentialId && keys.length > 0) setCredentialId(keys[0]!.id);
-  }, [keys, credentialId]);
+    ipc
+      .merakiAppKey()
+      .then((status) => {
+        sayMerakiKeyMoved(status);
+        setKeyLabel(status.set ? status.label : null);
+      })
+      .catch(() => setKeyLabel(null))
+      .finally(() => setKeyChecked(true));
+  }, []);
 
   useEffect(() => {
     void ipc.merakiProfiles().then(setProfiles).catch(() => setProfiles([]));
@@ -210,25 +218,12 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
       <h2>{t('meraki.title')}</h2>
       <p className="cv-help">{t('meraki.hint')}</p>
 
-      {keys.length === 0 ? (
-        <p className="cv-notice">{t('meraki.noKey')}</p>
+      {keyLabel === null ? (
+        keyChecked && <p className="cv-notice" data-hint="meraki-no-key">{t('meraki.noKey')}</p>
       ) : (
         <>
           <div className="cv-meraki-row">
-            <label>
-              {t('meraki.key')}
-              <select
-                value={credentialId}
-                onChange={(e) => setCredentialId(e.target.value)}
-                disabled={busy !== ''}
-              >
-                {keys.map((k) => (
-                  <option key={k.id} value={k.id}>
-                    {k.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <span>{t('meraki.usingKey', { label: keyLabel })}</span>
             <button type="button" onClick={() => void connect()} disabled={!credentialId || busy !== ''}>
               {busy === 'organizations' ? t('meraki.loading') : t('meraki.load')}
             </button>

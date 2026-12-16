@@ -167,6 +167,24 @@ fn credential(state: &crate::AppState, project: &str, args: &Value) -> Result<St
         crate::db::list_credentials(&conn, project).unwrap_or_default()
     };
     let keys: Vec<_> = saved.iter().filter(|c| c.2 == crate::meraki::KIND).collect();
+    // The application's key is the one to use, unless a project's is named.
+    let app_set = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            crate::db::credential_of(
+                &conn,
+                &crate::db::LoginOwner::Project(crate::meraki::APP_OWNER.into()),
+                crate::meraki::APP_KEY_ID,
+            )
+            .ok()
+            .flatten()
+        })
+        .is_some();
+    if app_set && text(args, "credential").is_none() {
+        return Ok(crate::meraki::APP_KEY_ID.to_string());
+    }
     let labels = || {
         keys.iter()
             .map(|c| format!("\"{}\"", c.1))
@@ -180,7 +198,7 @@ fn credential(state: &crate::AppState, project: &str, args: &Value) -> Result<St
             .map(|c| c.0.clone())
             .ok_or_else(|| format!("No saved Meraki API key is called {asked:?}. Saved Meraki keys: {}.", if keys.is_empty() { "none".into() } else { labels() })),
         None => match keys.as_slice() {
-            [] => Err("This project has no saved Meraki API key. The engineer saves one in Settings > Credentials (kind Meraki); never ask for the key in the chat.".into()),
+            [] => Err("No Meraki API key is set. The engineer sets one in Corelens's Settings (the application's), under Meraki; never ask for the key in the chat.".into()),
             [one] => Ok(one.0.clone()),
             _ => Err(format!("This project has more than one Meraki API key; name one in credential: {}.", labels())),
         },
