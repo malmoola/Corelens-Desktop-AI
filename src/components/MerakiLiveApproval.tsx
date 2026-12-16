@@ -5,7 +5,7 @@
  * changes a configuration, and a cable test says that it drops the tested
  * ports' links while it runs.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, type MerakiLiveProposal } from '../lib/ipc';
@@ -43,7 +43,6 @@ function Dialog({ proposal: p }: { proposal: MerakiLiveProposal }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const box = useRef<HTMLDivElement | null>(null);
 
   const decide = async (approve: boolean) => {
     setBusy(true);
@@ -62,9 +61,10 @@ function Dialog({ proposal: p }: { proposal: MerakiLiveProposal }) {
   // while this dialog is the one on top, the last drawn over the window.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || busy || !box.current) return;
+      if (e.key !== 'Escape' || busy) return;
       const modals = document.querySelectorAll('.cv-modal');
-      if (modals[modals.length - 1] !== box.current) return;
+      const top = modals[modals.length - 1];
+      if (!top || !top.matches('[data-region="meraki-live-approval"]')) return;
       e.preventDefault();
       e.stopPropagation();
       void decide(false);
@@ -75,7 +75,7 @@ function Dialog({ proposal: p }: { proposal: MerakiLiveProposal }) {
 
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div ref={(el) => { box.current = el; keepKeyboardIn(el); }} className="cv-modal cv-change-dialog cv-investigation-dialog" role="dialog" aria-modal="true" aria-label={t('merakiLiveAsk.title')} data-region="meraki-live-approval" data-proposal={p.id}>
+      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog cv-investigation-dialog" role="dialog" aria-modal="true" aria-label={t('merakiLiveAsk.title')} data-region="meraki-live-approval" data-proposal={p.id}>
         <div className="cv-change-head">
           <h2>{t('merakiLiveAsk.title')}</h2>
         </div>

@@ -5,19 +5,19 @@
       "hosts": ["id.cisco.com", "apix.cisco.com"],
       "what": "Cisco's PSIRT openVuln API for known advisories: a token request with the person's own API client, then one request per platform and version.",
       "when": "Only when the person checks a device or all devices for known advisories, has turned the Cisco source on with its client saved, and has approved the request shown to them; the request carries only the platform, model and version.",
-      "files": ["crates/corelens-advisories/src/cisco.rs", "src-tauri/src/advisories.rs"]
+      "files": ["crates/corelens-advisories/src/cisco.rs"]
     },
     {
       "hosts": ["services.nvd.nist.gov"],
       "what": "NIST's National Vulnerability Database: a search for the product and version's known vulnerabilities.",
       "when": "Only when the person checks for known advisories with the NVD source turned on and has approved the request shown to them; it carries only the product and version, and the person's own NVD key if one is saved.",
-      "files": ["crates/corelens-advisories/src/nvd.rs", "src-tauri/src/advisories.rs"]
+      "files": ["crates/corelens-advisories/src/nvd.rs"]
     },
     {
       "hosts": ["www.cisa.gov"],
       "what": "CISA's Known Exploited Vulnerabilities catalogue: one download of the published list, matched on this computer.",
       "when": "Only when the person checks for known advisories with the CISA source turned on and has approved the check; nothing about the devices is sent.",
-      "files": ["crates/corelens-advisories/src/kev.rs", "src-tauri/src/advisories.rs"]
+      "files": ["crates/corelens-advisories/src/kev.rs"]
     },
     {
       "hosts": ["api.us.security.cisco.com", "api.eu.security.cisco.com", "api.apj.security.cisco.com", "api.au.security.cisco.com", "api.in.security.cisco.com", "api.uae.security.cisco.com"],

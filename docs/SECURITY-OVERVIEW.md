@@ -19,7 +19,11 @@ the reason given:
 | `updates.ritajit.com` | The update check: one request for the file that names the newest release. | When you press **Check for updates**, or at start if you turned that on. Off by default. |
 | `api.github.com` and `*.githubusercontent.com` | The download of an installer, which the publisher keeps as a release asset on GitHub. | Only when you choose to install an update the check found. |
 | `api.anthropic.com`, `api.openai.com` | The chat, its model list and its connection test. | Only when that provider is chosen, its key is given and you have agreed to send questions there. Never while Local only is on. |
-| `api.meraki.com` | Meraki's Dashboard API, read-only: every request is a GET. | Only when you start it from the Meraki tab, with your own key. |
+| `api.meraki.com` | Meraki's Dashboard API. Reading is GET only. A change is sent only after you approve its proposal in the window, typing its name; a live tool (ping, cable test) runs only after you approve that one run. | Only when you start it, with your own key, inside the organisation and networks the project is limited to. |
+| `api.us.security.cisco.com`, `api.eu.security.cisco.com`, `api.apj.security.cisco.com`, `api.au.security.cisco.com`, `api.in.security.cisco.com`, `api.uae.security.cisco.com` | A cloud-delivered Firewall Management Center's API, in the region you choose. A change is sent only after you approve it. | Only when you have added one in Settings, with your own API token, and read it, diagnose with it or approve a change. |
+| `id.cisco.com`, `apix.cisco.com` | Cisco's PSIRT openVuln API for known advisories, with your own API client. | Only when you check devices for known advisories with that source on, after approving the request; it carries only platform, model and version. |
+| `services.nvd.nist.gov` | NIST's National Vulnerability Database, for known advisories. | Only when you check for known advisories with that source on, after approving the request; it carries only product and version. |
+| `www.cisa.gov` | CISA's Known Exploited Vulnerabilities list, downloaded and matched on this computer. | Only when you check for known advisories with that source on. Nothing about your devices is sent. |
 | `reactflow.dev` | The credit on the canvas. | Only when you click it; the link is handed to the system's browser. |
 | `localhost`, `127.0.0.1`, `::1` | This computer: Ollama's default address. | When Ollama is the provider at its default address. Nothing sent there leaves the machine. |
 

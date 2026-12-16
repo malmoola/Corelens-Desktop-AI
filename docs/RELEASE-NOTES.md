@@ -2,6 +2,64 @@
 
 Newest first.
 
+## 2.30.1 — 2026-12-16
+
+Troubleshooting Meraki, Firepower Management Center and ISE with the
+assistant and Diagnose network, changes proposed to them that are either
+downloaded for an administrator or approved and applied, checks for known
+advisories, and port names readable at every zoom.
+
+**Added**
+- **Meraki troubleshooting.** The assistant and Diagnose network read
+  client health, wireless health, DHCP, authentication and uplinks from
+  the Dashboard API with the application's Meraki key. Live tools (ping,
+  cable test) run only after you approve each run.
+- **A project is limited to one Meraki organisation**, and if you choose,
+  some of its networks. The assistant, Diagnose, proposals and Add to
+  diagram refuse anything outside it, and the assistant cannot use Meraki
+  for a project until the limit is set.
+- **Firepower Management Center, cloud-delivered FMC and ISE.** Add them
+  under Settings > FMC and ISE. The assistant and Diagnose read devices,
+  health, interfaces, access rules with hit counts, NAT, routes, HA, VPN
+  and deployments; ISE is read only, for why a user or device failed to
+  authenticate. Checked against an FMC 7.7.
+- **Every proposed change can be downloaded or approved.** Download
+  proposal gives the administrator a Markdown or PDF document with the
+  settings before and after, the steps, the risk and the steps to undo
+  it. Approve, with the name typed, applies it through the API, keeps the
+  state read before, checks it afterwards, and offers Roll back. An FMC
+  change shows the firewalls it deploys to, named as the FMC names them,
+  and anything else waiting to deploy on them. Secrets are never kept in
+  the record or the document; a secret a rollback cannot put back is
+  named in the proposal.
+- **Known advisories**, per device or for every device: the built-in
+  list, Cisco PSIRT openVuln, NIST NVD, CISA's exploited list and Palo
+  Alto. Nothing is sent before you approve it, and only platform, model
+  and version are sent.
+- **Application settings** hold the Meraki key, the FMC and ISE logins
+  and the advisory sources, with how to create each key in its tooltip.
+  A project's existing Meraki key is moved there.
+
+**Changed**
+- **Port names show at every zoom**, sized to stay readable, in short
+  form (Gi1/0/1), with the full name on pointing. A Ports menu chooses
+  Always, On hover or Hidden.
+- Layouts and colouring moved from the right-click menu to the canvas
+  strip: Arrange by layer is a split button with the other layouts, and
+  Colour is a menu of its own.
+
+**Fixed**
+- A Meraki organisation that refuses its networks says why, in Meraki's
+  own words, with its name and the HTTP status.
+- The Meraki health check:
+  - Add to diagram names the switch's port as well as the access point's.
+  - Signal quality and channel utilisation are read as the API asks.
+  - A disconnected port is not an error, and an unused WAN port or a site
+    without VPN is not a fault.
+  - PoE is shown as energy over the period.
+  - Firmware names the newer version, once.
+  - Client names can be masked in the report.
+
 ## 2.30.0 — 2026-12-15
 
 Both discovery engines do the same work and draw the same network; a crawl
