@@ -102,6 +102,9 @@ await page.addInitScript(({ p }) => {
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
       if (cmd === "change_decide") return Promise.resolve(null);
       if (cmd === "change_list") return Promise.resolve([]);
+      if (cmd === "proposal_download") return Promise.resolve([35, 32, 80, 114, 111, 112, 111, 115, 97, 108, 10]);
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t-1", path: `/exports/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve();
       return Promise.resolve([]);
     },
   };
@@ -130,6 +133,19 @@ await settle(page);
   check("it says which run the plan was chosen from, and what the plan left out", /collection run run-0001/.test(text) && /1 command left out of the checks/.test(text));
   check("and what Rust says about the plan", /until you have, the change is held/.test(await planned.locator('[data-hint="check-plan-note"]').innerText().catch(() => "")));
   check("nothing is read now, and no result is shown yet", /Nothing is read now/.test(text) && (await dialog.locator('[data-region="change-checks"]').count()) === 0);
+}
+// The proposal as a document to carry out by hand: downloaded, nothing
+// decided and nothing sent to the device.
+{
+  const download = dialog.locator('[data-action="change-download-proposal"]');
+  check("a change can be downloaded as a proposal", (await download.count()) === 1 && /Download proposal/.test(await download.innerText()));
+  await download.click();
+  await settle(page);
+  const asked = await sent("proposal_download");
+  check("the proposal is asked for by its change, as Markdown", asked.length === 1 && asked[0].args.id === "c0ffee11" && asked[0].args.format === "md", JSON.stringify(asked));
+  const saved = await sent("save_export");
+  check("and saved where the save dialog said", saved.length === 1 && saved[0].args.token === "t-1", JSON.stringify(saved));
+  check("downloading decides nothing", (await sent("change_decide")).length === 0 && (await dialog.count()) === 1);
 }
 await dialog.locator('[data-field="change-tick"]').check();
 await dialog.locator('[data-action="change-approve"]').click();

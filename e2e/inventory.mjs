@@ -181,19 +181,11 @@ await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
 await settle(page);
 const inkOf = (label) => page.locator(".react-flow__node", { hasText: label }).first().locator("svg.cv-glyph-art, .cv-node-icon svg").first().evaluate((el) => getComputedStyle(el).color);
+// Colouring is the canvas strip's Colour menu.
 const menuItem = async (text) => {
-  // A point where the pane itself is under the pointer: no device, no panel.
-  const at = await page.evaluate(() => {
-    const pane = document.querySelector(".react-flow__pane");
-    const r = pane.getBoundingClientRect();
-    for (let y = r.top + r.height * 0.5; y < r.bottom - 20; y += 25)
-      for (let x = r.left + r.width * 0.5; x < r.right - 20; x += 25)
-        if (document.elementFromPoint(x, y) === pane) return { x, y };
-    return null;
-  });
-  await page.mouse.click(at.x, at.y, { button: "right" });
+  await page.locator('[data-region="colour-menu"]').click();
   await settle(page);
-  return page.locator(".cv-menu button", { hasText: text });
+  return page.locator(".cv-colour-menu .cv-dropdown-menu button", { hasText: text });
 };
 for (const [mode, label, heading, expect] of [
   ["site", "Colour devices by site", "Site", ["Site A", "Site B"]],
@@ -202,8 +194,8 @@ for (const [mode, label, heading, expect] of [
   ["version", "Colour devices by software version", "Software version", ["Contoso CS-9000 4.0(9)", "Contoso CS-9000 4.1(2)", "Contoso CS-9000X 4.1(2)", "Fabrikam FX-100 7.2.5"]],
 ]) {
   const item = await menuItem(label);
-  check(`the canvas menu offers ${label.toLowerCase()}`, (await item.count()) === 1);
-  if (!(await item.count())) { await page.keyboard.press("Escape"); continue; }
+  check(`the strip's Colour menu offers ${label.toLowerCase()}`, (await item.count()) === 1);
+  if (!(await item.count())) { await page.locator('[data-region="colour-menu"]').click(); continue; }
   await item.click();
   await settle(page);
   const legend = page.locator(".cv-legend");

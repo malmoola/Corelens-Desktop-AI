@@ -32,8 +32,10 @@ const project = {
 // Invented throughout: the shapes are Meraki's, the values are not.
 const credentials = [
   { id: "cred-ssh", label: "Core switches", kind: "ssh", username: "admin", detail: "", hasSecondSecret: false },
-  { id: "cred-meraki", label: "Example Dashboard key", kind: "meraki", username: "", detail: "", hasSecondSecret: false },
 ];
+// The Meraki key is the application's, one for every project: the page sees
+// its label and the fixed id that names it, never the key.
+const APP_KEY_ID = "meraki-application-key";
 
 const organizations = [
   { id: "111", name: "Example Group", url: null },
@@ -101,7 +103,7 @@ const calls = [];
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
-await page.addInitScript(({ p, creds, orgs, nets, profs, rep }) => {
+await page.addInitScript(({ p, creds, orgs, nets, profs, rep, appKeyId }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   window.__cvCalls = [];
   const listeners = {}, callbacks = {};
@@ -122,9 +124,17 @@ await page.addInitScript(({ p, creds, orgs, nets, profs, rep }) => {
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, remembered: false });
 
       if (cmd === "meraki_profiles") return Promise.resolve(profs);
+      if (cmd === "meraki_app_key") return Promise.resolve({ set: true, label: "Example Dashboard key", movedFrom: null });
+      if (cmd === "meraki_scope") return Promise.resolve(window.__cvScope ?? null);
+      if (cmd === "meraki_scope_set") {
+        const org = orgs.find((o) => o.id === args.organizationId);
+        window.__cvScope = { organizationId: args.organizationId, organizationName: org?.name ?? "",
+          networks: (nets[args.organizationId] ?? []).filter((n) => args.networkIds.includes(n.id)).map((n) => ({ id: n.id, name: n.name })) };
+        return Promise.resolve(window.__cvScope);
+      }
       if (cmd === "meraki_organizations") {
-        // The page must send the id of a vault credential, never a key.
-        if (args.credentialId !== "cred-meraki") return Promise.reject("wrong credential");
+        // The page must send the id that names the application's key, never a key.
+        if (args.credentialId !== appKeyId) return Promise.reject("wrong credential");
         return Promise.resolve(orgs);
       }
       if (cmd === "meraki_networks") return Promise.resolve(nets[args.organizationId] ?? []);
@@ -162,7 +172,7 @@ await page.addInitScript(({ p, creds, orgs, nets, profs, rep }) => {
     },
   };
 }, { p: project, creds: credentials, orgs: organizations, nets: networks, profs: profiles,
-     rep: (id) => id });
+     rep: (id) => id, appKeyId: APP_KEY_ID });
 
 // The stub above cannot hold a function, so the report is built here instead.
 await page.addInitScript((built) => {
@@ -189,25 +199,26 @@ await openSettingsSection(page, "meraki");
 const meraki = page.locator(".cv-meraki");
 check("Meraki is on the Settings screen", (await meraki.count()) === 1);
 
-// Only the Meraki key is offered — an SSH password must never be sendable to
-// api.meraki.com, and the first guard against that is not offering it.
-const keyOptions = await meraki.locator("select").first().locator("option").allTextContents();
-check("only Meraki keys are offered as the key",
-  keyOptions.length === 1 && /Example Dashboard key/.test(keyOptions[0]),
-  JSON.stringify(keyOptions));
+// Only the application's Meraki key is used: an SSH password must never be
+// sendable to api.meraki.com, and the first guard against that is not
+// offering any other credential as the key.
+const merakiText = await meraki.innerText();
+check("the application's Meraki key is named, and no other credential is offered as the key",
+  /Using the application.s key .Example Dashboard key./.test(merakiText) && !/Core switches/.test(merakiText),
+  merakiText.slice(0, 200).replace(/\n/g, " | "));
 
 await meraki.locator("button", { hasText: "Connect" }).first().click();
 await settle(page);
 
-const customerOptions = await meraki.locator("select").nth(1).locator("option").allTextContents();
+const customerOptions = await meraki.locator("select").nth(0).locator("option").allTextContents();
 check("the customers come back from the key and are picked, not typed",
   customerOptions.join(" ").includes("Example Group") && customerOptions.join(" ").includes("Second Customer"),
   JSON.stringify(customerOptions));
 
-await meraki.locator("select").nth(1).selectOption("111");
+await meraki.locator("select").nth(0).selectOption("111");
 await settle(page);
 
-const networkOptions = await meraki.locator("select").nth(2).locator("option").allTextContents();
+const networkOptions = await meraki.locator("select").nth(1).locator("option").allTextContents();
 check("choosing a customer loads its networks",
   networkOptions.join(" ").includes("Head Office") && networkOptions.join(" ").includes("Branch"),
   JSON.stringify(networkOptions));
@@ -219,7 +230,7 @@ const note = await meraki.locator(".cv-saved-note").first().innerText().catch(()
 check("a backup says where it was written", /Meraki-Example-Group/.test(note), note);
 check("and says so when the key could not read everything", /9 of 10/.test(note), note);
 
-await meraki.locator("select").nth(2).selectOption("N_1");
+await meraki.locator("select").nth(1).selectOption("N_1");
 await settle(page);
 await meraki.locator("button", { hasText: "Run health check" }).first().click();
 await settle(page);
@@ -314,6 +325,34 @@ check("the devices are really on the canvas, not just counted",
   JSON.stringify(nodeLabels));
 check("and the link the estate reported is drawn between them",
   (await page.locator(".react-flow__edge").count()) >= 1);
+
+// Limit this project to one organisation: asked when a customer is chosen
+// in a project with no limit, and then its networks can be ticked.
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await settle(page);
+await openSettingsSection(page, "meraki");
+check("a project with no limit says so", (await meraki.locator('[data-hint="meraki-scope-none"]').count()) === 1);
+await meraki.locator("button", { hasText: "Connect" }).first().click();
+await settle(page);
+await meraki.locator("select").nth(0).selectOption("111");
+await settle(page);
+check("choosing a customer asks whether to limit the project to it",
+  /Limit this project to Example Group\?/.test(await meraki.locator('[data-region="meraki-scope-ask"]').innerText().catch(() => "")));
+await meraki.locator('[data-action="meraki-scope-yes"]').click();
+await settle(page);
+const scopeSet = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "meraki_scope_set").map((c) => c.args));
+check("the limit is kept through the backend, for the chosen organisation",
+  scopeSet.length === 1 && scopeSet[0].organizationId === "111" && scopeSet[0].networkIds.length === 0, JSON.stringify(scopeSet));
+check("and the section says what the project is limited to",
+  /limited to Example Group, all of its networks/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
+check("and offers the organisation's networks to tick",
+  (await meraki.locator('[data-field="meraki-scope-network-N_1"]').count()) === 1
+    && (await meraki.locator('[data-field="meraki-scope-network-N_2"]').count()) === 1);
+await meraki.locator('[data-field="meraki-scope-network-N_2"]').check();
+await meraki.locator('[data-action="meraki-scope-save-networks"]').click();
+await settle(page);
+check("ticked networks narrow the limit",
+  /these networks: Branch/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
 
 // The key itself must never cross the bridge in either direction.
 const sent = await page.evaluate(() => JSON.stringify(window.__cvCalls));
