@@ -343,6 +343,27 @@ pub fn tool_defs() -> Vec<ToolDef> {
         .collect()
 }
 
+/// Whether a tool asks for a change to a device or a controller: a tool
+/// the registry marks as one, which nothing carries out without the
+/// engineer's approval.
+pub fn is_change_tool(name: &str) -> bool {
+    corelens_mcp::tools::find(name).is_some_and(|t| t.changes)
+}
+
+/// The tools offered to an AI: every one, or, for one that is set to
+/// diagnose only, every one but the change tools.
+pub fn tool_defs_for(may_change: bool) -> Vec<ToolDef> {
+    tool_defs()
+        .into_iter()
+        .filter(|t| may_change || !is_change_tool(&t.name))
+        .collect()
+}
+
+/// Added to the prompt for an AI that is set to diagnose only.
+pub const DIAGNOSE_ONLY_PROMPT: &str = "\n\nThis AI is set to diagnose only: it has no tool that proposes a \
+change, and the engineer turns changes on in Settings → AI. Where a fix is needed, write it as a recommendation with \
+the exact commands for the engineer to review and carry out; never say a change was proposed or made.";
+
 /// `text` cut to `max` characters, the beginning and the end kept. Never
 /// cut inside a mark the gate left: a mark either cut would split is left
 /// out whole.
@@ -717,9 +738,20 @@ pub async fn run_turn(
     // The same system prompt and the same tools for every question of the
     // conversation: Anthropic binds each thinking block it sends to both,
     // and refuses a block sent back under any other. A tool this turn may
-    // not use stays listed and is refused when it is called.
-    let mut tools = tool_defs();
+    // not use stays listed and is refused when it is called. The one
+    // exception is the provider's own setting: an AI set to diagnose only
+    // is not offered the change tools at all, and where that setting has
+    // been turned since, the thinking sent back is dropped and sent again.
+    let entry = match &host.source {
+        mcp::Source::Chat { provider, .. } => provider.as_str(),
+        _ => pid,
+    };
+    let may_change = super::may_change(host.state, entry);
+    let mut tools = tool_defs_for(may_change);
     let mut system = SYSTEM_PROMPT.to_string();
+    if !may_change {
+        system.push_str(DIAGNOSE_ONLY_PROMPT);
+    }
     if cfg.library.is_some() && cfg.copilot.is_none() {
         tools.push(library_def());
         system.push_str(LIBRARY_PROMPT);
@@ -933,6 +965,12 @@ pub async fn run_turn(
                         }
                     }
                 }
+            } else if !may_change && is_change_tool(&call.name) {
+                // Not offered, and refused by name all the same, the way
+                // the tool layer refuses it.
+                calls_made += 1;
+                let out = mcp::refuse_diagnose_only(host, &call.name);
+                (out.text, true)
             } else if corelens_mcp::tools::find(&call.name).is_none()
                 || !tools.iter().any(|t| t.name == call.name)
             {

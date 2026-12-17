@@ -507,8 +507,19 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
     const list = models[p] ?? [];
     const chosen = settings.models[p] ?? '';
     const known = list.find((m) => m.id === chosen);
+    const mayChange = settings.mayChange?.[p];
     return (
       <div className="cv-ai-provider" key={p} data-provider={p}>
+        {mayChange !== undefined && (
+          <div className="cv-row">
+            <label className="cv-check" title={t('aiSettings.mayChangeHint')}>
+              <input type="checkbox" data-field={`ai-may-change-${p}`} checked={mayChange} onChange={(e) => void set(`aiMayChange.${p}`, e.target.checked ? '1' : '0')} />
+              {t('aiSettings.mayChange')}
+            </label>
+            {!mayChange && <span className="cv-chip" data-hint={`ai-diagnose-only-${p}`}>{t('aiSettings.diagnoseOnly')}</span>}
+          </div>
+        )}
+        {mayChange !== undefined && <p className="cv-help">{t('aiSettings.mayChangeHint')}</p>}
         {p !== 'ollama' && (
           <div className="cv-row">
             <span className="cv-help" data-hint={`ai-key-${p}`}>{settings.keys[p] ? t('aiSettings.keyKept') : t('aiSettings.keyNone')}</span>
