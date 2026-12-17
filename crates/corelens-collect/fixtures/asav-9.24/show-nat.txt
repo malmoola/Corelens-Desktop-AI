@@ -1,0 +1,17 @@
+Manual NAT Policies Implicit (Section 0)
+1 (nlp_int_tap) to (management) source static nlp_server__snmp_32_192.0.2.1_intf2 interface  destination static 0_192.0.2.1_2 0_192.0.2.1_2 service udp snmp snmp
+    translate_hits = 0, untranslate_hits = 0
+2 (nlp_int_tap) to (management) source static nlp_server__ssh_192.0.2.0_intf2 interface  destination static 0_192.0.2.0_1 0_192.0.2.0_1 service tcp 4122 ssh
+    translate_hits = 23, untranslate_hits = 23
+3 (nlp_int_tap) to (management) source dynamic nlp_client_0_192.0.2.0_6proto22_intf2 interface  destination static nlp_client_0_ipv4_2 nlp_client_0_ipv4_2 service nlp_client_0_6svc22_1 nlp_client_0_6svc22_1
+    translate_hits = 0, untranslate_hits = 0
+
+Manual NAT Policies (Section 1)
+1 (inside) to (outside) source static INSIDE-NET INSIDE-NET  destination static REMOTE-NET REMOTE-NET no-proxy-arp route-lookup
+    translate_hits = 0, untranslate_hits = 0
+
+Auto NAT Policies (Section 2)
+1 (inside) to (outside) source static WEB-SRV WEB-SRV-PUB
+    translate_hits = 0, untranslate_hits = 0
+2 (inside) to (outside) source dynamic INSIDE-NET interface
+    translate_hits = 0, untranslate_hits = 0

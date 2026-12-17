@@ -653,8 +653,20 @@ mod tests {
         mixed
     }
 
+    /// The Rust session as the shipped catalogs record it: met in a lab
+    /// only for the ASA (ASAv 9.24, a failover pair), unverified for the
+    /// rest.
+    fn shipped_rust_session(os: &str) -> &'static str {
+        if os == "cisco_asa" {
+            "lab"
+        } else {
+            "unverified"
+        }
+    }
+
     /// As shipped, every OS is listed on the Rust engine, its catalog's,
-    /// with the switch off or on, and its Rust session unverified.
+    /// with the switch off or on, and its Rust session as its catalog
+    /// records it.
     #[test]
     fn every_shipped_os_is_listed_on_the_rust_engine() {
         let catalogs = catalogs();
@@ -664,7 +676,7 @@ mod tests {
             assert!(
                 listed.iter().all(|e| e.engine == "rust"
                     && e.catalog == "rust"
-                    && e.rust_session == "unverified"),
+                    && e.rust_session == shipped_rust_session(&e.os)),
                 "{switch:?}"
             );
         }
@@ -933,7 +945,7 @@ mod tests {
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert!(listed.len() >= 29, "{}", listed.len());
         assert!(listed.iter().all(|e| e.engine == e.catalog
-            && e.rust_session == "unverified"
+            && e.rust_session == shipped_rust_session(&e.os)
             && e.chosen.is_none()));
         let catalog_of = |os: &str| listed.iter().find(|e| e.os == os).unwrap().catalog;
         assert_eq!(
@@ -963,8 +975,8 @@ mod tests {
         let asa = listed.iter().find(|e| e.os == "cisco_asa").unwrap();
         assert_eq!(
             (asa.engine, asa.chosen.as_deref(), asa.rust_session),
-            ("rust", Some("rust"), "unverified"),
-            "the Rust engine chosen is still unverified"
+            ("rust", Some("rust"), "lab"),
+            "the Rust engine chosen is as verified as its catalog says"
         );
         assert!(listed
             .iter()
@@ -993,7 +1005,9 @@ mod tests {
         // The environment moves every OS, and Settings says so.
         assert!(engines(&catalogs, &BTreeMap::new(), Switch::Rust)
             .iter()
-            .all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
+            .all(|e| e.engine == "rust"
+                && e.environment
+                && e.rust_session == shipped_rust_session(&e.os)));
     }
 
     /// With the switch off, the default, a choice kept in Settings moves

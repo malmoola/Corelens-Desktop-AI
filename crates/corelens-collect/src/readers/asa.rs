@@ -1,11 +1,14 @@
-//! ASA access lists and where they are applied.
+//! ASA access lists and where they are applied, its failover pair, its NAT
+//! rules and its `show version`.
 //!
-//! **Built from Cisco's ASA command reference, not from a capture**:
-//! `show running-config access-list` has no ntc template, and ntc's
-//! `access-group` template matches only `… in interface …`, stopping with an
-//! error on an `out` or `global` line. Each reader reports
-//! [`verified_against_hardware`] `false` until the operator's support
-//! capture replaces the fixtures in its tests.
+//! Built from Cisco's ASA command reference: `show running-config
+//! access-list` has no ntc template, and ntc's `access-group` template
+//! matches only `… in interface …`, stopping with an error on an `out` or
+//! `global` line. **Every reader here has since met a virtual ASAv 9.24(1)
+//! failover pair in a lab** (`fixtures/asav-9.24`, captured and
+//! anonymised), so [`verified_against_hardware`] is `true` for that
+//! release; other releases are read as the command reference and ntc's
+//! captures describe them.
 //!
 //! An access-list line becomes one rule: the list's name, its line number
 //! (remarks count, as the ASA numbers them), the action, source, destination
@@ -17,7 +20,7 @@
 use serde_json::{json, Map, Value};
 
 pub fn verified_against_hardware() -> bool {
-    false
+    true
 }
 
 /// The ASA's own names for well-known ports (its command reference's
@@ -419,6 +422,73 @@ pub fn failover(raw: &str) -> Vec<Value> {
     rows
 }
 
+/// `show version`, read as ntc's `cisco_asa_show_version` template reads
+/// it and into the same columns (one row: `version`, `hostname`, `uptime`,
+/// `hardware`, `serial` and the rest), but past a line it does not know.
+/// The template stops with an error on any line it has no rule for, and
+/// ASA 9.24 prints three (`Grub Platform is BIOS`, `GRUB BIOS Version`,
+/// `Secure Boot is`), which left a 9.24 unit with no version, name or
+/// serial. Tested on ntc's four captures against their expected parse and
+/// on a 9.24 capture.
+pub fn version(raw: &str) -> Vec<Value> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+        [
+            ("version", r"^.*Software\sVersion\s(\S+)"),
+            ("device_mgr_version", r"^Device.+\s(\S+)"),
+            ("compile_date", r"^Compiled\s+on\s+\w+\s+(\d+-\w+-\d+)"),
+            ("image", r#"^System image file.+"(\S+)""#),
+            ("hostname uptime", r"^(\S+) up (.+)"),
+            ("hardware", r"^Hardware:\s+(.+?),?\s*$"),
+            ("model", r"^Model Id:\s+(\S+)"),
+            ("flash", r"^Internal.+Flash,\s(\S+)"),
+            ("interfaces", r"^\s*\d+:.\S+\s*(\S+)"),
+            ("license_mode", r"^License mode:\s(.+)"),
+            ("license_state", r"^.+License State:\s(.+)"),
+            ("max_intf", r"^Maximum Physical.+:\s(\S+)"),
+            ("max_vlans", r"^Maximum VLANs.+:\s(\d+)"),
+            ("failover", r"^Failover\s+:\s(\S+)"),
+            ("cluster", r"^Cluster\s+:\s(\S+)"),
+            ("serial", r"^Serial Number:\s(\S+)"),
+            ("last_mod", r"^.+last modified by\s(.+)"),
+        ]
+        .into_iter()
+        .map(|(k, r)| (k, Regex::new(r).expect("a fixed pattern")))
+        .collect()
+    });
+    const LISTS: [&str; 2] = ["interfaces", "serial"];
+    let mut row = Map::new();
+    for key in RULES.iter().flat_map(|(k, _)| k.split(' ')) {
+        let empty = if LISTS.contains(&key) { json!([]) } else { json!("") };
+        row.insert(key.to_string(), empty);
+    }
+    let mut any = false;
+    for line in raw.lines() {
+        // The first rule that matches takes the line, as in the template.
+        let Some((keys, caps)) = RULES
+            .iter()
+            .find_map(|(k, r)| r.captures(line).map(|c| (k, c)))
+        else {
+            continue;
+        };
+        any = true;
+        for (i, key) in keys.split(' ').enumerate() {
+            let value = caps.get(i + 1).map_or("", |m| m.as_str());
+            match row.get_mut(key) {
+                Some(Value::Array(list)) => list.push(json!(value)),
+                Some(slot) => *slot = json!(value),
+                None => {}
+            }
+        }
+    }
+    if any {
+        vec![Value::Object(row)]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The words that may follow a NAT rule's addresses, each its own flag.
 const FLAG_WORDS: [&str; 11] = [
     "extended",
@@ -661,6 +731,156 @@ mod tests {
                 .join(name),
         )
         .unwrap()
+    }
+
+    fn lab(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/asav-9.24")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// ntc's template reads these four captures as their `.yml` says; the
+    /// reader reads them the same.
+    #[test]
+    fn show_version_reads_ntc_s_captures_as_its_template_does() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/templates/tests/cisco_asa/show_version");
+        for n in 1..=4 {
+            let raw = std::fs::read_to_string(dir.join(format!("cisco_asa_show_version{n}.raw")))
+                .unwrap();
+            let want: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+                &std::fs::read_to_string(dir.join(format!("cisco_asa_show_version{n}.yml")))
+                    .unwrap(),
+            )
+            .unwrap();
+            let want: Value =
+                serde_json::to_value(&want["parsed_sample"]).expect("yaml as json");
+            assert_eq!(Value::Array(version(&raw)), want, "capture {n}");
+        }
+    }
+
+    /// The catalog's parser for each command a 9.24 unit's capture is of
+    /// reads it: none of them stops with an error.
+    #[test]
+    fn the_asa_catalog_reads_every_9_24_capture() {
+        let cats = corelens_catalog::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog"),
+        )
+        .unwrap();
+        let asa = cats.iter().find(|c| c.os == "cisco_asa").unwrap();
+        for (cmd, file) in [
+            ("show version", "show-version.txt"),
+            ("show nat", "show-nat.txt"),
+            ("show nat detail", "show-nat-detail.txt"),
+            ("show failover", "show-failover-active.txt"),
+            ("show running-config access-list", "show-running-config-access-list.txt"),
+            ("show running-config access-group", "show-running-config-access-group.txt"),
+            ("show nameif", "show-nameif.txt"),
+        ] {
+            let step = asa.commands.iter().find(|c| c.cmd == cmd).unwrap();
+            let reader = step
+                .parser
+                .strip_prefix("reader:")
+                .unwrap_or_else(|| panic!("{cmd}: {} is no Corelens reader", step.parser));
+            let rows = crate::readers::read(reader, &lab(file)).unwrap();
+            assert!(!rows.is_empty(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn show_version_of_a_9_24_unit_is_read_past_the_lines_ntc_s_template_stops_on() {
+        let raw = lab("show-version.txt");
+        assert!(raw.contains("Grub Platform is BIOS"));
+        let rows = version(&raw);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(r["version"], "9.24(1)");
+        assert_eq!(r["hostname"], "fwa");
+        assert_eq!(r["uptime"], "22 mins 11 secs");
+        assert_eq!(r["hardware"], "ASAv, 4096 MB RAM, CPU Xeon E5 series 2200 MHz");
+        assert_eq!(r["serial"], json!(["9A0000AAA01"]));
+        assert_eq!(r["failover"], "Active/Active");
+        assert_eq!(r["interfaces"].as_array().map(Vec::len), Some(9));
+        assert_eq!(r["image"], "boot:/asa9241-smp-k8.bin");
+    }
+
+    #[test]
+    fn show_nat_of_a_9_24_unit_is_read_with_its_implicit_section() {
+        // ntc's show nat template stops on `Manual NAT Policies Implicit
+        // (Section 0)`, the ASA's own rules for traffic to its management
+        // interface; the reader reads both commands.
+        for name in ["show-nat.txt", "show-nat-detail.txt"] {
+            let rows = nat_detail(&lab(name));
+            assert_eq!(rows.len(), 6, "{name}: {rows:?}");
+            let sections: Vec<&str> = rows.iter().filter_map(|r| r["nat_section_number"].as_str()).collect();
+            assert_eq!(sections, ["0", "0", "0", "1", "2", "2"], "{name}");
+            assert_eq!(rows[3]["source_real"], "INSIDE-NET");
+            assert_eq!(rows[3]["destination_real"], "REMOTE-NET");
+            assert_eq!(rows[5]["source_type"], "dynamic");
+        }
+        let detail = nat_detail(&lab("show-nat-detail.txt"));
+        assert_eq!(detail[4]["orig_src"], "10.10.10.50/32");
+        assert_eq!(detail[4]["trans_src"], "198.51.100.50/32");
+    }
+
+    #[test]
+    fn a_9_24_failover_pair_is_read_from_each_unit() {
+        let active = failover(&lab("show-failover-active.txt"));
+        assert_eq!(active.len(), 2, "{active:?}");
+        assert_eq!(
+            (active[0]["member"].as_str(), active[0]["role"].as_str()),
+            (Some("Primary"), Some("Active"))
+        );
+        assert_eq!(active[0]["serial"], "9A0000AAA01");
+        assert_eq!(active[0]["addresses"], "192.0.2.11, 198.51.100.1, 10.10.10.1");
+        assert_eq!(active[0]["peer_link"], "folink GigabitEthernet0/2 (up)");
+        assert_eq!(
+            (active[1]["member"].as_str(), active[1]["role"].as_str()),
+            (Some("Secondary"), Some("Standby Ready"))
+        );
+        assert_eq!(active[1]["serial"], "9A0000AAA02");
+        assert_eq!(active[1]["addresses"], "192.0.2.12, 198.51.100.2, 10.10.10.2");
+
+        // The standby names the same two units from its side.
+        let standby = failover(&lab("show-failover-standby.txt"));
+        assert_eq!(standby.len(), 2, "{standby:?}");
+        assert_eq!(
+            (standby[0]["member"].as_str(), standby[0]["role"].as_str()),
+            (Some("Secondary"), Some("Standby Ready"))
+        );
+        assert_eq!(standby[0]["serial"], "9A0000AAA02");
+        assert_eq!(standby[1]["serial"], "9A0000AAA01");
+        assert_eq!(standby[1]["role"], "Active");
+    }
+
+    #[test]
+    fn a_9_24_unit_s_access_lists_groups_and_names() {
+        let rules = access_list(&lab("show-running-config-access-list.txt"));
+        assert_eq!(rules.len(), 9, "{rules:?}");
+        let web = rules
+            .iter()
+            .find(|r| r["service"] == "WEB-PORTS")
+            .expect("the object-group rule");
+        assert_eq!(web["destination"], "WEB-SERVERS");
+        let off = rules
+            .iter()
+            .find(|r| r["enabled"] == "no")
+            .expect("the inactive rule");
+        assert_eq!(off["destination"], "10.10.10.51");
+        assert_eq!(
+            access_group(&lab("show-running-config-access-group.txt")),
+            vec![
+                json!({"access_list": "outside_in", "direction": "in", "interface": "outside"}),
+                json!({"access_list": "inside_in", "direction": "in", "interface": "inside"}),
+                json!({"access_list": "mgmt_out", "direction": "out", "interface": "management"}),
+            ]
+        );
+        let names = nameif(&lab("show-nameif.txt"));
+        assert_eq!(names.len(), 3);
+        assert_eq!(names[2]["interfaces"], "Management0/0, management");
     }
 
     #[test]

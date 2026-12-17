@@ -20,7 +20,9 @@ parser_engine: rust
 # Which engine carries this OS's sessions (sidecar until chosen otherwise),
 # and whether the Rust session engine has met a real device of it.
 session_engine: rust
-session_verified: unverified
+# The Rust session engine has met a virtual ASAv 9.24(1) in a lab, both
+# units of a failover pair, and agreed with the sidecar on every command.
+session_verified: lab
 fingerprint:
   probe: show version
   # An FTD names itself `Cisco Firepower Threat Defense for VMware` or, on
@@ -121,13 +123,13 @@ commands:
   - id: show_version
     cmd: show version
     gate: always
-    parser: textfsm:cisco_asa_show_version
+    parser: reader:asa_version
     feeds:
       - device
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (4 captures)
+    evidence: Corelens asa reader, held to ntc-templates' four show version captures and their expected parse; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24), where ntc's template stops on the GRUB lines
     corelens_reader: true
   - id: show_inventory
     cmd: show inventory
@@ -149,7 +151,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader, tested on ntc-templates' 7 captures; the template errors on a stand-alone unit
+    evidence: Corelens asa reader, tested on ntc-templates' 7 captures and on a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24); the template errors on a stand-alone unit
   - id: show_interface_ip_brief
     cmd: show interface ip brief
     gate: always
@@ -173,18 +175,18 @@ commands:
       - fw_zone
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens reader from Cisco's ASA command reference; no capture yet
+    verified: lab
+    evidence: Corelens asa reader from Cisco's ASA command reference; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24)
   - id: show_nat
     cmd: show nat
     gate: always
-    parser: textfsm:cisco_asa_show_nat
+    parser: reader:asa_nat_detail
     feeds:
       - nat_rule
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (1 captures)
+    evidence: Corelens asa reader (the rule lines of show nat detail), held to ntc's show nat capture; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24), where ntc's template stops on the implicit section 0
   - id: show_nat_detail
     cmd: show nat detail
     gate: always
@@ -193,8 +195,8 @@ commands:
       - nat_rule
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens asa reader; the rule line held to ntc's show nat capture, the Origin/Translated lines from Cisco's command reference (the template stops on them)
+    verified: lab
+    evidence: Corelens asa reader; the rule line held to ntc's show nat capture; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24), the Origin/Translated lines included (the template stops on them)
   - id: show_running_config_access_list
     cmd: show running-config access-list
     gate: always
@@ -203,8 +205,8 @@ commands:
       - fw_policy
     weight: heavy
     timeout: 120
-    verified: docs
-    evidence: Corelens reader from Cisco's ASA command reference; no ntc template; no capture yet
+    verified: lab
+    evidence: Corelens asa reader from Cisco's ASA command reference (no ntc template); met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24)
   - id: show_running_config_access_group
     cmd: show running-config access-group
     gate: always
@@ -213,8 +215,8 @@ commands:
       - fw_binding
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens reader from Cisco's ASA command reference; ntc's template stops at an `out` or `global` line
+    verified: lab
+    evidence: Corelens asa reader from Cisco's ASA command reference; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24); ntc's template stops at an `out` or `global` line
   - id: show_running_config_object_network
     cmd: show running-config object network
     gate: always

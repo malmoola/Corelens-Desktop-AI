@@ -492,10 +492,13 @@ mod tests {
     /// Every OS names its session engine and the Rust engine's session
     /// verification. The Rust engine carries every OS's sessions, each
     /// moved once both engines read every reply of its simulated devices
-    /// alike, until a person chooses the sidecar for it. No OS says its
-    /// Rust session has met hardware, because none has.
+    /// alike, until a person chooses the sidecar for it. Only an OS whose
+    /// Rust session has met a device (a lab's, compared with the sidecar's
+    /// on every command) says so; every other is unverified.
     #[test]
-    fn each_os_names_its_engine_and_its_rust_session_is_unverified() {
+    fn each_os_names_its_engine_and_only_a_met_os_says_its_rust_session_is_verified() {
+        // ASAv 9.24(1), both units of a failover pair.
+        const MET: [&str; 1] = ["cisco_asa"];
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
         for c in &catalogs {
             let engine = "rust";
@@ -506,13 +509,14 @@ mod tests {
                 c.os
             );
             assert_eq!(c.session_engine(), engine, "{}", c.os);
+            let met = MET.contains(&c.os.as_str());
             assert_eq!(
                 c.session_verified.as_deref(),
-                Some("unverified"),
-                "{}: session_verified is written out, and is unverified",
+                Some(if met { "lab" } else { "unverified" }),
+                "{}: session_verified is written out",
                 c.os
             );
-            assert!(!c.rust_session_met_hardware(), "{}", c.os);
+            assert_eq!(c.rust_session_met_hardware(), met, "{}", c.os);
         }
     }
 

@@ -58,6 +58,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "asa_nameif" => Ok(asa::nameif(raw)),
         "asa_failover" => Ok(asa::failover(raw)),
         "asa_nat_detail" => Ok(asa::nat_detail(raw)),
+        "asa_version" => Ok(asa::version(raw)),
         "iosxe_wireless_clients" => Ok(cisco::iosxe_wireless_clients(raw)),
         "linux_ip_addr" => Ok(hosts::ip_addr(raw)),
         "linux_lldp" => Ok(hosts::lldp(raw)),
@@ -204,6 +205,7 @@ pub fn exists(name: &str) -> bool {
             | "asa_nameif"
             | "asa_failover"
             | "asa_nat_detail"
+            | "asa_version"
             | "iosxe_wireless_clients"
             | "linux_ip_addr"
             | "linux_lldp"
