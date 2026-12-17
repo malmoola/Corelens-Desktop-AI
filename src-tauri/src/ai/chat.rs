@@ -434,6 +434,78 @@ pub struct ChatConfig<'a> {
     /// only the tools that read Corelens's own model and evidence; the
     /// others stay listed, as in every turn, and are refused when called.
     pub copilot: Option<super::copilot::Copilot>,
+    /// How much the model can hold, where that is known: a request larger
+    /// than it is not sent.
+    pub context: Option<ContextLimit>,
+}
+
+/// The context window of the model a turn runs on, in tokens, and what to
+/// do when a request does not fit in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextLimit {
+    pub tokens: u64,
+    /// The sentence that says how to make room.
+    pub fix: String,
+}
+
+/// Characters a token is counted as when a request's size is estimated:
+/// the usual rule of thumb for English and JSON, which no local model's
+/// tokenizer is far from.
+pub const CHARS_PER_TOKEN: u64 = 4;
+
+/// What a request has to leave of the context for the answer to begin.
+pub const ANSWER_ROOM: u64 = 1_024;
+
+/// What a conversation needs beyond the instructions and the tool list: the
+/// question, a few tool results and the answer.
+pub const CONVERSATION_ROOM: u64 = 8_192;
+
+/// The size of a request in tokens, estimated from its body.
+pub fn estimated_tokens(request: &HttpRequest) -> u64 {
+    (request.body.to_string().len() as u64).div_ceil(CHARS_PER_TOKEN)
+}
+
+/// The context a chat with the whole tool list needs on `provider`: the
+/// system prompt and the tools it is offered, as that provider sends them,
+/// and room for a conversation.
+pub fn tokens_needed(provider: &dyn Provider, may_change: bool) -> u64 {
+    let mut system = SYSTEM_PROMPT.to_string();
+    if !may_change {
+        system.push_str(DIAGNOSE_ONLY_PROMPT);
+    }
+    let turn = Turn {
+        system,
+        messages: vec![Message::User {
+            text: String::new(),
+        }],
+        tools: tool_defs_for(may_change),
+        max_tokens: MAX_TOKENS,
+    };
+    estimated_tokens(&provider.request(&turn)) + CONVERSATION_ROOM
+}
+
+/// Why a request of `estimated` tokens is not sent to `model`, whose
+/// context is `limit`: said in words, where a model would otherwise drop
+/// the start of it without a word. `first` is whether nothing of the turn
+/// has been sent yet.
+pub fn does_not_fit(
+    estimated: u64,
+    limit: &ContextLimit,
+    model: &str,
+    first: bool,
+) -> Option<String> {
+    if estimated + ANSWER_ROOM <= limit.tokens {
+        return None;
+    }
+    let nothing = if first {
+        "Nothing was sent"
+    } else {
+        "Nothing more was sent"
+    };
+    Some(format!(
+        "This request comes to about {estimated} tokens with the instructions, the tool list and the conversation so far, and {model} has room for {} tokens of context. {nothing}: the model would have dropped part of it without saying so. {}",
+        limit.tokens, limit.fix
+    ))
 }
 
 pub(crate) fn describe(call: &ToolCall) -> (String, String) {
@@ -802,6 +874,8 @@ pub async fn run_turn(
     let mut failed_calls: Vec<String> = Vec::new();
     // The transcript row of each text in `written`, where it was kept.
     let mut written_rows: Vec<Option<i64>> = Vec::new();
+    // Whether a request of this turn has gone out yet.
+    let mut sent_one = false;
     loop {
         let turn = Turn {
             system: system.clone(),
@@ -811,12 +885,15 @@ pub async fn run_turn(
         };
         // Asked before every request, not only the first: local only turned
         // on, or another project opened, while the turn runs holds from here.
-        super::may_still_send(
-            host.state,
-            project_id,
-            pid,
-            &cfg.provider.request(&turn).url,
-        )?;
+        let request = cfg.provider.request(&turn);
+        super::may_still_send(host.state, project_id, pid, &request.url)?;
+        // A request larger than the model's context is not sent: a local
+        // server cuts what does not fit without a word.
+        if let Some(limit) = &cfg.context {
+            if let Some(why) = does_not_fit(estimated_tokens(&request), limit, &model, !sent_one) {
+                return Err(why);
+            }
+        }
         if let (Some(c), false) = (&cfg.copilot, excerpt_sent) {
             super::copilot::record_sent(host.state, project_id, c);
             excerpt_sent = true;
@@ -826,6 +903,7 @@ pub async fn run_turn(
                 emit(ChatEvent::Text { text: t });
             }
         };
+        sent_one = true;
         let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body)
             .await
             .map_err(|e| e.to_string())?;

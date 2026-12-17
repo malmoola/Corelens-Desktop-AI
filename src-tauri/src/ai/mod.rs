@@ -74,6 +74,8 @@ pub(crate) const KEYS: &[&str] = &[
     "aiOpenAiStyle",
     "aiOllamaBaseUrl",
     "aiLocalBaseUrl",
+    "aiContext.ollama",
+    "aiContext.local",
     crate::connected::AI_TOOLS_KEY,
     crate::mcp::discovery::AI_TOOLS_KEY,
     transcript::RETENTION_SETTING,
@@ -85,6 +87,20 @@ pub(crate) const KEYS: &[&str] = &[
     "aiMayChange.snowflake",
     "aiMayChange.local",
 ];
+
+/// The context length a local model is run with, one setting per local
+/// provider: `aiContext.ollama` is asked of Ollama with every request;
+/// `aiContext.local` is what a local server was loaded with, used where
+/// the server does not say.
+pub const CONTEXT_PREFIX: &str = "aiContext.";
+
+/// The context length kept for `provider`, or the default.
+pub(crate) fn context_in(s: &HashMap<String, String>, provider: &str) -> u32 {
+    s.get(&format!("{CONTEXT_PREFIX}{provider}"))
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| (ollama::MIN_NUM_CTX..=ollama::MAX_NUM_CTX).contains(n))
+        .unwrap_or(ollama::DEFAULT_NUM_CTX)
+}
 
 /// Whether the AI using a provider may propose changes, one setting per
 /// provider: `aiMayChange.<provider>`, `1` or `0` once the person has
@@ -344,6 +360,9 @@ pub struct AiSettings {
     /// Whether the AI using each provider may propose changes; off is
     /// diagnose only.
     pub may_change: HashMap<String, bool>,
+    /// The context length, in tokens, for each local provider (`ollama`,
+    /// `local`).
+    pub context_tokens: HashMap<String, u32>,
 }
 
 /// The name a person knows a provider by.
@@ -590,6 +609,10 @@ fn settings_with(
             .iter()
             .map(|p| (p.to_string(), may_change_in(s, p)))
             .collect(),
+        context_tokens: LOCAL_PROVIDERS
+            .iter()
+            .map(|p| (p.to_string(), context_in(s, p)))
+            .collect(),
     };
     out.agreed = s
         .get(agreed_key(&out))
@@ -653,6 +676,24 @@ fn check_url(url: &str) -> Result<String, String> {
     Ok(u.to_string())
 }
 
+/// A context length typed in Settings: a whole number of tokens within
+/// what the setting accepts.
+pub(crate) fn check_context(v: &str) -> Result<u32, String> {
+    v.trim()
+        .replace([',', '_', ' '], "")
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (ollama::MIN_NUM_CTX..=ollama::MAX_NUM_CTX).contains(n))
+        .ok_or_else(|| {
+            format!(
+                "A context length is a whole number of tokens from {} to {}, such as {}.",
+                ollama::MIN_NUM_CTX,
+                ollama::MAX_NUM_CTX,
+                ollama::DEFAULT_NUM_CTX
+            )
+        })
+}
+
 /// An Anthropic workspace ID as the Console shows it: `wrkspc_` and letters
 /// and digits. It goes into a header, so nothing else is let through.
 pub(crate) fn check_workspace(v: &str) -> Result<String, String> {
@@ -697,7 +738,16 @@ pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
         };
         return Some(format!("Local only is on {place}, and {} address ({address}) is not this computer. Set it in Settings → AI to an address on this computer, such as {here}, or {off}. Nothing was sent.", name));
     }
+    let model = settings.models.get(which).map(String::as_str).unwrap_or("");
+    if which == "ollama" && ollama::is_cloud_model(model) {
+        return Some(cloud_model_refused(place, model));
+    }
     None
+}
+
+/// Why an Ollama cloud model is refused while local only is on.
+fn cloud_model_refused(place: &str, model: &str) -> String {
+    format!("Local only is on {place}, and {model} runs in Ollama's cloud, not on this computer, though Ollama here passes it on. Choose a model that runs on this computer in Settings → AI. {} Nothing was sent.", ollama::CLOUD_OFF)
 }
 
 /// Whether a turn that has begun may send its next request: the project it
@@ -788,6 +838,11 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
         "ollama" => Ok(Box::new(ollama::Ollama {
             model,
             base: settings.ollama_base_url.clone(),
+            num_ctx: settings
+                .context_tokens
+                .get("ollama")
+                .copied()
+                .unwrap_or(ollama::DEFAULT_NUM_CTX),
         })),
         "local" => Ok(Box::new(openai::OpenAi {
             key: keys::read("local")?.unwrap_or_default(),
@@ -875,6 +930,14 @@ pub(crate) fn set_setting(
             };
             return Err(format!("Local only is on {}, so {whose} address must be this computer (localhost, 127.0.0.1 or ::1).", where_local_only(&current(state))));
         }
+        ("aiModel.ollama", Some(v)) if current(state).local_only && ollama::is_cloud_model(&v) => {
+            return Err(cloud_model_refused(
+                where_local_only(&current(state)),
+                v.trim(),
+            ));
+        }
+        (k, Some(v)) if k.starts_with(CONTEXT_PREFIX) && v.trim().is_empty() => None,
+        (k, Some(v)) if k.starts_with(CONTEXT_PREFIX) => Some(check_context(&v)?.to_string()),
         ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl" | "aiLocalBaseUrl", Some(v))
             if v.trim().is_empty() =>
         {
@@ -974,10 +1037,16 @@ pub struct ModelInfo {
     pub label: String,
     /// Whether it calls tools, where the provider says (Ollama).
     pub tools: Option<bool>,
+    /// Whether its name marks a model Ollama runs in its own cloud.
+    pub cloud: bool,
 }
 
 async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo>, String> {
-    let p = build(settings, which)?;
+    // The model chosen does not stand in the way of a list to choose
+    // another from (an Ollama cloud model under local only).
+    let mut unchosen = settings.clone();
+    unchosen.models.insert(which.to_string(), String::new());
+    let p = build(&unchosen, which)?;
     match which {
         "anthropic" => {
             let key = keys::read("anthropic")?.unwrap_or_default();
@@ -996,6 +1065,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                     id,
                     label,
                     tools: Some(true),
+                    cloud: false,
                 })
                 .collect())
         }
@@ -1024,6 +1094,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                     id,
                     label,
                     tools: None,
+                    cloud: false,
                 })
                 .collect())
         }
@@ -1051,6 +1122,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                 .into_iter()
                 .map(|id| ModelInfo {
                     tools: Some(snowflake::calls_tools(&id)),
+                    cloud: false,
                     label: String::new(),
                     id,
                 })
@@ -1060,6 +1132,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
             let o = ollama::Ollama {
                 model: String::new(),
                 base: settings.ollama_base_url.clone(),
+                num_ctx: ollama::DEFAULT_NUM_CTX,
             };
             let v = provider::get(p.as_ref(), &o.tags_url(), &[])
                 .await
@@ -1076,6 +1149,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                 .ok();
                 out.push(ModelInfo {
                     tools: show.as_ref().and_then(ollama::calls_tools),
+                    cloud: ollama::is_cloud_model(&id),
                     label: size,
                     id,
                 });
@@ -1083,6 +1157,178 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
             Ok(out)
         }
     }
+}
+
+/// What LM Studio says the local AI server's chosen model is loaded with,
+/// and the most it can hold, read from its own model list. `(None, None)`
+/// where the server does not say (a server that is not LM Studio, or a
+/// model not loaded).
+pub(crate) async fn local_context(
+    settings: &AiSettings,
+) -> Result<(Option<u64>, Option<u64>), String> {
+    local_context_with(settings, keys::read("local")?.unwrap_or_default()).await
+}
+
+/// [`local_context`] with the server's key given. Held to what a turn is:
+/// the chat on, and local only's address rule.
+pub(crate) async fn local_context_with(
+    settings: &AiSettings,
+    key: zeroize::Zeroizing<String>,
+) -> Result<(Option<u64>, Option<u64>), String> {
+    if !settings.chat_enabled {
+        return Err("AI chat in Corelens is off. Switch it on in Settings → AI first.".into());
+    }
+    if let Some(why) = not_local(settings, "local") {
+        return Err(why);
+    }
+    let model = settings.models.get("local").cloned().unwrap_or_default();
+    let Some(url) = openai::lmstudio_models_url(&settings.local_base_url) else {
+        return Ok((None, None));
+    };
+    let o = openai::OpenAi {
+        key,
+        model: String::new(),
+        base: settings.local_base_url.clone(),
+        style: openai::Style::Chat,
+    };
+    Ok(match provider::get(&o, &url, &o.headers()).await {
+        Ok(v) => openai::lmstudio_context(&v, &model),
+        Err(_) => (None, None),
+    })
+}
+
+/// The fix for a local AI server whose model was loaded with too little
+/// context.
+fn reload_fix(model: &str) -> String {
+    let model = if model.trim().is_empty() {
+        "<model>"
+    } else {
+        model.trim()
+    };
+    format!("Reload the model with a larger context, for example lms load {model} --context-length {}, or clear this conversation and ask again.", ollama::DEFAULT_NUM_CTX)
+}
+
+/// How much the model a turn on `which` runs on can hold, and what to do
+/// when a request does not fit: Ollama's from its setting, which every
+/// request asks for; a local AI server's as LM Studio reports it (`loaded`),
+/// or else as its setting says it was loaded. `None` for the others.
+pub(crate) fn context_limit(
+    settings: &AiSettings,
+    which: &str,
+    loaded: Option<u64>,
+) -> Option<chat::ContextLimit> {
+    let setting = u64::from(
+        settings
+            .context_tokens
+            .get(which)
+            .copied()
+            .unwrap_or(ollama::DEFAULT_NUM_CTX),
+    );
+    let model = settings.models.get(which).cloned().unwrap_or_default();
+    match which {
+        "ollama" => Some(chat::ContextLimit {
+            tokens: setting,
+            fix: format!("Raise Context length (tokens) for Ollama in Settings → AI → AI providers, to {} or more, or clear this conversation and ask again.", ollama::DEFAULT_NUM_CTX),
+        }),
+        "local" => Some(match loaded {
+            Some(tokens) => chat::ContextLimit {
+                tokens,
+                fix: reload_fix(&model),
+            },
+            None => chat::ContextLimit {
+                tokens: setting,
+                fix: format!("If the server was loaded with more, set Context length (tokens) for the local AI server in Settings → AI to that. Otherwise: {}", reload_fix(&model)),
+            },
+        }),
+        _ => None,
+    }
+}
+
+/// What Settings → AI shows of a local provider's context: what it is set
+/// to, what the server says it was loaded with, and what a chat with the
+/// whole tool list needs.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextCheck {
+    pub setting: u32,
+    /// What LM Studio says the model is loaded with; read only when asked.
+    pub loaded: Option<u64>,
+    /// The most the model can hold, as LM Studio says.
+    pub max: Option<u64>,
+    /// The estimated context a chat with the whole tool list needs.
+    pub needed: u64,
+    pub model: String,
+    /// What to do when the context is below `needed`; empty when it is not.
+    pub fix: String,
+}
+
+pub(crate) fn context_check(
+    settings: &AiSettings,
+    which: &str,
+    loaded: Option<u64>,
+    max: Option<u64>,
+) -> Result<ContextCheck, String> {
+    if !LOCAL_PROVIDERS.contains(&which) {
+        return Err(format!(
+            "{} takes no context length setting.",
+            provider_name(which)
+        ));
+    }
+    let model = settings.models.get(which).cloned().unwrap_or_default();
+    // The size as this provider sends it; nothing is sent to build it.
+    let shape: Box<dyn Provider> = if which == "ollama" {
+        Box::new(ollama::Ollama {
+            model: model.clone(),
+            base: settings.ollama_base_url.clone(),
+            num_ctx: ollama::DEFAULT_NUM_CTX,
+        })
+    } else {
+        Box::new(openai::OpenAi {
+            key: Default::default(),
+            model: model.clone(),
+            base: settings.local_base_url.clone(),
+            style: openai::Style::Chat,
+        })
+    };
+    let needed = chat::tokens_needed(
+        shape.as_ref(),
+        settings.may_change.get(which).copied().unwrap_or(false),
+    );
+    let limit = context_limit(settings, which, loaded);
+    let fix = match &limit {
+        Some(l) if l.tokens < needed => l.fix.clone(),
+        _ => String::new(),
+    };
+    Ok(ContextCheck {
+        setting: settings
+            .context_tokens
+            .get(which)
+            .copied()
+            .unwrap_or(ollama::DEFAULT_NUM_CTX),
+        loaded,
+        max,
+        needed,
+        model,
+        fix,
+    })
+}
+
+/// A local provider's context, for Settings → AI. With `read`, and only
+/// then, the local AI server is asked what its model is loaded with (a
+/// model list, no question): when the engineer presses Refresh models.
+#[tauri::command]
+pub async fn ai_context_check(
+    state: State<'_, AppState>,
+    provider: String,
+    read: bool,
+) -> CmdResult<ContextCheck> {
+    let settings = current(state.inner());
+    let (loaded, max) = if read && provider == "local" {
+        local_context(&settings).await?
+    } else {
+        (None, None)
+    };
+    context_check(&settings, &provider, loaded, max)
 }
 
 /// The provider's models, asked for when the engineer presses Refresh.
@@ -1099,7 +1345,19 @@ pub async fn ai_test_connection(state: State<'_, AppState>, provider: String) ->
     let model = settings.models.get(&provider).cloned().unwrap_or_default();
     let models = list_models(&settings, &provider).await?;
     let found = models.iter().find(|m| m.id == model);
-    let said = connected(&settings, &provider, &model, &models, found);
+    let mut said = connected(&settings, &provider, &model, &models, found);
+    if provider == "local" {
+        if let Ok((Some(loaded), max)) = local_context(&settings).await {
+            let check = context_check(&settings, "local", Some(loaded), max)?;
+            said.push_str(&format!("\nLoaded with {loaded} tokens of context."));
+            if !check.fix.is_empty() {
+                said.push_str(&format!(
+                    " A chat with the whole tool list needs about {} tokens. {}",
+                    check.needed, check.fix
+                ));
+            }
+        }
+    }
     Ok(match library(&settings, &provider)? {
         None => said,
         Some(lib) => match lib.search("rollback", 1).await {
@@ -1327,6 +1585,14 @@ pub async fn ai_chat_send(
         library,
         copilot,
     } = ready(state.inner(), &text, attachment.as_ref())?;
+    // What the model can hold: a local AI server is asked what it was loaded
+    // with (its model list, nothing of the question).
+    let loaded = if which == "local" {
+        local_context(&settings).await.ok().and_then(|(l, _)| l)
+    } else {
+        None
+    };
+    let limit = context_limit(&settings, &which, loaded);
     let message = question(
         &text,
         context.as_deref(),
@@ -1377,6 +1643,7 @@ pub async fn ai_chat_send(
             tool_output_chars: settings.tool_output_chars,
             library,
             copilot,
+            context: limit,
         };
         if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
             crate::applog::warn("chat", &turn_failed(&which, &e));

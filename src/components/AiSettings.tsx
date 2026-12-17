@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { activityInvestigation, activityOutcomeKey } from '../lib/aiActivity';
-import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
+import { ipc, isDesktop, type AiContextCheck, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canPlanRollback } from '../lib/changes';
-import { modelChoices } from '../lib/aiModels';
+import { isOllamaCloudModel, modelChoices } from '../lib/aiModels';
 import { onPrivacyChanged, UNASSIGNED, workspaceOf, workspacePrivacy, type Workspace, type WorkspaceKey, type WorkspaceSettings } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
@@ -109,6 +109,7 @@ function ModelPicker({ provider, chosen, listed, onChoose, field }: { provider: 
           {m.id}
           {m.label ? ` (${m.label})` : ''}
           {m.tools === false ? ` — ${t('aiSettings.noTools')}` : ''}
+          {provider === 'ollama' && (m.cloud || isOllamaCloudModel(m.id)) ? ` — ${t('aiSettings.runsInCloud')}` : ''}
         </option>
       ))}
       <option value={OTHER}>{t('aiSettings.modelOther')}</option>
@@ -488,6 +489,25 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
   const [lastRequest, setLastRequest] = useState<{ provider: AiProviderId; body: string } | null>(null);
   // One provider at a time; until one is chosen here, the chat's.
   const [picked, setPicked] = useState<AiProviderId | null>(null);
+  // A local provider's context: what a chat needs against what it is set
+  // to, worked out in Rust with nothing sent; and what a local AI server
+  // said its model is loaded with, read only when Refresh models is pressed.
+  const [contextCheck, setContextCheck] = useState<Partial<Record<AiProviderId, AiContextCheck>>>({});
+  const [contextRead, setContextRead] = useState<AiContextCheck | null>(null);
+  const shownNow = picked ?? settings?.provider;
+  const contextKey = shownNow && settings ? `${shownNow}|${settings.models[shownNow] ?? ''}|${settings.contextTokens?.[shownNow] ?? ''}|${settings.mayChange?.[shownNow] ?? ''}` : '';
+  useEffect(() => {
+    if (shownNow !== 'ollama' && shownNow !== 'local') return;
+    let live = true;
+    void ipc.aiContextCheck(shownNow, false).then((c) => {
+      if (live && c) setContextCheck((was) => ({ ...was, [shownNow]: c }));
+    }).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // contextKey stands for what the check depends on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contextKey]);
   if (!settings) return null;
   const shown = picked ?? settings.provider;
   const optionLabel = (p: AiProviderId) =>
@@ -502,7 +522,45 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
       setProblem(e instanceof Error ? e.message : String(e));
     }
   };
-  const refresh = (p: AiProviderId) => run(async () => setModels({ ...models, [p]: await ipc.aiModels(p) }));
+  const refresh = (p: AiProviderId) => run(async () => {
+    setModels({ ...models, [p]: await ipc.aiModels(p) });
+    if (p === 'local') setContextRead(await ipc.aiContextCheck('local', true));
+  });
+  const contextPart = (p: 'ollama' | 'local', chosen: string) => {
+    const value = settings.contextTokens?.[p] ?? 32768;
+    const check = contextCheck[p];
+    const read = p === 'local' && contextRead && contextRead.model === chosen && contextRead.loaded != null ? contextRead : null;
+    const fix = read ? read.fix : check?.fix ?? '';
+    return (
+      <>
+        <label className="cv-field">
+          <span>{t('aiSettings.contextLength')}</span>
+          <input
+            key={`${p}-${value}`}
+            className="cv-input"
+            data-field={`ai-context-${p}`}
+            type="number"
+            inputMode="numeric"
+            min={2048}
+            step={1024}
+            defaultValue={value}
+            onBlur={(e) => {
+              if (e.target.value.trim() !== String(value)) void set(`aiContext.${p}`, e.target.value.trim() || null);
+            }}
+          />
+        </label>
+        <p className="cv-help">{t(p === 'ollama' ? 'aiSettings.contextHintOllama' : 'aiSettings.contextHintLocal')}</p>
+        {read && (
+          <p className="cv-help" data-hint={`ai-context-loaded-${p}`}>
+            {read.max != null ? t('aiSettings.contextLoadedMax', { n: read.loaded ?? 0, max: read.max }) : t('aiSettings.contextLoaded', { n: read.loaded ?? 0 })}
+          </p>
+        )}
+        {fix && check && (
+          <p className="cv-help cv-update-problem" data-hint={`ai-context-short-${p}`}>{t('aiSettings.contextShort', { needed: (read ?? check).needed, fix })}</p>
+        )}
+      </>
+    );
+  };
   const card = (p: AiProviderId) => {
     const list = models[p] ?? [];
     const chosen = settings.models[p] ?? '';
@@ -596,6 +654,12 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
           </button>
         </div>
         {known?.tools === false && <p className="cv-help cv-update-problem">{t('aiSettings.modelNoTools', { model: chosen })}</p>}
+        {p === 'ollama' && isOllamaCloudModel(chosen) && (
+          settings.localOnly
+            ? <p className="cv-help cv-update-problem" role="alert" data-hint="ai-cloud-model">{t('aiSettings.cloudModelLocalOnly', { model: chosen })}</p>
+            : <p className="cv-help" data-hint="ai-cloud-model">{t('aiSettings.cloudModel', { model: chosen })}</p>
+        )}
+        {(p === 'ollama' || p === 'local') && contextPart(p, chosen)}
         {list.length > 0 && <p className="cv-help">{t('aiSettings.modelsListed', { n: list.length })}</p>}
         {lastRequest?.provider === p && (
           <details open className="cv-ai-last-request">

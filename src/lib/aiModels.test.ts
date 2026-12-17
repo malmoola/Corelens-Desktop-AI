@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelChoices } from './aiModels';
+import { isOllamaCloudModel, modelChoices } from './aiModels';
 
 describe('the model list', () => {
   it('offers every other model while one is chosen', () => {
@@ -16,5 +16,12 @@ describe('the model list', () => {
 
   it('has no blank entry', () => {
     expect(modelChoices('', [{ id: ' ', label: '', tools: null }], []).length).toBe(0);
+  });
+});
+
+describe('an Ollama cloud model', () => {
+  it('is known by a cloud tag, as Rust judges it', () => {
+    for (const name of ['gemma4:cloud', 'gpt-oss:120b-cloud', 'Example:CLOUD ']) expect(isOllamaCloudModel(name)).toBe(true);
+    for (const name of ['qwen3', 'qwen3:8b', 'cloudy:7b', 'cloud-model:latest', '']) expect(isOllamaCloudModel(name)).toBe(false);
   });
 });
