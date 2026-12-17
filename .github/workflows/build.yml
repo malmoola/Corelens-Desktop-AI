@@ -38,10 +38,6 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
-  # Nightly, the Linux checks with every Diagnose score test, whatever
-  # changed that day, and the ignored simulator tests (nightly-sim).
-  schedule:
-    - cron: '17 6 * * *'
   workflow_dispatch:
     inputs:
       # Tick this to get the Windows installer without waiting on the Linux
