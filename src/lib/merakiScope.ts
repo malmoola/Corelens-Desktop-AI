@@ -3,9 +3,14 @@ import type { MerakiNetwork, MerakiScope, MerakiScopeChoice, MerakiScopeOrganiza
 /** The most Meraki networks one diagnosis reads, as Rust allows. */
 export const MAX_DIAGNOSE_NETWORKS = 25;
 
+/** A scope as the page keeps it: one without its organisations is none. */
+export function scopeOrNone(scope: MerakiScope | null | undefined): MerakiScope | null {
+  return scope && Array.isArray(scope.organizations) ? scope : null;
+}
+
 /** The organisation of a scope with this id, if the project has it. */
 export function scopeOrganization(scope: MerakiScope | null, organizationId: string): MerakiScopeOrganization | null {
-  return scope?.organizations.find((o) => o.organizationId === organizationId) ?? null;
+  return scope?.organizations?.find((o) => o.organizationId === organizationId) ?? null;
 }
 
 /** The network ids ticked for one organisation of a scope; empty means all of them. */

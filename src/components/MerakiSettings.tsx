@@ -16,7 +16,7 @@ import {
   type MerakiScopeAsked,
   type MerakiScopeChoice,
 } from '../lib/ipc';
-import { scopedIds, scopeOrganization, toggled, withNetworks, withoutOrganization } from '../lib/merakiScope';
+import { scopedIds, scopeOrganization, scopeOrNone, toggled, withNetworks, withoutOrganization } from '../lib/merakiScope';
 import { useStore } from '../state/store';
 import { MerakiReportView } from './MerakiReport';
 import { sayMerakiKeyMoved } from './MerakiKeySettings';
@@ -61,7 +61,7 @@ export function MerakiSettings() {
   const reloadScope = useCallback(() => {
     ipc
       .merakiScope()
-      .then(setScope)
+      .then((s) => setScope(scopeOrNone(s)))
       .catch(() => setScope(null));
     ipc
       .merakiScopeAsked()
@@ -258,7 +258,7 @@ export function MerakiSettings() {
     setScopeBusy(true);
     setError('');
     try {
-      setScope(await ipc.merakiScopeSet(choices));
+      setScope(scopeOrNone(await ipc.merakiScopeSet(choices)));
       setNote(saved);
     } catch (e) {
       setError(String(e));
@@ -272,7 +272,7 @@ export function MerakiSettings() {
     setError('');
     try {
       const kept = await ipc.merakiScopeAllow(orgId);
-      setScope(kept);
+      setScope(scopeOrNone(kept));
       const name = scopeOrganization(kept, orgId)?.organizationName ?? orgId;
       setNote(t('meraki.scope.allowed', { name }));
     } catch (e) {
