@@ -67,6 +67,16 @@ impl Secrets {
         self
     }
 
+    /// The same set, writing the mark alone: for text that is no device's
+    /// (what a model or a person wrote), whose values a tag would let be
+    /// compared with a device's, so that a guess could be confirmed.
+    pub fn untagged(&self) -> Secrets {
+        Secrets {
+            tagged: false,
+            ..self.clone()
+        }
+    }
+
     /// The same set, holding back personal identifiers as well, when `on`.
     pub fn holding_personal(mut self, on: bool) -> Secrets {
         self.personal = on;
@@ -372,10 +382,52 @@ const SPELLED: &[&str] = &[
     "key",
 ];
 
-/// Words that are commands in their own right, not a keyword shortened:
-/// `ip ospf authentication message-digest` sets a mode, where
-/// `ip ospf authentication-key` sets a key.
-const WHOLE: &[&str] = &["authentication"];
+/// Where `authentication` is a command in its own right rather than
+/// `authentication-key` shortened: after the words `read` (spelled out),
+/// followed by `following`. `ip ospf authentication message-digest` sets
+/// a mode, where `ip ospf authentication-key` sets a key; an interface's
+/// `authentication port-control auto` (802.1X) and IS-IS's
+/// `authentication mode md5` set modes too. Anywhere else, and wherever
+/// any word may stand (`ntp authentication 1 md5 KEY`, a user called
+/// `authentication`), it is the keyword shortened, as the device reads it.
+fn authentication_alone(read: &[String], following: Option<&str>) -> bool {
+    // The words that follow each command, and that a device takes
+    // shortened as well.
+    const OSPF: &[&str] = &["message-digest", "null", "key-chain"];
+    const ALONE: &[&str] = &[
+        "port-control",
+        "host-mode",
+        "order",
+        "priority",
+        "periodic",
+        "timer",
+        "event",
+        "open",
+        "violation",
+        "control-direction",
+        "fallback",
+        "linksec",
+        "mode",
+        "key-chain",
+        "send-only",
+        "message-digest",
+        "null",
+        "text",
+        "md5",
+    ];
+    let known = |words: &[&str]| match following {
+        None => true,
+        Some(f) => {
+            let f = f.to_ascii_lowercase();
+            f.len() >= 2 && words.iter().any(|w| w.starts_with(f.as_str()))
+        }
+    };
+    match read {
+        [ip, ospf] if ip == "ip" && ospf == "ospf" => known(OSPF),
+        [] => known(ALONE),
+        _ => false,
+    }
+}
 
 /// A line as the device reads it, for telling whether it sets a secret:
 /// the keywords it leads with in lower case and spelled out, the way a
@@ -402,7 +454,7 @@ pub(crate) fn as_read(line: &str) -> String {
     let mut out = line[..spans.first().map_or(line.len(), |s| s.start)].to_string();
     let mut read: Vec<String> = Vec::new();
     let mut rest = line.len();
-    for span in &spans {
+    for (n, span) in spans.iter().enumerate() {
         let typed = &line[span.clone()];
         let w = typed.to_ascii_lowercase();
         let depth = read.len();
@@ -420,7 +472,11 @@ pub(crate) fn as_read(line: &str) -> String {
             .collect();
         let word = if next.contains(&w.as_str()) {
             w
-        } else if WHOLE.contains(&w.as_str()) {
+        } else if w.len() >= 2
+            && "authentication".starts_with(w.as_str())
+            && next.contains(&"authentication-key")
+            && authentication_alone(&read, spans.get(n + 1).map(|s| &line[s.clone()]))
+        {
             // A command of its own that only begins like a keyword.
             rest = span.start;
             break;
@@ -523,21 +579,27 @@ pub const PERSON: &str = "<person>";
 /// same person or device and differs for another (`<person>#3fa9c1`):
 /// e-mail addresses, the user names 802.1X and RADIUS print, the host
 /// names DHCP clients give and wireless clients are known by, and the
-/// name column of a table that binds a MAC or an address to a user.
+/// user's column of a table that binds a MAC or an address to a user.
 ///
-/// A switch's or a router's own host name is not one: only a host name a
-/// client gave (a lease's `client-hostname`, a lease list's `hostname=`)
-/// is.
+/// A device's own name is not one, however it is printed (Meraki's
+/// `deviceName`, an access point's or an interface's name in a table, a
+/// neighbour's identity, a bare `hostname=`): only a host name a client
+/// gave (a lease's `client-hostname`, a lease's `host-name=`, a lease
+/// table's host name) is.
 pub fn personal(text: &str) -> String {
     static RE: OnceLock<Vec<Regex>> = OnceLock::new();
     let rules = RE.get_or_init(|| {
         let r = |p: &str| Regex::new(p).expect("a fixed regex");
         vec![
             r(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}\b"),
-            r(r"(?im)^\s*(?:user-?name|user name|client user-?name|client user name|eap identity|identity|802\.1x user|client host-?name|client host name|dhcp host-?name|dhcp host name)\s*(?::|\.{2,}|=)\s*(?P<v>\S(?:.*\S)?)\s*$"),
-            r(r#"(?i)(?:^|[\s,;{(])(?:user|username|user-name|user_name|login|identity|client-hostname|hostname|host-name|host_name|dhcp-hostname)=(?P<v>"[^"]*"|[^\s,;"]+)"#),
+            r(r"(?im)^\s*(?:user-?name|user name|client user-?name|client user name|eap identity|802\.1x user|client host-?name|client host name|dhcp host-?name|dhcp host name)\s*(?::|\.{2,}|=)\s*(?P<v>\S(?:.*\S)?)\s*$"),
+            // Not `hostname=` or `identity=`: a neighbour list prints a
+            // router's own name so, and a log a web site's.
+            r(r#"(?i)(?:^|[\s,;{(])(?:user|username|user-name|user_name|login|client-hostname|host-name|host_name|dhcp-hostname)=(?P<v>"[^"]*"|[^\s,;"]+)"#),
             r(r#"(?i)\bclient-hostname\s+"(?P<v>[^"]+)""#),
-            r(r#"(?i)"(?:user|username|userName|user_name|identity|email|dhcpHostname|mdnsName|netbiosName|clientName|client_name|deviceName|ownerName|owner)"\s*:\s*"(?P<v>[^"]+)""#),
+            // Not `deviceName` or `identity`: Meraki names a network device
+            // so, and RouterOS a neighbour.
+            r(r#"(?i)"(?:user|username|userName|user_name|email|dhcpHostname|mdnsName|netbiosName|clientName|client_name|ownerName|owner)"\s*:\s*"(?P<v>[^"]+)""#),
             r(r"(?i)\blogin (?:ok|incorrect|failed):?\s*\[(?P<v>[^\]/]+)"),
         ]
     });
@@ -570,27 +632,53 @@ pub fn personal(text: &str) -> String {
 }
 
 /// A table that binds a MAC or an address to a person or a client's name:
-/// its header names a MAC or IP column and a user or host-name column, and
-/// the word under that column in each row until a blank line is replaced.
+/// its header names a MAC or IP column and a user's column, and the word
+/// under that column in each row until a blank line is replaced.
+///
+/// A user's column is one titled for a user or a login; `Identity` only
+/// where the table is 802.1X's; `Name` only beside a `Role` (a user
+/// table); a host name only beside a lease's expiry or vendor class (a
+/// DHCP lease table). A plain `Name` or `Identity` is as often a device's
+/// own: an access point's, an interface's, a neighbour's.
 fn person_columns(text: &str, place: &dyn Fn(&str) -> String) -> String {
-    static HEAD: OnceLock<(Regex, Regex)> = OnceLock::new();
-    let (column, binds) = HEAD.get_or_init(|| {
-        (
-            Regex::new(r"(?i)(?:^|\s{2,})(user-?name|user name|user|name|host-?name|host name|client name|identity)(?:\s{2,}|$)")
-                .expect("a fixed regex"),
-            Regex::new(r"(?i)(?:^|\s)(?:mac|mac[- ]address|ip|ip[- ]address)(?:\s|$)").expect("a fixed regex"),
-        )
+    struct Head {
+        column: Regex,
+        binds: Regex,
+        role: Regex,
+        lease: Regex,
+        dot1x: Regex,
+    }
+    static HEAD: OnceLock<Head> = OnceLock::new();
+    let h = HEAD.get_or_init(|| {
+        let r = |p: &str| Regex::new(p).expect("a fixed regex");
+        Head {
+            column: r(r"(?i)(?:^|\s{2,})(client user-?name|client user name|client user|user-?name|user name|user|login|name|host-?name|host name|identity)(?:\s{2,}|$)"),
+            binds: r(r"(?i)(?:^|\s)(?:mac|mac[- ]address|ip|ip[- ]address)(?:\s|$)"),
+            role: r(r"(?i)(?:^|\s)role(?:\s|$)"),
+            lease: r(r"(?i)\b(?:expir\w*|lease\w*|vci)\b"),
+            dot1x: r(r"(?i)dot1x|802\.1x|\beap\b|access-session|\bradius\b"),
+        }
     });
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let mut i = 0;
     while i < lines.len() {
         let header = lines[i];
-        let col = column.captures(header).and_then(|c| c.get(1));
+        let context = lines[i.saturating_sub(3)..=i].join("\n");
+        let col = h
+            .column
+            .captures_iter(header)
+            .filter_map(|c| c.get(1))
+            .find(|c| match c.as_str().to_ascii_lowercase().as_str() {
+                "name" => h.role.is_match(header),
+                "identity" => h.dot1x.is_match(&context),
+                "hostname" | "host-name" | "host name" => h.lease.is_match(header),
+                _ => true,
+            });
         // A header: columns two spaces apart, one of them a MAC or an
-        // address, one a user or a name.
+        // address, one a user's.
         let columns = header.trim().matches("  ").count() >= 2;
-        let (Some(col), true) = (col, columns && binds.is_match(header)) else {
+        let (Some(col), true) = (col, columns && h.binds.is_match(header)) else {
             i += 1;
             continue;
         };

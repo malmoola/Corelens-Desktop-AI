@@ -29,18 +29,34 @@ const LONGEST: usize = 128;
 const SAMPLE: &str = "SlotSampleValue2468";
 
 /// Whether `line` holds a mark the gate leaves where it took a secret out,
-/// in any of the forms it is written in.
+/// or the placeholder it leaves where it held back a personal identifier,
+/// in any of the forms they are written in.
 pub fn holds_mark(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     redact::MARKS
         .iter()
         .any(|m| lower.contains(&m.to_ascii_lowercase()))
         || lower.contains("removed-by-corelens")
+        || holds_placeholder(&lower)
+}
+
+/// Whether `line` holds the placeholder of a personal identifier, as
+/// written or escaped inside XML.
+pub fn holds_placeholder(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains(redact::PERSON) || lower.contains("&lt;person&gt;")
 }
 
 /// Refuses every line that holds a mark: typed, it would set the secret to
-/// the mark itself.
+/// the mark itself, or a name to the placeholder.
 pub fn refuse_marks(commands: &[String]) -> Result<(), String> {
+    if let Some(line) = commands.iter().find(|l| holds_placeholder(l)) {
+        return Err(format!(
+            "`{}` was refused: it holds {}, the placeholder Corelens writes where it held back a personal identifier (a user's or a client's name, an e-mail address) from what it shows. Typed, the line would set that name to the placeholder itself. Leave the line out, or have the engineer type it by hand.",
+            line.trim(),
+            redact::PERSON
+        ));
+    }
     match commands.iter().find(|l| holds_mark(l)) {
         Some(line) => Err(format!(
             "`{}` was refused: it holds {}, the mark Corelens leaves where it took a password, key or community string out of what it shows. Typed, the line would set that secret to the mark itself. Leave the line out, or put {SLOT} where the value goes so the engineer types it in the approval dialog.",
@@ -333,6 +349,22 @@ mod tests {
         }
     }
 
+    /// A personal identifier held back is shown as a placeholder; typed,
+    /// it would set a name or a user to the placeholder itself.
+    #[test]
+    fn the_personal_placeholder_is_refused_wherever_it_stands() {
+        for line in [
+            "username <person>#3fa9c1 privilege 1 secret 5 $1$fixt$fixturefixturefixtur",
+            "set description \"<PERSON>#3fa9c1\"",
+            "set description \"&lt;person&gt;#3fa9c1\"",
+        ] {
+            let c = lines(&[line]);
+            let why = check(&c, RUNNING, &none()).unwrap_err();
+            assert!(why.contains("placeholder"), "{line}: {why}");
+        }
+        assert!(value_refused("<person>#3fa9c1").is_some());
+    }
+
     #[test]
     fn the_devices_own_stored_form_is_taken() {
         let c = lines(&[
@@ -387,9 +419,25 @@ mod tests {
             "set passwd fixture-made-up",
             "set secret fixture-made-up",
             "set key fixture-made-up",
+            // `authentication` shortens `authentication-key` here, and a
+            // user may be called `authentication`.
+            "ntp authentication 1 md5 MadeUpKeyZZ",
+            "username authentication sec 0 MadeUpKeyZZ",
         ] {
             let c = lines(&[line]);
             assert!(check(&c, "hostname SW1\n", &none()).is_err(), "{line}");
+        }
+        // A mode set with `authentication` alone holds no secret.
+        for line in [
+            "ip ospf authentication",
+            "ip ospf authentication message-digest",
+            "ip ospf authentication null",
+            "ip ospf authentication key-chain KC",
+            "authentication port-control auto",
+            "authentication host-mode multi-auth",
+        ] {
+            let c = lines(&["interface GigabitEthernet1/0/1", line]);
+            assert_eq!(check(&c, "hostname SW1\n", &none()), Ok(vec![]), "{line}");
         }
         // The same on a device that holds it already is its own form.
         let running = "username lab privilege 15 secret 5 $1$fixt$fixturefixturefixtur\n";

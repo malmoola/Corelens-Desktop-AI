@@ -38,3 +38,12 @@ end
 set system host-name EDGE-JUNOS
 set interfaces ge-0/0/0 description "secret garden link"
 set policy-options community CUST-EXPORT members 65000:100
+interface GigabitEthernet1/0/2
+ authentication port-control auto
+ authentication host-mode multi-auth
+ ip ospf authentication
+ ip ospf authentication null
+ ip ospf authentication key-chain KC
+router isis
+ authentication mode md5
+ authentication key-chain ISIS-KEYS

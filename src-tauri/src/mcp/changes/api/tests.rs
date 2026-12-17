@@ -995,3 +995,30 @@ fn a_step_that_holds_the_mark_is_refused() {
     }
     assert!(hub.proposed.lock().unwrap().is_empty());
 }
+
+// A personal identifier held back is shown as a placeholder: sent back in
+// a body, a name would become the placeholder itself.
+#[test]
+fn a_step_that_holds_the_personal_placeholder_is_refused() {
+    let state = app_state_as("SW1", true);
+    let hub = ApiHub::default();
+    for placeholder in ["<person>#3fa9c1", "&lt;person&gt;#3fa9c1"] {
+        let refused = propose_api(
+            &state,
+            &hub,
+            "p1",
+            &Source::Mcp {
+                client: Some("test".into()),
+            },
+            proposal(json!([{
+                "method": "PUT",
+                "path": "/networks/N_1/wireless/ssids/0",
+                "body": { "name": placeholder },
+                "what": "Rename the SSID"
+            }])),
+        )
+        .unwrap_err();
+        assert!(refused.contains("placeholder"), "{refused}");
+    }
+    assert!(hub.proposed.lock().unwrap().is_empty());
+}
