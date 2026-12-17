@@ -12,11 +12,14 @@
 // AI, approved, declined, or closed, which declines it; known advisories
 // for one device, from the inspector and the device's menu, and for every
 // device from the Inventory, the approval showing exactly what each host
-// is sent before anything is; Settings > Known advisories and Settings >
-// FMC and ISE, with no key or password ever given back to the page, and
-// its Test connection: the certificate shown, the login sent only once it
-// is trusted, a changed one warned of, a refused sign-in said plainly; and
-// the Diagnose form's client, online advisories and Meraki networks.
+// is sent before anything is; Settings > Known advisories; FMC and ISE
+// in a project's Settings, each project's own (the application's Settings
+// only says where they went), with no key or password ever given back to
+// the page, the connections saved before they were a project's offered to
+// copy in or delete, and its Test connection: the certificate shown, the
+// login sent only once it is trusted, a changed one warned of, a refused
+// sign-in said plainly; and the Diagnose form's client, online advisories
+// and Meraki networks.
 // Invented names, fake serials and documentation-range addresses only.
 import { chromium, settle, openSettingsSection } from "./harness.mjs";
 
@@ -64,6 +67,7 @@ await page.addInitScript(({ p, clip }) => {
     preflight: {},
     live: [],
     managers: [],
+    before: [{ id: "old-1", kind: "ise", label: "Old ISE", host: "192.0.2.50", username: "reader", pinned: true }],
     adv: { cisco: true, nvd: true, kev: true, paloAlto: false, ciscoClientId: false, ciscoClientSecret: false, nvdKey: false, localOnly: false },
     scope: null,
     asked: [],
@@ -162,6 +166,15 @@ await page.addInitScript(({ p, clip }) => {
           S.managers = [...S.managers.filter((m) => m.id !== id), kept];
           return Promise.resolve(id);
         }
+        case "manager_connections_before": return Promise.resolve(S.before.map((m) => ({ ...m })));
+        case "manager_connection_adopt": {
+          const m = S.before.find((x) => x.id === args.id);
+          if (!m) return Promise.reject("No such connection saved before connections were a project's.");
+          const id = `m-${next++}`;
+          S.managers = [...S.managers, { ...m, id }];
+          return Promise.resolve(id);
+        }
+        case "manager_connection_delete_before": S.before = S.before.filter((m) => m.id !== args.id); return Promise.resolve();
         case "manager_connection_delete": S.managers = S.managers.filter((m) => m.id !== args.id); return Promise.resolve();
         case "manager_connection_forget_pin": S.managers = S.managers.map((m) => (m.id === args.id ? { ...m, pinned: false, fp: undefined } : m)); return Promise.resolve();
         // Plays Rust's connection test: the certificate the server presents
@@ -209,12 +222,80 @@ const stub = (fn, arg) => page.evaluate(fn, arg);
 const pageText = () => page.evaluate(() => document.body.innerText);
 const inputValues = () => page.evaluate(() => [...document.querySelectorAll("input, textarea")].map((i) => i.value));
 
-// ================================================= Settings > FMC and ISE
+// ================================================= the application's Settings > FMC and ISE
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
 await openSettingsSection(page, "managers");
+{
+  const moved = page.locator('[data-region="managers-moved"]');
+  const text = await moved.innerText().catch(() => "");
+  check("the application's Settings only says FMC and ISE are under each project's Settings now",
+    (await moved.count()) === 1 && /now under each project.s Settings/.test(text) && (await page.locator('[data-region="managers"]').count()) === 0 && (await moved.locator("button, input, table").count()) === 0, text);
+  check("and asks Rust for no connection from the start screen",
+    (await page.evaluate(() => window.__calls.filter((c) => c.cmd.startsWith("manager_connection")).length)) === 0);
+  check("the application's lead names FMC and ISE among each project's own", /Meraki, FMC and ISE, host keys/.test(await pageText()));
+}
+
+// ================================================= Settings > Known advisories
+await openSettingsSection(page, "advisories");
+const advSet = page.locator('[data-region="advisories-settings"]');
+{
+  const toggles = advSet.locator(".cv-advisories-toggles label");
+  const titles = await toggles.evaluateAll((ls) => ls.map((l) => l.getAttribute("title") ?? ""));
+  check("each online source is a switch with a tooltip", titles.length === 4 && titles.every((x) => x.length > 10), JSON.stringify(titles));
+  check("the switches show what Rust has", (await advSet.locator('[data-field="advisories-on-cisco"]').isChecked()) && !(await advSet.locator('[data-field="advisories-on-paloAlto"]').isChecked()));
+  await advSet.locator('[data-field="advisories-on-paloAlto"]').click();
+  await settle(page);
+  const a = await last("advisories_setting_set");
+  check("turning one on tells Rust which", a?.source === "paloAlto" && a.on === true && (await advSet.locator('[data-field="advisories-on-paloAlto"]').isChecked()), JSON.stringify(a));
+  const keyTitles = await advSet.locator('[data-field^="advisories-cisco"], [data-field="advisories-nvdKey"]').evaluateAll((fs) => fs.map((f) => f.getAttribute("title") ?? ""));
+  check("each key field has a tooltip saying what goes in it", keyTitles.length === 3 && keyTitles.every((x) => x.length > 10), JSON.stringify(keyTitles));
+  check("no key is typed into the page: the key fields have no input", (await advSet.locator('[data-field^="advisories-cisco"] input, [data-field="advisories-nvdKey"] input').count()) === 0);
+  check("a key not saved says so", /Not saved/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()));
+  await advSet.locator('[data-action="advisories-paste-nvdKey"]').click();
+  await settle(page);
+  check("Paste asks Rust to read that key from the clipboard", (await last("advisories_key_import"))?.which === "nvdKey");
+  check("the key is then said to be saved, and its value is nowhere in the page",
+    /Saved in the system keychain/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()) && !(await pageText()).includes(CLIPBOARD) && !(await inputValues()).includes(CLIPBOARD));
+  await advSet.locator('[data-action="advisories-forget-nvdKey"]').click();
+  await settle(page);
+  check("Forget asks Rust to forget it", (await last("advisories_key_forget"))?.which === "nvdKey" && /Not saved/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()));
+}
+await page.locator('[data-action="app-settings"]').click();
+await settle(page);
+
+// ================================================= the project
+await page.locator(".cv-project-open").first().click();
+await settle(page);
+
+// ------------------------------------------------- the project's Settings > FMC and ISE
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await settle(page);
+await openSettingsSection(page, "managers");
 const managers = page.locator('[data-region="managers"]');
-check("Settings has FMC and ISE, empty at first", (await managers.count()) === 1 && /No FMC or ISE connection is saved/.test(await managers.innerText()));
+check("the project's Settings has FMC and ISE, none of its own at first", (await managers.count()) === 1 && /No FMC or ISE connection is saved in this project/.test(await managers.innerText()));
+{
+  const earlier = managers.locator('[data-region="managers-before"]');
+  const text = await earlier.innerText().catch(() => "");
+  check("a connection saved before they were per project is listed apart, under its own heading, with Use in this project and Delete",
+    /Connections saved before they were per project/.test(text) && /Old ISE/.test(text) && /192\.0\.2\.50/.test(text)
+      && (await earlier.locator('[data-action="managers-use-here"]').count()) === 1 && (await earlier.locator('[data-action="managers-delete-before"]').count()) === 1, text);
+  check("nothing is given to the project by itself", (await count("manager_connection_adopt")) === 0 && (await managers.locator('[data-region="managers-list"]').count()) === 0);
+  await earlier.locator('[data-action="managers-use-here"]').click();
+  await settle(page);
+  check("Use in this project asks Rust to copy that one into the open project", JSON.stringify(await last("manager_connection_adopt")) === JSON.stringify({ projectId: "p1", id: "old-1" }), JSON.stringify(await last("manager_connection_adopt")));
+  const row = managers.locator('[data-region="managers-list"] tbody tr');
+  check("it is then one of the project's connections, its kept certificate with it, and says so",
+    (await row.count()) === 1 && /Old ISE/.test(await row.innerText()) && /Kept/.test(await row.innerText()) && /Old ISE is now one of this project.s connections/.test(await managers.innerText()));
+  check("and stays offered for other projects until deleted", (await earlier.count()) === 1);
+  await earlier.locator('[data-action="managers-delete-before"]').click();
+  await settle(page);
+  check("Delete asks Rust to delete the one saved before, and it goes from the list",
+    JSON.stringify(await last("manager_connection_delete_before")) === JSON.stringify({ projectId: "p1", id: "old-1" }) && (await earlier.count()) === 0 && (await row.count()) === 1);
+  await row.locator("button", { hasText: "Remove" }).click();
+  await settle(page);
+  check("the project's copy is removed with Remove", /No FMC or ISE connection is saved in this project/.test(await managers.innerText()));
+}
 await managers.locator('[data-action="managers-add"]').click();
 await settle(page);
 const form = managers.locator('[data-region="managers-form"]');
@@ -235,7 +316,7 @@ await form.locator('[data-action="managers-save"]').click();
 await settle(page);
 {
   const a = await last("manager_connection_save");
-  check("Save sends the kind, name, address, user and the password to Rust once", a?.id === null && a.kind === "fmc" && a.label === "Example FMC" && a.host === "fmc.example.net" && a.username === "corelens-api" && a.secret === PASSWORD, JSON.stringify(a));
+  check("Save sends the open project, kind, name, address, user and the password to Rust once", a?.projectId === "p1" && a?.id === null && a.kind === "fmc" && a.label === "Example FMC" && a.host === "fmc.example.net" && a.username === "corelens-api" && a.secret === PASSWORD, JSON.stringify(a));
   const row = managers.locator('[data-region="managers-list"] tbody tr');
   const rowText = await row.innerText().catch(() => "");
   check("the connection is listed with its certificate not seen yet", (await row.count()) === 1 && /Example FMC/.test(rowText) && /fmc\.example\.net/.test(rowText) && /Not seen yet/.test(rowText), rowText);
@@ -269,7 +350,7 @@ await stub((fp) => { window.__stub.cert = fp; }, FP1);
   await settle(page);
   const id = await stub(() => window.__stub.managers[0].id);
   const a = await last("manager_connection_test");
-  check("Test connection asks Rust to test that connection, trusting nothing", a?.id === id && a.trust === null, JSON.stringify(a));
+  check("Test connection asks Rust to test that connection of the open project, trusting nothing", a?.projectId === "p1" && a?.id === id && a.trust === null, JSON.stringify(a));
   const result = managers.locator(`[data-region="managers-test-result"][data-id="${id}"]`);
   const text = await result.innerText().catch(() => "");
   check("the result is shown under the connection with the time of the test", (await result.count()) === 1 && /Tested /.test(text) && /Reachable\./.test(text), text);
@@ -313,9 +394,9 @@ await stub((fp) => { window.__stub.cert = fp; }, FP1);
 }
 // The certificate the first connection saw is kept; Forget certificate lets the next one be kept.
 await stub(() => { window.__stub.managers = window.__stub.managers.map((m) => ({ ...m, pinned: true })); });
-await page.locator('[data-action="app-settings"]').click();
+await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
 await settle(page);
-await page.locator('[data-action="app-settings"]').click();
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await settle(page);
 await openSettingsSection(page, "managers");
 {
@@ -326,11 +407,11 @@ await openSettingsSection(page, "managers");
   await forget.click();
   await settle(page);
   const id = (await stub(() => window.__stub.managers[0].id));
-  check("Forget certificate asks Rust to forget that connection's", (await last("manager_connection_forget_pin"))?.id === id);
+  check("Forget certificate asks Rust to forget that connection's, in the open project", (await last("manager_connection_forget_pin"))?.id === id && (await last("manager_connection_forget_pin"))?.projectId === "p1");
   check("and says so, the list read again", /certificate kept for Example FMC primary is forgotten/.test(await managers.innerText()) && /Not seen yet/.test(await row.innerText()));
   await row.locator("button", { hasText: "Remove" }).click();
   await settle(page);
-  check("Remove deletes the connection", (await last("manager_connection_delete"))?.id === id && /No FMC or ISE connection is saved/.test(await managers.innerText()));
+  check("Remove deletes the connection", (await last("manager_connection_delete"))?.id === id && (await last("manager_connection_delete"))?.projectId === "p1" && /No FMC or ISE connection is saved/.test(await managers.innerText()));
 }
 // A cloud-delivered FMC takes a region and a token, no address or user.
 await managers.locator('[data-action="managers-add"]').click();
@@ -341,38 +422,11 @@ check("a cloud-delivered FMC asks for a region and a token, not an address or a 
   (await form.locator("label", { hasText: /^Region/ }).count()) === 1 && (await form.locator("label", { hasText: /^API token/ }).count()) === 1 && (await form.locator("label", { hasText: /^User/ }).count()) === 0);
 await form.locator("button", { hasText: "Cancel" }).click();
 await settle(page);
-
-// ================================================= Settings > Known advisories
-await openSettingsSection(page, "advisories");
-const advSet = page.locator('[data-region="advisories-settings"]');
-{
-  const toggles = advSet.locator(".cv-advisories-toggles label");
-  const titles = await toggles.evaluateAll((ls) => ls.map((l) => l.getAttribute("title") ?? ""));
-  check("each online source is a switch with a tooltip", titles.length === 4 && titles.every((x) => x.length > 10), JSON.stringify(titles));
-  check("the switches show what Rust has", (await advSet.locator('[data-field="advisories-on-cisco"]').isChecked()) && !(await advSet.locator('[data-field="advisories-on-paloAlto"]').isChecked()));
-  await advSet.locator('[data-field="advisories-on-paloAlto"]').click();
-  await settle(page);
-  const a = await last("advisories_setting_set");
-  check("turning one on tells Rust which", a?.source === "paloAlto" && a.on === true && (await advSet.locator('[data-field="advisories-on-paloAlto"]').isChecked()), JSON.stringify(a));
-  const keyTitles = await advSet.locator('[data-field^="advisories-cisco"], [data-field="advisories-nvdKey"]').evaluateAll((fs) => fs.map((f) => f.getAttribute("title") ?? ""));
-  check("each key field has a tooltip saying what goes in it", keyTitles.length === 3 && keyTitles.every((x) => x.length > 10), JSON.stringify(keyTitles));
-  check("no key is typed into the page: the key fields have no input", (await advSet.locator('[data-field^="advisories-cisco"] input, [data-field="advisories-nvdKey"] input').count()) === 0);
-  check("a key not saved says so", /Not saved/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()));
-  await advSet.locator('[data-action="advisories-paste-nvdKey"]').click();
-  await settle(page);
-  check("Paste asks Rust to read that key from the clipboard", (await last("advisories_key_import"))?.which === "nvdKey");
-  check("the key is then said to be saved, and its value is nowhere in the page",
-    /Saved in the system keychain/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()) && !(await pageText()).includes(CLIPBOARD) && !(await inputValues()).includes(CLIPBOARD));
-  await advSet.locator('[data-action="advisories-forget-nvdKey"]').click();
-  await settle(page);
-  check("Forget asks Rust to forget it", (await last("advisories_key_forget"))?.which === "nvdKey" && /Not saved/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()));
-}
-await page.locator('[data-action="app-settings"]').click();
+check("every FMC and ISE call names the open project and no other",
+  (await page.evaluate(() => window.__calls.filter((c) => c.cmd.startsWith("manager_connection")).every((c) => c.args.projectId === "p1"))));
+await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
 await settle(page);
 
-// ================================================= the project
-await page.locator(".cv-project-open").first().click();
-await settle(page);
 
 // ------------------------------------------------- an API change through the Meraki Dashboard
 const apiChange = (id, proposal, over = {}) => ({

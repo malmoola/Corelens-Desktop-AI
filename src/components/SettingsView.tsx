@@ -12,7 +12,7 @@ import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { MerakiKeySettings } from './MerakiKeySettings';
-import { ManagerSettings } from './ManagerSettings';
+import { ManagerSettings, ManagerSettingsMoved } from './ManagerSettings';
 import { LicenceSettings } from './LicenceSettings';
 import { SessionEngineSettings } from './SessionEngineSettings';
 import { SettingsSectionContext, settingsTabId, useSettingsSection } from './settingsSection';
@@ -26,16 +26,16 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * display, the terminal, updates, the shared folder, the vault's lock,
  * AI's providers — are this computer's whatever project is open, and are
  * reached from the start screen. A project's — its logins, folders, SFTP
- * server, Meraki, saved logins, host keys and its AI record — are on the
- * rail inside that project, and nowhere else.
+ * server, Meraki, FMC and ISE, saved logins, host keys and its AI record —
+ * are on the rail inside that project, and nowhere else.
  */
 type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'merakikey' | 'managers' | 'ai' | 'advisories' | 'audit' | 'engines' | 'support';
-type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
+type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'managers' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
 const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'merakikey', 'managers', 'ai', 'advisories', 'audit', 'engines', 'support'];
 /** A project's sections, inside the project. */
-const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
+const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'managers', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
 /** Where the section last chosen is kept, for this computer: one each for
  *  the application's settings and a project's. */
@@ -294,9 +294,9 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <Section id="merakikey" className="cv-settings-block" data-region="meraki-app-key">
         <MerakiKeySettings id="meraki-app-key" />
       </Section>
-      {/* The FMCs, cloud-delivered FMCs and ISE nodes the application
-          reads from, for every project. */}
-      <ManagerSettings />
+      {/* The FMCs, cloud-delivered FMCs and ISE nodes are each project's
+          now: this says where they are. */}
+      <ManagerSettingsMoved />
       <AiSettings scope="app" />
       {/* Known advisories: the online sources and this computer's keys
           for them. */}
@@ -323,8 +323,8 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
 
 /**
  * A project's settings, inside the project: its logins, folders, SFTP
- * server, Meraki, saved logins, host keys and what AI did in it. The
- * application's own are on the start screen.
+ * server, Meraki, FMC and ISE, saved logins, host keys and what AI did in
+ * it. The application's own are on the start screen.
  *
  * "Global" logins here are global to this project, and to nothing else:
  * `credentialDefaults` lives on the document, and only what this project
@@ -495,6 +495,10 @@ export function SettingsView() {
       <Section id="meraki" className="cv-settings-block" data-region="meraki">
         <MerakiSettings />
       </Section>
+
+      {/* This project's FMCs, cloud-delivered FMCs and ISE nodes, and
+          the ones saved before connections were a project's. */}
+      <ManagerSettings />
 
       <Section id="credentials" className="cv-settings-block" data-region="project-credentials">
         <h2>{t('settings.projectCredentials')}</h2>
