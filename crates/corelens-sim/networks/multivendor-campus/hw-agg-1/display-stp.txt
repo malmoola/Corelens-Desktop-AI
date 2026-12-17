@@ -1,0 +1,54 @@
+-------[CIST Global Info][Mode MSTP]-------
+CIST Bridge         :8192 .02e0-fc62-0300
+Config Times        :Hello 2s MaxAge 20s FwDly 15s MaxHop 20
+Active Times        :Hello 2s MaxAge 20s FwDly 15s MaxHop 20
+CIST Root/ERPC      :4096 .02a0-6201-0000 / 2000
+CIST RegRoot/IRPC   :8192 .02e0-fc62-0300 / 0
+CIST RootPortId     :128.1
+BPDU-Protection     :Disabled
+TC or TCN received  :2
+TC count per hello  :0
+STP Converge Mode   :Normal
+Time since last TC  :0 days 4h:12m:29s
+Number of TC        :3
+Last TC occurred    :XGigabitEthernet0/0/1
+----[Port1(XGigabitEthernet0/0/1)][FORWARDING]----
+ Port Protocol       :Enabled
+ Port Role           :Root Port
+ Port Priority       :128
+ Port Cost(Dot1T )   :Config=auto / Active=2000
+ Designated Bridge/Port   :4096.02a0-6201-0000 / 128.3
+ Port Edged          :Config=default / Active=disabled
+ Point-to-point      :Config=auto / Active=true
+ Transit Limit       :147 packets/hello-time
+ Protection Type     :None
+ Port STP Mode       :MSTP
+ Port Protocol Type  :Config=auto / Active=dot1s
+ BPDU Encapsulation  :Config=stp / Active=stp
+ PortTimes           :Hello 2s MaxAge 20s FwDly 15s RemHop 20
+ TC or TCN send      :3
+ TC or TCN received  :2
+ BPDU Sent           :7562
+          TCN: 0, Config: 0, RST: 0, MST: 7562
+ BPDU Received       :7570
+          TCN: 0, Config: 0, RST: 0, MST: 7570
+----[Port2(XGigabitEthernet0/0/2)][FORWARDING]----
+ Port Protocol       :Enabled
+ Port Role           :Designated Port
+ Port Priority       :128
+ Port Cost(Dot1T )   :Config=auto / Active=2000
+ Designated Bridge/Port   :8192.02e0-fc62-0300 / 128.2
+ Port Edged          :Config=default / Active=disabled
+ Point-to-point      :Config=auto / Active=true
+ Transit Limit       :147 packets/hello-time
+ Protection Type     :None
+ Port STP Mode       :MSTP
+ Port Protocol Type  :Config=auto / Active=dot1s
+ BPDU Encapsulation  :Config=stp / Active=stp
+ PortTimes           :Hello 2s MaxAge 20s FwDly 15s RemHop 20
+ TC or TCN send      :3
+ TC or TCN received  :2
+ BPDU Sent           :7562
+          TCN: 0, Config: 0, RST: 0, MST: 7562
+ BPDU Received       :7570
+          TCN: 0, Config: 0, RST: 0, MST: 7570

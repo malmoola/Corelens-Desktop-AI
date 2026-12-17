@@ -1044,6 +1044,12 @@ struct Truth {
     /// Where each host is plugged in: its MAC, the switch and the port.
     #[serde(default)]
     endpoints: Vec<[String; 3]>,
+    /// MACs the network's own boxes use, which no discovery may place as a host.
+    #[serde(default)]
+    not_hosts: Vec<String>,
+    /// The boxes of each HA cluster or vPC/MLAG pair, by name.
+    #[serde(default)]
+    ha: Vec<Vec<String>>,
 }
 
 /// How a discovery of one network compares with its answer key.
@@ -1063,9 +1069,16 @@ struct Discovery {
     segments: usize,
     /// Hosts placed once, on their own switch and port.
     endpoints_right: usize,
-    /// Hosts placed anywhere else, on a switch on the way or twice.
+    /// Hosts placed anywhere else, on a switch on the way or twice, and a
+    /// box's own MAC placed as a host.
     endpoints_wrong: usize,
     endpoints: usize,
+    /// HA clusters and pairs drawn as one group of exactly their boxes.
+    ha_right: usize,
+    ha: usize,
+    /// Cables a neighbour protocol drew, or the forwarding tables would,
+    /// whose two ports' forwarding tables share a host in a VLAN.
+    fdb_disagree: usize,
 }
 
 fn end_key(device: &str, port: &str) -> (String, String) {
@@ -1225,6 +1238,36 @@ fn discovered(network: &str) -> Discovery {
             endpoints_wrong += 1;
         }
     }
+    for m in &truth.not_hosts {
+        let m = corelens_topology::ifname::mac(m).unwrap_or_default();
+        if g.endpoints.iter().any(|e| e.mac == m) {
+            endpoints_wrong += 1;
+        }
+    }
+    let groups: Vec<Vec<String>> = g
+        .groups
+        .iter()
+        .filter(|x| {
+            matches!(
+                x.kind,
+                corelens_topology::GroupKind::HaCluster | corelens_topology::GroupKind::Mlag
+            )
+        })
+        .map(|x| {
+            let mut n: Vec<String> = x.nodes.iter().filter_map(|id| name_of(id)).collect();
+            n.sort();
+            n
+        })
+        .collect();
+    let ha_right = truth
+        .ha
+        .iter()
+        .filter(|want| {
+            let mut w = (*want).clone();
+            w.sort();
+            groups.contains(&w)
+        })
+        .count();
     Discovery {
         devices_right,
         devices: names.len(),
@@ -1237,8 +1280,25 @@ fn discovered(network: &str) -> Discovery {
         endpoints_right,
         endpoints_wrong,
         endpoints: truth.endpoints.len(),
+        ha_right,
+        ha: truth.ha.len(),
+        fdb_disagree: g
+            .findings
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.kind.as_str(),
+                    "neighbor_fdb_disagree" | "fdb_shared_segment"
+                )
+            })
+            .count(),
     }
 }
+
+/// A network's floor: its name, then devices right, cables linked, ports
+/// right, false links at most, segments right, endpoints right and HA
+/// groups right.
+type Floor = (&'static str, usize, usize, usize, usize, usize, usize, usize);
 
 /// Discovery scored against each network's answer key: every simulated
 /// device one node, every cable linked with the right ports, no link that
@@ -1246,27 +1306,28 @@ fn discovered(network: &str) -> Discovery {
 /// score can only rise; the line printed is the score.
 #[test]
 fn discovery_is_scored_against_every_network_s_answer_key() {
-    // (network, devices right, cables linked, ports right, false links at most, segments right, endpoints right)
+    // (network, devices right, cables linked, ports right, false links at most, segments right, endpoints right, HA groups right)
     // No endpoint may be placed anywhere but its own port.
-    let floors: &[(&str, usize, usize, usize, usize, usize, usize)] = &[
-        ("campus", 7, 19, 19, 0, 0, 0),
-        ("fabric", 5, 6, 6, 0, 0, 0),
-        ("branch-fortigate", 4, 7, 7, 0, 0, 0),
-        ("site-asa", 3, 4, 4, 0, 0, 0),
-        ("edge-paloalto", 2, 4, 4, 0, 0, 0),
-        ("wireless-9800", 3, 4, 4, 0, 0, 0),
-        ("access-junos", 4, 4, 4, 0, 0, 0),
-        ("campus-quiet", 6, 4, 4, 0, 1, 5),
-        ("chain-quiet", 4, 3, 3, 0, 0, 4),
-        ("campus-flood", 5, 1, 1, 0, 2, 0),
-        ("office-mixed", 6, 5, 5, 0, 0, 0),
-        ("multivendor-campus", 7, 7, 7, 0, 0, 6),
-        ("datacenter-rack", 6, 6, 6, 0, 0, 0),
-        ("edge-and-rack", 7, 6, 6, 0, 0, 0),
-        ("firewall-contexts", 3, 0, 0, 0, 0, 0),
-        ("site-ftd-eos", 2, 1, 1, 0, 0, 0),
+    let floors: &[Floor] = &[
+        ("campus", 7, 19, 19, 0, 0, 23, 0),
+        ("fabric", 5, 6, 6, 0, 0, 6, 0),
+        ("branch-fortigate", 4, 7, 7, 0, 0, 11, 1),
+        ("site-asa", 3, 4, 4, 0, 0, 10, 0),
+        ("edge-paloalto", 2, 4, 4, 0, 0, 8, 0),
+        ("wireless-9800", 3, 4, 4, 0, 0, 50, 0),
+        ("access-junos", 4, 4, 4, 0, 0, 0, 0),
+        ("campus-quiet", 6, 4, 4, 0, 1, 5, 0),
+        ("chain-quiet", 4, 3, 3, 0, 0, 4, 0),
+        ("campus-flood", 5, 1, 1, 0, 2, 2, 0),
+        ("office-mixed", 6, 5, 5, 0, 0, 6, 0),
+        ("multivendor-campus", 7, 7, 7, 0, 0, 8, 0),
+        ("datacenter-rack", 6, 6, 6, 0, 0, 0, 0),
+        ("edge-and-rack", 7, 6, 6, 0, 0, 5, 1),
+        ("firewall-contexts", 3, 0, 0, 0, 0, 0, 0),
+        ("site-ftd-eos", 2, 1, 1, 0, 0, 2, 0),
     ];
     let mut report = Vec::new();
+    let mut below = Vec::new();
     for n in [
         "campus",
         "fabric",
@@ -1287,25 +1348,27 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
     ] {
         let d = discovered(n);
         report.push(format!(
-            "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",
-            d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments, d.endpoints_right, d.endpoints, d.endpoints_wrong
+            "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced) · HA {}/{} · tables disagree {}",
+            d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments, d.endpoints_right, d.endpoints, d.endpoints_wrong, d.ha_right, d.ha, d.fdb_disagree
         ));
-        if let Some((_, dev, linked, ports, false_max, segs, eps)) =
+        if let Some((_, dev, linked, ports, false_max, segs, eps, ha)) =
             floors.iter().find(|f| f.0 == n)
         {
-            assert!(
-                d.devices_right >= *dev
-                    && d.cables_linked >= *linked
-                    && d.ports_right >= *ports
-                    && d.false_links <= *false_max
-                    && d.segments_right >= *segs
-                    && d.endpoints_right >= *eps
-                    && d.endpoints_wrong == 0,
-                "{n} fell below its floor: {d:?}"
-            );
+            if !(d.devices_right >= *dev
+                && d.cables_linked >= *linked
+                && d.ports_right >= *ports
+                && d.false_links <= *false_max
+                && d.segments_right >= *segs
+                && d.endpoints_right >= *eps
+                && d.endpoints_wrong == 0
+                && d.ha_right >= *ha)
+            {
+                below.push(format!("{n} fell below its floor: {d:?}"));
+            }
         }
     }
     eprintln!("{}", report.join("\n"));
+    assert!(below.is_empty(), "{}", below.join("\n"));
 }
 
 /// LLDP's port ID is a name, a MAC or a number, and each is looked up in
@@ -1479,6 +1542,74 @@ fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
         agreed, 8,
         "spanning tree agrees with LLDP on every layer-2 cable"
     );
+}
+
+/// Comware and Huawei VRP `display stp`: with every LLDP row taken away,
+/// each access or aggregation uplink's root port, and the alternate port
+/// spanning tree blocks, hears the core's designated port and names it.
+#[test]
+fn comware_and_vrp_spanning_tree_names_the_far_port_with_lldp_off() {
+    let reader = Reader::new();
+    let net = Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join("multivendor-campus"),
+    )
+    .unwrap();
+    let mut devices = collected(&reader, &net);
+    for d in &mut devices {
+        d.tables.remove("neighbor");
+    }
+    let g = corelens_topology::build(&devices);
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let mut stp: Vec<(String, String, String, String)> = g
+        .links
+        .iter()
+        .filter(|l| l.kind == corelens_topology::LinkKind::Stp)
+        .map(|l| {
+            let mut e = [
+                (
+                    name(&l.a.node),
+                    corelens_topology::ifname::key(l.a.port.as_deref().unwrap_or("")),
+                ),
+                (
+                    name(&l.b.node),
+                    corelens_topology::ifname::key(l.b.port.as_deref().unwrap_or("")),
+                ),
+            ];
+            e.sort();
+            (
+                e[0].0.clone(),
+                e[0].1.clone(),
+                e[1].0.clone(),
+                e[1].1.clone(),
+            )
+        })
+        .collect();
+    stp.sort();
+    let key = corelens_topology::ifname::key;
+    let mut want = vec![
+        (
+            "CW-ACC-1".to_string(),
+            key("Ten-GigabitEthernet1/0/49"),
+            "CW-CORE-1".to_string(),
+            key("Ten-GigabitEthernet1/0/1"),
+        ),
+        (
+            "CW-ACC-1".to_string(),
+            key("Ten-GigabitEthernet1/0/50"),
+            "CW-CORE-1".to_string(),
+            key("Ten-GigabitEthernet1/0/2"),
+        ),
+        (
+            "CW-CORE-1".to_string(),
+            key("Ten-GigabitEthernet1/0/3"),
+            "HW-AGG-1".to_string(),
+            key("XGigabitEthernet0/0/1"),
+        ),
+    ];
+    want.sort();
+    assert_eq!(stp, want, "{:#?}", g.links);
 }
 
 /// The campus where CDP and LLDP leak: three switches behind a hub that

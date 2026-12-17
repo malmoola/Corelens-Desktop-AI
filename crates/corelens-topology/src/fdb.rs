@@ -19,6 +19,21 @@
 //! to its evidence. A table's port is looked up among the device's own
 //! interfaces first, because a table abbreviates (`XGE1/0/49`) what a
 //! neighbour protocol writes in full.
+//!
+//! Each cable is also put to the union/intersection test VLAN by VLAN: the
+//! MACs one end learns on its port are the far side of the network, the
+//! MACs the other end learns on its own the near side, and the two sides of
+//! one cable never share a MAC in a VLAN. A host learned on both ports
+//! means something forwards between them that nobody collected (an
+//! unmanaged switch, a hub, a bridging host): a cable the forwarding tables
+//! would draw is not drawn and the review is told of the segment instead,
+//! and a cable a neighbour protocol drew is reported as disagreeing with
+//! the tables. This is the bridge-table reasoning of Lowekamp, O'Hallaron
+//! and Gross, "Topology discovery for large Ethernet networks" (SIGCOMM
+//! 2001), and of Breitbart et al., "Topology discovery in heterogeneous IP
+//! networks" (INFOCOM 2000): two ports are directly connected only if
+//! their address forwarding tables are disjoint and, where complete, cover
+//! the network between them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +64,41 @@ fn not_a_port(port: &str) -> bool {
 struct Port {
     name: String,
     macs: BTreeMap<String, (String, String)>,
+    /// (VLAN, MAC) for every entry: the per-VLAN test's input.
+    in_vlan: BTreeSet<(String, String)>,
+}
+
+/// The (VLAN, MAC) pairs two ports both learn, which no direct cable has.
+fn shared(a: Option<&Port>, b: Option<&Port>) -> Vec<(String, String)> {
+    match (a, b) {
+        (Some(a), Some(b)) => a.in_vlan.intersection(&b.in_vlan).cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `VLAN 10: 000000000b01, 000000000b02`, a few at most.
+fn describe(shared: &[(String, String)]) -> String {
+    let mut by_vlan: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (v, m) in shared {
+        by_vlan.entry(v.as_str()).or_default().push(m.as_str());
+    }
+    by_vlan
+        .iter()
+        .map(|(v, ms)| {
+            let list = ms.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+            let more = if ms.len() > 3 {
+                format!(" and {} more", ms.len() - 3)
+            } else {
+                String::new()
+            };
+            if v.is_empty() {
+                format!("{list}{more}")
+            } else {
+                format!("VLAN {v}: {list}{more}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 pub fn fdb_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
@@ -94,6 +144,8 @@ pub fn fdb_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
             if p.name.is_empty() {
                 p.name = port.to_string();
             }
+            let vlan = r.get("vlan").unwrap_or("").trim().to_string();
+            p.in_vlan.insert((vlan, m.clone()));
             p.macs
                 .entry(m)
                 .or_insert_with(|| (d.device_id.clone(), r.command.clone()));
@@ -206,10 +258,30 @@ pub fn fdb_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| k.to_string())
     };
+    let port_of = |end: &(String, String)| table.get(&end.0).and_then(|t| t.get(&end.1));
     let mut new_links = Vec::new();
     let mut agreed: Vec<(usize, Evidence)> = Vec::new();
+    let mut segments: Vec<Finding> = Vec::new();
     for (a, b) in &found {
         if claims[a] > 1 || claims[b] > 1 {
+            continue;
+        }
+        let both = shared(port_of(a), port_of(b));
+        if !both.is_empty() {
+            if !used.contains_key(a) && !used.contains_key(b) {
+                segments.push(Finding {
+                    kind: "fdb_shared_segment".into(),
+                    note: format!(
+                        "{} {} and {} {} face each other by their forwarding tables, but both learn {}: something uncollected forwards between them, so no cable is drawn",
+                        name_of(&a.0),
+                        port_name(&a.0, &a.1),
+                        name_of(&b.0),
+                        port_name(&b.0, &b.1),
+                        describe(&both)
+                    ),
+                    nodes: vec![a.0.clone(), b.0.clone()],
+                });
+            }
             continue;
         }
         // The evidence: a MAC the one learned on its port that is the other's or on the other's side.
@@ -249,6 +321,37 @@ pub fn fdb_links(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
             _ => {}
         }
     }
+    // A cable a neighbour protocol drew, put to the same test.
+    for l in graph
+        .links
+        .iter()
+        .filter(|l| matches!(l.kind, LinkKind::Cdp | LinkKind::Lldp) && l.a.node != l.b.node)
+    {
+        let (Some(pa), Some(pb)) = (&l.a.port, &l.b.port) else {
+            continue;
+        };
+        let end = |n: &str, p: &str| (n.to_string(), key(&ports.spelled(n, p)));
+        let both = shared(port_of(&end(&l.a.node, pa)), port_of(&end(&l.b.node, pb)));
+        if both.is_empty() {
+            continue;
+        }
+        let proto = if l.kind == LinkKind::Cdp {
+            "CDP"
+        } else {
+            "LLDP"
+        };
+        segments.push(Finding {
+            kind: "neighbor_fdb_disagree".into(),
+            note: format!(
+                "{proto} joins {} {pa} and {} {pb}, but both learn {}: the two ports' forwarding tables share hosts, so something between them forwards or the neighbour advertisement crossed a device that passes it on",
+                name_of(&l.a.node),
+                name_of(&l.b.node),
+                describe(&both)
+            ),
+            nodes: vec![l.a.node.clone(), l.b.node.clone()],
+        });
+    }
+    graph.findings.extend(segments);
     for (i, e) in agreed {
         if !graph.links[i]
             .evidence

@@ -319,7 +319,9 @@ pub fn nameif(raw: &str) -> Vec<Value> {
 /// `show failover`: one row per unit of a failover pair — its unit
 /// (`Primary`/`Secondary`), its state (`Active`, `Standby Ready`, or per
 /// context group in active/active), its serial where the ASA prints one,
-/// and the failover link on this unit's row. A stand-alone ASA
+/// the interface addresses listed under it (`addresses`, which name the
+/// unit on releases that print no serial), and the failover link on this
+/// unit's row. A stand-alone ASA
 /// (`Failover Off`) is in no pair and gives no rows; ntc's template stops
 /// with an error on its `Failover LAN Interface: not Configured` line.
 /// Unlike the readers above, this one is tested on ntc-templates' seven
@@ -380,6 +382,32 @@ pub fn failover(raw: &str) -> Vec<Value> {
         }
         if let Some(s) = serial {
             row.insert("serial".into(), json!(s));
+        }
+        // `Interface inside (192.168.1.1): Normal`, or in a context
+        // `admin Interface mgmt (10.0.0.1): Normal (Monitored)`: the
+        // addresses this unit holds now, which name it where no serial does.
+        let mut addresses: Vec<&str> = Vec::new();
+        for l in lines[at + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("Other host:") && !l.starts_with("Stateful"))
+        {
+            let Some(i) = l.find("Interface ") else {
+                continue;
+            };
+            let rest = &l[i..];
+            let Some(a) = rest
+                .split_once('(')
+                .and_then(|(_, r)| r.split_once(')'))
+                .map(|(a, _)| a.trim())
+            else {
+                continue;
+            };
+            if !a.is_empty() && a != "0.0.0.0" && !addresses.contains(&a) {
+                addresses.push(a);
+            }
+        }
+        if !addresses.is_empty() {
+            row.insert("addresses".into(), json!(addresses.join(", ")));
         }
         if this {
             if let Some(l) = &link {
@@ -653,6 +681,24 @@ mod tests {
         assert_eq!(rows[1]["role"], "Standby Ready");
         assert_eq!(rows[1]["serial"], "JAF1610ALGM");
         assert!(rows[1].get("peer_link").is_none());
+
+        // An ASA 7.2 prints no serials: each unit is known by the interface
+        // addresses listed under it, an unset one (0.0.0.0) left out.
+        let old = failover(&ntc_capture("cisco_asa_show_failover5505.raw"));
+        assert!(old[0].get("serial").is_none(), "{old:?}");
+        assert_eq!(
+            old[0]["addresses"],
+            "192.168.1.1, 192.168.2.201, 172.16.0.1, 172.23.62.138"
+        );
+        assert_eq!(
+            old[1]["addresses"],
+            "192.168.1.2, 192.168.2.211, 172.16.0.2, 172.23.62.137"
+        );
+        for row in failover(&ntc_capture("cisco_asa_show_failover_firepower.raw")) {
+            if let Some(a) = row.get("addresses").and_then(Value::as_str) {
+                assert!(!a.contains("0.0.0.0"), "{a}");
+            }
+        }
 
         let aa = failover(&ntc_capture("cisco_asa_show_failoveractiveactive.raw"));
         assert_eq!(

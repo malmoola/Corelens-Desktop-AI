@@ -30,6 +30,8 @@ pub enum Dialect {
     ArubaCx,
     /// ProCurve, AOS-S.
     Procurve,
+    /// Ruckus (Brocade) FastIron, the ICX switches.
+    Fastiron,
     /// Linux and what runs on it: Cumulus, SONiC, VyOS, EdgeOS, a server.
     Linux,
     /// No rules known: the generic spelling (`super::canonical`).
@@ -53,6 +55,7 @@ impl Dialect {
             "mikrotik_routeros" => Routeros,
             "aoscx" | "aruba_aoscx" => ArubaCx,
             "aoss" | "hp_procurve" => Procurve,
+            "ruckus_icx" | "ruckus_fastiron" | "brocade_fastiron" => Fastiron,
             "cumulus" | "cumulus_nvue" | "sonic" | "vyos" | "ubiquiti_edgeos" | "linux" => Linux,
             _ => Other,
         }
@@ -88,6 +91,8 @@ impl Dialect {
             ArubaCx
         } else if has(&["procurve", "arubaos-switch", "aos-s"]) {
             Procurve
+        } else if has(&["ruckus", "fastiron", "ironware", "brocade icx"]) {
+            Fastiron
         } else if has(&["linux", "cumulus", "sonic", "vyos", "edgeos"]) {
             Linux
         } else {
@@ -265,6 +270,56 @@ const PROCURVE: &[Kind] = &[
     k("lo", &[], Loopback, None),
 ];
 
+/// FastIron's types other than an Ethernet port, which it names by its
+/// unit/module/port alone (see `fastiron_port`).
+const FASTIRON: &[Kind] = &[
+    k("ve", &[], Vlan, None),
+    k("lag", &[], Aggregate, None),
+    k("loopback", &["lb"], Loopback, None),
+    k("tunnel", &["tn"], Tunnel, None),
+    k("management", &["mgmt"], Management, None),
+];
+
+/// A FastIron Ethernet port in any of its spellings, as the port's
+/// unit/module/port and the speed its word says: `show interfaces` writes
+/// `GigabitEthernet1/1/1` and `10GigabitEthernet1/2/1`, the brief listing,
+/// LLDP's local port and the MAC table `1/1/1`, the configuration
+/// `ethernet 1/1/1` or `ethe 1/1/1`. From Ruckus's FastIron command
+/// references and ntc-templates' FastIron captures.
+fn fastiron_port(text: &str) -> Option<(&str, Option<u32>)> {
+    let lead = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (speed, rest) = text.split_at(lead);
+    let lower = rest.to_ascii_lowercase();
+    let mut word_speed = None;
+    let mut cut = 0;
+    for (w, sp) in [
+        ("gigabitethernet", Some(1_000)),
+        ("fastethernet", Some(100)),
+        ("ethernet", None),
+        ("ethe", None),
+        ("eth", None),
+    ] {
+        if lower.starts_with(w) {
+            cut = w.len();
+            word_speed = sp;
+            break;
+        }
+    }
+    if cut == 0 && !speed.is_empty() {
+        // A bare `1/1/1`: the digits were the path.
+        return text.contains('/').then_some((text, None));
+    }
+    let path = rest[cut..].trim_start();
+    if !path.starts_with(|c: char| c.is_ascii_digit()) || (cut == 0 && !path.contains('/')) {
+        return None;
+    }
+    let speed = match (speed.parse::<u32>().ok(), word_speed) {
+        (Some(n), Some(1_000)) => Some(n * 1_000),
+        (_, s) => s,
+    };
+    Some((path, speed))
+}
+
 const LINUX: &[Kind] = &[
     k("eth", &[], Ethernet, None),
     k("ens", &[], Ethernet, None),
@@ -391,6 +446,7 @@ fn table(d: Dialect) -> &'static [Kind] {
         Dialect::Routeros => ROUTEROS,
         Dialect::ArubaCx => ARUBACX,
         Dialect::Procurve => PROCURVE,
+        Dialect::Fastiron => FASTIRON,
         Dialect::Linux => LINUX,
         Dialect::Nxos | Dialect::Other => &[],
     }
@@ -483,6 +539,17 @@ pub fn parse(d: Dialect, name: &str) -> IfName {
             channel,
             ..bare(path, d)
         };
+    }
+    if d == Dialect::Fastiron {
+        if let Some((path, speed)) = fastiron_port(text) {
+            let (path, sub, channel) = numbers(path);
+            return IfName {
+                sub,
+                channel,
+                speed,
+                ..bare(path, d)
+            };
+        }
     }
     let (head, tail) = split(text);
     // Junos and RouterOS put a dash between type and number (`ge-0/0/1`,
@@ -662,6 +729,9 @@ pub fn canonical_in(d: Dialect, name: &str) -> String {
             .unwrap_or(&p.original)
             .to_string(),
         _ if p.class == Other && !p.kind.is_empty() => p.original,
+        // A FastIron port keeps the spelling it was given: every one of
+        // them is the same port's key.
+        Dialect::Fastiron if p.kind.is_empty() => p.original,
         _ => p.long(),
     }
 }
@@ -814,6 +884,15 @@ mod tests {
         g(Procurve, &["24"], &[]),
         g(Procurve, &["1/A1"], &[]),
         g(Procurve, &["Trk1"], &["trk1"]),
+        g(
+            Fastiron,
+            &["1/2/1"],
+            &["10GigabitEthernet1/2/1", "ethernet 1/2/1", "ethe 1/2/1"],
+        ),
+        g(Fastiron, &["1/1/1"], &["GigabitEthernet1/1/1"]),
+        g(Fastiron, &["ve99"], &["Ve99", "VE99"]),
+        g(Fastiron, &["lag1"], &[]),
+        g(Fastiron, &["management1"], &["mgmt1"]),
         g(Linux, &["eth0"], &[]),
         g(Linux, &["Eth0"], &[]),
         g(Linux, &["eth1.100"], &[]),
@@ -867,7 +946,7 @@ mod tests {
         // Every OS with rules of its own has entries.
         for d in [
             Ios, Nxos, Iosxr, Eos, Comware, Huawei, Junos, Panos, Fortios, Routeros, ArubaCx,
-            Procurve, Linux,
+            Procurve, Fastiron, Linux,
         ] {
             assert!(GOLDEN.iter().any(|e| e.d == d), "{d:?} has no golden names");
         }
@@ -955,6 +1034,15 @@ mod tests {
         assert_eq!(canonical_in(Routeros, "bridge/ether3"), "ether3");
         assert_eq!(canonical_in(Fortios, "LAG-core"), "LAG-core");
         assert_eq!(canonical_in(Procurve, "a1"), "A1");
+        assert_eq!(
+            canonical_in(Fastiron, "10GigabitEthernet1/2/1"),
+            "10GigabitEthernet1/2/1"
+        );
+        assert_eq!(canonical_in(Fastiron, "1/2/1"), "1/2/1");
+        assert_eq!(
+            parse(Fastiron, "10GigabitEthernet1/2/1").speed,
+            Some(10_000)
+        );
     }
 
     #[test]
@@ -974,6 +1062,11 @@ mod tests {
         assert_eq!(
             Dialect::from_platform("Juniper Networks, Inc. ex2300-24p"),
             Junos
+        );
+        assert_eq!(Dialect::of(Some("ruckus_icx")), Fastiron);
+        assert_eq!(
+            Dialect::from_platform("Ruckus ICX7150-24P, IronWare Version 08.0.95"),
+            Fastiron
         );
     }
 }

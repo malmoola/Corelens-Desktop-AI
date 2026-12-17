@@ -8,3 +8,9 @@ cables:
 segments:
   - [[DIST-1, GigabitEthernet1/0/2], [ACC-2, GigabitEthernet1/0/48]]
   - [[DIST-1, GigabitEthernet1/0/10], [ACC-3, GigabitEthernet1/0/48], [ACC-4, GigabitEthernet1/0/48]]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# The cameras on ACC-2 and ACC-3 speak LLDP and are neighbours, not hosts.
+endpoints:
+  - [0200.00a9.0101, ACC-1, GigabitEthernet1/0/1]
+  - [0200.00a9.0401, ACC-4, GigabitEthernet1/0/1]

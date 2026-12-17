@@ -1,0 +1,3 @@
+0 DL   mac-address=02:00:5E:63:01:03 interface=bridge1 bridge=bridge1 on-interface=bridge1
+1 D    mac-address=02:00:5E:63:0A:14 interface=ether3 bridge=bridge1 on-interface=ether3
+2 D    mac-address=02:00:5E:63:0A:15 interface=ether4 bridge=bridge1 on-interface=ether4
