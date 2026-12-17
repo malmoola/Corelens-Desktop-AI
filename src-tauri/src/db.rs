@@ -1313,6 +1313,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         )?;
         crate::mcp::forward::forget(conn, id)?;
         crate::baselines::forget(conn, id)?;
+        crate::managers::forget_project(conn, id)?;
     }
     Ok(())
 }
@@ -1370,6 +1371,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     removed += crate::sweep_store::purge_orphans(&tx)?;
     removed += crate::baselines::purge_orphans(&tx)?;
     removed += crate::workspaces::purge_orphans(&tx)?;
+    removed += crate::managers::purge_orphans(&tx)?;
     tx.commit()?;
     Ok(removed)
 }

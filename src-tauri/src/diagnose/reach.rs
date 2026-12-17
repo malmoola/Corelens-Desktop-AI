@@ -269,7 +269,7 @@ impl Logins {
                 .into_iter()
                 .map(|(id, _, kind, ..)| (id, kind))
                 .collect(),
-            fmcs: crate::managers::fmc_names(conn),
+            fmcs: crate::managers::fmc_names(conn, project_id),
         }
     }
 
