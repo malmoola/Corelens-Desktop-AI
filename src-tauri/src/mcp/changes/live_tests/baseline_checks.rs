@@ -216,11 +216,65 @@ async fn a_plan_with_a_check_read_only_as_text_is_held_not_confirmed() {
     assert!(!lab.dev.asked().iter().any(|a| a == "configure confirm"));
 }
 
+// With no collection run to say which commands the device answers, each
+// planned check is asked once at proposal: one the device refuses is left
+// out of the plan then, saying why, and is never read before or after the
+// push, so it does not hold a change it could never have confirmed.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_check_the_device_refuses_is_not_compared_and_holds_the_change() {
+async fn a_check_the_device_refuses_at_proposal_is_left_out_before_approval() {
     let lab = lab().await;
     lab.dev.refuse("show lldp neighbors detail");
     let (_, c) = lab.propose_and(description_on_spare(), all).await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
+    let plan = t.check_plan.as_ref().unwrap();
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|s| s.command == "show lldp neighbors detail"),
+        "{plan:?}"
+    );
+    let left = plan
+        .left_out
+        .iter()
+        .find(|l| l.command == "show lldp neighbors detail")
+        .unwrap_or_else(|| panic!("{:?}", plan.left_out));
+    assert!(
+        left.why
+            .contains("did not take it when the change was proposed"),
+        "{}",
+        left.why
+    );
+    let c = checks_of(t);
+    assert_eq!(
+        (c.verdict, c.regressions, c.not_compared),
+        (checks::Verdict::Clean, 0, 0),
+        "{c:#?}"
+    );
+    assert_eq!(
+        lab.dev
+            .asked()
+            .iter()
+            .filter(|a| *a == "show lldp neighbors detail")
+            .count(),
+        1,
+        "asked at proposal only: {:?}",
+        lab.dev.asked()
+    );
+}
+
+// A check the device answered at proposal and refuses from then on is
+// planned, not compared, and holds the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_the_device_refuses_after_proposal_is_not_compared_and_holds_the_change() {
+    let lab = lab().await;
+    let (_, c) = lab
+        .propose_and(description_on_spare(), |c| {
+            lab.dev.refuse("show lldp neighbors detail");
+            all(c)
+        })
+        .await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
     let row = checks_of(t)

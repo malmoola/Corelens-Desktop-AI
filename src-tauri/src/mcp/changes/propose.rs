@@ -513,6 +513,50 @@ pub(super) async fn plan_target(
     let staged = staged.and_then(|(running, c)| {
         secret_lines::check(&c, &running, secrets).map(|slots| (running, c, slots))
     });
+    // The checks are planned in this same session, before anything is
+    // typed, so a check the device does not answer in a form it can be
+    // compared in is left out before approval, saying why.
+    let planned_here = match &staged {
+        Ok((running, commands, _)) => {
+            let aliases = verify::aliases(
+                s.platform,
+                running.lines().chain(commands.iter().map(String::as_str)),
+            );
+            let vetted: Result<Vec<String>, String> = item
+                .verify_commands
+                .iter()
+                .map(|v| verify::vet(s.family, s.platform, v, &aliases).map(|r| r.command))
+                .collect();
+            match vetted {
+                Ok(verify_commands) => {
+                    let mut planned = checks::plan(
+                        s.platform,
+                        &s.label,
+                        &s.address,
+                        running,
+                        commands,
+                        &verify_commands,
+                        run,
+                        secrets,
+                    );
+                    let options = check_options(host);
+                    let mut cli = platform::Cli::new(&mut s.wire);
+                    checks::leave_out_unanswered(
+                        &mut cli,
+                        &mut planned,
+                        s.platform,
+                        &options,
+                        secrets,
+                    )
+                    .await;
+                    Some(planned)
+                }
+                // Refused with its reason below.
+                Err(_) => None,
+            }
+        }
+        Err(_) => None,
+    };
     // Where the platform edits a candidate, the lines are typed into it in
     // this same session, the device's own diff read, and the candidate
     // discarded: nothing is committed before approval. Only lines that can
@@ -657,16 +701,18 @@ pub(super) async fn plan_target(
     let undo =
         (s.platform == Platform::FortiOs).then(|| fortios_undo(&running, &commands, secrets));
     let verify_commands: Vec<String> = verify.iter().map(|v| v.command.clone()).collect();
-    let mut planned = checks::plan(
-        s.platform,
-        &s.label,
-        &s.address,
-        &running,
-        &commands,
-        &verify_commands,
-        run,
-        secrets,
-    );
+    let mut planned = planned_here.unwrap_or_else(|| {
+        checks::plan(
+            s.platform,
+            &s.label,
+            &s.address,
+            &running,
+            &commands,
+            &verify_commands,
+            run,
+            secrets,
+        )
+    });
     let kept = match run.and_then(|r| r.device(&s.label, &s.address).map(|d| (r, d))) {
         Some((r, d)) => {
             impact_source::kept_running(host.state, r, d, s.platform).unwrap_or_else(|e| {

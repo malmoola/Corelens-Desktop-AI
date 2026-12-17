@@ -19,7 +19,12 @@
 //!
 //! **Readings** are taken after approval, in the push's own session: the
 //! baseline right before the platform's checkpoint, the post-checks after
-//! the push, while the device's timer runs. Nothing is read at proposal.
+//! the push, while the device's timer runs. Only where no run says which
+//! commands the device answers is each catalog command of the plan asked
+//! once at proposal, and one the device refuses or answers in a form its
+//! template cannot read is left out then, saying why
+//! ([`leave_out_unanswered`]): it could never be compared, and is not
+//! found to be so after the push.
 //!
 //! **The comparison** reads both replies into table rows the way a
 //! collection does ([`corelens_collect::reply::rows_from_reply`]) and
@@ -1176,6 +1181,63 @@ pub(crate) async fn read(
     }
     let _ = cli.take();
     out
+}
+
+/// Where no collection run says which of the plan's catalog commands the
+/// device answers (no run, or one that did not reach it), each is asked
+/// once in the proposal's own session. One the device refuses, or answers
+/// in a form its template cannot read, could never be compared before and
+/// after the push: it is left out of the plan now, saying why, so the
+/// engineer sees it before approving rather than the change being held
+/// for it after the push. A command that got no reply at all (a timeout,
+/// a dropped session) is kept: that says nothing about the next reading.
+/// The verify commands the proposal gave are never left out.
+pub(crate) async fn leave_out_unanswered(
+    cli: &mut Cli<'_, '_>,
+    planned: &mut Planned,
+    platform: Platform,
+    options: &RunOptions,
+    secrets: &redact::Secrets,
+) {
+    if matches!(planned.plan.gates, Gates::Run { .. }) {
+        return;
+    }
+    let catalog = verify::catalog_of(platform);
+    let mut unanswered: Vec<(usize, String)> = Vec::new();
+    for (i, step) in planned.steps.iter().enumerate() {
+        if planned.verify[i] {
+            continue;
+        }
+        let limit = within_allowance(
+            step,
+            Duration::from_secs(u64::from(step.timeout.max(30))),
+            false,
+        );
+        let reply = cli.run_within(&step.cmd, limit).await;
+        let read = read_reply(step, reply, super::now_ms(), catalog, options, secrets);
+        let why = read.reading.why.clone().unwrap_or_default();
+        let why = why.trim().trim_end_matches('.');
+        let said = if why.is_empty() {
+            String::new()
+        } else {
+            format!(" ({why})")
+        };
+        match read.reading.status.as_str() {
+            "refused" => unanswered.push((
+                i,
+                format!("the device did not take it when the change was proposed{said}, so it could not be compared before and after the push"),
+            )),
+            "unreadable" => unanswered.push((
+                i,
+                format!("its reply when the change was proposed could not be read into table rows{said}, so it could not be compared before and after the push"),
+            )),
+            _ => {}
+        }
+    }
+    let _ = cli.take();
+    for (i, why) in unanswered.into_iter().rev() {
+        planned.drop_check(i, why);
+    }
 }
 
 /// The two readings of every planned command, compared.
