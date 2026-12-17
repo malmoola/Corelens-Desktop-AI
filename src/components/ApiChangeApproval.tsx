@@ -153,11 +153,17 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deployNamed, setDeployNamed] = useState(true);
+  // The secrets typed for the slots, by step and pointer: held by the
+  // dialog until the decision, never shown back.
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const p = change.proposal;
   const name = confirmName(change);
   const pending = change.status === 'pending';
   const canRollBack = mayRollBack(change);
+  const slots = change.secretSlots ?? [];
+  const slotKey = (s: { step: number; pointer: string }) => `${s.step}${s.pointer}`;
+  const secretsOk = slots.every((s) => (secrets[slotKey(s)] ?? '') !== '');
   const typedOk = typed.trim() === name;
   // Where the change lands, beyond the one name typed: the organisation
   // and network on the Dashboard, the device or object on an FMC.
@@ -169,6 +175,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
     try {
       onUpdate(await what());
       setTyped('');
+      setSecrets({});
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -269,6 +276,30 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
           </ul>
         )}
 
+        {pending && slots.length > 0 && (
+          <div className="cv-change-hard is-quiet" role="note" data-region="api-change-secret-values">
+            <p>
+              <strong>{t('changes.secret.title')}</strong>
+            </p>
+            <p className="cv-help">{t('apiChange.secretHint')}</p>
+            {slots.map((s) => (
+              <label key={slotKey(s)} className="cv-field">
+                <span>{t('apiChange.secretFor', { step: s.step + 1, field: s.field })}</span>
+                <input
+                  className="cv-input"
+                  type="password"
+                  data-field="api-change-secret-value"
+                  data-step={s.step}
+                  data-pointer={s.pointer}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  value={secrets[slotKey(s)] ?? ''}
+                  onChange={(e) => setSecrets({ ...secrets, [slotKey(s)]: e.target.value })}
+                />
+              </label>
+            ))}
+          </div>
+        )}
         {(pending || canRollBack) && (
           <label className="cv-field">
             <span>{t(pending ? 'apiChange.typeToApprove' : 'apiChange.typeToRollBack', { name })}</span>
@@ -288,7 +319,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
               <button type="button" className="cv-btn is-danger" data-action="api-change-deny" disabled={busy} onClick={() => void act(() => ipc.apiChangeDecide(change.id, false, null, t('changes.deniedNote')))}>
                 {t('changes.deny')}
               </button>
-              <button type="button" className="cv-btn cv-btn-primary" data-action="api-change-approve" disabled={busy || !typedOk || !deployNamed} onClick={() => void act(() => ipc.apiChangeDecide(change.id, true, typed))}>
+              <button type="button" className="cv-btn cv-btn-primary" data-action="api-change-approve" disabled={busy || !typedOk || !deployNamed || !secretsOk} onClick={() => void act(() => ipc.apiChangeDecide(change.id, true, typed, null, slots.length > 0 ? slots.map((s) => ({ step: s.step, pointer: s.pointer, value: secrets[slotKey(s)] ?? '' })) : null))}>
                 {t('changes.approve')}
               </button>
             </>

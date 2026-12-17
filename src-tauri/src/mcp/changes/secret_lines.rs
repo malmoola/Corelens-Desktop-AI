@@ -51,9 +51,10 @@ pub fn refuse_marks(commands: &[String]) -> Result<(), String> {
     }
 }
 
-/// The text the gate took out of `raw` to make `shown`: what lies between
-/// the part they begin with and the part they end with.
-fn taken_out<'a>(raw: &'a str, shown: &str) -> &'a str {
+/// Where the text the gate took out of `raw` to make `shown` stands in
+/// `raw`: what lies between the part they begin with and the part they end
+/// with.
+fn taken_out(raw: &str, shown: &str) -> std::ops::Range<usize> {
     let head = raw
         .bytes()
         .zip(shown.bytes())
@@ -69,10 +70,138 @@ fn taken_out<'a>(raw: &'a str, shown: &str) -> &'a str {
     // character boundaries all the same.
     let end = raw.len() - tail;
     if raw.is_char_boundary(head) && raw.is_char_boundary(end) && head <= end {
-        &raw[head..end]
+        head..end
     } else {
-        raw
+        0..raw.len()
     }
+}
+
+/// The keywords of the lines that set a secret on the platforms that take
+/// a keyword shortened, each with the words that lead to it; `*` is any
+/// one word (a user's name, a neighbour's address).
+const SPELLED: &[&str] = &[
+    "enable secret",
+    "enable password",
+    "username * secret",
+    "username * password",
+    "username * privilege * secret",
+    "username * privilege * password",
+    "snmp-server community",
+    "snmp-server host",
+    "snmp-server user",
+    "tacacs-server key",
+    "tacacs-server host",
+    "radius-server key",
+    "radius-server host",
+    "crypto isakmp key",
+    "ip ospf authentication-key",
+    "ip ospf message-digest-key",
+    "ntp authentication-key",
+    "neighbor * password",
+    "key-string",
+    "authentication-key",
+    "pre-shared-key",
+    "password",
+    "secret",
+    "key",
+];
+
+/// A line as the device reads it, for telling whether it sets a secret:
+/// the keywords it leads with in lower case and spelled out, the way a
+/// device takes `snmp-s comm` or `ENABLE SEC`; every other word, and the
+/// value, as written. The spaces inside a quoted value are written as
+/// `\u{1}`, so that a value such as `"made up key"` is one word to the rules
+/// that know a secret by the word after its keyword.
+fn as_read(line: &str) -> String {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (i, c) in line.char_indices() {
+        match (c.is_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                spans.push(s..i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        spans.push(s..line.len());
+    }
+    let mut out = line[..spans.first().map_or(line.len(), |s| s.start)].to_string();
+    let mut read: Vec<String> = Vec::new();
+    let mut rest = line.len();
+    for span in &spans {
+        let typed = &line[span.clone()];
+        let w = typed.to_ascii_lowercase();
+        let depth = read.len();
+        let next: Vec<&str> = SPELLED
+            .iter()
+            .filter_map(|k| {
+                let k: Vec<&str> = k.split(' ').collect();
+                (k.len() > depth
+                    && k[..depth]
+                        .iter()
+                        .zip(&read)
+                        .all(|(a, b)| *a == "*" || a == b))
+                .then(|| k[depth])
+            })
+            .collect();
+        let word = if next.contains(&w.as_str()) {
+            w
+        } else if let Some(k) = next
+            .iter()
+            .find(|k| **k != "*" && w.len() >= 2 && k.starts_with(w.as_str()))
+        {
+            k.to_string()
+        } else if next.contains(&"*") {
+            typed.to_string()
+        } else {
+            rest = span.start;
+            break;
+        };
+        if !read.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&word);
+        read.push(word);
+    }
+    if rest < line.len() {
+        if !read.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&line[rest..]);
+    }
+    // The spaces of a quoted value.
+    let mut quoted = false;
+    out.chars()
+        .map(|c| match c {
+            '"' => {
+                quoted = !quoted;
+                c
+            }
+            ' ' if quoted => '\u{1}',
+            c => c,
+        })
+        .collect()
+}
+
+/// The setting a secret is the value of: the last word before it that is
+/// neither a number nor the name of a stored form (`secret 5 …` is
+/// `secret`, `set psksecret ENC …` is `psksecret`).
+fn setting_of(before: &str) -> String {
+    before
+        .split_whitespace()
+        .rev()
+        .map(str::to_ascii_lowercase)
+        .find(|w| {
+            !w.bytes().all(|b| b.is_ascii_digit())
+                && !matches!(
+                    w.as_str(),
+                    "enc" | "encrypted" | "ciphertext" | "sha512" | "sha256" | "sha1" | "md5"
+                )
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `value`, as it stands after `before` on a line, is a secret in
@@ -95,23 +224,30 @@ fn encrypted_form(before: &str, value: &str) -> bool {
         )
 }
 
-/// Whether `value` is the device's own stored form of a secret: it stands
-/// in the configuration read for the proposal, in an encrypted form, on a
-/// line the gate takes a secret out of. A secret the device holds in clear
-/// is not taken this way: it would leave its line for another.
-fn stored_on_device(value: &str, running: &str, running_shown: &[&str]) -> bool {
-    let value = value.trim().trim_matches('"').trim();
+/// Whether `value`, set after `before` on a proposed line, is the device's
+/// own stored form of a secret: the whole of a secret the gate takes out
+/// of a line of the configuration read for the proposal, in an encrypted
+/// form, for the same setting. A secret the device holds in clear is not
+/// taken this way: it would leave its line for another.
+fn stored_on_device(value: &str, before: &str, running: &str, running_shown: &[&str]) -> bool {
+    let bare = |v: &str| v.trim().trim_matches('"').trim().to_string();
+    let value = bare(value);
     if value.len() < 6 {
         return false;
     }
+    let setting = setting_of(before);
     running
         .lines()
         .zip(running_shown.iter())
         .any(|(raw, shown)| {
-            raw != *shown
-                && raw
-                    .find(value)
-                    .is_some_and(|at| encrypted_form(&raw[..at], value))
+            if raw == *shown {
+                return false;
+            }
+            let held = taken_out(raw, shown);
+            let (held_before, held) = (&raw[..held.start], &raw[held]);
+            bare(held) == value
+                && encrypted_form(held_before, held.trim())
+                && setting_of(held_before) == setting
         })
 }
 
@@ -142,11 +278,26 @@ pub fn check(
         }
     }
     let shown = redact::gate_lines(&sampled, secrets);
+    // The lines as the device reads them, read as one configuration, so
+    // that a keyword shortened or in capitals is known, and a block's
+    // context counts (a FortiOS community is the name of its entry).
+    let read: Vec<String> = sampled.iter().map(|l| as_read(l)).collect();
+    let read_joined = read.join("\n");
+    let read_shown = redact::as_config(&read_joined);
+    let read_shown: Vec<&str> = read_shown.split('\n').collect();
+    let read_shown: Vec<Option<&str>> = if read_shown.len() == read.len() {
+        read_shown.into_iter().map(Some).collect()
+    } else {
+        vec![None; read.len()]
+    };
     let running_masked = redact::as_config(running);
     let running_shown: Vec<&str> = running_masked.lines().collect();
     for (n, (line, shown)) in commands.iter().zip(&shown).enumerate() {
+        let as_read = &read[n];
+        let read_hides = read_shown[n].filter(|s| *s != as_read);
         if slots.contains(&n) {
-            let hides = matches!(shown, Ok(s) if !s.contains(SAMPLE));
+            let hides = matches!(shown, Ok(s) if !s.contains(SAMPLE))
+                || read_hides.is_some_and(|s| !s.contains(SAMPLE));
             if !hides {
                 return Err(format!(
                     "`{}` was refused: {SLOT} takes a value typed at approval only on a line Corelens knows sets a password, key or community string, so that the value is never shown or kept. Corelens does not know this line as one: write the value into the line as the platform's configuration writes it, or set it by hand.",
@@ -156,16 +307,35 @@ pub fn check(
             continue;
         }
         // A line the gate cannot make safe at all is refused where the
-        // lines are made ready to be shown, which says so.
-        let Ok(shown) = shown else { continue };
-        if shown == line {
-            continue;
-        }
-        let value = taken_out(line, shown);
-        if !stored_on_device(value, running, &running_shown) {
+        // lines are made ready to be shown, which says so; one it cannot
+        // that sets a secret as the device reads it is held here too.
+        let shown = shown.as_ref().ok();
+        // The value and what stands before it: as the device reads the
+        // line where that is what tells it sets a secret, else as the gate
+        // found it (a value the vault holds).
+        let (before, value) = match (read_hides, shown) {
+            (Some(s), _) => {
+                let at = taken_out(as_read, s);
+                (
+                    as_read[..at.start].replace('\u{1}', " "),
+                    as_read[at].replace('\u{1}', " "),
+                )
+            }
+            (None, Some(shown)) if shown != line => {
+                let at = taken_out(line, shown);
+                (line[..at.start].to_string(), line[at].to_string())
+            }
+            _ => continue,
+        };
+        if !stored_on_device(&value, &before, running, &running_shown) {
+            let quoted = if value.trim().is_empty() {
+                line.clone()
+            } else {
+                line.replace(value.trim(), redact::MARK)
+            };
             return Err(format!(
                 "`{}` was refused: it sets a password, key or community string to a value given with the proposal. Whoever proposes a change never sees a secret (Corelens takes them out of everything it shows), so that value was not read from the device and may be made up. Corelens takes such a line only with the device's own stored form of the secret, as its configuration holds it, or with {SLOT} in place of the value, which the engineer then types in the approval dialog. Otherwise leave the line out.",
-                gate_shown(line, secrets)
+                gate_shown(&quoted, secrets)
             ));
         }
     }
@@ -193,6 +363,13 @@ pub fn value_refused(value: &str) -> Option<&'static str> {
             "holds `?` or `\"`, which a device's line editor acts on rather than taking as text",
         );
     }
+    // FortiOS opens a quote at `'` that takes in the lines after it, and
+    // drops a `\` as the start of an escape; neither is typed anywhere.
+    if value.contains('\'') || value.contains('\\') {
+        return Some(
+            "holds `'` or `\\`, which some devices' line editors act on rather than taking as text (FortiOS opens a quote at `'` and drops a `\\`)",
+        );
+    }
     if holds_mark(value) || value.contains(SLOT) {
         return Some("is a mark Corelens writes, not a value");
     }
@@ -200,7 +377,7 @@ pub fn value_refused(value: &str) -> Option<&'static str> {
 }
 
 /// `commands` with each slot filled with the value typed for its line.
-pub fn fill(commands: &[String], values: &[(usize, String)]) -> Vec<String> {
+pub fn fill(commands: &[String], values: &[(usize, &str)]) -> Vec<String> {
     commands
         .iter()
         .enumerate()
@@ -298,7 +475,7 @@ mod tests {
             .unwrap_err()
             .contains("more than once"));
         assert_eq!(
-            fill(&c, &[(2, "fixture-typed".into())])[2],
+            fill(&c, &[(2, "fixture-typed")])[2],
             "set description fixture-typed"
         );
     }
@@ -323,6 +500,83 @@ mod tests {
         let running = "username lab privilege 15 secret 5 $1$fixt$fixturefixturefixtur\n";
         let c = lines(&["username lab2 privilege 15 secret 5 $1$fixt$fixturefixturefixtur"]);
         assert_eq!(check(&c, running, &none()), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_secret_line_however_it_is_spelled_is_held_to_it() {
+        for c in [
+            lines(&["SNMP-SERVER COMMUNITY fixture-made-up RO"]),
+            lines(&["snmp-s comm fixture-made-up RO"]),
+            lines(&["enable sec 0 fixture-made-up"]),
+            lines(&["username bob pass 0 fixture-made-up"]),
+            lines(&["Username bob priv 15 Secret 0 fixture-made-up"]),
+            lines(&["set protocols bgp group G authentication-key \"made up key\""]),
+            lines(&[
+                "config system snmp community",
+                "edit 1",
+                "set name fixture-made-up",
+                "next",
+                "end",
+            ]),
+        ] {
+            let why = check(&c, RUNNING, &none()).unwrap_err();
+            assert!(why.contains("may be made up"), "{c:?}: {why}");
+            assert!(
+                !why.contains("fixture-made-up") && !why.contains("made up key"),
+                "{why}"
+            );
+        }
+        // The slot is taken on the same lines.
+        let c = lines(&[&format!("snmp-s comm {SLOT} RO")]);
+        assert_eq!(check(&c, RUNNING, &none()), Ok(vec![0]));
+        let c = lines(&[
+            "config system snmp community",
+            "edit 1",
+            &format!("set name {SLOT}"),
+            "next",
+            "end",
+        ]);
+        assert_eq!(check(&c, RUNNING, &none()), Ok(vec![2]));
+        // A name elsewhere is a name.
+        let c = lines(&[
+            "config system interface",
+            "edit \"port1\"",
+            "set name x",
+            "next",
+            "end",
+        ]);
+        assert_eq!(check(&c, RUNNING, &none()), Ok(vec![]));
+    }
+
+    #[test]
+    fn only_the_whole_stored_form_on_its_own_setting_is_taken() {
+        for line in [
+            "set psksecret ENC fixtureStor",
+            "set psksecret ENC fixtureStoredPskForm0001",
+            "set psksecret ENC xfixtureStoredPskForm0001==",
+        ] {
+            let c = lines(&[
+                "config vpn ipsec phase1-interface",
+                "edit \"TU2\"",
+                line,
+                "next",
+                "end",
+            ]);
+            assert!(check(&c, RUNNING, &none()).is_err(), "{line}");
+        }
+        // The stored form of one setting is not another setting's.
+        let running = "config system admin\n    edit \"a\"\n        set password ENC fixtureStoredPwForm000001\n    next\nend\n";
+        let c = lines(&[
+            "config vpn ipsec phase1-interface",
+            "edit \"TU2\"",
+            "set psksecret ENC fixtureStoredPwForm000001",
+            "next",
+            "end",
+        ]);
+        assert!(check(&c, running, &none()).is_err());
+        let running = "username lab privilege 15 secret 5 $1$fixt$fixturefixturefixtur\n";
+        let c = lines(&["username lab2 privilege 15 secret 5 $1$fixt$fixturefix"]);
+        assert!(check(&c, running, &none()).is_err());
     }
 
     #[test]
@@ -355,6 +609,8 @@ mod tests {
             "a\"b",
             "<removed-by-corelens>",
             &"x".repeat(129),
+            "fixture'quote",
+            "fixture\\slash",
         ] {
             assert!(value_refused(v).is_some(), "{v}");
         }

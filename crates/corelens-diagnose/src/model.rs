@@ -240,6 +240,10 @@ pub enum StepStatus {
     Ready,
     /// A proposal waits in Corelens for the engineer.
     Proposed,
+    /// Given as a suggestion only: the diagnosis was asked for by an AI
+    /// set to diagnose only, so nothing was proposed on its behalf. The
+    /// engineer proposes it from the report.
+    Suggested,
     /// No command is written: the engineer chooses or the evidence did not
     /// give a value safe to put into one.
     Manual,

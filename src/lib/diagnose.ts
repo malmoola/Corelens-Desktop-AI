@@ -59,10 +59,12 @@ export function fraction(run: LiveRun): number {
 }
 
 /** Where a plan step stands, from its proposal in the change record. */
-export type StepState = 'manual' | 'ready' | 'pending' | 'running' | 'done' | 'denied' | 'failed';
+export type StepState = 'manual' | 'ready' | 'suggested' | 'pending' | 'running' | 'done' | 'denied' | 'failed';
 
 export function stepState(step: DiagnosePlanStep, changes: Record<string, Change>): StepState {
   if (step.status === 'manual') return 'manual';
+  // A diagnosis an AI set to diagnose only asked for: nothing was proposed.
+  if (step.status === 'suggested') return 'suggested';
   const c = step.proposalId ? changes[step.proposalId] : undefined;
   if (!c) return step.status === 'proposed' ? 'pending' : 'ready';
   switch (c.status) {
@@ -99,7 +101,7 @@ export function canKeepAsPattern(step: DiagnosePlanStep, changes: Record<string,
 }
 
 export function canProposeAgain(state: StepState): boolean {
-  return state === 'denied' || state === 'failed';
+  return state === 'denied' || state === 'failed' || state === 'suggested';
 }
 
 export const SEVERITY_ORDER: DiagnoseSeverity[] = ['critical', 'warning', 'info'];

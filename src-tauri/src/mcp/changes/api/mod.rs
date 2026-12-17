@@ -46,6 +46,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use self::model::*;
+use super::secret_lines::SLOT;
 use crate::commands::{open_project, AppState};
 use crate::mcp::{ledger, redact, tools, Host, Raw, Source};
 use crate::vault_commands::db_err;
@@ -137,7 +138,7 @@ pub(crate) fn secret_key(name: &str) -> bool {
 }
 
 /// Every field a secret by its name, masked; a null or a yes/no is no
-/// secret and stays.
+/// secret and stays, and so does the slot where the engineer types one.
 fn mask_secret_fields(v: Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(
@@ -145,6 +146,7 @@ fn mask_secret_fields(v: Value) -> Value {
                 .map(|(k, v)| {
                     let v = match v {
                         Value::Null | Value::Bool(_) => v,
+                        Value::String(s) if s == SLOT => Value::String(s),
                         _ if secret_key(&k) => Value::String(redact::MARK.to_string()),
                         v => mask_secret_fields(v),
                     };
@@ -206,6 +208,141 @@ fn secret_fields(v: &Value, at: &str, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// The fields of a body that wait for a secret the engineer types (the
+/// slot in place of a value), each as a JSON pointer and as a person reads
+/// it; a refusal for a field that is a secret by its name and holds any
+/// other value (whoever proposes never sees a secret, so it may be made
+/// up), and for the slot in a field that is not a secret.
+fn body_slots(
+    v: &Value,
+    pointer: &str,
+    field: &str,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), BadField> {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                let p = format!("{pointer}/{}", k.replace('~', "~0").replace('/', "~1"));
+                let f = if field.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{field}.{k}")
+                };
+                if secret_key(k) && !v.is_null() && !v.is_boolean() && !v.is_object() {
+                    if v.as_str() == Some(SLOT) {
+                        out.push((p, f));
+                        continue;
+                    }
+                    return Err(BadField::Given(f));
+                }
+                body_slots(v, &p, &f, out)?;
+            }
+            Ok(())
+        }
+        Value::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                body_slots(v, &format!("{pointer}/{i}"), &format!("{field}[{i}]"), out)?;
+            }
+            Ok(())
+        }
+        Value::String(s) if s.contains(SLOT) => Err(BadField::NotSecret(field.to_string())),
+        _ => Ok(()),
+    }
+}
+
+/// Why a body's field is refused: a secret given with the proposal, or
+/// the slot in a field that is no secret.
+enum BadField {
+    Given(String),
+    NotSecret(String),
+}
+
+/// The slots of a proposal's steps, or why it is refused.
+fn proposal_slots(p: &Proposal) -> Result<Vec<SecretSlot>, String> {
+    let mut out = Vec::new();
+    for (i, s) in p.steps.iter().enumerate() {
+        let mut found = Vec::new();
+        if let Some(b) = &s.body {
+            match body_slots(b, "", "", &mut found) {
+                Ok(()) => {}
+                Err(BadField::NotSecret(field)) => return Err(format!("Step {} puts {SLOT} in {field}, which is not a secret: a value typed at approval goes only in a field that is a password, key, token or community string.", i + 1)),
+                Err(BadField::Given(field)) => return Err(format!("Step {} sets {field} to a value given with the proposal. Whoever proposes a change never sees a secret (Corelens takes them out of everything it shows), so that value was not read and may be made up. Put {SLOT} in its place for the engineer to type in the approval dialog, or leave the field out.", i + 1)),
+            }
+        }
+        if [&s.path, &s.what].iter().any(|t| t.contains(SLOT))
+            || s.read.as_deref().is_some_and(|r| r.contains(SLOT))
+        {
+            return Err(format!("Step {} names {SLOT} outside its body: it takes a value typed at approval only in a body's secret field.", i + 1));
+        }
+        out.extend(found.into_iter().map(|(pointer, field)| SecretSlot {
+            step: i,
+            pointer,
+            field,
+        }));
+    }
+    Ok(out)
+}
+
+/// `steps` with every slot filled with the value typed for it, after each
+/// slot is checked to have exactly one value a body can carry.
+pub(crate) fn fill_slots(
+    steps: &[ApiStep],
+    slots: &[SecretSlot],
+    values: &[SecretSlotValue],
+) -> Result<Vec<ApiStep>, String> {
+    for v in values {
+        if !slots
+            .iter()
+            .any(|s| s.step == v.step && s.pointer == v.pointer)
+        {
+            return Err(format!(
+                "A value was typed for step {}, which takes none there.",
+                v.step + 1
+            ));
+        }
+    }
+    let mut out = steps.to_vec();
+    for s in slots {
+        let typed: Vec<&SecretSlotValue> = values
+            .iter()
+            .filter(|v| v.step == s.step && v.pointer == s.pointer)
+            .collect();
+        let [v] = typed.as_slice() else {
+            return Err(format!(
+                "Step {} waits for {}, which only you type: type it in the dialog to approve.",
+                s.step + 1,
+                s.field
+            ));
+        };
+        let value = v.value.as_str();
+        let why = if value.is_empty() {
+            Some("is empty")
+        } else if value.chars().count() > 256 {
+            Some("is longer than 256 characters")
+        } else if value.chars().any(char::is_control) {
+            Some("holds a control character")
+        } else if super::secret_lines::holds_mark(value) || value.contains(SLOT) {
+            Some("is a mark Corelens writes, not a value")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err(format!(
+                "The value typed for {} in step {} {why}; type another.",
+                s.field,
+                s.step + 1
+            ));
+        }
+        let field = out
+            .get_mut(s.step)
+            .and_then(|st| st.body.as_mut())
+            .and_then(|b| b.pointer_mut(&s.pointer))
+            .ok_or_else(|| format!("Step {} no longer has {}.", s.step + 1, s.field))?;
+        *field = Value::String(value.to_string());
+    }
+    Ok(out)
 }
 
 /// Whether `want` is found in `got`: an object's fields each found in the
@@ -347,6 +484,8 @@ pub fn propose_api(
     {
         return Err(format!("A step holds {}, the mark Corelens leaves where it took a password, key or community string out of what it shows; sent, it would set that secret to the mark itself. Leave that field out of the body, or have the engineer set it by hand.", redact::MARK));
     }
+    // A secret field holds the slot the engineer fills, or nothing.
+    let secret_slots = proposal_slots(&proposal)?;
     let secrets = crate::mcp::vault_secrets(state);
     if proposal
         .expect
@@ -424,6 +563,7 @@ pub fn propose_api(
         rollback_limits: limits,
         redeploy_pending: false,
         exchanges: Vec::new(),
+        secret_slots,
         deployment: None,
         verification: Vec::new(),
         rollback_deployment: None,
@@ -505,6 +645,8 @@ fn load(state: &AppState, id: &str) -> CmdResult<ApiChange> {
 
 fn keep(state: &AppState, app: &AppHandle, c: &mut ApiChange) {
     c.updated_ms = now_ms();
+    // A note can quote a reply; nothing typed at approval is kept in it.
+    c.note = crate::applog::scrub(&c.note);
     if let Ok(conn) = state.db.lock() {
         if let Err(e) = store::put(&conn, c) {
             crate::applog::warn("change", &format!("API change {} not kept: {e}", c.id));
@@ -635,6 +777,7 @@ pub fn api_change_decide(
     approve: bool,
     typed: Option<String>,
     note: Option<String>,
+    values: Option<Vec<SecretSlotValue>>,
 ) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
@@ -689,13 +832,32 @@ pub fn api_change_decide(
             return Err("This proposal held a secret, which Corelens keeps in memory only, and Corelens has restarted since. Download it to carry it out by hand, or ask for it again.".into());
         }
     };
+    // The fields waiting for a secret get the one typed for them, in
+    // memory only; the record and the ledger never hold it (a secret field
+    // is masked by its name), and the app's log is held to it.
+    let mut values = values.unwrap_or_default();
+    let filled = fill_slots(&steps, &c.secret_slots, &values);
+    for v in &mut values {
+        if filled.is_ok() {
+            crate::applog::remember_secret(&v.value);
+        }
+        zeroize::Zeroize::zeroize(&mut v.value);
+    }
+    let steps = match filled {
+        Ok(s) => s,
+        Err(e) => {
+            hub.done(&id);
+            return Err(e);
+        }
+    };
+    let typed_for: Vec<&str> = c.secret_slots.iter().map(|s| s.field.as_str()).collect();
     if let Err(e) = ledger::note(
         &state,
         &secrets,
         Some(&project),
         "api_change_decided",
         ledger::ENGINEER,
-        json!({ "id": c.id, "decision": "approved", "nameTyped": true }),
+        json!({ "id": c.id, "decision": "approved", "nameTyped": true, "secretTypedFor": typed_for }),
     ) {
         hub.done(&c.id);
         return Err(format!(
@@ -1077,7 +1239,9 @@ fn exchange(c: &mut ApiChange, phase: &str, method: &str, path: &str, ok: bool, 
         method: method.into(),
         path: path.into(),
         ok,
-        said: said.chars().take(500).collect(),
+        // A reply can quote what was sent; a secret typed at approval is
+        // held to the app log's list of secrets it never writes.
+        said: redact::cut(&crate::applog::scrub(said), 500),
     });
 }
 

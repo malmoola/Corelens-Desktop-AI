@@ -925,7 +925,7 @@ export interface DiagnosePlanStep {
   impact: string;
   rollback: string;
   risk: string;
-  status: 'ready' | 'proposed' | 'manual';
+  status: 'ready' | 'proposed' | 'suggested' | 'manual';
   note: string;
   proposalId: string | null;
   /** The API change (Meraki, FMC) this step was proposed as. */
@@ -1176,6 +1176,10 @@ export interface ApiDeployment { task: string | null; status: string; ok: boolea
 /** A device an FMC change deploys to, as the FMC names it, and what already waits on it. */
 export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[] }
 /** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
+/** A body field that waits for a secret the engineer types at approval. */
+export interface ApiSecretSlot { step: number; pointer: string; field: string }
+/** A secret typed for one slot: sent with the approval only. */
+export interface ApiSecretValue { step: number; pointer: string; value: string }
 export interface ApiChange {
   id: string;
   projectId: string | null;
@@ -1204,6 +1208,8 @@ export interface ApiChange {
   deployment: ApiDeployment | null;
   verification: ApiVerified[];
   rollbackDeployment: ApiDeployment | null;
+  /** The body fields whose secret the engineer types in the dialog. */
+  secretSlots?: ApiSecretSlot[];
   updatedMs: number;
 }
 
@@ -4114,9 +4120,9 @@ export const ipc = {
     if (!isDesktop) return [];
     return invoke<ApiChange[]>('api_change_list', { limit });
   },
-  /** Approve with the name typed, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
-  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null) {
-    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note });
+  /** Approve with the name typed, and a value for each secret slot, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
+  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null) {
+    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values });
   },
   /** Puts back the state read before a change that went through, with the name typed. */
   apiChangeRollback(id: string, typed: string) {

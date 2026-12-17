@@ -2604,3 +2604,66 @@ fn ise_identities_are_masked_for_the_model_while_connected_devices_are_closed_to
     db::set_setting(&conn, crate::connected::AI_TOOLS_KEY, Some("1")).unwrap();
     assert!(seen(&for_model(&conn, "Lab", &kept)));
 }
+
+/// An AI set to diagnose only may run a diagnosis, but its fix plan is
+/// given as suggestions: nothing is proposed on its behalf, and the
+/// engineer proposes a step from the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diagnosis_asked_by_a_diagnose_only_ai_proposes_nothing() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let emit_change = |_: &Change| {};
+    let mut chat = lab.host(&emit_change);
+    chat.source = Source::Chat {
+        provider: "ollama".into(),
+        model: "m".into(),
+    };
+    assert!(!crate::ai::may_change(&lab.state, "ollama"));
+    let (approved, id) = deciding_investigation(
+        &lab,
+        crate::mcp::execute(
+            &chat,
+            "propose_investigation",
+            json!({ "symptom": "phones get no IP", "devices": ["SW1", "SW2"], "budget": 2000 }),
+        ),
+        &["SW1", "SW2"],
+        true,
+    )
+    .await;
+    assert!(!approved.is_error, "{}", approved.text);
+    let ran = crate::mcp::execute(
+        &chat,
+        "run_diagnostic",
+        json!({ "scope": "devices", "targets": ["SW1", "SW2"], "investigation_id": id }),
+    )
+    .await;
+    assert!(!ran.is_error, "{}", ran.text);
+    let report = {
+        let conn = lab.state.db.lock().unwrap();
+        let id = store::list(&conn, "p1", 1).unwrap()[0].id.clone();
+        store::get(&conn, &id).unwrap().unwrap().1
+    };
+    assert!(
+        report
+            .plan
+            .iter()
+            .any(|s| s.status == StepStatus::Suggested)
+            && !report.plan.iter().any(|s| s.status == StepStatus::Ready),
+        "each fix is a suggestion, none ready to be proposed: {:?}",
+        report.plan.iter().map(|s| s.status).collect::<Vec<_>>()
+    );
+    assert!(
+        !crate::diagnose::proposes_plan(&chat),
+        "no proposal is made for a diagnose-only AI"
+    );
+    assert!(
+        ran.text.contains("suggestions only") && !ran.text.contains("being proposed"),
+        "{}",
+        ran.text
+    );
+    assert!(lab.configured().is_empty());
+    let mut mcp = lab.host(&emit_change);
+    mcp.source = Source::Mcp { client: None };
+    assert!(crate::diagnose::proposes_plan(&mcp));
+}

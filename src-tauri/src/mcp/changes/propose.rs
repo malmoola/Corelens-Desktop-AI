@@ -1233,10 +1233,10 @@ pub(super) async fn propose_inner(
                     crate::applog::remember_secret(&v.value);
                 }
                 for (i, t) in change.targets.iter().enumerate() {
-                    let mine: Vec<(usize, String)> = values
+                    let mine: Vec<(usize, &str)> = values
                         .iter()
                         .filter(|v| v.seq == t.seq)
-                        .map(|v| (v.line, v.value.to_string()))
+                        .map(|v| (v.line, v.value.as_str()))
                         .collect();
                     if let Some(l) = lines.get_mut(i).filter(|_| !mine.is_empty()) {
                         l.commands = secret_lines::fill(&l.commands, &mine);

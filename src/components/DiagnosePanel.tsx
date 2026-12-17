@@ -685,7 +685,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-download-step" title={t('changes.downloadHint')} onClick={() => void downloadStep(s.apiProposalId ?? s.proposalId ?? '')}>{t('changes.downloadProposal')}</button>
               )}
               {canProposeAgain(state) && (
-                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{t('diagnose.proposeAgain')}</button>
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{state === 'suggested' ? t('diagnose.proposeSuggested') : t('diagnose.proposeAgain')}</button>
               )}
               {canKeepAsPattern(s, changes, !!report.symptom) && <KeepPattern seq={s.seq} report={report} onKeep={onKeep} />}
             </li>
