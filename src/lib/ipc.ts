@@ -3965,8 +3965,10 @@ export const ipc = {
    *  OS on the Rust session engine; the engine each OS's sessions go
    *  through is what `sessionEngines()` lists.
    *  `sessionEngines`: whether the start-up variable turns on the switch
-   *  that lets the session engine be chosen or compared. */
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean }> {
+   *  that lets the session engine be chosen or compared.
+   *  `os`: the operating system the backend runs on, as Rust names it
+   *  (`macos`, `windows`, `linux`). */
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean; os?: string }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }
@@ -4832,9 +4834,9 @@ export const ipc = {
   },
   /** Opens a serial console; the session is typed into, logged and closed
    *  like any other in the terminal. 8N1 with no flow control unless told. */
-  consoleOpen(port: string, baud: number, deviceId?: string) {
+  consoleOpen(port: string, baud: number, deviceId?: string, keep?: { keepaliveSeconds: number; keepAwake: boolean }) {
     if (!isDesktop) throw new BackendUnavailable('A console session');
-    return invoke<string>('console_open', { port, baud, ...(deviceId ? { deviceId } : {}) });
+    return invoke<string>('console_open', { port, baud, ...(deviceId ? { deviceId } : {}), ...(keep ?? {}) });
   },
   /** A break on a console session — what a boot loader waits for. */
   consoleBreak(id: string) {

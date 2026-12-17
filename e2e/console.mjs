@@ -51,6 +51,7 @@ await page.addInitScript(({ p }) => {
   window.__sent = [];       // every ssh_send payload, decoded
   window.__breaks = [];     // every console_break id
   window.__closed = [];
+  window.__keepalive = [];  // every ssh_keepalive payload
   window.__other = [];      // anything else that would reach a device
   window.__settings = {};
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -84,6 +85,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "console_break") { window.__breaks.push(args.id); return Promise.resolve(); }
       if (cmd === "ssh_send") { window.__sent.push({ id: args.id, text: atob(args.bytes) }); return Promise.resolve(); }
       if (cmd === "ssh_close") { window.__closed.push(args.id); return Promise.resolve(); }
+      if (cmd === "ssh_keepalive") { window.__keepalive.push(args); return Promise.resolve(); }
       if (cmd === "ssh_sessions") return Promise.resolve([]);
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__settings });
       if (cmd === "set_setting") {
@@ -159,7 +161,27 @@ check("and no other command that reaches a device was started", (await st(() => 
 check("the dock's Console tab counts it, and the SSH tab does not",
   /Console \(1\)/.test((await dockTab("Console").textContent()) ?? "") && !/\(/.test((await page.locator(".cv-panel-tabs [role=tab], .cv-panel-tabs button", { hasText: /^SSH/ }).first().textContent()) ?? ""),
   `${await dockTab("Console").textContent()} | ${await page.locator(".cv-panel-tabs [role=tab], .cv-panel-tabs button", { hasText: /^SSH/ }).first().textContent()}`);
-check("a console has no keepalive to set", (await page.locator(".cv-ssh-controls", { hasText: "Keepalive" }).count()) === 0);
+// A device's idle timeout logs a quiet console out as readily as a shell:
+// the console is opened with the terminal's keepalive and keep-awake, and
+// the tick itself (a space and a backspace at a bare prompt, nothing while
+// typing) is the Rust console session's, tested in corelens-discover.
+check("a console is opened with the keepalive interval and keep-awake on",
+  opened[0].keepaliveSeconds === 30 && opened[0].keepAwake === true, JSON.stringify(opened[0]));
+const controlsBar = page.locator(".cv-ssh-controls");
+const consoleAwake = controlsBar.locator('[data-setting="keep-awake"]');
+check("the Console tab offers Keep the command line awake, and its interval",
+  (await consoleAwake.count()) === 1 && (await controlsBar.locator("label", { hasText: "Keepalive" }).count()) === 1);
+await consoleAwake.uncheck();
+await settle(page);
+let told = await st(() => window.__keepalive);
+check("switching it off tells the open console at once",
+  told.length === 1 && told[0].id === "console-1" && told[0].keepAwake === false && told[0].seconds === 30, JSON.stringify(told));
+await consoleAwake.check();
+await controlsBar.locator("label", { hasText: "Keepalive" }).locator("input").fill("45");
+await settle(page);
+told = await st(() => window.__keepalive);
+check("and so do switching it on and a new interval",
+  told.length === 3 && told[1].keepAwake === true && told[2].id === "console-1" && told[2].seconds === 45 && told[2].keepAwake === true, JSON.stringify(told));
 
 // What the device says, and what is typed.
 await st(() => window.__fromDevice("console-1", "Switch>"));
@@ -192,6 +214,7 @@ await settle(page);
 opened = await st(() => window.__opened);
 check("Enter opens the same port at the same speed again, in the same tab",
   opened.length === 2 && opened[1].port === "/dev/ttyUSB0" && opened[1].baud === 9600 && (await tabs()).length === 1, JSON.stringify(opened));
+check("and keeps it awake as before", opened[1].keepaliveSeconds === 45 && opened[1].keepAwake === true, JSON.stringify(opened[1]));
 
 // ------------------------------------------------ two cables: a question
 

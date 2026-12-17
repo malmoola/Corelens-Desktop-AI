@@ -60,7 +60,7 @@ async function reconnect(held: Held) {
     // session the way it went the first time. Either knows the device it
     // was opened from again.
     const id = tab.console
-      ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId)
+      ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId, { keepaliveSeconds, keepAwake })
       : tab.telnet
       ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId)
       : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, undefined, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
@@ -407,8 +407,9 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           onChange={() => current && toggleLog(current)} />
         {t('ssh.log')}
       </label>
-      {/* A serial line has no connection to keep alive. */}
-      {kind === 'ssh' && <label className="cv-field cv-field-narrow cv-ssh-size" title={t('ssh.keepaliveHint')}>
+      {/* A console has no connection to keep up, but its device's idle
+          timeout logs it out all the same: both kinds keep the line awake. */}
+      <label className="cv-field cv-field-narrow cv-ssh-size" title={t(kind === 'console' ? 'console.keepaliveHint' : 'ssh.keepaliveHint')}>
         <span>{t('ssh.keepalive')}</span>
         <input className="cv-input" type="number" min={0} max={3600} value={terminal.keepaliveSeconds}
           onChange={(e) => {
@@ -416,21 +417,21 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
             setTerminal({ keepaliveSeconds: seconds });
             // Every open session follows, not just the next one opened.
             for (const tab of useStore.getState().sshSessions) {
-              if (tab.status === 'open' && !tab.console) void ipc.sshKeepalive(tab.id, seconds, terminal.keepAwake).catch(() => undefined);
+              if (tab.status === 'open') void ipc.sshKeepalive(tab.id, seconds, terminal.keepAwake).catch(() => undefined);
             }
           }} />
-      </label>}
-      {kind === 'ssh' && <label className="cv-check cv-check-inline" title={t('ssh.keepAwakeHint')}>
+      </label>
+      <label className="cv-check cv-check-inline" title={t('ssh.keepAwakeHint')}>
         <input type="checkbox" data-setting="keep-awake" checked={terminal.keepAwake}
           onChange={(e) => {
             const keepAwake = e.target.checked;
             setTerminal({ keepAwake });
             for (const tab of useStore.getState().sshSessions) {
-              if (tab.status === 'open' && !tab.console) void ipc.sshKeepalive(tab.id, terminal.keepaliveSeconds, keepAwake).catch(() => undefined);
+              if (tab.status === 'open') void ipc.sshKeepalive(tab.id, terminal.keepaliveSeconds, keepAwake).catch(() => undefined);
             }
           }} />
         {t('ssh.keepAwake')}
-      </label>}
+      </label>
       {/* Only where there is a line to hold: a console session, still open. */}
       {current?.console && (
         <button type="button" className="cv-btn cv-btn-small" title={t('console.breakHint')}

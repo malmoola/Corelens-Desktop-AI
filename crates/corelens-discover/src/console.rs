@@ -528,6 +528,25 @@ impl Console {
             .map_err(|_| self.lost("the port was closed".into()))
     }
 
+    /// A keepalive tick. A serial line has no connection to keep up, but a
+    /// device's idle timer (`exec-timeout` and its kin) logs a quiet console
+    /// out as readily as a shell: when `awake` says the line is a bare
+    /// prompt nobody typed at since the last tick, a space and a backspace
+    /// go out, exactly as on an SSH session (see [`crate::awake`]). Returns
+    /// whether the line was nudged.
+    pub fn stay_awake(
+        &mut self,
+        awake: &mut crate::awake::KeepAwake,
+    ) -> Result<bool, ConsoleError> {
+        match awake.nudge() {
+            Some(bytes) => {
+                self.send(bytes)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// A break: the line held low for a quarter of a second. What a boot
     /// loader waits for, and how a password is recovered — so it is sent
     /// only when somebody asks for it.
@@ -875,6 +894,43 @@ mod tests {
                 heard.extend(next(&mut console).await);
             }
             assert_eq!(heard, said);
+        }
+
+        /// A keepalive tick at a bare prompt nobody is typing at: a space and
+        /// a backspace reach the device, so its idle timer starts again.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_tick_at_a_bare_prompt_keeps_the_line_awake() {
+            let (mut console, mut device) = pair();
+            let mut awake = crate::awake::KeepAwake::new(true);
+            awake.saw(b"\r\nSwitch#");
+            assert!(console.stay_awake(&mut awake).expect("a tick"));
+            let mut nudge = [0u8; 2];
+            device.read_exact(&mut nudge).expect("the device hears it");
+            assert_eq!(&nudge, crate::awake::NUDGE);
+        }
+
+        /// Nothing goes out on a tick right after the person typed, nor
+        /// with the setting off, nor at a pager.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_tick_sends_nothing_while_typing_switched_off_or_at_a_pager() {
+            let (mut console, mut device) = pair();
+            let mut awake = crate::awake::KeepAwake::new(true);
+            awake.saw(b"\r\nSwitch#");
+            awake.typed();
+            assert!(!console.stay_awake(&mut awake).expect("a tick"));
+            let mut off = crate::awake::KeepAwake::new(false);
+            off.saw(b"\r\nSwitch#");
+            assert!(!console.stay_awake(&mut off).expect("a tick"));
+            let mut paged = crate::awake::KeepAwake::new(true);
+            paged.saw(b"\r\n --More-- ");
+            assert!(!console.stay_awake(&mut paged).expect("a tick"));
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let mut one = [0u8; 1];
+            let got = device.read(&mut one);
+            assert!(
+                matches!(got, Ok(0)) || got.is_err(),
+                "the console wrote {one:?} on a tick it should have let pass"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread")]

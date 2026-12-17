@@ -292,6 +292,91 @@ await settle(page);
 const csvOut = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("and save as CSV", csvOut === "What,Change,First,Second\r\nSW-A,Firmware changed,15.2(6)E,15.2(7)E", JSON.stringify(csvOut));
 
+// ------------------------------------------------ macOS local network
+// macOS refuses every send to a private address until the program is
+// allowed onto the local network, while the internet still answers. Each
+// case is its own window, the platform the backend reports set per case.
+const NO_ROUTE_PING = "Destination unreachable (No route to host (os error 65))";
+const NO_ROUTE_TCP = "No route to host (os error 65)";
+const localRun = async (os, results) => {
+  const lanProbe = (id, target, kind = "icmp") => ({ id, projectId: "lan", objectKind: "node", objectId: id, name: `${id} check`, kind, target,
+    tcpPort: kind === "tcp" ? 22 : null, intervalSeconds: 10, timeoutMs: 1000, failureThreshold: 1, recoveryThreshold: 1,
+    enabled: true, maintenance: false, isPrimary: true });
+  const lan = {
+    meta: { id: "lan", name: "Local network", createdAt: NOW, updatedAt: NOW },
+    documentVersion: 1,
+    document: {
+      activePageId: "p1",
+      probes: [lanProbe("x", "192.168.1.10"), lanProbe("y", "10.0.0.1", "tcp"), lanProbe("z", "198.51.100.7")],
+      pages: [{ id: "p1", name: "P", canvas: { gridEnabled: true, snapEnabled: true, minimap: false, nodeStyle: "glyph" }, edges: [],
+        nodes: [dev("x", "LAN-1", 0, "192.168.1.10"), dev("y", "LAN-2", 200, "10.0.0.1"), dev("z", "WAN", 400, "198.51.100.7")] }],
+    },
+  };
+  const win = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  await win.addInitScript(({ p, os }) => {
+    const listeners = {}, callbacks = {};
+    let next = 1;
+    window.__cvEmit = (event, payload) => {
+      const id = listeners[event];
+      if (id && callbacks[id]) callbacks[id]({ event, id, payload });
+    };
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
+      invoke(cmd, args) {
+        if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
+        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "",
+          description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+        if (cmd === "app_info") return Promise.resolve({ version: "2.30.5", dataDir: "/nowhere", documentVersion: 1, os });
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+        if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
+        return Promise.resolve([]);
+      },
+    };
+  }, { p: lan, os });
+  win.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+  await win.goto(URL, { waitUntil: "networkidle" });
+  await settle(win);
+  await win.locator(".cv-project-open").first().click();
+  await settle(win);
+  await win.evaluate((results) => {
+    window.__cvStore.setState({ session: { id: "s9", state: "running", startedAt: 1 } });
+    results.forEach(([probe, summary], i) => window.__cvEmit("corelens://engine", {
+      kind: "sample", session_id: "s9", status: summary.startsWith("Reply") ? "healthy" : "down",
+      result: { probe_id: probe, timestamp_ms: 3000 + i, outcome: summary.startsWith("Reply") ? "success" : /^No route/.test(summary) ? "os_error" : "unreachable",
+        rtt_ms: summary.startsWith("Reply") ? 3 : null, resolved: [], summary, error_message: summary.startsWith("Reply") ? null : summary },
+    }));
+  }, results);
+  await settle(win);
+  await win.waitForTimeout(400);
+  return win;
+};
+const lanBanner = (win) => win.locator('[data-region="local-network-banner"]');
+{
+  const win = await localRun("macos", [["x", NO_ROUTE_PING], ["y", NO_ROUTE_TCP], ["z", "Reply, 12 ms"]]);
+  const banner = lanBanner(win);
+  const said = (await banner.textContent().catch(() => "")) ?? "";
+  check("on macOS, every private address refused and a public one answering shows the local network banner",
+    (await banner.count()) === 1 && said.includes("macOS may be blocking Corelens from your local network.") &&
+    said.includes("Turn on Corelens Desktop AI in System Settings > Privacy & Security > Local Network, then quit and reopen Corelens."), said);
+  if ((await banner.count()) === 1) await banner.locator('[data-action="local-network-dismiss"]').click();
+  await settle(win);
+  check("and it can be dismissed", (await lanBanner(win).count()) === 0);
+  await win.close();
+}
+{
+  const win = await localRun("windows", [["x", NO_ROUTE_PING], ["y", NO_ROUTE_TCP], ["z", "Reply, 12 ms"]]);
+  check("never on Windows, the same results or not", (await lanBanner(win).count()) === 0);
+  await win.close();
+}
+{
+  const win = await localRun("macos", [["x", NO_ROUTE_PING], ["y", "Reply, 2 ms"], ["z", "Reply, 12 ms"]]);
+  check("and not on macOS when one private address answers", (await lanBanner(win).count()) === 0);
+  await win.close();
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);
