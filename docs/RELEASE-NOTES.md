@@ -2,6 +2,49 @@
 
 Newest first.
 
+## 2.30.6 — 2026-12-18
+
+A policy your IT can enforce, secrets masked in every vendor's format, local
+models given the memory they need, and a clearer configuration diff.
+
+**Added**
+- **An administrator policy.** IT can set, through the Windows registry, a
+  macOS configuration profile or `/etc/corelens-desktop-ai/policy.json`:
+  AI off, local only or allowed, which AI providers, the update check off,
+  telnet off, changes off, a second approver for every change, the audit
+  ledger sent to their syslog server, shared project folders off and the
+  assistants' bridge off. Each is enforced where the action happens; a
+  managed setting says "Managed by your organisation" and cannot be changed;
+  Settings → Support lists the policy and where it came from. See
+  ADMIN-POLICY.md.
+- **Hold back personal details** (Settings → AI, off by default): user names,
+  e-mail addresses and client names are replaced by placeholders before a
+  question leaves this computer. Device names are kept.
+- **Back up these N** for devices selected on the diagram, and a filter on
+  the Backups table with "Select what is shown".
+- **On a Mac, a banner when macOS blocks the local network**, naming the
+  setting to turn on.
+- **The serial console is kept awake** like an SSH session, at a bare prompt
+  only.
+
+**Changed**
+- **Secrets are masked in every vendor's format** before anything goes to a
+  cloud AI, the app log or a kept reply: Cisco, Juniper, FortiGate, Palo
+  Alto, Arista, Aruba, Huawei, HPE, MikroTik and ASA passwords, keys and
+  communities, in any case or shortened, and tokens and API keys. Values
+  from devices carry a short tag so the AI can tell two apart.
+- **Local models get the memory they need.** Ollama is asked for a context
+  length (32,768 tokens by default, set in Settings → AI). For LM Studio the
+  context the model was loaded with is shown, with a warning and the command
+  to reload it larger; a question that would not fit is not sent.
+- **Local only refuses Ollama's cloud models**, and says how to turn
+  Ollama's cloud off.
+- **The configuration diff shows where each change sits**: under its
+  section (`interface …`, `router bgp …`, `config firewall policy > edit
+  12`), with old and new line numbers and three lines of context.
+- **Diagnose reads FortiGate HA on FortiOS 6.4 to 7.4** with its own reader:
+  a member out of sync, a heartbeat port down and a missing secondary.
+
 ## 2.30.5 — 2026-12-17
 
 FMC and ISE per project, and a calmer diagram under the mouse.

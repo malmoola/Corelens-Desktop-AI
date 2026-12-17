@@ -1,9 +1,10 @@
 # Diagnose playbook: FortiGate (FortiOS 6.4 to 7.4). Commands and output
 # shapes from Fortinet's FortiOS CLI reference; ntc-templates where one
-# reads the output. FortiOS saves a change as it is made, so there is no
+# reads the output, Corelens's own reader where none reads every release.
+# FortiOS saves a change as it is made, so there is no
 # unsaved-configuration check. Not yet met on a device.
 format: 1
-version: 2
+version: 3
 platform: fortinet
 name: FortiGate (FortiOS)
 verified: docs
@@ -16,11 +17,14 @@ commands:
     parser:
       lines:
         pattern: '^(?:CPU states:\s+\d+% user\s+\d+% system\s+\d+% nice\s+(?P<idle>\d+)% idle|Memory:\s+(?P<mem_total>\d+)k total,\s+(?P<mem_used>\d+)k used|Uptime:\s+(?P<uptime>.+?)\s*$)'
+  # Read by Corelens's own reader (crates/corelens-diagnose/src/readers.rs):
+  # ntc's template stops at 7.4's group, checksum and multi-line health
+  # lines. One `cluster` row, one `member` row per member, one `heartbeat`
+  # and `monitor` row per member and port.
   - id: ha
     command: get system ha status
-    parser: ntc
+    parser: { reader: fortios_ha_status }
     depth: quick
-  - { id: ha_sync, command: get system ha status, parser: text, depth: quick }
   - id: sessions
     command: diagnose sys session stat
     depth: quick
@@ -164,7 +168,8 @@ checks:
     rule:
       kind: each
       when:
-        - { field: ha_mode, op: not_matches, value: '(?i)standalone' }
+        - { field: kind, op: eq, value: cluster }
+        - { field: mode, op: ne, value: standalone }
         - { field: ha_health, op: ne, value: OK }
     severity: critical
     says: "HA on {device} ({ha_mode}) reports {ha_health}."
@@ -173,12 +178,48 @@ checks:
   - id: fw.ha_config_unsynced
     title: HA members out of sync
     layer: firewall
-    command: ha_sync
-    rule: { kind: text, pattern: '^\s+(?P<member>\S+)\(updated [^)]*\):\s*(?P<sync>out-of-sync)' }
+    command: ha
+    rule:
+      kind: each
+      when:
+        - { field: kind, op: eq, value: member }
+        - { field: sync, op: eq, value: out-of-sync }
     severity: critical
-    says: "HA member {member} of {device} is {sync}."
-    key: [member]
+    says: "HA member {member} ({serial}) of {device} is {sync}."
+    key: [serial]
+    evidence: [member, serial, role, sync]
     passed: HA members' configurations are in sync.
+  # A unit configured for HA that is the only member of its cluster: the
+  # peer left (FortiOS's health line then says `ERROR: <serial> is lost`)
+  # or never joined.
+  - id: fw.ha_member_missing
+    title: HA peer missing
+    layer: firewall
+    command: ha
+    rule:
+      kind: each
+      when:
+        - { field: kind, op: eq, value: cluster }
+        - { field: mode, op: ne, value: standalone }
+        - { field: members, op: lt, value: 2 }
+    severity: critical
+    says: "{device} is set for HA ({ha_mode}) but its cluster has {members} member: the secondary is missing, so nothing takes over if {device} fails."
+    evidence: [ha_mode, members, ha_health, last_failover_reason]
+    passed: Every HA cluster has its peer.
+  - id: fw.ha_heartbeat_down
+    title: HA heartbeat interface down
+    layer: firewall
+    command: ha
+    rule:
+      kind: each
+      when:
+        - { field: kind, op: eq, value: heartbeat }
+        - { field: state, op: eq, value: down }
+    severity: warning
+    says: "Heartbeat interface {interface} of HA member {member} on {device} is down: the pair keeps in touch over its other heartbeat links only, and splits if they fail too."
+    key: [serial, interface]
+    evidence: [member, interface, state]
+    passed: Every HA heartbeat interface is up.
   # memory_tension_drop counts from boot and never falls, so its total
   # alone says nothing of now: it is read as an average over the uptime.
   - id: health.memory_drops_rate

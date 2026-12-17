@@ -476,11 +476,22 @@ pub fn propose_api(
 ) -> Result<ApiChange, String> {
     crate::licence::permit(state, crate::licence::Action::Proposal)?;
     check(&proposal)?;
-    // A mark the gate left, sent back, would set the secret to the mark.
-    if proposal
+    // A mark the gate left, sent back, would set the secret to the mark;
+    // a placeholder for a person, a name to the placeholder.
+    let step_texts: Vec<String> = proposal
         .steps
         .iter()
-        .any(|s| super::secret_lines::holds_mark(&serde_json::to_string(s).unwrap_or_default()))
+        .map(|s| serde_json::to_string(s).unwrap_or_default())
+        .collect();
+    if step_texts
+        .iter()
+        .any(|s| super::secret_lines::holds_placeholder(s))
+    {
+        return Err(format!("A step holds {}, the placeholder Corelens writes where it held back a personal identifier (a user's or a client's name, an e-mail address) from what it shows; sent, it would set that name to the placeholder itself. Leave that field out of the body, or have the engineer set it by hand.", redact::PERSON));
+    }
+    if step_texts
+        .iter()
+        .any(|s| super::secret_lines::holds_mark(s))
     {
         return Err(format!("A step holds {}, the mark Corelens leaves where it took a password, key or community string out of what it shows; sent, it would set that secret to the mark itself. Leave that field out of the body, or have the engineer set it by hand.", redact::MARK));
     }
@@ -778,6 +789,7 @@ pub fn api_change_decide(
     typed: Option<String>,
     note: Option<String>,
     values: Option<Vec<SecretSlotValue>>,
+    approver: Option<String>,
 ) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
@@ -823,6 +835,9 @@ pub fn api_change_decide(
     if typed.trim() != expected {
         return Err(format!("Type {expected} to approve this change."));
     }
+    // A second person's name, where an administrator's policy asks for one.
+    let second = crate::policy::second_approver(&id, approver.as_deref(), &ledger::os_account())?;
+    crate::policy::take_approver(&id);
     let mut c = claim(&state, &hub, &id, pending)?;
     let steps = match hub.proposed.lock().map_err(db_err)?.get(&c.id).cloned() {
         Some(s) => s,
@@ -857,7 +872,13 @@ pub fn api_change_decide(
         Some(&project),
         "api_change_decided",
         ledger::ENGINEER,
-        json!({ "id": c.id, "decision": "approved", "nameTyped": true, "secretTypedFor": typed_for }),
+        {
+            let mut body = json!({ "id": c.id, "decision": "approved", "nameTyped": true, "secretTypedFor": typed_for });
+            if let Some(name) = &second {
+                body["secondApprover"] = json!(name);
+            }
+            body
+        },
     ) {
         hub.done(&c.id);
         return Err(format!(
@@ -895,9 +916,15 @@ pub async fn api_change_preflight(
 }
 
 /// Puts back the state read before a change that went through, on the
-/// engineer's word, with the name typed again.
+/// engineer's word, with the name typed again, and a second approver's
+/// name where an administrator's policy asks for one.
 #[tauri::command(async)]
-pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResult<ApiChange> {
+pub fn api_change_rollback(
+    app: AppHandle,
+    id: String,
+    typed: String,
+    approver: Option<String>,
+) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
     let c = load(&state, &id)?;
@@ -914,6 +941,10 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
     if typed.trim() != expected {
         return Err(format!("Type {expected} to roll this change back."));
     }
+    // A rollback sends to the controller as an approval does, so it needs
+    // the same second person where the policy asks for one.
+    let second = crate::policy::second_approver(&id, approver.as_deref(), &ledger::os_account())?;
+    crate::policy::take_approver(&id);
     let mut c = claim(&state, &hub, &id, may)?;
     let kept_before = hub.before.lock().ok().and_then(|m| m.get(&c.id).cloned());
     let before = match kept_before {
@@ -939,7 +970,13 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
         Some(&project),
         "api_change_rollback_approved",
         ledger::ENGINEER,
-        json!({ "id": c.id, "nameTyped": true }),
+        {
+            let mut body = json!({ "id": c.id, "nameTyped": true });
+            if let Some(name) = &second {
+                body["secondApprover"] = json!(name);
+            }
+            body
+        },
     ) {
         hub.done(&c.id);
         return Err(format!(

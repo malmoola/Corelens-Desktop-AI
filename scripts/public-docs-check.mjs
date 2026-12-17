@@ -23,12 +23,13 @@ export const PUBLIC_DOCS = [
   ['docs/INSTALL-WINDOWS.md', 'INSTALL-WINDOWS.md'],
   ['docs/INSTALL-MACOS.md', 'INSTALL-MACOS.md'],
   ['docs/SECURITY-OVERVIEW.md', 'SECURITY-OVERVIEW.md'],
+  ['docs/ADMIN-POLICY.md', 'ADMIN-POLICY.md'],
 ];
 
 /** The documents that are checked for addresses, hosts and pictures: the
  *  guides, which show examples. */
 export const CHECKED_DOCS = PUBLIC_DOCS.map(([p]) => p).filter((p) =>
-  /USER_GUIDE|INSTALL-|SECURITY-OVERVIEW/.test(p),
+  /USER_GUIDE|INSTALL-|SECURITY-OVERVIEW|ADMIN-POLICY/.test(p),
 );
 
 /** Pictures the guides may show: none yet. A name is added here only when

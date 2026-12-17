@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { ManagedNote, PolicySummary, useAdminPolicy } from './AdminPolicy';
+import { usePolicy } from '../state/policy';
 
 import { VaultSettings } from './VaultSettings';
 import { HostKeySettings } from './HostKeySettings';
@@ -76,6 +78,10 @@ function SettingsFrame({ group, sections, region, lead, at, children }: { group:
       // Not kept: the next visit opens where it would have anyway.
     }
   };
+  // An administrator's policy is read again each time Settings opens.
+  useEffect(() => {
+    void usePolicy.getState().load();
+  }, []);
   // Opened at a section: Licence from its notice, Updates from the top bar's sign.
   useEffect(() => {
     if (!at || !sections.includes(at as never)) return;
@@ -146,6 +152,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const setTerminal = useStore((s) => s.setTerminalSettings);
   const update = useStore((s) => s.update);
   const edition = useStore((s) => s.edition);
+  const policy = useAdminPolicy();
 
   /** Where the check for a newer release has got to, in one line. */
   const updateStatus = (() => {
@@ -253,10 +260,11 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         <h2>{t('settings.updates')}</h2>
         <p className="cv-help">{t('settings.updatesHint')}</p>
         <div className="cv-row cv-update-row">
-          <button type="button" className="cv-btn" data-action="check-updates" disabled={updateBusy}
+          <button type="button" className="cv-btn" data-action="check-updates" disabled={updateBusy || !!policy?.updateCheckOff}
             onClick={() => void useStore.getState().checkForUpdate()}>
             {t('settings.checkForUpdates')}
           </button>
+          <ManagedNote policyKey="updateCheck" />
           {updateStatus && <span className={update.state === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="updates" role="status">{updateStatus}</span>}
         </div>
         {update.state === 'available' && (
@@ -276,7 +284,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
           </div>
         )}
         <label className="cv-check" title={t('settings.updateOnStartHint')}>
-          <input type="checkbox" data-field="update-on-start" checked={settings.updateCheckOnStart}
+          <input type="checkbox" data-field="update-on-start" checked={settings.updateCheckOnStart && !policy?.updateCheckOff} disabled={!!policy?.updateCheckOff}
             onChange={(e) => void useStore.getState().setUpdateCheckOnStart(e.target.checked)} />
           {t('settings.updateOnStart')}
         </label>
@@ -316,6 +324,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         <h2>{t('settings.support')}</h2>
         <p className="cv-help">{t('settings.supportHint')}</p>
         <DiagnosticBundleButton />
+        <PolicySummary />
       </Section>
     </SettingsFrame>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diagramTargets } from './backupTargets';
+import { diagramTargets, matchesTarget, selectionTargets } from './backupTargets';
 
 const at = (address: string, over = {}) => ({ label: 'EXAMPLE-SW', addresses: [{ address, isPrimary: true }], ...over });
 
@@ -29,5 +29,54 @@ describe('what a backup is taken of', () => {
 
   it('leaves out a device with no address', () => {
     expect(diagramTargets([{ label: 'x', addresses: [] }], [], '')).toEqual([]);
+  });
+});
+
+describe('a selection on the diagram, handed to Backups', () => {
+  it('takes each device with an address once, and nothing else', () => {
+    const dev = (label: string, address?: string) => ({
+      type: 'device',
+      data: { label, addresses: address === undefined ? [] : [{ address: 'x', isPrimary: false }, { address, isPrimary: true }] },
+    });
+    const got = selectionTargets([
+      dev('EXAMPLE-SW-1', ' 192.0.2.10 '),
+      { type: 'note', data: { title: 'a note' } },
+      dev('EXAMPLE-SW-2'),
+      dev('EXAMPLE-SW-1 again', '192.0.2.10'),
+      dev('EXAMPLE-RTR-1', '192.0.2.20'),
+    ]);
+    expect(got).toEqual([
+      { address: '192.0.2.10', name: 'EXAMPLE-SW-1' },
+      { address: '192.0.2.20', name: 'EXAMPLE-RTR-1' },
+    ]);
+  });
+});
+
+describe('the list filtered as it is typed', () => {
+  const t = (name: string, address: string, over: { role?: string; tags?: string[]; site?: string } = {}) => ({
+    name, address, role: undefined as string | undefined, tags: [] as string[], site: '', ...over,
+  });
+  const list = [
+    t('EXAMPLE-SW-1', '192.0.2.10', { tags: ['bench'], site: 'North' }),
+    t('EXAMPLE-RTR-1', '192.0.2.20', { role: 'Edge Router' }),
+    t('EXAMPLE-FW-1', '198.51.100.1', { role: 'Firewall' }),
+  ];
+  const shown = (q: string) => list.filter((x) => matchesTarget(x, q)).map((x) => x.name);
+
+  it('shows everything for an empty filter', () => {
+    expect(shown('   ')).toHaveLength(3);
+  });
+
+  it('matches a name, an address, a role, a tag or a site, whatever the case', () => {
+    expect(shown('rtr')).toEqual(['EXAMPLE-RTR-1']);
+    expect(shown('198.51')).toEqual(['EXAMPLE-FW-1']);
+    expect(shown('ROUTER')).toEqual(['EXAMPLE-RTR-1']);
+    expect(shown('Bench')).toEqual(['EXAMPLE-SW-1']);
+    expect(shown('north')).toEqual(['EXAMPLE-SW-1']);
+  });
+
+  it('needs every word typed to match, each anywhere', () => {
+    expect(shown('192.0.2 bench')).toEqual(['EXAMPLE-SW-1']);
+    expect(shown('192.0.2 firewall')).toEqual([]);
   });
 });

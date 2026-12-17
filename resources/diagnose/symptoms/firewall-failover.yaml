@@ -9,4 +9,5 @@ words: ["failover", "failed over", "failover test", "ha", "high availability", "
 hypotheses:
   - { cause: fw_ha, why: "The HA pair is not healthy." }
   - { cause: fw_ha_unsynced, why: "The members' configurations are out of sync: what was configured on one member only (a new VPN, a policy) is lost when the other takes over." }
+  - { cause: fw_ha_member_missing, why: "One member of the pair is gone: the cluster has only one unit, so nothing takes over." }
   - { cause: port_down, why: "A monitored interface went down, which triggers failover." }

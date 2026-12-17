@@ -159,7 +159,8 @@ pub fn verbose() -> bool {
         || VERBOSE_UNTIL.load(Ordering::Relaxed) > now_ms()
 }
 
-/// `text` with every remembered secret and every secret shape removed.
+/// `text` with every remembered secret, every value a configuration
+/// keyword announces and every secret shape removed.
 pub fn scrub(text: &str) -> String {
     let mut out = text.to_string();
     if let Ok(s) = secrets().read() {
@@ -167,7 +168,7 @@ pub fn scrub(text: &str) -> String {
             out = out.replace(secret.as_str(), crate::mcp::redact::MARK);
         }
     }
-    crate::mcp::redact::shapes_only(&out)
+    crate::mcp::redact::as_config(&out)
 }
 
 pub fn write(level: Level, area: &str, message: &str) {

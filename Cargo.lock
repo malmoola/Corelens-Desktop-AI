@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-advisories"
-version = "2.30.5"
+version = "2.30.6"
 dependencies = [
  "corelens-diagnose",
  "rustls",
@@ -1153,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-desktop-ai"
-version = "2.30.5"
+version = "2.30.6"
 dependencies = [
  "arboard",
  "backtrace",
@@ -1188,6 +1188,7 @@ dependencies = [
  "open",
  "pdf-extract",
  "pdf-writer",
+ "plist",
  "png 0.18.1",
  "proptest",
  "rand 0.10.2",

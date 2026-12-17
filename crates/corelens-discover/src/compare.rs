@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::backup::{stamp_in, BackupKind};
-use crate::capture::{diff_judged, DiffLine};
+use crate::capture::DiffLine;
+use crate::confdiff::{cap_hunks, config_diff, Hunk, LineKind, CONTEXT};
 use crate::showcmd::{sections, Section};
 
 const KINDS: [BackupKind; 3] = [
@@ -60,6 +61,9 @@ pub struct PartComparison {
     pub removed: usize,
     /// Only the lines that differ, at most `MAX_LINES`.
     pub lines: Vec<DiffLine>,
+    /// The same changes in hunks: numbered, with unchanged lines around
+    /// them, under the sections they are in; at most `MAX_LINES` changes.
+    pub hunks: Vec<Hunk>,
     pub truncated: bool,
     /// Part of it was too long, with too little in common, to be lined up:
     /// that stretch is given as taken out and put in whole.
@@ -215,21 +219,18 @@ fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
     // What a device writes anew at every read is not a difference: the time
     // a Nexus puts at the top of its configuration listed every Nexus as
     // changed between any two runs.
-    let (before, after) = (
-        crate::capture::settled(before),
-        crate::capture::settled(after),
-    );
-    let (all, exact) = diff_judged(&before, &after);
-    let approximate = !exact;
-    let changes: Vec<DiffLine> = all
-        .into_iter()
-        .filter(|l| !matches!(l, DiffLine::Same(_)))
-        .collect();
-    let added = changes
+    let d = config_diff(before, after, CONTEXT);
+    let changes: Vec<DiffLine> = d
+        .hunks
         .iter()
-        .filter(|l| matches!(l, DiffLine::Added(_)))
-        .count();
-    let removed = changes.len() - added;
+        .flat_map(|h| &h.lines)
+        .filter_map(|l| match l.kind {
+            LineKind::Same => None,
+            LineKind::Added => Some(DiffLine::Added(l.value.clone())),
+            LineKind::Removed => Some(DiffLine::Removed(l.value.clone())),
+        })
+        .collect();
+    let (hunks, _) = cap_hunks(d.hunks, MAX_LINES);
     PartComparison {
         name,
         status: if changes.is_empty() {
@@ -237,11 +238,12 @@ fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
         } else {
             PartStatus::Changed
         },
-        added,
-        removed,
+        added: d.added,
+        removed: d.removed,
         truncated: changes.len() > MAX_LINES,
         lines: changes.into_iter().take(MAX_LINES).collect(),
-        approximate,
+        hunks,
+        approximate: d.approximate,
     }
 }
 
@@ -252,6 +254,7 @@ fn only(name: String, status: PartStatus) -> PartComparison {
         added: 0,
         removed: 0,
         lines: Vec::new(),
+        hunks: Vec::new(),
         truncated: false,
         approximate: false,
     }
@@ -494,6 +497,18 @@ mod tests {
             (sw1.status, sw1.added, sw1.removed),
             (PartStatus::Changed, 1, 1)
         );
+        // The change is also given in a hunk, with unchanged lines around it.
+        assert_eq!(sw1.hunks.len(), 1);
+        let hunk = &sw1.hunks[0];
+        assert!(hunk.lines.iter().any(|l| l.value == "hostname SW1"));
+        assert!(hunk
+            .lines
+            .iter()
+            .any(|l| l.value == "interface Gi0/2" && l.old.is_none()));
+        assert!(hunk
+            .lines
+            .iter()
+            .any(|l| l.value == "interface Gi0/1" && l.new.is_none()));
         assert_eq!(find("SW-GONE").parts[0].status, PartStatus::OnlyBefore);
         assert_eq!(find("SW-NEW").parts[0].status, PartStatus::OnlyAfter);
         assert_eq!(find("SW-NEW").before, None);

@@ -70,9 +70,6 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
     // NX-OS prints "No spanning tree instance exists." on a switch running none.
     ("fabric", "SPINE-1", "stp_root"),
     ("fabric", "SPINE-2", "stp_root"),
-    // The template stops at FortiOS 7.4's group and checksum lines.
-    ("branch-fortigate", "FGT-1", "ha"),
-    ("branch-fortigate", "FGT-2", "ha"),
 ];
 
 #[test]
@@ -125,6 +122,42 @@ fn an_aaa_server_is_named_by_its_address_alone() {
         .map(|r| corelens_diagnose::parse::text(r, "host"))
         .collect();
     assert_eq!(hosts, ["10.100.0.11", "10.100.0.12"]);
+}
+
+/// FortiOS 7.4's HA status, in the out-of-sync scenario: the playbook's
+/// reader names the member whose configuration fell behind.
+#[test]
+fn a_fortigate_s_7_4_ha_status_names_the_member_out_of_sync() {
+    let lib = Library::load().unwrap();
+    let pb = lib.playbook("fortinet").unwrap();
+    let c = pb.command("ha").unwrap();
+    let base = net("branch-fortigate");
+    let net = base
+        .with(&base.scenario("ha-out-of-sync").unwrap())
+        .unwrap();
+    for device in ["FGT-1", "FGT-2"] {
+        let reply = net
+            .device(device)
+            .unwrap()
+            .replies
+            .get(&slug(&c.command))
+            .unwrap();
+        let got = rows(&c.parser, Some(&templates()), "fortinet", &c.command, reply).unwrap();
+        let text = corelens_diagnose::parse::text;
+        let out: Vec<(String, String)> = got
+            .iter()
+            .filter(|r| text(r, "kind") == "member" && text(r, "sync") == "out-of-sync")
+            .map(|r| (text(r, "member"), text(r, "serial")))
+            .collect();
+        assert_eq!(
+            out,
+            [("FGT-2".to_string(), "FAKEFGT100F002".to_string())],
+            "{device}"
+        );
+        let cluster = got.iter().find(|r| text(r, "kind") == "cluster").unwrap();
+        assert_eq!(text(cluster, "group_name"), "BR-HA");
+        assert_eq!(text(cluster, "members"), "2");
+    }
 }
 
 #[test]

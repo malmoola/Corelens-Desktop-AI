@@ -20,6 +20,7 @@ fn edit(ticket: &str, class: &str, window: &str, confirmed: bool) -> record::Edi
         change_type: class.into(),
         window: window.into(),
         confirmed,
+        approver: String::new(),
     }
 }
 
@@ -201,6 +202,44 @@ async fn no_export_holds_a_secret_or_an_unkeyed_hash_of_the_configuration_with_o
         before.as_str(),
         Some(chain::sha256_hex(c.targets[0].snapshot.as_bytes()).as_str())
     );
+}
+
+// Without a policy the record's approval holds exactly the fields it held
+// before second approvers existed; with one, the name typed is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_approver_is_in_the_record_only_when_one_was_named() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    let r = as_json(&lab, &c.id);
+    let fields: Vec<&str> = r["approver"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "approvedSeqs",
+            "atMs",
+            "clock",
+            "decidedBy",
+            "deniedSeqs",
+            "nameTypedFor",
+            "note",
+            "osAccount",
+            "seq"
+        ],
+        "{r}"
+    );
+
+    crate::policy::hold_for_test(json!({ "requireApprover": true }));
+    let mut named = edit("", "", "", false);
+    named.approver = "Bob Example".into();
+    let c = proposed_with(&lab, description_on_spare(), Some(named)).await;
+    let r = as_json(&lab, &c.id);
+    assert_eq!(r["approver"]["secondApprover"], "Bob Example", "{r}");
+    assert!(record::markdown(&r).contains("- Second approver: Bob Example\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

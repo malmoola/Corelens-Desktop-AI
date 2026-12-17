@@ -8,12 +8,25 @@
 //!
 //! 0. Private-key blocks, whole, before anything that works by the line.
 //! 1. The backup scrub (`corelens_collect::scrub`): every vendor's
-//!    password, secret, community, key and PSK lines; and OpenWrt's
-//!    (`super::openwrt::scrub`), whose uci syntax none of those reads.
+//!    password, secret, community, key and PSK lines, in any case; and
+//!    OpenWrt's (`super::openwrt::scrub`), whose uci syntax none of those
+//!    reads. Then the same lines typed with their keywords shortened
+//!    (`snmp-s comm …`), as a device reads them.
 //! 2. Every secret the unlocked vault holds, by value, wherever it occurs —
 //!    in a banner, a description, a hostname somebody typed it into.
-//! 3. Shapes no keyword announces: crypt hashes, providers' API keys.
-//! 4. The check: the scrub's own `looks_clean`, and no vault secret left.
+//! 3. Shapes no keyword announces: crypt hashes and the vendors' cipher
+//!    texts, providers' API keys, bearer tokens, keys in URLs and headers.
+//! 4. Where asked, the personal identifiers ([`personal`]).
+//! 5. The check: the scrub's own `looks_clean`, and no vault secret left.
+//!
+//! A gate asked for tagged marks ([`Secrets::tagged`]) writes after each
+//! mark a short tag that is the same for the same value and differs for
+//! another (`<removed-by-corelens>#3fa9c1`), so that a reader can still
+//! tell that both ends of a link hold the same key. The tag is a keyed
+//! hash under a key made at random when the app starts, so it says
+//! nothing of the value. Forms that are only an encoding of the value
+//! (IOS type 7, Junos `$9$`) are read back to the value first: the same
+//! key written with two different salts gets one tag.
 
 use std::sync::OnceLock;
 
@@ -21,22 +34,62 @@ use regex::Regex;
 
 pub const MARK: &str = "<removed-by-corelens>";
 
-/// The vault's secrets, for this call only. Zeroed when dropped, each copy
-/// as well.
+/// The vault's secrets, for this call only, and how the marks are
+/// written. Zeroed when dropped, each copy as well.
 #[derive(Default, Clone)]
-pub struct Secrets(Vec<zeroize::Zeroizing<String>>);
+pub struct Secrets {
+    values: Vec<zeroize::Zeroizing<String>>,
+    tagged: bool,
+    personal: bool,
+}
 
 impl Secrets {
     pub fn new(mut values: Vec<String>) -> Secrets {
         values.retain(|v| !v.trim().is_empty());
         values.sort_by_key(|v| std::cmp::Reverse(v.len()));
         values.dedup();
-        Secrets(values.into_iter().map(zeroize::Zeroizing::new).collect())
+        Secrets {
+            values: values.into_iter().map(zeroize::Zeroizing::new).collect(),
+            tagged: false,
+            personal: false,
+        }
     }
 
     /// The secrets themselves, to be joined with others into a new set.
     pub fn values(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|s| s.as_str())
+        self.values.iter().map(|s| s.as_str())
+    }
+
+    /// The same set, writing a tag after each mark: what is handed to a
+    /// model, which may need to tell one removed value from another.
+    pub fn tagged(mut self) -> Secrets {
+        self.tagged = true;
+        self
+    }
+
+    /// The same set, writing the mark alone: for text that is no device's
+    /// (what a model or a person wrote), whose values a tag would let be
+    /// compared with a device's, so that a guess could be confirmed.
+    pub fn untagged(&self) -> Secrets {
+        Secrets {
+            tagged: false,
+            ..self.clone()
+        }
+    }
+
+    /// The same set, holding back personal identifiers as well, when `on`.
+    pub fn holding_personal(mut self, on: bool) -> Secrets {
+        self.personal = on;
+        self
+    }
+
+    /// The mark written in place of `value`, found after `before`.
+    fn mark(&self, before: &str, value: &str) -> String {
+        if self.tagged {
+            tagged_mark(before, value)
+        } else {
+            MARK.to_string()
+        }
     }
 }
 
@@ -44,23 +97,198 @@ impl Secrets {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Withheld;
 
-fn shapes() -> &'static [(Regex, &'static str)] {
-    static S: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+// ------------------------------------------------------------------ tags
+
+/// The key the tags are made with: random, made once per run, never kept.
+fn tag_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut k = [0u8; 32];
+        getrandom::getrandom(&mut k).expect("the system's random source answers");
+        k
+    })
+}
+
+/// Six hex digits of a keyed hash of `value`, in the domain `kind`.
+fn tag_of(kind: &str, value: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(tag_key()).expect("any key length");
+    mac.update(kind.as_bytes());
+    mac.update(&[0]);
+    mac.update(value.as_bytes());
+    let out = mac.finalize().into_bytes();
+    format!("{:02x}{:02x}{:02x}", out[0], out[1], out[2])
+}
+
+/// The mark for a secret `value` found after `before`, with its tag.
+pub fn tagged_mark(before: &str, value: &str) -> String {
+    let plain = plain_value(before, value);
+    if plain.is_empty() {
+        MARK.to_string()
+    } else {
+        format!("{MARK}#{}", tag_of("secret", &plain))
+    }
+}
+
+/// The value a stored form stands for, where the form is only an encoding
+/// of it; otherwise the value as written, without its quotes and the
+/// words a configuration writes after it.
+fn plain_value(before: &str, value: &str) -> String {
+    let mut v = value.trim();
+    for tail in ["## SECRET-DATA", ";", " encrypted"] {
+        v = v.strip_suffix(tail).unwrap_or(v).trim_end();
+    }
+    // NTP writes the type after the key: `… md5 <key> 7`.
+    if let Some(head) = v.strip_suffix(" 7") {
+        if let Some(p) = cisco_type7(head.trim()) {
+            return p;
+        }
+    }
+    let v = v.trim_matches('"');
+    if let Some(p) = v.starts_with("$9$").then(|| junos_9(v)).flatten() {
+        return p;
+    }
+    let b = before.trim_end();
+    if b.ends_with(" 7") || b == "7" {
+        if let Some(p) = cisco_type7(v) {
+            return p;
+        }
+    }
+    v.to_string()
+}
+
+/// An IOS type 7 password read back: a reversible encoding, not a hash.
+fn cisco_type7(s: &str) -> Option<String> {
+    const XLAT: &[u8] = b"dsfd;kfoA,.iyewrkldJKDHSUBsgvca69834ncxv9873254k;fg87";
+    if s.len() < 4 || !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let seed: usize = s[..2].parse().ok()?;
+    if seed > 15 {
+        return None;
+    }
+    let mut out = String::new();
+    for (i, pair) in s.as_bytes()[2..].chunks(2).enumerate() {
+        let b = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        let c = b ^ XLAT[(seed + i) % XLAT.len()];
+        if !(0x20..0x7f).contains(&c) {
+            return None;
+        }
+        out.push(c as char);
+    }
+    Some(out)
+}
+
+/// A Junos `$9$` secret read back: a reversible encoding, not a hash.
+fn junos_9(s: &str) -> Option<String> {
+    const FAMILY: [&str; 4] = [
+        "QzF3n6/9CAtpu0O",
+        "B1IREhcSyrleKvMW8LXx",
+        "7N-dVbwsY2g4oaJZGUDj",
+        "iHkq.mPf5T",
+    ];
+    const ENCODING: [&[u32]; 7] = [
+        &[1, 4, 32],
+        &[1, 16, 32],
+        &[1, 8, 32],
+        &[1, 64],
+        &[1, 32],
+        &[1, 4, 16, 128],
+        &[1, 32, 64],
+    ];
+    let alpha: Vec<char> = FAMILY.concat().chars().collect();
+    let index = |c: char| alpha.iter().position(|&a| a == c);
+    let extra = |c: char| FAMILY.iter().position(|f| f.contains(c)).map(|x| 3 - x);
+    let chars: Vec<char> = s.strip_prefix("$9$")?.chars().collect();
+    let first = *chars.first()?;
+    let mut at = 1 + extra(first)?;
+    let mut prev = first;
+    let mut out = String::new();
+    while at < chars.len() {
+        let decode = ENCODING[out.chars().count() % ENCODING.len()];
+        let part = chars.get(at..at + decode.len())?;
+        at += decode.len();
+        let mut num: u32 = 0;
+        for (i, &c) in part.iter().enumerate() {
+            let gap = (index(c)? as i64 - index(prev)? as i64).rem_euclid(alpha.len() as i64) - 1;
+            prev = c;
+            num += u32::try_from(gap).ok()? * decode[i];
+        }
+        let c = char::from_u32(num % 256)?;
+        if !(' '..='~').contains(&c) {
+            return None;
+        }
+        out.push(c);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+// ---------------------------------------------------------------- shapes
+
+/// The shapes of secrets that no keyword announces. Where a pattern has a
+/// group `v`, only that part is the secret and the rest stays.
+fn shapes() -> &'static [Regex] {
+    static S: OnceLock<Vec<Regex>> = OnceLock::new();
     S.get_or_init(|| {
         let r = |p: &str| Regex::new(p).expect("a fixed regex");
         vec![
-            (
-                r(r"\$(?:1|2[aby]?|5|6|7|8|9|14|y)\$[./A-Za-z0-9$=+-]{4,}"),
-                MARK,
-            ),
-            (r(r"sk-ant-[A-Za-z0-9_-]{8,}"), MARK),
+            r(r"\$(?:1|2[aby]?|5|6|7|8|9|14|y)\$[./A-Za-z0-9$=+-]{4,}"),
+            // Comware's stored forms, and Huawei's cipher texts between
+            // their fences.
+            r(r"\$[ch]\$\d\$[A-Za-z0-9+/=_-]{8,}"),
+            r(r"%\^%#\S+?%\^%#"),
+            r(r"%\$%\$\S+?%\$%\$"),
+            r(r"%@%@\S+?%@%@"),
+            r(r"@%@%\S+?@%@%"),
+            // FortiOS's encrypted values, wherever one is printed.
+            r(r"\bENC (?P<v>[A-Za-z0-9+/=]{12,})"),
+            r(r"sk-ant-[A-Za-z0-9_-]{8,}"),
             // OpenAI's keys: `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`.
-            (
-                r(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}"),
-                MARK,
-            ),
+            r(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}"),
+            // Tokens other services issue, by their own prefixes.
+            r(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}"),
+            r(r"\bgithub_pat_[A-Za-z0-9_]{30,}"),
+            r(r"\bAKIA[0-9A-Z]{16}\b"),
+            r(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+            r(r"\bAIza[0-9A-Za-z_-]{35}"),
+            r(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+            // A bearer token, and what an authorization or key header
+            // carries.
+            r(r"(?i)\bbearer\s+(?P<v>[A-Za-z0-9._~+/=-]{8,})"),
+            r(r#"(?i)\b(?:proxy-)?authorization\s*[:=]\s*"?(?:(?:basic|digest|token|bearer)\s+)?(?P<v>[A-Za-z0-9._~+/=-]{8,})"#),
+            r(r#"(?i)\b(?:x-api-key|api-key|apikey|x-auth-token|x-auth-key|x-cisco-meraki-api-key|x-pan-key|private-token)\s*[:=]\s*"?(?P<v>[^\s",;<>]{8,})"#),
+            // A key, token or password in a URL's query or its user part.
+            r(r#"(?i)[?&](?:key|api_?key|api-key|access_token|token|password|passwd|pwd|secret|client_secret|sig|signature|auth)=(?P<v>[^&\s"'<>#]+)"#),
+            r(r#"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@"']+:(?P<v>[^@\s/"']+)@"#),
+            // A secret's field in JSON.
+            r(r#"(?i)"(?:password|passwd|secret|api_?key|token|access_?token|refresh_?token|client_?secret|psk|private_?key|pre_?shared_?key|passphrase|auth_?password|priv_?password)"\s*:\s*"(?P<v>[^"]*)""#),
         ]
     })
+}
+
+/// `text` with every shape replaced by what `mark` writes for it.
+fn replace_shapes(text: &str, mark: &dyn Fn(&str, &str) -> String) -> String {
+    let mut out = text.to_string();
+    for re in shapes() {
+        let before = out.clone();
+        out = re
+            .replace_all(&before, |c: &regex::Captures| {
+                let whole = c.get(0).expect("the match");
+                let v = c.name("v").unwrap_or(whole);
+                let value = v.as_str();
+                if value.is_empty() || value.starts_with(MARK) || value.starts_with('<') {
+                    return whole.as_str().to_string();
+                }
+                format!(
+                    "{}{}{}",
+                    &before[whole.start()..v.start()],
+                    mark(&before[..v.start()], value),
+                    &before[v.end()..whole.end()]
+                )
+            })
+            .into_owned();
+    }
+    out
 }
 
 /// The text with every private-key block removed: a whole one, from its
@@ -85,7 +313,7 @@ fn key_blocks(text: &str) -> String {
     tail.replace_all(&out, marked).into_owned()
 }
 
-fn word_bounded(text: &str, secret: &str) -> String {
+fn word_bounded(text: &str, secret: &str, mark: &str) -> String {
     // A secret too short to replace everywhere without wrecking the text is
     // replaced where it stands alone.
     let re = Regex::new(&format!(
@@ -94,7 +322,7 @@ fn word_bounded(text: &str, secret: &str) -> String {
     ))
     .expect("an escaped literal");
     re.replace_all(text, |c: &regex::Captures| {
-        format!("{}{MARK}{}", &c[1], &c[2])
+        format!("{}{mark}{}", &c[1], &c[2])
     })
     .into_owned()
 }
@@ -102,11 +330,8 @@ fn word_bounded(text: &str, secret: &str) -> String {
 /// The text with the shapes of secrets removed (keys, hashes, API keys) —
 /// what the app's log is held to on top of the secrets it remembers.
 pub fn shapes_only(text: &str) -> String {
-    let mut out = corelens_discover::fortigate_ipsec::mask_sa_keys(&key_blocks(text));
-    for (re, rep) in shapes() {
-        out = re.replace_all(&out, *rep).into_owned();
-    }
-    out
+    let out = corelens_discover::fortigate_ipsec::mask_sa_keys(&key_blocks(text));
+    replace_shapes(&out, &|_, _| MARK.to_string())
 }
 
 /// A whole configuration made safe to quote from, line for line.
@@ -122,8 +347,377 @@ pub fn shapes_only(text: &str) -> String {
 /// which also knows the vault's secrets and can withhold.
 pub fn as_config(text: &str) -> String {
     let out = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(text)));
-    shapes_only(&out)
+    shapes_only(&abbreviated(&out, &|_, _| MARK.to_string()))
 }
+
+// ----------------------------------------------------- keywords shortened
+
+/// The keywords of the lines that set a secret on the platforms that take
+/// a keyword shortened, each with the words that lead to it; `*` is any
+/// one word (a user's name, a neighbour's address).
+const SPELLED: &[&str] = &[
+    "enable secret",
+    "enable password",
+    "username * secret",
+    "username * password",
+    "username * privilege * secret",
+    "username * privilege * password",
+    "snmp-server community",
+    "snmp-server host",
+    "snmp-server user",
+    "tacacs-server key",
+    "tacacs-server host",
+    "radius-server key",
+    "radius-server host",
+    "crypto isakmp key",
+    "ip ospf authentication-key",
+    "ip ospf message-digest-key",
+    "ntp authentication-key",
+    "neighbor * password",
+    "key-string",
+    "authentication-key",
+    "pre-shared-key",
+    "password",
+    "secret",
+    "key",
+];
+
+/// Where `authentication` is a command in its own right rather than
+/// `authentication-key` shortened: after the words `read` (spelled out),
+/// followed by `following`. `ip ospf authentication message-digest` sets
+/// a mode, where `ip ospf authentication-key` sets a key; an interface's
+/// `authentication port-control auto` (802.1X) and IS-IS's
+/// `authentication mode md5` set modes too. Anywhere else, and wherever
+/// any word may stand (`ntp authentication 1 md5 KEY`, a user called
+/// `authentication`), it is the keyword shortened, as the device reads it.
+fn authentication_alone(read: &[String], following: Option<&str>) -> bool {
+    // The words that follow each command, and that a device takes
+    // shortened as well.
+    const OSPF: &[&str] = &["message-digest", "null", "key-chain"];
+    const ALONE: &[&str] = &[
+        "port-control",
+        "host-mode",
+        "order",
+        "priority",
+        "periodic",
+        "timer",
+        "event",
+        "open",
+        "violation",
+        "control-direction",
+        "fallback",
+        "linksec",
+        "mode",
+        "key-chain",
+        "send-only",
+        "message-digest",
+        "null",
+        "text",
+        "md5",
+    ];
+    let known = |words: &[&str]| match following {
+        None => true,
+        Some(f) => {
+            let f = f.to_ascii_lowercase();
+            f.len() >= 2 && words.iter().any(|w| w.starts_with(f.as_str()))
+        }
+    };
+    match read {
+        [ip, ospf] if ip == "ip" && ospf == "ospf" => known(OSPF),
+        [] => known(ALONE),
+        _ => false,
+    }
+}
+
+/// A line as the device reads it, for telling whether it sets a secret:
+/// the keywords it leads with in lower case and spelled out, the way a
+/// device takes `snmp-s comm` or `ENABLE SEC`; every other word, and the
+/// value, as written. The spaces inside a quoted value are written as
+/// `\u{1}`, so that a value such as `"made up key"` is one word to the rules
+/// that know a secret by the word after its keyword.
+pub(crate) fn as_read(line: &str) -> String {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (i, c) in line.char_indices() {
+        match (c.is_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                spans.push(s..i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        spans.push(s..line.len());
+    }
+    let mut out = line[..spans.first().map_or(line.len(), |s| s.start)].to_string();
+    let mut read: Vec<String> = Vec::new();
+    let mut rest = line.len();
+    for (n, span) in spans.iter().enumerate() {
+        let typed = &line[span.clone()];
+        let w = typed.to_ascii_lowercase();
+        let depth = read.len();
+        let next: Vec<&str> = SPELLED
+            .iter()
+            .filter_map(|k| {
+                let k: Vec<&str> = k.split(' ').collect();
+                (k.len() > depth
+                    && k[..depth]
+                        .iter()
+                        .zip(&read)
+                        .all(|(a, b)| *a == "*" || a == b))
+                .then(|| k[depth])
+            })
+            .collect();
+        let word = if next.contains(&w.as_str()) {
+            w
+        } else if w.len() >= 2
+            && "authentication".starts_with(w.as_str())
+            && next.contains(&"authentication-key")
+            && authentication_alone(&read, spans.get(n + 1).map(|s| &line[s.clone()]))
+        {
+            // A command of its own that only begins like a keyword.
+            rest = span.start;
+            break;
+        } else if let Some(k) = next
+            .iter()
+            .find(|k| **k != "*" && w.len() >= 2 && k.starts_with(w.as_str()))
+        {
+            k.to_string()
+        } else if next.contains(&"*") {
+            typed.to_string()
+        } else {
+            rest = span.start;
+            break;
+        };
+        if !read.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&word);
+        read.push(word);
+    }
+    if rest < line.len() {
+        if !read.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&line[rest..]);
+    }
+    // The spaces of a quoted value.
+    let mut quoted = false;
+    out.chars()
+        .map(|c| match c {
+            '"' => {
+                quoted = !quoted;
+                c
+            }
+            ' ' if quoted => '\u{1}',
+            c => c,
+        })
+        .collect()
+}
+
+/// `text` with the secrets of lines typed with shortened keywords taken
+/// out, each value as it was written. A line only in another case, or
+/// already marked, is the scrub's.
+fn abbreviated(text: &str, mark: &dyn Fn(&str, &str) -> String) -> String {
+    let squash = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
+    text.split('\n')
+        .map(|line| {
+            if line.contains(MARK) {
+                return line.to_string();
+            }
+            let read = as_read(line);
+            let read_plain = read.replace('\u{1}', " ");
+            if squash(&read_plain) == squash(line) {
+                return line.to_string();
+            }
+            let shown = corelens_collect::scrub::scrub(&read);
+            if shown == read {
+                return line.to_string();
+            }
+            let at = corelens_collect::scrub::taken_out(&read, &shown);
+            // The value lies in the part of the line copied as it was
+            // written, which ends the line read too.
+            let tail = read.len() - at.start;
+            let fits = tail <= line.len()
+                && line.is_char_boundary(line.len() - tail)
+                && line.is_char_boundary(line.len() - tail + at.len())
+                && line[line.len() - tail..].len() >= at.len()
+                && line[line.len() - tail..line.len() - tail + at.len()] == read_plain[at.clone()];
+            if !fits {
+                // Nothing tells where the value is: all after the first
+                // word goes.
+                let first = line.split_whitespace().next().unwrap_or("");
+                let keep = line.len() - line.trim_start().len() + first.len();
+                return format!("{} {MARK}", &line[..keep]);
+            }
+            let start = line.len() - tail;
+            let end = start + at.len();
+            format!(
+                "{}{}{}",
+                &line[..start],
+                mark(&line[..start], &line[start..end]),
+                &line[end..]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ------------------------------------------------- personal identifiers
+
+/// What stands where a personal identifier was, before its tag.
+pub const PERSON: &str = "<person>";
+
+/// Personal identifiers replaced by a placeholder that is the same for the
+/// same person or device and differs for another (`<person>#3fa9c1`):
+/// e-mail addresses, the user names 802.1X and RADIUS print, the host
+/// names DHCP clients give and wireless clients are known by, and the
+/// user's column of a table that binds a MAC or an address to a user.
+///
+/// A device's own name is not one, however it is printed (Meraki's
+/// `deviceName`, an access point's or an interface's name in a table, a
+/// neighbour's identity, a bare `hostname=`): only a host name a client
+/// gave (a lease's `client-hostname`, a lease's `host-name=`, a lease
+/// table's host name) is.
+pub fn personal(text: &str) -> String {
+    static RE: OnceLock<Vec<Regex>> = OnceLock::new();
+    let rules = RE.get_or_init(|| {
+        let r = |p: &str| Regex::new(p).expect("a fixed regex");
+        vec![
+            r(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}\b"),
+            r(r"(?im)^\s*(?:user-?name|user name|client user-?name|client user name|eap identity|802\.1x user|client host-?name|client host name|dhcp host-?name|dhcp host name)\s*(?::|\.{2,}|=)\s*(?P<v>\S(?:.*\S)?)\s*$"),
+            // Not `hostname=` or `identity=`: a neighbour list prints a
+            // router's own name so, and a log a web site's.
+            r(r#"(?i)(?:^|[\s,;{(])(?:user|username|user-name|user_name|login|client-hostname|host-name|host_name|dhcp-hostname)=(?P<v>"[^"]*"|[^\s,;"]+)"#),
+            r(r#"(?i)\bclient-hostname\s+"(?P<v>[^"]+)""#),
+            // Not `deviceName` or `identity`: Meraki names a network device
+            // so, and RouterOS a neighbour.
+            r(r#"(?i)"(?:user|username|userName|user_name|email|dhcpHostname|mdnsName|netbiosName|clientName|client_name|ownerName|owner)"\s*:\s*"(?P<v>[^"]+)""#),
+            r(r"(?i)\blogin (?:ok|incorrect|failed):?\s*\[(?P<v>[^\]/]+)"),
+        ]
+    });
+    let place = |value: &str| {
+        let v = value.trim().trim_matches('"').to_ascii_lowercase();
+        format!("{PERSON}#{}", tag_of("person", &v))
+    };
+    let mut out = person_columns(text, &place);
+    for re in rules {
+        let before = out.clone();
+        out = re
+            .replace_all(&before, |c: &regex::Captures| {
+                let whole = c.get(0).expect("the match");
+                let v = c.name("v").unwrap_or(whole);
+                if v.as_str().starts_with(PERSON)
+                    || v.as_str().trim_matches('"').starts_with(PERSON)
+                {
+                    return whole.as_str().to_string();
+                }
+                format!(
+                    "{}{}{}",
+                    &before[whole.start()..v.start()],
+                    place(v.as_str()),
+                    &before[v.end()..whole.end()]
+                )
+            })
+            .into_owned();
+    }
+    out
+}
+
+/// A table that binds a MAC or an address to a person or a client's name:
+/// its header names a MAC or IP column and a user's column, and the word
+/// under that column in each row until a blank line is replaced.
+///
+/// A user's column is one titled for a user or a login; `Identity` only
+/// where the table is 802.1X's; `Name` only beside a `Role` (a user
+/// table); a host name only beside a lease's expiry or vendor class (a
+/// DHCP lease table). A plain `Name` or `Identity` is as often a device's
+/// own: an access point's, an interface's, a neighbour's.
+fn person_columns(text: &str, place: &dyn Fn(&str) -> String) -> String {
+    struct Head {
+        column: Regex,
+        binds: Regex,
+        role: Regex,
+        lease: Regex,
+        dot1x: Regex,
+    }
+    static HEAD: OnceLock<Head> = OnceLock::new();
+    let h = HEAD.get_or_init(|| {
+        let r = |p: &str| Regex::new(p).expect("a fixed regex");
+        Head {
+            column: r(r"(?i)(?:^|\s{2,})(client user-?name|client user name|client user|user-?name|user name|user|login|name|host-?name|host name|identity)(?:\s{2,}|$)"),
+            binds: r(r"(?i)(?:^|\s)(?:mac|mac[- ]address|ip|ip[- ]address)(?:\s|$)"),
+            role: r(r"(?i)(?:^|\s)role(?:\s|$)"),
+            lease: r(r"(?i)\b(?:expir\w*|lease\w*|vci)\b"),
+            dot1x: r(r"(?i)dot1x|802\.1x|\beap\b|access-session|\bradius\b"),
+        }
+    });
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let header = lines[i];
+        let context = lines[i.saturating_sub(3)..=i].join("\n");
+        let col = h
+            .column
+            .captures_iter(header)
+            .filter_map(|c| c.get(1))
+            .find(|c| match c.as_str().to_ascii_lowercase().as_str() {
+                "name" => h.role.is_match(header),
+                "identity" => h.dot1x.is_match(&context),
+                "hostname" | "host-name" | "host name" => h.lease.is_match(header),
+                _ => true,
+            });
+        // A header: columns two spaces apart, one of them a MAC or an
+        // address, one a user's.
+        let columns = header.trim().matches("  ").count() >= 2;
+        let (Some(col), true) = (col, columns && h.binds.is_match(header)) else {
+            i += 1;
+            continue;
+        };
+        // The column runs from its title to the next title.
+        let from = col.start();
+        let to = header[col.end()..]
+            .find(|c: char| !c.is_whitespace())
+            .map_or(usize::MAX, |n| col.end() + n);
+        let mut j = i + 1;
+        while j < lines.len() && !lines[j].trim().is_empty() {
+            let row = lines[j];
+            if row
+                .trim()
+                .chars()
+                .all(|c| matches!(c, '-' | '=' | ' ' | '+' | '|'))
+            {
+                j += 1;
+                continue;
+            }
+            let mut at = 0;
+            let token = row
+                .split_whitespace()
+                .map(|w| {
+                    let start = row[at..].find(w).map_or(at, |n| at + n);
+                    at = start + w.len();
+                    (start, w)
+                })
+                .find(|(start, _)| *start + 2 >= from && *start < to);
+            if let Some((start, w)) = token {
+                out[j] = format!("{}{}{}", &row[..start], place(w), &row[start + w.len()..]);
+            }
+            j += 1;
+        }
+        i = j;
+    }
+    out.join("\n")
+}
+
+// ------------------------------------------------------------------ diffs
 
 /// Where a diff has marked a line with `+` or `-` in front of it, at the
 /// start of the line or after its indent: `(line, column, mark)` of each,
@@ -175,24 +769,29 @@ fn remarked(text: &str, original: &str, marks: &[(usize, usize, char)]) -> Strin
 
 /// The text with every secret removed, or [`Withheld`].
 pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
+    let mark = |before: &str, value: &str| secrets.mark(before, value);
     let (plain, marks) = unmarked(text);
-    let scrubbed = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(&plain)));
+    let scrubbed =
+        corelens_collect::scrub::scrub_with(&super::openwrt::scrub(&key_blocks(&plain)), &mark);
+    let scrubbed = abbreviated(&scrubbed, &mark);
     // The vault's secrets are looked for with the marks back, so that one
     // beginning with the sign a mark is made of is found whole.
     let mut out = remarked(&scrubbed, &plain, &marks);
-    for secret in &secrets.0 {
+    for secret in &secrets.values {
         let s = secret.as_str();
+        let m = secrets.mark("", s);
         out = if s.chars().count() >= 4 {
-            out.replace(s, MARK)
+            out.replace(s, &m)
         } else {
-            word_bounded(&out, s)
+            word_bounded(&out, s, &m)
         };
     }
-    for (re, rep) in shapes() {
-        out = re.replace_all(&out, *rep).into_owned();
+    out = replace_shapes(&out, &mark);
+    if secrets.personal {
+        out = personal(&out);
     }
     let survivor = secrets
-        .0
+        .values
         .iter()
         .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
     if survivor || !corelens_collect::scrub::looks_clean(&unmarked(&out).0) {
@@ -358,6 +957,10 @@ pub fn cut_tail(text: &str, max: usize) -> String {
 pub const WITHHELD: &str = "This result was withheld: after removing passwords, keys and community strings it still looked \
 as if it contained one, so it was not sent. The engineer can see it in Corelens. Ask for something narrower \
 (a pipe filter, a line range, a different command).";
+
+#[cfg(test)]
+#[path = "redact_canary.rs"]
+mod canary;
 
 #[cfg(test)]
 mod tests {

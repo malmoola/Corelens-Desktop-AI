@@ -420,6 +420,29 @@ pub fn turn_on(
     to: &Destination,
     now_ms: i64,
 ) -> Result<bool, String> {
+    turn_on_at(conn, project_id, to, now_ms, false)
+}
+
+/// [`turn_on`], with the cursor at the chain's beginning, so every record
+/// the project has written is sent, those from before this moment too: how
+/// an administrator's policy turns it on, so nothing written before the
+/// policy was first followed is missing at its server.
+pub fn turn_on_whole(
+    conn: &Connection,
+    project_id: &str,
+    to: &Destination,
+    now_ms: i64,
+) -> Result<bool, String> {
+    turn_on_at(conn, project_id, to, now_ms, true)
+}
+
+fn turn_on_at(
+    conn: &Connection,
+    project_id: &str,
+    to: &Destination,
+    now_ms: i64,
+    whole: bool,
+) -> Result<bool, String> {
     if let Some(c) = config(conn, project_id).map_err(db_err)? {
         if c.enabled {
             return if c.destination == *to {
@@ -429,7 +452,11 @@ pub fn turn_on(
             };
         }
     }
-    let (seq, hash) = head(conn, &ledger::project_chain(project_id)).map_err(db_err)?;
+    let (seq, hash) = if whole {
+        (0, None)
+    } else {
+        head(conn, &ledger::project_chain(project_id)).map_err(db_err)?
+    };
     conn.execute(
         "INSERT INTO syslog_forward (project_id, enabled, host, port, transport, ca_pem, generation, opted_in_ms, sent_seq, sent_hash, last_sent_ms, last_error, last_error_ms)
          VALUES (?1, 1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, NULL, NULL, NULL)
@@ -587,6 +614,10 @@ pub fn saving_local_only<T>(save: impl FnOnce() -> T) -> T {
 /// Whether local only holds for a project: this computer's switch or its
 /// workspace's. A switch or workspace that cannot be read counts as on.
 fn local_only(conn: &Connection, project_id: &str) -> bool {
+    // Forwarding an administrator's policy sets is not held back by it.
+    if crate::policy::audit_destination().is_some() {
+        return false;
+    }
     match crate::workspaces::workspace_of(conn, project_id) {
         Ok(workspace) => crate::ai::local_only_in(conn, workspace.as_deref()).on(),
         Err(_) => true,
@@ -1246,6 +1277,7 @@ pub fn start(app: AppHandle) {
                 // Local only that came on since the last pass, written to or
                 // not, and whatever the wait before the next attempt.
                 follow_local_only(&state);
+                crate::policy::follow_audit_syslog(&state);
                 let on = state
                     .db
                     .lock()
@@ -1358,6 +1390,7 @@ pub fn set(
     transport: Option<&str>,
     ca_pem: Option<&str>,
 ) -> CmdResult<Status> {
+    crate::policy::permit_forward_setting()?;
     let none = redact::Secrets::default();
     if enabled {
         let transport = Transport::parse(transport.unwrap_or("tls"))?;

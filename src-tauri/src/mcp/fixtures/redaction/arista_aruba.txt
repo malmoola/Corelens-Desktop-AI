@@ -1,0 +1,39 @@
+#! Arista EOS, Aruba AOS-CX and AOS-S, and an ArubaOS controller, with obviously fake values.
+#!secret $6$CNRY$canaryFakeEosEnable000000000000001
+#!secret $6$CNRY$canaryFakeEosUser0000000000000002
+#!secret canary-eos-pw7-03
+#!secret canary-eos-comm-04
+#!secret canary-eos-bgp-05
+#!secret AQBapcanaryFakeCxCipher06AAAAAAAA==
+#!secret canary-cx-plain-07
+#!secret AQBapcanaryFakeCxRadius08AAAAAAAA==
+#!secret canary-cx-comm-09
+#!secret AQBapcanaryFakeCxAuth10AAAAAAAA==
+#!secret AQBapcanaryFakeCxPriv11AAAAAAAA==
+#!secret canaryfakeaossmanager12
+#!secret canary-aoss-radius-13
+#!secret canary-aoss-v3auth-14
+#!secret canary-aoss-v3priv-15
+#!secret canary-aos8-wpa-16
+#!kept hostname CANARY-EOS1
+#!kept role network-admin
+#!kept group administrators
+#!kept hostname "CANARY-AOSS1"
+hostname CANARY-EOS1
+enable password sha512 $6$CNRY$canaryFakeEosEnable000000000000001
+username admin privilege 15 role network-admin secret sha512 $6$CNRY$canaryFakeEosUser0000000000000002
+username ops privilege 1 secret 7 canary-eos-pw7-03
+snmp-server community canary-eos-comm-04 ro
+router bgp 65030
+   neighbor 192.0.2.80 password 7 canary-eos-bgp-05
+user admin group administrators password ciphertext AQBapcanaryFakeCxCipher06AAAAAAAA==
+user ops group operators password plaintext canary-cx-plain-07
+radius-server host 192.0.2.81 key ciphertext AQBapcanaryFakeCxRadius08AAAAAAAA==
+snmp-server community canary-cx-comm-09
+snmpv3 user cxuser auth sha auth-pass ciphertext AQBapcanaryFakeCxAuth10AAAAAAAA== priv aes priv-pass ciphertext AQBapcanaryFakeCxPriv11AAAAAAAA==
+hostname "CANARY-AOSS1"
+password manager user-name "admin" sha1 "canaryfakeaossmanager12"
+radius-server host 192.0.2.82 key "canary-aoss-radius-13"
+snmpv3 user "aossuser" auth sha "canary-aoss-v3auth-14" priv aes "canary-aoss-v3priv-15"
+wlan ssid-profile "lab"
+   wpa-passphrase canary-aos8-wpa-16

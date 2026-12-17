@@ -21,10 +21,10 @@ const check = (name, ok, detail = "") => {
   else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
 };
 
-const device = (id, label, address, role, tags = []) => ({
+const device = (id, label, address, role, tags = [], x = 100) => ({
   id,
   type: "device",
-  position: { x: 100, y: 100 },
+  position: { x, y: 100 },
   data: {
     label, deviceType: "generic", tags, ...(role ? { role } : {}),
     addresses: [{ id: `${id}-a`, label: "Mgmt", address, isPrimary: true }],
@@ -38,9 +38,9 @@ const project = {
   documentVersion: 1,
   document: {
     nodes: [
-      device("a", "LAB-SW-A", "192.0.2.10", "", ["bench"]),
-      device("b", "LAB-RTR-B", "192.0.2.20", "Lab Router"),
-      device("c", "LAB-FW-C", "192.0.2.30", "Lab Firewall"),
+      device("a", "LAB-SW-A", "192.0.2.10", "", ["bench"], 100),
+      device("b", "LAB-RTR-B", "192.0.2.20", "Lab Router", [], 400),
+      device("c", "LAB-FW-C", "192.0.2.30", "Lab Firewall", [], 700),
     ],
     edges: [], probes: [], canvas: {},
   },
@@ -398,6 +398,87 @@ await finishedOnly(2, 0);
   check("a run with no failure offers nothing to back up again, and lists what it saved by name",
     (await retryButton.count()) === 0 && shown.length === 2 && shown[0].includes("LAB-FW-C") && shown[1].includes("LAB-SW-A"),
     JSON.stringify(shown));
+}
+
+// ------------------------------------- the list filtered, what is shown chosen
+
+// A long list is narrowed by typing, and what the filter shows is chosen in
+// one press: by name, address, role, tag or site.
+{
+  const filter = page.locator('[data-field="backup-target-filter"]');
+  const selectShown = page.locator('[data-action="backup-select-shown"]');
+  const rows = () => page.locator(".cv-discover-table tbody tr td:nth-child(2)").allInnerTexts();
+  const ticked = async (name) =>
+    page.locator(".cv-discover-table tbody tr", { hasText: name }).first().locator('input[type="checkbox"]').isChecked();
+  check("the devices to back up have a filter box", (await filter.count()) === 1);
+  await filter.fill("router");
+  await settle(page);
+  check("typing a role shows only the devices with it", JSON.stringify(await rows()) === '["LAB-RTR-B"]', JSON.stringify(await rows()));
+  await page.locator("button", { hasText: "Select none" }).click();
+  await selectShown.click();
+  await settle(page);
+  await filter.fill("");
+  await settle(page);
+  check("Select what is shown ticks the device shown and no other",
+    (await ticked("LAB-RTR-B")) && !(await ticked("LAB-SW-A")) && !(await ticked("LAB-FW-C")));
+  check("and the button counts it", (await backUp().innerText()).trim() === "Back up 1", await backUp().innerText());
+  await filter.fill("BENCH 192.0.2");
+  await settle(page);
+  check("every word typed must match: a tag and part of an address", JSON.stringify(await rows()) === '["LAB-SW-A"]', JSON.stringify(await rows()));
+  await selectShown.click();
+  await filter.fill("");
+  await settle(page);
+  check("a second Select what is shown chooses what that filter shows",
+    (await ticked("LAB-SW-A")) && !(await ticked("LAB-RTR-B")) && !(await ticked("LAB-FW-C")));
+  await filter.fill("no-such-device");
+  await settle(page);
+  check("a filter that matches nothing says so and offers nothing to select",
+    (await rows()).length === 0 && (await selectShown.isDisabled()));
+  await filter.fill("");
+  await settle(page);
+}
+
+// ------------------------------------- several devices on the diagram, backed up
+
+// Two devices selected on the diagram are sent to the Backups tab in one
+// press, from their menu and from the inspector, ticked and nothing else.
+{
+  const node = (label) => page.locator(".react-flow__node", { hasText: label }).first();
+  const pickTwo = async () => {
+    await page.evaluate(() => window.__cvStore.getState().selectNone());
+    await settle(page);
+    await node("LAB-SW-A").click();
+    await page.keyboard.down("Control");
+    await node("LAB-FW-C").click();
+    await page.keyboard.up("Control");
+    await settle(page);
+  };
+  const ticked = async (name) =>
+    page.locator(".cv-discover-table tbody tr", { hasText: name }).first().locator('input[type="checkbox"]').isChecked();
+  const onlyTheTwo = async () =>
+    (await ticked("LAB-SW-A")) && (await ticked("LAB-FW-C")) && !(await ticked("LAB-RTR-B"));
+
+  await page.locator("button", { hasText: "Select none" }).click();
+  await pickTwo();
+  await node("LAB-FW-C").click({ button: "right" });
+  await settle(page);
+  const item = page.locator(".cv-menu button", { hasText: /^Back up these 2$/ });
+  check("the menu of two selected devices offers Back up these 2", (await item.count()) === 1,
+    JSON.stringify(await page.locator(".cv-menu button").allInnerTexts()));
+  await item.click().catch(() => {});
+  await settle(page);
+  check("which ticks the two in the Backups tab and no other", await onlyTheTwo());
+  check("and the button counts them", (await backUp().innerText()).trim() === "Back up 2", await backUp().innerText());
+
+  await page.locator("button", { hasText: "Select none" }).click();
+  await pickTwo();
+  const action = page.locator('.cv-inspector [data-action="backup-selection"]');
+  check("the inspector of two selected devices offers the same",
+    (await action.count()) === 1 && (await action.innerText()).trim() === "Back up these 2",
+    await action.innerText().catch(() => "absent"));
+  await action.click().catch(() => {});
+  await settle(page);
+  check("and it ticks the same two", await onlyTheTwo());
 }
 
 await browser.close();

@@ -885,6 +885,10 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
         // Rust session engine. The switch in force, with Settings', is
         // `session_engine_switch`.
         "sessionEngines": corelens_collect::engine::Switch::from_env().is_on(),
+        // The operating system, by Rust's name for it: the page says things
+        // only one platform needs saying, such as the Mac's local network
+        // permission.
+        "os": std::env::consts::OS,
     }))
 }
 
@@ -1892,6 +1896,7 @@ pub fn set_setting(
     if !SETTABLE.contains(&key.as_str()) {
         return Err(format!("{key} is not a setting Corelens stores"));
     }
+    crate::policy::permit_setting(&key, value.as_deref())?;
     let conn = state.db.lock().map_err(db_err)?;
     // A key that shapes the work belongs to the project doing it.
     // Without a project open there is nothing to write it to, and writing it

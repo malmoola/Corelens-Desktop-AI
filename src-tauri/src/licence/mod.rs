@@ -712,7 +712,9 @@ impl Licensing {
 
 /// Permits `action` for the running application, or says why not.
 pub fn permit(state: &AppState, action: Action) -> Result<(), String> {
-    state.licence.permit(action)
+    state.licence.permit(action)?;
+    // An administrator's policy is asked at the same doors.
+    crate::policy::permit(action)
 }
 
 fn recheck(app: &AppHandle, with_keychain: bool) {

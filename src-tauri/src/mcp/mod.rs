@@ -757,7 +757,13 @@ pub(crate) async fn execute_in(
             }
         }
     };
-    let secrets = vault_secrets(state);
+    // Tagged, so the model can tell one removed value from another. An
+    // assistant connected over the bridge runs wherever its client sends
+    // it, so personal identifiers are held back from it when the setting
+    // says so; the chat holds them back on its way to the provider.
+    let secrets = vault_secrets(state).tagged().holding_personal(
+        matches!(host.source, Source::Mcp { .. }) && crate::ai::holds_personal(state),
+    );
     let (outcome, kind) = match raw.result {
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
@@ -835,6 +841,11 @@ pub(crate) async fn execute_in(
 
 struct AppBackend {
     app: AppHandle,
+}
+
+/// What answers the bridge's calls in the running application.
+pub(crate) fn app_backend(app: &AppHandle) -> Arc<dyn Backend> {
+    Arc::new(AppBackend { app: app.clone() })
 }
 
 impl Backend for AppBackend {
@@ -1014,6 +1025,7 @@ pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) 
 }
 
 async fn start(app: &AppHandle) -> Result<(), String> {
+    crate::policy::permit_bridge()?;
     take_proxy_refusals(&app.state::<AppState>(), &db::data_dir());
     let mcp = app.state::<McpState>();
     let mut slot = mcp.listening.lock().await;
@@ -1386,7 +1398,7 @@ pub(crate) async fn follow_settings(
     backend: Arc<dyn Backend>,
 ) {
     let mut slot = mcp.listening.lock().await;
-    if local_only(state) {
+    if local_only(state) || crate::policy::permit_bridge().is_err() {
         if let Some(l) = slot.take() {
             l.stop().await;
         }
@@ -1572,6 +1584,7 @@ pub async fn mcp_status(app: AppHandle) -> CmdResult<McpStatus> {
 #[tauri::command]
 pub async fn mcp_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<McpStatus> {
     if enabled {
+        crate::policy::permit_bridge()?;
         let local_only = Scope::now(&app.state::<AppState>()).local_only;
         if local_only.app {
             return Err("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.".into());

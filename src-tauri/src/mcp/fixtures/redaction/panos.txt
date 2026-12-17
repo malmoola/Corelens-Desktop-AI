@@ -1,0 +1,54 @@
+#! PAN-OS, as XML and in the set form, with obviously fake values.
+#!secret $5$canaryfakephash$canaryFakePanHash0001
+#!secret canary-pan-password-02
+#!secret canary-pan-psk-03
+#!secret canary-pan-comm-04
+#!secret canary-pan-authpwd-05
+#!secret canary-pan-privpwd-06
+#!secret LUFRPTcanaryFakeApiKey07canaryFakeApiKey07==
+#!secret canary-pan-setpsk-08
+#!secret canary-pan-setcomm-09
+#!secret canary-pan-phash-10
+#!secret LUFRPTcanaryFakeQueryKey11==
+#!kept <entry name="admin">
+#!kept <permissions>
+#!kept <ip-address>192.0.2.70</ip-address>
+#!kept set deviceconfig system hostname CANARY-PA1
+<config>
+  <mgt-config>
+    <users>
+      <entry name="admin">
+        <phash>$5$canaryfakephash$canaryFakePanHash0001</phash>
+        <permissions><role-based><superuser>yes</superuser></role-based></permissions>
+      </entry>
+      <entry name="local1">
+        <password>canary-pan-password-02</password>
+      </entry>
+    </users>
+  </mgt-config>
+  <network>
+    <ike>
+      <gateway>
+        <entry name="GW1">
+          <authentication><pre-shared-key><key>canary-pan-psk-03</key></pre-shared-key></authentication>
+          <local-address><ip>192.0.2.70</ip></local-address>
+        </entry>
+      </gateway>
+    </ike>
+  </network>
+  <deviceconfig>
+    <system>
+      <ip-address>192.0.2.70</ip-address>
+      <snmp-setting>
+        <access-setting><version><v2c><snmp-community-string>canary-pan-comm-04</snmp-community-string></v2c></version></access-setting>
+        <access-setting><version><v3><users><entry name="v3u"><authpwd>canary-pan-authpwd-05</authpwd><privpwd>canary-pan-privpwd-06</privpwd></entry></users></v3></version></access-setting>
+      </snmp-setting>
+    </system>
+  </deviceconfig>
+</config>
+<response status="success"><result><key>LUFRPTcanaryFakeApiKey07canaryFakeApiKey07==</key></result></response>
+set deviceconfig system hostname CANARY-PA1
+set network ike gateway GW2 authentication pre-shared-key key canary-pan-setpsk-08
+set deviceconfig system snmp-setting access-setting version v2c snmp-community-string canary-pan-setcomm-09
+set mgt-config users admin2 phash canary-pan-phash-10
+GET https://192.0.2.70/api/?type=op&cmd=<show><system><info/></system></show>&key=LUFRPTcanaryFakeQueryKey11==

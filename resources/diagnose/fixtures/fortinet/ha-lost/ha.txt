@@ -1,0 +1,31 @@
+HA Health Status:
+    ERROR: FGT100FTKFAKE002 is lost @ 2026/12/01 09:41:07
+Model: FortiGate-100F
+Mode: HA A-P
+Group Name: FW1-HA
+Group ID: 0
+Debug: 0
+Cluster Uptime: 40 days 2:01:09
+Cluster state change time: 2026-12-01 09:41:07
+Primary selected using:
+    <2026/12/01 09:41:07> vcluster-1: FGT100FTKFAKE001 is selected as the primary because it's the only member in the cluster.
+    <2026/09/15 08:00:01> vcluster-1: FGT100FTKFAKE001 is selected as the primary because its uptime is larger than peer member FGT100FTKFAKE002.
+ses_pickup: enable, ses_pickup_delay=disable
+override: disable
+Configuration Status:
+    FGT100FTKFAKE001(updated 1 seconds ago): in-sync
+    FGT100FTKFAKE001 chksum dump: 4c 70 36 0b 3e 81 1a 18 7d 69 0a 0f 06 5d 5f ec
+System Usage stats:
+    FGT100FTKFAKE001(updated 1 seconds ago):
+        sessions=783, npu-sessions=12, average-cpu-user/nice/system/idle=0%/0%/0%/100%, memory=36%
+HBDEV stats:
+    FGT100FTKFAKE001(updated 1 seconds ago):
+        ha1: physical/1000auto, up, rx-bytes/packets/dropped/errors=1596115/1611935/0/0, tx=330811/728201/0/0
+        ha2: physical/1000auto, up, rx-bytes/packets/dropped/errors=1588102/1609911/0/0, tx=329907/727113/0/0
+MONDEV stats:
+    FGT100FTKFAKE001(updated 1 seconds ago):
+        wan1: physical/1000auto, up, rx-bytes/packets/dropped/errors=9120871/30129/0/0, tx=8812093/29813/0/0
+Primary     : FW1             , FGT100FTKFAKE001, HA cluster index = 0
+number of vcluster: 1
+vcluster 1: work 169.254.0.1
+Primary: FGT100FTKFAKE001, HA operating index = 0

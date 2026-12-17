@@ -1251,6 +1251,8 @@ export interface ChangeRequestEdit {
   window: string;
   /** Ticked that they are right as they stand. */
   confirmed: boolean;
+  /** The second approver's name, where the administrator's policy requires one. */
+  approver?: string;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
@@ -1462,6 +1464,8 @@ export interface AiSettingsDto {
   localOnlyApp?: boolean;
   /** The open project's workspace's local-only switch. */
   localOnlyWorkspace?: boolean;
+  /** Personal identifiers are replaced by placeholders before a question leaves this computer (off unless ticked). */
+  holdPersonal?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;
@@ -1489,11 +1493,29 @@ export interface AiSettingsDto {
   /** Whether the AI using each provider may propose changes; off is diagnose
    *  only. Absent from a backend older than it. */
   mayChange?: Partial<Record<AiProviderId, boolean>>;
+  /** The context length, in tokens, for each local provider (`ollama`,
+   *  `local`). Absent from a backend older than it. */
+  contextTokens?: Partial<Record<AiProviderId, number>>;
+}
+/** A local provider's context as Settings → AI shows it. */
+export interface AiContextCheck {
+  setting: number;
+  /** What LM Studio says the model is loaded with; read only on request. */
+  loaded: number | null;
+  /** The most the model can hold, as LM Studio says. */
+  max: number | null;
+  /** The estimated context a chat with the whole tool list needs. */
+  needed: number;
+  model: string;
+  /** What to do when the context is below what is needed; empty when it is not. */
+  fix: string;
 }
 export interface AiModel {
   id: string;
   label: string;
   tools: boolean | null;
+  /** The name marks a model Ollama runs in its own cloud. */
+  cloud?: boolean;
 }
 export interface AiUsage {
   /** Every prompt token, the provider's cache included. */
@@ -3241,6 +3263,35 @@ export type DiffLine =
   | { kind: 'added'; value: string }
   | { kind: 'removed'; value: string };
 
+/** One line of a hunk, numbered as it is in each file; a line on one side
+ *  only has no number on the other. Mirrors the Rust HunkLine. */
+export type HunkLine = {
+  kind: 'same' | 'added' | 'removed';
+  value: string;
+  old: number | null;
+  new: number | null;
+};
+/** Changes with a few unchanged lines around them, under the sections the
+ *  first change sits in (outermost first; empty at the top level). */
+export type DiffHunk = {
+  path: string[];
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  /** Unchanged lines left out between the hunk before, or the start, and this one. */
+  skippedBefore: number;
+  lines: HunkLine[];
+};
+/** Two captures compared, in hunks. */
+export type ConfigDiff = {
+  added: number;
+  removed: number;
+  /** Part of it could not be lined up, and is given as taken out and put in whole. */
+  approximate: boolean;
+  hunks: DiffHunk[];
+};
+
 /** One backup run — every device backed up with one stamp. */
 export type BackupRunSummary = { stamp: string; devices: number; kinds: CaptureKindSlug[] };
 export type CaptureKindSlug = 'running' | 'startup' | 'show-commands';
@@ -3252,6 +3303,8 @@ export type ComparedPart = {
   removed: number;
   /** Changed lines only, capped. */
   lines: DiffLine[];
+  /** The same changes in hunks, capped alike. */
+  hunks: DiffHunk[];
   truncated: boolean;
   /** Part of it could not be lined up, and is given as taken out and put in whole. */
   approximate: boolean;
@@ -3435,6 +3488,30 @@ export type StoredSettings = Partial<{
    *  installed before this was kept, so its next start offers them. */
   lastSeenVersion: string;
 }>;
+
+/** One key of an administrator's policy as it holds, and where it was read. */
+export interface AdminPolicyEntry {
+  key: string;
+  value: string;
+  origin: string;
+}
+
+/** An administrator's policy, merged from the machine's and the account's
+ *  layers. Every key absent is the person's to decide. */
+export interface AdminPolicy {
+  aiMode: 'off' | 'local-only' | 'allowed' | null;
+  aiProviders: string[] | null;
+  updateCheckOff: boolean;
+  telnetOff: boolean;
+  changesOff: boolean;
+  requireApprover: boolean;
+  auditSyslog: { host: string; port: number; transport: string } | null;
+  sharedProjectsOff: boolean;
+  mcpBridgeOff: boolean;
+  entries: AdminPolicyEntry[];
+  problems: string[];
+  looked: string[];
+}
 
 /** What a check for a newer release found. */
 export interface UpdateCheck {
@@ -3965,8 +4042,10 @@ export const ipc = {
    *  OS on the Rust session engine; the engine each OS's sessions go
    *  through is what `sessionEngines()` lists.
    *  `sessionEngines`: whether the start-up variable turns on the switch
-   *  that lets the session engine be chosen or compared. */
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean }> {
+   *  that lets the session engine be chosen or compared.
+   *  `os`: the operating system the backend runs on, as Rust names it
+   *  (`macos`, `windows`, `linux`). */
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean; os?: string }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }
@@ -4001,6 +4080,13 @@ export const ipc = {
   /** Asks the update address whether a newer release exists: one GET of the release
    *  manifest, sent only when this is called — by the button in Settings or,
    *  with the setting on, at start. The browser has no installer to update. */
+  /** The administrator's policy, read again from the registry, managed
+   *  preferences or policy files. The browser has none. */
+  async adminPolicy(): Promise<unknown> {
+    if (!isDesktop) return null;
+    return invoke<unknown>('admin_policy');
+  },
+
   async checkForUpdate(): Promise<UpdateCheck> {
     if (!isDesktop) return { current: 'dev (browser)', available: null };
     return invoke<UpdateCheck>('check_for_update');
@@ -4121,12 +4207,12 @@ export const ipc = {
     return invoke<ApiChange[]>('api_change_list', { limit });
   },
   /** Approve with the name typed, and a value for each secret slot, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
-  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null) {
-    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values });
+  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null, approver: string | null = null) {
+    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values, ...(approver ? { approver } : {}) });
   },
-  /** Puts back the state read before a change that went through, with the name typed. */
-  apiChangeRollback(id: string, typed: string) {
-    return invoke<ApiChange>('api_change_rollback', { id, typed });
+  /** Puts back the state read before a change that went through, with the name typed, and a second approver where the policy asks for one. */
+  apiChangeRollback(id: string, typed: string, approver: string | null = null) {
+    return invoke<ApiChange>('api_change_rollback', { id, typed, ...(approver ? { approver } : {}) });
   },
   /** For an FMC change waiting for its decision: each device it deploys to as the FMC names it, and what already waits there. Reads only. */
   async apiChangePreflight(id: string): Promise<ApiDeployCheck[]> {
@@ -4360,6 +4446,11 @@ export const ipc = {
   },
   aiTestConnection(provider: AiProviderId) {
     return invoke<string>('ai_test_connection', { provider });
+  },
+  /** With `read`, and only then, the local AI server is asked what its model
+   *  is loaded with (a model list, nothing of a question). */
+  aiContextCheck(provider: AiProviderId, read: boolean) {
+    return invoke<AiContextCheck>('ai_context_check', { provider, read });
   },
   async aiChatHistory(limit = 500): Promise<AiChatHistory> {
     if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false };
@@ -4832,9 +4923,9 @@ export const ipc = {
   },
   /** Opens a serial console; the session is typed into, logged and closed
    *  like any other in the terminal. 8N1 with no flow control unless told. */
-  consoleOpen(port: string, baud: number, deviceId?: string) {
+  consoleOpen(port: string, baud: number, deviceId?: string, keep?: { keepaliveSeconds: number; keepAwake: boolean }) {
     if (!isDesktop) throw new BackendUnavailable('A console session');
-    return invoke<string>('console_open', { port, baud, ...(deviceId ? { deviceId } : {}) });
+    return invoke<string>('console_open', { port, baud, ...(deviceId ? { deviceId } : {}), ...(keep ?? {}) });
   },
   /** A break on a console session — what a boot loader waits for. */
   consoleBreak(id: string) {
@@ -5210,7 +5301,7 @@ export const ipc = {
     return isDesktop ? invoke<BaselineVerdict[]>('judge_baselines', { devices: sent, projectId: forProject() }) : Promise.resolve([] as BaselineVerdict[]);
   },
   diffCaptures(device: string, before: string, after: string) {
-    return invoke<DiffLine[]>('diff_captures', { device, before, after, projectId: forProject() });
+    return invoke<ConfigDiff>('diff_captures', { device, before, after, projectId: forProject() });
   },
   /** Every run in the backup folder, newest first. */
   listBackupRuns() {

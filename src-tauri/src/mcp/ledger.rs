@@ -261,12 +261,62 @@ pub const ENGINEER: &str = "the engineer";
 /// The account the person at this computer is signed in to, as the system
 /// names it: what a decision is recorded under.
 pub fn os_account() -> String {
-    ["USER", "USERNAME", "LOGNAME"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
+    account_name().unwrap_or_else(|| "unknown".into())
+}
+
+/// The name of the account this process runs as, asked of the system
+/// itself: the environment's `USER`, `USERNAME` and `LOGNAME` can be set
+/// to anything by whoever starts the program, so they are never read.
+#[cfg(unix)]
+pub fn account_name() -> Option<String> {
+    // SAFETY: geteuid cannot fail. getpwuid_r writes into `entry` and
+    // `buf`, both of which outlive the call, and `found` is set to null or
+    // to `&entry`; the name it points at lies inside `buf`.
+    unsafe {
+        let uid = libc::geteuid();
+        let mut buf = vec![0 as libc::c_char; 4096];
+        loop {
+            let mut entry: libc::passwd = std::mem::zeroed();
+            let mut found: *mut libc::passwd = std::ptr::null_mut();
+            let rc = libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found);
+            if rc == libc::ERANGE && buf.len() < 1 << 20 {
+                buf.resize(buf.len() * 2, 0);
+                continue;
+            }
+            if rc != 0 || found.is_null() || entry.pw_name.is_null() {
+                return None;
+            }
+            let name = std::ffi::CStr::from_ptr(entry.pw_name)
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            return (!name.is_empty()).then_some(name);
+        }
+    }
+}
+
+/// The name of the account this process runs as, asked of Windows itself.
+#[cfg(windows)]
+pub fn account_name() -> Option<String> {
+    use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
+    // UNLEN + 1.
+    let mut buf = vec![0u16; 257];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` holds `len` UTF-16 units and lives past the call;
+    // on success `len` is the count written, its terminating NUL included.
+    let ok = unsafe { GetUserNameW(buf.as_mut_ptr(), &mut len) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    let name = String::from_utf16_lossy(&buf[..(len as usize - 1).min(buf.len())])
+        .trim()
+        .to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn account_name() -> Option<String> {
+    None
 }
 
 /// `value` with every string in it through the gate, keys included: a body

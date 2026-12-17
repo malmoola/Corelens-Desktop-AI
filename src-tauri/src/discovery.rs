@@ -587,6 +587,7 @@ pub async fn start_crawl(
     fallback_credentials: Option<Vec<CredentialInput>>,
 ) -> CmdResult<()> {
     crate::licence::permit(&state, crate::licence::Action::Crawl)?;
+    crate::policy::permit_transport(input.transport.as_deref())?;
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, input.project_id.as_deref().unwrap_or(""))?;
     state.limiter.allow(crate::ratelimit::Job::Crawl)?;
@@ -1767,6 +1768,7 @@ pub async fn start_backup(
     project_id: String,
 ) -> CmdResult<()> {
     crate::licence::permit(&state, crate::licence::Action::Backup)?;
+    crate::policy::permit_transport(input.transport.as_deref())?;
     let epoch = crate::commands::project_epoch();
     state.limiter.allow(crate::ratelimit::Job::Backup)?;
     // This project's folder, so one customer's captures do not land in
@@ -2150,7 +2152,7 @@ pub fn diff_captures(
     before: String,
     after: String,
     project_id: String,
-) -> CmdResult<Vec<corelens_discover::capture::DiffLine>> {
+) -> CmdResult<corelens_discover::confdiff::ConfigDiff> {
     let root = backup_root(&state, &project_id)?;
     let a = std::fs::read_to_string(capture_path(&root, &device, &before)?)
         .map_err(|e| e.to_string())?;
@@ -2158,9 +2160,10 @@ pub fn diff_captures(
         .map_err(|e| e.to_string())?;
     // Without the lines a device writes anew at every read, as the badge
     // beside each capture is judged: two captures called unchanged are not
-    // then shown to differ by the time each was read.
-    use corelens_discover::capture::settled;
-    Ok(corelens_discover::capture::diff(&settled(&a), &settled(&b)))
+    // then shown to differ by the time each was read. In hunks under the
+    // sections they change, numbered as the files are.
+    use corelens_discover::confdiff::{config_diff, CONTEXT};
+    Ok(config_diff(&a, &b, CONTEXT))
 }
 
 /// Every backup run, newest first, for the before-and-after picker.

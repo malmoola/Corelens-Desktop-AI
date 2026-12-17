@@ -1,0 +1,151 @@
+// An administrator's policy in Settings: each setting it manages says
+// "Managed by your organisation" and its control is disabled; Support lists
+// the policy and where it was read. Without a policy, nothing is managed.
+// The stub stands in for the backend; the policy and its file are invented.
+import { chromium, settle, openSettingsSection } from "./harness.mjs";
+
+const URL = process.env.CV_URL ?? "http://localhost:5173/";
+const NOW = 1756000000000;
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (ok) console.log(`ok   ${name}`);
+  else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
+};
+
+const ORIGIN = "/etc/corelens-desktop-ai/policy.json";
+const POLICY = {
+  aiMode: "off",
+  aiProviders: null,
+  updateCheckOff: true,
+  telnetOff: true,
+  changesOff: true,
+  requireApprover: false,
+  auditSyslog: null,
+  sharedProjectsOff: true,
+  mcpBridgeOff: true,
+  entries: [
+    { key: "aiMode", value: "off", origin: ORIGIN },
+    { key: "updateCheck", value: "off", origin: ORIGIN },
+    { key: "telnet", value: "off", origin: ORIGIN },
+    { key: "changes", value: "off", origin: ORIGIN },
+    { key: "sharedProjects", value: "off", origin: ORIGIN },
+    { key: "mcpBridge", value: "off", origin: ORIGIN },
+  ],
+  problems: [],
+  looked: [ORIGIN, "/home/someone/.config/corelens-desktop-ai/policy.json"],
+};
+
+const meta = { id: "ap", name: "Policy", customer: "", site: "", ticket: "", engineer: "", description: "", created_at: NOW, updated_at: NOW, archived: false };
+
+const browser = await chromium.launch();
+
+/** A fresh page whose backend answers `admin_policy` with `policy`. */
+const start = async (policy) => {
+  const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+  await page.addInitScript(({ meta, policy }) => {
+    window.__calls = [];
+    let next = 1;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback() { return next++; },
+      invoke(cmd, args = {}) {
+        window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: { nodes: [], edges: [], probes: [], canvas: {} } });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+        if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1 });
+        if (cmd === "admin_policy") return Promise.resolve(policy ?? []);
+        if (cmd === "ai_settings") return Promise.resolve({ localOnly: false, localOnlyApp: false, chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: {}, mayChange: {} });
+        if (cmd === "mcp_status") return Promise.resolve({ enabled: false, localOnly: false, listening: false });
+        return Promise.resolve([]);
+      },
+    };
+  }, { meta, policy });
+  page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
+  await page.locator('[data-action="app-settings"]').click();
+  await settle(page);
+  return page;
+};
+
+const managed = (region, key) => region.locator(`[data-managed="${key}"]`);
+
+// ------------------------------------------------- with a policy
+let page = await start(POLICY);
+check("Settings reads the policy when it opens", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "admin_policy").length)) >= 1);
+
+await openSettingsSection(page, "updates");
+let region = page.locator('[data-region="updates"]');
+check("Updates: the check is managed", (await managed(region, "updateCheck").innerText()) === "Managed by your organisation");
+check("and its button is disabled", await region.locator('[data-action="check-updates"]').isDisabled());
+check("and so is the at-start tick", await region.locator('[data-field="update-on-start"]').isDisabled());
+check("the label says where the policy was read", (await managed(region, "updateCheck").getAttribute("title"))?.includes(ORIGIN));
+
+await openSettingsSection(page, "shared");
+region = page.locator('[data-region="shared-settings"]');
+check("Shared projects: managed", (await managed(region, "sharedProjects").count()) === 1);
+check("and the folder cannot be chosen", await region.locator('[data-action="shared-choose"]').isDisabled());
+
+await openSettingsSection(page, "ai");
+region = page.locator('[data-region="ai-chat-settings"]');
+check("AI chat: managed", (await managed(region, "aiMode").count()) === 1);
+check("and the chat cannot be turned on", await region.locator('[data-field="ai-chat-enabled"]').isDisabled());
+region = page.locator('[data-region="ai-mcp"]');
+check("the AI bridge: managed", (await managed(region, "mcpBridge").count()) === 1);
+check("and it cannot be turned on", await region.locator('[data-field="mcp-enabled"]').isDisabled());
+
+await openSettingsSection(page, "support");
+region = page.locator('[data-region="admin-policy"]');
+const rows = await region.locator("[data-policy-key]").allInnerTexts();
+check("Support lists each key the policy sets", rows.length === POLICY.entries.length, String(rows.length));
+check("with its value and where it was read", rows.some((r) => r.includes("updateCheck") && r.includes("off") && r.includes(ORIGIN)), rows.join(" | "));
+check("and the places looked in", (await region.locator('[data-hint="policy-looked"]').innerText()).includes(".config/corelens-desktop-ai/policy.json"));
+await page.close();
+
+// ------------------------------------------------- a policy that could not be read
+page = await start({ ...POLICY, entries: [{ key: "aiMode", value: "off", origin: ORIGIN }, { key: "changes", value: "off", origin: ORIGIN }], problems: [`${ORIGIN} could not be read (it is not valid JSON), so AI and changes are off until it is fixed.`] });
+await openSettingsSection(page, "support");
+check("a policy that could not be read says so in Support", (await page.locator('[data-field="policy-problems"]').innerText()).includes("could not be read"));
+await page.close();
+
+// ------------------------------------------------- only local providers, and a syslog server
+page = await start({
+  ...POLICY,
+  aiMode: "allowed",
+  aiProviders: ["ollama", "local"],
+  auditSyslog: { host: "192.0.2.50", port: 514, transport: "udp" },
+  mcpBridgeOff: false,
+  entries: [
+    { key: "aiProviders", value: "ollama, local", origin: ORIGIN },
+    { key: "auditSyslog", value: "udp://192.0.2.50:514", origin: ORIGIN },
+  ],
+});
+await openSettingsSection(page, "ai");
+region = page.locator('[data-region="ai-mcp"]');
+check("only local providers allowed: the AI bridge is managed by that key", (await managed(region, "aiProviders").count()) === 1);
+check("and it cannot be turned on", await region.locator('[data-field="mcp-enabled"]').isDisabled());
+{
+  const hint = page.locator('[data-hint="ai-local-only-policy-syslog"]');
+  check("Local only says the policy's syslog server still gets the ledger", (await hint.count()) === 1 && (await hint.innerText()).includes("192.0.2.50"));
+}
+await page.close();
+
+// ------------------------------------------------- without one
+page = await start(null);
+await openSettingsSection(page, "updates");
+region = page.locator('[data-region="updates"]');
+check("without a policy nothing is managed", (await page.locator("[data-managed]").count()) === 0);
+check("and the update button can be pressed", await region.locator('[data-action="check-updates"]').isEnabled());
+await openSettingsSection(page, "ai");
+check("and the chat can be turned on", await page.locator('[data-field="ai-chat-enabled"]').isEnabled());
+check("and Local only says nothing of a policy's syslog server", (await page.locator('[data-hint="ai-local-only-policy-syslog"]').count()) === 0);
+await openSettingsSection(page, "support");
+check("Support says no policy is set", (await page.locator('[data-hint="policy-none"]').count()) === 1);
+await page.close();
+
+await browser.close();
+console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
+process.exit(failures === 0 ? 0 : 1);

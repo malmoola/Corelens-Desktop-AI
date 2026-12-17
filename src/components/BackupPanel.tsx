@@ -15,7 +15,7 @@ import {
   serializeGroups,
   type CollectionGroup,
 } from '../lib/collectionGroups';
-import { diagramTargets, type DrawnDevice } from '../lib/backupTargets';
+import { diagramTargets, matchesTarget, type DrawnDevice } from '../lib/backupTargets';
 import { PAGING_CHOICES, isPagingMode, parseCommandList, type PagingMode } from '../lib/showCommands';
 import {
   newCommandSet,
@@ -33,8 +33,10 @@ import {
   type BackupRunSummary,
   type ComparedDevice,
   type ComparedPart,
-  type DiffLine,
+  type ConfigDiff,
 } from '../lib/ipc';
+import { limitHunks } from '../lib/configDiff';
+import { ConfigDiffView } from './ConfigDiffView';
 
 const KIND_LABEL: Record<ComparedDevice['kind'], string> = {
   running: 'running config',
@@ -71,6 +73,7 @@ import { FILE_TOKENS, describeCapture, describeStamp, patternProblem, previewFil
 import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 
 /** How many changed lines of a diff are drawn before it asks to be shown whole. */
 const DIFF_SHOWN = 200;
@@ -102,6 +105,7 @@ export function BackupPanel({
   const [secondFactor, setSecondFactor] = useState(false);
   const [port, setPort] = useState(22);
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
+  const telnetOff = !!useAdminPolicy()?.telnetOff;
   const [credentialId, setCredentialId] = useState<string | null>(null);
   // Ask Cisco devices to send their configuration over SNMP to the
   // project's SFTP server. Off unless ticked, every run: it is a write to
@@ -154,7 +158,7 @@ export function BackupPanel({
   const backupListRef = useRef<HTMLUListElement>(null);
   useRovingTabindex(backupListRef, [devices.length, deviceFilter]);
   const [compare, setCompare] = useState<[string, string] | null>(null);
-  const [diff, setDiff] = useState<DiffLine[] | null>(null);
+  const [diff, setDiff] = useState<ConfigDiff | null>(null);
   // Whether every changed line of the diff is drawn, or the first of them.
   const [diffAll, setDiffAll] = useState(false);
   // Two whole runs, before and after a change.
@@ -205,6 +209,11 @@ export function BackupPanel({
   // The ticked devices that are in the list: what a press will back up,
   // which is what the button counts.
   const chosenCount = useMemo(() => targets.filter((t) => picked.has(t.address)).length, [targets, picked]);
+  // The list narrowed as a filter is typed over it. A device ticked and
+  // then filtered out stays ticked; "Select what is shown" makes the ticks
+  // exactly what the filter shows.
+  const [targetFilter, setTargetFilter] = useState('');
+  const shownTargets = useMemo(() => targets.filter((t) => matchesTarget(t, targetFilter)), [targets, targetFilter]);
 
   // The devices the last run failed on, as the list has them now: what
   // "Back up the N that failed" backs up. One the list no longer has (a
@@ -416,7 +425,7 @@ export function BackupPanel({
     );
   }
 
-  const changed = diff ? diff.filter((l) => l.kind !== 'same').length : 0;
+  const changed = diff ? diff.added + diff.removed : 0;
   /** What stops any backup from starting, whichever devices it is of. */
   const cannotStart =
     (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) ||
@@ -455,9 +464,10 @@ export function BackupPanel({
           <select className="cv-input" data-field="backup-transport" value={transport} disabled={busy}
             onChange={(e) => setTransport(e.target.value === 'telnet' || e.target.value === 'sshThenTelnet' ? e.target.value : 'ssh')}>
             <option value="ssh">{t('backup.transportSsh')}</option>
-            <option value="sshThenTelnet">{t('backup.transportFallback')}</option>
-            <option value="telnet">{t('backup.transportTelnet')}</option>
+            <option value="sshThenTelnet" disabled={telnetOff}>{t('backup.transportFallback')}</option>
+            <option value="telnet" disabled={telnetOff}>{t('backup.transportTelnet')}</option>
           </select>
+          <ManagedNote policyKey="telnet" />
         </label>
       </div>
       {transport !== 'ssh' && <p className="cv-help cv-transport-warning" data-hint="backup-telnet">{t('backup.telnetWarning')}</p>}
@@ -723,7 +733,16 @@ export function BackupPanel({
                 <button type="button" className="cv-btn cv-btn-small" onClick={() => setPicked(new Set())}>
                   Select none
                 </button>
+                <input className="cv-input cv-list-filter" data-field="backup-target-filter" value={targetFilter}
+                  aria-label={t('backup.filterTargets')} placeholder={t('backup.filterTargets')}
+                  onChange={(e) => setTargetFilter(e.target.value)} />
+                <button type="button" className="cv-btn cv-btn-small" data-action="backup-select-shown"
+                  title={t('backup.selectShownHint')} disabled={shownTargets.length === 0}
+                  onClick={() => setPicked(new Set(shownTargets.map((x) => x.address)))}>
+                  {t('backup.selectShown')}
+                </button>
               </div>
+              {shownTargets.length === 0 && <p className="cv-help">{t('backup.noneShown')}</p>}
               <table className="cv-table cv-discover-table">
                 <thead>
                   <tr>
@@ -732,7 +751,7 @@ export function BackupPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {targets.map((t) => (
+                  {shownTargets.map((t) => (
                     <tr key={t.address}>
                       <td>
                         <input type="checkbox" checked={picked.has(t.address)} aria-label={`Back up ${t.name}`}
@@ -840,18 +859,8 @@ export function BackupPanel({
               </p>
               {changed > 0 && (
                 <>
-                  <pre className="cv-diff-body">
-                    {diff
-                      .filter((l) => l.kind !== 'same')
-                      .slice(0, diffAll ? undefined : DIFF_SHOWN)
-                      .map((l, i) => (
-                        <span key={i} className={l.kind === 'added' ? 'is-added' : 'is-removed'}>
-                          {l.kind === 'added' ? '+ ' : '- '}
-                          {(l as { value?: string }).value ?? ''}
-                          {'\n'}
-                        </span>
-                      ))}
-                  </pre>
+                  {diff.approximate && <p className="cv-help">{t('backup.compareApproximate')}</p>}
+                  <ConfigDiffView hunks={limitHunks(diff.hunks, diffAll ? Infinity : DIFF_SHOWN).hunks} />
                   {/* What is left out is said. The first two hundred were
                       drawn under "N lines differ" and nothing said that
                       the rest were not there. */}
@@ -944,18 +953,8 @@ export function BackupPanel({
                                 <span className="cv-help"> — {t('backup.compareApproximate')}</span>
                               )}
                             </p>
-                            {p.lines.length > 0 && (
-                              <pre className="cv-diff-body">
-                                {p.lines.map((l, i) => (
-                                  <span key={i} className={l.kind === 'added' ? 'is-added' : 'is-removed'}>
-                                    {l.kind === 'added' ? '+ ' : '- '}
-                                    {l.value}
-                                    {'\n'}
-                                  </span>
-                                ))}
-                                {p.truncated && '… more lines not shown\n'}
-                              </pre>
-                            )}
+                            <ConfigDiffView hunks={p.hunks} />
+                            {p.truncated && <p className="cv-help">{t('backup.compareMore')}</p>}
                           </div>
                         ))}
                     </details>

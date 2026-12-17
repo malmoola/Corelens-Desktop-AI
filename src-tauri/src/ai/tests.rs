@@ -214,6 +214,17 @@ impl Desk {
         text: &str,
         max_tool_calls: usize,
     ) -> Result<(), String> {
+        self.turn_within(p, text, max_tool_calls, None).await
+    }
+
+    /// [`Desk::turn`], with the model's context known to be `context`.
+    async fn turn_within(
+        &self,
+        p: &dyn Provider,
+        text: &str,
+        max_tool_calls: usize,
+        context: Option<chat::ContextLimit>,
+    ) -> Result<(), String> {
         let activity = |_: &Activity| {};
         let hub = &self.hub;
         let emit_change = move |c: &crate::mcp::changes::Change| {
@@ -252,6 +263,7 @@ impl Desk {
                 tool_output_chars: 12_000,
                 library: None,
                 copilot: None,
+                context,
             },
             text,
             &emit,
@@ -292,6 +304,7 @@ impl Desk {
                 tool_output_chars: 12_000,
                 library: Some(library),
                 copilot: None,
+                context: None,
             },
             text,
             &emit,
@@ -368,6 +381,7 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
         Box::new(ollama::Ollama {
             model: "qwen3".into(),
             base: ollama::DEFAULT_BASE.into(),
+            num_ctx: ollama::DEFAULT_NUM_CTX,
         }),
         Box::new(snowflake::Snowflake::new(
             zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()),
@@ -396,7 +410,7 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
 }
 
 /// One of each provider, with fixture keys.
-fn every_provider() -> Vec<Box<dyn Provider>> {
+pub(crate) fn every_provider() -> Vec<Box<dyn Provider>> {
     let key = || zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".to_string());
     vec![
         Box::new(anthropic::Anthropic::new(
@@ -418,6 +432,7 @@ fn every_provider() -> Vec<Box<dyn Provider>> {
         Box::new(ollama::Ollama {
             model: "qwen3".into(),
             base: ollama::DEFAULT_BASE.into(),
+            num_ctx: ollama::DEFAULT_NUM_CTX,
         }),
         Box::new(snowflake::Snowflake::new(
             key(),
@@ -766,6 +781,7 @@ async fn a_turn_on_ollama_reads_a_config_and_sends_back_nothing_secret() {
     let p = ollama::Ollama {
         model: "qwen3".into(),
         base: fake.base.clone(),
+        num_ctx: ollama::DEFAULT_NUM_CTX,
     };
     whole_turn(&p, &fake, &desk).await;
 }
@@ -782,6 +798,7 @@ async fn a_turn_stops_at_its_tool_call_limit() {
     let p = ollama::Ollama {
         model: "qwen3".into(),
         base: fake.base.clone(),
+        num_ctx: ollama::DEFAULT_NUM_CTX,
     };
     desk.turn(&p, "loop", 2).await.unwrap();
     let events = desk.events.lock().unwrap().clone();
@@ -3308,6 +3325,7 @@ async fn turn_in(
             tool_output_chars: 12_000,
             library: None,
             copilot: None,
+            context: None,
         },
         "What is SW1?",
         &|_| {},
@@ -3475,6 +3493,7 @@ async fn no_question_reaches_a_remote_provider_while_either_switch_is_on() {
         &ollama::Ollama {
             model: "qwen3".into(),
             base: here.base.clone(),
+            num_ctx: ollama::DEFAULT_NUM_CTX,
         },
         &quiet,
     )
@@ -3775,6 +3794,7 @@ impl Desk {
                 tool_output_chars: 12_000,
                 library: None,
                 copilot: Some(c),
+                context: None,
             },
             "Explain these lines.",
             &emit,
@@ -5302,6 +5322,7 @@ async fn a_local_model_is_offered_no_change_tool_and_one_called_by_name_is_refus
     let p = ollama::Ollama {
         model: "qwen3".into(),
         base: fake.base.clone(),
+        num_ctx: ollama::DEFAULT_NUM_CTX,
     };
     desk.turn(&p, "label the spare port", 15).await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
@@ -5379,6 +5400,7 @@ async fn turned_on_a_local_model_is_offered_the_change_tools_and_the_choice_is_i
     let p = ollama::Ollama {
         model: "qwen3".into(),
         base: fake.base.clone(),
+        num_ctx: ollama::DEFAULT_NUM_CTX,
     };
     desk.turn(&p, "label the spare port", 15).await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
@@ -5501,6 +5523,302 @@ async fn no_tool_changes_whether_an_ai_may_propose_changes() {
             concat!("ai_setting", "_set"),
         ] {
             assert!(!shipped.contains(never), "{} names {never}", path.display());
+        }
+    }
+}
+
+/// The context length set for Ollama goes with every request as
+/// `options.num_ctx`; without it Ollama runs with its own small default and
+/// cuts the start of the request without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ollama_request_asks_for_the_context_length_set() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "application/x-ndjson",
+        ollama_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    settle(
+        &desk.state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", fake.base.as_str()),
+        ],
+        true,
+    );
+    let s = super::current(&desk.state);
+    assert_eq!(
+        s.context_tokens.get("ollama"),
+        Some(&ollama::DEFAULT_NUM_CTX),
+        "32768 until another is set"
+    );
+    super::set_setting(&desk.state, "aiContext.ollama".into(), Some("65536".into())).unwrap();
+    for bad in ["12", "lots", "99999999"] {
+        assert!(
+            super::set_setting(&desk.state, "aiContext.ollama".into(), Some(bad.into()))
+                .unwrap_err()
+                .contains("whole number of tokens"),
+            "{bad}"
+        );
+    }
+    let s = super::current(&desk.state);
+    let p = super::build(&s, "ollama").unwrap();
+    desk.turn(p.as_ref(), "Is SW1 up?", 15).await.unwrap();
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2);
+    for b in &bodies {
+        let v: Value = serde_json::from_str(b).unwrap();
+        assert_eq!(v["options"]["num_ctx"], 65536);
+    }
+}
+
+/// A local AI server that is LM Studio says what the chosen model was
+/// loaded with; that is the context the chat holds requests to, and Settings
+/// says how to reload it when it is too small.
+#[tokio::test(flavor = "multi_thread")]
+async fn lm_studio_s_loaded_context_is_read_and_too_small_says_how_to_reload() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let list = json!({ "models": [
+        { "type": "llm", "key": "example/model-a", "max_context_length": 131072,
+          "loaded_instances": [{ "id": "example/model-a", "config": { "context_length": 4096 } }] }
+    ] })
+    .to_string();
+    let fake = fake_provider("application/json", vec![list]).await;
+    let base = format!("{}/v1", fake.base);
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiProvider", "local"),
+            ("aiLocalBaseUrl", base.as_str()),
+            ("aiModel.local", "example/model-a"),
+        ],
+        true,
+    );
+    let s = super::current(&state);
+    let (loaded, max) = super::local_context_with(&s, Default::default())
+        .await
+        .unwrap();
+    assert_eq!((loaded, max), (Some(4096), Some(131072)));
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "one list asked for");
+    let limit = super::context_limit(&s, "local", loaded).unwrap();
+    assert_eq!(limit.tokens, 4096);
+    assert!(
+        limit
+            .fix
+            .contains("lms load example/model-a --context-length 32768"),
+        "{}",
+        limit.fix
+    );
+    let check = super::context_check(&s, "local", loaded, max).unwrap();
+    assert!(
+        check.needed > 4096 && check.fix.contains("lms load"),
+        "{check:?}"
+    );
+    // Loaded with enough, nothing to fix.
+    let check = super::context_check(&s, "local", Some(131072), max).unwrap();
+    assert!(check.fix.is_empty(), "{check:?}");
+    // The setting is what holds where the server does not say.
+    assert_eq!(
+        super::context_limit(&s, "local", None).unwrap().tokens,
+        u64::from(ollama::DEFAULT_NUM_CTX)
+    );
+}
+
+/// The context a chat with the whole tool list needs fits in the default,
+/// and not in the few thousand tokens a local server starts with.
+#[test]
+fn the_whole_tool_list_fits_in_the_default_context_and_not_in_a_small_one() {
+    let p = ollama::Ollama {
+        model: "qwen3".into(),
+        base: ollama::DEFAULT_BASE.into(),
+        num_ctx: ollama::DEFAULT_NUM_CTX,
+    };
+    for may_change in [true, false] {
+        let needed = chat::tokens_needed(&p, may_change);
+        assert!(
+            needed > 8_192 && needed < u64::from(ollama::DEFAULT_NUM_CTX),
+            "{needed}"
+        );
+    }
+}
+
+/// A request larger than the model's context is not sent: the chat says
+/// so plainly, where the model would drop part of it without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_larger_than_the_model_s_context_is_not_sent_and_says_so() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "application/x-ndjson",
+        ollama_replies("get_device", json!({ "target": "SW1" })),
+    )
+    .await;
+    let p = ollama::Ollama {
+        model: "qwen3".into(),
+        base: fake.base.clone(),
+        num_ctx: 4096,
+    };
+    let limit = chat::ContextLimit {
+        tokens: 4096,
+        fix: "Raise it.".into(),
+    };
+    let why = desk
+        .turn_within(&p, "Is SW1 up?", 15, Some(limit))
+        .await
+        .unwrap_err();
+    assert!(
+        why.contains("about ")
+            && why.contains("qwen3 has room for 4096 tokens of context")
+            && why.contains("Nothing was sent")
+            && why.ends_with("Raise it."),
+        "{why}"
+    );
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached it");
+    // Room enough: the turn goes ahead.
+    let roomy = chat::ContextLimit {
+        tokens: 1_000_000,
+        fix: String::new(),
+    };
+    desk.turn_within(&p, "Is SW1 up?", 15, Some(roomy))
+        .await
+        .unwrap();
+    assert_eq!(fake.bodies.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn an_ollama_cloud_model_is_known_by_its_name() {
+    for cloud in ["gemma4:cloud", "gpt-oss:120b-cloud", "Example:CLOUD "] {
+        assert!(ollama::is_cloud_model(cloud), "{cloud}");
+    }
+    for here in ["qwen3", "qwen3:8b", "cloudy:7b", "cloud-model:latest", ""] {
+        assert!(!ollama::is_cloud_model(here), "{here}");
+    }
+}
+
+/// Under local only, a model Ollama runs in its own cloud is refused, with
+/// how to turn Ollama's cloud off, and nothing reaches Ollama: not from the
+/// chat, not from a model call outside it, and the model cannot be chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_refuses_an_ollama_cloud_model_and_sends_nothing() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says("ok")]).await;
+    settle(
+        &state,
+        &[
+            ("aiChatEnabled", "1"),
+            ("aiLocalOnly", "1"),
+            ("aiProvider", "ollama"),
+            ("aiOllamaBaseUrl", fake.base.as_str()),
+            ("aiModel.ollama", "gpt-oss:120b-cloud"),
+        ],
+        true,
+    );
+    let s = super::current(&state);
+    assert!(s.local_only && s.agreed, "{s:?}");
+    let why = super::ready(&state, "Is SW1 up?", None).err().unwrap();
+    assert!(
+        why.contains("gpt-oss:120b-cloud runs in Ollama's cloud")
+            && why.contains("disable_ollama_cloud")
+            && why.contains("OLLAMA_NO_CLOUD=1")
+            && why.contains("Nothing was sent"),
+        "{why}"
+    );
+    let got = super::grounded::complete(
+        &state,
+        "p1",
+        "report_summary",
+        &two_facts(),
+        "Summarise.",
+        &[],
+    )
+    .await;
+    assert!(
+        got.err().unwrap().contains("Ollama's cloud"),
+        "a model call outside the chat is refused too"
+    );
+    assert!(
+        super::set_setting(&state, "aiModel.ollama".into(), Some("gemma4:cloud".into()))
+            .unwrap_err()
+            .contains("runs in Ollama's cloud")
+    );
+    assert!(
+        fake.bodies.lock().unwrap().is_empty(),
+        "nothing reached Ollama"
+    );
+    // Not local only: the person's choice stands.
+    crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", None).unwrap();
+    assert!(super::not_local(&super::current(&state), "ollama").is_none());
+}
+
+/// A tag tells the model that two values a device printed are the same.
+/// A value the model wrote itself, or one typed into the question, is no
+/// device's: tagged, it could be compared with the device's tag and a
+/// guess confirmed (a type 7 form is read back to its value first, so a
+/// guess written in clear would match it). Only what a tool returned is
+/// tagged.
+#[test]
+fn a_value_the_model_or_the_question_wrote_gets_no_tag() {
+    let tag = regex::Regex::new(r"<removed-by-corelens>#([0-9a-f]{6})").unwrap();
+    let guess = "router bgp 65000\n neighbor 192.0.2.2 password canary-bgp-key\nsnmp-server community canary-guess-1 RO\n";
+    let device = "router bgp 65000\n neighbor 192.0.2.2 password 7 08224D40080B1C5A100C1C49212E3D\nsnmp-server community canary-guess-1 RO\n";
+    let turn = Turn {
+        system: String::new(),
+        messages: vec![
+            Message::User { text: guess.into() },
+            Message::Assistant {
+                text: guess.into(),
+                calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "run_show_command".into(),
+                    arguments: json!({ "target": "SW1", "command": guess }),
+                }],
+                native: None,
+                provider: "anthropic".into(),
+            },
+            Message::Tools {
+                results: vec![ToolResult {
+                    id: "c1".into(),
+                    name: "run_show_command".into(),
+                    content: device.into(),
+                    is_error: false,
+                }],
+            },
+        ],
+        tools: vec![],
+        max_tokens: 1,
+    };
+    let secrets = redact::Secrets::default().tagged();
+    let sent = outbound(&turn, &secrets);
+    let Message::Tools { results } = &sent.messages[2] else {
+        panic!("{:?}", sent.messages[2])
+    };
+    let device_tags: Vec<String> = tag
+        .captures_iter(&results[0].content)
+        .map(|c| c[1].to_string())
+        .collect();
+    assert_eq!(device_tags.len(), 2, "{}", results[0].content);
+    let written = match (&sent.messages[0], &sent.messages[1]) {
+        (Message::User { text: u }, Message::Assistant { text: a, calls, .. }) => {
+            vec![u.clone(), a.clone(), calls[0].arguments.to_string()]
+        }
+        other => panic!("{other:?}"),
+    };
+    for w in &written {
+        assert!(!w.contains("canary-"), "a value went out: {w}");
+        assert!(w.contains(redact::MARK), "{w}");
+        assert!(!tag.is_match(w), "a written value was tagged: {w}");
+        for t in &device_tags {
+            assert!(!w.contains(t.as_str()), "the device's tag {t} in {w}");
+        }
+    }
+    // The same through each provider's request.
+    for p in every_provider() {
+        let body = outbound_request(p.as_ref(), &turn, &secrets)
+            .body
+            .to_string();
+        for t in &device_tags {
+            assert_eq!(body.matches(t.as_str()).count(), 1, "{}: {t}", p.id());
         }
     }
 }

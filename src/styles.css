@@ -1493,8 +1493,9 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-bundle-leftout ul { margin: 0.30769231rem 0 0; padding-left: 1.2rem; color: var(--text-dim); }
 .cv-bundle .cv-bundle-problem { color: var(--down); }
 
-/* The crash report offered at a start, and the report viewer. */
-.cv-crash-banner {
+/* The crash report offered at a start, and the report viewer; the Mac's
+   local network notice is drawn the same way. */
+.cv-crash-banner, .cv-lan-banner {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.61538462rem 0.92307692rem;
   padding: 0.46153846rem 0.92307692rem;
   background: var(--notice-bg); border-bottom: 1px solid var(--notice-line);
@@ -2451,6 +2452,14 @@ tr[data-picked="yes"] td { background: var(--hover); }
 }
 .cv-diff-body .is-added { color: var(--healthy); }
 .cv-diff-body .is-removed { color: var(--down); }
+/* A diff in hunks: one scroll for all of them, each headed by its sections. */
+.cv-diff-hunks { margin-top: 0.46153846rem; max-height: 23.07692308rem; overflow: auto; }
+.cv-diff-hunks .cv-diff-body { max-height: none; overflow: visible; margin: 0 0 0.30769231rem; }
+.cv-diff-hunk-head { margin: 0.30769231rem 0 0; font-size: var(--text-sm); color: var(--text); }
+.cv-diff-range { color: var(--text-dim); }
+.cv-diff-gap { margin: 0.15384615rem 0; font-size: var(--text-sm); color: var(--text-dim); font-style: italic; }
+.cv-diff-body .is-same { color: var(--text-dim); }
+.cv-diff-no { display: inline-block; min-width: 3ch; margin-right: 1ch; text-align: right; color: var(--text-dim); user-select: none; white-space: pre; }
 /* Two runs compared, per device and per command. */
 .cv-before-after { margin-top: 1.07692308rem; }
 .cv-before-after-pick { display: flex; flex-wrap: wrap; gap: 0.61538462rem 1.23076923rem; align-items: flex-end; }

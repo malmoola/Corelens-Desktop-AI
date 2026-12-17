@@ -541,6 +541,47 @@ pub fn models_from(v: &Value) -> Vec<(String, String)> {
     ids
 }
 
+/// LM Studio's own model list beside the OpenAI-compatible one: `GET
+/// /api/v1/models` at the server's root, whatever path the base names.
+pub fn lmstudio_models_url(base: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(base.trim()).ok()?;
+    url.set_path("/api/v1/models");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
+/// What LM Studio says of `model`: the context it is loaded with, and the
+/// most the model can hold. As documented (checked 2026-12-17): `models[]`
+/// with `key`, `max_context_length` and `loaded_instances[]`, each with its
+/// `id` and `config.context_length`. A model is named by its key or by a
+/// loaded instance's id; the instance named, or else the first one loaded,
+/// gives the context.
+pub fn lmstudio_context(v: &Value, model: &str) -> (Option<u64>, Option<u64>) {
+    let model = model.trim();
+    if model.is_empty() {
+        return (None, None);
+    }
+    let Some(models) = v["models"].as_array() else {
+        return (None, None);
+    };
+    for m in models {
+        let instances = m["loaded_instances"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let named = instances.iter().find(|i| i["id"].as_str() == Some(model));
+        if m["key"].as_str() != Some(model) && named.is_none() {
+            continue;
+        }
+        let loaded = named
+            .or(instances.first())
+            .and_then(|i| i["config"]["context_length"].as_u64());
+        return (loaded, m["max_context_length"].as_u64());
+    }
+    (None, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,5 +770,34 @@ mod tests {
             ),
             ProviderError::ModelNotFound(_)
         ));
+    }
+
+    /// LM Studio's list, as its documentation shows it: one model loaded
+    /// twice, one not loaded.
+    #[test]
+    fn lm_studio_s_loaded_context_is_read_for_the_model_chosen() {
+        let v = json!({ "models": [
+            { "type": "llm", "key": "example/model-a", "max_context_length": 131072,
+              "loaded_instances": [
+                { "id": "example/model-a", "config": { "context_length": 4096 } },
+                { "id": "example/model-a:2", "config": { "context_length": 32768 } }
+              ] },
+            { "type": "llm", "key": "example/model-b", "max_context_length": 32768, "loaded_instances": [] }
+        ] });
+        assert_eq!(
+            lmstudio_context(&v, "example/model-a"),
+            (Some(4096), Some(131072))
+        );
+        assert_eq!(
+            lmstudio_context(&v, "example/model-a:2"),
+            (Some(32768), Some(131072))
+        );
+        assert_eq!(lmstudio_context(&v, "example/model-b"), (None, Some(32768)));
+        assert_eq!(lmstudio_context(&v, "example/model-c"), (None, None));
+        assert_eq!(lmstudio_context(&json!({ "data": [] }), "x"), (None, None));
+        assert_eq!(
+            lmstudio_models_url("http://localhost:1234/v1").as_deref(),
+            Some("http://localhost:1234/api/v1/models")
+        );
     }
 }

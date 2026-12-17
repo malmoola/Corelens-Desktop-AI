@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { ipc, isDesktop, type ForwardStatus, type ForwardTransport } from '../lib/ipc';
 
 const TRANSPORTS: ForwardTransport[] = ['tls', 'tcp', 'udp'];
@@ -23,6 +24,7 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
   const [transport, setTransport] = useState<ForwardTransport>('tls');
   const [caPem, setCaPem] = useState('');
   const [busy, setBusy] = useState(false);
+  const managed = !!useAdminPolicy()?.auditSyslog;
   const [problem, setProblem] = useState<string | null>(null);
 
   const shown = useCallback((s: ForwardStatus, fill: boolean) => {
@@ -119,10 +121,11 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
       {transport !== 'udp' && <p className="cv-help" data-hint="forward-delivery">{t('forward.streamNote')}</p>}
       <div className="cv-row">
         {on ? (
-          <button type="button" className="cv-btn cv-btn-small" data-action="forward-off" disabled={busy} onClick={() => void turn(false)}>{t('forward.turnOff')}</button>
+          <button type="button" className="cv-btn cv-btn-small" data-action="forward-off" disabled={busy || managed} onClick={() => void turn(false)}>{t('forward.turnOff')}</button>
         ) : (
-          <button type="button" className="cv-btn cv-btn-small" data-action="forward-on" disabled={busy || !host.trim() || !isDesktop} onClick={() => void turn(true)}>{t('forward.turnOn')}</button>
+          <button type="button" className="cv-btn cv-btn-small" data-action="forward-on" disabled={busy || !host.trim() || !isDesktop || managed} onClick={() => void turn(true)}>{t('forward.turnOn')}</button>
         )}
+        <ManagedNote policyKey="auditSyslog" />
       </div>
       {status && (
         <div role="status" data-region="forward-status">

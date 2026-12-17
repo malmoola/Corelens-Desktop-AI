@@ -1,0 +1,95 @@
+#! FortiOS, every secret form, with obviously fake values.
+#!secret canaryFakeEncBlobAdmin01==
+#!secret canary-plain-pw-02
+#!secret canaryFakeEncPsk03==
+#!secret canary-passwd-04
+#!secret canary-radius-secret-05
+#!secret canary-manual-key-06
+#!secret canary-fgt-comm-07
+#!secret canaryFakeAuthPwd08==
+#!secret canaryFakePrivPwd09==
+#!secret canary-api-key-10
+#!secret canaryFakeEncLdap11==
+#!secret canary-wifi-psk-12
+#!secret canaryFakeEncOrphan13AAAAAAAA==
+#!kept config system admin
+#!kept edit "admin"
+#!kept set accprofile "super_admin"
+#!kept config system password-policy
+#!kept set status enable
+#!kept set minimum-length 12
+#!kept set name "kept-as-a-name"
+#!kept set comments "the password lives in the vault"
+#!kept set alias "uplink"
+config system admin
+    edit "admin"
+        set accprofile "super_admin"
+        set password ENC canaryFakeEncBlobAdmin01==
+    next
+    edit "ops"
+        set password canary-plain-pw-02
+    next
+end
+config system password-policy
+    set status enable
+    set minimum-length 12
+end
+config vpn ipsec phase1-interface
+    edit "to-hq"
+        set psksecret ENC canaryFakeEncPsk03==
+        set comments "the password lives in the vault"
+    next
+end
+config user local
+    edit "u1"
+        set passwd canary-passwd-04
+    next
+end
+config user radius
+    edit "rad1"
+        set server "192.0.2.60"
+        set secret canary-radius-secret-05
+    next
+end
+config vpn ipsec manualkey
+    edit "mk1"
+        set key canary-manual-key-06
+    next
+end
+config system snmp community
+    edit 1
+        set name "canary-fgt-comm-07"
+    next
+end
+config system snmp user
+    edit "v3"
+        set auth-pwd ENC canaryFakeAuthPwd08==
+        set priv-pwd ENC canaryFakePrivPwd09==
+    next
+end
+config system api-user
+    edit "automation"
+        set api-key canary-api-key-10
+    next
+end
+config user ldap
+    edit "ldap1"
+        set password ENC canaryFakeEncLdap11==
+    next
+end
+config wireless-controller vap
+    edit "lab-ssid"
+        set passphrase canary-wifi-psk-12
+    next
+end
+config firewall address
+    edit "srv-1"
+        set name "kept-as-a-name"
+    next
+end
+config system interface
+    edit "port1"
+        set alias "uplink"
+    next
+end
+diagnose output: stored ENC canaryFakeEncOrphan13AAAAAAAA==

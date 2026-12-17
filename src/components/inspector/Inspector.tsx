@@ -5,6 +5,7 @@ import { useRuntimeSlowly, useStore, type InspectorTab, type TopoNode } from '..
 import { openSsh } from '../sshActions';
 import { deviceContext } from '../../lib/aiChat';
 import { isDesktop } from '../../lib/ipc';
+import { selectionTargets } from '../../lib/backupTargets';
 import { baselineSummary, baselineVerdicts, judgeBaselinesNow, verdictsFor } from '../../lib/baselines';
 import { useKept } from '../../lib/keptState';
 import { InventorySection } from './InventorySection';
@@ -644,6 +645,7 @@ function MultiInspector({ ids }: { ids: string[] }) {
     return nodes.filter((n) => wanted.has(n.id));
   }, [nodes, ids]);
   const sel = useMemo(() => describeSelection(chosen), [chosen]);
+  const toBackUp = useMemo(() => selectionTargets(chosen), [chosen]);
 
   const deviceIds = sel.devices.map((n) => n.id);
   const addTag = () => {
@@ -681,6 +683,14 @@ function MultiInspector({ ids }: { ids: string[] }) {
           {sel.notes.length > 0 && `, ${tr('plural.note', { count: sel.notes.length })}`}
         </span>
       </h2>
+      {isDesktop && toBackUp.length > 0 && (
+        <div className="cv-inspector-actions" role="toolbar" aria-label={tr('inspector.actions')}>
+          <button type="button" className="cv-btn cv-btn-small" data-action="backup-selection" title={tr('backup.theseHint')}
+            onClick={() => useStore.getState().requestBackup(toBackUp)}>
+            {tr('backup.these', { count: toBackUp.length })}
+          </button>
+        </div>
+      )}
 
       {sel.devices.length === 0 ? (
         <p className="cv-field-hint">

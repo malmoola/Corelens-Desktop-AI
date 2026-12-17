@@ -76,6 +76,10 @@ pub struct Edit {
     /// The engineer ticked that these are right as they stand.
     #[serde(default)]
     pub confirmed: bool,
+    /// The second person approving, where an administrator's policy asks
+    /// for one; never part of the request itself.
+    #[serde(default)]
+    pub approver: String,
 }
 
 fn form(ticket: &str, change_type: &str, window: &str) -> Result<(String, String, String), String> {
@@ -271,6 +275,22 @@ pub(crate) fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>>
         })
     })?;
     rows.collect()
+}
+
+/// A child change's decision, as its parent's record shows it.
+fn child_decision(d: &Rec) -> Value {
+    let mut v = json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approved": d.body["approved"], "typed": d.body["typed"], "atMs": d.at_ms });
+    with_second_approver(&mut v, &d.body);
+    v
+}
+
+/// The second approver a decision names, added to what shows it; nothing
+/// at all where none was named, so a record made without an administrator's
+/// policy holds exactly the fields it always did.
+fn with_second_approver(shown: &mut Value, decision: &Value) {
+    if let Some(name) = decision.get("secondApprover").filter(|n| !n.is_null()) {
+        shown["secondApprover"] = name.clone();
+    }
 }
 
 fn of<'a>(recs: &'a [&'a Rec], kind: &'a str) -> impl Iterator<Item = &'a &'a Rec> + 'a {
@@ -480,7 +500,9 @@ pub fn build(
 
     let approver = decision.map(|d| {
         let named: Vec<Value> = d.body["typed"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|s| targets.iter().find(|t| t["seq"] == s).map(|t| t["device"].clone())).collect();
-        json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approvedSeqs": d.body["approved"], "deniedSeqs": d.body["denied"], "nameTypedFor": named, "note": d.body["note"], "atMs": d.at_ms, "clock": "computed", "seq": d.seq })
+        let mut a = json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approvedSeqs": d.body["approved"], "deniedSeqs": d.body["denied"], "nameTypedFor": named, "note": d.body["note"], "atMs": d.at_ms, "clock": "computed", "seq": d.seq });
+        with_second_approver(&mut a, &d.body);
+        a
     });
 
     let children: Vec<Value> = child_ids
@@ -494,7 +516,7 @@ pub fn build(
             json!({
                 "change": cid, "kind": s.map(|s| s.body["kind"].clone()), "parent": s.map(|s| s.body["parent"].clone()), "reason": s.map(|s| s.body["reason"].clone()),
                 "mechanism": s.and_then(|s| s.body["targets"][0]["mechanism"].as_str().map(str::to_string)),
-                "decision": d.map(|d| json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approved": d.body["approved"], "typed": d.body["typed"], "atMs": d.at_ms })),
+                "decision": d.map(|d| child_decision(d)),
                 "startedMs": started.map(|r| r.at_ms),
                 "outcome": ended.map(|r| json!({ "kind": r.kind, "atMs": r.at_ms, "body": r.body })),
                 "exchanges": exchanges(&recs),
@@ -606,7 +628,24 @@ pub fn markdown(r: &Value) -> String {
     if a.is_null() {
         o.push_str("- No decision is recorded.\n\n");
     } else {
-        o.push_str(&format!("- Decided by: {} (OS account {}) at {}\n- Approved devices (numbers): {}\n- Name typed for: {}\n- Note: {}\n\n", text(&a["decidedBy"]), text(&a["osAccount"]), when(a["atMs"].as_i64().unwrap_or(0)), text(&a["approvedSeqs"]), text(&a["nameTypedFor"]), text(&a["note"])));
+        o.push_str(&format!(
+            "- Decided by: {} (OS account {}) at {}\n",
+            text(&a["decidedBy"]),
+            text(&a["osAccount"]),
+            when(a["atMs"].as_i64().unwrap_or(0))
+        ));
+        if !a["secondApprover"].is_null() {
+            o.push_str(&format!(
+                "- Second approver: {}\n",
+                text(&a["secondApprover"])
+            ));
+        }
+        o.push_str(&format!(
+            "- Approved devices (numbers): {}\n- Name typed for: {}\n- Note: {}\n\n",
+            text(&a["approvedSeqs"]),
+            text(&a["nameTypedFor"]),
+            text(&a["note"])
+        ));
     }
     for d in r["devices"].as_array().into_iter().flatten() {
         o.push_str(&format!(
@@ -681,7 +720,13 @@ pub fn markdown(r: &Value) -> String {
     sent(&mut o, &r["exchanges"]);
     o.push_str("```\n\n");
     for c in r["rollbacksAndKeeps"].as_array().into_iter().flatten() {
-        o.push_str(&format!("## {} {}\n\n- Mechanism: {}\n- Decided by: {} (OS account {})\n- Outcome: {}\n\n```text\n", text(&c["kind"]), text(&c["change"]), text(&c["mechanism"]), text(&c["decision"]["decidedBy"]), text(&c["decision"]["osAccount"]), text(&c["outcome"]["body"]["status"])));
+        let second = &c["decision"]["secondApprover"];
+        let second = if second.is_null() {
+            String::new()
+        } else {
+            format!("- Second approver: {}\n", text(second))
+        };
+        o.push_str(&format!("## {} {}\n\n- Mechanism: {}\n- Decided by: {} (OS account {})\n{second}- Outcome: {}\n\n```text\n", text(&c["kind"]), text(&c["change"]), text(&c["mechanism"]), text(&c["decision"]["decidedBy"]), text(&c["decision"]["osAccount"]), text(&c["outcome"]["body"]["status"])));
         sent(&mut o, &c["exchanges"]);
         o.push_str("```\n\n");
     }
@@ -1162,5 +1207,40 @@ mod tests {
         fingerprint(&c, "c-new", "p1", 400 * day);
         store::prune(&c, 400 * day, 30).unwrap();
         assert_eq!(fingerprints(&c), ["c-new"]);
+    }
+
+    fn decision(body: Value) -> Rec {
+        Rec {
+            seq: 7,
+            at_ms: 1_000,
+            kind: "change.decision".into(),
+            actor: "the engineer".into(),
+            body,
+        }
+    }
+
+    // A second approver named with a decision is in the record wherever
+    // the decision is: a child's, and the Markdown; one never named is not
+    // there at all, so a record made without a policy is as it always was.
+    #[test]
+    fn a_second_approver_is_shown_where_named_and_absent_where_not() {
+        let named = decision(
+            json!({ "decidedBy": "operator", "osAccount": "eng", "approved": [0], "typed": [0], "secondApprover": "Bob Example" }),
+        );
+        assert_eq!(child_decision(&named)["secondApprover"], "Bob Example");
+        let unnamed = decision(
+            json!({ "decidedBy": "operator", "osAccount": "eng", "approved": [0], "typed": [0] }),
+        );
+        assert!(child_decision(&unnamed).get("secondApprover").is_none());
+
+        let record = |approver: Value| json!({ "approver": approver, "change": {}, "request": {}, "requester": {}, "devices": [] });
+        let md = markdown(&record(
+            json!({ "decidedBy": "operator", "osAccount": "eng", "secondApprover": "Bob Example", "atMs": 0 }),
+        ));
+        assert!(md.contains("- Second approver: Bob Example\n"), "{md}");
+        let md = markdown(&record(
+            json!({ "decidedBy": "operator", "osAccount": "eng", "atMs": 0 }),
+        ));
+        assert!(!md.contains("Second approver"), "{md}");
     }
 }

@@ -19,6 +19,7 @@ import { TopBar } from './components/TopBar';
 import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
 import { Welcome } from './components/Welcome';
 import { CrashBanner } from './components/CrashBanner';
+import { LocalNetworkBanner } from './components/LocalNetworkBanner';
 import { ipc, isDesktop } from './lib/ipc';
 
 /** The keychain is asked at most once per window. */
@@ -304,6 +305,8 @@ export default function App() {
         {/* Who else has a kept project open, while they do. */}
         <ErrorBoundary what={t('errorBoundary.sharedNotice')}><SharedNotice /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        {/* macOS keeping the live checks off the local network. */}
+        <ErrorBoundary what={t('errorBoundary.localNetwork')}><LocalNetworkBanner /></ErrorBoundary>
         {/* A save refused because another window saved this project. */}
         <ErrorBoundary what={t('errorBoundary.saveConflict')}><SaveConflict /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>

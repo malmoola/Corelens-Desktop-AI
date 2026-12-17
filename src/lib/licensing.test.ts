@@ -127,6 +127,7 @@ describe('what Corelens says its own licence is', () => {
       'docs/INSTALL-WINDOWS.md',
       'docs/INSTALL-MACOS.md',
       'docs/SECURITY-OVERVIEW.md',
+      'docs/ADMIN-POLICY.md',
       'docs/RELEASE-NOTES.md',
       'docs/AI-CHAT.md',
       'docs/DIAGNOSE.md',
