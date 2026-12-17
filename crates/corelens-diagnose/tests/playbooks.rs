@@ -702,3 +702,78 @@ fn a_fortigate_in_conserve_mode_is_critical_and_says_its_thresholds() {
     assert_eq!(p.len(), 1, "{f:#?}");
     assert!(p[0].says.starts_with("wad (pid 198)"), "{}", p[0].says);
 }
+
+/// FortiOS 7.4's HA status, read by Corelens's own reader: a secondary
+/// out of sync is named by its host name and serial, its heartbeat ports
+/// that are down are named, and a cluster left with one member is the
+/// secondary missing, ranked as its own cause.
+#[test]
+fn a_fortigate_on_7_4_finds_ha_out_of_sync_and_the_secondary_missing() {
+    let base = root().join("diagnose/fixtures/fortinet");
+    let broken = std::fs::read_to_string(base.join("broken/ha.txt")).unwrap();
+    let f = fortigate_findings(&[("ha", &broken)]);
+    let unsynced: Vec<_> = f
+        .iter()
+        .filter(|f| f.check == "fw.ha_config_unsynced")
+        .collect();
+    assert_eq!(unsynced.len(), 1, "{f:#?}");
+    assert_eq!(
+        unsynced[0].says,
+        "HA member FW1-B (FGT100FTKFAKE002) of SW1 is out-of-sync."
+    );
+    assert_eq!(unsynced[0].severity, Severity::Critical);
+    let hb: Vec<_> = f
+        .iter()
+        .filter(|f| f.check == "fw.ha_heartbeat_down")
+        .map(|f| f.says.clone())
+        .collect();
+    assert_eq!(hb.len(), 2, "{hb:#?}");
+    assert!(
+        hb.iter().any(|s| s.contains("ha2 of HA member FW1-B")),
+        "{hb:#?}"
+    );
+    let unhealthy = f
+        .iter()
+        .find(|f| f.check == "fw.ha_unhealthy")
+        .unwrap_or_else(|| panic!("{f:#?}"));
+    assert!(
+        unhealthy
+            .says
+            .contains("WARNING: FGT100FTKFAKE001 has hbdev down;"),
+        "{}",
+        unhealthy.says
+    );
+    assert!(!f.iter().any(|f| f.check == "fw.ha_member_missing"));
+
+    let lost = std::fs::read_to_string(base.join("ha-lost/ha.txt")).unwrap();
+    let lib = Library::load().unwrap();
+    let t = templates();
+    let same = |s: &str| s.to_string();
+    let mut d = device(&lib, "fortinet", false);
+    d.outputs
+        .iter_mut()
+        .find(|o| o.command_id == "ha")
+        .unwrap()
+        .text = Some(lost);
+    let devices = [d];
+    let r = diagnose(&lib, &run(&devices, &t, &same));
+    let missing = r
+        .findings
+        .iter()
+        .find(|f| f.check == "fw.ha_member_missing")
+        .unwrap_or_else(|| panic!("{:#?}", r.findings));
+    assert_eq!(
+        missing.says,
+        "SW1 is set for HA (HA A-P) but its cluster has 1 member: the secondary is missing, so nothing takes over if SW1 fails."
+    );
+    assert!(!r
+        .findings
+        .iter()
+        .any(|f| f.check == "fw.ha_config_unsynced"));
+    let top = r
+        .causes
+        .first()
+        .unwrap_or_else(|| panic!("{:#?}", r.causes));
+    assert_eq!(top.id.split('|').next(), Some("fw_ha_member_missing"));
+    assert_eq!(top.title, "SW1's HA peer is missing");
+}

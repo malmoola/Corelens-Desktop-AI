@@ -76,14 +76,15 @@ pub enum Verified {
     Docs,
 }
 
-/// How a command's output becomes rows: `ntc`, `text`, `{ lines: … }` or
-/// `{ blocks: … }`.
+/// How a command's output becomes rows: `ntc`, `text`, `{ lines: … }`,
+/// `{ blocks: … }` or `{ reader: <name> }`, one of Corelens's own readers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Parser {
     Named(Named),
     Lines { lines: LinesSpec },
     Blocks { blocks: BlocksSpec },
+    Reader { reader: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -601,6 +602,11 @@ impl Playbook {
                     Regex::new(start).map_err(|e| at(&format!("{}: {e}", c.id)))?;
                     for p in fields.values() {
                         Regex::new(p).map_err(|e| at(&format!("{}: {e}", c.id)))?;
+                    }
+                }
+                Parser::Reader { reader } => {
+                    if crate::readers::read(reader, "").is_none() {
+                        return Err(at(&format!("{}: no reader `{reader}`", c.id)));
                     }
                 }
                 Parser::Named(_) => {}

@@ -20,6 +20,7 @@ pub mod parse;
 pub mod path;
 pub mod plan;
 pub mod playbook;
+pub mod readers;
 pub mod report;
 pub mod rules;
 pub mod specialists;

@@ -284,6 +284,15 @@ causes:
     confidence: 0.6
     why: "Without free space no backup, snapshot or image can be copied to it — including the snapshot Corelens takes before a change."
     fix: none
+  - id: fw_ha_member_missing
+    anchor: fw.ha_member_missing
+    title: "{device}'s HA peer is missing"
+    confidence: 0.85
+    why: "{device} is configured for HA but is the only member of its cluster: its peer left (FortiOS reports it lost) or never joined. Until it is back, a failure of {device} is an outage, not a failover."
+    explains:
+      - { check: fw.ha_unhealthy, join: { device: device } }
+      - { check: fw.ha_heartbeat_down, join: { device: device } }
+    fix: none
   - id: fw_ha
     anchor: fw.ha_unhealthy
     title: "HA on {device} is not healthy"

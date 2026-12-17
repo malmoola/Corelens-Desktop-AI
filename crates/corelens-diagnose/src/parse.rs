@@ -87,6 +87,9 @@ pub fn rows(
             .ok_or("the parser templates are not available")?
             .parse(platform, command, &output),
         Parser::Named(Named::Text) => Ok(Vec::new()),
+        Parser::Reader { reader } => {
+            crate::readers::read(reader, &output).ok_or_else(|| format!("no reader `{reader}`"))
+        }
         Parser::Named(Named::Json) => output
             .lines()
             .map(str::trim)

@@ -9,7 +9,12 @@ broken folders beside `broken/`, read the same way, and a check may fire
 on any of them. `fortinet/old-drops/` is sessions dropped for memory long
 ago (a large total over a long uptime, reported as since boot, not as a
 problem now); `fortinet/near-red/` is memory above the conserve-mode green
-threshold while conserve mode is off.
+threshold while conserve mode is off; `fortinet/ha-lost/` is an HA unit
+whose secondary has left the cluster. `fortinet/broken/ha.txt` and
+`fortinet/ha-lost/ha.txt` are in FortiOS 7.4's layout (group name and id,
+checksum dumps, a health status over several lines), written from
+Fortinet's "Check HA synchronization status" guide for 7.4;
+`fortinet/healthy/ha.txt` is in the 6.4 to 7.2 layout.
 
 These outputs are reconstructed from the vendors' command references and
 from the shapes of the ntc-templates test captures vendored under
