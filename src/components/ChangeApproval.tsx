@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, decision, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor } from '../lib/changes';
+import { approvable, decision, extrasMissing, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor } from '../lib/changes';
 import { ipc, type Change } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { ChangeRequestFields, ChangeRequestShown, requestTouched, startingRequest } from './ChangeRequest';
@@ -113,15 +113,21 @@ export function ChangeApproval() {
 function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: Change; changes: Record<string, Change>; now: number; byItself: boolean; onClose: () => void; onOpen: (id: string) => void }) {
   const [ticked, setTicked] = useState<Set<number>>(() => initiallyTicked(change, byItself));
   const [typed, setTyped] = useState<Record<number, string>>({});
+  // Secrets typed for the lines that wait for one: held in this dialog
+  // alone, sent with the decision and cleared once it is taken.
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [accepted, setAccepted] = useState<Set<number>>(() => new Set());
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState(() => startingRequest(change));
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const pending = change.status === 'pending';
-  const ok = useMemo(() => approvable(change, ticked, typed), [change, ticked, typed]);
+  const extras = useMemo(() => ({ values, accepted }), [values, accepted]);
+  const ok = useMemo(() => approvable(change, ticked, typed, extras), [change, ticked, typed, extras]);
   const stillToType = missing(change, ticked, typed);
+  const stillOwed = extrasMissing(change, ticked, extras);
   const allTicked = new Set(change.targets.map((t) => t.seq));
-  const allOk = approvable(change, allTicked, typed);
+  const allOk = approvable(change, allTicked, typed, extras);
   const held = change.targets.map((target) => (isHeld(target.status) ? heldProposals(changes, change.id, target.seq) : { rollback: null, keep: null }));
   const stillHeld = held.some((h) => h.rollback || h.keep);
 
@@ -129,9 +135,10 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
     setBusy(true);
     setProblem(null);
     try {
-      const d = decision(approve, typed);
+      const d = decision(approve, typed, change, extras);
       const asked = approve.length > 0 && change.kind === 'change' && (requestTouched(change, edit) || change.request?.ticket || change.request?.changeType || change.request?.window) ? edit : null;
-      await ipc.changeDecide(change.id, d.approve, d.typed, approve.length === 0 ? t('changes.deniedNote') : null, asked);
+      await ipc.changeDecide(change.id, d.approve, d.typed, approve.length === 0 ? t('changes.deniedNote') : null, asked, d.values, d.irreversible);
+      setValues({});
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -226,6 +233,15 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
               busy={busy}
               onTick={(on) => toggle(target.seq, on)}
               onType={(v) => setTyped({ ...typed, [target.seq]: v })}
+              values={values}
+              onValue={(key, v) => setValues({ ...values, [key]: v })}
+              accepted={accepted.has(target.seq)}
+              onAccept={(on) => {
+                const next = new Set(accepted);
+                if (on) next.add(target.seq);
+                else next.delete(target.seq);
+                setAccepted(next);
+              }}
               onPlanRollback={() => void onDevice(target.seq, ipc.changePlanRollback)}
               onReadBack={() => void onDevice(target.seq, ipc.changeReadBack)}
             />
@@ -233,6 +249,11 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
         </div>
         {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
         {pending && stillToType.length > 0 && <p className="cv-help cv-change-type-hint">{t('changes.typeToApprove', { devices: stillToType.join(', ') })}</p>}
+        {pending && stillOwed.length > 0 && (
+          <p className="cv-help cv-change-type-hint" data-hint="change-extras-owed">
+            {t('changes.extrasToApprove', { devices: stillOwed.join(', ') })}
+          </p>
+        )}
         <div className="cv-modal-actions">
           {pending ? (
             <>

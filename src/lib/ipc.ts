@@ -518,6 +518,10 @@ export interface ChangeTarget {
   alsoUndoes?: ChangeDiffLine[];
   /** Mechanisms that already failed for the change this rollback puts back. */
   failedMechanisms?: ChangeRollbackMechanism[];
+  /** The lines (their place in `commands`) whose secret the engineer types in the dialog, where the line shows `<secret-typed-at-approval>`. */
+  secretSlots?: number[];
+  /** How the change would be undone, said before approval where Corelens works it out; absent on other platforms and kinds. */
+  undo?: ChangeUndo | null;
   /** What is read before the push and after it, chosen at proposal; absent on a rollback, a keep, or a record kept before checks were planned. */
   checkPlan?: ChangeCheckPlan | null;
   /** The readings before and after the push, compared fact by fact. */
@@ -569,6 +573,22 @@ export interface ChangeTimerRange {
   needs: string | null;
 }
 /** One platform's safety net, as Rust's table holds it. */
+/** How a change would be undone, worked out before it is pushed. */
+export interface ChangeUndo {
+  /** Whether Corelens can propose the undo itself after the push; where it cannot, approving needs the engineer's tick. */
+  automatic: boolean;
+  how: string;
+  /** The lines that would undo it, secrets masked. */
+  lines: string[];
+}
+
+/** A secret typed in the approval dialog for one line of one device. */
+export interface ChangeSlotValue {
+  seq: number;
+  line: number;
+  value: string;
+}
+
 export interface ChangeSafetyNet {
   platform: string;
   /** What the device keeps before the push. */
@@ -4066,8 +4086,9 @@ export const ipc = {
     if (!isDesktop) return [];
     return invoke<Change[]>('change_list', { limit });
   },
-  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null, request: ChangeRequestEdit | null = null) {
-    return invoke<void>('change_decide', { id, approve, typed, note, request });
+  /** `values` are secrets the engineer typed for the lines that wait for one: sent to Rust alone, never kept here. `irreversible` names the devices whose change Corelens cannot undo, ticked as accepted. */
+  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null, request: ChangeRequestEdit | null = null, values: ChangeSlotValue[] = [], irreversible: number[] = []) {
+    return invoke<void>('change_decide', { id, approve, typed, note, request, values, irreversible });
   },
   /** The change as the record a change board accepts, made from the ledger: JSON or a PDF. Reads only. */
   async changeRecordExport(id: string, format: 'json' | 'pdf'): Promise<Uint8Array> {

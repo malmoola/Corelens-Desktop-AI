@@ -211,17 +211,18 @@ async fn an_asa_change_whose_order_could_not_be_put_back_is_not_proposed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_asa_pre_shared_key_change_is_checked_masked_and_never_typed_back() {
     let lab = lab_as(FakeKind::Asa).await;
+    // The new key is typed by the engineer in the dialog.
     let new_psk = "fixture-new-psk-0005";
     let (_, c) = lab
-        .propose_and(
+        .propose_typing(
             on_fw(
                 &[
                     "tunnel-group 198.51.100.7 ipsec-attributes",
-                    &format!(" ikev1 pre-shared-key {new_psk}"),
+                    &format!(" ikev1 pre-shared-key {}", secret_lines::SLOT),
                 ],
                 "rotate the VPN key",
             ),
-            all,
+            &[(0, 1, new_psk)],
         )
         .await;
     let t = &c.targets[0];
@@ -266,17 +267,18 @@ async fn an_asa_pre_shared_key_change_is_checked_masked_and_never_typed_back() {
 async fn a_refused_line_after_an_asa_key_types_nothing_back_and_says_restore_it_by_hand() {
     let lab = lab_as(FakeKind::Asa).await;
     lab.dev.refuse("logging host");
+    let slot = format!(" ikev1 pre-shared-key {}", secret_lines::SLOT);
     let (_, c) = lab
-        .propose_and(
+        .propose_typing(
             on_fw(
                 &[
                     "tunnel-group 198.51.100.7 ipsec-attributes",
-                    " ikev1 pre-shared-key fixture-new-psk-0006",
+                    &slot,
                     "logging host inside 192.0.2.99",
                 ],
                 "rotate the key and log",
             ),
-            all,
+            &[(0, 1, "fixture-new-psk-0006")],
         )
         .await;
     let t = &c.targets[0];

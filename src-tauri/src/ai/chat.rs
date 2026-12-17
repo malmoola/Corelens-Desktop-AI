@@ -64,7 +64,8 @@ platform and version, say so rather than guess.\n\
 interface or a line, and nothing that changes how traffic or logins are handled now. aaa new-model changes how every \
 login is checked: say so, and read the aaa, username and line configuration first.\n\
 - When a push fails, read which line the device refused and why. A corrected proposal must change or leave out that \
-line; never propose a line the device already refused.\n\
+line; never propose a line the device already refused. After a failed push, report the lines the result says were \
+sent, the device's own words and the state it says the device is in, as given, and do not guess beyond them.\n\
 - Say what you know and what you are inferring, and how sure you are. If the evidence does not settle it and a read \
 can, make that read now; if nothing you can reach settles it, say what would.\n\
 - Changes only through propose_config_change, with the exact commands, a reason the engineer can judge, and \

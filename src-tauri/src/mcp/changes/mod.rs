@@ -57,6 +57,7 @@ pub mod api;
 pub mod checks;
 pub mod decide;
 pub mod diff;
+pub mod forti_undo;
 pub mod impact_source;
 #[cfg(test)]
 mod live;
@@ -72,6 +73,7 @@ pub mod rollback;
 pub mod run;
 pub mod safety;
 pub mod save;
+pub mod secret_lines;
 #[cfg(test)]
 mod sim_tests;
 pub mod store;
@@ -92,7 +94,7 @@ use tokio::sync::{oneshot, Notify};
 #[cfg(test)]
 pub(crate) use self::decide::decide_as_operator;
 pub use self::model::{
-    Change, ChangeStatus, Check, Decision, Kind, Target, TargetStatus, TimerFound,
+    Change, ChangeStatus, Check, Decision, Kind, SlotValue, Target, TargetStatus, TimerFound, Undo,
 };
 pub use self::propose::{fresh_id, propose, propose_as};
 pub use self::save::{propose_save, propose_save_as};
@@ -569,6 +571,8 @@ fn shown(c: &Change) -> Value {
                 "mechanism": t.mechanism,
                 "alsoUndoes": diff::render(&t.also_undoes),
                 "blastRadius": t.blast_radius,
+                "undo": t.undo,
+                "secretSlots": t.secret_slots,
                 "configBeforeSha256": record::read_sha256(&t.snapshot),
             })
         })
@@ -747,6 +751,7 @@ pub fn change_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<
 /// set or confirmed. They are checked for their form and kept with the
 /// decision; nothing about the approval, the names typed or the devices
 /// depends on them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_with_request(
     state: &AppState,
     hub: &ChangeHub,
@@ -755,6 +760,7 @@ pub(crate) fn decide_with_request(
     typed: &[String],
     note: Option<String>,
     request: Option<record::Edit>,
+    extras: decide::Extras,
 ) -> CmdResult<()> {
     if let Some(r) = &request {
         r.check()?;
@@ -780,6 +786,7 @@ pub(crate) fn decide_with_request(
         return Err("That proposal is no longer waiting for a decision.".into());
     }
     check_confirmations(&change, &approve, typed)?;
+    check_extras(&change, &approve, &extras)?;
     let named: Vec<u32> = approve
         .iter()
         .enumerate()
@@ -800,6 +807,8 @@ pub(crate) fn decide_with_request(
         Decision::Approve {
             seqs: approve,
             typed: named,
+            values: extras.values,
+            accepted: extras.accepted,
         },
     );
     if decided.is_err() {

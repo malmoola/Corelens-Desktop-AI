@@ -339,6 +339,14 @@ pub fn propose_api(
 ) -> Result<ApiChange, String> {
     crate::licence::permit(state, crate::licence::Action::Proposal)?;
     check(&proposal)?;
+    // A mark the gate left, sent back, would set the secret to the mark.
+    if proposal
+        .steps
+        .iter()
+        .any(|s| super::secret_lines::holds_mark(&serde_json::to_string(s).unwrap_or_default()))
+    {
+        return Err(format!("A step holds {}, the mark Corelens leaves where it took a password, key or community string out of what it shows; sent, it would set that secret to the mark itself. Leave that field out of the body, or have the engineer set it by hand.", redact::MARK));
+    }
     let secrets = crate::mcp::vault_secrets(state);
     if proposal
         .expect

@@ -182,6 +182,8 @@ pub(super) async fn propose_save_inner(
             blast_radius: None,
             typed: Vec::new(),
             trial: None,
+            secret_slots: Vec::new(),
+            undo: None,
         }],
         parent: None,
         request: record::Request::default(),
@@ -210,7 +212,7 @@ pub(super) async fn propose_save_inner(
             note_decision_logged(host, &change, &[], &[], &secrets);
             return Ok(summary(&change));
         }
-        Decision::Approve { seqs, typed } => {
+        Decision::Approve { seqs, typed, .. } => {
             if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
                 refuse_unrecorded(host, &mut change, &seqs, &e);
                 change.targets[0].status = TargetStatus::SaveFailed;

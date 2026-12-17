@@ -385,6 +385,9 @@ fn reverse_lines(
     expected_raw: Option<&str>,
     expected: &str,
 ) -> Option<Vec<String>> {
+    if t.platform == Platform::FortiOs {
+        return fortios_reverse(t, before, expected_raw, expected).ok();
+    }
     if !t.platform.reverses_lines() {
         return None;
     }
@@ -408,6 +411,36 @@ fn reverse_lines(
             l.contains(redact::MARK) || (dialect == diff::Dialect::Asa && diff::masked(l))
         }))
     .then_some(lines)
+}
+
+/// The counter-change that takes a FortiOS change back
+/// ([`forti_undo::reverse`]), from the blocks read before it and the ones
+/// the rollback undoes from: the texts read this run where both are held,
+/// else the record's copies, which cannot give back a secret. Why there is
+/// none, in words, otherwise.
+fn fortios_reverse(
+    t: &Target,
+    before: Option<&str>,
+    expected_raw: Option<&str>,
+    expected: &str,
+) -> Result<Vec<String>, String> {
+    let lines = match (before, expected_raw) {
+        (Some(b), Some(e)) => forti_undo::reverse(b, e, &t.commands)?,
+        _ if usable(expected) && usable(&t.snapshot) => {
+            forti_undo::reverse(&t.snapshot, expected, &t.commands)?
+        }
+        _ => return Err("the configuration read before the change, or the one read after it, is not held any more".into()),
+    };
+    if lines.is_empty() {
+        return Err(
+            "the blocks it touched read now as they did before it, so there is nothing to type"
+                .into(),
+        );
+    }
+    if lines.iter().any(|l| secret_lines::holds_mark(l)) {
+        return Err("a setting it changed is a secret, and the configuration read before the change is no longer held in memory (Corelens was closed since); the record keeps it only with its secrets taken out, and the mark is never typed".into());
+    }
+    Ok(lines)
 }
 
 /// Why an ASA change has no reverse lines, in words: an access list whose
@@ -544,6 +577,7 @@ fn lines_of(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> Vec<Stri
 fn plan_words(m: Mechanism, t: &Target) -> String {
     let only = "Only this way: if it fails, nothing else is tried, and a rollback is proposed again for your approval.";
     match (m, t.platform) {
+        (Mechanism::ReverseLines, Platform::FortiOs) => format!("A counter-change: the lines listed are typed in a configuration transaction of their own and committed, only while the blocks the change touched still read as they did after it; if they have moved since, nothing is typed and a rollback is proposed again from what they hold then. If the device refuses a line, the transaction is aborted and nothing is committed. No reboot and no revision restore. {only}"),
         (Mechanism::ReverseLines, _) => format!("The lines listed are typed in configuration mode, and only while the device holds what they were worked out from; if it has moved since, nothing is typed and a rollback is proposed again from what it holds then. {only}"),
         (_, Platform::PanOs) => format!("A commit lock and the configuration lock are taken, so that nobody else commits or types into the candidate meanwhile, and whose changes are pending in the candidate is read: loading the file replaces the whole candidate, so nothing is loaded while any administrator, this login included, has pending changes. The file saved before the change is loaded, `{}` is read, and the candidate is committed for this login only (<login> is the login Corelens uses) if that shows nothing beyond the diff here; otherwise this login's candidate is reverted, nothing is committed, and a new proposal says what else would be undone. If the loaded file cannot be reverted, both locks are kept, so that nobody commits it, and the record says how to clear it. {only}", platform::PANOS_DIFF),
         (Mechanism::AbortSession, _) => {
@@ -628,9 +662,13 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         .find(|m| available(*m, t, &reverse));
     let Some(m) = chosen else {
         if t.platform == Platform::FortiOs {
+            let why = fortios_reverse(t, before_raw.as_deref(), expected_raw.as_deref(), &expected)
+                .err()
+                .unwrap_or_else(|| "its counter-change failed already".into());
             return Err(format!(
-                "No rollback of {} can be proposed: FortiOS keeps nothing Corelens restores once a transaction is committed. Its revision restore reboots the unit to a whole saved configuration, an outage of the firewall that would also undo anything else changed since, so Corelens never proposes it. Take the change out by hand, or propose a change of its own that sets it back.",
-                t.device
+                "No rollback of {} can be proposed: the counter-change that sets back what it changed could not be worked out ({}). FortiOS keeps nothing else Corelens restores once a transaction is committed: its revision restore reboots the unit to a whole saved configuration, an outage of the firewall that would also undo anything else changed since, so Corelens never proposes it. Take the change out by hand.",
+                t.device,
+                gate_line(&why, &secrets)
             ));
         }
         let tried = if ask.not.is_empty() {
@@ -784,6 +822,8 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         blast_radius: None,
         typed: Vec::new(),
         trial: None,
+        secret_slots: Vec::new(),
+        undo: None,
     };
     let change = Change {
         id,
@@ -943,6 +983,8 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         blast_radius: None,
         typed: Vec::new(),
         trial: None,
+        secret_slots: Vec::new(),
+        undo: None,
     };
     let change = Change {
         id: new_id(),
@@ -1121,7 +1163,7 @@ pub(crate) async fn settle(host: &Host<'_>, id: &str) -> CmdResult<Change> {
             withdrawn(host, &mut c, &why);
             return Ok(c);
         }
-        Decision::Approve { seqs, typed } => {
+        Decision::Approve { seqs, typed, .. } => {
             if let Err(e) = note_decision(host, &c, &seqs, &typed, &secrets) {
                 refuse_unrecorded(host, &mut c, &seqs, &e);
                 return Ok(c);
@@ -1365,7 +1407,7 @@ async fn roll_back(
                             "the reverse lines worked out now are not the ones approved".into(),
                         )
                     } else {
-                        match platform::type_lines(&mut cli, &lines).await {
+                        match platform::type_lines_on(&mut cli, platform, &lines).await {
                             Ok(ex) => {
                                 cli.transcript = ex;
                                 Step::Ran
@@ -2047,9 +2089,12 @@ fn beyond(
                 .commands
                 .iter()
                 .filter_map(|l| {
-                    l.split(redact::MARK)
-                        .next()
-                        .filter(|_| l.contains(redact::MARK))
+                    // A secret the record does not keep: one the gate took
+                    // out, or one the engineer typed at approval.
+                    [redact::MARK, secret_lines::SLOT]
+                        .into_iter()
+                        .find(|m| l.contains(m))
+                        .and_then(|m| l.split(m).next())
                         .map(|head| head.trim().trim_start_matches("no ").to_string())
                 })
                 .collect();
@@ -2403,6 +2448,8 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         blast_radius: None,
         typed: Vec::new(),
         trial: None,
+        secret_slots: Vec::new(),
+        undo: None,
     };
     Change {
         id: id.into(),
@@ -2829,6 +2876,7 @@ pub(super) fn as_it_was(
     // as typed, and says nothing in `touches_secret`.
     let hides = t.snapshot == redact::WITHHELD
         || t.touches_secret
+        || !t.secret_slots.is_empty()
         || t.commands.iter().any(|c| c.contains(redact::MARK))
         || gate_lines(&t.commands, secrets) != t.commands;
     match held {
