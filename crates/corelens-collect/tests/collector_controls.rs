@@ -1,7 +1,11 @@
 //! What a person sets for a collection run, held to it with a scripted
 //! engine and no network: logins one at a time behind a push factor, a
-//! device's time budget, retries of a port that did not answer, and never
-//! two sessions on one device or through one jump host at once.
+//! device's time budget, retries of a port that did not answer and of a
+//! login or command that timed out, how many devices at once, the gaps
+//! between logins to one device and through one jump host, the pause
+//! between commands, and never two sessions on one device or through one
+//! jump host at once. The engine is a fake under paused time, so every
+//! wait is measured on tokio's clock, exactly.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -61,6 +65,10 @@ impl Gauge {
     }
 }
 
+/// A login as the engine saw it begin: the device, the first hop on the
+/// way, the time.
+type Login = (String, Option<String>, tokio::time::Instant);
+
 /// An engine that takes its time: every open and every command waits, and
 /// the gauges, shared by every engine of a run, count how many are under
 /// way at once.
@@ -70,9 +78,24 @@ struct Slow {
     run_ms: u64,
     /// The status every open answers.
     open_status: &'static str,
+    /// Statuses the first opens answer, in turn, before `open_status`.
+    open_script: Arc<Mutex<VecDeque<&'static str>>>,
+    /// Commands that time out, and how many more times each does.
+    timeouts: Arc<Mutex<HashMap<String, u32>>>,
+    /// A command that times out leaves the session open (`session_kept`).
+    kept_on_timeout: bool,
+    /// Only the sessions of this host answer slowly; every other's
+    /// commands take a millisecond.
+    slow_only: Option<&'static str>,
     opens: Gauge,
     runs: Gauge,
+    /// Sessions open now, from an open answered `ok` to its close.
+    sessions: Gauge,
     calls: Arc<Mutex<Vec<String>>>,
+    /// When each login began: the device, the first hop on the way, the time.
+    logins: Arc<Mutex<Vec<Login>>>,
+    /// When each command reached the engine.
+    commands: Arc<Mutex<Vec<(String, tokio::time::Instant)>>>,
 }
 
 impl Slow {
@@ -81,10 +104,37 @@ impl Slow {
             open_ms,
             run_ms,
             open_status: "ok",
+            open_script: Arc::default(),
+            timeouts: Arc::default(),
+            kept_on_timeout: false,
+            slow_only: None,
             opens: Gauge::default(),
             runs: Gauge::default(),
+            sessions: Gauge::default(),
             calls: Arc::default(),
+            logins: Arc::default(),
+            commands: Arc::default(),
         }
+    }
+    /// The first opens answer `statuses`, in turn.
+    fn opening(self, statuses: &[&'static str]) -> Slow {
+        self.open_script.lock().unwrap().extend(statuses);
+        self
+    }
+    /// `cmd` times out the next `times` times it is sent.
+    fn timing_out(self, cmd: &str, times: u32) -> Slow {
+        self.timeouts.lock().unwrap().insert(cmd.into(), times);
+        self
+    }
+    /// The start of each login to `host`, in order.
+    fn logins_to(&self, host: &str) -> Vec<tokio::time::Instant> {
+        self.logins
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(h, _, _)| h == host)
+            .map(|(_, _, t)| *t)
+            .collect()
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -110,19 +160,33 @@ impl CollectorSession for Slow {
         _auth_ms: u64,
         _known: Option<&str>,
         transport: &str,
-        _via: &[ViaHop],
+        via: &[ViaHop],
     ) -> Result<Reply, SessionError> {
         self.calls
             .lock()
             .unwrap()
             .push(format!("open {transport} {host}"));
+        self.logins.lock().unwrap().push((
+            host.to_string(),
+            via.first().map(|v| v.host.clone()),
+            tokio::time::Instant::now(),
+        ));
         self.opens.up();
         tokio::time::sleep(Duration::from_millis(self.open_ms)).await;
         self.opens.down();
+        let status = self
+            .open_script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(self.open_status);
+        if status == "ok" {
+            self.sessions.up();
+        }
         Ok(Reply {
-            status: self.open_status.into(),
+            status: status.into(),
             session: Some(session.into()),
-            error: (self.open_status != "ok").then(|| format!("fixture {}", self.open_status)),
+            error: (status != "ok").then(|| format!("fixture {status}")),
             extra: [("prompt".to_string(), json!("FIXTURE#"))].into(),
             ..Default::default()
         })
@@ -137,9 +201,37 @@ impl CollectorSession for Slow {
     ) -> Result<Reply, SessionError> {
         let cmd = cmd.as_str().to_string();
         self.calls.lock().unwrap().push(format!("run {cmd}"));
+        self.commands
+            .lock()
+            .unwrap()
+            .push((cmd.clone(), tokio::time::Instant::now()));
         self.runs.up();
-        tokio::time::sleep(Duration::from_millis(self.run_ms)).await;
+        let slow = self.slow_only.is_none_or(|h| session.ends_with(h));
+        tokio::time::sleep(Duration::from_millis(if slow { self.run_ms } else { 1 })).await;
         self.runs.down();
+        let times_out = {
+            let mut timeouts = self.timeouts.lock().unwrap();
+            match timeouts.get_mut(&cmd) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if times_out {
+            if !self.kept_on_timeout {
+                self.sessions.down();
+            }
+            return Ok(Reply {
+                status: "timeout".into(),
+                session: Some(session.into()),
+                cmd: Some(cmd),
+                error: Some("fixture timeout".into()),
+                extra: [("session_kept".to_string(), json!(self.kept_on_timeout))].into(),
+                ..Default::default()
+            });
+        }
         let raw = if cmd == "show version" {
             "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E7"
         } else {
@@ -167,6 +259,12 @@ impl CollectorSession for Slow {
     }
     async fn close(&mut self, session: &str) -> Result<Reply, SessionError> {
         self.calls.lock().unwrap().push("close".into());
+        // A session a timeout took is already gone; a gauge never goes
+        // below nothing. The tests run on one thread, so nothing moves
+        // between the look and the step down.
+        if self.sessions.now.load(Ordering::SeqCst) > 0 {
+            self.sessions.down();
+        }
         Ok(Reply {
             status: "ok".into(),
             session: Some(session.into()),
@@ -732,4 +830,406 @@ async fn never_two_sessions_on_one_device_or_through_one_jump_host() {
             "192.0.2.33"
         ]
     );
+}
+
+/// One device collected with `options` on `engine`, light commands only,
+/// with what it heard.
+async fn one(engine: &Slow, t: Target, options: RunOptions) -> corelens_collect::DeviceRun {
+    let mut slot = engine.clone();
+    collect_device(
+        &mut slot,
+        &catalogs(),
+        &t,
+        &auth(),
+        &RunOptions {
+            light_only: true,
+            ..options
+        },
+        &corelens_collect::run::Quiet,
+    )
+    .await
+}
+
+/// A login that times out twice and then answers is read with two
+/// retries, 2 s and then 4 s after the timeouts, and failed with one; with
+/// none, as before, the login is sent once.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_login_that_timed_out_twice_is_read_with_two_retries_and_failed_with_one() {
+    let started = tokio::time::Instant::now();
+    let engine = Slow::new(10, 1).opening(&["timeout", "timeout"]);
+    let run = one(
+        &engine,
+        target("192.0.2.51"),
+        RunOptions {
+            session_retries: 2,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(engine.count("open "), 3, "{:?}", engine.calls());
+    assert!(!run.results.is_empty());
+    let logins = engine.logins_to("192.0.2.51");
+    assert_eq!(logins[1] - logins[0], Duration::from_millis(2010));
+    assert_eq!(logins[2] - logins[1], Duration::from_millis(4010));
+    assert!(started.elapsed() >= Duration::from_secs(6));
+    assert!(
+        run.log.iter().any(|l| l
+            .starts_with("the login timed out (fixture timeout); trying again in 2 s, try 2 of 3")),
+        "{:?}",
+        run.log
+    );
+
+    let engine = Slow::new(10, 1).opening(&["timeout", "timeout"]);
+    let run = one(
+        &engine,
+        target("192.0.2.52"),
+        RunOptions {
+            session_retries: 1,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("timeout"), "{:?}", run.log);
+    assert_eq!(engine.count("open "), 2);
+    assert!(run
+        .log
+        .iter()
+        .any(|l| l == "the login timed out on each of 2 tries"));
+
+    let engine = Slow::new(10, 1).opening(&["timeout"]);
+    let run = one(&engine, target("192.0.2.53"), RunOptions::default()).await;
+    assert_eq!(run.failure.as_deref(), Some("timeout"));
+    assert_eq!(engine.count("open "), 1, "no retries, one login");
+}
+
+/// A login the device refused is never sent again with the same login,
+/// however many retries the run allows; nor is a login behind a push
+/// factor, where each try would ask for another approval.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_refused_login_is_not_sent_again_and_a_pushed_one_is_sent_once() {
+    let engine = Slow::new(10, 1).opening(&["auth"]);
+    let run = one(
+        &engine,
+        target("192.0.2.54"),
+        RunOptions {
+            session_retries: 3,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("auth"), "{:?}", run.log);
+    assert_eq!(engine.count("open "), 1, "{:?}", engine.calls());
+
+    let engine = Slow::new(10, 1).opening(&["timeout"]);
+    let run = one(
+        &engine,
+        target("192.0.2.55"),
+        RunOptions {
+            session_retries: 3,
+            login_gate: Some(Arc::new(tokio::sync::Mutex::new(()))),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("timeout"));
+    assert_eq!(engine.count("open "), 1, "{:?}", engine.calls());
+    assert!(
+        run.log.iter().any(|l| l.contains("behind a push factor")),
+        "{:?}",
+        run.log
+    );
+}
+
+/// A command that times out twice is asked a third time with two
+/// retries and read, and given up on with one, whether the engine kept
+/// the session through the timeout or the timeout took it (and the
+/// session is opened again for each try). The commands after it are asked
+/// either way, and a step is kept once, with its last answer.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_command_that_timed_out_twice_is_read_with_two_retries_and_failed_with_one() {
+    for kept in [true, false] {
+        for (retries, read) in [(2u32, true), (1, false), (0, false)] {
+            let mut engine = Slow::new(10, 1).timing_out("show inventory", 2);
+            engine.kept_on_timeout = kept;
+            let run = one(
+                &engine,
+                target("192.0.2.61"),
+                RunOptions {
+                    session_retries: retries,
+                    ..Default::default()
+                },
+            )
+            .await;
+            let said = format!("kept {kept}, retries {retries}: {:?}", run.log);
+            let inventory: Vec<&str> = run
+                .results
+                .iter()
+                .filter(|r| r.step.cmd == "show inventory")
+                .map(|r| r.outcome.status.as_str())
+                .collect();
+            let asked = engine.count("run show inventory");
+            if read {
+                assert_eq!(inventory, ["ok"], "{said}");
+                assert_eq!(asked, 3, "{said}");
+            } else {
+                assert_eq!(inventory, ["timeout"], "{said}");
+                assert_eq!(asked as u32, retries + 1, "{said}");
+            }
+            // The commands after it were still asked and answered.
+            assert!(
+                run.results
+                    .iter()
+                    .any(|r| r.step.cmd == "show ip interface brief" && r.outcome.status == "ok"),
+                "{said}"
+            );
+            assert_eq!(run.failure, None, "{said}");
+            // Each try after a timeout waited its turn: 2 s, then 4 s.
+            let at: Vec<tokio::time::Instant> = engine
+                .commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(c, _)| c == "show inventory")
+                .map(|(_, t)| *t)
+                .collect();
+            for (n, pair) in at.windows(2).enumerate() {
+                assert!(
+                    pair[1] - pair[0] >= Duration::from_secs(2 * (n as u64 + 1)),
+                    "{said}"
+                );
+            }
+            // A session a timeout took is opened again for each try.
+            let opens = engine.count("open ");
+            let expected = if kept {
+                1
+            } else {
+                1 + retries.min(2) as usize + usize::from(!read)
+            };
+            assert_eq!(opens, expected, "{said} {:?}", engine.calls());
+        }
+    }
+}
+
+/// A slow device is given up on when its time is spent, and the run goes
+/// on to the next device, which is read in full.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_slow_device_is_given_up_on_and_the_run_goes_on() {
+    let catalogs = catalogs();
+    let mut engine = Slow::new(10, 400);
+    engine.slow_only = Some("192.0.2.71");
+    let mut queue = Queue(
+        ["192.0.2.71", "192.0.2.72"]
+            .into_iter()
+            .map(target)
+            .collect(),
+    );
+    let runs: Mutex<Vec<corelens_collect::DeviceRun>> = Mutex::default();
+    let started = tokio::time::Instant::now();
+    drive(&mut queue, vec![engine.clone()], |t, mut slot| {
+        let (catalogs, runs) = (&catalogs, &runs);
+        async move {
+            let run = collect_device(
+                &mut slot,
+                catalogs,
+                &t,
+                &auth(),
+                &RunOptions {
+                    device_budget: Some(Duration::from_secs(2)),
+                    ..Default::default()
+                },
+                &corelens_collect::run::Quiet,
+            )
+            .await;
+            runs.lock().unwrap().push(run);
+            (slot, ())
+        }
+    })
+    .await;
+    let runs = runs.into_inner().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].host, "192.0.2.71");
+    assert_eq!(
+        runs[0].failure.as_deref(),
+        Some("budget"),
+        "{:?}",
+        runs[0].log
+    );
+    assert_eq!(runs[1].failure, None, "{:?}", runs[1].log);
+    assert!(runs[1].results.len() > runs[0].results.len());
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the run took {:?}",
+        started.elapsed()
+    );
+}
+
+/// However many devices are waiting, no more sessions are open at once
+/// than the run's At once, counted in the engine itself.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn at_once_is_never_exceeded() {
+    let catalogs = catalogs();
+    for at_once in [1usize, 3] {
+        let engine = Slow::new(20, 15);
+        let mut queue = Queue(
+            (1..=8)
+                .map(|n| Target {
+                    // No hint: each device's identification is a session too.
+                    os_hint: None,
+                    ..target(&format!("192.0.2.{}", 80 + n))
+                })
+                .collect(),
+        );
+        drive(&mut queue, vec![engine.clone(); at_once], |t, mut slot| {
+            let catalogs = &catalogs;
+            async move {
+                let run = collect_device(
+                    &mut slot,
+                    catalogs,
+                    &t,
+                    &auth(),
+                    &RunOptions {
+                        light_only: true,
+                        ..Default::default()
+                    },
+                    &corelens_collect::run::Quiet,
+                )
+                .await;
+                assert_eq!(run.failure, None, "{}: {:?}", t.host, run.log);
+                (slot, ())
+            }
+        })
+        .await;
+        assert_eq!(engine.sessions.most(), at_once, "at once {at_once}");
+        assert_eq!(
+            engine.count("open "),
+            16,
+            "every device twice: {:?}",
+            engine.calls()
+        );
+    }
+}
+
+/// Logins to one device keep the login gap (its identification, then its
+/// session), sessions begun through one jump host keep the jump gap
+/// however many devices start together, and the commands of a device keep
+/// the pause between them. Both engines are driven through the same
+/// collector, so each keeps the same pace.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn logins_and_commands_keep_the_run_s_pace() {
+    let catalogs = catalogs();
+    // One device, found out and then logged in to: two logins.
+    let engine = Slow::new(10, 1);
+    let run = one(
+        &engine,
+        Target {
+            os_hint: None,
+            ..target("192.0.2.91")
+        },
+        RunOptions {
+            pace: corelens_collect::pace::Pace::new(
+                Duration::from_secs(3),
+                Duration::ZERO,
+                Duration::ZERO,
+            ),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let logins = engine.logins_to("192.0.2.91");
+    assert_eq!(logins.len(), 2);
+    assert_eq!(logins[1] - logins[0], Duration::from_secs(3));
+    // Without the gap the second login follows the first at once.
+    let engine = Slow::new(10, 1);
+    one(
+        &engine,
+        Target {
+            os_hint: None,
+            ..target("192.0.2.92")
+        },
+        RunOptions::default(),
+    )
+    .await;
+    let logins = engine.logins_to("192.0.2.92");
+    assert!(logins[1] - logins[0] < Duration::from_secs(1));
+
+    // Five devices behind one jump server, all started together.
+    let jump = ViaHop::jump_server("192.0.2.250", 22, Some("SHA256:fixture".into()), auth());
+    let pace = corelens_collect::pace::Pace::new(
+        Duration::ZERO,
+        Duration::from_millis(1500),
+        Duration::ZERO,
+    );
+    let engine = Slow::new(10, 5);
+    let mut queue = Queue(
+        (1..=5)
+            .map(|n| Target {
+                via: vec![jump.clone()],
+                ..target(&format!("192.0.2.{}", 100 + n))
+            })
+            .collect(),
+    );
+    drive(&mut queue, vec![engine.clone(); 5], |t, mut slot| {
+        let (catalogs, pace) = (&catalogs, &pace);
+        async move {
+            let run = collect_device(
+                &mut slot,
+                catalogs,
+                &t,
+                &auth(),
+                &RunOptions {
+                    light_only: true,
+                    pace: pace.clone(),
+                    ..Default::default()
+                },
+                &corelens_collect::run::Quiet,
+            )
+            .await;
+            assert_eq!(run.failure, None, "{}: {:?}", t.host, run.log);
+            (slot, ())
+        }
+    })
+    .await;
+    let mut through: Vec<tokio::time::Instant> = engine
+        .logins
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, via, _)| via.as_deref() == Some("192.0.2.250"))
+        .map(|(_, _, t)| *t)
+        .collect();
+    through.sort();
+    assert_eq!(through.len(), 5);
+    for pair in through.windows(2) {
+        assert_eq!(pair[1] - pair[0], Duration::from_millis(1500));
+    }
+
+    // Half a second between one device's commands.
+    let engine = Slow::new(10, 1);
+    let run = one(
+        &engine,
+        target("192.0.2.95"),
+        RunOptions {
+            pace: corelens_collect::pace::Pace::new(
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::from_millis(500),
+            ),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let at: Vec<tokio::time::Instant> = engine
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, t)| *t)
+        .collect();
+    assert!(at.len() > 3);
+    for pair in at.windows(2) {
+        assert_eq!(pair[1] - pair[0], Duration::from_millis(500));
+    }
 }

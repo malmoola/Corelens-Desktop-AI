@@ -16,6 +16,7 @@ pub mod engine;
 pub mod fingerprint;
 pub mod follow;
 pub mod live;
+pub mod pace;
 pub mod pool;
 mod pyjson;
 pub mod readers;

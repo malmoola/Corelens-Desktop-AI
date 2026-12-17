@@ -2431,7 +2431,7 @@ pub fn all_settings(
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 34] = [
+pub const PROJECT_KEYS: [&str; 35] = [
     // The engineer's word about each connected device, by MAC.
     "connectedDeviceNotes",
     // Shadow mode — both parsers on every collection in this project.
@@ -2474,6 +2474,8 @@ pub const PROJECT_KEYS: [&str; 34] = [
     "scanHopThrough",
     "scanSecondFactor",
     "scanForbidOlderSsh",
+    // How hard one estate's runs may push its devices.
+    "scanPace",
     "addressPreference",
     // The SFTP server devices send their configuration to under a backup
     // over SNMP. A customer's server, so it stays with the customer's

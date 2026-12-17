@@ -43,6 +43,10 @@
   "atOnce": 8,
   "perHostTimeoutSecs": 300,
   "retries": 1,
+  "sessionRetries": 2,
+  "loginGapSecs": 5,
+  "jumpGapSecs": 2,
+  "commandPauseMs": 250,
   "jumpServer": {
     "host": "192.0.2.5",
     "port": 2222,

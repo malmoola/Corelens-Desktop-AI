@@ -153,6 +153,23 @@ pub struct CollectionInput {
     /// dialled before its first login (at most 3); absent, none.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// How many more times a login that timed out, or a command that timed
+    /// out, is tried before the device is failed (at most 3); absent, none.
+    /// A refused login is never sent again with the same credential.
+    #[serde(default)]
+    pub session_retries: Option<u32>,
+    /// The least time between two logins to one device, in seconds (at
+    /// most 60); absent, none.
+    #[serde(default)]
+    pub login_gap_secs: Option<u64>,
+    /// The least time between two sessions begun through one jump host,
+    /// in seconds (at most 60); absent, none.
+    #[serde(default)]
+    pub jump_gap_secs: Option<u64>,
+    /// The pause between a device's commands, in milliseconds (at most
+    /// 5000); absent, none unless the device's catalog asks for one.
+    #[serde(default)]
+    pub command_pause_ms: Option<u64>,
     /// A jump server the devices (or those it names) are reached through,
     /// by an SSH tunnel it opens: for an estate that allows device logins
     /// only from it. Its login is a saved one of its own.
@@ -1004,6 +1021,17 @@ fn snmp_withheld(host: &str, origin: Origin, identified: bool) -> Option<String>
     }
 }
 
+/// The gaps and pause a run keeps, as the form asked, each held to its
+/// most: a minute between logins, five seconds between commands.
+fn run_pace(input: &CollectionInput) -> corelens_collect::pace::Pace {
+    use std::time::Duration;
+    corelens_collect::pace::Pace::new(
+        Duration::from_secs(input.login_gap_secs.unwrap_or(0).min(60)),
+        Duration::from_secs(input.jump_gap_secs.unwrap_or(0).min(60)),
+        Duration::from_millis(input.command_pause_ms.unwrap_or(0).min(5_000)),
+    )
+}
+
 /// How many more times a device's silent login port is dialled: what the
 /// run asked for, for a target the person named, a sweep's answer and a
 /// device an earlier run collected; none for a neighbour that was only
@@ -1329,6 +1357,42 @@ mod snmp_fallback_tests {
         assert_eq!(retries_for(3, Origin::Named, false), 3);
         assert_eq!(retries_for(3, Origin::Swept, false), 3);
         assert_eq!(retries_for(0, Origin::Named, false), 0);
+    }
+
+    /// The form's gaps and pause become the run's, each held to its most,
+    /// and a form that sends none keeps no pace at all.
+    #[test]
+    fn the_run_s_pace_is_the_form_s_held_to_its_limits() {
+        use std::time::Duration;
+        let input: CollectionInput = serde_json::from_value(serde_json::json!({
+            "projectId": "p",
+            "targets": "192.0.2.1",
+            "port": 22,
+            "planOnly": false,
+            "lightOnly": false,
+            "keepDiagnostic": false,
+            "loginGapSecs": 5,
+            "jumpGapSecs": 600,
+            "commandPauseMs": 250,
+        }))
+        .unwrap();
+        let pace = run_pace(&input);
+        assert_eq!(pace.login_gap, Duration::from_secs(5));
+        assert_eq!(pace.jump_gap, Duration::from_secs(60));
+        assert_eq!(pace.command_pause, Duration::from_millis(250));
+        let none: CollectionInput = serde_json::from_value(serde_json::json!({
+            "projectId": "p",
+            "targets": "192.0.2.1",
+            "port": 22,
+            "planOnly": false,
+            "lightOnly": false,
+            "keepDiagnostic": false,
+        }))
+        .unwrap();
+        let pace = run_pace(&none);
+        assert!(
+            pace.login_gap.is_zero() && pace.jump_gap.is_zero() && pace.command_pause.is_zero()
+        );
     }
 
     /// The OS hint and the role override are the named targets': an
@@ -2425,6 +2489,11 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "secondFactor": plan.options.login_gate.is_some(),
         "deviceBudgetSecs": plan.options.device_budget.map(|b| b.as_secs()),
         "retries": plan.options.retries,
+        // Logins and commands that timed out tried again, and the gaps kept.
+        "sessionRetries": plan.options.session_retries,
+        "loginGapSecs": plan.options.pace.login_gap.as_secs(),
+        "jumpGapSecs": plan.options.pace.jump_gap.as_secs(),
+        "commandPauseMs": plan.options.pace.command_pause.as_millis() as u64,
         // The jump server devices were reached through, by address only.
         "jumpServer": plan.jump.as_ref().map(|j| format!("{}:{}", j.host, j.port)),
     });
@@ -3468,6 +3537,8 @@ pub async fn start_collection(
             .map(|s| std::time::Duration::from_secs(s.clamp(30, 1_800))),
         retries: input.retries.unwrap_or(0).min(3),
         dial: corelens_collect::run::dial_tcp(),
+        session_retries: input.session_retries.unwrap_or(0).min(3),
+        pace: run_pace(&input),
         keeps_capture: diagnostic.is_some(),
     };
     // Parsed before anything starts, so a subnet too large to sweep
