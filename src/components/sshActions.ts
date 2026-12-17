@@ -215,7 +215,8 @@ export async function openConsole(wanted = '', from?: { nodeId: string; data: De
     const baud = store.settings.terminal.consoleBaud;
     const port = shortPort(choice.open);
     store.setStatusMessage(t('console.opening', { port, baud }));
-    const id = await ipc.consoleOpen(choice.open, baud, from?.nodeId);
+    const { keepaliveSeconds, keepAwake } = store.settings.terminal;
+    const id = await ipc.consoleOpen(choice.open, baud, from?.nodeId, { keepaliveSeconds, keepAwake });
     const label = from ? t('console.tabDevice', { name: sshLabel(from.data) }) : t('console.tab', { port });
     useStore.getState().openSshTab({
       id, address: port, label, status: 'open', console: { port: choice.open, baud },

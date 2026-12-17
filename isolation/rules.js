@@ -246,7 +246,7 @@
     set_project_archived: ["id", "archived"],
     set_setting: ["key", "value", "projectId"],
     console_break: ["id"],
-    console_open: ["port", "baud", "dataBits", "parity", "stopBits", "flow", "deviceId"],
+    console_open: ["port", "baud", "dataBits", "parity", "stopBits", "flow", "deviceId", "keepaliveSeconds", "keepAwake"],
     console_ports: [],
     ssh_close: ["id"],
     ssh_close_all: [],

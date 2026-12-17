@@ -885,6 +885,10 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
         // Rust session engine. The switch in force, with Settings', is
         // `session_engine_switch`.
         "sessionEngines": corelens_collect::engine::Switch::from_env().is_on(),
+        // The operating system, by Rust's name for it: the page says things
+        // only one platform needs saying, such as the Mac's local network
+        // permission.
+        "os": std::env::consts::OS,
     }))
 }
 

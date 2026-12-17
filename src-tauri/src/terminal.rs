@@ -699,7 +699,10 @@ pub fn console_ports() -> CmdResult<ConsolePorts> {
 /// The session is one of the terminal's own: it is typed into with
 /// `ssh_send`, logged with `ssh_log_start`, closed with `ssh_close`, and
 /// speaks on the same event. No login is involved and nothing is sent to
-/// the device by opening it.
+/// the device by opening it. `keepalive_seconds` and `keep_awake` are the
+/// terminal's: on each tick a bare prompt nobody is typing at gets a space
+/// and a backspace, so the device's idle timeout does not log the console
+/// out; `ssh_keepalive` changes them on an open console as on a shell.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn console_open(
@@ -712,6 +715,8 @@ pub async fn console_open(
     stop_bits: Option<u8>,
     flow: Option<corelens_discover::console::FlowControl>,
     device_id: Option<String>,
+    keepalive_seconds: Option<u64>,
+    keep_awake: Option<bool>,
 ) -> CmdResult<String> {
     use corelens_discover::console::{Console, Settings};
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
@@ -750,13 +755,23 @@ pub async fn console_open(
     let registry = Arc::clone(&state.sessions);
     let tail = Arc::new(Mutex::new(Tail::new()));
     let tail_fed = Arc::clone(&tail);
+    let mut every = keepalive_seconds
+        .filter(|s| *s > 0)
+        .map(Duration::from_secs);
+    // A serial line has no connection to keep up, so the tick is only the
+    // nudge, and with the nudge off it sends nothing at all.
+    let mut awake = corelens_discover::awake::KeepAwake::new(keep_awake.unwrap_or(true));
     tauri::async_runtime::spawn(async move {
         let mut log: Option<(PathBuf, std::fs::File)> = None;
         let mut shaper = SessionLog::new();
+        // As on a shell: never a zero period, and no tick at once.
+        let mut ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
+        ticker.tick().await;
         let reason = loop {
             tokio::select! {
                 chunk = console.read() => match chunk {
                     Some(Ok(bytes)) => {
+                        awake.saw(&bytes);
                         if let Ok(mut t) = tail_fed.lock() {
                             t.feed(&bytes, now_ms());
                         }
@@ -784,9 +799,22 @@ pub async fn console_open(
                     Some(Err(e)) => break e.to_string(),
                     None => break "The port was closed.".to_string(),
                 },
+                _ = ticker.tick(), if every.is_some() => {
+                    match console.stay_awake(&mut awake) {
+                        Err(e) => break e.to_string(),
+                        Ok(true) => {
+                            let _ = emitter.emit("corelens://ssh", SessionEvent::Alive {
+                                id: session_id.clone(),
+                                at: now_ms(),
+                            });
+                        }
+                        Ok(false) => {}
+                    }
+                }
                 instruction = instructions.recv() => match instruction {
                     None | Some(Instruction::Close) => break "Closed.".to_string(),
                     Some(Instruction::Send(bytes)) => {
+                        awake.typed();
                         if let Err(e) = console.send(&bytes) {
                             break e.to_string();
                         }
@@ -796,9 +824,16 @@ pub async fn console_open(
                             break e.to_string();
                         }
                     }
-                    // A serial line has no window size to be told and no
-                    // connection to keep alive.
-                    Some(Instruction::Resize(..) | Instruction::Keepalive(..)) => {}
+                    // A serial line has no window size to be told.
+                    Some(Instruction::Resize(..)) => {}
+                    Some(Instruction::Keepalive(next, keep)) => {
+                        if let Some(keep) = keep {
+                            awake.set_enabled(keep);
+                        }
+                        every = next.filter(|d| !d.is_zero());
+                        ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
+                        ticker.tick().await;
+                    }
                     Some(Instruction::LogTo(path)) => {
                         match open_session_log(&path) {
                             Ok(file) => {

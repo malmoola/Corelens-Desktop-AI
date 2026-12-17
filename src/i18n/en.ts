@@ -360,6 +360,7 @@ export const en = {
   'errorBoundary.window': 'The window',
   'errorBoundary.startScreen': 'The start screen',
   'errorBoundary.crashBanner': 'The crash report banner',
+  'errorBoundary.localNetwork': 'The local network notice',
   'errorBoundary.sharedNotice': 'The shared project notice',
   'errorBoundary.saveConflict': 'The save question',
   'errorBoundary.copyQuestion': 'The question about two copies',
@@ -2655,6 +2656,7 @@ export const en = {
   'ssh.keepaliveOff': 'off',
   'ssh.keepaliveEvery': 'every {seconds}s',
   'ssh.keepaliveHint': 'How often this session tells the connection it is still here, so a firewall or NAT in between does not drop it. 0 turns it off.',
+  'console.keepaliveHint': 'How often a console session checks whether to keep the command line awake. 0 turns it off.',
   'ssh.keepAwake': 'Keep the command line awake',
   'ssh.keepAwakeHint': 'On each keepalive, a space and a backspace are sent when the line is a bare prompt, so the device’s own idle timeout (exec-timeout) does not log the session out. Nothing is sent while you are typing, at a --More-- or at a question, and never a newline.',
   'ssh.aliveAt': 'Last confirmed {time}',
@@ -4558,6 +4560,9 @@ export const en = {
   'bundle.failed': 'The bundle could not be made: {why}',
 
   // The crash report offered at the next start, and the problem report.
+  'localNetwork.banner': 'macOS may be blocking Corelens from your local network. Turn on Corelens Desktop AI in System Settings > Privacy & Security > Local Network, then quit and reopen Corelens.',
+  'localNetwork.dismiss': 'Dismiss',
+  'localNetwork.dismissLabel': 'Dismiss the local network notice',
   'crash.banner.title': 'Corelens closed unexpectedly',
   'crash.banner.body': 'A crash report was written on this computer at {when}. It has not been sent anywhere.',
   'crash.banner.more': { one: 'It is the newest of {count} reports written since you last looked; the others are in a problem report.', other: 'It is the newest of {count} reports written since you last looked; the others are in a problem report.' },
