@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
 
 import { applyEvent, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
 import type { AiChatRow } from './ipc';
+import { readText } from './sourceText.fixture';
 
 const row = (message: AiChatRow['message'], id = 1): AiChatRow => ({ id, atMs: 0, provider: 'anthropic', model: 'claude-opus-5-5', usage: { inputTokens: 0, outputTokens: 0 }, message });
 
@@ -33,7 +33,7 @@ describe('the chat panel', () => {
     expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'notice', 'assistant']);
     expect(items[2]).toEqual({ kind: 'notice', text: 'carried on', tone: 'info' });
     // The same mark Rust's chat writes.
-    expect(readFileSync(new URL('../../src-tauri/src/ai/chat.rs', import.meta.url), 'utf8')).toContain(`pub const CARRY_ON: &str = "${CARRY_ON}";`);
+    expect(readText(new URL('../../src-tauri/src/ai/chat.rs', import.meta.url))).toContain(`pub const CARRY_ON: &str = "${CARRY_ON}";`);
   });
 
   it('shows the marks of an answer again when the conversation is opened again', () => {
