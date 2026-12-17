@@ -15,7 +15,7 @@ import {
   serializeGroups,
   type CollectionGroup,
 } from '../lib/collectionGroups';
-import { diagramTargets, type DrawnDevice } from '../lib/backupTargets';
+import { diagramTargets, matchesTarget, type DrawnDevice } from '../lib/backupTargets';
 import { PAGING_CHOICES, isPagingMode, parseCommandList, type PagingMode } from '../lib/showCommands';
 import {
   newCommandSet,
@@ -205,6 +205,11 @@ export function BackupPanel({
   // The ticked devices that are in the list: what a press will back up,
   // which is what the button counts.
   const chosenCount = useMemo(() => targets.filter((t) => picked.has(t.address)).length, [targets, picked]);
+  // The list narrowed as a filter is typed over it. A device ticked and
+  // then filtered out stays ticked; "Select what is shown" makes the ticks
+  // exactly what the filter shows.
+  const [targetFilter, setTargetFilter] = useState('');
+  const shownTargets = useMemo(() => targets.filter((t) => matchesTarget(t, targetFilter)), [targets, targetFilter]);
 
   // The devices the last run failed on, as the list has them now: what
   // "Back up the N that failed" backs up. One the list no longer has (a
@@ -723,7 +728,16 @@ export function BackupPanel({
                 <button type="button" className="cv-btn cv-btn-small" onClick={() => setPicked(new Set())}>
                   Select none
                 </button>
+                <input className="cv-input cv-list-filter" data-field="backup-target-filter" value={targetFilter}
+                  aria-label={t('backup.filterTargets')} placeholder={t('backup.filterTargets')}
+                  onChange={(e) => setTargetFilter(e.target.value)} />
+                <button type="button" className="cv-btn cv-btn-small" data-action="backup-select-shown"
+                  title={t('backup.selectShownHint')} disabled={shownTargets.length === 0}
+                  onClick={() => setPicked(new Set(shownTargets.map((x) => x.address)))}>
+                  {t('backup.selectShown')}
+                </button>
               </div>
+              {shownTargets.length === 0 && <p className="cv-help">{t('backup.noneShown')}</p>}
               <table className="cv-table cv-discover-table">
                 <thead>
                   <tr>
@@ -732,7 +746,7 @@ export function BackupPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {targets.map((t) => (
+                  {shownTargets.map((t) => (
                     <tr key={t.address}>
                       <td>
                         <input type="checkbox" checked={picked.has(t.address)} aria-label={`Back up ${t.name}`}

@@ -67,3 +67,37 @@ export function diagramTargets(devices: DrawnDevice[], sets: CommandSet[], proje
   }
   return [...byAddress.values()];
 }
+
+/**
+ * The devices of a selection on the diagram, as the Backups tab is handed
+ * them: each device with an address, once by its address. Notes, shapes and
+ * a device with no address have nothing to back up and are left out.
+ */
+export function selectionTargets(
+  nodes: { type?: string; data: unknown }[],
+): { address: string; name: string }[] {
+  const out: { address: string; name: string }[] = [];
+  for (const n of nodes) {
+    if (n.type !== 'device') continue;
+    const d = n.data as DrawnDevice;
+    const address = (d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '').trim();
+    if (!address || out.some((x) => x.address === address)) continue;
+    out.push({ address, name: d.label ?? 'device' });
+  }
+  return out;
+}
+
+/**
+ * Whether a device to back up is one a filter typed over the list shows.
+ * Every word must be found, each anywhere in the device's name, address,
+ * role, tags or site, without regard to case; an empty filter shows all.
+ */
+export function matchesTarget(
+  target: Pick<DiagramTarget, 'name' | 'address' | 'role' | 'tags' | 'site'>,
+  query: string,
+): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = [target.name, target.address, target.role ?? '', target.site, ...target.tags].join('\n').toLowerCase();
+  return words.every((w) => text.includes(w));
+}

@@ -1812,6 +1812,12 @@ export const en = {
   'backup.snmpNoServer': 'Name the SFTP server under Settings first.',
   'backup.retryFailed': { one: 'Back up the device that failed', other: 'Back up the {count} that failed' },
   'backup.retryFailedHint': 'Backs up only the devices that failed, again, with the login and the choices now on this form.',
+  'backup.filterTargets': 'Filter by name, address, role, tag or site',
+  'backup.selectShown': 'Select what is shown',
+  'backup.selectShownHint': 'Ticks the devices the filter shows, and only those',
+  'backup.noneShown': 'No device matches the filter.',
+  'backup.these': { one: 'Back up this device', other: 'Back up these {count}' },
+  'backup.theseHint': 'The Backups tab, with the selected devices that have an address ticked',
   'backup.needFolder': 'Choose where this project\'s configurations are written first. They are written there and nowhere else.',
   // Folders on the project screen.
   'folders.new': 'New folder',
