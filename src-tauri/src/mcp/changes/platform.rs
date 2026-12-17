@@ -1489,33 +1489,7 @@ pub async fn push(
                 cli.must("exit").await?;
                 Ok(())
             }
-            Platform::FortiOs => {
-                cli.must("execute config-transaction start").await?;
-                for (n, line) in commands.iter().enumerate() {
-                    if let Err(e) = cli.must(line.trim()).await {
-                        // `execute` is taken only outside every `config`
-                        // block: the blocks still open are left first.
-                        for _ in 0..fortios_open_blocks(&commands[..n]) {
-                            let _ = cli.run("end").await;
-                        }
-                        let _ = cli.run("execute config-transaction abort").await;
-                        return Err(e);
-                    }
-                }
-                for _ in 0..fortios_open_blocks(commands) {
-                    if let Err(e) = cli.must("end").await {
-                        let _ = cli.run("execute config-transaction abort").await;
-                        return Err(e);
-                    }
-                }
-                // A commit refused leaves the transaction open, with this
-                // session's lines in it: it is aborted, not left to expire.
-                if let Err(e) = cli.must("execute config-transaction commit").await {
-                    let _ = cli.run("execute config-transaction abort").await;
-                    return Err(e);
-                }
-                Ok(())
-            }
+            Platform::FortiOs => fortios_transaction(cli, commands).await,
             Platform::PanOs => {
                 cli.must(&admin.lock(id)).await.map_err(|e| format!("{LOCK_NOT_TAKEN}: {e}"))?;
                 if let Err(e) = cli.must("configure").await {
@@ -1582,6 +1556,37 @@ pub async fn push(
         Ok(()) => Ok(transcript),
         Err(why) => Err(Failed { transcript, why }),
     }
+}
+
+/// FortiOS lines typed in a configuration transaction of this session's
+/// own and committed; a line or a commit refused aborts it, so nothing of
+/// it is committed.
+async fn fortios_transaction(cli: &mut Cli<'_, '_>, commands: &[String]) -> Result<(), String> {
+    cli.must("execute config-transaction start").await?;
+    for (n, line) in commands.iter().enumerate() {
+        if let Err(e) = cli.must(line.trim()).await {
+            // `execute` is taken only outside every `config` block: the
+            // blocks still open are left first.
+            for _ in 0..fortios_open_blocks(&commands[..n]) {
+                let _ = cli.run("end").await;
+            }
+            let _ = cli.run("execute config-transaction abort").await;
+            return Err(e);
+        }
+    }
+    for _ in 0..fortios_open_blocks(commands) {
+        if let Err(e) = cli.must("end").await {
+            let _ = cli.run("execute config-transaction abort").await;
+            return Err(e);
+        }
+    }
+    // A commit refused leaves the transaction open, with this session's
+    // lines in it: it is aborted, not left to expire.
+    if let Err(e) = cli.must("execute config-transaction commit").await {
+        let _ = cli.run("execute config-transaction abort").await;
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// How many FortiOS `config` blocks `lines` leave open: each is closed by
@@ -1934,6 +1939,24 @@ pub async fn confirm(
 /// The Junos commit that confirms change `id`'s `commit confirmed`.
 pub fn confirm_command(id: &str) -> String {
     format!("commit comment \"{}\"", confirm_comment(id))
+}
+
+/// [`type_lines`] as `platform` takes reverse lines: on FortiOS in a
+/// configuration transaction of their own, committed only once every line
+/// is taken and aborted otherwise.
+pub async fn type_lines_on(
+    cli: &mut Cli<'_, '_>,
+    platform: Platform,
+    lines: &[String],
+) -> Result<Vec<Exchange>, Failed> {
+    if platform != Platform::FortiOs {
+        return type_lines(cli, lines).await;
+    }
+    let typed = fortios_transaction(cli, lines).await;
+    let transcript = cli.take();
+    typed
+        .map(|_| transcript.clone())
+        .map_err(|why| Failed { transcript, why })
 }
 
 /// Types `lines` in configuration mode, and nothing else: the reverse of

@@ -1655,6 +1655,14 @@ impl FakeDevice {
         fortios::set_save_mode(&mut self.shared.lock().unwrap(), mode, timeout);
     }
 
+    /// FortiOS: `lines`, whole blocks as `show` prints them, were set up
+    /// long ago: in the running configuration and saved.
+    pub fn fortios_load(&self, lines: &[&str]) {
+        let mut s = self.shared.lock().unwrap();
+        s.running.extend(lines.iter().map(|l| l.to_string()));
+        s.startup = s.running.clone();
+    }
+
     /// PAN-OS: `owner`, another administrator in a session of their own,
     /// types `lines` into the candidate and leaves them pending.
     pub fn pending_elsewhere(&self, owner: &str, lines: &[&str]) {

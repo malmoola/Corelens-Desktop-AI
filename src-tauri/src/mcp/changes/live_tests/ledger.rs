@@ -444,30 +444,73 @@ async fn no_secret_in_a_command_or_a_reply_reaches_a_ledger_body_or_an_export() 
         "Port      Name   Status\nGi1/0/24  {pass}  connected\n snmp-server community fixture-canary-community RO\n-----BEGIN RSA PRIVATE KEY-----\nMIIEfixtureCANARYkeyblockAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END RSA PRIVATE KEY-----\nsk-ant-fixtureCANARYanthropic01\n"
     );
     lab.dev.answer("show interfaces status", &reply);
+    // A secret of a line is typed by the engineer in the dialog; the
+    // proposal names only where it goes.
+    let slot = secret_lines::SLOT;
     let args = json!({
         "target": "SW1",
         "commands": [
-            "username canary secret 9 $9$fixtureCANARYhash",
-            "username canary2 password 0 fixture-canary-password",
-            "snmp-server community fixture-canary-community RO",
-            "tacacs-server key fixture-canary-tacacs",
-            "crypto isakmp key fixture-canary-psk address 192.0.2.99",
+            format!("username canary secret 9 {slot}"),
+            format!("username canary2 password 0 {slot}"),
+            format!("snmp-server community {slot} RO"),
+            format!("tacacs-server key {slot}"),
+            format!("crypto isakmp key {slot} address 192.0.2.99"),
             "interface Gi1/0/24",
-            format!(" description {pass}"),
-            " description sk-ant-fixtureCANARYanthropic01",
-            " description sk-proj-fixtureCANARYopenaiKEY0001",
+            " description LAB-PORT",
         ],
         "reason": "rotate the lab's secrets",
         "verify_commands": ["show interfaces status"],
     });
-    let (_, c) = lab.propose_and(args, all).await;
-    assert!(c.targets[0].touches_secret);
-    // The lines went to the device as typed.
+    let typed_in_dialog = [
+        (0, 0, "$9$fixtureCANARYhash"),
+        (0, 1, "fixture-canary-password"),
+        (0, 2, "fixture-canary-community"),
+        (0, 3, "fixture-canary-tacacs"),
+        (0, 4, "fixture-canary-psk"),
+    ];
+    let (outcome, c) = lab.propose_typing(args, &typed_in_dialog).await;
+    assert_eq!(c.targets[0].secret_slots, [0, 1, 2, 3, 4]);
+    // The lines went to the device with the values typed.
     let asked = lab.dev.asked().join("\n");
     assert!(
-        asked.contains("fixture-canary-psk") && asked.contains(pass),
+        asked.contains("crypto isakmp key fixture-canary-psk address 192.0.2.99")
+            && asked.contains("snmp-server community fixture-canary-community RO"),
         "{asked}"
     );
+    // What goes back to the assistant holds none of them, nor does the
+    // application's log.
+    let log = crate::applog::recent_lines().join("\n");
+    for (_, _, value) in typed_in_dialog {
+        let value = value.trim_start_matches("$9$");
+        assert!(
+            !outcome.text.contains(value),
+            "{value} went to the assistant: {}",
+            outcome.text
+        );
+        assert!(!log.contains(value), "{value} reached the log");
+        for k in kept(&lab, &c.id) {
+            assert!(!k.contains(value), "{value} was kept: {k}");
+        }
+    }
+    // A value in a line the proposal gives is refused, the vault's own and
+    // a provider's key alike, and the refusal quotes neither.
+    for line in [
+        format!(" description {pass}"),
+        " description sk-ant-fixtureCANARYanthropic01".to_string(),
+    ] {
+        let out = lab
+            .call(
+                "propose_config_change",
+                json!({ "target": "SW1", "commands": ["interface Gi1/0/24", line], "reason": "label" }),
+            )
+            .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(
+            !out.text.contains(pass) && !out.text.contains("fixtureCANARY"),
+            "{}",
+            out.text
+        );
+    }
     let bodies: Vec<String> = {
         let conn = lab.state.db.lock().unwrap();
         let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
@@ -570,40 +613,39 @@ async fn a_private_key_typed_as_change_lines_is_kept_nowhere() {
         "reason": "load the lab's key",
         "verify_commands": ["show interfaces status"],
     });
-    let (_, c) = lab.propose_and(args, all).await;
-    let t = &c.targets[0];
-    assert!(t.touches_secret, "{:?}", t.commands);
-    assert_eq!(t.commands.len(), 6, "{:?}", t.commands);
-    assert_eq!(
-        (t.commands[0].as_str(), t.commands[5].as_str()),
-        ("crypto key import rsa LAB-KEY pem terminal", "quit"),
-        "{:?}",
-        t.commands
-    );
+    // A key given with a proposal was not read from the device, which
+    // never shows one: it is refused, and kept nowhere.
+    let out = lab.call("propose_config_change", args).await;
     assert!(
-        t.commands[1..5].iter().all(|l| l.contains(redact::MARK)),
-        "{:?}",
-        t.commands
+        out.is_error && out.text.contains("may be made up"),
+        "{}",
+        out.text
     );
-    // The lines went to the device as typed.
+    assert!(!out.text.contains("fixtureCANARYkeybody"), "{}", out.text);
     assert!(
-        lab.dev
+        !lab.dev
             .asked()
             .iter()
-            .any(|a| a.contains("fixtureCANARYkeybody")),
+            .any(|a| a.contains("fixtureCANARYkeybody") || a.starts_with("crypto key")),
         "{:?}",
         lab.dev.asked()
     );
     assert!(
-        sent(&of_change(&lab, &c.id), "push")
-            .iter()
-            .any(|b| b["command"] == redact::MARK),
-        "each line of the key is a record, as the mark"
+        store::list(&lab.state.db.lock().unwrap(), Some("p1"), 10)
+            .unwrap()
+            .is_empty(),
+        "nothing waits for a decision"
     );
-    for k in kept(&lab, &c.id) {
+    let bodies: Vec<String> = {
+        let conn = lab.state.db.lock().unwrap();
+        let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
+        let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    for b in bodies {
         assert!(
-            !k.contains("fixtureCANARYkeybody"),
-            "a line of the key was kept: {k}"
+            !b.contains("fixtureCANARYkeybody"),
+            "a line of the key was kept: {b}"
         );
     }
     verifies(&lab);

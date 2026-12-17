@@ -856,3 +856,30 @@ fn a_setting_that_is_a_secret_by_its_name_shows_neither_value() {
         "{kept}"
     );
 }
+
+// An assistant sees every secret as the mark and may hand it back in a
+// body: sent, the SSID's key would become the mark itself.
+#[test]
+fn a_step_that_holds_the_mark_is_refused() {
+    let state = app_state_as("SW1", true);
+    let hub = ApiHub::default();
+    for mark in ["<removed-by-corelens>", "&lt;removed-by-corelens&gt;"] {
+        let refused = propose_api(
+            &state,
+            &hub,
+            "p1",
+            &Source::Mcp {
+                client: Some("test".into()),
+            },
+            proposal(json!([{
+                "method": "PUT",
+                "path": "/networks/N_1/wireless/ssids/0",
+                "body": { "name": "LAB", "psk": mark },
+                "what": "Rename the SSID"
+            }])),
+        )
+        .unwrap_err();
+        assert!(refused.contains("the mark"), "{refused}");
+    }
+    assert!(hub.proposed.lock().unwrap().is_empty());
+}

@@ -190,6 +190,36 @@ pub struct Target {
     /// the platforms that have one.
     #[serde(default)]
     pub trial: Option<platform::typed::Trial>,
+    /// The lines (by their place in `commands`) whose secret the engineer
+    /// types in the approval dialog, in place of [`secret_lines::SLOT`].
+    #[serde(default)]
+    pub secret_slots: Vec<usize>,
+    /// How the change would be undone, as the dialog states it before
+    /// approval, where Corelens works that out for the platform; a
+    /// change's only.
+    #[serde(default)]
+    pub undo: Option<Undo>,
+}
+
+/// How a change would be undone, worked out before it is pushed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Undo {
+    /// Whether Corelens can propose the undo by itself after the push.
+    /// Where it cannot, approving needs the engineer's tick that it cannot.
+    pub automatic: bool,
+    /// In words, for the dialog.
+    pub how: String,
+    /// The lines that would undo it, through the gate.
+    pub lines: Vec<String>,
+}
+
+impl Target {
+    /// Whether approving this device needs the engineer's tick that the
+    /// change cannot be undone by Corelens.
+    pub fn irreversible(&self) -> bool {
+        self.undo.as_ref().is_some_and(|u| !u.automatic)
+    }
 }
 
 /// A change, as the record keeps it and the page shows it.
@@ -268,6 +298,12 @@ pub enum Decision {
     Approve {
         seqs: Vec<u32>,
         typed: Vec<u32>,
+        /// What the engineer typed for each slot, by device and line: kept
+        /// in memory for the push alone.
+        values: Vec<SlotValue>,
+        /// The devices whose change Corelens cannot undo, ticked as
+        /// accepted.
+        accepted: Vec<u32>,
     },
     Deny(String),
     /// Closed by Corelens, not by the engineer: what it was about was
@@ -288,4 +324,18 @@ pub enum TimerFound {
     StillChanged,
     /// Whether the change was still there could not be told.
     Unknown,
+}
+
+/// A secret the engineer typed in the approval dialog for one line of one
+/// device. Zeroed when dropped; never serialised, and never printed.
+pub struct SlotValue {
+    pub seq: u32,
+    pub line: usize,
+    pub value: zeroize::Zeroizing<String>,
+}
+
+impl std::fmt::Debug for SlotValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SlotValue {{ seq: {}, line: {} }}", self.seq, self.line)
+    }
 }

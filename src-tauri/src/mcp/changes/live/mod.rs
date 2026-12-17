@@ -206,6 +206,45 @@ impl Lab {
         (outcome, stored)
     }
 
+    /// Proposes, and approves every device the way the engineer would,
+    /// typing `values` (device, line, value) in the dialog for the lines
+    /// that wait for a secret and ticking every change Corelens cannot
+    /// undo as accepted.
+    pub(crate) async fn propose_typing(
+        &self,
+        arguments: Value,
+        values: &[(u32, usize, &str)],
+    ) -> (corelens_mcp::Outcome, Change) {
+        let (outcome, decided) = self
+            .when_shown(self.call("propose_config_change", arguments), |c| {
+                let approve: Vec<u32> = c.targets.iter().map(|t| t.seq).collect();
+                let typed: Vec<String> = c.targets.iter().map(|t| t.device.clone()).collect();
+                let extras = decide::Extras {
+                    values: values
+                        .iter()
+                        .map(|(seq, line, v)| SlotValue {
+                            seq: *seq,
+                            line: *line,
+                            value: zeroize::Zeroizing::new(v.to_string()),
+                        })
+                        .collect(),
+                    accepted: c
+                        .targets
+                        .iter()
+                        .filter(|t| t.irreversible())
+                        .map(|t| t.seq)
+                        .collect(),
+                };
+                decide_with_extras(&self.state, &self.hub, &c.id, approve, &typed, extras).unwrap();
+                c.id
+            })
+            .await;
+        let stored = store::get(&self.state.db.lock().unwrap(), &decided)
+            .unwrap()
+            .unwrap();
+        (outcome, stored)
+    }
+
     pub(crate) fn running_text(&self) -> String {
         self.dev.running().join("\n")
     }

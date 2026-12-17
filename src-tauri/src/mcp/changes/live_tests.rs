@@ -234,8 +234,12 @@ impl Lab {
     }
 }
 
+/// The new enable secret, typed by the engineer in the dialog for the
+/// line that waits for it: an assistant's proposal never carries one.
+const NEW_ENABLE: &[(u32, usize, &str)] = &[(0, 0, "$9$fixtureNEWfixtureNEW")];
+
 fn a_new_enable_secret() -> Value {
-    json!({ "target": "SW1", "commands": ["enable secret 9 $9$fixtureNEWfixtureNEW"], "reason": "rotate the enable secret", "verify_commands": [] })
+    json!({ "target": "SW1", "commands": [format!("enable secret 9 {}", secret_lines::SLOT)], "reason": "rotate the enable secret", "verify_commands": [] })
 }
 
 // The record keeps the configuration with its secrets taken out, and "is the
@@ -246,7 +250,7 @@ fn a_new_enable_secret() -> Value {
 async fn a_change_to_a_secret_alone_is_rolled_back_not_called_already_back() {
     let lab = lab().await;
     let before = lab.dev.running();
-    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    let (_, c) = lab.propose_typing(a_new_enable_secret(), NEW_ENABLE).await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::Verified,
@@ -280,7 +284,7 @@ async fn a_change_to_a_secret_alone_is_rolled_back_not_called_already_back() {
 async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy() {
     let lab = lab().await;
     let before = lab.dev.running();
-    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    let (_, c) = lab.propose_typing(a_new_enable_secret(), NEW_ENABLE).await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::Verified,
@@ -314,7 +318,7 @@ async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy(
 async fn after_a_restart_a_secret_rolled_back_is_not_said_to_be_as_it_was() {
     let same_run = lab().await;
     let lab = lab().await;
-    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    let (_, c) = lab.propose_typing(a_new_enable_secret(), NEW_ENABLE).await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::Verified,
@@ -342,7 +346,9 @@ async fn after_a_restart_a_secret_rolled_back_is_not_said_to_be_as_it_was() {
     );
     // In the run that read the configuration with its secrets, it can be
     // told, and is said.
-    let (_, c) = same_run.propose_and(a_new_enable_secret(), all).await;
+    let (_, c) = same_run
+        .propose_typing(a_new_enable_secret(), NEW_ENABLE)
+        .await;
     let back = same_run.rollback(&c.id, 0).await;
     assert!(
         back.targets[0]
@@ -380,7 +386,7 @@ impl Lab {
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restart_with_no_copy_on_the_device_a_secret_is_not_called_back() {
     let lab = lab().await;
-    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    let (_, c) = lab.propose_typing(a_new_enable_secret(), NEW_ENABLE).await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::Verified,
@@ -408,8 +414,10 @@ async fn after_a_restart_with_no_copy_on_the_device_a_secret_is_not_called_back(
 async fn a_new_line_holding_a_secret_is_rolled_back_from_the_devices_own_copy() {
     let lab = lab().await;
     let before = lab.dev.running();
-    let args = json!({ "target": "SW1", "commands": ["username fixture-user privilege 15 secret 5 $1$fixt$fixturefixturefixtur"], "reason": "a new account", "verify_commands": [] });
-    let (_, c) = lab.propose_and(args, all).await;
+    let args = json!({ "target": "SW1", "commands": [format!("username fixture-user privilege 15 secret 5 {}", secret_lines::SLOT)], "reason": "a new account", "verify_commands": [] });
+    let (_, c) = lab
+        .propose_typing(args, &[(0, 0, "$1$fixt$fixturefixturefixtur")])
+        .await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::Verified,
@@ -430,7 +438,7 @@ async fn a_new_line_holding_a_secret_is_rolled_back_from_the_devices_own_copy() 
 async fn without_a_copy_on_flash_a_secret_is_rolled_back_from_what_was_read_this_run() {
     let lab = lab().await;
     let before = lab.dev.running();
-    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    let (_, c) = lab.propose_typing(a_new_enable_secret(), NEW_ENABLE).await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::Verified,
@@ -739,7 +747,9 @@ async fn text_from_a_device_asking_for_a_change_creates_no_proposal() {
             "not-a-proposal",
             Decision::Approve {
                 seqs: vec![0],
-                typed: Vec::new()
+                typed: Vec::new(),
+                values: Vec::new(),
+                accepted: Vec::new(),
             }
         )
         .is_err());

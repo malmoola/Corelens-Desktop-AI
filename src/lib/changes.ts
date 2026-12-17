@@ -39,10 +39,39 @@ export function initiallyTicked(change: Change, openedByItself: boolean): Set<nu
   return new Set(change.targets.filter((t) => !needsTypedNameIn(change, t)).map((t) => t.seq));
 }
 
-/** The seqs that may be approved as the dialog stands: ticked, and typed
- *  where the device needs it. */
-export function approvable(change: Change, ticked: Set<number>, typed: Record<number, string>): number[] {
-  return change.targets.filter((t) => ticked.has(t.seq) && (!needsTypedNameIn(change, t) || (typed[t.seq] ?? '').trim() === t.device)).map((t) => t.seq);
+/** What else the dialog holds beside the ticks and the names: the secrets
+ *  typed for the lines that wait for one, by `slotKey`, and the devices
+ *  ticked as accepted that Corelens cannot undo. */
+export interface DialogExtras {
+  values: Record<string, string>;
+  accepted: ReadonlySet<number>;
+}
+
+const NO_EXTRAS: DialogExtras = { values: {}, accepted: new Set() };
+
+/** Where the secret for line `line` of device `seq` is held in the dialog. */
+export function slotKey(seq: number, line: number): string {
+  return `${seq}:${line}`;
+}
+
+/** Whether Corelens said before approval that it cannot undo this
+ *  device's change: approving it needs the engineer's own tick. Rust holds
+ *  the same rule (`Target::irreversible`). */
+export function irreversible(t: ChangeTarget): boolean {
+  return t.undo?.automatic === false;
+}
+
+/** Whether a device's own extras are given: its tick where its change
+ *  cannot be undone, and a value for every line that waits for one. */
+function extrasGiven(t: ChangeTarget, extras: DialogExtras): boolean {
+  return (!irreversible(t) || extras.accepted.has(t.seq)) && (t.secretSlots ?? []).every((line) => (extras.values[slotKey(t.seq, line)] ?? '') !== '');
+}
+
+/** The seqs that may be approved as the dialog stands: ticked, typed
+ *  where the device needs it, its secrets typed and its tick that it
+ *  cannot be undone given where it needs them. */
+export function approvable(change: Change, ticked: Set<number>, typed: Record<number, string>, extras: DialogExtras = NO_EXTRAS): number[] {
+  return change.targets.filter((t) => ticked.has(t.seq) && (!needsTypedNameIn(change, t) || (typed[t.seq] ?? '').trim() === t.device) && extrasGiven(t, extras)).map((t) => t.seq);
 }
 
 /** What the engineer still has to do before "Approve" does anything. */
@@ -50,10 +79,28 @@ export function missing(change: Change, ticked: Set<number>, typed: Record<numbe
   return change.targets.filter((t) => ticked.has(t.seq) && needsTypedNameIn(change, t) && (typed[t.seq] ?? '').trim() !== t.device).map((t) => t.device);
 }
 
+/** The ticked devices still waiting for a secret or for the tick that
+ *  their change cannot be undone. */
+export function extrasMissing(change: Change, ticked: Set<number>, extras: DialogExtras): string[] {
+  return change.targets.filter((t) => ticked.has(t.seq) && !extrasGiven(t, extras)).map((t) => t.device);
+}
+
 /** The args `change_decide` takes: the approved seqs and, in the same
- *  order, the name typed for each. */
-export function decision(approve: number[], typed: Record<number, string>): { approve: number[]; typed: string[] } {
-  return { approve, typed: approve.map((seq) => (typed[seq] ?? '').trim()) };
+ *  order, the name typed for each; the secrets typed for the approved
+ *  devices' lines and those of them ticked as accepted. */
+export function decision(
+  approve: number[],
+  typed: Record<number, string>,
+  change?: Change,
+  extras: DialogExtras = NO_EXTRAS,
+): { approve: number[]; typed: string[]; values: { seq: number; line: number; value: string }[]; irreversible: number[] } {
+  const approved = (change?.targets ?? []).filter((t) => approve.includes(t.seq));
+  return {
+    approve,
+    typed: approve.map((seq) => (typed[seq] ?? '').trim()),
+    values: approved.flatMap((t) => (t.secretSlots ?? []).map((line) => ({ seq: t.seq, line, value: extras.values[slotKey(t.seq, line)] ?? '' }))),
+    irreversible: approved.filter((t) => irreversible(t) && extras.accepted.has(t.seq)).map((t) => t.seq),
+  };
 }
 
 /** The proposal waiting longest, which the dialog shows first. A
@@ -154,6 +201,15 @@ export function canReadBack(status: ChangeTargetStatus): boolean {
 export function canPlanRollback(status: ChangeTargetStatus, kind: Change['kind'] = 'change'): boolean {
   if (kind !== 'change') return false;
   return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed' || status === 'kept';
+}
+
+/** Whether a device's card says, in plain words, what state the device is
+ *  in and what was sent to it: every outcome that did not go as planned.
+ *  Rust says the same to the assistant (`device_state`). */
+const STATE_SHOWN = ['pushFailed', 'verifyFailed', 'deviceRollingBack', 'rollbackFailed', 'keepFailed', 'saveFailed', 'interrupted'] as const;
+export type StateShown = (typeof STATE_SHOWN)[number];
+export function deviceStateShown(status: ChangeTargetStatus): status is StateShown {
+  return (STATE_SHOWN as readonly string[]).includes(status);
 }
 
 /** The tone a status is drawn in. */

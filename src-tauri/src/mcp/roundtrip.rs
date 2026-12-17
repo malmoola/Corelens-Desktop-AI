@@ -184,6 +184,8 @@ impl Backend for Window {
                         Decision::Approve {
                             seqs: c.targets.iter().map(|t| t.seq).collect(),
                             typed: Vec::new(),
+                            values: Vec::new(),
+                            accepted: Vec::new(),
                         }
                     } else {
                         Decision::Deny("denied by the test".into())

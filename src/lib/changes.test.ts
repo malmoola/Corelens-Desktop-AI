@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, confirmTimerView, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
+import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, confirmTimerView, decision, extrasMissing, irreversible, slotKey, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
 import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeTarget, ChangeTimer } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -51,8 +51,24 @@ describe('the approval dialog', () => {
     expect(missing(c, ticked, {})).toEqual(['SW1']);
     expect(approvable(c, ticked, { 0: 'sw1' })).toEqual([1]);
     expect(approvable(c, ticked, { 0: ' SW1 ' })).toEqual([0, 1]);
-    expect(decision([0, 1], { 0: ' SW1 ' })).toEqual({ approve: [0, 1], typed: ['SW1', ''] });
+    expect(decision([0, 1], { 0: ' SW1 ' })).toEqual({ approve: [0, 1], typed: ['SW1', ''], values: [], irreversible: [] });
     expect(approvable(c, new Set([1]), {})).toEqual([1]);
+  });
+
+  it('approves a device only with its secrets typed and, where Corelens cannot undo it, its tick given', () => {
+    const slot: ChangeTarget = { ...target(0, 'FW1', false), platform: 'fortiOs', commands: ['config vpn ipsec phase1-interface', 'edit "TU1"', 'set psksecret <secret-typed-at-approval>', 'next', 'end'], secretSlots: [2] };
+    const stuck: ChangeTarget = { ...target(1, 'FW2', false), platform: 'fortiOs', undo: { automatic: false, how: 'cannot', lines: [] } };
+    const c = change('s', 0, [slot, stuck]);
+    const ticked = new Set([0, 1]);
+    expect(irreversible(stuck)).toBe(true);
+    expect(irreversible(slot)).toBe(false);
+    expect(approvable(c, ticked, {})).toEqual([]);
+    expect(extrasMissing(c, ticked, { values: {}, accepted: new Set() })).toEqual(['FW1', 'FW2']);
+    const extras = { values: { [slotKey(0, 2)]: 'fixture-typed' }, accepted: new Set([1]) };
+    expect(approvable(c, ticked, {}, extras)).toEqual([0, 1]);
+    expect(decision([0, 1], {}, c, extras)).toEqual({ approve: [0, 1], typed: ['', ''], values: [{ seq: 0, line: 2, value: 'fixture-typed' }], irreversible: [1] });
+    // Only the approved devices' values and ticks are sent.
+    expect(decision([1], {}, c, extras)).toEqual({ approve: [1], typed: [''], values: [], irreversible: [1] });
   });
 
   it('approves a high-risk device only with its name typed, even with no hard block', () => {
