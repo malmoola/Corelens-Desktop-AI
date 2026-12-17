@@ -84,7 +84,7 @@
     change_record_export: ["id", "format"],
     api_change_list: ["limit"],
     api_change_decide: ["id", "approve", "typed", "note", "values", "approver"],
-    api_change_rollback: ["id", "typed"],
+    api_change_rollback: ["id", "typed", "approver"],
     api_change_preflight: ["id"],
     proposal_download: ["id", "format"],
     diagnose_start: ["scope", "site", "targets", "src", "dst", "port", "depth", "symptom", "budget", "specialists", "client", "advisoryApproval"],

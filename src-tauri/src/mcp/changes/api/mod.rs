@@ -905,9 +905,15 @@ pub async fn api_change_preflight(
 }
 
 /// Puts back the state read before a change that went through, on the
-/// engineer's word, with the name typed again.
+/// engineer's word, with the name typed again, and a second approver's
+/// name where an administrator's policy asks for one.
 #[tauri::command(async)]
-pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResult<ApiChange> {
+pub fn api_change_rollback(
+    app: AppHandle,
+    id: String,
+    typed: String,
+    approver: Option<String>,
+) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
     let c = load(&state, &id)?;
@@ -924,6 +930,10 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
     if typed.trim() != expected {
         return Err(format!("Type {expected} to roll this change back."));
     }
+    // A rollback sends to the controller as an approval does, so it needs
+    // the same second person where the policy asks for one.
+    let second = crate::policy::second_approver(&id, approver.as_deref(), &ledger::os_account())?;
+    crate::policy::take_approver(&id);
     let mut c = claim(&state, &hub, &id, may)?;
     let kept_before = hub.before.lock().ok().and_then(|m| m.get(&c.id).cloned());
     let before = match kept_before {
@@ -949,7 +959,13 @@ pub fn api_change_rollback(app: AppHandle, id: String, typed: String) -> CmdResu
         Some(&project),
         "api_change_rollback_approved",
         ledger::ENGINEER,
-        json!({ "id": c.id, "nameTyped": true }),
+        {
+            let mut body = json!({ "id": c.id, "nameTyped": true });
+            if let Some(name) = &second {
+                body["secondApprover"] = json!(name);
+            }
+            body
+        },
     ) {
         hub.done(&c.id);
         return Err(format!(

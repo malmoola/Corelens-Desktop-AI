@@ -43,7 +43,13 @@ export function providerAllowed(policy: AdminPolicy | null, provider: string): b
   return !policy.aiProviders || policy.aiProviders.includes(provider);
 }
 
-/** Whether the assistants' bridge is held off: its own key, or AI off. */
+/**
+ * Whether the assistants' bridge is held off: its own key, AI off, or a
+ * provider list that allows only models on this computer (an assistant
+ * using the bridge may send what it reads anywhere).
+ */
 export function bridgeOff(policy: AdminPolicy | null): boolean {
-  return !!policy && (policy.mcpBridgeOff || policy.aiMode === 'off');
+  if (!policy) return false;
+  const onlyLocal = !!policy.aiProviders && policy.aiProviders.every((p) => p === 'ollama' || p === 'local');
+  return policy.mcpBridgeOff || policy.aiMode === 'off' || onlyLocal;
 }

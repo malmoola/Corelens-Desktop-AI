@@ -693,12 +693,285 @@ fn each_door_asks_the_policy_before_it_acts() {
     }
     // The decision record names the second approver.
     assert!(include_str!("../mcp/changes/mod.rs").contains("body[\"secondApprover\"]"));
-    assert!(include_str!("../mcp/changes/record.rs")
-        .contains("\"secondApprover\": d.body[\"secondApprover\"]"));
+    // (What the change record shows of it is held by
+    // change_record::the_second_approver_is_in_the_record_only_when_one_was_named.)
+    assert!(
+        include_str!("../mcp/changes/record.rs").contains("with_second_approver(&mut a, &d.body)")
+    );
     // The forwarding worker applies the policy's server on every pass.
     assert!(body(
         include_str!("../mcp/forward.rs"),
         "pub fn start(app: AppHandle)"
     )
     .contains("crate::policy::follow_audit_syslog(&state)"));
+}
+
+// ------------------------------------------------ found by the safety review
+
+#[test]
+fn shared_projects_off_stops_a_project_linked_before_it_reading_or_locking_the_folder() {
+    use crate::shared;
+    let state = state();
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("Kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join(shared::PROJECT_FILE),
+        r#"{"meta":{"id":"p1","name":"Kept","updatedAt":1}}"#,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::set_project_setting(
+            &conn,
+            "p1",
+            shared::PROJECT_FOLDER_KEY,
+            Some(&kept.display().to_string()),
+        )
+        .unwrap();
+    }
+    none();
+    assert!(shared::read_kept_in(&state, "p1").is_ok());
+    assert!(shared::kept_status_in(&state, "p1").unwrap().is_some());
+    assert!(shared::keep_lock_in(&state, "p1").unwrap().is_some());
+    shared::release_lock(&kept, &shared::Identity::here()).unwrap();
+    assert!(!kept.join(shared::LOCK_FILE).exists());
+
+    with(json!({ "sharedProjects": "off" }));
+    let why = shared::read_kept_in(&state, "p1").unwrap_err();
+    assert!(why.contains("not kept in a shared folder"), "{why}");
+    assert!(shared::kept_status_in(&state, "p1").unwrap().is_none());
+    assert!(shared::keep_lock_in(&state, "p1").unwrap().is_none());
+    assert!(
+        !kept.join(shared::LOCK_FILE).exists(),
+        "no lock is written in the folder"
+    );
+}
+
+/// The account a decision is recorded under, as a child process of this
+/// test prints it with the environment's names forged.
+#[test]
+fn the_account_is_the_systems_and_not_the_environments() {
+    const CHILD: &str = "CORELENS_POLICY_ACCOUNT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        println!("ACCOUNT={}", crate::mcp::ledger::os_account());
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "policy::tests::the_account_is_the_systems_and_not_the_environments",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env("USER", "forged-account")
+        .env("USERNAME", "forged-account")
+        .env("LOGNAME", "forged-account")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let account = text
+        .lines()
+        .find_map(|l| l.split_once("ACCOUNT=").map(|(_, a)| a.trim()))
+        .unwrap_or_else(|| panic!("the child printed no account: {text}"))
+        .to_string();
+    assert_ne!(account, "forged-account");
+    #[cfg(unix)]
+    {
+        let id = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        assert_eq!(account, String::from_utf8_lossy(&id.stdout).trim());
+    }
+}
+
+#[test]
+fn the_per_account_profile_on_macos_is_found_by_the_systems_account() {
+    let mac = body(
+        include_str!("sources.rs"),
+        "#[cfg(target_os = \"macos\")]\nfn system_layers()",
+    );
+    assert!(
+        !mac.contains("env::var"),
+        "the account's folder is not named by the environment: {mac}"
+    );
+    assert!(mac.contains("crate::mcp::ledger::account_name()"), "{mac}");
+}
+
+#[test]
+fn ai_providers_with_no_cloud_provider_refuse_the_bridge() {
+    for listed in [json!(["ollama", "local"]), json!(["ollama"]), json!([])] {
+        with(json!({ "aiProviders": listed }));
+        let why = permit_bridge().unwrap_err();
+        assert!(
+            why.contains("aiProviders") && why.contains("on this computer"),
+            "{why}"
+        );
+    }
+    with(json!({ "aiProviders": ["ollama", "anthropic"] }));
+    assert!(permit_bridge().is_ok());
+}
+
+#[test]
+fn a_layer_that_cannot_be_read_puts_every_switch_at_its_strictest() {
+    let p = load_from(&Given(vec![Layer {
+        origin: MACHINE.into(),
+        values: Err("it is not valid JSON".into()),
+    }]));
+    assert!(p.ai_off() && p.changes_off);
+    assert_eq!(p.ai_providers, Some(Vec::new()));
+    assert!(p.telnet_off, "telnet");
+    assert!(p.update_check_off, "update check");
+    assert!(p.shared_projects_off, "shared projects");
+    assert!(p.mcp_bridge_off, "bridge");
+    assert!(p.require_approver, "second approver");
+    assert!(permit_telnet().is_err() && permit_update_check().is_err());
+    assert!(permit_shared().is_err() && permit_bridge().is_err());
+    for key in [
+        "aiMode",
+        "aiProviders",
+        "updateCheck",
+        "telnet",
+        "changes",
+        "requireApprover",
+        "sharedProjects",
+        "mcpBridge",
+    ] {
+        let e = p.entries.iter().find(|e| e.key == key);
+        assert_eq!(e.map(|e| e.origin.as_str()), Some(MACHINE), "{key}");
+    }
+}
+
+#[test]
+fn telnet_off_refuses_every_spelling_a_run_reads_as_telnet() {
+    with(json!({ "telnet": "off" }));
+    for word in [
+        "telnet",
+        " telnet",
+        "telnet\n",
+        "sshThenTelnet",
+        " sshThenTelnet ",
+        "ssh_then_telnet",
+    ] {
+        assert_ne!(
+            corelens_collect::run::Transport::parse(Some(word)),
+            corelens_collect::run::Transport::Ssh,
+            "{word:?} is read as telnet"
+        );
+        assert!(permit_transport(Some(word)).is_err(), "{word:?}");
+        assert!(
+            permit_setting("scanTransport", Some(word)).is_err(),
+            "{word:?}"
+        );
+    }
+    for word in ["ssh", "Telnet", "ssh-then-telnet", ""] {
+        assert!(permit_transport(Some(word)).is_ok(), "{word:?} is SSH");
+    }
+}
+
+#[tokio::test]
+async fn listing_models_and_testing_a_connection_ask_the_policy_first() {
+    use std::time::Duration;
+    let state = state();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", server.local_addr().unwrap().port());
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::set_setting(&conn, "aiOllamaBaseUrl", Some(&url)).unwrap();
+    }
+    let soon = Duration::from_secs(10);
+    with(json!({ "aiMode": "off" }));
+    let why = tokio::time::timeout(soon, crate::ai::models_in(&state, "ollama"))
+        .await
+        .expect("refused at once")
+        .unwrap_err();
+    assert!(why.contains("AI is turned off"), "{why}");
+    let why = tokio::time::timeout(soon, crate::ai::test_connection_in(&state, "ollama".into()))
+        .await
+        .expect("refused at once")
+        .unwrap_err();
+    assert!(why.contains("AI is turned off"), "{why}");
+    with(json!({ "aiProviders": ["anthropic"] }));
+    let why = tokio::time::timeout(soon, crate::ai::models_in(&state, "ollama"))
+        .await
+        .expect("refused at once")
+        .unwrap_err();
+    assert!(why.contains("not an allowed AI provider"), "{why}");
+    assert!(
+        matches!(server.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "nothing reached the provider"
+    );
+}
+
+#[test]
+fn audit_syslog_forwards_what_a_project_wrote_before_the_policy_was_followed() {
+    use crate::mcp::forward;
+    let state = state();
+    none();
+    crate::mcp::ledger::note(
+        &state,
+        &crate::mcp::redact::Secrets::default(),
+        Some("p1"),
+        "note",
+        "test",
+        json!({ "written": "before-forwarding" }),
+    )
+    .unwrap();
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    server
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let port = server.local_addr().unwrap().port();
+    with(json!({ "auditSyslog": format!("udp://127.0.0.1:{port}") }));
+    assert_eq!(follow_audit_syslog(&state), 1);
+    let mut links = forward::Links::default();
+    let sent = forward::pump(&state, "p1", &mut links).unwrap();
+    let mut buf = vec![0u8; 65_536];
+    let mut seen = Vec::new();
+    for _ in 0..sent {
+        let n = server.recv(&mut buf).unwrap();
+        seen.push(String::from_utf8_lossy(&buf[..n]).to_string());
+    }
+    assert!(
+        seen.iter().any(|m| m.contains("before-forwarding")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_registry_multi_string_is_a_list_of_providers() {
+    let units: Vec<u16> = "anthropic\0ollama\0\0".encode_utf16().collect();
+    let list = super::sources::multi_sz(&units);
+    assert_eq!(list, ["anthropic", "ollama"]);
+    assert!(super::sources::multi_sz(&[0, 0]).is_empty());
+    let mut values = BTreeMap::new();
+    values.insert("aiProviders".to_string(), Raw::List(list));
+    let p = load_from(&Given(vec![Layer {
+        origin: format!(r"HKLM\{REGISTRY_PATH}"),
+        values: Ok(Some(values)),
+    }]));
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+    assert_eq!(
+        p.ai_providers,
+        Some(vec!["anthropic".into(), "ollama".into()])
+    );
+}
+
+#[test]
+fn the_api_rollback_names_a_second_approver_too() {
+    let b = body(
+        include_str!("../mcp/changes/api/mod.rs"),
+        "pub fn api_change_rollback(",
+    );
+    let g = b
+        .find("crate::policy::second_approver(")
+        .expect("the rollback asks for a second approver");
+    let noted = b.find("\"api_change_rollback_approved\"").unwrap();
+    assert!(g < noted);
+    assert!(b[noted..].contains("secondApprover"));
+    let rules = include_str!("../../../isolation/rules.js");
+    assert!(rules.contains("api_change_rollback: [\"id\", \"typed\", \"approver\"]"));
 }

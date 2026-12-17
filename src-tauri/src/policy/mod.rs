@@ -4,7 +4,8 @@
 //! **Where it is read from**, machine first, then the signed-in account:
 //!
 //! - Windows: the registry, `HKLM\SOFTWARE\Policies\Ritaj\Corelens Desktop AI`
-//!   then the same path under `HKCU`; values are `REG_SZ` or `REG_DWORD`.
+//!   then the same path under `HKCU`; values are `REG_SZ`, `REG_DWORD`, or
+//!   `REG_MULTI_SZ` for a list.
 //! - macOS: managed preferences for the domain `com.ritajit.corelens-desktop-ai`,
 //!   as a configuration profile installs them:
 //!   `/Library/Managed Preferences/com.ritajit.corelens-desktop-ai.plist`
@@ -24,8 +25,8 @@
 //! **Every key is optional.** One that is absent is the person's to decide.
 //! One that is present but cannot be read is taken at its strictest (AI
 //! off, no provider, changes off, and so on), and the problem is shown in
-//! Settings → Support. A layer that cannot be read at all turns AI and
-//! changes off, since which keys it meant to set cannot be known.
+//! Settings → Support. A layer that cannot be read at all puts every key
+//! at its strictest, since which keys it meant to set cannot be known.
 //!
 //! **Enforced where the action happens**, not only on the page: the doors
 //! the licence already guards (AI, proposals, approvals) ask
@@ -282,14 +283,32 @@ pub fn resolve(layers: &[Layer]) -> Policy {
             Ok(Some(v)) => v,
             Ok(None) => continue,
             Err(e) => {
+                // Which keys it meant to set cannot be known, so each is
+                // taken at its strictest.
                 p.problems.push(format!(
-                    "{} could not be read ({e}), so AI and changes are off until it is fixed.",
+                    "{} could not be read ({e}), so every key is at its strictest until it is fixed: AI and changes are off, and so are telnet, the update check, shared projects and the AI bridge; no AI provider is allowed and a second approver is required.",
                     layer.origin
                 ));
                 p.ai_mode = Some(AiMode::Off);
+                p.ai_providers = Some(Vec::new());
                 p.changes_off = true;
-                note(&mut origins, "aiMode", &layer.origin);
-                note(&mut origins, "changes", &layer.origin);
+                p.telnet_off = true;
+                p.update_check_off = true;
+                p.shared_projects_off = true;
+                p.mcp_bridge_off = true;
+                p.require_approver = true;
+                for key in [
+                    "aiMode",
+                    "aiProviders",
+                    "updateCheck",
+                    "telnet",
+                    "changes",
+                    "requireApprover",
+                    "sharedProjects",
+                    "mcpBridge",
+                ] {
+                    note(&mut origins, key, &layer.origin);
+                }
                 continue;
             }
         };
@@ -456,6 +475,22 @@ fn install(p: Policy) -> Arc<Policy> {
     p
 }
 
+/// A policy of one computer-wide layer of `values` (a JSON object), held
+/// for the calling test's thread.
+#[cfg(test)]
+pub(crate) fn hold_for_test(values: serde_json::Value) -> Arc<Policy> {
+    struct One(Layer);
+    impl Source for One {
+        fn layers(&self) -> Vec<Layer> {
+            vec![self.0.clone()]
+        }
+    }
+    load_from(&One(Layer {
+        origin: "/etc/corelens-desktop-ai/policy.json".into(),
+        values: Ok(Some(sources::from_json(&values.to_string()).unwrap())),
+    }))
+}
+
 /// Reads the policy from `source` and holds it from now on.
 pub fn load_from(source: &dyn Source) -> Arc<Policy> {
     let p = install(resolve(&source.layers()));
@@ -548,11 +583,15 @@ pub fn permit_telnet() -> Result<(), String> {
 }
 
 /// A crawl's, backup's or collection's transport word: anything that
-/// logs in over telnet is refused while telnet is off.
+/// logs in over telnet is refused while telnet is off. The word is read
+/// by the most lenient of the runs' parsers (the collection's, which trims
+/// and takes `ssh_then_telnet` too), so no spelling one of them takes as
+/// telnet gets past.
 pub fn permit_transport(word: Option<&str>) -> Result<(), String> {
-    match word {
-        Some("telnet" | "sshThenTelnet") => permit_telnet(),
-        _ => Ok(()),
+    use corelens_collect::run::Transport;
+    match Transport::parse(word) {
+        Transport::Telnet | Transport::SshThenTelnet => permit_telnet(),
+        Transport::Ssh => Ok(()),
     }
 }
 
@@ -573,6 +612,20 @@ pub fn permit_bridge() -> Result<(), String> {
             "aiMode",
             "AI is turned off on this computer, and with it the AI bridge for assistants.",
         ));
+    }
+    // An assistant reaching Corelens over the bridge may send what it reads
+    // to a model anywhere; with only models on this computer allowed, that
+    // cannot be held to them, so the bridge stays off.
+    if let Some(allowed) = &p.ai_providers {
+        if !allowed
+            .iter()
+            .any(|a| !crate::ai::LOCAL_PROVIDERS.contains(&a.as_str()))
+        {
+            return Err(p.refusal(
+                "aiProviders",
+                "Only AI models on this computer are allowed, and an assistant using the AI bridge may send what it reads elsewhere, so the bridge is turned off.",
+            ));
+        }
     }
     Ok(())
 }
@@ -752,7 +805,10 @@ pub fn follow_audit_syslog(state: &crate::commands::AppState) -> usize {
             if now.enabled {
                 forward::turn_off(&conn, &project)?;
             }
-            forward::turn_on(&conn, &project, &to, crate::db::now_ms())
+            // From the chain's beginning: a project's records from before
+            // the policy was first followed (or before this pass, for a
+            // project made since the last) reach the server too.
+            forward::turn_on_whole(&conn, &project, &to, crate::db::now_ms())
         })();
         match done {
             Ok(true) => {
@@ -777,7 +833,32 @@ pub fn follow_audit_syslog(state: &crate::commands::AppState) -> usize {
 // ------------------------------------------------------------------ command
 
 /// The policy as Settings shows it, read again now.
-#[tauri::command(async)]
-pub fn admin_policy() -> Policy {
-    (*load()).clone()
+#[tauri::command]
+pub async fn admin_policy(app: tauri::AppHandle) -> Policy {
+    use tauri::Manager;
+    let backend: Arc<dyn corelens_mcp::Backend> = crate::mcp::app_backend(&app);
+    let p = reread(
+        &SystemSource,
+        &app.state::<crate::mcp::McpState>(),
+        &app.state::<crate::commands::AppState>(),
+        corelens_mcp::bridge::endpoint(&crate::db::data_dir()),
+        backend,
+    )
+    .await;
+    (*p).clone()
+}
+
+/// Reads the policy from `source` again and brings what it governs that
+/// is already running into line with it.
+pub(crate) async fn reread(
+    source: &(dyn Source + Sync),
+    mcp: &crate::mcp::McpState,
+    state: &crate::commands::AppState,
+    endpoint: corelens_mcp::bridge::Endpoint,
+    backend: Arc<dyn corelens_mcp::Backend>,
+) -> Arc<Policy> {
+    let p = load_from(source);
+    // A bridge listening when the policy now turns it off is stopped.
+    crate::mcp::follow_settings(mcp, state, endpoint, backend).await;
+    p
 }

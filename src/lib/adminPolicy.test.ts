@@ -46,8 +46,15 @@ describe('the administrator policy on the page', () => {
 
   it('holds the bridge off by its own key or with AI off', () => {
     expect(bridgeOff(null)).toBe(false);
-    expect(bridgeOff(normalisePolicy(sample))).toBe(false);
+    expect(bridgeOff(normalisePolicy({ ...sample, aiProviders: null }))).toBe(false);
+    expect(bridgeOff(normalisePolicy({ ...sample, aiProviders: ['ollama', 'anthropic'] }))).toBe(false);
     expect(bridgeOff(normalisePolicy({ ...sample, mcpBridgeOff: true }))).toBe(true);
     expect(bridgeOff(normalisePolicy({ ...sample, aiMode: 'off' }))).toBe(true);
+  });
+
+  it('holds the bridge off when only providers on this computer are allowed', () => {
+    expect(bridgeOff(normalisePolicy(sample))).toBe(true);
+    expect(bridgeOff(normalisePolicy({ ...sample, aiProviders: ['ollama', 'local'] }))).toBe(true);
+    expect(bridgeOff(normalisePolicy({ ...sample, aiProviders: [] }))).toBe(true);
   });
 });
