@@ -1,0 +1,130 @@
+-------[CIST Global Info][Mode MSTP]-------
+ Bridge ID           : 4096.02a0-6201-0000
+ Bridge times        : Hello 2s MaxAge 20s FwdDelay 15s MaxHops 20
+ Root ID/ERPC        : 4096.02a0-6201-0000, 0
+ RegRoot ID/IRPC     : 4096.02a0-6201-0000, 0
+ RootPort ID         : 0.0
+ BPDU-Protection     : Disabled
+ Bridge Config-
+ Digest-Snooping     : Disabled
+ TC or TCN received  : 3
+ Time since last TC  : 0 days 4h:12m:31s
+
+ ----[Port1(Ten-GigabitEthernet1/0/1)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.1
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.1
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20
+
+ ----[Port2(Ten-GigabitEthernet1/0/2)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.2
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.2
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20
+
+ ----[Port3(Ten-GigabitEthernet1/0/3)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.3
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.3
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20
+
+ ----[Port4(Ten-GigabitEthernet1/0/4)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.4
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.4
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20
+
+ ----[Port5(Ten-GigabitEthernet1/0/5)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.5
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.5
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20
+
+ ----[Port6(Ten-GigabitEthernet1/0/6)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.6
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.6
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20
+
+ ----[Port7(Ten-GigabitEthernet1/0/7)][FORWARDING]----
+ Port protocol       : Enabled
+ Port role           : Designated Port
+ Port ID             : 128.7
+ Port cost(Legacy)   : Config=auto, Active=2
+ Desg.bridge/port    : 4096.02a0-6201-0000, 128.7
+ Port edged          : Config=disabled, Active=disabled
+ Point-to-point      : Config=auto, Active=true
+ Transmit limit      : 10 packets/hello-time
+ Protection type     : Config=none, Active=none
+ MST BPDU format     : Config=auto, Active=802.1s
+ Port Config-
+ Digest-Snooping     : Disabled
+ Rapid transition    : True
+ Num of VLANs mapped : 4
+ Port times          : Hello 2s MaxAge 20s FwdDelay 15s MsgAge 0s RemHops 20

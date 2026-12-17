@@ -1514,6 +1514,69 @@ fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
     );
 }
 
+/// Comware and Huawei VRP `display stp`: with every LLDP row taken away,
+/// each access or aggregation uplink's root port, and the alternate port
+/// spanning tree blocks, hears the core's designated port and names it.
+#[test]
+fn comware_and_vrp_spanning_tree_names_the_far_port_with_lldp_off() {
+    let reader = Reader::new();
+    let net = Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join("multivendor-campus"),
+    )
+    .unwrap();
+    let mut devices = collected(&reader, &net);
+    for d in &mut devices {
+        d.tables.remove("neighbor");
+    }
+    let g = corelens_topology::build(&devices);
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let mut stp: Vec<(String, String, String, String)> = g
+        .links
+        .iter()
+        .filter(|l| l.kind == corelens_topology::LinkKind::Stp)
+        .map(|l| {
+            let mut e = [
+                (
+                    name(&l.a.node),
+                    corelens_topology::ifname::key(l.a.port.as_deref().unwrap_or("")),
+                ),
+                (
+                    name(&l.b.node),
+                    corelens_topology::ifname::key(l.b.port.as_deref().unwrap_or("")),
+                ),
+            ];
+            e.sort();
+            (e[0].0.clone(), e[0].1.clone(), e[1].0.clone(), e[1].1.clone())
+        })
+        .collect();
+    stp.sort();
+    let key = corelens_topology::ifname::key;
+    let mut want = vec![
+        (
+            "CW-ACC-1".to_string(),
+            key("Ten-GigabitEthernet1/0/49"),
+            "CW-CORE-1".to_string(),
+            key("Ten-GigabitEthernet1/0/1"),
+        ),
+        (
+            "CW-ACC-1".to_string(),
+            key("Ten-GigabitEthernet1/0/50"),
+            "CW-CORE-1".to_string(),
+            key("Ten-GigabitEthernet1/0/2"),
+        ),
+        (
+            "CW-CORE-1".to_string(),
+            key("Ten-GigabitEthernet1/0/3"),
+            "HW-AGG-1".to_string(),
+            key("XGigabitEthernet0/0/1"),
+        ),
+    ];
+    want.sort();
+    assert_eq!(stp, want, "{:#?}", g.links);
+}
+
 /// The campus where CDP and LLDP leak: three switches behind a hub that
 /// floods both hear one another on one port each, and are one shared
 /// segment with spanning tree's rows as more evidence; DIST-1 and ACC-2
