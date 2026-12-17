@@ -11,3 +11,7 @@ cables:
   - [ONYX-1, Eth1/22, OS10-1, ethernet1/1/50]
   # A guest's virtual port on its host: lnx-1 on pve-1's tap100i0.
   - [pve-1, tap100i0, lnx-1, ens18]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# None: every server and guest here is itself collected.
+endpoints: []

@@ -9,3 +9,7 @@ cables:
   - [DIST-1, GigabitEthernet1/0/2, ACC-J2, ge-0/0/47]
   - [DIST-1, TenGigabitEthernet1/1/1, ACC-C1, TenGigabitEthernet1/1/1]
   - [ACC-J1, ge-0/0/0, ACC-J2, ge-0/0/0]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# None: srv-1 speaks LLDP and is a neighbour.
+endpoints: []

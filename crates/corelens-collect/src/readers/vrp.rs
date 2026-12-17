@@ -52,7 +52,10 @@ pub fn display_stp(raw: &str) -> Vec<Value> {
         // `[VLAN 10 Global Info]`.
         if let Some(i) = t.find(" Global Info]") {
             flush(&mut port, &mut number, &mut priority, &mut rows);
-            instance = t[..i].trim_start_matches('-').trim_start_matches('[').to_string();
+            instance = t[..i]
+                .trim_start_matches('-')
+                .trim_start_matches('[')
+                .to_string();
             bridge = None;
             root = None;
             continue;

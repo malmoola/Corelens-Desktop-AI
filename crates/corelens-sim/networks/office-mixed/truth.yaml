@@ -9,3 +9,13 @@ cables:
   - [CX-CORE-1, 1/1/1, VEDGE-1, ge0/1]
   - [XR-PE-1, GigabitEthernet0/0/0/0, VEDGE-1, ge0/0]
   - [CX-CORE-1, 1/1/4, WLC-1, "1"]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# Each as the access switch's own table names its port.
+endpoints:
+  - [02aa.6110.0021, SW-ACC-1, "3"]
+  - [02aa.6110.0023, SW-ACC-1, "7"]
+  - [02aa.6110.0031, SW-ACC-1, "12"]
+  - [02aa.6120.0002, SG-ACC-2, GigabitEthernet1/1/2]
+  - [02aa.6120.0005, SG-ACC-2, GigabitEthernet1/1/5]
+  - [02aa.6120.0009, SG-ACC-2, GigabitEthernet1/1/9]

@@ -17,3 +17,12 @@ cables:
 # MLAG peer is not simulated, so its pair is that one box.
 ha:
   - [cl-leaf1]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# A host behind cl-leaf1's MLAG peer (not simulated) is not listed.
+endpoints:
+  - [0200.5e65.0a28, cl-leaf1, bond1]
+  - [0200.5e65.143c, nv-leaf2, bond2]
+  - [0200.5e63.0a14, mt-br1, ether3]
+  - [0200.5e63.0a15, mt-br1, ether4]
+  - [0200.5e63.141e, mt-br2, ether3]

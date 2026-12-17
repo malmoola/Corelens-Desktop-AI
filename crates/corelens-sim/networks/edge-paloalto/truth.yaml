@@ -9,3 +9,14 @@ cables:
   - [PA-EDGE-1, management, CORE-SW, GigabitEthernet1/0/47]
   - [PA-EDGE-1, ethernet1/5, CORE-SW, GigabitEthernet1/0/43]
   - [PA-EDGE-1, ethernet1/6, CORE-SW, GigabitEthernet1/0/44]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+endpoints:
+  - [0210.6001.0001, CORE-SW, GigabitEthernet1/0/1]
+  - [0210.6002.0001, CORE-SW, GigabitEthernet1/0/2]
+  - [0210.6003.0001, CORE-SW, GigabitEthernet1/0/3]
+  - [0210.6004.0001, CORE-SW, GigabitEthernet1/0/4]
+  - [0210.6006.0001, CORE-SW, GigabitEthernet1/0/6]
+  - [0220.6009.0001, CORE-SW, GigabitEthernet1/0/9]
+  - [0220.6010.0001, CORE-SW, GigabitEthernet1/0/10]
+  - [0220.6011.0001, CORE-SW, GigabitEthernet1/0/11]

@@ -11,3 +11,13 @@ cables:
   - [SPINE-2, Ethernet1/1, LEAF-1, Ethernet1/50]
   - [SPINE-2, Ethernet1/2, LEAF-2, Ethernet1/50]
   - [SPINE-2, Ethernet1/3, LEAF-3, Ethernet1/50]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# ERP servers behind LEAF-1 and LEAF-2, terminals and PCs behind LEAF-3.
+endpoints:
+  - [0250.0a64.000b, LEAF-1, Ethernet1/1]
+  - [0250.0a64.000c, LEAF-2, Ethernet1/1]
+  - [0250.0ac8.0015, LEAF-3, Ethernet1/1]
+  - [0250.0ac8.0016, LEAF-3, Ethernet1/2]
+  - [0250.0a6e.0015, LEAF-3, Ethernet1/3]
+  - [0250.0a6e.0016, LEAF-3, Ethernet1/4]

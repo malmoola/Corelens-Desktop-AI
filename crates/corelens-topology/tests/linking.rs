@@ -1484,7 +1484,11 @@ fn a_palo_alto_ha_pair_without_serials_is_one_cluster_by_management_address() {
     let view = crawl_view::view(&g);
     for (me, other) in [("PA-A", "PA-B"), ("PA-B", "PA-A")] {
         let d = view.devices.iter().find(|d| d.hostname == me).unwrap();
-        let ha = d.details.ha.as_ref().unwrap_or_else(|| panic!("{me} drawn alone"));
+        let ha = d
+            .details
+            .ha
+            .as_ref()
+            .unwrap_or_else(|| panic!("{me} drawn alone"));
         assert_eq!(ha.kind, "ha_cluster");
         assert_eq!(ha.peers, vec![other.to_string()], "{ha:?}");
     }
@@ -1501,13 +1505,20 @@ fn an_asa_failover_pair_without_serials_names_its_uncollected_peer() {
             "cisco_asa",
             vec![
                 named("FW-A", ""),
-                addresses(&[("inside", "192.0.2.1", "24"), ("outside", "198.51.100.1", "24")]),
+                addresses(&[
+                    ("inside", "192.0.2.1", "24"),
+                    ("outside", "198.51.100.1", "24"),
+                ]),
                 (
                     "ha_pair",
                     vec![
                         ha_row(
                             "show_failover",
-                            &[("kind", "failover"), ("member", "Primary"), ("role", "Active")],
+                            &[
+                                ("kind", "failover"),
+                                ("member", "Primary"),
+                                ("role", "Active"),
+                            ],
                             &[("addresses", "192.0.2.1, 198.51.100.1")],
                         ),
                         ha_row(
@@ -1852,7 +1863,14 @@ fn a_cumulus_clag_pair_is_a_pair() {
                         "ha_pair",
                         vec![
                             clag("this", role),
-                            clag("peer", if role == "primary" { "secondary" } else { "primary" }),
+                            clag(
+                                "peer",
+                                if role == "primary" {
+                                    "secondary"
+                                } else {
+                                    "primary"
+                                },
+                            ),
                         ],
                     ),
                 ],
@@ -1909,6 +1927,77 @@ fn base(id: &str, serial: &str, mac: &str) -> (&'static str, Vec<Row>) {
             ],
         )],
     )
+}
+
+/// FastIron names a port `10GigabitEthernet1/2/1` in `show interfaces` and
+/// in what it advertises over LLDP, and `1/2/1` in its brief listing and
+/// its MAC table. The uplink the core hears is the port the MAC table
+/// writes `1/2/1`: what is learned there is the core's world, never a host
+/// on the access switch, and a host is on its port by the interface
+/// table's long name.
+#[test]
+fn a_fastiron_uplink_in_its_short_name_holds_no_hosts() {
+    let ifs = |cmd: &str, names: &[&str]| -> Vec<Row> {
+        names.iter().map(|n| row(cmd, &[("name", n)])).collect()
+    };
+    let mut interfaces = ifs(
+        "show_interfaces",
+        &["GigabitEthernet1/1/1", "10GigabitEthernet1/2/1"],
+    );
+    interfaces.extend(ifs("show_interfaces_brief", &["1/1/1", "1/2/1"]));
+    let icx = device(
+        "icx",
+        "ruckus_icx",
+        vec![
+            base("icx", "FAKEICX00001", "0000.0000.1c01"),
+            ("interface", interfaces),
+            (
+                "mac_table",
+                vec![mt("0000.0000.c00a", "1/2/1"), mt("0000.0000.0041", "1/1/1")],
+            ),
+        ],
+    );
+    let core = device(
+        "core",
+        "hpe_comware",
+        vec![
+            base("core", "FAKECORE0001", "0000.0000.c001"),
+            (
+                "interface",
+                ifs("display_interface_brief", &["Ten-GigabitEthernet1/0/4"]),
+            ),
+            (
+                "neighbor",
+                vec![lldp(
+                    "Ten-GigabitEthernet1/0/4",
+                    "ICX",
+                    "10GigabitEthernet1/2/1",
+                )],
+            ),
+        ],
+    );
+    let g = build(&[icx, core]);
+    let placed: Vec<(String, String, String)> = g
+        .endpoints
+        .iter()
+        .map(|e| {
+            (
+                e.mac.clone(),
+                g.node(&e.switch).unwrap().name.clone(),
+                e.port.clone(),
+            )
+        })
+        .collect();
+    assert!(
+        placed.iter().all(|(m, _, _)| m != "00000000c00a"),
+        "the core's MAC on the uplink is no host: {placed:?}"
+    );
+    assert!(
+        placed
+            .iter()
+            .any(|(m, sw, p)| m == "000000000041" && sw == "ICX" && p == "GigabitEthernet1/1/1"),
+        "{placed:?}"
+    );
 }
 
 /// A host learned on an edge port of two switches, behind something
@@ -3235,4 +3324,140 @@ fn the_graph_does_not_depend_on_the_order_the_devices_come_in() {
         let again = build(&order.map(|d| d.clone()));
         assert_eq!(again, first, "given as {names:?}");
     }
+}
+
+// ------------------------------------------- forwarding tables per VLAN
+
+fn mtv(mac: &str, port: &str, vlan: &str) -> Row {
+    row(
+        "show_mac_address_table",
+        &[
+            ("vlan", vlan),
+            ("mac", mac),
+            ("interface", port),
+            ("type", "DYNAMIC"),
+        ],
+    )
+}
+
+/// One side of `x_and_y`.
+struct Side<'a> {
+    id: &'a str,
+    own: &'a str,
+    serial: &'a str,
+    up: &'a str,
+    far_mac: &'a str,
+    host: &'a str,
+    far_host: &'a str,
+    far: (&'a str, &'a str),
+}
+
+/// Two collected switches, X's Gi1/0/1 facing Y's Gi1/0/48, each with a
+/// host of its own on Gi1/0/5 and both tables complete in VLAN 10. With
+/// `through_hub`, an unmanaged switch with a host of its own sits on that
+/// path: each learns that host on its uplink. With `lldp_on`, each hears
+/// the other there.
+fn x_and_y(through_hub: bool, lldp_on: bool) -> Graph {
+    let side = |s: Side| {
+        let mut rows = vec![
+            mtv(s.far_mac, s.up, "10"),
+            mtv(s.far_host, s.up, "10"),
+            mtv(s.host, "Gi1/0/5", "10"),
+        ];
+        if through_hub {
+            rows.push(mtv("0000.0000.0b01", s.up, "10"));
+        }
+        let mut tables = vec![base(s.id, s.serial, s.own), ("mac_table", rows)];
+        if lldp_on {
+            tables.push(("neighbor", vec![lldp(s.up, s.far.0, s.far.1)]));
+        }
+        device(s.id, "cisco_ios", tables)
+    };
+    build(&[
+        side(Side {
+            id: "sw-x",
+            own: "0000.0000.e001",
+            serial: "FAKESWX00001",
+            up: "Gi1/0/1",
+            far_mac: "0000.0000.e002",
+            host: "0000.0000.0a01",
+            far_host: "0000.0000.0c01",
+            far: ("SW-Y", "Gi1/0/48"),
+        }),
+        side(Side {
+            id: "sw-y",
+            own: "0000.0000.e002",
+            serial: "FAKESWY00001",
+            up: "Gi1/0/48",
+            far_mac: "0000.0000.e001",
+            host: "0000.0000.0c01",
+            far_host: "0000.0000.0a01",
+            far: ("SW-X", "Gi1/0/1"),
+        }),
+    ])
+}
+
+fn findings_of<'a>(g: &'a Graph, kind: &str) -> Vec<&'a Finding> {
+    g.findings.iter().filter(|f| f.kind == kind).collect()
+}
+
+/// The union/intersection test, VLAN by VLAN: on one cable, what one end
+/// learns on its port and what the other learns on its own are the two
+/// sides of the network, which never share a MAC and, where both tables
+/// are complete, together hold every MAC. A direct cable passes and is
+/// drawn; with a host learned on both ends, something unmanaged joins the
+/// two ports, which are no cable, and the review is told so.
+#[test]
+fn a_host_on_both_sides_of_a_forwarding_table_cable_is_a_hidden_segment() {
+    let direct = x_and_y(false, false);
+    let fdb: Vec<&Link> = direct
+        .links
+        .iter()
+        .filter(|l| l.kind == LinkKind::Fdb)
+        .collect();
+    assert_eq!(fdb.len(), 1, "{:#?}", direct.links);
+    assert!(findings_of(&direct, "fdb_shared_segment").is_empty());
+
+    let hub = x_and_y(true, false);
+    assert!(
+        hub.links.iter().all(|l| l.kind != LinkKind::Fdb),
+        "{:#?}",
+        hub.links
+    );
+    let f = findings_of(&hub, "fdb_shared_segment");
+    assert_eq!(f.len(), 1, "{:#?}", hub.findings);
+    assert_eq!(f[0].nodes.len(), 2);
+    assert!(
+        f[0].note.contains("VLAN 10") && f[0].note.contains("000000000b01"),
+        "{}",
+        f[0].note
+    );
+}
+
+/// A cable LLDP drew whose two ports' forwarding tables share a host is
+/// reported: the neighbour protocol and the tables disagree, so something
+/// between them forwards or LLDP leaked. One that agrees is not.
+#[test]
+fn lldp_and_the_forwarding_tables_disagreeing_is_reported() {
+    let agree = x_and_y(false, true);
+    assert!(
+        agree.links.iter().any(|l| l.kind == LinkKind::Lldp),
+        "{:#?}",
+        agree.links
+    );
+    assert!(
+        findings_of(&agree, "neighbor_fdb_disagree").is_empty(),
+        "{:#?}",
+        agree.findings
+    );
+    let hub = x_and_y(true, true);
+    let f = findings_of(&hub, "neighbor_fdb_disagree");
+    assert_eq!(f.len(), 1, "{:#?}", hub.findings);
+    assert!(
+        f[0].note.contains("GigabitEthernet1/0/1")
+            && f[0].note.contains("GigabitEthernet1/0/48")
+            && f[0].note.contains("VLAN 10"),
+        "{}",
+        f[0].note
+    );
 }
