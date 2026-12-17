@@ -489,36 +489,41 @@ mod tests {
         );
     }
 
-    /// NX-OS reads one word after `| include` or `| section`, and a `|`
-    /// in it as the next pipe: a virtual Nexus 9300v on 10.4(8) answered
-    /// `show run | include ^ip route |^route-map|…` with `% Invalid command
-    /// at '^' marker.`, so the routing probe set no flag. A pattern with a
-    /// blank or an alternation is quoted, as the switch takes it.
+    /// NX-OS and IOS XR read one word after `| include` or `| section`,
+    /// and a `|` in it as the next pipe: a virtual Nexus 9300v on 10.4(8)
+    /// answered `show run | include ^ip route |^route-map|…` with `% Invalid
+    /// command at '^' marker.`, and a virtual XRv 9000 on 7.2.2 its own
+    /// probe with `% Invalid input detected at '^' marker.`, so the routing
+    /// probes set no flag. A pattern with a blank or an alternation is
+    /// quoted, as both take it.
     #[test]
-    fn an_nxos_filter_pattern_is_one_word_or_quoted() {
+    fn an_nxos_or_iosxr_filter_pattern_is_one_word_or_quoted() {
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-        let nxos = catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
-        let cmds = nxos
-            .caps_probe
-            .iter()
-            .map(|p| p.cmd.as_str())
-            .chain(nxos.commands.iter().map(|c| c.cmd.as_str()))
-            .chain(nxos.live_path.iter().map(|c| c.cmd.as_str()));
-        for cmd in cmds {
-            let Some((_, filter)) = cmd.split_once(" | ") else {
-                continue;
-            };
-            let Some((verb, pattern)) = filter.split_once(' ') else {
-                continue;
-            };
-            if !["include", "exclude", "section", "begin", "grep", "egrep"].contains(&verb) {
-                continue;
+        for os in ["cisco_nxos", "cisco_iosxr"] {
+            let nxos = catalogs.iter().find(|c| c.os == os).unwrap();
+            let cmds = nxos
+                .caps_probe
+                .iter()
+                .map(|p| p.cmd.as_str())
+                .chain(nxos.commands.iter().map(|c| c.cmd.as_str()))
+                .chain(nxos.live_path.iter().map(|c| c.cmd.as_str()));
+            for cmd in cmds {
+                let Some((_, filter)) = cmd.split_once(" | ") else {
+                    continue;
+                };
+                let Some((verb, pattern)) = filter.split_once(' ') else {
+                    continue;
+                };
+                if !["include", "exclude", "section", "begin", "grep", "egrep"].contains(&verb) {
+                    continue;
+                }
+                let quoted =
+                    pattern.len() > 1 && pattern.starts_with('"') && pattern.ends_with('"');
+                assert!(
+                    quoted || !pattern.contains([' ', '|']),
+                    "{os}: {cmd}: one word after `{verb}`"
+                );
             }
-            let quoted = pattern.len() > 1 && pattern.starts_with('"') && pattern.ends_with('"');
-            assert!(
-                quoted || !pattern.contains([' ', '|']),
-                "{cmd}: NX-OS takes one word after `{verb}`"
-            );
         }
     }
 

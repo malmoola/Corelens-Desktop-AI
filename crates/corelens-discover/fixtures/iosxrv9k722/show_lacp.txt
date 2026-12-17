@@ -1,0 +1,25 @@
+Thu Dec 17 03:37:53.653 UTC
+State: a - Port is marked as Aggregatable.
+       s - Port is Synchronized with peer.
+       c - Port is marked as Collecting.
+       d - Port is marked as Distributing.
+       A - Device is in Active mode.
+       F - Device requests PDUs from the peer at fast rate.
+       D - Port is using default values for partner information.
+       E - Information about partner has expired.
+
+Bundle-Ether1
+
+  Port          (rate)  State    Port ID       Key    System ID
+  --------------------  -------- ------------- ------ ------------------------
+Local
+  Gi0/0/0/0         1s  a---A-D- 0x8000,0x0002 0x0001 0x8000,02-dd-00-00-b9-37
+   Partner         30s  -----FD- 0x0000,0x0000 0x0000 0x0000,00-00-00-00-00-00
+  Gi0/0/0/1         1s  a---A-D- 0x8000,0x0001 0x0001 0x8000,02-dd-00-00-b9-37
+   Partner         30s  -----FD- 0x0000,0x0000 0x0000 0x0000,00-00-00-00-00-00
+
+  Port                  Receive    Period Selection  Mux       A Churn P Churn
+  --------------------  ---------- ------ ---------- --------- ------- -------
+Local
+  Gi0/0/0/0             Defaulted  Fast   Unselect   Detached  Churn   Churn
+  Gi0/0/0/1             Defaulted  Fast   Unselect   Detached  Churn   Churn

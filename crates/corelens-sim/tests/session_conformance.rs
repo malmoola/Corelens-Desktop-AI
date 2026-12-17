@@ -329,6 +329,7 @@ fn lab_cases(catalogs: &[Catalog]) -> (Vec<ReplyCase>, Vec<(PathBuf, String)>) {
             "nx9300v104_a" | "nx9300v104_b" => &["cisco_nxos"],
             "iol1718_l2_a" | "iol1718_l2_b" => &["cisco_ios"],
             "aoscx1016_a" | "aoscx1016_b" => &["aoscx"],
+            "iosxrv9k722" => &["cisco_iosxr"],
             "aoscx" => continue,
             other => panic!("{other}: a lab capture folder the suite does not know"),
         };

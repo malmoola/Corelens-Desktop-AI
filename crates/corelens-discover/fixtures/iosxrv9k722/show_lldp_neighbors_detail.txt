@@ -1,0 +1,54 @@
+Thu Dec 17 03:37:52.979 UTC
+Capability codes:
+	(R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+	(W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+
+------------------------------------------------
+Local Interface: GigabitEthernet0/0/0/0
+Parent Interface: Bundle-Ether1
+Chassis id: aabb.cc00.a000
+Port id: Et0/1
+Port Description: Ethernet0/1
+System Name: ra.example.net
+
+System Description:
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+Time remaining: 107 seconds
+Hold Time: 120 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses:
+  IPv4 address: 192.0.2.52
+
+Peer MAC Address: aa:bb:cc:00:a0:10
+
+
+------------------------------------------------
+Local Interface: GigabitEthernet0/0/0/1
+Parent Interface: Bundle-Ether1
+Chassis id: aabb.cc00.a000
+Port id: Et0/2
+Port Description: Ethernet0/2
+System Name: ra.example.net
+
+System Description:
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+Time remaining: 107 seconds
+Hold Time: 120 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses:
+  IPv4 address: 192.0.2.52
+
+Peer MAC Address: aa:bb:cc:00:a0:20
+
+
+Total entries displayed: 2
