@@ -852,6 +852,18 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
         Ok(t) => t,
         Err(e) => return raw(Err(e.to_string())),
     };
+    // A run that disturbs traffic (a cable test drops the tested ports'
+    // links) acts on the network; an AI set to diagnose only is refused it
+    // before anything is asked or read.
+    if let Source::Chat { provider, .. } = &host.source {
+        if tool.disruptive() && !crate::ai::may_change(state, provider) {
+            return raw(Err(format!(
+                "{} A {} disturbs traffic while it runs, so it is not run for it: recommend it to the engineer, who can run it from Corelens.",
+                crate::ai::DIAGNOSE_ONLY,
+                tool.path_name()
+            )));
+        }
+    }
     let tool_name = tool.path_name();
     let Some(why) = text(args, "why") else {
         return raw(Err(
@@ -1059,5 +1071,45 @@ mod tests {
         waits.decide(Some("p1"), "mlive-1", yes()).unwrap();
         assert_eq!(rx.try_recv().unwrap(), yes());
         assert!(waits.list().is_empty());
+    }
+
+    /// A cable test drops the tested ports' links while it runs: an AI set
+    /// to diagnose only is refused it before anything is asked or read. A
+    /// ping is not refused for that reason.
+    #[tokio::test]
+    async fn a_diagnose_only_ai_is_refused_a_live_tool_that_disturbs_traffic() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = crate::mcp::changes::ChangeHub::default();
+        static NOOP: fn(&crate::mcp::Activity) = |_| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let host = |source: Source| Host {
+            state: &state,
+            templates: None,
+            ssh_port: 22,
+            emit: &NOOP,
+            changes: Some(&hub),
+            emit_change: &emit_change,
+            source,
+            app: None,
+        };
+        let chat = host(Source::Chat {
+            provider: "ollama".into(),
+            model: "m".into(),
+        });
+        let cable = serde_json::json!({ "serial": "Q2AA-0001", "tool": "cableTest", "ports": ["1"], "why": "A test." });
+        let r = tool(&chat, "p1", "meraki_live_tool", &cable).await;
+        let e = r.result.unwrap_err();
+        assert!(e.contains("diagnose only"), "{e}");
+        assert!(waits_empty(&hub), "nothing was asked");
+        let ping = serde_json::json!({ "serial": "Q2AA-0001", "tool": "ping", "ping_target": "192.0.2.1", "why": "A test." });
+        let r = tool(&chat, "p1", "meraki_live_tool", &ping).await;
+        assert!(!r.result.unwrap_err().contains("diagnose only"));
+        let mcp = host(Source::Mcp { client: None });
+        let r = tool(&mcp, "p1", "meraki_live_tool", &cable).await;
+        assert!(!r.result.unwrap_err().contains("diagnose only"));
+    }
+
+    fn waits_empty(hub: &crate::mcp::changes::ChangeHub) -> bool {
+        hub.meraki_live.list().is_empty()
     }
 }

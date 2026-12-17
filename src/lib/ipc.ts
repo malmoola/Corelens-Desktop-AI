@@ -518,6 +518,10 @@ export interface ChangeTarget {
   alsoUndoes?: ChangeDiffLine[];
   /** Mechanisms that already failed for the change this rollback puts back. */
   failedMechanisms?: ChangeRollbackMechanism[];
+  /** The lines (their place in `commands`) whose secret the engineer types in the dialog, where the line shows `<secret-typed-at-approval>`. */
+  secretSlots?: number[];
+  /** How the change would be undone, said before approval where Corelens works it out; absent on other platforms and kinds. */
+  undo?: ChangeUndo | null;
   /** What is read before the push and after it, chosen at proposal; absent on a rollback, a keep, or a record kept before checks were planned. */
   checkPlan?: ChangeCheckPlan | null;
   /** The readings before and after the push, compared fact by fact. */
@@ -569,6 +573,22 @@ export interface ChangeTimerRange {
   needs: string | null;
 }
 /** One platform's safety net, as Rust's table holds it. */
+/** How a change would be undone, worked out before it is pushed. */
+export interface ChangeUndo {
+  /** Whether Corelens can propose the undo itself after the push; where it cannot, approving needs the engineer's tick. */
+  automatic: boolean;
+  how: string;
+  /** The lines that would undo it, secrets masked. */
+  lines: string[];
+}
+
+/** A secret typed in the approval dialog for one line of one device. */
+export interface ChangeSlotValue {
+  seq: number;
+  line: number;
+  value: string;
+}
+
 export interface ChangeSafetyNet {
   platform: string;
   /** What the device keeps before the push. */
@@ -905,7 +925,7 @@ export interface DiagnosePlanStep {
   impact: string;
   rollback: string;
   risk: string;
-  status: 'ready' | 'proposed' | 'manual';
+  status: 'ready' | 'proposed' | 'suggested' | 'manual';
   note: string;
   proposalId: string | null;
   /** The API change (Meraki, FMC) this step was proposed as. */
@@ -1156,6 +1176,10 @@ export interface ApiDeployment { task: string | null; status: string; ok: boolea
 /** A device an FMC change deploys to, as the FMC names it, and what already waits on it. */
 export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[] }
 /** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
+/** A body field that waits for a secret the engineer types at approval. */
+export interface ApiSecretSlot { step: number; pointer: string; field: string }
+/** A secret typed for one slot: sent with the approval only. */
+export interface ApiSecretValue { step: number; pointer: string; value: string }
 export interface ApiChange {
   id: string;
   projectId: string | null;
@@ -1184,6 +1208,8 @@ export interface ApiChange {
   deployment: ApiDeployment | null;
   verification: ApiVerified[];
   rollbackDeployment: ApiDeployment | null;
+  /** The body fields whose secret the engineer types in the dialog. */
+  secretSlots?: ApiSecretSlot[];
   updatedMs: number;
 }
 
@@ -1460,6 +1486,9 @@ export interface AiSettingsDto {
   /** Whether the person agreed to questions going to the provider and the
    *  address chosen now. A reply without it is not an agreement. */
   agreed?: boolean;
+  /** Whether the AI using each provider may propose changes; off is diagnose
+   *  only. Absent from a backend older than it. */
+  mayChange?: Partial<Record<AiProviderId, boolean>>;
 }
 export interface AiModel {
   id: string;
@@ -4066,8 +4095,9 @@ export const ipc = {
     if (!isDesktop) return [];
     return invoke<Change[]>('change_list', { limit });
   },
-  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null, request: ChangeRequestEdit | null = null) {
-    return invoke<void>('change_decide', { id, approve, typed, note, request });
+  /** `values` are secrets the engineer typed for the lines that wait for one: sent to Rust alone, never kept here. `irreversible` names the devices whose change Corelens cannot undo, ticked as accepted. */
+  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null, request: ChangeRequestEdit | null = null, values: ChangeSlotValue[] = [], irreversible: number[] = []) {
+    return invoke<void>('change_decide', { id, approve, typed, note, request, values, irreversible });
   },
   /** The change as the record a change board accepts, made from the ledger: JSON or a PDF. Reads only. */
   async changeRecordExport(id: string, format: 'json' | 'pdf'): Promise<Uint8Array> {
@@ -4090,9 +4120,9 @@ export const ipc = {
     if (!isDesktop) return [];
     return invoke<ApiChange[]>('api_change_list', { limit });
   },
-  /** Approve with the name typed, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
-  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null) {
-    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note });
+  /** Approve with the name typed, and a value for each secret slot, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
+  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null) {
+    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values });
   },
   /** Puts back the state read before a change that went through, with the name typed. */
   apiChangeRollback(id: string, typed: string) {

@@ -173,6 +173,28 @@ fn at<'n>(root: &'n mut Node, path: &[String]) -> &'n mut Node {
     n
 }
 
+/// Settings FortiOS keeps only in an encrypted form.
+const SECRET_KEYS: &[&str] = &[
+    "psksecret",
+    "password",
+    "passwd",
+    "secret",
+    "key",
+    "ppk-secret",
+];
+
+/// The fake's stand-in for FortiOS's encryption of a secret: not the
+/// unit's, and never the value itself.
+fn encrypted(value: &str) -> String {
+    let hex: String = value
+        .trim_matches('"')
+        .bytes()
+        .rev()
+        .map(|b| format!("{:02x}", b ^ 0x5a))
+        .collect();
+    format!("FAKE{hex}==")
+}
+
 /// What one configuration line does to the block at `path`.
 fn apply(lines: &[String], path: &[String], line: &str) -> Vec<String> {
     let mut root = parse(lines);
@@ -180,10 +202,59 @@ fn apply(lines: &[String], path: &[String], line: &str) -> Vec<String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match words.first().copied() {
         Some("set") => {
+            // `show` prints a block's settings in an order of its own,
+            // whatever order they were set in: one set again keeps its
+            // place. A secret set in clear is kept, and shown, in an
+            // encrypted form; one set in that form is kept as given.
             let key = words.get(1).copied().unwrap_or("");
-            node.sets
-                .retain(|s| s.split_whitespace().nth(1) != Some(key));
-            node.sets.push(line.trim().to_string());
+            let set = match words.get(2) {
+                Some(v) if SECRET_KEYS.contains(&key) && *v != "ENC" => {
+                    format!("set {key} ENC {}", encrypted(&words[2..].join(" ")))
+                }
+                _ => line.trim().to_string(),
+            };
+            match node
+                .sets
+                .iter()
+                .position(|s| s.split_whitespace().nth(1) == Some(key))
+            {
+                Some(at) => node.sets[at] = set,
+                None => node.sets.push(set),
+            }
+        }
+        Some("append") => {
+            // `append <key> <values>` adds to a list setting.
+            let key = words.get(1).copied().unwrap_or("");
+            let more = words.get(2..).unwrap_or_default().join(" ");
+            match node
+                .sets
+                .iter()
+                .position(|s| s.split_whitespace().nth(1) == Some(key))
+            {
+                Some(at) => node.sets[at] = format!("{} {more}", node.sets[at]),
+                None => node.sets.push(format!("set {key} {more}")),
+            }
+        }
+        Some("move") => {
+            // `move <entry> before|after <entry>` in a table.
+            let name = |w: Option<&&str>| canonical(&format!("edit {}", w.copied().unwrap_or("")));
+            let (x, y) = (name(words.get(1)), name(words.get(3)));
+            if let Some(xi) = node.children.iter().position(|c| c.head == x) {
+                if node.children.iter().any(|c| c.head == y) {
+                    let entry = node.children.remove(xi);
+                    let yi = node
+                        .children
+                        .iter()
+                        .position(|c| c.head == y)
+                        .unwrap_or_default();
+                    let at = if words.get(2) == Some(&"after") {
+                        yi + 1
+                    } else {
+                        yi
+                    };
+                    node.children.insert(at, entry);
+                }
+            }
         }
         Some("unset") => {
             let key = words.get(1).copied().unwrap_or("");
@@ -358,7 +429,9 @@ pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> Strin
             // Its FortiLink aggregate, as a 60F on 7.6.8 lists and
             // describes one.
             "diagnose netlink aggregate list" => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_list.txt").replace('\n', "\r\n"),
-            "diagnose netlink aggregate name Fortilink" => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_name_fortilink.txt").replace('\n', "\r\n"),
+            // The name as the unit spells it: FortiOS names are case
+            // sensitive.
+            "diagnose netlink aggregate name fortilink" if c.ends_with(" Fortilink") => include_str!("../../../../crates/corelens-discover/fixtures/fortigate_site/diagnose_netlink_aggregate_name_fortilink.txt").replace('\n', "\r\n"),
             // A name the unit does not list is refused as a real one refuses it.
             l if l.starts_with("get hardware nic ") => nic_page(&l["get hardware nic ".len()..])
                 .unwrap_or_else(|| "Command fail. Return code -1\r\n".into()),
@@ -427,7 +500,7 @@ pub(super) fn answer(sess: &mut Session, s: &mut Shared, command: &str) -> Strin
             sess.stack.pop();
             String::new()
         }
-        "set" | "unset" | "delete" => {
+        "set" | "unset" | "delete" | "move" | "append" => {
             if !s.ignore.iter().any(|r| c.contains(r.as_str())) {
                 let path = sess.stack.clone();
                 let lines = apply(target(s, sess), &path, c);

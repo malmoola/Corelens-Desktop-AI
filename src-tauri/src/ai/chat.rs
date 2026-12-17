@@ -56,6 +56,11 @@ serial, without asking for the network. If its organisation is not allowed for t
 allows it in the Corelens window.\n\
 - Propose only fixes tied to a root cause you have stated. A diagnosis's own plan steps are already pending in \
 Corelens for the engineer to approve; point to them, do not propose them again.\n\
+- A problem is diagnosed with reads first. Asked to fix a problem, read what bears on it (for memory: memory use, \
+conserve mode, the processes holding memory, the session counters and how they change) before proposing anything. \
+Propose a change only for the problem the engineer asked about, and only when the reads show its cause; a finding \
+about something else is reported, not changed. Never change VPN keys, pre-shared keys, certificates or other \
+secrets.\n\
 - Use the syntax of the platform you found: IOS is not NX-OS, AOS-CX or Junos. Before proposing configuration, read \
 the device's model and software version, and search the engineer's documents for that feature and platform (a \
 vendor guide, a template, a runbook); use the syntax they give. If you are not sure of a command's syntax on that \
@@ -64,7 +69,8 @@ platform and version, say so rather than guess.\n\
 interface or a line, and nothing that changes how traffic or logins are handled now. aaa new-model changes how every \
 login is checked: say so, and read the aaa, username and line configuration first.\n\
 - When a push fails, read which line the device refused and why. A corrected proposal must change or leave out that \
-line; never propose a line the device already refused.\n\
+line; never propose a line the device already refused. After a failed push, report the lines the result says were \
+sent, the device's own words and the state it says the device is in, as given, and do not guess beyond them.\n\
 - Say what you know and what you are inferring, and how sure you are. If the evidence does not settle it and a read \
 can, make that read now; if nothing you can reach settles it, say what would.\n\
 - Changes only through propose_config_change, with the exact commands, a reason the engineer can judge, and \
@@ -337,6 +343,27 @@ pub fn tool_defs() -> Vec<ToolDef> {
         })
         .collect()
 }
+
+/// Whether a tool asks for a change to a device or a controller: a tool
+/// the registry marks as one, which nothing carries out without the
+/// engineer's approval.
+pub fn is_change_tool(name: &str) -> bool {
+    corelens_mcp::tools::find(name).is_some_and(|t| t.changes)
+}
+
+/// The tools offered to an AI: every one, or, for one that is set to
+/// diagnose only, every one but the change tools.
+pub fn tool_defs_for(may_change: bool) -> Vec<ToolDef> {
+    tool_defs()
+        .into_iter()
+        .filter(|t| may_change || !is_change_tool(&t.name))
+        .collect()
+}
+
+/// Added to the prompt for an AI that is set to diagnose only.
+pub const DIAGNOSE_ONLY_PROMPT: &str = "\n\nThis AI is set to diagnose only: it has no tool that proposes a \
+change, and the engineer turns changes on in Settings → AI. Where a fix is needed, write it as a recommendation with \
+the exact commands for the engineer to review and carry out; never say a change was proposed or made.";
 
 /// `text` cut to `max` characters, the beginning and the end kept. Never
 /// cut inside a mark the gate left: a mark either cut would split is left
@@ -712,9 +739,20 @@ pub async fn run_turn(
     // The same system prompt and the same tools for every question of the
     // conversation: Anthropic binds each thinking block it sends to both,
     // and refuses a block sent back under any other. A tool this turn may
-    // not use stays listed and is refused when it is called.
-    let mut tools = tool_defs();
+    // not use stays listed and is refused when it is called. The one
+    // exception is the provider's own setting: an AI set to diagnose only
+    // is not offered the change tools at all, and where that setting has
+    // been turned since, the thinking sent back is dropped and sent again.
+    let entry = match &host.source {
+        mcp::Source::Chat { provider, .. } => provider.as_str(),
+        _ => pid,
+    };
+    let may_change = super::may_change(host.state, entry);
+    let mut tools = tool_defs_for(may_change);
     let mut system = SYSTEM_PROMPT.to_string();
+    if !may_change {
+        system.push_str(DIAGNOSE_ONLY_PROMPT);
+    }
     if cfg.library.is_some() && cfg.copilot.is_none() {
         tools.push(library_def());
         system.push_str(LIBRARY_PROMPT);
@@ -928,6 +966,12 @@ pub async fn run_turn(
                         }
                     }
                 }
+            } else if !may_change && is_change_tool(&call.name) {
+                // Not offered, and refused by name all the same, the way
+                // the tool layer refuses it.
+                calls_made += 1;
+                let out = mcp::refuse_diagnose_only(host, &call.name);
+                (out.text, true)
             } else if corelens_mcp::tools::find(&call.name).is_none()
                 || !tools.iter().any(|t| t.name == call.name)
             {
@@ -1323,6 +1367,21 @@ mod tests {
         }
         for never in ["offer to look", "the engineer says continue"] {
             assert!(!SYSTEM_PROMPT.contains(never), "{never}");
+        }
+    }
+
+    /// Asked to fix one problem, the model reads that problem first and
+    /// proposes a change only for it and only from what the reads show; a
+    /// secret is never changed.
+    #[test]
+    fn the_prompt_says_to_diagnose_with_reads_before_proposing_a_fix() {
+        for must in [
+            "A problem is diagnosed with reads first",
+            "Propose a change only for the problem the engineer asked about",
+            "only when the reads show its cause",
+            "Never change VPN keys, pre-shared keys, certificates or other secrets",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
     }
 

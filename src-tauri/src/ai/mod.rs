@@ -79,7 +79,111 @@ pub(crate) const KEYS: &[&str] = &[
     transcript::RETENTION_SETTING,
     crate::mcp::audit::RETENTION_SETTING,
     crate::mcp::changes::TIMEOUT_SETTING,
+    "aiMayChange.anthropic",
+    "aiMayChange.openai",
+    "aiMayChange.ollama",
+    "aiMayChange.snowflake",
+    "aiMayChange.local",
 ];
+
+/// Whether the AI using a provider may propose changes, one setting per
+/// provider: `aiMayChange.<provider>`, `1` or `0` once the person has
+/// chosen, nothing kept until then ([`may_change_by_default`]). Changed
+/// only from the window (`ai_setting_set`); no tool reaches it.
+pub const MAY_CHANGE_PREFIX: &str = "aiMayChange.";
+
+/// What a change tool answers, and what the chat is told, while the AI
+/// using its provider may not propose changes.
+pub const DIAGNOSE_ONLY: &str =
+    "This AI is set to diagnose only: changes are off for it in Settings → AI.";
+
+/// Whether an address is this computer: [`on_this_computer`], a name under
+/// `.localhost`, the computer's own name, or one of its own addresses on
+/// its networks. What a model's default is judged by, which errs towards
+/// diagnose only; local only holds to [`on_this_computer`].
+pub fn on_this_machine(url: &str) -> bool {
+    if on_this_computer(url) {
+        return true;
+    }
+    let Some(host) = host_of(url) else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        return corelens_probe::localnet::local_networks()
+            .interfaces
+            .iter()
+            .any(|i| i.address.parse::<std::net::IpAddr>().ok() == Some(ip));
+    }
+    let Some(name) = machine_name() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case(&name) || host.eq_ignore_ascii_case(&format!("{name}.local"))
+}
+
+/// This computer's own name, as the system gives it.
+pub(crate) fn machine_name() -> Option<String> {
+    #[cfg(unix)]
+    let name = {
+        let mut buf = [0u8; 256];
+        // SAFETY: the buffer is writable for its whole length, which is
+        // what is passed, and is read only up to the first NUL.
+        let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+        ok.then(|| {
+            let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+            String::from_utf8_lossy(&buf[..end]).to_string()
+        })
+    };
+    #[cfg(not(unix))]
+    let name = std::env::var("COMPUTERNAME").ok();
+    name.map(|n| n.trim().trim_end_matches('.').to_string())
+        .filter(|n| !n.is_empty())
+}
+
+/// What a provider's AI may do until the person chooses: diagnose only for
+/// a model run by the person's own server (Ollama and the local AI server
+/// entry, wherever their address points, and a server that speaks OpenAI's
+/// API at an address of this computer), changes for the others.
+pub(crate) fn may_change_by_default(s: &HashMap<String, String>, provider: &str) -> bool {
+    let address = |key: &str, default: &str| {
+        s.get(key)
+            .filter(|u| !u.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| default.to_string())
+    };
+    match provider {
+        "anthropic" | "snowflake" => true,
+        "openai" => !on_this_machine(&address("aiOpenAiBaseUrl", openai::API)),
+        _ => false,
+    }
+}
+
+/// Whether the AI using `provider` may propose changes, as `s` holds it:
+/// the person's choice, or the provider's default.
+pub(crate) fn may_change_in(s: &HashMap<String, String>, provider: &str) -> bool {
+    match s
+        .get(&format!("{MAY_CHANGE_PREFIX}{provider}"))
+        .map(String::as_str)
+    {
+        Some("1") => true,
+        Some("0") => false,
+        _ => may_change_by_default(s, provider),
+    }
+}
+
+/// Whether the AI using `provider` may propose changes now. A database
+/// that cannot be read counts as no.
+pub fn may_change(state: &AppState, provider: &str) -> bool {
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| db::all_settings(&c).ok())
+        .is_some_and(|s| may_change_in(&s, provider))
+}
 
 /// What the window holds for the chat: the turn running per project, so
 /// Stop can end it. The last call to each provider is kept by
@@ -237,6 +341,9 @@ pub struct AiSettings {
     /// the address chosen now. Asked when the chat is turned on, and again
     /// when either changes: an agreement to one is not one to the next.
     pub agreed: bool,
+    /// Whether the AI using each provider may propose changes; off is
+    /// diagnose only.
+    pub may_change: HashMap<String, bool>,
 }
 
 /// The name a person knows a provider by.
@@ -479,6 +586,10 @@ fn settings_with(
             .clamp(1, crate::mcp::changes::MAX_TIMEOUT_MIN),
         keys: keys_present,
         agreed: false,
+        may_change: PROVIDERS
+            .iter()
+            .map(|p| (p.to_string(), may_change_in(s, p)))
+            .collect(),
     };
     out.agreed = s
         .get(agreed_key(&out))
@@ -615,19 +726,32 @@ pub(crate) fn may_still_send(
     Ok(())
 }
 
-/// Whether an address's host is this computer: localhost, 127.x.x.x or ::1.
+/// The host of an address, without the brackets of an IPv6 address or the
+/// dot that ends a fully written name.
+fn host_of(url: &str) -> Option<String> {
+    let u = tauri::Url::parse(url.trim()).ok()?;
+    let host = u.host_str()?;
+    Some(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_string(),
+    )
+}
+
+/// Whether an address's host is this computer however it is written:
+/// localhost (`localhost.` too), a loopback address (127.x.x.x, ::1, and
+/// 127.0.0.1 written as an IPv6 address), or the unspecified address
+/// (0.0.0.0, ::), which a connection reaches this computer by.
 pub fn on_this_computer(url: &str) -> bool {
-    let Ok(u) = tauri::Url::parse(url.trim()) else {
+    let Some(host) = host_of(url) else {
         return false;
     };
-    let Some(host) = u.host_str() else {
-        return false;
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+            .map(|ip| ip.to_canonical())
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// The provider a turn runs on, built from the settings and the keychain.
@@ -770,6 +894,9 @@ pub(crate) fn set_setting(
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
         ("aiChatEnabled", Some(v)) => (v == "1").then(|| "1".to_string()),
+        (k, Some(v)) if k.starts_with(MAY_CHANGE_PREFIX) => {
+            Some(if v == "1" { "1" } else { "0" }.to_string())
+        }
         ("aiConnectedTools" | "aiDiscoveryTools", Some(v)) => (v == "1").then(|| "1".to_string()),
         // The page says what its question named; that is kept only while
         // it is what is chosen here.
@@ -808,6 +935,22 @@ pub(crate) fn set_setting(
         }
     }
     crate::applog::info("ai", &format!("setting {key} changed"));
+    if let Some(provider) = key.strip_prefix(MAY_CHANGE_PREFIX) {
+        let now = current(state);
+        crate::mcp::ledger::note_logged(
+            state,
+            &crate::mcp::redact::Secrets::default(),
+            None,
+            "ai.may_change",
+            crate::mcp::ledger::ENGINEER,
+            serde_json::json!({
+                "provider": provider,
+                "mayChange": now.may_change.get(provider).copied().unwrap_or(false),
+                "chosen": value.is_some(),
+            }),
+        );
+        return Ok(now);
+    }
     Ok(current(state))
 }
 

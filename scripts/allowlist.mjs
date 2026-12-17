@@ -26,7 +26,19 @@
  * each named below.
  *
  * A verb is matched whole: an abbreviation such as `sh` is refused, never
- * expanded, since expanding it would let more through.
+ * expanded, since expanding it would let more through. It is a whole word,
+ * followed by a space or the end, so `showx`, `getall` and `diagnosefoo`
+ * are not reads.
+ *
+ * `test` passes only for the simulations in TEST_SIMULATIONS, and
+ * `display diagnostic-information` not at all: both are named below.
+ *
+ * `diagnose` is FortiOS's, and it is not only a read: `diagnose sys kill`,
+ * `diagnose sys session clear`, `diagnose vpn tunnel up`, `diagnose sys ha
+ * reset-uptime` and `diagnose test application` act on the device, and
+ * `diagnose debug` and `diagnose sniffer` change what the console prints.
+ * So a `diagnose` command is refused when a word before its first pipe, or
+ * a part of a hyphenated word, is one of DIAGNOSE_ACTS.
  *
  * `/.* print` is read as RouterOS's own shape: a menu path of plain words
  * and then `print` as a word, so a `print` inside a quoted argument does
@@ -37,7 +49,7 @@
  * the options that write a file or run a program.
  */
 
-const VERB = /^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|\/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))/;
+const VERB = /^((show|get|display|dis|diagnose|execute (traceroute|ping)|test|ping|traceroute)( |$)|\/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))/;
 
 /** Read-only commands the spec lists that its own regex does not reach. Literal prefixes. */
 const LITERALS = [
@@ -87,6 +99,35 @@ const FILTERS = new Set([
  *  `ip link` must not let `ip link set …` through. */
 const WRITE_WORDS = new Set(['add', 'del', 'delete', 'set', 'change', 'replace', 'flush', 'append', 'prepend', 'exec', 'save', 'restore', 'update', 'configure', 'unconfigure', 'pause', 'resume', 'restart', 'reset', 'shutdown', 'destroy', 'remove', 'start', 'stop', 'create', 'migrate']);
 
+/** Words that make a `diagnose` command act on the device or the console
+ *  rather than read it, matched whole or as a part of a hyphenated word.
+ *  `filter` sets the session filter that `clear` acts on; `up` and `down`
+ *  bring a tunnel up or down; `test` runs a daemon's test menu, which can
+ *  restart it, or writes test log messages; `recalculate` recomputes the
+ *  HA checksums. */
+const DIAGNOSE_ACTS = new Set(['kill', 'clear', 'reset', 'restart', 'reboot', 'delete', 'purge', 'flush', 'set', 'unset', 'enable', 'disable', 'sniffer', 'debug', 'filter', 'add', 'up', 'down', 'test', 'recalculate']);
+
+/** The `test` commands that only simulate: PAN-OS's route lookup and its
+ *  policy matches, which evaluate a flow against the rules and change
+ *  nothing (PAN-OS CLI Quick Start, "Test Policy Matches"). Any other
+ *  `test` acts: IOS `test crash` and `test cable-diagnostics tdr`, PAN-OS
+ *  `test vpn ike-sa` and `test vpn ipsec-sa`, which start a negotiation,
+ *  and `test authentication`, which logs in to a server. Matched whole
+ *  words from the second word on. */
+const TEST_SIMULATIONS = [
+  ['routing', 'fib-lookup'],
+  ['security-policy-match'],
+  ['nat-policy-match'],
+  ['pbf-policy-match'],
+  ['decryption-policy-match'],
+  ['authentication-policy-match'],
+];
+
+/** Comware's and VRP's `display diagnostic-information` saves an archive
+ *  to flash when given a file name, and Comware's asks whether to save
+ *  when given none. Refused in every form, abbreviated to `diag` or more. */
+const DIAGNOSTIC_INFORMATION = 'diagnostic-information';
+
 /** Shell operators — a second command, a background one, a
  *  substitution or a redirection. `|` is a pipe and is checked apart. */
 const SHELL = ['&&', '||', '&', '`', '$(', '>', '<'];
@@ -124,6 +165,21 @@ export function allowlistVerdict(command) {
   if (literal) {
     const w = words.find((x) => WRITE_WORDS.has(x.toLowerCase()));
     if (w) return `"${w.toLowerCase()}" changes the device`;
+  }
+  if (first === 'test' && !literal) {
+    const rest = words.slice(1);
+    if (!TEST_SIMULATIONS.some((s) => s.every((w, i) => rest[i] === w))) return '"test" only runs a lookup or a policy match';
+  }
+  if ((first === 'display' || first === 'dis') && !literal) {
+    const second = (words[1] ?? '').toLowerCase();
+    if (second.length >= 4 && DIAGNOSTIC_INFORMATION.startsWith(second)) {
+      return '"display diagnostic-information" can write an archive to flash';
+    }
+  }
+  if (first === 'diagnose') {
+    const head = trimmed.split('|')[0].toLowerCase();
+    const w = head.split(/\s+/).flatMap((x) => x.split('-')).find((x) => DIAGNOSE_ACTS.has(x));
+    if (w) return `"${w}" in a diagnose command acts on the device`;
   }
   if (!literal && trimmed.startsWith('/')) {
     // RouterOS runs what is between brackets as a command of its own.

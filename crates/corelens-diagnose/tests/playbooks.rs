@@ -28,12 +28,34 @@ fn read(dir: &Path, id: &str) -> Option<String> {
 /// The device as a run would have read it, from one fixture set (the
 /// broken set falls back to the healthy file where it has none).
 fn device(lib: &Library, platform: &str, broken: bool) -> DeviceInput {
+    device_from(lib, platform, if broken { "broken" } else { "healthy" })
+}
+
+/// The broken fixture sets of a platform: `broken/`, and any other folder
+/// beside it but `healthy/`, for checks that cannot fire on one device
+/// together.
+fn broken_sets(platform: &str) -> Vec<String> {
+    let base = root().join("diagnose/fixtures").join(platform);
+    let mut sets: Vec<String> = std::fs::read_dir(&base)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "healthy")
+        .collect();
+    sets.sort();
+    sets
+}
+
+/// The device from the fixture set `set` (any set but `healthy` falls
+/// back to the healthy file where it has none).
+fn device_from(lib: &Library, platform: &str, set: &str) -> DeviceInput {
     let pb = lib.playbook(platform).unwrap();
     let base = root().join("diagnose/fixtures").join(platform);
     let mut outputs = Vec::new();
     for c in pb.commands_for(Depth::Full, true) {
-        let text = if broken {
-            read(&base.join("broken"), &c.id).or_else(|| read(&base.join("healthy"), &c.id))
+        let text = if set != "healthy" {
+            read(&base.join(set), &c.id).or_else(|| read(&base.join("healthy"), &c.id))
         } else {
             read(&base.join("healthy"), &c.id)
         };
@@ -126,8 +148,21 @@ fn every_check_is_silent_on_healthy_output_and_fires_on_broken() {
         }
         let broken = [device(&lib, &pb.platform, true)];
         let r = diagnose(&lib, &run(&broken, &t, &same));
+        let mut fired: Vec<String> = r.findings.iter().map(|f| f.check.clone()).collect();
+        for set in broken_sets(&pb.platform)
+            .into_iter()
+            .filter(|s| s != "broken")
+        {
+            let other = [device_from(&lib, &pb.platform, &set)];
+            fired.extend(
+                diagnose(&lib, &run(&other, &t, &same))
+                    .findings
+                    .into_iter()
+                    .map(|f| f.check),
+            );
+        }
         for c in &pb.checks {
-            if !r.findings.iter().any(|f| f.check == c.id) {
+            if !fired.contains(&c.id) {
                 problems.push(format!("{} broken: {} did not fire", pb.platform, c.id));
             }
         }
@@ -539,4 +574,131 @@ fn a_meraki_fix_is_refused_by_the_fmc_playbook_and_the_reverse() {
     f.api.as_mut().unwrap().path = "/api/fmc_platform/v1/auth/generatetoken".into();
     wrong.fixes.push(f);
     assert!(wrong.validate().is_err());
+}
+
+/// The healthy FortiGate's findings with some of its answers replaced.
+fn fortigate_findings(replace: &[(&str, &str)]) -> Vec<corelens_diagnose::model::Finding> {
+    let lib = Library::load().unwrap();
+    let t = templates();
+    let same = |s: &str| s.to_string();
+    let mut d = device(&lib, "fortinet", false);
+    for (id, text) in replace {
+        let o = d.outputs.iter_mut().find(|o| o.command_id == *id).unwrap();
+        o.text = Some(text.to_string());
+    }
+    let devices = [d];
+    diagnose(&lib, &run(&devices, &t, &same)).findings
+}
+
+const STAT_2611: &str = "misc info:              session_count=1234 setup_rate=12 exp_count=0 clash=0\n        memory_tension_drop=2611 ephemeral=0/65536 removeable=0\n";
+
+fn uptime(text: &str) -> String {
+    format!("Memory: 3999684k total, 1400000k used (35.0%), 2000000k free, 0k freeable\nUptime: {text}\n")
+}
+
+/// FortiOS's memory_tension_drop counts from boot. A large total over a
+/// long uptime is no warning: it is said as since boot, at info.
+#[test]
+fn a_fortigate_s_old_memory_drops_are_information_not_a_warning() {
+    let f = fortigate_findings(&[
+        ("sessions", STAT_2611),
+        ("performance", &uptime("200 days,  4 hours,  10 minutes")),
+    ]);
+    assert!(
+        !f.iter()
+            .any(|f| f.severity >= Severity::Warning && f.says.contains("2611")),
+        "{f:#?}"
+    );
+    let since = f
+        .iter()
+        .find(|f| f.check == "health.memory_drops_since_boot")
+        .unwrap_or_else(|| panic!("{f:#?}"));
+    assert_eq!(since.severity, Severity::Info);
+    assert!(since.says.contains("since it started"), "{}", since.says);
+    assert!(since.says.contains("200 days"), "{}", since.says);
+}
+
+/// The same total over a short uptime is a high rate: a warning that says
+/// the rate and the time it covers.
+#[test]
+fn a_fortigate_s_memory_drops_at_a_high_rate_are_a_warning() {
+    let f = fortigate_findings(&[
+        ("sessions", STAT_2611),
+        ("performance", &uptime("0 days,  3 hours,  0 minutes")),
+    ]);
+    let rate = f
+        .iter()
+        .find(|f| f.check == "health.memory_drops_rate")
+        .unwrap_or_else(|| panic!("{f:#?}"));
+    assert_eq!(rate.severity, Severity::Warning);
+    assert!(rate.says.contains("about 870 an hour"), "{}", rate.says);
+    assert!(rate.says.contains("3 hours"), "{}", rate.says);
+    assert!(!f
+        .iter()
+        .any(|f| f.check == "health.memory_drops_since_boot"));
+}
+
+/// No uptime to divide by: the total is still said, as since boot, and is
+/// not a warning.
+#[test]
+fn a_fortigate_s_memory_drops_without_an_uptime_are_said_as_since_boot() {
+    let f = fortigate_findings(&[
+        ("sessions", STAT_2611),
+        (
+            "performance",
+            "CPU states: 8% user 2% system 0% nice 90% idle\n",
+        ),
+    ]);
+    assert!(
+        f.iter()
+            .any(|f| f.check == "health.memory_drops_since_boot"),
+        "{f:#?}"
+    );
+    assert!(
+        !f.iter().any(|f| f.check == "health.memory_drops_rate"),
+        "{f:#?}"
+    );
+}
+
+/// Conserve mode is critical and names its thresholds; memory above green
+/// with conserve mode off is a warning; a process holding much of the
+/// memory is named.
+#[test]
+fn a_fortigate_in_conserve_mode_is_critical_and_says_its_thresholds() {
+    let base = root().join("diagnose/fixtures/fortinet");
+    let conserve = std::fs::read_to_string(base.join("broken/conserve.txt")).unwrap();
+    let f = fortigate_findings(&[("conserve", &conserve)]);
+    let c = f
+        .iter()
+        .find(|f| f.check == "health.conserve_mode")
+        .unwrap_or_else(|| panic!("{f:#?}"));
+    assert_eq!(c.severity, Severity::Critical);
+    assert!(
+        c.says.contains("89% of memory used, red threshold 88%"),
+        "{}",
+        c.says
+    );
+    assert!(!f.iter().any(|f| f.check == "health.memory_above_green"));
+
+    let near = std::fs::read_to_string(base.join("near-red/conserve.txt")).unwrap();
+    let f = fortigate_findings(&[("conserve", &near)]);
+    let g = f
+        .iter()
+        .find(|f| f.check == "health.memory_above_green")
+        .unwrap_or_else(|| panic!("{f:#?}"));
+    assert_eq!(g.severity, Severity::Warning);
+    assert!(
+        g.says.contains("85%") && g.says.contains("(82%)"),
+        "{}",
+        g.says
+    );
+
+    let top = std::fs::read_to_string(base.join("broken/top_mem.txt")).unwrap();
+    let f = fortigate_findings(&[("top_mem", &top)]);
+    let p: Vec<_> = f
+        .iter()
+        .filter(|f| f.check == "health.process_memory_high")
+        .collect();
+    assert_eq!(p.len(), 1, "{f:#?}");
+    assert!(p[0].says.starts_with("wad (pid 198)"), "{}", p[0].says);
 }

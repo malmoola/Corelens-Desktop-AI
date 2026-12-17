@@ -2,6 +2,47 @@
 
 Newest first.
 
+## 2.30.4 — 2026-12-17
+
+Safer changes from the assistant, a way to keep a local model to diagnosis,
+an undo for FortiGate changes, and a stricter read-only check.
+
+**Added**
+- **"This AI may propose changes"**, per provider in Settings → AI. It is off
+  by default for Ollama and for a model served on this computer: such an AI
+  diagnoses and reads but is never offered a configuration, save or
+  Meraki/FMC change, and is refused one if it asks. A Diagnose run it starts
+  lists the fix plan as suggestions, each with its own Propose button. Every
+  switch of the setting is recorded in the audit ledger.
+- **FortiGate changes can be undone.** Corelens works out the counter-change
+  from the configuration read before the push: settings put back, what was
+  added removed, what was deleted re-created, keys restored in their stored
+  encrypted form, no reboot. The approval dialog shows how the change would
+  be undone; where it cannot be worked out (a change inside a VDOM block, an
+  `append`), approving needs a tick saying so.
+
+**Changed**
+- **A password, key or community in a proposed change** must be the device's
+  own stored encrypted form, unchanged, or typed by you in the approval
+  dialog. A value an assistant made up, or a masked placeholder, is refused.
+  What you type is filled in only when the change is sent and is never
+  passed to the AI or kept in the record, the ledger or the log. The same
+  holds for secret fields in Meraki and FMC changes.
+- **FortiGate memory is judged by rate.** Session drops are read as a rate
+  over the uptime, with the conserve-mode thresholds, memory above the green
+  level and the processes holding the most memory.
+- **A check the device cannot answer is left out before you approve**, with
+  its reason, rather than holding a good change after the push. This was why
+  FortiGate changes ended "1 planned check could not be compared".
+
+**Fixed**
+- After a failed push Corelens reports the state the device was left in, the
+  lines sent (secrets masked) and the device's own reply.
+- The read-only check refuses FortiOS `diagnose` commands that act on the
+  device (kill, clear, debug, sniffer, tunnel up/down and others), every
+  `test` command but route lookups and policy-match simulations, and
+  `display diagnostic-information`; a read verb counts only as a whole word.
+
 ## 2.30.3 — 2026-12-17
 
 Access points read through their controller, steadier collection on large

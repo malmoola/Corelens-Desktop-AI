@@ -1,0 +1,11 @@
+cmdbsvr (142): 96318kB
+ipsengine (231): 84120kB
+wad (198): 61007kB
+miglogd (185): 40211kB
+httpsd (176): 29870kB
+forticron (173): 28644kB
+newcli (2410): 20113kB
+dnsproxy (225): 15904kB
+fgfmd (190): 12406kB
+cw_acd (210): 10705kB
+Top-10 memory used: 399298kB

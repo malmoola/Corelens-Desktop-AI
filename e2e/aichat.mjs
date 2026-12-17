@@ -51,6 +51,8 @@ const settings = (enabled, agreed = enabled) => ({
   auditRetentionDays: 90,
   proposalTimeoutMinutes: 10,
   keys: { anthropic: false, openai: false },
+  // Rust's defaults: diagnose only for a model on this computer.
+  mayChange: { anthropic: true, openai: true, ollama: false, snowflake: true, local: false },
 });
 
 const target = (over) => ({
@@ -108,6 +110,7 @@ await page.addInitScript(({ p, s0 }) => {
         if (args.key === "aiProvider") window.__settings = { ...window.__settings, provider: args.value, agreed: false };
         // As Rust does: local only moves the chat to Ollama.
         if (args.key === "aiLocalOnly") window.__settings = { ...window.__settings, localOnly: args.value === "1", ...(args.value === "1" ? { provider: "ollama", agreed: false } : {}) };
+        if (args.key.startsWith("aiMayChange.")) window.__settings = { ...window.__settings, mayChange: { ...window.__settings.mayChange, [args.key.slice(12)]: args.value === "1" } };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiAnthropicWorkspace") window.__settings = { ...window.__settings, anthropicWorkspace: args.value };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
@@ -688,6 +691,28 @@ await settle(page);
 check("a plan library is kept, and said to stay in that account", (await sent("ai_setting_set")).some((c) => c.args.key === "aiSnowflakeLibrary" && c.args.value === "EXAMPLE_DB.LIBRARY.PLAN_SEARCH")
   && /plans stay in that account/.test(await sf.innerText()));
 check("its model list offers Cortex's Claude models", (await offered("ai-model-snowflake")).includes("claude-sonnet-5-5"));
+
+// Whether each provider's AI may propose changes: diagnose only on this computer until chosen.
+{
+  const may = (p) => ai.locator(`[data-provider="${p}"] [data-field="ai-may-change-${p}"]`);
+  const badge = (p) => ai.locator(`[data-provider="${p}"] [data-hint="ai-diagnose-only-${p}"]`);
+  check("a cloud provider may propose changes, and its card says nothing more", (await may("snowflake").isChecked()) && (await badge("snowflake").count()) === 0);
+  await ai.locator('[data-field="ai-provider-shown"]').selectOption("ollama");
+  await settle(page);
+  check("Ollama is diagnose only until the person chooses, and its card says so",
+    !(await may("ollama").isChecked()) && (await badge("ollama").innerText()).trim() === "Diagnose only"
+    && /This AI may propose changes/.test(await ai.locator('[data-provider="ollama"]').innerText()));
+  await may("ollama").click();
+  await settle(page);
+  check("ticked, the choice goes to Rust for that provider and the card no longer says diagnose only",
+    (await sent("ai_setting_set")).some((c) => c.args.key === "aiMayChange.ollama" && c.args.value === "1") && (await badge("ollama").count()) === 0);
+  await may("ollama").click();
+  await settle(page);
+  check("unticked, it is kept as a choice, not cleared to the default",
+    (await sent("ai_setting_set")).some((c) => c.args.key === "aiMayChange.ollama" && c.args.value === "0") && (await badge("ollama").count()) === 1);
+  await ai.locator('[data-field="ai-provider-shown"]').selectOption("snowflake");
+  await settle(page);
+}
 
 await ai.locator('[data-field="ai-verbose-logging"]').check();
 await settle(page);

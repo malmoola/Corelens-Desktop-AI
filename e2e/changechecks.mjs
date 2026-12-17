@@ -327,6 +327,79 @@ await settle(page);
 await dialog.locator('[data-action="change-deny"]').click();
 await settle(page);
 
+// ------------------------------------------------- a secret only the engineer types, and a change Corelens cannot undo
+const SLOT = "<secret-typed-at-approval>";
+const TYPED = "Fixture-Typed-Psk-9";
+const forti = (over) => target({
+  device: "FW1", address: "192.0.2.20", platform: "fortiOs", platformName: "Fortinet FortiOS", checkPlan: null, verifyCommands: [], verifyRatings: [],
+  commands: ["config vpn ipsec phase1-interface", 'edit "vpn-to-branch"', "set keylife 3600", `set psksecret ${SLOT}`, "next", "end"],
+  predicted: [], predictedIsModel: false, rollbackPlan: "A configuration transaction.", secretSlots: [3],
+  undo: { automatic: true, how: "By a counter-change of its own, offered after the push as a rollback that needs its own approval.", lines: ["config vpn ipsec phase1-interface", '    edit "vpn-to-branch"', "        set keylife 28800", "        set psksecret <removed-by-corelens>", "    next", "end"] },
+  ...over,
+});
+await emit("corelens://change", change("c0ffee51", {}, [forti({})]));
+await settle(page);
+{
+  const undo = dialog.locator('[data-region="change-undo-plan"]');
+  const text = await undo.innerText().catch(() => "");
+  check("before approval the dialog says how the change would be undone, and its lines, the key masked", (await undo.getAttribute("data-automatic")) === "true" && /counter-change/.test(text) && /set keylife 28800/.test(text) && /set psksecret <removed-by-corelens>/.test(text), text);
+  check("a change Corelens can undo asks for no tick", (await dialog.locator('[data-field="change-accept-irreversible"]').count()) === 0);
+  const field = dialog.locator('[data-field="change-secret-value"]');
+  check("the line waiting for a secret gets a password field of its own, naming the line", (await field.count()) === 1 && (await field.getAttribute("type")) === "password" && (await field.getAttribute("data-line")) === "3" && /line 4/.test(await dialog.locator('[data-region="change-secret-values"]').innerText()));
+  const approve = dialog.locator('[data-action="change-approve"]');
+  await dialog.locator('[data-field="change-tick"]').check();
+  check("Approve waits for the secret, and says so", (await approve.isDisabled()) && (await dialog.locator('[data-hint="change-extras-owed"]').count()) === 1);
+  await field.fill(TYPED);
+  check("typed, it can be approved", !(await approve.isDisabled()));
+  check("the secret is never shown as text in the dialog", !(await dialog.innerText()).includes(TYPED));
+  await approve.click();
+  await settle(page);
+  const last = (await sent("change_decide")).at(-1)?.args;
+  check("approving sends the secret to Rust with its device and line, and no tick", last?.id === "c0ffee51" && JSON.stringify(last.values) === JSON.stringify([{ seq: 0, line: 3, value: TYPED }]) && JSON.stringify(last.irreversible) === "[]", JSON.stringify(last));
+  check("and keeps it nowhere on the page", !(await page.evaluate((v) => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.body.innerHTML, TYPED)).includes(TYPED));
+}
+await emit("corelens://change", change("c0ffee51", { status: "running", decidedMs: Date.now(), decidedBy: "operator" }, [forti({ status: "running" })]));
+await settle(page);
+await dialog.locator('[data-action="change-close"]').click();
+await settle(page);
+
+const stuck = forti({ secretSlots: [], commands: ["config firewall addrgrp", 'edit "G1"', 'append member "A2"', "next", "end"], undo: { automatic: false, how: "Corelens could not work out how to undo this change: what `append` does to the configuration is not worked out beforehand.", lines: [] } });
+await emit("corelens://change", change("c0ffee52", {}, [stuck]));
+await settle(page);
+{
+  const undo = dialog.locator('[data-region="change-undo-plan"]');
+  const tick = dialog.locator('[data-field="change-accept-irreversible"]');
+  const approve = dialog.locator('[data-action="change-approve"]');
+  check("a change Corelens cannot undo says so before approval", (await undo.getAttribute("data-automatic")) === "false" && /cannot undo this change/i.test(await undo.innerText()) && /append/.test(await undo.innerText()));
+  check("its tick is offered and never given for the engineer", (await tick.count()) === 1 && !(await tick.isChecked()) && /I accept this cannot be undone by Corelens/.test(await undo.innerText()));
+  await dialog.locator('[data-field="change-tick"]').check();
+  check("Approve waits for the tick", await approve.isDisabled());
+  await tick.check();
+  check("ticked, it can be approved", !(await approve.isDisabled()));
+  await approve.click();
+  await settle(page);
+  const last = (await sent("change_decide")).at(-1)?.args;
+  check("approving sends the tick to Rust", last?.id === "c0ffee52" && JSON.stringify(last.irreversible) === "[0]" && JSON.stringify(last.values) === "[]", JSON.stringify(last));
+}
+// The push failed: the card says what state the unit is in, and lists
+// what was sent with the unit's own words.
+await emit("corelens://change", change("c0ffee52", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [{ ...stuck, status: "pushFailed", message: "A line was refused (Command parse error before 'append'); the transaction was aborted and nothing was left changed.", push: [
+  { command: "execute config-transaction start", output: "" },
+  { command: "config firewall addrgrp", output: "" },
+  { command: 'edit "G1"', output: "" },
+  { command: 'append member "A2"', output: "Command parse error before 'append'\nCommand fail. Return code -61" },
+  { command: "execute config-transaction abort", output: "" },
+] }]));
+await settle(page);
+{
+  const sentRegion = dialog.locator('[data-region="change-sent"]');
+  const text = await sentRegion.innerText().catch(() => "");
+  check("after a failed push the card says the state of the device in plain words", /did not go through/.test(await sentRegion.locator('[data-hint="change-device-state"]').innerText().catch(() => "")), text);
+  check("and lists the lines sent with the device's own words", /append member "A2"/.test(text) && /Command parse error before 'append'/.test(text) && /config-transaction abort/.test(text), text);
+}
+await dialog.locator('[data-action="change-close"]').click();
+await settle(page);
+
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

@@ -346,6 +346,9 @@ pub fn markdown(project: &str, r: &Report) -> String {
                 format!("proposed, waiting for approval in Corelens (change {id})")
             }
             (StepStatus::Manual, _) => "by hand".into(),
+            (StepStatus::Suggested, _) => {
+                "a suggestion only, not proposed: the engineer proposes it in Corelens".into()
+            }
             _ => "not yet proposed".into(),
         };
         let _ = writeln!(

@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { canPlanRollback, canReadBack, tone, typedReason } from '../lib/changes';
+import { canPlanRollback, canReadBack, deviceStateShown, slotKey, tone, typedReason } from '../lib/changes';
 import { type Change, type ChangeRollbackMechanism, type ChangeTarget, type ChangeTrial } from '../lib/ipc';
 import { BlastRadius } from './BlastRadius';
 import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
@@ -20,6 +20,10 @@ export function TargetCard({
   onType,
   onPlanRollback,
   onReadBack,
+  values = {},
+  onValue = () => undefined,
+  accepted = false,
+  onAccept = () => undefined,
 }: {
   change: Change;
   target: ChangeTarget;
@@ -33,6 +37,12 @@ export function TargetCard({
   onType: (v: string) => void;
   onPlanRollback: () => void;
   onReadBack: () => void;
+  /** Secrets typed for the lines that wait for one, by `slotKey`. */
+  values?: Record<string, string>;
+  onValue?: (key: string, v: string) => void;
+  /** Whether the engineer ticked that this change cannot be undone by Corelens. */
+  accepted?: boolean;
+  onAccept?: (on: boolean) => void;
 }) {
   const why = typedReason(target, change);
   return (
@@ -95,6 +105,28 @@ export function TargetCard({
           {t('changes.touchesSecret', { mark: '<removed-by-corelens>' })}
         </p>
       )}
+      <SecretValues target={target} pending={pending} values={values} onValue={onValue} />
+      {target.undo && (
+        <div className={`cv-change-hard${target.undo.automatic ? ' is-quiet' : ''}`} role="note" data-region="change-undo-plan" data-automatic={target.undo.automatic ? 'true' : 'false'}>
+          <p>
+            {!target.undo.automatic && <ChromeIcon name="alert" />} <strong>{target.undo.automatic ? t('changes.undoPlan.title') : t('changes.undoPlan.cannot')}</strong>
+          </p>
+          <p className="cv-help" data-hint="change-undo-how">
+            {target.undo.how}
+          </p>
+          {target.undo.lines.length > 0 && (
+            <pre className="cv-mono cv-change-commands" data-field="change-undo-lines">
+              {target.undo.lines.join('\n')}
+            </pre>
+          )}
+          {pending && !target.undo.automatic && (
+            <label className="cv-check">
+              <input type="checkbox" data-field="change-accept-irreversible" checked={accepted} onChange={(e) => onAccept(e.target.checked)} />
+              <span>{t('changes.undoPlan.accept')}</span>
+            </label>
+          )}
+        </div>
+      )}
       {(target.typed?.length ?? 0) > 0 && (
         <>
           <h3>{t('changes.typed')}</h3>
@@ -136,6 +168,7 @@ export function TargetCard({
       <WhatUndoes target={target} />
       {!(held.rollback || held.keep) && <ConfirmTimer target={target} now={now} />}
       {target.message && <p className={`cv-change-message is-${tone(target.status)}`} data-hint="change-message">{target.message}</p>}
+      <WhatWasSent target={target} />
       {(held.rollback || held.keep) && <HeldChoice target={target} rollback={held.rollback} keep={held.keep} now={now} />}
       <ChangeChecks target={target} />
       {target.verification.length > 0 && (
@@ -171,6 +204,65 @@ export function TargetCard({
         <button type="button" className="cv-btn is-danger" data-action="change-plan-rollback" disabled={busy} title={t('changes.planRollbackHint')} onClick={onPlanRollback}>
           {t('changes.planRollback')}
         </button>
+      )}
+    </section>
+  );
+}
+
+/** A password field for each line that waits for a secret the engineer
+ *  types: never shown back, never kept by the page beyond the decision. */
+function SecretValues({ target, pending, values, onValue }: { target: ChangeTarget; pending: boolean; values: Record<string, string>; onValue: (key: string, v: string) => void }) {
+  const slots = target.secretSlots ?? [];
+  if (slots.length === 0) return null;
+  return (
+    <div className="cv-change-hard is-quiet" role="note" data-region="change-secret-values">
+      <p>
+        <strong>{t('changes.secret.title')}</strong>
+      </p>
+      <p className="cv-help">{pending ? t('changes.secret.hint') : t('changes.secret.done')}</p>
+      {pending &&
+        slots.map((line) => (
+          <label key={line} className="cv-field">
+            <span>
+              {t('changes.secret.forLine', { line: line + 1 })} <code className="cv-mono">{target.commands[line]}</code>
+            </span>
+            <input
+              className="cv-input"
+              type="password"
+              data-field="change-secret-value"
+              data-line={line}
+              autoComplete="new-password"
+              spellCheck={false}
+              value={values[slotKey(target.seq, line)] ?? ''}
+              onChange={(e) => onValue(slotKey(target.seq, line), e.target.value)}
+            />
+          </label>
+        ))}
+    </div>
+  );
+}
+
+/** After a push that did not go as planned: the state the device is in,
+ *  in plain words, and the lines sent with the device's own replies, as
+ *  the assistant is given them. */
+function WhatWasSent({ target }: { target: ChangeTarget }) {
+  const status = target.status;
+  if (!deviceStateShown(status)) return null;
+  const sent = target.push.filter((e) => e.command.trim() !== '');
+  return (
+    <section data-region="change-sent" data-target-status={target.status}>
+      <p className="cv-help" data-hint="change-device-state">
+        <strong>{t('changes.deviceStateLabel')}</strong> {t(`changes.deviceState.${status}`)}
+      </p>
+      {sent.length > 0 && (
+        <details className="cv-change-readback" open>
+          <summary>{t('changes.sentLog', { count: sent.length })}</summary>
+          {sent.map((e, i) => (
+            <pre key={i} className="cv-mono cv-ai-result">
+              {`> ${e.command}${e.output.trim() ? `\n${e.output}` : ''}`}
+            </pre>
+          ))}
+        </details>
       )}
     </section>
   );

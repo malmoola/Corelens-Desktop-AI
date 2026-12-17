@@ -309,7 +309,7 @@ fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
 /// The marks text is left with where a secret was taken out: the gate's,
 /// the gate's inside XML (escaped, so the reply is still XML), and the one
 /// a provider's key is shown as.
-const MARKS: [&str; 3] = [MARK, "&lt;removed-by-corelens&gt;", "<redacted>"];
+pub const MARKS: [&str; 3] = [MARK, "&lt;removed-by-corelens&gt;", "<redacted>"];
 
 /// `text` cut to its first `max` characters, never inside a mark: a mark
 /// the cut would split is left out whole.

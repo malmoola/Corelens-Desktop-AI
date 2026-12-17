@@ -33,7 +33,17 @@ async fn proposed_with(lab: &Lab, mut args: Value, given: Option<record::Edit>) 
     let (_, id) = lab
         .when_shown(lab.call("propose_config_change", args), |c| {
             let (approve, typed) = all(&c);
-            decide_with_request(&lab.state, &lab.hub, &c.id, approve, &typed, None, given).unwrap();
+            decide_with_request(
+                &lab.state,
+                &lab.hub,
+                &c.id,
+                approve,
+                &typed,
+                None,
+                given,
+                Default::default(),
+            )
+            .unwrap();
             c.id
         })
         .await;
@@ -228,6 +238,7 @@ async fn neither_emergency_nor_standard_skips_the_typed_name() {
                     &[],
                     None,
                     Some(edit("CHG-9", class, "now", true)),
+                    Default::default(),
                 )
                 .unwrap_err();
                 assert!(refused.contains("type its name"), "{class}: {refused}");
@@ -239,6 +250,7 @@ async fn neither_emergency_nor_standard_skips_the_typed_name() {
                     &["x".into()],
                     None,
                     Some(edit("CHG-9", class, "now", true)),
+                    Default::default(),
                 );
                 assert!(wrong.is_err(), "{class}");
                 assert!(lab.hub.is_waiting(&c.id));
@@ -250,6 +262,7 @@ async fn neither_emergency_nor_standard_skips_the_typed_name() {
                     &["SW1".into()],
                     None,
                     Some(edit("CHG-9", class, "now", true)),
+                    Default::default(),
                 )
                 .unwrap();
                 c.id
@@ -288,6 +301,7 @@ async fn a_class_that_is_not_one_is_refused_and_a_bad_edit_decides_nothing() {
                     &[],
                     None,
                     Some(edit("", "urgent", "", false)),
+                    Default::default(),
                 );
                 assert!(bad.is_err() && lab.hub.is_waiting(&c.id));
                 decide_as_operator(&lab.state, &lab.hub, &c.id, Vec::new(), &[], None).unwrap();

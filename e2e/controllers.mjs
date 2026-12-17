@@ -546,6 +546,38 @@ await emit("corelens://api-change", f2);
   await settle(page);
 }
 
+// ------------------------------------------------- a Meraki change whose key the engineer types
+const SLOT = "<secret-typed-at-approval>";
+const TYPED_PSK = "FAKE-TYPED-PSK-0001";
+const m3 = apiChange(
+  "api-m3",
+  {
+    ...merakiProposal,
+    touches: { ...merakiProposal.touches, name: "Guest psk" },
+    steps: [{ method: "PUT", path: "/networks/N_1/wireless/ssids/2", body: { psk: SLOT }, what: "Set the guest key" }],
+  },
+  { secretSlots: [{ step: 0, pointer: "/psk", field: "psk" }] },
+);
+await stub((c) => { window.__stub.apiChanges.push(c); }, m3);
+await emit("corelens://api-change", m3);
+{
+  check("a change with a secret field opens its approval", (await dialog.getAttribute("data-change")) === "api-m3");
+  const field = dialog.locator('[data-field="api-change-secret-value"]');
+  check("the field waiting for a secret is asked for in a password field", (await field.count()) === 1 && (await field.getAttribute("type")) === "password" && /Step 1: psk/.test(await dialog.locator('[data-region="api-change-secret-values"]').innerText()));
+  await typed.fill("Guest psk");
+  check("Approve stays off until the secret is typed", await approve.isDisabled());
+  await field.fill(TYPED_PSK);
+  check("and is on once it is", !(await approve.isDisabled()));
+  check("the value typed is never shown as text", !(await dialog.innerText()).includes(TYPED_PSK));
+  await approve.click();
+  await settle(page);
+  const a = await last("api_change_decide");
+  check("Approve sends the value for its field with the name typed", a?.id === "api-m3" && a.approve === true && a.typed === "Guest psk" && JSON.stringify(a.values) === JSON.stringify([{ step: 0, pointer: "/psk", value: TYPED_PSK }]), JSON.stringify({ ...a, values: a?.values?.map((v) => ({ ...v, value: v.value === TYPED_PSK ? "typed" : "other" })) }));
+  check("and the field is gone once decided", (await field.count()) === 0);
+  await dialog.locator('[data-action="api-change-close"]').click();
+  await settle(page);
+}
+
 // ------------------------------------------------- an FMC change made but not read back, and one not deployed
 const f3 = apiChange("api-f3", { ...fmcProposal, touches: { ...fmcProposal.touches, name: "Block-Telnet-3" } });
 await stub((c) => { window.__stub.apiChanges.push(c); }, f3);

@@ -272,6 +272,12 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
         .iter()
         .find(|c| c.id == check)
         .map(|c| pb.command(&c.command));
+    let with: &[String] = pb
+        .checks
+        .iter()
+        .find(|c| c.id == check)
+        .map(|c| c.with.as_slice())
+        .unwrap_or_default();
     if let Some(Some(spec)) = spec {
         if let Some(why) = command_gate(ctx, d, spec) {
             return DevState::NotApplicable(why);
@@ -292,7 +298,7 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
         return drift_state(ctx, check, pb, d);
     }
     match spec {
-        Some(Some(spec)) => return output_state(ctx, d, pb, spec, check),
+        Some(Some(spec)) => return output_state(ctx, d, pb, spec, with, check),
         Some(None) => return DevState::NotApplicable("its playbook has no such check".into()),
         None => {}
     }
@@ -310,6 +316,7 @@ fn output_state(
     d: &DeviceInput,
     pb: &Playbook,
     spec: &CommandSpec,
+    with: &[String],
     check: &str,
 ) -> DevState {
     match d.outputs.iter().find(|o| o.command_id == spec.id) {
@@ -318,7 +325,17 @@ fn output_state(
         None if spec.path => DevState::NotApplicable(
             "the path's addresses are not known, so it was not asked".into(),
         ),
-        None => wanting(ctx, d, same_line(pb, spec)),
+        None => {
+            // The commands the check reads beside its own, asked with it
+            // where they have not been.
+            let mut lines = same_line(pb, spec);
+            for w in with.iter().filter_map(|w| pb.command(w)) {
+                if !d.outputs.iter().any(|o| o.command_id == w.id) {
+                    lines.extend(same_line(pb, w));
+                }
+            }
+            wanting(ctx, d, lines)
+        }
         Some(o) => match &o.text {
             None => DevState::Unanswerable(o.error.clone().unwrap_or_else(|| "no answer".into())),
             Some(t) if parse::refused(t) => {

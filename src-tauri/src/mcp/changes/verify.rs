@@ -384,6 +384,16 @@ mod tests {
 
     #[test]
     fn fortios_refuses_a_diagnose_off_its_read_list_and_takes_one_on_it() {
+        // A read the collector's allowlist passes, but not on this list.
+        let said = vet(
+            Family::FortiOs,
+            Platform::FortiOs,
+            "diagnose sys vd list",
+            &[],
+        )
+        .unwrap_err();
+        assert!(said.contains("read-only diagnose commands"), "{said}");
+        // One that acts on the device never reaches the list at all.
         let said = vet(
             Family::FortiOs,
             Platform::FortiOs,
@@ -391,7 +401,10 @@ mod tests {
             &[],
         )
         .unwrap_err();
-        assert!(said.contains("read-only diagnose commands"), "{said}");
+        assert!(
+            said.contains("\"kill\" in a diagnose command acts on the device"),
+            "{said}"
+        );
         let ok = vet(
             Family::FortiOs,
             Platform::FortiOs,

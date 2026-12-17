@@ -4,6 +4,12 @@ One folder per platform, `healthy/` and `broken/`, one file per playbook
 command id. Every check of that platform's playbook must find nothing in
 `healthy/` and fire on `broken/` (a command with no broken file reads the
 healthy one); `crates/corelens-diagnose/tests/playbooks.rs` holds that.
+Where two checks cannot both fire on one device, a platform has further
+broken folders beside `broken/`, read the same way, and a check may fire
+on any of them. `fortinet/old-drops/` is sessions dropped for memory long
+ago (a large total over a long uptime, reported as since boot, not as a
+problem now); `fortinet/near-red/` is memory above the conserve-mode green
+threshold while conserve mode is off.
 
 These outputs are reconstructed from the vendors' command references and
 from the shapes of the ntc-templates test captures vendored under
@@ -23,7 +29,7 @@ ISE. They are written from the Dashboard API v1, FMC REST API and ISE
 MnT/ERS documentation, with invented values.
 
 The Catalyst 9800 access point and WLAN lists, the ASA's interface brief,
-tunnel groups and IKE security associations, FortiOS's conserve-mode and
+tunnel groups and IKE security associations, FortiOS's conserve-mode, top-mem and
 SD-WAN health-check outputs and Junos's ethernet-switching interfaces are
 written the same way, from those platforms' command references and, where
 one exists, the ntc-templates test capture of the same command.

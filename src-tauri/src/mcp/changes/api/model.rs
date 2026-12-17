@@ -400,7 +400,43 @@ pub struct ApiChange {
     pub verification: Vec<Verified>,
     #[serde(default)]
     pub rollback_deployment: Option<Deployment>,
+    /// The fields whose secret the engineer types in the approval dialog,
+    /// where the proposal put the slot in place of a value.
+    #[serde(default)]
+    pub secret_slots: Vec<SecretSlot>,
     pub updated_ms: i64,
+}
+
+/// A field of one step's body that waits for a secret the engineer types.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSlot {
+    /// The step, from 0.
+    pub step: usize,
+    /// Where the field is in the body, as a JSON pointer.
+    pub pointer: String,
+    /// The field as a person reads it: `radiusServers[0].secret`.
+    pub field: String,
+}
+
+/// A secret typed for a [`SecretSlot`], as the approval dialog sends it:
+/// moved into a zeroing string as it arrives, never serialised or printed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretSlotValue {
+    pub step: usize,
+    pub pointer: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for SecretSlotValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SecretSlotValue {{ step: {}, pointer: {} }}",
+            self.step, self.pointer
+        )
+    }
 }
 
 impl ApiChange {

@@ -151,6 +151,8 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             out.push(line.to_string());
         }
     }
+    // A mark the gate left, typed back, would set the secret to the mark.
+    secret_lines::refuse_marks(&out)?;
     if platform == Platform::FortiOs {
         if let Some(why) = platform::fortios_refused_line(&out) {
             return Err(format!("{why}."));
@@ -506,13 +508,64 @@ pub(super) async fn plan_target(
             _ => normalise(s.platform, &item.commands).map(|c| (running, c)),
         },
     };
+    // A line that sets a secret is taken only with the device's own stored
+    // form of it, or with the slot the engineer fills in at approval.
+    let staged = staged.and_then(|(running, c)| {
+        secret_lines::check(&c, &running, secrets).map(|slots| (running, c, slots))
+    });
+    // The checks are planned in this same session, before anything is
+    // typed, so a check the device does not answer in a form it can be
+    // compared in is left out before approval, saying why.
+    let planned_here = match &staged {
+        Ok((running, commands, _)) => {
+            let aliases = verify::aliases(
+                s.platform,
+                running.lines().chain(commands.iter().map(String::as_str)),
+            );
+            let vetted: Result<Vec<String>, String> = item
+                .verify_commands
+                .iter()
+                .map(|v| verify::vet(s.family, s.platform, v, &aliases).map(|r| r.command))
+                .collect();
+            match vetted {
+                Ok(verify_commands) => {
+                    let mut planned = checks::plan(
+                        s.platform,
+                        &s.label,
+                        &s.address,
+                        running,
+                        commands,
+                        &verify_commands,
+                        run,
+                        secrets,
+                    );
+                    let options = check_options(host);
+                    let mut cli = platform::Cli::new(&mut s.wire);
+                    checks::leave_out_unanswered(
+                        &mut cli,
+                        &mut planned,
+                        s.platform,
+                        &options,
+                        secrets,
+                    )
+                    .await;
+                    Some(planned)
+                }
+                // Refused with its reason below.
+                Err(_) => None,
+            }
+        }
+        Err(_) => None,
+    };
     // Where the platform edits a candidate, the lines are typed into it in
     // this same session, the device's own diff read, and the candidate
     // discarded: nothing is committed before approval. Only lines that can
     // be shown for approval are typed.
     let tried = match &staged {
-        Ok((_, commands))
-            if platform::typed::has_trial(s.platform)
+        // A line waiting for the engineer's value is not typed before it.
+        Ok((_, commands, slots))
+            if slots.is_empty()
+                && platform::typed::has_trial(s.platform)
                 && redact::gate_lines(commands, secrets)
                     .iter()
                     .all(Result::is_ok) =>
@@ -524,7 +577,7 @@ pub(super) async fn plan_target(
         _ => None,
     };
     s.wire.close().await;
-    let (running, commands) = staged?;
+    let (running, commands, secret_slots) = staged?;
     let trial = match tried {
         None => None,
         Some((platform::typed::TrialEnd::Refused { line, why }, _, _)) => {
@@ -580,9 +633,18 @@ pub(super) async fn plan_target(
             s.label
         ));
     }
+    // A line waiting for the engineer's value holds none yet: it is shown
+    // as proposed, so the dialog says where the value goes.
     let shown_commands: Vec<String> = shown
         .into_iter()
-        .map(|l| l.unwrap_or_else(|_| redact::MARK.to_string()))
+        .enumerate()
+        .map(|(n, l)| {
+            if secret_slots.contains(&n) {
+                commands[n].clone()
+            } else {
+                l.unwrap_or_else(|_| redact::MARK.to_string())
+            }
+        })
         .collect();
     let mut assessment = risk::assess(s.platform, &commands, &path);
     assessment.summary = gate_line(&assessment.summary, secrets);
@@ -636,17 +698,21 @@ pub(super) async fn plan_target(
         .map(|(d, text)| DiffLine { mark: d.mark, text })
         .collect();
     let touches_secret = shown_commands != commands;
+    let undo =
+        (s.platform == Platform::FortiOs).then(|| fortios_undo(&running, &commands, secrets));
     let verify_commands: Vec<String> = verify.iter().map(|v| v.command.clone()).collect();
-    let mut planned = checks::plan(
-        s.platform,
-        &s.label,
-        &s.address,
-        &running,
-        &commands,
-        &verify_commands,
-        run,
-        secrets,
-    );
+    let mut planned = planned_here.unwrap_or_else(|| {
+        checks::plan(
+            s.platform,
+            &s.label,
+            &s.address,
+            &running,
+            &commands,
+            &verify_commands,
+            run,
+            secrets,
+        )
+    });
     let kept = match run.and_then(|r| r.device(&s.label, &s.address).map(|d| (r, d))) {
         Some((r, d)) => {
             impact_source::kept_running(host.state, r, d, s.platform).unwrap_or_else(|e| {
@@ -766,8 +832,36 @@ pub(super) async fn plan_target(
         blast_radius: Some(blast),
         typed,
         trial,
+        secret_slots,
+        undo,
     };
     Ok((target, running, lines))
+}
+
+/// How a FortiOS change would be undone, worked out before it is pushed
+/// from the blocks read for the proposal and what its lines would leave of
+/// them ([`forti_undo::predict`]).
+fn fortios_undo(running: &str, commands: &[String], secrets: &redact::Secrets) -> Undo {
+    match forti_undo::predict(running, commands) {
+        Ok(lines) if lines.is_empty() => Undo {
+            automatic: true,
+            how: "These lines leave the blocks they touch as they are, so there is nothing to undo.".into(),
+            lines,
+        },
+        Ok(lines) => Undo {
+            automatic: true,
+            how: "By a counter-change of its own, offered after the push as a rollback that needs its own approval: in a configuration transaction, every setting the change alters is set back to the value it had (a secret in the device's own encrypted form), every setting it adds is unset, every entry it creates is deleted and every entry it deletes is made again in its place. It is worked out again from the blocks read before and after the push, which Corelens keeps in memory until it is closed. No reboot and no revision restore. The lines below are what it would type if the push does what the lines say.".into(),
+            lines: gate_lines(&lines, secrets),
+        },
+        Err(why) => Undo {
+            automatic: false,
+            how: format!(
+                "Corelens could not work out how to undo this change: {}. Once committed it cannot be taken out by Corelens: FortiOS keeps no copy Corelens restores, and its revision restore reboots the unit, which Corelens never proposes. It would have to be taken out by hand.",
+                gate_line(&why, secrets)
+            ),
+            lines: Vec::new(),
+        },
+    }
 }
 
 /// The device's own confirm timer for one device of a proposal, where it
@@ -972,7 +1066,7 @@ pub(super) async fn propose_inner(
     {
         return Err("The vault in Corelens is locked, so no login can be used and nothing can be proposed. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
-    let secrets = super::super::vault_secrets(host.state);
+    let mut secrets = super::super::vault_secrets(host.state);
     let proposer = host.source.describe();
     ledger::note_logged(
         host.state,
@@ -1098,14 +1192,63 @@ pub(super) async fn propose_inner(
             crate::applog::info("change", &format!("change {} denied", change.id));
             return Ok(summary(&change));
         }
-        Decision::Approve { seqs, typed } => {
+        Decision::Approve {
+            seqs,
+            typed,
+            values,
+            accepted,
+        } => {
             if let Some(edit) = hub.take_request(&change.id) {
                 change.request = change.request.edited(&edit, &secrets);
             }
-            // Nothing reaches a device before its decision is recorded.
-            if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
+            // Nothing reaches a device before its decision is recorded,
+            // the tick that a change cannot be undone and which lines were
+            // given a value included (never the value).
+            let recorded = note_decision(host, &change, &seqs, &typed, &secrets).and_then(|_| {
+                if accepted.is_empty() && values.is_empty() {
+                    return Ok(());
+                }
+                let typed_for: Vec<Value> = values
+                    .iter()
+                    .map(|v| json!({ "seq": v.seq, "line": v.line }))
+                    .collect();
+                note(
+                    host,
+                    &change,
+                    "change.decision_given",
+                    ledger::ENGINEER,
+                    json!({ "irreversibleAccepted": accepted, "secretTypedFor": typed_for }),
+                    &secrets,
+                )
+            });
+            if let Err(e) = recorded {
                 refuse_unrecorded(host, &mut change, &seqs, &e);
                 return Ok(summary(&change));
+            }
+            // The lines that waited for a secret get the one typed for
+            // them, in memory only, and every record of the push is held
+            // to that value as to the vault's.
+            if !values.is_empty() {
+                for v in &values {
+                    crate::applog::remember_secret(&v.value);
+                }
+                for (i, t) in change.targets.iter().enumerate() {
+                    let mine: Vec<(usize, &str)> = values
+                        .iter()
+                        .filter(|v| v.seq == t.seq)
+                        .map(|v| (v.line, v.value.as_str()))
+                        .collect();
+                    if let Some(l) = lines.get_mut(i).filter(|_| !mine.is_empty()) {
+                        l.commands = secret_lines::fill(&l.commands, &mine);
+                    }
+                }
+                secrets = redact::Secrets::new(
+                    secrets
+                        .values()
+                        .map(str::to_string)
+                        .chain(values.iter().map(|v| v.value.to_string()))
+                        .collect(),
+                );
             }
             seqs
         }
