@@ -335,7 +335,7 @@ async fn the_collector_reads_an_nx_os_leaf_s_access_lists_bindings_and_aaa_serve
     );
     let aaa = rows(
         &run,
-        "show running-config | section ^radius-server|^tacacs-server|^aaa group server",
+        "show running-config | section \"^radius-server|^tacacs-server|^aaa group server\"",
     );
     assert_eq!(
         (

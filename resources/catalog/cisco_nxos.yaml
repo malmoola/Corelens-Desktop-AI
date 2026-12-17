@@ -85,8 +85,10 @@ caps_probe:
       routing: ^(ospf|eigrp|bgp|isis|rip)\s+\d+\s+enabled
     timeout: 30
     parser: textfsm:cisco_nxos_show_feature
+  # Quoted: NX-OS reads one word after `include`, and a bare `|` as the
+  # next pipe (a Nexus 9300v on 10.4 refused the unquoted form).
   - id: show_run_include_ip_route_route_map_interface_tunnel_ip_poli
-    cmd: show run | include ^ip route |^route-map|^interface Tunnel|^ip policy|^vrf context
+    cmd: show run | include "^ip route |^route-map|^interface Tunnel|^ip policy|^vrf context"
     flags:
       routing: "^ip route "
       pbr: ^ip policy|^route-map
@@ -535,7 +537,7 @@ commands:
     evidence: Corelens acl reader, from the Nexus 9000 system management configuration guide's NTP access groups; no capture
     corelens_reader: true
   - id: show_running_config_section_aaa_servers
-    cmd: show running-config | section ^radius-server|^tacacs-server|^aaa group server
+    cmd: show running-config | section "^radius-server|^tacacs-server|^aaa group server"
     gate: always
     # Each RADIUS and TACACS+ server, its ports and VRF, and the groups it
     # is in. A section of the configuration, so it is answered whether or
