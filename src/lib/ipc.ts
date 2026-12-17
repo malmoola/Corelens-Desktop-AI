@@ -2023,6 +2023,15 @@ export type CollectionInput = {
   /** How many more times a silent login port is dialled before the first
    *  login (at most 3); absent, none. */
   retries?: number;
+  /** How many more times a login or a command that timed out is tried
+   *  (at most 3); absent, none. A refused login is never sent again. */
+  sessionRetries?: number;
+  /** The least seconds between two logins to one device (at most 60). */
+  loginGapSecs?: number;
+  /** The least seconds between two sessions through one jump host (at most 60). */
+  jumpGapSecs?: number;
+  /** The pause between a device's commands, in ms (at most 5000). */
+  commandPauseMs?: number;
   /** A jump server the devices (or those `reach` names) are reached
    *  through, by an SSH tunnel it opens. Its login is a saved one of its
    *  own, by vault id. Needs the Rust session engine's switch. */
@@ -3332,6 +3341,9 @@ export type StoredSettings = Partial<{
   /** "true" when a device that agrees on none of the newer SSH algorithms
    *  is not to be connected to a second time with the older ones. */
   scanForbidOlderSsh: string;
+  /** How hard a run pushes, as JSON (`runPace.ts`): devices at once, each
+   *  device's time, the retries, the gaps and the pause. Numbers only. */
+  scanPace: string;
   /** The SNMP credentials' *shape* as JSON: version, v3 user name,
    *  algorithms and any saved-credential id. Never a community string and
    *  never a passphrase — those are secrets and live in the vault. */

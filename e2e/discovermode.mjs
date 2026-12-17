@@ -5,9 +5,10 @@
 // engine; the older SSH algorithms, offered with the collector whichever
 // session engine carries a session, and the tick that forbids them for
 // devices not named; with the Rust session engine allowed in Settings, the
-// session engine for one run; and the subnets a crawl stays inside, filled
-// from the project without its public ranges. Stubbed backend; nothing is
-// sent to a network.
+// session engine for one run; the collector's retries and pacing under
+// Advanced, sent with a run and kept with the project; and the subnets a
+// crawl stays inside, filled from the project without its public ranges.
+// Stubbed backend; nothing is sent to a network.
 import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -57,7 +58,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       // A scan remembered from before, where the harness asks for one.
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(localStorage.getItem("harness.scanSubnets") ? { scanSubnets: localStorage.getItem("harness.scanSubnets") } : {}) });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(localStorage.getItem("harness.scanSubnets") ? { scanSubnets: localStorage.getItem("harness.scanSubnets") } : {}), ...(localStorage.getItem("harness.scanPace") ? { scanPace: localStorage.getItem("harness.scanPace") } : {}) });
       if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "sidecar" });
       // Each OS and the engine its sessions go through. As shipped every
       // catalog names the Rust session engine; the harness can put one OS
@@ -235,6 +236,77 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   await step("options").locator("label", { hasText: "Retries" }).locator("select").selectOption("1");
   await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("");
   await settle(page);
+
+  // The collector's retries and pacing, under Advanced: off by default,
+  // sent with a run as set, and kept with the project.
+  const pace = adv.locator('[data-region="collector-pace"]');
+  const paceField = (name) => pace.locator(`[data-field="pace-${name}"]`);
+  check("Advanced holds the collector's retries and pacing, four controls under one legend",
+    (await pace.count()) === 1 && /Retries and pacing/.test(await pace.locator("legend").textContent()) && (await pace.locator("select").count()) === 4);
+  check("each at what a run did before: no retry of a timeout, no gaps, no pause",
+    (await paceField("session-retries").inputValue()) === "0" && (await paceField("login-gap").inputValue()) === "0" && (await paceField("jump-gap").inputValue()) === "0" && (await paceField("command-pause").inputValue()) === "0");
+  check("with the collector chosen they carry no engine tag", (await pace.locator("[data-engine-tag]").count()) === 0);
+  check("the retry's help says a refused login is never sent again with the same credential",
+    /never sent again with the same credential/.test((await pace.locator('label:has([data-field="pace-session-retries"])').getAttribute("title")) ?? ""));
+  check("the list of what only the collector uses names them", /Retries and pacing under Advanced/.test(await engineNote.locator('[data-engine-list="collector"]').textContent()));
+  {
+    const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+    await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10");
+    await settle(page);
+    await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
+    await settle(page);
+    const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+    const plain = sent[sent.length - 1]?.args.input ?? {};
+    check("left as they are, a run is sent none of them",
+      sent.length === startsBefore + 1 && !("sessionRetries" in plain) && !("loginGapSecs" in plain) && !("jumpGapSecs" in plain) && !("commandPauseMs" in plain), JSON.stringify(plain));
+    await st(() => window.__cvStore.getState().setDiscoverRun(null));
+    await settle(page);
+  }
+  await paceField("session-retries").selectOption("2");
+  await paceField("login-gap").selectOption("5");
+  await paceField("jump-gap").selectOption("2");
+  await paceField("command-pause").selectOption("250");
+  await settle(page);
+  check("the choices read as times", (await paceField("login-gap").locator("option:checked").textContent()) === "5 s" && (await paceField("command-pause").locator("option:checked").textContent()) === "250 ms");
+  {
+    await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).click();
+    await settle(page);
+    const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+    const set = sent[sent.length - 1]?.args.input ?? {};
+    check("set, Discover sends the collector the retries, both gaps and the pause",
+      set.sessionRetries === 2 && set.loginGapSecs === 5 && set.jumpGapSecs === 2 && set.commandPauseMs === 250 && set.atOnce === 4 && set.retries === 1, JSON.stringify(set));
+    await st(() => window.__cvStore.getState().setDiscoverRun(null));
+    await settle(page);
+  }
+  {
+    const kept = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "scanPace").pop()?.args.value ?? null);
+    const read = kept ? JSON.parse(kept) : {};
+    check("and they are kept with the scan's settings, as numbers alone",
+      read.sessionRetries === 2 && read.loginGapSecs === 5 && read.jumpGapSecs === 2 && read.commandPauseMs === 250 && read.concurrency === 4 && Object.values(read).every((v) => typeof v === "number"), String(kept));
+  }
+  {
+    // The Collect form below sends them too.
+    const collect = adv.locator('[data-region="collect"]');
+    const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+    await collect.locator('[data-field="collect-targets"]').fill("192.0.2.20");
+    await collect.locator("label", { hasText: /^Username/ }).locator("input").first().fill("reader");
+    await settle(page);
+    await collect.locator("button", { hasText: /^Start collection$/ }).click();
+    await settle(page);
+    const sent = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection"));
+    const fromCollect = sent[sent.length - 1]?.args.input ?? {};
+    check("the Collect form's run carries the same retries and pacing",
+      sent.length === startsBefore + 1 && fromCollect.targets === "192.0.2.20" && fromCollect.sessionRetries === 2 && fromCollect.loginGapSecs === 5 && fromCollect.jumpGapSecs === 2 && fromCollect.commandPauseMs === 250, JSON.stringify(fromCollect));
+    await st(() => window.__cvStore.getState().setCollectionRun({ busy: false, live: [], finished: null }));
+    await collect.locator('[data-field="collect-targets"]').fill("");
+    await collect.locator("label", { hasText: /^Username/ }).locator("input").first().fill("");
+    await settle(page);
+  }
+  for (const name of ["session-retries", "login-gap", "jump-gap", "command-pause"]) await paceField(name).selectOption("0");
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("");
+  await settle(page);
+  check("put back, nothing of the pace is kept", await page.evaluate(() => { const w = window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "scanPace").pop(); return w !== undefined && (w.args.value === null || w.args.value === undefined); }));
+
   await engine.selectOption("classic");
   await settle(page);
   check("with the classic crawler the push-factor tick is the operator's own", !(await push.locator("input").isDisabled()) && (await push.locator("input").isChecked()) === false);
@@ -509,6 +581,25 @@ await openDiscover();
 check("with the switch off again and no OS on the Rust engine, no run engine; the older SSH field stays", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 1);
 check("and no jump server", (await page.locator('[data-region="jump-server"]').count()) === 0);
 await st(() => localStorage.removeItem("harness.catalogEngines"));
+
+// ------------------------------------------------------------- the pace a project kept
+
+// A project whose runs were paced opens with that pace, at once, Give up
+// after and Retries included.
+await st(() => localStorage.setItem("harness.scanPace", JSON.stringify({ concurrency: 8, perHostTimeoutSecs: 600, retries: 3, sessionRetries: 1, loginGapSecs: 10, jumpGapSecs: 5, commandPauseMs: 500 })));
+await openDiscover();
+{
+  const pace = page.locator('[data-region="collector-pace"]');
+  const value = (name) => pace.locator(`[data-field="pace-${name}"]`).inputValue();
+  check("a kept pace comes back in Advanced",
+    (await value("session-retries")) === "1" && (await value("login-gap")) === "10" && (await value("jump-gap")) === "5" && (await value("command-pause")) === "500",
+    JSON.stringify([await value("session-retries"), await value("login-gap"), await value("jump-gap"), await value("command-pause")]));
+  check("and in the run's options above",
+    (await step("options").locator("label", { hasText: "At once" }).locator("select").inputValue()) === "8"
+    && (await step("options").locator("label", { hasText: "Give up after" }).locator("select").inputValue()) === "600"
+    && (await step("options").locator("label", { hasText: "Retries" }).locator("select").inputValue()) === "3");
+}
+await st(() => localStorage.removeItem("harness.scanPace"));
 
 // ------------------------------------------------------------- the subnets a crawl stays inside, and the public ranges among them
 

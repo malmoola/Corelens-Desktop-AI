@@ -109,6 +109,7 @@
         "structured": { "type": "object" },
         "ansi": { "type": "object" },
         "strip_context_lines": { "type": "object" },
+        "command_pause_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "a pause, in milliseconds, before each command after the first of a session, for an OS whose devices throttle a command line driven quickly; a run's own pause is used where it is the longer" },
         "variants": {
           "type": "array",
           "description": "Other forms of the OS whose command line differs (an FTD under the ASA catalog): the first whose `when` matches the device's answer to the fingerprint probe is opened as `os` with its own `session` and runs this catalog's commands.",

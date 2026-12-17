@@ -33,6 +33,7 @@ import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExpo
 import { cables, graphSummaryLine, managedRelations, waysOut } from '../lib/collectionGraph';
 import { useSessionEngineSwitch } from '../lib/sessionEngineSwitch';
 import { olderSshForRun, type OlderSshChoice } from '../lib/olderSsh';
+import type { collectorPace } from '../lib/runPace';
 import { SavedCredentialSelect } from './CredentialPicker';
 import { LastResortLinks } from './LastResortLinks';
 
@@ -54,8 +55,10 @@ function EvidenceCell({ evidence }: { evidence: TopologyEvidence[] }) {
  *  Advanced step offers, sent with this form's runs too, so one choice
  *  governs both. `olderSsh`: the Discover form's addresses offered the
  *  older SSH algorithms at once and its tick that forbids them for every
- *  other device, which hold for this form's runs as well. */
-export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH }: { sessionEngineOverride?: 'rust' | 'sidecar'; olderSsh?: OlderSshChoice } = {}) {
+ *  other device, which hold for this form's runs as well. `pace`: the
+ *  retries of a login or command that timed out, the gaps between logins
+ *  and the pause between commands set under Advanced, for both forms. */
+export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH, pace = {} }: { sessionEngineOverride?: 'rust' | 'sidecar'; olderSsh?: OlderSshChoice; pace?: ReturnType<typeof collectorPace> } = {}) {
   const meta = useStore((s) => s.meta);
   const [targets, setTargets] = useState('');
   const [port, setPort] = useState(22);
@@ -199,7 +202,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
   const start = (planOnly: boolean) => {
     if (!meta) { setProblem(t('collect.needProject')); return; }
     if (!credentialId && !username.trim()) { setProblem(t('collect.needLogin')); return; }
-    const form: CollectionInput = { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined, ...olderSshForRun(olderSsh, againScope?.scope) };
+    const form: CollectionInput = { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined, ...olderSshForRun(olderSsh, againScope?.scope), ...pace };
     // Collecting again: what the form cannot show (how far to follow, the
     // subnets, the saved-login rules) comes from the earlier run's scope.
     const input = againScope ? { ...againScope.scope, ...form } : form;
@@ -238,7 +241,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
     }
     setAgainScope(null);
     setAgainNote(null);
-    launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), ...olderSshForRun(olderSsh, s), sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
+    launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), ...olderSshForRun(olderSsh, s), ...pace, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
   };
 
   /** The public ranges the scope waiting for Start collection would let the run into. */

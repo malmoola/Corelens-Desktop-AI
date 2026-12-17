@@ -236,6 +236,9 @@ const ALLOWED = new Set([
   "scanLoginKinds", "scanEngine", "scanTransport", "scanHopThrough", "scanSecondFactor",
   // Whether a second connection with the older SSH algorithms is forbidden.
   "scanForbidOlderSsh",
+  // How hard a run pushes: at once, each device's time, the retries, the
+  // gaps and the pause, as numbers in one JSON string.
+  "scanPace",
 ]);
 const rejected = writes.map((w) => w.key).filter((k) => !ALLOWED.has(k));
 check("every key written is one the backend actually stores",
