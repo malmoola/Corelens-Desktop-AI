@@ -137,6 +137,7 @@ pub async fn check_for_update(
     app: AppHandle,
     pending: State<'_, Pending>,
 ) -> CmdResult<UpdateCheck> {
+    crate::policy::permit_update_check()?;
     let current = env!("CARGO_PKG_VERSION").to_string();
     let updater = app
         .updater_builder()
@@ -163,6 +164,7 @@ pub async fn check_for_update(
 #[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<()> {
+    crate::policy::permit_update_check()?;
     let mut update = pending
         .0
         .lock()

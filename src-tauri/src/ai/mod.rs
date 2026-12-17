@@ -402,6 +402,7 @@ pub(crate) fn agreed_to(named: &str, chosen: &AiSettings) -> Result<String, Stri
 /// and the person agreed to that provider at that address. The page asks
 /// before it sends; this is what holds when it did not.
 pub(crate) fn may_send(s: &AiSettings) -> Result<(), String> {
+    crate::policy::permit_provider(&s.provider)?;
     if !s.chat_enabled {
         return Err("AI chat in Corelens is off. Switch it on in Settings → AI first.".into());
     }
@@ -444,9 +445,10 @@ impl LocalOnly {
 /// switch counts). A switch that cannot be read counts as on: a question
 /// is never sent off this computer for want of reading one.
 pub(crate) fn local_only_in(conn: &rusqlite::Connection, workspace: Option<&str>) -> LocalOnly {
-    let app = db::all_settings(conn).map_or(true, |s| {
-        s.get("aiLocalOnly").map(String::as_str) == Some("1")
-    });
+    let app = crate::policy::ai_local_only()
+        || db::all_settings(conn).map_or(true, |s| {
+            s.get("aiLocalOnly").map(String::as_str) == Some("1")
+        });
     let workspace = workspace.is_some_and(|w| {
         crate::workspace_settings::is_on(conn, w, crate::workspace_settings::LOCAL_ONLY)
             .unwrap_or(true)
@@ -479,7 +481,10 @@ fn how_to_turn_local_only_off(s: &AiSettings) -> &'static str {
 }
 
 #[cfg(test)]
-fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool>) -> AiSettings {
+pub(crate) fn settings_from(
+    s: &HashMap<String, String>,
+    keys_present: HashMap<String, bool>,
+) -> AiSettings {
     let local_only = LocalOnly {
         app: s.get("aiLocalOnly").map(String::as_str) == Some("1"),
         workspace: false,
@@ -852,6 +857,7 @@ pub(crate) fn set_setting(
     if !KEYS.contains(&key.as_str()) {
         return Err(format!("{key} is not an AI setting."));
     }
+    crate::policy::permit_setting(&key, value.as_deref())?;
     let value = match (key.as_str(), value) {
         (_, None) => None,
         ("aiProvider", Some(v))

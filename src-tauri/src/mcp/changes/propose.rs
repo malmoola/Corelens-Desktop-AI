@@ -1022,6 +1022,7 @@ pub(super) async fn propose_inner(
     raw: &mut Raw,
     id: String,
 ) -> Result<String, String> {
+    crate::policy::permit_changes()?;
     let hub = host
         .changes
         .ok_or("Configuration changes are not available from here.")?;

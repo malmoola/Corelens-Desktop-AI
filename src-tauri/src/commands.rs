@@ -1892,6 +1892,7 @@ pub fn set_setting(
     if !SETTABLE.contains(&key.as_str()) {
         return Err(format!("{key} is not a setting Corelens stores"));
     }
+    crate::policy::permit_setting(&key, value.as_deref())?;
     let conn = state.db.lock().map_err(db_err)?;
     // A key that shapes the work belongs to the project doing it.
     // Without a project open there is nothing to write it to, and writing it

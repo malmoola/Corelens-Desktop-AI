@@ -1251,6 +1251,8 @@ export interface ChangeRequestEdit {
   window: string;
   /** Ticked that they are right as they stand. */
   confirmed: boolean;
+  /** The second approver's name, where the administrator's policy requires one. */
+  approver?: string;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
@@ -3436,6 +3438,30 @@ export type StoredSettings = Partial<{
   lastSeenVersion: string;
 }>;
 
+/** One key of an administrator's policy as it holds, and where it was read. */
+export interface AdminPolicyEntry {
+  key: string;
+  value: string;
+  origin: string;
+}
+
+/** An administrator's policy, merged from the machine's and the account's
+ *  layers. Every key absent is the person's to decide. */
+export interface AdminPolicy {
+  aiMode: 'off' | 'local-only' | 'allowed' | null;
+  aiProviders: string[] | null;
+  updateCheckOff: boolean;
+  telnetOff: boolean;
+  changesOff: boolean;
+  requireApprover: boolean;
+  auditSyslog: { host: string; port: number; transport: string } | null;
+  sharedProjectsOff: boolean;
+  mcpBridgeOff: boolean;
+  entries: AdminPolicyEntry[];
+  problems: string[];
+  looked: string[];
+}
+
 /** What a check for a newer release found. */
 export interface UpdateCheck {
   /** The version running now. */
@@ -4001,6 +4027,13 @@ export const ipc = {
   /** Asks the update address whether a newer release exists: one GET of the release
    *  manifest, sent only when this is called — by the button in Settings or,
    *  with the setting on, at start. The browser has no installer to update. */
+  /** The administrator's policy, read again from the registry, managed
+   *  preferences or policy files. The browser has none. */
+  async adminPolicy(): Promise<unknown> {
+    if (!isDesktop) return null;
+    return invoke<unknown>('admin_policy');
+  },
+
   async checkForUpdate(): Promise<UpdateCheck> {
     if (!isDesktop) return { current: 'dev (browser)', available: null };
     return invoke<UpdateCheck>('check_for_update');
@@ -4121,8 +4154,8 @@ export const ipc = {
     return invoke<ApiChange[]>('api_change_list', { limit });
   },
   /** Approve with the name typed, and a value for each secret slot, or deny. Approving starts the apply; the record follows on `corelens://api-change`. */
-  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null) {
-    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values });
+  apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null, approver: string | null = null) {
+    return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values, ...(approver ? { approver } : {}) });
   },
   /** Puts back the state read before a change that went through, with the name typed. */
   apiChangeRollback(id: string, typed: string) {

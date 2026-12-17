@@ -6,6 +6,8 @@ import { clock } from '../lib/investigations';
 import { ipc, type Change, type ChangeCheckPlan, type ChangeCheckRow, type ChangeChecks as Checks, type ChangeDiffLine, type ChangeReading, type ChangeTarget } from '../lib/ipc';
 import { ChromeIcon } from './chromeIcons';
 import { ConfirmTimer } from './ConfirmTimer';
+import { ApproverField } from './AdminPolicy';
+import { startingRequest } from './ChangeRequest';
 
 /**
  * A change's checks on one device: before the push, the plan (what will be
@@ -172,6 +174,7 @@ function CheckRowView({ row }: { row: ChangeCheckRow }) {
 export function HeldChoice({ target, rollback, keep, now }: { target: ChangeTarget; rollback: Change | null; keep: Change | null; now: number }) {
   const [choice, setChoice] = useState<'rollback' | 'keep' | null>(null);
   const [typed, setTyped] = useState('');
+  const [approver, setApprover] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const chosen = choice === 'rollback' ? rollback : choice === 'keep' ? keep : null;
@@ -194,7 +197,8 @@ export function HeldChoice({ target, rollback, keep, now }: { target: ChangeTarg
   const approve = () =>
     run(async () => {
       if (!chosen || !chosenTarget) return;
-      await ipc.changeDecide(chosen.id, [chosenTarget.seq], [typeIt ? typed.trim() : ''], null);
+      const named = approver.trim() ? { ...startingRequest(chosen), approver: approver.trim() } : null;
+      await ipc.changeDecide(chosen.id, [chosenTarget.seq], [typeIt ? typed.trim() : ''], null, named);
     });
   const denyAll = () => run(async () => {
     for (const c of open) await ipc.changeDecide(c.id, [], [], t('changes.deniedNote'));
@@ -234,6 +238,7 @@ export function HeldChoice({ target, rollback, keep, now }: { target: ChangeTarg
           <input className="cv-input" data-field="held-typed" value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} placeholder={chosenTarget.device} />
         </label>
       )}
+      {chosen && <ApproverField value={approver} onChange={setApprover} />}
       {choice === 'rollback' && rollback && chosenTarget && (
         <div className="cv-change-plan" data-region="held-rollback-lines">
           <p className="cv-help">{t('changes.held.rollbackSends')}</p>

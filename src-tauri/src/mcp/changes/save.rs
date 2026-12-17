@@ -36,6 +36,7 @@ pub(super) async fn propose_save_inner(
     raw: &mut Raw,
     id: Option<String>,
 ) -> Result<String, String> {
+    crate::policy::permit_changes()?;
     let hub = host
         .changes
         .ok_or("Saving configurations is not available from here.")?;

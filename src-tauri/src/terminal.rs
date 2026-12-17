@@ -397,6 +397,7 @@ pub async fn telnet_open(
     keep_awake: Option<bool>,
     device_id: Option<String>,
 ) -> CmdResult<String> {
+    crate::policy::permit_telnet()?;
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     let epoch = crate::commands::project_epoch();
     let project = crate::commands::open_project(&state);

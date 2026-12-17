@@ -1188,6 +1188,7 @@ dependencies = [
  "open",
  "pdf-extract",
  "pdf-writer",
+ "plist",
  "png 0.18.1",
  "proptest",
  "rand 0.10.2",

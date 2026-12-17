@@ -587,6 +587,7 @@ pub async fn start_crawl(
     fallback_credentials: Option<Vec<CredentialInput>>,
 ) -> CmdResult<()> {
     crate::licence::permit(&state, crate::licence::Action::Crawl)?;
+    crate::policy::permit_transport(input.transport.as_deref())?;
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, input.project_id.as_deref().unwrap_or(""))?;
     state.limiter.allow(crate::ratelimit::Job::Crawl)?;
@@ -1767,6 +1768,7 @@ pub async fn start_backup(
     project_id: String,
 ) -> CmdResult<()> {
     crate::licence::permit(&state, crate::licence::Action::Backup)?;
+    crate::policy::permit_transport(input.transport.as_deref())?;
     let epoch = crate::commands::project_epoch();
     state.limiter.allow(crate::ratelimit::Job::Backup)?;
     // This project's folder, so one customer's captures do not land in

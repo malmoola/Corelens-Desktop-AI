@@ -487,6 +487,10 @@ fn db_err(e: impl std::fmt::Display) -> String {
 }
 
 fn shared_root(conn: &rusqlite::Connection) -> Result<Option<PathBuf>, String> {
+    // Turned off by an administrator's policy: no folder is used.
+    if crate::policy::permit_shared().is_err() {
+        return Ok(None);
+    }
     Ok(db::all_settings(conn)
         .map_err(db_err)?
         .get(SHARED_ROOT_KEY)
@@ -532,6 +536,7 @@ pub fn link_project_folder(
     project_id: String,
     name: String,
 ) -> Result<String, String> {
+    crate::policy::permit_shared()?;
     let conn = state.db.lock().map_err(db_err)?;
     let root = shared_root(&conn)?
         .ok_or("Choose the shared projects folder first, under Settings → Shared projects.")?;
@@ -604,6 +609,7 @@ pub(crate) fn adopt_in(
     folder: &str,
     target: &crate::workspace_transfer::Target,
 ) -> Result<Adopted, String> {
+    crate::policy::permit_shared()?;
     let (text, value, dir) = {
         let conn = state.db.lock().map_err(db_err)?;
         let root = shared_root(&conn)?.ok_or("No shared projects folder is chosen.")?;
@@ -748,6 +754,7 @@ pub(crate) fn keep_in(
     yaml: &str,
     known_updated_at: Option<i64>,
 ) -> Result<Written, String> {
+    crate::policy::permit_shared()?;
     let project_id = project_id.to_string();
     let (dir, stamp) = {
         let conn = state.db.lock().map_err(db_err)?;

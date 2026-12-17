@@ -11,6 +11,8 @@ import { onPrivacyChanged, UNASSIGNED, workspaceOf, workspacePrivacy, type Works
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
 import { useSettingsSection } from './settingsSection';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
+import { bridgeOff, providerAllowed } from '../lib/adminPolicy';
 
 /**
  * AI's settings, in two places. The application's (`app`, on the start
@@ -390,6 +392,9 @@ function DocumentsSection() {
 
 /** 1. The chat inside Corelens: on or off, which provider, which model. */
 function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProviderId, AiModel[]>> }) {
+  const policy = useAdminPolicy();
+  const aiOff = policy?.aiMode === 'off';
+  const heldLocal = policy?.aiMode === 'local-only';
   const { settings, set, problem, setProblem } = ai;
   const [result, setResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -439,11 +444,12 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       <h3>{t('aiSettings.chatTitle')}</h3>
       <p className="cv-help">{t('aiSettings.chatIntro')}</p>
       <label className="cv-check">
-        <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled} onChange={(e) => void turn(e.target.checked)} />
+        <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled && !aiOff} disabled={aiOff} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
       </label>
+      <ManagedNote policyKey="aiMode" />
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
-        <input type="checkbox" data-field="ai-local-only" checked={settings.localOnlyApp ?? !!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-local-only" checked={heldLocal || (settings.localOnlyApp ?? !!settings.localOnly)} disabled={heldLocal || aiOff} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
         {t('aiSettings.localOnly')}
       </label>
       <p className="cv-help" data-hint="ai-local-only-every">{t('aiSettings.localOnlyEvery')}</p>
@@ -461,9 +467,10 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
           <span>{t('aiSettings.provider')}</span>
           <select className="cv-input" data-field="ai-provider" value={p} onChange={(e) => void choose(e.target.value as AiProviderId)}>
             {(Object.keys(PROVIDER_NAMES) as AiProviderId[]).map((id) => (
-              <option key={id} value={id} disabled={!!settings.localOnly && !LOCAL_PROVIDERS.includes(id)}>{PROVIDER_NAMES[id]}</option>
+              <option key={id} value={id} disabled={(!!settings.localOnly && !LOCAL_PROVIDERS.includes(id)) || !providerAllowed(policy, id)}>{PROVIDER_NAMES[id]}</option>
             ))}
           </select>
+          <ManagedNote policyKey="aiProviders" />
         </label>
         <label className="cv-field">
           <span>{t('aiSettings.model')}</span>
@@ -765,6 +772,7 @@ function ChangeHistory() {
  */
 const CLIENT_KEY = 'corelens.ai.mcpClient';
 function McpSection({ localOnly }: { localOnly: boolean }) {
+  const managedOff = bridgeOff(useAdminPolicy());
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -857,9 +865,10 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
       <p className="cv-help">{t('ai.intro')}</p>
       {!isDesktop && <p className="cv-help">{t('ai.desktopOnly')}</p>}
       <label className="cv-check">
-        <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy || !!status.localOnly} checked={!!status?.enabled && !status.localOnly} onChange={(e) => void toggle(e.target.checked)} />
+        <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy || !!status.localOnly || managedOff} checked={!!status?.enabled && !status.localOnly && !managedOff} onChange={(e) => void toggle(e.target.checked)} />
         {t('ai.enable')}
       </label>
+      {managedOff && <ManagedNote policyKey={['mcpBridge', 'aiMode']} />}
       {state && (
         <p className={state.tone === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="mcp-state" data-tone={state.tone} role="status">
           {state.text}

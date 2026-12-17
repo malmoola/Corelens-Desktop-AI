@@ -3262,6 +3262,7 @@ pub async fn start_collection(
     backup: Option<CredentialInput>,
 ) -> CmdResult<String> {
     crate::licence::permit(&state, crate::licence::Action::Collection)?;
+    crate::policy::permit_transport(input.transport.as_deref())?;
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, &input.project_id)?;
     state.limiter.allow(crate::ratelimit::Job::Crawl)?;

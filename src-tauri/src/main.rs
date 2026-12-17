@@ -53,6 +53,7 @@ mod mcp;
 mod meraki;
 mod meraki_scope;
 mod migrate;
+mod policy;
 mod query;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
@@ -479,6 +480,8 @@ fn main() {
             drafts: Default::default(),
         })
         .setup(move |app| {
+            // An administrator's policy, before anything it governs starts.
+            policy::load();
             // Only the copy that stays gets this far.
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
@@ -612,6 +615,7 @@ fn main() {
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,
+            policy::admin_policy,
             mcp::mcp_status,
             mcp::mcp_set_enabled,
             mcp::mcp_allowed_notice_dismiss,
