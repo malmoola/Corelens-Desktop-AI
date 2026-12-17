@@ -763,3 +763,184 @@ async fn fortios_a_block_that_cannot_be_read_alone_falls_back_to_the_whole_confi
         t.actual
     );
 }
+
+/// Every planned check of `t` was read before and after the push and
+/// compared fact by fact, and nothing moved that the change was not
+/// expected to move.
+fn every_check_compared(t: &Target) {
+    let c = t
+        .checks
+        .as_ref()
+        .unwrap_or_else(|| panic!("no checks: {}", t.message));
+    assert!(!c.rows.is_empty(), "{c:#?}");
+    for row in &c.rows {
+        assert_eq!(row.compared, checks::Compared::Facts, "{row:#?}");
+    }
+    assert_eq!(
+        (c.verdict, c.regressions, c.not_compared),
+        (checks::Verdict::Clean, 0, 0),
+        "{c:#?}"
+    );
+}
+
+// A model with no hardware switch refuses `show system virtual-switch`.
+// With no collection run to say so, the check was planned, refused before
+// and after the push, and held every change: "1 planned check(s) could not
+// be compared fact by fact". The device is asked each check once when the
+// change is proposed, and one it does not take is left out then, saying
+// why, before anything is approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn fortios_a_phase1_change_on_a_unit_that_refuses_a_check_is_verified_with_the_check_left_out(
+) {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    lab.dev.fortios_load(TUNNELS);
+    lab.dev.refuse("show system virtual-switch");
+    let (_, c) = lab.propose_and(on_tu1(&["set keylife 3600"]), all).await;
+    let t = &c.targets[0];
+    assert_eq!(
+        t.status,
+        TargetStatus::Verified,
+        "{} {:?}",
+        t.message,
+        t.check_plan
+    );
+    every_check_compared(t);
+    let plan = t.check_plan.as_ref().unwrap();
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|s| s.command == "show system virtual-switch"),
+        "{plan:?}"
+    );
+    let left = plan
+        .left_out
+        .iter()
+        .find(|l| l.command == "show system virtual-switch")
+        .unwrap_or_else(|| panic!("{:?}", plan.left_out));
+    assert!(
+        left.why.contains("when the change was proposed") && left.why.contains("parse error"),
+        "{}",
+        left.why
+    );
+    // Asked once, at proposal; never before or after the push.
+    let asked = lab.dev.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|a| *a == "show system virtual-switch")
+            .count(),
+        1,
+        "{asked:?}"
+    );
+    // What was shown for approval already said it.
+    let shown = lab.shown.lock().unwrap();
+    let first = shown
+        .iter()
+        .find(|s| s.status == ChangeStatus::Pending)
+        .unwrap();
+    assert!(
+        first.targets[0]
+            .check_plan
+            .as_ref()
+            .unwrap()
+            .left_out
+            .iter()
+            .any(|l| l.command == "show system virtual-switch"),
+        "{:?}",
+        first.targets[0].check_plan
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fortios_an_address_object_change_is_verified_with_every_check_compared() {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    let args = json!({ "target": "SW1", "commands": [
+        "config firewall address",
+        "edit \"LAB-HOST\"",
+        "set subnet 192.0.2.50 255.255.255.255",
+        "next",
+        "end",
+    ], "reason": "name the lab host" });
+    let (_, c) = lab.propose_and(args, all).await;
+    let t = &c.targets[0];
+    assert_eq!(
+        t.status,
+        TargetStatus::Verified,
+        "{} {:?}",
+        t.message,
+        t.check_plan
+    );
+    every_check_compared(t);
+    assert!(lab.running_text().contains("edit \"LAB-HOST\""));
+}
+
+/// A collection run of the fake unit as it answers now, written as the
+/// project's newest run: the plan's gates are then the run's, and each NIC
+/// and aggregate the unit listed is asked about by name.
+fn collected(lab: &Lab) {
+    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let catalogs = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap();
+    let catalog = catalogs.iter().find(|c| c.os == "fortios").unwrap();
+    let options = corelens_collect::run::RunOptions {
+        engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(ntc()))),
+        ..Default::default()
+    };
+    let at = 1_767_225_600_000;
+    let mut run = corelens_collect::reply::device_run_from_replies(
+        catalog,
+        "127.0.0.1",
+        "FGT-FIXTURE #",
+        |cmd| Some(lab.dev.fortios_reply(cmd)),
+        &options,
+        at,
+    );
+    // Asked again for each thing the unit listed (its NICs, its
+    // aggregates), as a collection asks.
+    let mut facts = corelens_catalog::Facts::with_caps(run.caps.iter().cloned());
+    facts.role = run.role.clone();
+    for (kind, (names, _)) in corelens_collect::run::listed_found(catalog, &run.results) {
+        facts.contexts.insert(kind, names);
+    }
+    for step in corelens_catalog::plan(catalog, &facts).steps {
+        if !step
+            .context
+            .as_ref()
+            .is_some_and(|(k, _)| corelens_collect::run::is_listed_kind(k))
+        {
+            continue;
+        }
+        let raw = lab.dev.fortios_reply(&step.cmd);
+        let mut outcome =
+            corelens_collect::reply::outcome_from_reply(&step, &raw, catalog, &options);
+        outcome.finished_ms = at;
+        run.results
+            .push(corelens_collect::run::StepResult { step, outcome });
+    }
+    let conn = lab.state.db.lock().unwrap();
+    crate::collection::write_offline_run(&conn, "p1", &[run]).unwrap();
+}
+
+// With a collection run, the plan reads each NIC and aggregate the run
+// found by its name, as the unit spells it: FortiOS names are case
+// sensitive, and the FortiLink aggregate is `Fortilink`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fortios_a_phase1_change_on_a_collected_unit_is_verified_with_every_check_compared() {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    lab.dev.fortios_load(TUNNELS);
+    collected(&lab);
+    let (_, c) = lab.propose_and(on_tu1(&["set keylife 3600"]), all).await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
+    let plan = t.check_plan.as_ref().unwrap();
+    assert!(matches!(plan.gates, checks::Gates::Run { .. }), "{plan:?}");
+    let commands: Vec<&str> = plan.steps.iter().map(|s| s.command.as_str()).collect();
+    for wanted in [
+        "diagnose netlink aggregate name Fortilink",
+        "get hardware nic port1",
+        "get system interface",
+    ] {
+        assert!(commands.contains(&wanted), "{wanted}: {commands:?}");
+    }
+    every_check_compared(t);
+}
