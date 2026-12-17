@@ -96,8 +96,7 @@ impl Reader {
 fn reply<'a>(net: &'a Network, device: &str, command: &str) -> &'a str {
     net.device(device)
         .unwrap()
-        .replies
-        .get(&slug(command))
+        .reply_to(command)
         .unwrap_or_else(|| panic!("{device} has no `{command}`"))
 }
 
@@ -751,7 +750,7 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
                 let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
-                let Some(raw) = d.replies.get(&slug(&sent)) else {
+                let Some(raw) = d.reply_to(&sent) else {
                     continue;
                 };
                 if d.spec.platform == corelens_sim::platform::Platform::AristaEos {
@@ -888,7 +887,7 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
                 let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
-                let Some(raw) = d.replies.get(&slug(&sent)) else {
+                let Some(raw) = d.reply_to(&sent) else {
                     continue;
                 };
                 let Ok(rows) = reader.try_rows(&parser, raw) else {
@@ -934,7 +933,7 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
                 };
                 for server in servers.get(kind).into_iter().flatten() {
                     let sent = c.cmd.replace(&format!("{{{kind}}}"), server);
-                    let Some(raw) = d.replies.get(&slug(&sent)) else {
+                    let Some(raw) = d.reply_to(&sent) else {
                         continue;
                     };
                     let Ok(rows) = reader.try_rows(&c.parser, raw) else {
@@ -1298,7 +1297,16 @@ fn discovered(network: &str) -> Discovery {
 /// A network's floor: its name, then devices right, cables linked, ports
 /// right, false links at most, segments right, endpoints right and HA
 /// groups right.
-type Floor = (&'static str, usize, usize, usize, usize, usize, usize, usize);
+type Floor = (
+    &'static str,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+);
 
 /// Discovery scored against each network's answer key: every simulated
 /// device one node, every cable linked with the right ports, no link that

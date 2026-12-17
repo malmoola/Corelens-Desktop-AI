@@ -163,6 +163,17 @@ pub struct Device {
     pub replies: BTreeMap<String, String>,
 }
 
+impl Device {
+    /// The recorded reply to a command as the device would answer it: a
+    /// command that only asks for its reply unpaged (RouterOS's
+    /// `without-paging`) answers with the command's own reply, as the
+    /// console does.
+    pub fn reply_to(&self, command: &str) -> Option<&String> {
+        let command = self.spec.platform.unpaged(command).unwrap_or(command);
+        self.replies.get(&slug(command))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Network {
     pub root: PathBuf,

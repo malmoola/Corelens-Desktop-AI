@@ -103,9 +103,9 @@ commands:
     evidence: ntc-templates tests (1 captures)
   - id: interface_bridge_host_print
     # The bridge's learned MACs, each on its port: the hosts on a
-    # RouterOS LAN. The terse form is what ntc-templates reads; the login
-    # options already keep the pager away, so `without-paging` is not sent.
-    cmd: /interface bridge host print terse
+    # RouterOS LAN. The terse form with `without-paging` is the command
+    # ntc-templates' index names for this template.
+    cmd: /interface bridge host print terse without-paging
     gate: always
     parser: textfsm:mikrotik_routeros_interface_bridge_host_print_terse_without-paging
     feeds:
