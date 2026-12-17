@@ -3259,6 +3259,35 @@ export type DiffLine =
   | { kind: 'added'; value: string }
   | { kind: 'removed'; value: string };
 
+/** One line of a hunk, numbered as it is in each file; a line on one side
+ *  only has no number on the other. Mirrors the Rust HunkLine. */
+export type HunkLine = {
+  kind: 'same' | 'added' | 'removed';
+  value: string;
+  old: number | null;
+  new: number | null;
+};
+/** Changes with a few unchanged lines around them, under the sections the
+ *  first change sits in (outermost first; empty at the top level). */
+export type DiffHunk = {
+  path: string[];
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  /** Unchanged lines left out between the hunk before, or the start, and this one. */
+  skippedBefore: number;
+  lines: HunkLine[];
+};
+/** Two captures compared, in hunks. */
+export type ConfigDiff = {
+  added: number;
+  removed: number;
+  /** Part of it could not be lined up, and is given as taken out and put in whole. */
+  approximate: boolean;
+  hunks: DiffHunk[];
+};
+
 /** One backup run — every device backed up with one stamp. */
 export type BackupRunSummary = { stamp: string; devices: number; kinds: CaptureKindSlug[] };
 export type CaptureKindSlug = 'running' | 'startup' | 'show-commands';
@@ -3270,6 +3299,8 @@ export type ComparedPart = {
   removed: number;
   /** Changed lines only, capped. */
   lines: DiffLine[];
+  /** The same changes in hunks, capped alike. */
+  hunks: DiffHunk[];
   truncated: boolean;
   /** Part of it could not be lined up, and is given as taken out and put in whole. */
   approximate: boolean;
@@ -5235,7 +5266,7 @@ export const ipc = {
     return isDesktop ? invoke<BaselineVerdict[]>('judge_baselines', { devices: sent, projectId: forProject() }) : Promise.resolve([] as BaselineVerdict[]);
   },
   diffCaptures(device: string, before: string, after: string) {
-    return invoke<DiffLine[]>('diff_captures', { device, before, after, projectId: forProject() });
+    return invoke<ConfigDiff>('diff_captures', { device, before, after, projectId: forProject() });
   },
   /** Every run in the backup folder, newest first. */
   listBackupRuns() {
