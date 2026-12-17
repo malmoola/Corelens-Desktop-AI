@@ -3,7 +3,7 @@
 # reads the output. FortiOS saves a change as it is made, so there is no
 # unsaved-configuration check. Not yet met on a device.
 format: 1
-version: 1
+version: 2
 platform: fortinet
 name: FortiGate (FortiOS)
 verified: docs
@@ -41,13 +41,34 @@ commands:
           dst: 'hook=pre dir=org act=\S+ [\d.]+:\d+->([\d.]+):\d+'
           dport: 'hook=pre dir=org act=\S+ [\d.]+:\d+->[\d.]+:(\d+)'
           src: 'hook=pre dir=org act=\S+ ([\d.]+):\d+->'
+  # Memory conserve mode and its thresholds, as a share of RAM: FortiOS
+  # enters conserve mode when memory used crosses red, refuses new sessions
+  # at extreme, and leaves it when use falls below green (defaults 88, 95
+  # and 82). Layout from Fortinet's conserve-mode documentation, one line
+  # per value: `memory used threshold red:  3437 MB   88% of total RAM`.
   - id: conserve
     command: diagnose hardware sysinfo conserve
     depth: full
     optional: true
     parser:
+      blocks:
+        start: '^memory conserve mode:\s+(?P<conserve>on|off)'
+        fields:
+          used_pct: '(?m)^memory used:\s+\d+ MB\s+(\d+)%'
+          extreme_pct: 'threshold extreme:\s+\d+ MB\s+(\d+)%'
+          red_pct: 'threshold red:\s+\d+ MB\s+(\d+)%'
+          green_pct: 'threshold green:\s+\d+ MB\s+(\d+)%'
+  # The processes holding the most memory, as proportional set size: one
+  # line `name (pid): NNNNkB` each, then `Top-10 memory used: NNNNkB`
+  # (Fortinet technical tip "CLI command diagnose sys top-mem", FortiOS
+  # 7.0). Not on every release, so optional.
+  - id: top_mem
+    command: diagnose sys top-mem 10
+    depth: full
+    optional: true
+    parser:
       lines:
-        pattern: '^memory conserve mode:\s+(?P<conserve>on|off)'
+        pattern: '^(?P<process>[A-Za-z][\w.-]*) \((?P<pid>\d+)\):\s+(?P<kb>\d+)kB'
   # FortiOS 7.x; 6.4 and earlier call it `diagnose sys virtual-wan-link health-check`.
   - id: sdwan_health
     command: diagnose sys sdwan health-check
@@ -123,8 +144,8 @@ checks:
     command: conserve
     rule: { kind: each, when: [{ field: conserve, op: eq, value: "on" }] }
     severity: critical
-    says: "{device} is in memory conserve mode: it refuses new sessions that need inspection until memory falls below the green threshold."
-    evidence: [conserve]
+    says: "{device} is in memory conserve mode ({used_pct}% of memory used, red threshold {red_pct}%): it refuses new sessions that need inspection until memory falls below the green threshold ({green_pct}%)."
+    evidence: [conserve, used_pct, red_pct, green_pct]
     passed: Not in memory conserve mode.
   - id: fw.sdwan_member_dead
     title: SD-WAN member failing its health check
@@ -158,15 +179,60 @@ checks:
     says: "HA member {member} of {device} is {sync}."
     key: [member]
     passed: HA members' configurations are in sync.
-  - id: fw.sessions_high
-    title: Sessions dropped for memory
-    layer: firewall
+  # memory_tension_drop counts from boot and never falls, so its total
+  # alone says nothing of now: it is read as an average over the uptime.
+  - id: health.memory_drops_rate
+    title: Sessions dropped for memory at a high rate
+    layer: health
     command: sessions
-    rule: { kind: each, when: [{ field: memory_tension_drop, op: gt, value: 0 }] }
+    with: [performance]
+    rule:
+      kind: each
+      when:
+        - { field: memory_tension_drop, op: gt, value: 0 }
+        - { field: memory_tension_drop, op: per_hour_gt, of: uptime, value: 60 }
     severity: warning
-    says: "{device} dropped {memory_tension_drop} sessions under memory pressure."
-    evidence: [memory_tension_drop]
-    passed: No sessions dropped for memory.
+    says: "{device} has dropped {memory_tension_drop} sessions for lack of memory in the {uptime} it has been up, about {memory_tension_drop_per_hour} an hour: it is short of memory now or was recently."
+    evidence: [memory_tension_drop, uptime]
+    passed: No more than 60 sessions an hour dropped for memory, on average since boot.
+  - id: health.memory_drops_since_boot
+    title: Sessions dropped for memory since boot
+    layer: health
+    command: sessions
+    with: [performance]
+    rule:
+      kind: each
+      when:
+        - { field: memory_tension_drop, op: gt, value: 0 }
+        - { field: memory_tension_drop, op: per_hour_not_gt, of: uptime, value: 60 }
+    severity: info
+    says: "{device} has dropped {memory_tension_drop} sessions for lack of memory since it started ({uptime} ago). The counter only grows from boot, so the total does not say the drops are happening now; read diagnose sys session stat again a few minutes apart to see whether it still grows."
+    evidence: [memory_tension_drop, uptime]
+    passed: No sessions dropped for memory since boot.
+  - id: health.memory_above_green
+    title: Memory above the conserve-mode green threshold
+    layer: health
+    command: conserve
+    rule:
+      kind: each
+      when:
+        - { field: conserve, op: eq, value: "off" }
+        - { field: used_pct, op: gt_field, of: green_pct }
+    severity: warning
+    says: "{device} uses {used_pct}% of its memory, above the green threshold ({green_pct}%): conserve mode starts at {red_pct}%. Things to check: the processes holding the most memory, how many sessions it holds, and which policies inspect in proxy mode."
+    evidence: [used_pct, green_pct, red_pct]
+    passed: Memory below the conserve-mode green threshold.
+  - id: health.process_memory_high
+    title: A process holds much of the memory
+    layer: health
+    command: top_mem
+    with: [performance]
+    rule: { kind: each, when: [{ field: kb, op: pct_gt, of: mem_total, value: 15 }] }
+    severity: warning
+    says: "{process} (pid {pid}) on {device} holds {kb} kB, more than 15% of its {mem_total} kB of memory. Things to check: wad is the proxy (proxy-based inspection, SSL deep inspection, explicit proxy), ipsengine is IPS and application control, miglogd and reportd are logging; a process that grows between two reads may be leaking."
+    key: [process, pid]
+    evidence: [process, pid, kb, mem_total]
+    passed: No process holds more than 15% of the memory.
   - id: l1.half_duplex
     title: Half duplex
     layer: l1

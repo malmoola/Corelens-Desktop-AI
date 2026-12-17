@@ -105,7 +105,73 @@ fn holds(cond: &Condition, row: &Row) -> bool {
             (Some(m), Some(w)) => m < w,
             _ => false,
         },
+        Op::PerHourGt | Op::PerHourNotGt => {
+            let above = match (per_hour(row, &cond.field, cond.of.as_deref()), want_n()) {
+                (Some(r), Some(w)) => r > w,
+                _ => false,
+            };
+            above == (cond.op == Op::PerHourGt)
+        }
+        Op::GtField => {
+            let of = cond
+                .of
+                .as_deref()
+                .map(|f| parse::text(row, f))
+                .and_then(|t| parse::number(&t));
+            matches!((parse::number(&v), of), (Some(n), Some(o)) if n > o)
+        }
     }
+}
+
+/// A counter that only grows from boot as an average an hour over `of`,
+/// the device's uptime: `None` when either cannot be read or no time has
+/// passed.
+fn per_hour(row: &Row, field: &str, of: Option<&str>) -> Option<f64> {
+    let n = parse::number(&parse::text(row, field))?;
+    let minutes = parse::minutes(&parse::text(row, of?))?;
+    (minutes > 0.0).then(|| n / (minutes / 60.0))
+}
+
+/// The rows a check reads: its command's, each with the fields of the
+/// commands it reads `with` (a row's own field wins), and, for each rate
+/// it compares, that rate as `<field>_per_hour` so that what it says can
+/// name it.
+fn rows_for(check: &CheckSpec, rows: &[Row], all: &BTreeMap<String, Vec<Row>>) -> Vec<Row> {
+    let mut joined = Row::new();
+    for id in &check.with {
+        for r in all.get(id).into_iter().flatten() {
+            for (k, v) in r {
+                if !joined.contains_key(k) && !parse::text(r, k).trim().is_empty() {
+                    joined.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    let rates: Vec<&Condition> = crate::playbook::rule_conditions(&check.rule)
+        .iter()
+        .filter(|c| matches!(c.op, Op::PerHourGt | Op::PerHourNotGt))
+        .collect();
+    rows.iter()
+        .map(|r| {
+            let mut row = r.clone();
+            for (k, v) in &joined {
+                if !row.contains_key(k) {
+                    row.insert(k.clone(), v.clone());
+                }
+            }
+            for c in &rates {
+                if let Some(rate) = per_hour(&row, &c.field, c.of.as_deref()) {
+                    let shown = if rate >= 10.0 {
+                        format!("{rate:.0}")
+                    } else {
+                        format!("{rate:.1}")
+                    };
+                    row.insert(format!("{}_per_hour", c.field), Value::String(shown));
+                }
+            }
+            row
+        })
+        .collect()
 }
 
 fn all_hold(when: &[Condition], row: &Row) -> bool {
@@ -353,6 +419,7 @@ pub fn evaluate(
             continue;
         };
         let before = eval.findings.len();
+        let rows = &rows_for(check, rows, &eval.rows);
         match &check.rule {
             Rule::Each { when } => {
                 for row in rows.iter().filter(|r| all_hold(when, r)) {

@@ -14,3 +14,4 @@ overrides:
   - {device: FGT-1, command: "diagnose hardware sysinfo conserve", file: conserve-mode/fgt-1/diagnose-hardware-sysinfo-conserve.txt}
   - {device: FGT-1, command: "get system performance status", file: conserve-mode/fgt-1/get-system-performance-status.txt}
   - {device: FGT-1, command: "diagnose sys session stat", file: conserve-mode/fgt-1/diagnose-sys-session-stat.txt}
+  - {device: FGT-1, command: "diagnose sys top-mem 10", file: conserve-mode/fgt-1/diagnose-sys-top-mem-10.txt}

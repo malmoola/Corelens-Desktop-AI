@@ -298,6 +298,7 @@ impl Library {
         for check in checks {
             if let Some(c) = pb.checks.iter().find(|c| c.id == check) {
                 out.insert(c.command.clone());
+                out.extend(c.with.iter().cloned());
             } else if let Some(a) = self.analyses.get(check) {
                 for cmd in &pb.commands {
                     if cmd.tables.iter().any(|t| a.needs.contains(&t.name)) {

@@ -225,6 +225,14 @@ pub enum Op {
     /// The field, a duration as a device writes one ("2 days, 3 hours"),
     /// is shorter than `value` minutes.
     MinutesLt,
+    /// The field, a counter that only grows from boot, divided by `of`, a
+    /// duration (the device's uptime), is more than `value` an hour. False
+    /// when either cannot be read.
+    PerHourGt,
+    /// Not `per_hour_gt`: at most `value` an hour, or not known.
+    PerHourNotGt,
+    /// The field is greater than the row's field `of`.
+    GtField,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +284,11 @@ pub struct CheckSpec {
     pub layer: Layer,
     /// The command (by id) whose output it reads.
     pub command: String,
+    /// Other commands (by id) whose fields each row of `command` also
+    /// has: for each field, the first of their rows that has it. A row's
+    /// own field wins. A command not answered adds nothing.
+    #[serde(default)]
+    pub with: Vec<String>,
     pub rule: Rule,
     pub severity: Severity,
     /// The finding as a sentence; `{field}` is the row's field, `{device}`
@@ -604,6 +617,12 @@ impl Playbook {
                     k.id, k.command
                 )));
             }
+            if let Some(w) = k.with.iter().find(|w| self.command(w).is_none()) {
+                return Err(at(&format!(
+                    "check {} reads command {w} with its own, which is not defined",
+                    k.id
+                )));
+            }
             if let Rule::Text { pattern, .. } = &k.rule {
                 Regex::new(pattern).map_err(|e| at(&format!("{}: {e}", k.id)))?;
             }
@@ -624,8 +643,12 @@ impl Playbook {
                         .ok_or_else(|| at(&format!("{}: {:?} needs a pattern", k.id, cond.op)))?;
                     Regex::new(p).map_err(|e| at(&format!("{}: {e}", k.id)))?;
                 }
-                if matches!(cond.op, Op::PctGt | Op::PctLt) && cond.of.is_none() {
-                    return Err(at(&format!("{}: pct_gt needs `of`", k.id)));
+                if matches!(
+                    cond.op,
+                    Op::PctGt | Op::PctLt | Op::PerHourGt | Op::PerHourNotGt | Op::GtField
+                ) && cond.of.is_none()
+                {
+                    return Err(at(&format!("{}: {:?} needs `of`", k.id, cond.op)));
                 }
             }
         }

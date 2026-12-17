@@ -386,10 +386,23 @@ causes:
     anchor: health.conserve_mode
     title: "{device} is in memory conserve mode"
     confidence: 0.85
-    why: "FortiOS enters conserve mode when its memory use crosses the red threshold: new sessions that need inspection are dropped (or passed uninspected where av-failopen allows it) and configuration changes are refused, while sessions already open carry on, so users see new connections fail at random. The fix is whatever holds the memory: a flood of sessions, a proxy-based feature, or a process that leaks."
+    why: "FortiOS enters conserve mode when its memory use crosses the red threshold: new sessions that need inspection are dropped (or passed uninspected where av-failopen allows it) and configuration changes are refused, while sessions already open carry on, so users see new connections fail at random. The fix is whatever holds the memory, so read before changing anything. Things to check: the processes holding the most memory (wad is the proxy, ipsengine IPS and application control), whether policies inspect in proxy mode or with SSL deep inspection where flow mode would do, which a small FortiGate cannot carry for long, how many sessions it holds against what the model is sized for, and a process that keeps growing."
     explains:
       - { check: health.memory_high, join: { device: device } }
-      - { check: fw.sessions_high, join: { device: device } }
+      - { check: health.memory_above_green, join: { device: device } }
+      - { check: health.memory_drops_rate, join: { device: device } }
+      - { check: health.memory_drops_since_boot, join: { device: device } }
+      - { check: health.process_memory_high, join: { device: device } }
+    fix: none
+  - id: memory_drops
+    anchor: health.memory_drops_rate
+    title: "{device} drops sessions for lack of memory"
+    confidence: 0.6
+    why: "{device} has dropped sessions because it ran short of memory, often enough over its uptime that it is likely happening now or did recently. It is not in conserve mode at this moment, or that was not read. Things to check before changing anything: the processes holding the most memory, whether policies inspect in proxy mode or with SSL deep inspection where flow mode would do, how many sessions it holds against what the model is sized for, and whether the drop counter still grows when read again a few minutes apart."
+    explains:
+      - { check: health.memory_high, join: { device: device } }
+      - { check: health.memory_above_green, join: { device: device } }
+      - { check: health.process_memory_high, join: { device: device } }
     fix: none
   - id: sdwan_member_dead
     anchor: fw.sdwan_member_dead

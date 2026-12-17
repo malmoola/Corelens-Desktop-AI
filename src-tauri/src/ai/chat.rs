@@ -56,6 +56,11 @@ serial, without asking for the network. If its organisation is not allowed for t
 allows it in the Corelens window.\n\
 - Propose only fixes tied to a root cause you have stated. A diagnosis's own plan steps are already pending in \
 Corelens for the engineer to approve; point to them, do not propose them again.\n\
+- A problem is diagnosed with reads first. Asked to fix a problem, read what bears on it (for memory: memory use, \
+conserve mode, the processes holding memory, the session counters and how they change) before proposing anything. \
+Propose a change only for the problem the engineer asked about, and only when the reads show its cause; a finding \
+about something else is reported, not changed. Never change VPN keys, pre-shared keys, certificates or other \
+secrets.\n\
 - Use the syntax of the platform you found: IOS is not NX-OS, AOS-CX or Junos. Before proposing configuration, read \
 the device's model and software version, and search the engineer's documents for that feature and platform (a \
 vendor guide, a template, a runbook); use the syntax they give. If you are not sure of a command's syntax on that \
@@ -1323,6 +1328,21 @@ mod tests {
         }
         for never in ["offer to look", "the engineer says continue"] {
             assert!(!SYSTEM_PROMPT.contains(never), "{never}");
+        }
+    }
+
+    /// Asked to fix one problem, the model reads that problem first and
+    /// proposes a change only for it and only from what the reads show; a
+    /// secret is never changed.
+    #[test]
+    fn the_prompt_says_to_diagnose_with_reads_before_proposing_a_fix() {
+        for must in [
+            "A problem is diagnosed with reads first",
+            "Propose a change only for the problem the engineer asked about",
+            "only when the reads show its cause",
+            "Never change VPN keys, pre-shared keys, certificates or other secrets",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
     }
 
