@@ -1033,11 +1033,12 @@ impl<L: Link> Live<L> {
                 )));
             }
         };
-        Ok(if self.echo_twice {
+        let reply = if self.echo_twice {
             text::without_second_echo(&reply, echo)
         } else {
             reply
-        })
+        };
+        Ok(text::without_scrolled_echo(&reply, echo))
     }
 
     /// The rest of a reply read page by page: each marker answered with
