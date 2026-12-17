@@ -1,0 +1,135 @@
+#! Cisco IOS and IOS-XE, every secret form, with obviously fake values.
+#! A line beginning `#!secret ` names a value that must not survive; one
+#! beginning `#!kept ` names text that must. The rest is the configuration.
+#!secret $9$canaryFakeSalt$canaryFakeScryptHash0000000000000001
+#!secret 08224D40080B1C5A17050D06262E693824
+#!secret canary-enable-pw
+#!secret $8$canaryFakeSalt$canaryFakePbkdfHash00000000000000002
+#!secret canary-user-pw-03
+#!secret $1$CNRY$canaryFakeMd5Hash00004
+#!secret canary-type6-blob-05AAAAAAAAAAAAAAAAAAAA
+#!secret 08224D40080B1C5A19180A05212E
+#!secret canary-ksfake
+#!secret canary-keystring-06
+#!secret canary-ospf-07
+#!secret canary-ospfmd5-08
+#!secret canary-eigrp-sha-09
+#!secret canary-hsrp-10
+#!secret canary-vrrp-11
+#!secret canary-isis-area-12
+#!secret canary-isis-domain-13
+#!secret canary-isis-if-14
+#!secret 08224D40080B1C5A100C1C49212E3D
+#!secret canary-bgp-key
+#!secret canary-bgp-plain-15
+#!secret canary-comm-ro-16
+#!secret canary-comm-rw-17
+#!secret canary-comm-upper-18
+#!secret canary-v3auth-19
+#!secret canary-v3priv-20
+#!secret canary-trap-comm-21
+#!secret 08224D40080B1C5A060A0F022B2021
+#!secret canary-tacfake
+#!secret canary-radius-key-22
+#!secret canary-pac-key-23
+#!secret canary-srvpriv-24
+#!secret canary-tacacs-old-25
+#!secret canary-isakmp-26
+#!secret canary-keyring-27
+#!secret canary-ikev2-local-28
+#!secret canary-ikev2-remote-29
+#!secret canary-preshare-30
+#!secret canary-pki-pass-31
+#!secret canary-ntp-key-32
+#!secret canary-wpa-psk-33
+#!secret canary-wlc-psk-34
+#!secret canary-aireos-psk-35
+#!secret canary-master-key-36
+#!secret canary-ospfv3-ipsec-37
+#!secret canary-dot1x-cred-38
+#!kept hostname CANARY-R1
+#!kept interface GigabitEthernet0/1
+#!kept description uplink to core, password is not here
+#!kept ip address 192.0.2.1 255.255.255.0
+#!kept router bgp 65000
+#!kept neighbor 192.0.2.2 remote-as 65001
+#!kept aaa new-model
+#!kept service password-encryption
+#!kept no password
+#!kept ip authentication key-chain eigrp 10 KC
+#!kept snmp-server location lab rack 4
+hostname CANARY-R1
+service password-encryption
+enable secret 9 $9$canaryFakeSalt$canaryFakeScryptHash0000000000000001
+enable password 7 08224D40080B1C5A17050D06262E693824
+username admin privilege 15 secret 8 $8$canaryFakeSalt$canaryFakePbkdfHash00000000000000002
+username ops password 0 canary-user-pw-03
+username ops2 secret 5 $1$CNRY$canaryFakeMd5Hash00004
+username ops3 password 6 canary-type6-blob-05AAAAAAAAAAAAAAAAAAAA
+aaa new-model
+key chain KC
+ key 1
+  key-string 7 08224D40080B1C5A19180A05212E
+ key 2
+  key-string canary-keystring-06
+interface GigabitEthernet0/1
+ description uplink to core, password is not here
+ ip address 192.0.2.1 255.255.255.0
+ ip ospf authentication-key canary-ospf-07
+ ip ospf message-digest-key 1 md5 canary-ospfmd5-08
+ ip authentication key-chain eigrp 10 KC
+ standby 1 authentication md5 key-string canary-hsrp-10
+ vrrp 2 authentication text canary-vrrp-11
+ isis password canary-isis-if-14
+ ospfv3 authentication ipsec spi 256 sha1 canary-ospfv3-ipsec-37
+line vty 0 4
+ no password
+router eigrp NAMED
+ address-family ipv4 unicast autonomous-system 10
+  af-interface default
+   authentication mode hmac-sha-256 canary-eigrp-sha-09
+router isis
+ area-password canary-isis-area-12
+ domain-password canary-isis-domain-13
+router bgp 65000
+ neighbor 192.0.2.2 remote-as 65001
+ neighbor 192.0.2.2 password 7 08224D40080B1C5A100C1C49212E3D
+ neighbor 192.0.2.3 password canary-bgp-plain-15
+snmp-server community canary-comm-ro-16 RO
+snmp-server community canary-comm-rw-17 RW 99
+SNMP-SERVER COMMUNITY canary-comm-upper-18 RO
+snmp-server location lab rack 4
+snmp-server user v3user v3group v3 auth sha canary-v3auth-19 priv aes 128 canary-v3priv-20
+snmp-server host 192.0.2.50 version 2c canary-trap-comm-21
+tacacs server TS1
+ address ipv4 192.0.2.10
+ key 7 08224D40080B1C5A060A0F022B2021
+radius server RS1
+ address ipv4 192.0.2.11 auth-port 1812 acct-port 1813
+ key canary-radius-key-22
+ pac key canary-pac-key-23
+aaa group server tacacs+ TG
+ server-private 192.0.2.12 key 0 canary-srvpriv-24
+tacacs-server host 192.0.2.13 key canary-tacacs-old-25
+crypto isakmp key canary-isakmp-26 address 0.0.0.0 0.0.0.0
+crypto keyring KR
+ pre-shared-key address 192.0.2.20 key canary-keyring-27
+crypto ikev2 keyring KR2
+ peer P1
+  address 192.0.2.21
+  pre-shared-key local canary-ikev2-local-28
+  pre-shared-key remote canary-ikev2-remote-29
+crypto ikev2 profile PROF
+ authentication local pre-share key canary-preshare-30
+crypto pki import TP pem terminal password canary-pki-pass-31
+ntp authentication-key 1 md5 canary-ntp-key-32
+dot11 ssid LAB
+ wpa-psk ascii 0 canary-wpa-psk-33
+wlan LAB 1 LAB
+ security wpa psk set-key ascii 0 canary-wlc-psk-34
+config wlan security wpa akm psk set-key ascii canary-aireos-psk-35 1
+key config-key password-encrypt canary-master-key-36
+dot1x credentials DOT1X
+ username lab-supplicant
+ password 0 canary-dot1x-cred-38
+end

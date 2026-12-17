@@ -1,0 +1,50 @@
+#! Personal identifiers in what devices print, all invented: user names
+#! from 802.1X and RADIUS, client host names from DHCP and wireless,
+#! e-mail addresses, and tables binding a MAC or an address to a user.
+#!person canary-user-jdoe
+#!person canary-user-asmith
+#!person canary-user-bwong
+#!person Canary-Johns-iPhone
+#!person canary-laptop-17
+#!person canary-mt-host
+#!person canary-meraki-host
+#!person canary-user-cdoe
+#!person canary-user-dlee
+#!person canary.person@example.invalid
+#!person canary-user-ekim
+#!person canary-user-fozu
+#!kept Interface:  GigabitEthernet1/0/5
+#!kept MAC Address:  0011.2233.4455
+#!kept Status:  Authorized
+#!kept hostname CANARY-SW1
+#!kept 00:11:22:33:44:66
+#!kept employee
+#!kept AP Name
+#!kept CANARY-AP1
+hostname CANARY-SW1
+            Interface:  GigabitEthernet1/0/5
+          MAC Address:  0011.2233.4455
+            User-Name:  canary-user-jdoe
+               Status:  Authorized
+Client Username ................................. canary-user-asmith
+Client Username : canary-user-bwong
+lease 192.0.2.150 {
+  hardware ethernet 00:11:22:33:44:66;
+  client-hostname "Canary-Johns-iPhone";
+}
+port2
+  IP                MAC-Address        Hostname          VCI       Expiry
+  192.0.2.151       00:11:22:33:44:77  canary-laptop-17  MSFT 5.0  Wed Dec 17 10:00:00 2026
+
+/ip dhcp-server lease
+add address=192.0.2.152 mac-address=00:11:22:33:44:99 host-name=canary-mt-host
+{"mac": "00:11:22:33:44:aa", "dhcpHostname": "canary-meraki-host", "user": "canary-user-cdoe"}
+IP               MAC                Name               Role       Age(d:h:m)
+---------------  -----------------  -----------------  ---------  ----------
+192.0.2.160      00:11:22:33:44:bb  canary-user-dlee   employee   00:01:02
+
+Reported by canary.person@example.invalid
+Login OK: [canary-user-ekim] (from client lab-nas port 5)
+date=2026-12-17 type=event subtype=user user="canary-user-fozu" status=success
+MAC Address     AP Name          State
+0011.2233.44cc  CANARY-AP1       Run

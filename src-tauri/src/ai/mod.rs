@@ -23,7 +23,7 @@ pub mod pricing;
 pub mod provider;
 pub mod snowflake;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod transcript;
 
 use std::collections::HashMap;
@@ -60,6 +60,7 @@ pub const KEYED: &[&str] = &["anthropic", "openai", "snowflake", "local"];
 pub(crate) const KEYS: &[&str] = &[
     "aiChatEnabled",
     "aiLocalOnly",
+    HOLD_PERSONAL,
     "aiChatAgreed",
     "aiProvider",
     "aiModel.anthropic",
@@ -100,6 +101,27 @@ pub(crate) fn context_in(s: &HashMap<String, String>, provider: &str) -> u32 {
         .and_then(|v| v.trim().parse::<u32>().ok())
         .filter(|n| (ollama::MIN_NUM_CTX..=ollama::MAX_NUM_CTX).contains(n))
         .unwrap_or(ollama::DEFAULT_NUM_CTX)
+}
+
+/// Whether personal identifiers (the user names 802.1X and RADIUS print,
+/// clients' host names, e-mail addresses, the user a MAC is bound to) are
+/// held back from a provider off this computer and from an assistant
+/// connected over the bridge, each replaced by a placeholder that is the
+/// same for the same person. Off unless the engineer ticks it: the names
+/// are often what a question is about. A question that stays on this
+/// computer (local only, or a local provider) is not held to it, since
+/// nothing of it leaves.
+pub const HOLD_PERSONAL: &str = "aiHoldPersonal";
+
+/// Whether [`HOLD_PERSONAL`] is on. A setting that cannot be read counts
+/// as off, as it is until ticked.
+pub(crate) fn holds_personal(state: &AppState) -> bool {
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| db::all_settings(&c).ok())
+        .is_some_and(|s| s.get(HOLD_PERSONAL).map(String::as_str) == Some("1"))
 }
 
 /// Whether the AI using a provider may propose changes, one setting per
@@ -363,6 +385,9 @@ pub struct AiSettings {
     /// The context length, in tokens, for each local provider (`ollama`,
     /// `local`).
     pub context_tokens: HashMap<String, u32>,
+    /// Whether personal identifiers are held back from a provider off this
+    /// computer ([`HOLD_PERSONAL`]).
+    pub hold_personal: bool,
 }
 
 /// The name a person knows a provider by.
@@ -613,6 +638,7 @@ fn settings_with(
             .iter()
             .map(|p| (p.to_string(), context_in(s, p)))
             .collect(),
+        hold_personal: s.get(HOLD_PERSONAL).map(String::as_str) == Some("1"),
     };
     out.agreed = s
         .get(agreed_key(&out))
@@ -953,7 +979,7 @@ pub(crate) fn set_setting(
         ("aiAnthropicWorkspace", Some(v)) => Some(check_workspace(&v)?),
         ("aiSnowflakeLibrary", Some(v)) if v.trim().is_empty() => None,
         ("aiSnowflakeLibrary", Some(v)) => Some(snowflake::check_service(&v)?),
-        ("aiLocalOnly", Some(v)) => (v == "1").then(|| "1".to_string()),
+        ("aiLocalOnly" | HOLD_PERSONAL, Some(v)) => (v == "1").then(|| "1".to_string()),
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
         ("aiChatEnabled", Some(v)) => (v == "1").then(|| "1".to_string()),

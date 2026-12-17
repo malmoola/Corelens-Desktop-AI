@@ -1,0 +1,62 @@
+#! Huawei VRP, H3C Comware and MikroTik RouterOS, with obviously fake values.
+#!secret %^%#canaryFakeHuaweiCipher01%^%#
+#!secret %$%$canaryFakeHuaweiCipher02%$%$
+#!secret $c$3$canaryFakeComwareCipher03==
+#!secret $h$6$canaryFakeComwareHash04==
+#!secret canary-hw-simple-05
+#!secret canary-hw-ospf-06
+#!secret canary-hw-radius-07
+#!secret canary-hw-wifi-08
+#!secret %^%#canaryFakeHuaweiComm09%^%#
+#!secret canary-hw-v3auth-10
+#!secret canary-cw-radius-11
+#!secret canary-mt-user-12
+#!secret canary-mt-ppp-13
+#!secret canary-mt-radius-14
+#!secret canary-mt-wpa-15
+#!secret canary-mt-comm-16
+#!secret canary-mt-ipsec-17
+#!kept sysname CANARY-HW1
+#!kept ssh server cipher aes256_ctr aes128_ctr
+#!kept /ip address
+#!kept add address=192.0.2.90/24 interface=ether1
+#!kept /system identity
+#!kept set name=CANARY-MT1
+sysname CANARY-HW1
+ssh server cipher aes256_ctr aes128_ctr
+aaa
+ local-user admin password irreversible-cipher %^%#canaryFakeHuaweiCipher01%^%#
+ local-user ops password cipher %$%$canaryFakeHuaweiCipher02%$%$
+local-user cw1 class manage
+ password hash $h$6$canaryFakeComwareHash04==
+local-user cw2 class manage
+ password cipher $c$3$canaryFakeComwareCipher03==
+local-user cw3 class manage
+ password simple canary-hw-simple-05
+interface GigabitEthernet0/0/1
+ ospf authentication-mode md5 1 plain canary-hw-ospf-06
+radius-server template RT
+ radius-server shared-key cipher canary-hw-radius-07
+wlan
+ security-profile name lab
+  security wpa2 psk pass-phrase canary-hw-wifi-08 aes
+snmp-agent community read cipher %^%#canaryFakeHuaweiComm09%^%#
+snmp-agent usm-user v3 v3user authentication-mode sha cipher canary-hw-v3auth-10
+radius scheme RS
+ key authentication cipher canary-cw-radius-11
+/system identity
+set name=CANARY-MT1
+/ip address
+add address=192.0.2.90/24 interface=ether1
+/user
+add name=ops group=full password=canary-mt-user-12
+/ppp secret
+add name=branch password="canary-mt-ppp-13" service=pppoe
+/radius
+add address=192.0.2.91 secret=canary-mt-radius-14 service=login
+/interface wireless security-profiles
+set [ find default=yes ] mode=dynamic-keys wpa2-pre-shared-key=canary-mt-wpa-15
+/snmp community
+set [ find default=yes ] name=canary-mt-comm-16
+/ip ipsec identity
+add peer=hq secret=canary-mt-ipsec-17

@@ -1,0 +1,40 @@
+hostname EDGE-CORE-1
+service password-encryption
+no service password-recovery
+aaa new-model
+aaa authentication login default group tacacs+ local
+interface GigabitEthernet1/0/1
+ description uplink to the key distribution switch
+ description Password reset kiosk
+ description secret garden link
+ ip address 192.0.2.1 255.255.255.0
+ ip ospf authentication message-digest
+ ip authentication key-chain eigrp 10 KC
+ ip authentication mode eigrp 10 md5
+ standby 1 authentication md5 key-chain HSRP-KEYS
+key chain KC
+ key 1
+  accept-lifetime 00:00:00 Jan 1 2026 infinite
+line vty 0 4
+ no password
+ login local
+no enable password
+snmp-server location building 2
+snmp-server enable traps
+crypto key generate rsa modulus 2048
+ssh server cipher aes256_ctr aes128_ctr
+password-policy minimum-length 12
+login block-for 60 attempts 3 within 30
+config system password-policy
+    set status enable
+    set minimum-length 12
+end
+config system interface
+    edit "port1"
+        set alias "uplink"
+        set description "the key closet"
+    next
+end
+set system host-name EDGE-JUNOS
+set interfaces ge-0/0/0 description "secret garden link"
+set policy-options community CUST-EXPORT members 65000:100

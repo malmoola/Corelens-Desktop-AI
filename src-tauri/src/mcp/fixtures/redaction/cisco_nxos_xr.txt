@@ -1,0 +1,67 @@
+#! Cisco NX-OS and IOS XR, every secret form, with obviously fake values.
+#!secret $5$CNRY$canaryFakeSha256Hash00000000000000001
+#!secret canary-nx-comm-02
+#!secret 0xcanaryfakelocalizedauth03
+#!secret 0xcanaryfakelocalizedpriv04
+#!secret canary-nx-tacacs-05
+#!secret canary-nx-hsrp-06
+#!secret canary-nx-bgp-07
+#!secret canary-nx-ks-08
+#!secret $6$CNRY$canaryFakeSha512Hash0000000000000009
+#!secret canary-xr-bgp-10
+#!secret canary-xr-lsp-11
+#!secret canary-xr-hello-12
+#!secret canary-xr-ospf-13
+#!secret canary-xr-comm-14
+#!secret canary-xr-v3auth-15
+#!secret canary-xr-v3priv-16
+#!secret canary-xr-radius-17
+#!secret canary-xr-ks-18
+#!secret canary-xr-ntp-19
+#!kept hostname CANARY-NX1
+#!kept feature tacacs+
+#!kept role network-admin
+#!kept snmp-server contact lab team
+#!kept router isis CORE
+#!kept neighbor 192.0.2.30
+#!kept remote-as 65010
+hostname CANARY-NX1
+feature tacacs+
+username admin password 5 $5$CNRY$canaryFakeSha256Hash00000000000000001  role network-admin
+snmp-server contact lab team
+snmp-server community canary-nx-comm-02 group network-operator
+snmp-server user admin network-admin auth md5 0xcanaryfakelocalizedauth03 priv 0xcanaryfakelocalizedpriv04 localizedkey
+tacacs-server key 7 "canary-nx-tacacs-05"
+interface Vlan10
+  hsrp 10
+    authentication md5 key-string canary-nx-hsrp-06
+router bgp 65010
+  neighbor 192.0.2.30
+    remote-as 65010
+    password 3 canary-nx-bgp-07
+key chain NXKC
+  key 1
+    key-string 7 canary-nx-ks-08
+username xradmin
+ group root-lr
+ secret 10 $6$CNRY$canaryFakeSha512Hash0000000000000009
+router bgp 65020
+ neighbor 192.0.2.31
+  remote-as 65020
+  password encrypted canary-xr-bgp-10
+router isis CORE
+ lsp-password hmac-md5 encrypted canary-xr-lsp-11
+ interface GigabitEthernet0/0/0/0
+  hello-password hmac-md5 clear canary-xr-hello-12
+router ospf 1
+ area 0
+  interface GigabitEthernet0/0/0/1
+   authentication-key encrypted canary-xr-ospf-13
+snmp-server community canary-xr-comm-14 RO
+snmp-server user xruser xrgroup v3 auth sha encrypted canary-xr-v3auth-15 priv aes 128 encrypted canary-xr-v3priv-16
+radius-server host 192.0.2.32 auth-port 1812 acct-port 1813
+ key 7 canary-xr-radius-17
+key chain XRKC
+ key 1
+  key-string password clear canary-xr-ks-18
+ntp authentication-key 1 md5 encrypted canary-xr-ntp-19

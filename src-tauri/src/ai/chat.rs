@@ -727,7 +727,22 @@ pub async fn run_turn(
     };
     let pid = cfg.provider.id();
     let model = cfg.provider.model().to_string();
-    let secrets = mcp::vault_secrets(host.state);
+    // Tagged, so the model can tell one removed value from another; and
+    // personal identifiers held back where the setting asks and the
+    // question leaves this computer.
+    let away = !super::provider::is_this_computer(
+        &cfg.provider
+            .request(&super::provider::Turn {
+                system: String::new(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                max_tokens: 1,
+            })
+            .url,
+    );
+    let secrets = mcp::vault_secrets(host.state)
+        .tagged()
+        .holding_personal(away && super::holds_personal(host.state));
     let gate = |t: &str| {
         mcp::redact::gate(t, &secrets).unwrap_or_else(|_| mcp::redact::WITHHELD.to_string())
     };

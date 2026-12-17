@@ -95,7 +95,8 @@ await page.addInitScript(({ p, exe, activity }) => {
       }
       // The rest of Settings → AI, as Rust answers it with nothing set up.
       if (cmd === "ai_setting_set" && args.key === "aiLocalOnly") window.__localOnly = args.value === "1";
-      if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: !!window.__localOnly || window.__ws[window.__placeIn ?? "ws-a"]?.aiLocalOnly === "1", localOnlyApp: !!window.__localOnly, chatEnabled: false, provider: window.__localOnly ? "ollama" : "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
+      if (cmd === "ai_setting_set" && args.key === "aiHoldPersonal") window.__holdPersonal = args.value === "1";
+      if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: !!window.__localOnly || window.__ws[window.__placeIn ?? "ws-a"]?.aiLocalOnly === "1", localOnlyApp: !!window.__localOnly, holdPersonal: !!window.__holdPersonal, chatEnabled: false, provider: window.__localOnly ? "ollama" : "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/example-project-ai-change-record.md" });
       if (cmd === "save_export") return Promise.resolve();
@@ -271,6 +272,19 @@ check("with local only on, the bridge shows off, cannot be switched on, and says
 await ai.locator('[data-field="ai-local-only"]').click();
 await settle(page);
 check("local only off: the bridge follows its own switch again", (await ai.locator('[data-field="mcp-enabled"]').isChecked()) && !(await ai.locator('[data-field="mcp-enabled"]').isDisabled()));
+
+// ------------------------------------------------- personal identifiers held back
+const personal = ai.locator('[data-field="ai-hold-personal"]');
+check("holding back personal identifiers is a tick of its own, off until ticked",
+  (await personal.count()) === 1 && !(await personal.isChecked()) && (await sent("ai_setting_set")).every((c) => c.args.key !== "aiHoldPersonal"));
+await personal.click();
+await settle(page);
+const held = (await sent("ai_setting_set")).filter((c) => c.args.key === "aiHoldPersonal");
+check("ticked, it is kept and shows ticked", held.length === 1 && held[0].args.value === "1" && (await personal.isChecked()), JSON.stringify(held));
+await personal.click();
+await settle(page);
+const unheld = (await sent("ai_setting_set")).filter((c) => c.args.key === "aiHoldPersonal");
+check("unticked, it is cleared", unheld.length === 2 && unheld[1].args.value === null && !(await personal.isChecked()), JSON.stringify(unheld));
 
 // ------------------------------------------------- the workspace's own switches, inside a project
 await page.locator('[data-action="app-settings"]').click();

@@ -1,0 +1,90 @@
+#! Junos, in both the hierarchical and the set form, with obviously fake values.
+#!secret $6$CNRY$canaryFakeSha512Hash0000000000000001
+#!secret $1$CNRY$canaryFakeMd5Hash00002
+#!secret $5$CNRY$canaryFakeSha256Hash00000000000003
+#!secret $8$aes256-gcm$hmac-sha2-256$100$canaryFakeAes0004
+#!secret $9$Qabcn6Apu1ylM5QEylvN-GDjkmT69pRhr9AMX7VsYDikPT3AtO
+#!secret $9$i.mTzF/0BEDiA0BReKwY2oZjmfzCtOfTEylMLXYgoGjqTQn
+#!secret canary-junos-ike
+#!secret $9$Qabcn6Apu1ylM5QEylvN-GDjkmT69pRhr9AMX7VsYfTz3nC0OR
+#!secret canary-junos-rad
+#!secret canary-junos-hex-05
+#!secret canary-junos-ospf-06
+#!secret canary-junos-comm-07
+#!secret canary-junos-comm-08
+#!secret canary-junos-setcomm-09
+#!secret canary-junos-bgp-10
+#!secret canary-junos-ntp-11
+#!kept host-name CANARY-MX1
+#!kept authorization read-only
+#!kept community CUST-EXPORT
+#!kept members 65000:100
+#!kept description "to branch"
+system {
+    host-name CANARY-MX1;
+    root-authentication {
+        encrypted-password "$6$CNRY$canaryFakeSha512Hash0000000000000001"; ## SECRET-DATA
+    }
+    login {
+        user ops {
+            authentication {
+                encrypted-password "$1$CNRY$canaryFakeMd5Hash00002"; ## SECRET-DATA
+            }
+        }
+        user ops2 {
+            authentication {
+                encrypted-password "$5$CNRY$canaryFakeSha256Hash00000000000003"; ## SECRET-DATA
+            }
+        }
+        user ops3 {
+            authentication {
+                encrypted-password "$8$aes256-gcm$hmac-sha2-256$100$canaryFakeAes0004"; ## SECRET-DATA
+            }
+        }
+    }
+    radius-server {
+        192.0.2.40 secret "$9$Qabcn6Apu1ylM5QEylvN-GDjkmT69pRhr9AMX7VsYfTz3nC0OR"; ## SECRET-DATA
+    }
+}
+interfaces {
+    ge-0/0/0 {
+        description "to branch";
+    }
+}
+security {
+    ike {
+        policy P1 {
+            pre-shared-key ascii-text "$9$Qabcn6Apu1ylM5QEylvN-GDjkmT69pRhr9AMX7VsYDikPT3AtO"; ## SECRET-DATA
+        }
+        policy P2 {
+            pre-shared-key hexadecimal canary-junos-hex-05;
+        }
+    }
+}
+protocols {
+    ospf {
+        area 0.0.0.0 {
+            interface ge-0/0/1.0 {
+                authentication {
+                    md5 1 key canary-junos-ospf-06;
+                }
+            }
+        }
+    }
+}
+snmp {
+    community canary-junos-comm-07 {
+        authorization read-only;
+    }
+    community "canary-junos-comm-08";
+}
+policy-options {
+    community CUST-EXPORT {
+        members 65000:100;
+    }
+}
+set security ike policy P3 pre-shared-key ascii-text "$9$i.mTzF/0BEDiA0BReKwY2oZjmfzCtOfTEylMLXYgoGjqTQn"
+set snmp community canary-junos-setcomm-09 authorization read-only
+set protocols bgp group EXT authentication-key canary-junos-bgp-10
+set system ntp authentication-key 1 type md5 value canary-junos-ntp-11
+set policy-options community CUST-EXPORT members 65000:100

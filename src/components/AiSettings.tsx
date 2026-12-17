@@ -448,6 +448,10 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         {t('aiSettings.localOnly')}
       </label>
       <p className="cv-help" data-hint="ai-local-only-every">{t('aiSettings.localOnlyEvery')}</p>
+      <label className="cv-check" title={t('aiSettings.holdPersonalHint')}>
+        <input type="checkbox" data-field="ai-hold-personal" checked={!!settings.holdPersonal} onChange={(e) => void set('aiHoldPersonal', e.target.checked ? '1' : null)} />
+        {t('aiSettings.holdPersonal')}
+      </label>
       <label className="cv-check" title={t('aiSettings.connectedToolsHint')}>
         <input type="checkbox" data-field="ai-connected-tools" checked={!!settings.connectedTools} onChange={(e) => void set('aiConnectedTools', e.target.checked ? '1' : null)} />
         {t('aiSettings.connectedTools')}

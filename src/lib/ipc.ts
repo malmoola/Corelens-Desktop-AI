@@ -1462,6 +1462,8 @@ export interface AiSettingsDto {
   localOnlyApp?: boolean;
   /** The open project's workspace's local-only switch. */
   localOnlyWorkspace?: boolean;
+  /** Personal identifiers are replaced by placeholders before a question leaves this computer (off unless ticked). */
+  holdPersonal?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;

@@ -1,0 +1,52 @@
+#! Cisco ASA, private-key blocks, bearer tokens and keys in URLs and headers, with obviously fake values.
+#!secret canaryFakeAsaEnable01
+#!secret canaryFakeAsaPasswd02
+#!secret canaryFakeAsaUser03
+#!secret canary-asa-psk-04
+#!secret canary-asa-ikev2-05
+#!secret canary-asa-trap-06
+#!secret canary-asa-aaa-07
+#!secret MIIEcanaryFakePrivateKeyBody08
+#!secret MIIEcanaryFakeEncryptedKeyBody09
+#!secret b3BlbnNzaC1rZXktdjEcanaryFakeOpenSsh10
+#!secret canaryFakeBearerToken11abcdef
+#!secret canaryFakeMerakiKey12abcdef0123456789
+#!secret canaryFakeQueryToken13
+#!secret canary-url-password-14
+#!secret eyJhbGciOiJIUzI1NiJ9.eyJjYW5hcnkiOiJmYWtlIn0.canaryFakeJwtSig15
+#!secret canary-json-secret-16
+#!secret dXNlcjpjYW5hcnktYmFzaWMtMTc=
+#!kept hostname CANARY-ASA1
+#!kept -----BEGIN CERTIFICATE-----
+#!kept tunnel-group 192.0.2.100 ipsec-attributes
+#!kept snmp-server host inside 192.0.2.101
+#!kept https://dashboard.example.invalid/api/v1/organizations
+hostname CANARY-ASA1
+enable password canaryFakeAsaEnable01 encrypted
+passwd canaryFakeAsaPasswd02 encrypted
+username admin password canaryFakeAsaUser03 encrypted privilege 15
+tunnel-group 192.0.2.100 ipsec-attributes
+ ikev1 pre-shared-key canary-asa-psk-04
+ ikev2 remote-authentication pre-shared-key canary-asa-ikev2-05
+snmp-server host inside 192.0.2.101 community canary-asa-trap-06 version 2c
+aaa-server RAD (inside) host 192.0.2.102
+ key canary-asa-aaa-07
+-----BEGIN CERTIFICATE-----
+MIIBcanaryFakePublicCertificateBodyIsNotASecret
+-----END CERTIFICATE-----
+-----BEGIN RSA PRIVATE KEY-----
+MIIEcanaryFakePrivateKeyBody08
+-----END RSA PRIVATE KEY-----
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIEcanaryFakeEncryptedKeyBody09
+-----END ENCRYPTED PRIVATE KEY-----
+-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEcanaryFakeOpenSsh10
+-----END OPENSSH PRIVATE KEY-----
+curl -H "Authorization: Bearer canaryFakeBearerToken11abcdef" https://dashboard.example.invalid/api/v1/organizations
+X-Cisco-Meraki-API-Key: canaryFakeMerakiKey12abcdef0123456789
+GET https://dashboard.example.invalid/api/v1/organizations?access_token=canaryFakeQueryToken13&page=1
+ssh://ops:canary-url-password-14@192.0.2.103/
+token: eyJhbGciOiJIUzI1NiJ9.eyJjYW5hcnkiOiJmYWtlIn0.canaryFakeJwtSig15
+{"username": "svc", "password": "canary-json-secret-16"}
+Authorization: Basic dXNlcjpjYW5hcnktYmFzaWMtMTc=

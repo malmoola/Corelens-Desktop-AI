@@ -489,7 +489,7 @@ pub fn record(
     for s in &secrets {
         whole = whole.replace(s, "<redacted>");
     }
-    let whole = redact::shapes_only(&whole);
+    let whole = redact::as_config(&whole);
     let answer = redact::cut(&whole, KEPT);
     let cut = answer.len() < whole.len();
     let entry = serde_json::json!({

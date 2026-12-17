@@ -757,7 +757,13 @@ pub(crate) async fn execute_in(
             }
         }
     };
-    let secrets = vault_secrets(state);
+    // Tagged, so the model can tell one removed value from another. An
+    // assistant connected over the bridge runs wherever its client sends
+    // it, so personal identifiers are held back from it when the setting
+    // says so; the chat holds them back on its way to the provider.
+    let secrets = vault_secrets(state).tagged().holding_personal(
+        matches!(host.source, Source::Mcp { .. }) && crate::ai::holds_personal(state),
+    );
     let (outcome, kind) = match raw.result {
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),

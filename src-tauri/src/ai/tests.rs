@@ -410,7 +410,7 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
 }
 
 /// One of each provider, with fixture keys.
-fn every_provider() -> Vec<Box<dyn Provider>> {
+pub(crate) fn every_provider() -> Vec<Box<dyn Provider>> {
     let key = || zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".to_string());
     vec![
         Box::new(anthropic::Anthropic::new(
