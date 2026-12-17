@@ -1,0 +1,1 @@
+ap	name=LAB-AP-1	model=C9120AXI-B	mac=0000.5e00.5301	address=192.0.2.61	state=registered	clients=9

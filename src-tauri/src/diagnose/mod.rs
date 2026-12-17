@@ -26,6 +26,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 pub(crate) mod through;
+pub(crate) mod wlc;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -809,9 +810,16 @@ impl Asker<'_, '_> {
             )
         };
         // A later stage asks a device the way the first one reached it.
-        let known_via = w
-            .known
-            .filter(|p| matches!(*p, "snmp" | "fortinet_fortiap" | "fortinet_fortiswitch"));
+        let known_via = w.known.filter(|p| {
+            matches!(
+                *p,
+                "snmp"
+                    | "fortinet_fortiap"
+                    | "fortinet_fortiswitch"
+                    | wlc::CONTROLLER_9800
+                    | wlc::CONTROLLER_AIREOS
+            )
+        });
         let mut tried: Vec<String> = Vec::new();
         if known_via.is_none() && reach.has_login() {
             match crate::mcp::login_for(state, project_id, label) {
@@ -874,7 +882,10 @@ impl Asker<'_, '_> {
             if let Some(p) = known_via {
                 let fits = match way {
                     reach::Way::Snmp { .. } => p == "snmp",
-                    reach::Way::FortiGate { .. } => p != "snmp",
+                    reach::Way::FortiGate { .. } => p.starts_with("fortinet_forti"),
+                    reach::Way::WirelessController { .. } => {
+                        p == wlc::CONTROLLER_9800 || p == wlc::CONTROLLER_AIREOS
+                    }
                     _ => false,
                 };
                 if !fits {
@@ -920,9 +931,34 @@ impl Asker<'_, '_> {
                         way.words()
                     ));
                 }
-                reach::Way::WirelessController { name } => tried.push(format!(
-                    "its wireless controller {name}: its access points are checked on the controller itself; diagnose {name}"
-                )),
+                reach::Way::WirelessController { name, recorded } => {
+                    if assistant && !self.in_run.contains(name) {
+                        tried.push(format!("its wireless controller {name}: it is not one of this diagnosis's devices, so it is not contacted; name {name} with {label}"));
+                        continue;
+                    }
+                    let got = tokio::time::timeout(
+                        w.limit,
+                        wlc::controller(
+                            state,
+                            project_id,
+                            self.host.ssh_port,
+                            Arc::clone(&self.store_keys),
+                            &w.names,
+                            name,
+                            *recorded,
+                            &asked,
+                            on,
+                        ),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(timed_out(&format!(" through its wireless controller {name}")))
+                    });
+                    match got {
+                        Ok(c) => return c,
+                        Err(e) => tried.push(e),
+                    }
+                }
                 // A Meraki device never gets here: `resolve` puts it in
                 // `Resolved.meraki`, which `meraki::device_inputs` reads
                 // through the Dashboard API.
@@ -996,6 +1032,7 @@ impl Asker<'_, '_> {
                             .chain(t.device.names().into_iter().map(str::to_string))
                             .chain(t.device.addresses().into_iter().map(|(_, a)| a))
                             .chain(Some(t.device.field("serial").to_string()).filter(|s| !s.is_empty()))
+                            .chain(Some(t.device.field("mac").to_string()).filter(|s| !s.is_empty()))
                             .collect();
                         let way = Way { label: &label, address: &t.address, names, depth, before, only: a.only.as_ref(), known: a.known.as_deref(), limit };
                         self.reach_one(&way, &on).await

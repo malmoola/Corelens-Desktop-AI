@@ -1,0 +1,2 @@
+radio	band=2.4 GHz	slot=0	admin=disabled	oper=down
+radio	band=2.4 GHz	slot=1	admin=enabled	oper=down

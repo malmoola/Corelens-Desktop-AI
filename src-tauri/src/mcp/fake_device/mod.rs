@@ -2,10 +2,11 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Eleven kinds: Cisco IOS (with or without `archive`, so with or
+//! Twelve kinds: Cisco IOS (with or without `archive`, so with or
 //! without the revert timer), NX-OS, AOS-CX, Junos, FortiOS ([`fortios`]),
 //! PAN-OS ([`panos`]), Arista EOS ([`eos`]), IOS XR ([`iosxr`]), Cisco ASA
-//! ([`asa`]), and an OpenWrt root shell that answers only what a test gives
+//! ([`asa`]), an AireOS wireless controller that asks for the login again in
+//! its shell, and an OpenWrt root shell that answers only what a test gives
 //! it. The Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
@@ -81,7 +82,26 @@ pub enum FakeKind {
     OpenWrt,
     /// A Cisco ASA in single-context mode, failover off.
     Asa,
+    /// A Cisco AireOS wireless controller: once the SSH login is taken it
+    /// asks for the user name and the password again in its shell, as
+    /// AireOS does, then draws `(Cisco Controller) >`. It answers only what
+    /// a test gives it, and refuses everything else as AireOS words it.
+    AireOs,
 }
+
+/// Where an AireOS session's own login in its shell stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellLogin {
+    /// `User:` is drawn.
+    User,
+    /// `Password:` is drawn.
+    Password,
+    /// Logged in: the prompt is drawn.
+    Done,
+}
+
+const AIREOS_PROMPT: &str = "(Cisco Controller) >";
+const AIREOS_REFUSED: &str = "\r\nIncorrect usage. Use the '?' or <TAB> key to list commands.\r\n";
 
 /// What every session to the device shares.
 struct Shared {
@@ -212,6 +232,8 @@ struct Handler {
     pan_config: bool,
     /// EOS: the configuration session this login is in.
     eos: eos::Session,
+    /// AireOS: the login in the shell, after the SSH one.
+    shell_login: ShellLogin,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -371,6 +393,7 @@ impl Handler {
         }
         match (&self.mode, kind) {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
+            (_, FakeKind::AireOs) => AIREOS_PROMPT.into(),
             (_, FakeKind::FortiOs) => self.forti.prompt(),
             (_, FakeKind::PanOs) => format!(
                 "{}@PA-FIXTURE{}",
@@ -447,6 +470,21 @@ impl Handler {
         }
         if kind == FakeKind::IosXr {
             return (self.iosxr(&mut s, command), true);
+        }
+        if kind == FakeKind::AireOs {
+            let lower = command.trim().to_ascii_lowercase();
+            if let Some(f) = s.shows.get(&lower).cloned() {
+                let running = s.running.clone();
+                return (f(&running).replace('\n', "\r\n"), true);
+            }
+            return (
+                if lower.is_empty() {
+                    String::new()
+                } else {
+                    AIREOS_REFUSED.into()
+                },
+                true,
+            );
         }
         if kind == FakeKind::OpenWrt {
             let lower = command.trim().to_ascii_lowercase();
@@ -917,6 +955,10 @@ impl server::Handler for Handler {
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         let kind = self.shared.lock().unwrap().kind;
+        if self.shell_login != ShellLogin::Done {
+            session.data(channel, b"\r\n(Cisco Controller)\r\nUser: ".to_vec())?;
+            return Ok(());
+        }
         session.data(channel, format!("\r\n{}", self.prompt(kind)).into_bytes())?;
         Ok(())
     }
@@ -928,6 +970,9 @@ impl server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let typed = String::from_utf8_lossy(data).to_string();
+        if self.shell_login != ShellLogin::Done {
+            return self.shell_login(channel, &typed, session);
+        }
         session.data(channel, typed.replace('\n', "\r\n").into_bytes())?;
         self.pending.push_str(&typed);
         if let Some(file) = self.confirming.take() {
@@ -1013,6 +1058,47 @@ impl server::Handler for Handler {
                 String::new()
             };
             session.data(channel, format!("{out}{tail}").into_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+impl Handler {
+    /// AireOS's login in its shell: the user name typed and echoed, the
+    /// password typed and not; the right password draws the prompt, any
+    /// other asks for the user name again. Neither is kept as a command.
+    fn shell_login(
+        &mut self,
+        channel: ChannelId,
+        typed: &str,
+        session: &mut Session,
+    ) -> Result<(), russh::Error> {
+        if self.shell_login == ShellLogin::User {
+            session.data(channel, typed.replace('\n', "\r\n").into_bytes())?;
+        }
+        self.pending.push_str(typed);
+        while let Some(nl) = self.pending.find(['\n', '\r']) {
+            let line: String = self.pending.drain(..=nl).collect();
+            self.pending = self.pending.trim_start_matches(['\r', '\n']).to_string();
+            let line = line.trim().to_string();
+            match self.shell_login {
+                ShellLogin::User => {
+                    self.shared.lock().unwrap().logins.push(line);
+                    self.shell_login = ShellLogin::Password;
+                    session.data(channel, b"\r\nPassword:".to_vec())?;
+                }
+                ShellLogin::Password if line == PASSWORD => {
+                    self.shell_login = ShellLogin::Done;
+                    session.data(channel, format!("\r\n{AIREOS_PROMPT}").into_bytes())?;
+                    self.pending.clear();
+                    return Ok(());
+                }
+                ShellLogin::Password => {
+                    self.shell_login = ShellLogin::User;
+                    session.data(channel, b"\r\nUser: ".to_vec())?;
+                }
+                ShellLogin::Done => return Ok(()),
+            }
         }
         Ok(())
     }
@@ -1186,6 +1272,11 @@ impl FakeDevice {
                     forti: fortios::Session::default(),
                     pan_config: false,
                     eos: eos::Session::default(),
+                    shell_login: if kind == FakeKind::AireOs {
+                        ShellLogin::User
+                    } else {
+                        ShellLogin::Done
+                    },
                     shared: Arc::clone(&for_server),
                 };
                 tokio::spawn(async move {

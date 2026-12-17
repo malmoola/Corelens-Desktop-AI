@@ -723,6 +723,86 @@ impl Device {
         .await
     }
 
+    /// [`Device::connect`] for a device that may ask for the user name and
+    /// the password again in its shell once the SSH login is taken, as a
+    /// Cisco AireOS wireless controller does (`User:`, then `Password:`).
+    /// Each is typed only when its question is drawn, the password never
+    /// before the user name was asked for; a device that draws its prompt
+    /// instead asked for nothing. `User:` drawn again after the password is
+    /// a refused login ([`SshError::AuthFailed`]). Then paging is turned
+    /// off as `connect` does.
+    pub async fn connect_answering_shell_login(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+    ) -> Result<Self, SshError> {
+        if credentials.username.chars().any(char::is_control) {
+            return Err(SshError::AuthFailed {
+                host: host.to_string(),
+            });
+        }
+        let mut device = Self::connect_bare(host, credentials, options, store).await?;
+        let deadline = tokio::time::Instant::now() + device.options.command_timeout;
+        let mut seen = String::new();
+        let (mut user_sent, mut password_sent) = (false, false);
+        let prompt = loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                device.close().await;
+                return Err(SshError::NoPrompt {
+                    host: host.to_string(),
+                });
+            }
+            match device.next_bytes(left).await {
+                Received::Data(d) => seen.push_str(&String::from_utf8_lossy(&d)),
+                Received::Quiet => continue,
+                Received::Closed => {
+                    return Err(SshError::NoPrompt {
+                        host: host.to_string(),
+                    })
+                }
+            }
+            let tail = crate::cli::visible_text(seen.rsplit('\n').next().unwrap_or(""));
+            let tail = tail.trim();
+            let lower = tail.to_ascii_lowercase();
+            if lower.ends_with("user:") {
+                if password_sent {
+                    device.close().await;
+                    return Err(SshError::AuthFailed {
+                        host: host.to_string(),
+                    });
+                }
+                device
+                    .send_bytes(format!("{}\r", credentials.username).as_bytes())
+                    .await?;
+                user_sent = true;
+                seen.clear();
+            } else if user_sent && !password_sent && waits_for_password(tail) {
+                device
+                    .send_bytes(format!("{}\r", credentials.password.expose()).as_bytes())
+                    .await?;
+                password_sent = true;
+                seen.clear();
+            } else if let Some(p) = crate::cli::prompt_from_line(tail) {
+                break p;
+            }
+        };
+        crate::say!(
+            crate::debuglog::Area::Ssh,
+            "{host}: prompt {:?}{}",
+            prompt.text,
+            if user_sent {
+                ", after a login in the shell"
+            } else {
+                ""
+            }
+        );
+        device.prompt = prompt;
+        device.sent_at_login = device.turn_paging_off().await;
+        Ok(device)
+    }
+
     /// [`Device::connect_bare`] for a session engine, with the algorithms
     /// and the patience of `handshake`: the TCP connection within
     /// `connect_timeout`, the banner and the key exchange within
@@ -2974,6 +3054,35 @@ pub async fn connect_first_accepted(
             options.clone(),
             Arc::clone(&store),
             progress.clone(),
+        )
+        .await
+        {
+            Ok(device) => return Ok((device, i)),
+            Err(e @ SshError::AuthFailed { .. }) => rejected = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(rejected.unwrap_or_else(|| SshError::AuthFailed {
+        host: host.to_string(),
+    }))
+}
+
+/// [`connect_first_accepted`] for a device that may ask for the login
+/// again in its shell ([`Device::connect_answering_shell_login`]).
+pub async fn connect_first_accepted_answering_shell_login(
+    host: &str,
+    logins: &[Credentials],
+    options: SshOptions,
+    store: Arc<std::sync::Mutex<HostKeyStore>>,
+) -> Result<(Device, usize), SshError> {
+    let mut rejected = None;
+    for (i, login) in logins.iter().enumerate() {
+        say_login_offered(host, i + 1, logins.len());
+        match Device::connect_answering_shell_login(
+            host,
+            login,
+            options.clone(),
+            Arc::clone(&store),
         )
         .await
         {

@@ -34,8 +34,10 @@ pub enum Way {
     /// wireless and switch controllers manage this FortiAP or FortiSwitch.
     FortiGate { name: String },
     /// The Cisco wireless controller (9800 or AireOS) of this lightweight
-    /// access point, a device of the project.
-    WirelessController { name: String },
+    /// access point, a device of the project with a login. `recorded` when
+    /// discovery recorded it as this access point's controller; otherwise
+    /// it is one of the project's controllers, asked whether it has it.
+    WirelessController { name: String, recorded: bool },
     /// A device the Meraki Dashboard manages: it has no login. Diagnose
     /// reads it through the Dashboard API (`resolve` puts it in
     /// `Resolved.meraki`, read by `meraki::device_inputs`), never over SSH.
@@ -55,7 +57,13 @@ impl Way {
                 many => format!("the FMC that manages it (of {})", many.join(", ")),
             },
             Way::FortiGate { name } => format!("its FortiGate {name}"),
-            Way::WirelessController { name } => format!("its wireless controller {name}"),
+            Way::WirelessController {
+                name,
+                recorded: true,
+            } => format!("its wireless controller {name}"),
+            Way::WirelessController { name, .. } => {
+                format!("the wireless controller {name}, if it has it")
+            }
             Way::Meraki => "the Meraki Dashboard".into(),
             Way::Snmp { .. } => "SNMP with the project's SNMP credential".into(),
         }
@@ -174,7 +182,9 @@ fn is_fortigate(d: &Device) -> bool {
 
 fn is_cisco_wlc(d: &Device) -> bool {
     let what = lower(d, &["vendor", "model", "osVersion"]);
-    d.field("deviceType") == "wireless-controller"
+    let vendor = d.field("vendor").to_ascii_lowercase();
+    (d.field("deviceType") == "wireless-controller"
+        && (vendor.is_empty() || vendor.contains("cisco")))
         || what.contains("9800")
         || what.contains("air-ct")
         || what.contains("aireos")
@@ -183,12 +193,64 @@ fn is_cisco_wlc(d: &Device) -> bool {
 /// The device of the project that `managedBy` names, of the kind that
 /// manages this one.
 fn manager_of<'a>(all: &'a [Device], d: &Device, fits: fn(&Device) -> bool) -> Option<&'a Device> {
-    d.field("managedBy")
+    named(all, d, d.field("managedBy"), fits).into_iter().next()
+}
+
+/// The project's devices the names in `names` (comma separated) resolve
+/// to, of the kind that manages this one.
+fn named<'a>(
+    all: &'a [Device],
+    d: &Device,
+    names: &str,
+    fits: fn(&Device) -> bool,
+) -> Vec<&'a Device> {
+    names
         .split(',')
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .filter_map(|n| crate::mcp::project::resolve(all, n).ok())
-        .find(|m| m.id != d.id && fits(m))
+        .filter(|m| m.id != d.id && fits(m))
+        .collect()
+}
+
+/// The Cisco wireless controllers that may manage this access point, the
+/// likeliest first: the one discovery recorded as managing it
+/// (`managedBy`, from the controller's own list of its access points),
+/// then one named as how it was found (`discoveredVia`), then one whose
+/// CDP, LLDP or access point table reported it (`seenBy` in its
+/// evidence). When nothing names one, every Cisco wireless controller of
+/// the project: which of them has it is learnt from each one's list of
+/// access points when it is asked. Each with whether it was recorded.
+fn controllers_of<'a>(all: &'a [Device], d: &Device) -> Vec<(&'a Device, bool)> {
+    let mut out: Vec<&Device> = Vec::new();
+    let seen_by: Vec<String> = d
+        .data
+        .get("evidence")
+        .and_then(|e| e.as_object())
+        .map(|e| {
+            e.values()
+                .filter_map(|v| v.get("seenBy").and_then(|s| s.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let recorded = named(all, d, d.field("managedBy"), is_cisco_wlc)
+        .into_iter()
+        .chain(named(all, d, d.field("discoveredVia"), is_cisco_wlc))
+        .chain(seen_by.iter().flat_map(|n| named(all, d, n, is_cisco_wlc)));
+    for m in recorded {
+        if !out.iter().any(|o| o.id == m.id) {
+            out.push(m);
+        }
+    }
+    if out.is_empty() {
+        return all
+            .iter()
+            .filter(|m| m.id != d.id && is_cisco_wlc(m))
+            .map(|m| (m, false))
+            .collect();
+    }
+    out.into_iter().map(|m| (m, true)).collect()
 }
 
 /// What the resolver is given about the project: its logins by id and
@@ -290,17 +352,40 @@ pub fn of(logins: &Logins, all: &[Device], d: &Device) -> Reach {
                 ));
             }
         },
-        Kind::LightweightAp => match manager_of(all, d, is_cisco_wlc) {
-            Some(m) => r.ways.push(Way::WirelessController {
-                name: m.label().to_string(),
-            }),
-            None => {
+        Kind::LightweightAp => {
+            let controllers = controllers_of(all, d);
+            if controllers.is_empty() {
                 r.missing.push(
-                    "its wireless controller (discovery has not recorded which one manages it)"
+                    "its wireless controller (discovery has not recorded which one manages it, and the project has no Cisco wireless controller)"
                         .into(),
                 );
+                r.setup.push(format!(
+                    "Discover {label}'s wireless controller, or set the controller it is managed by in its details"
+                ));
             }
-        },
+            for (m, recorded) in controllers {
+                if logins.login(m).is_some() {
+                    r.ways.push(Way::WirelessController {
+                        name: m.label().to_string(),
+                        recorded,
+                    });
+                } else {
+                    r.missing.push(format!(
+                        "{} {} (no login is saved for it)",
+                        if recorded {
+                            "its wireless controller"
+                        } else {
+                            "the wireless controller"
+                        },
+                        m.label()
+                    ));
+                    r.setup.push(format!(
+                        "Save a login for the wireless controller {}",
+                        m.label()
+                    ));
+                }
+            }
+        }
         Kind::Meraki => {}
         Kind::Other => {}
     }

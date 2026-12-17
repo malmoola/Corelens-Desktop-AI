@@ -1,0 +1,1 @@
+general	name=LAB-AP-1	admin=enabled	oper=registered	mode=Local	model=C9120AXI-B	serial=FAKEAPSERIAL01	uptime=15 days 16 hours 19 minutes 57 seconds	joined_for=15 days 16 hours 15 minutes 0 seconds	joined_at=12/01/2026 04:48:56	reboot_reason=

@@ -371,6 +371,8 @@ fn the_api_playbooks_validate_and_read_over_their_api() {
         "cisco_ise",
         "fortinet_fortiap",
         "fortinet_fortiswitch",
+        "cisco_9800_ap",
+        "cisco_aireos_ap",
         "snmp",
     ] {
         let pb = lib.playbook(platform).unwrap();
