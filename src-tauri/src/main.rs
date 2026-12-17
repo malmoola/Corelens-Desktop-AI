@@ -640,6 +640,7 @@ fn main() {
             advisories::advisories_check,
             ai::ai_models,
             ai::ai_test_connection,
+            ai::ai_context_check,
             ai::ai_chat_history,
             ai::ai_chat_clear,
             ai::ai_chat_export,

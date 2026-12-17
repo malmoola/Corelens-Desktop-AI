@@ -53,6 +53,7 @@
     advisories_check: ["devices", "approval"],
     ai_models: ["provider"],
     ai_test_connection: ["provider"],
+    ai_context_check: ["provider", "read"],
     ai_chat_history: ["limit"],
     ai_chat_clear: ["allProjects"],
     ai_chat_export: ["answer"],

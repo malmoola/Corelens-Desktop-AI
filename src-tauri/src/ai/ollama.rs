@@ -6,7 +6,9 @@
 //! no id — one is made here), results sent back as `role: tool` with the
 //! `tool_name`, the last line `done: true` with `prompt_eval_count` and
 //! `eval_count`. Models from `GET /api/tags`; whether one calls tools from
-//! `POST /api/show`, whose `capabilities` lists `tools`. No key.
+//! `POST /api/show`, whose `capabilities` lists `tools`. No key. The
+//! context window is `options.num_ctx`; without it Ollama uses its own
+//! default (4096 tokens in its FAQ) and cuts what does not fit.
 
 use serde_json::{json, Value};
 
@@ -18,9 +20,35 @@ pub const DEFAULT_BASE: &str = "http://localhost:11434";
 /// Models known to call tools well, to suggest when the chosen one cannot.
 pub const TOOL_MODELS: &str = "qwen3, llama3.1, mistral-small3.1 or gpt-oss";
 
+/// The context window asked of Ollama, in tokens, until another is set.
+/// Ollama's own default is a few thousand tokens, which the system prompt
+/// and the tool list alone exceed; it then drops the start of the request
+/// without saying so.
+pub const DEFAULT_NUM_CTX: u32 = 32_768;
+
+/// The smallest and largest context length the setting accepts.
+pub const MIN_NUM_CTX: u32 = 2_048;
+pub const MAX_NUM_CTX: u32 = 1_048_576;
+
+/// How to turn Ollama's cloud off, as Ollama documents it (its FAQ,
+/// checked 2026-12-17): `disable_ollama_cloud` in `~/.ollama/server.json`
+/// or `OLLAMA_NO_CLOUD=1`, then a restart. That also turns off its cloud
+/// models and its web search.
+pub const CLOUD_OFF: &str = "To keep Ollama itself on this computer, turn its cloud off: set \"disable_ollama_cloud\": true in ~/.ollama/server.json (or start Ollama with OLLAMA_NO_CLOUD=1) and restart Ollama. That also turns off its cloud models and its web search.";
+
+/// Whether a model name marks a model Ollama runs in its own cloud rather
+/// than on the computer it is asked on: a tag of `cloud`, or one ending
+/// `-cloud` (`gpt-oss:120b-cloud`).
+pub fn is_cloud_model(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    n.ends_with(":cloud") || n.ends_with("-cloud")
+}
+
 pub struct Ollama {
     pub model: String,
     pub base: String,
+    /// The context window asked for with every request (`options.num_ctx`).
+    pub num_ctx: u32,
 }
 
 impl Ollama {
@@ -92,7 +120,7 @@ impl Provider for Ollama {
                 "messages": messages,
                 "tools": turn.tools.iter().map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.schema } })).collect::<Vec<_>>(),
                 "stream": true,
-                "options": { "num_predict": turn.max_tokens },
+                "options": { "num_predict": turn.max_tokens, "num_ctx": self.num_ctx },
             }),
         }
     }
@@ -243,6 +271,7 @@ mod tests {
         let p = Ollama {
             model: "qwen3".into(),
             base: "http://localhost:11434/".into(),
+            num_ctx: DEFAULT_NUM_CTX,
         };
         let turn = Turn {
             system: "sys".into(),
@@ -320,6 +349,7 @@ mod tests {
             let p = Ollama {
                 model: "llama2".into(),
                 base: base.into(),
+                num_ctx: DEFAULT_NUM_CTX,
             };
             let said = p
                 .unreachable("The requested address is not valid in its context.")
@@ -337,6 +367,7 @@ mod tests {
         let p = Ollama {
             model: "llama2".into(),
             base: DEFAULT_BASE.into(),
+            num_ctx: DEFAULT_NUM_CTX,
         };
         assert!(p
             .error(

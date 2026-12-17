@@ -1489,11 +1489,29 @@ export interface AiSettingsDto {
   /** Whether the AI using each provider may propose changes; off is diagnose
    *  only. Absent from a backend older than it. */
   mayChange?: Partial<Record<AiProviderId, boolean>>;
+  /** The context length, in tokens, for each local provider (`ollama`,
+   *  `local`). Absent from a backend older than it. */
+  contextTokens?: Partial<Record<AiProviderId, number>>;
+}
+/** A local provider's context as Settings → AI shows it. */
+export interface AiContextCheck {
+  setting: number;
+  /** What LM Studio says the model is loaded with; read only on request. */
+  loaded: number | null;
+  /** The most the model can hold, as LM Studio says. */
+  max: number | null;
+  /** The estimated context a chat with the whole tool list needs. */
+  needed: number;
+  model: string;
+  /** What to do when the context is below what is needed; empty when it is not. */
+  fix: string;
 }
 export interface AiModel {
   id: string;
   label: string;
   tools: boolean | null;
+  /** The name marks a model Ollama runs in its own cloud. */
+  cloud?: boolean;
 }
 export interface AiUsage {
   /** Every prompt token, the provider's cache included. */
@@ -4362,6 +4380,11 @@ export const ipc = {
   },
   aiTestConnection(provider: AiProviderId) {
     return invoke<string>('ai_test_connection', { provider });
+  },
+  /** With `read`, and only then, the local AI server is asked what its model
+   *  is loaded with (a model list, nothing of a question). */
+  aiContextCheck(provider: AiProviderId, read: boolean) {
+    return invoke<AiContextCheck>('ai_context_check', { provider, read });
   },
   async aiChatHistory(limit = 500): Promise<AiChatHistory> {
     if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false };

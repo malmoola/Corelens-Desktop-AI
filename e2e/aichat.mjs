@@ -39,10 +39,12 @@ const settings = (enabled, agreed = enabled) => ({
   chatEnabled: enabled,
   agreed,
   provider: "anthropic",
-  models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" },
+  models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3", local: "example/model-a" },
   openaiBaseUrl: "https://api.openai.com/v1",
   openaiStyle: "responses",
   ollamaBaseUrl: "http://localhost:11434",
+  // Rust's default context length for both local providers.
+  contextTokens: { ollama: 32768, local: 32768 },
   // Rust's default for the local AI server when none is set.
   localBaseUrl: "http://localhost:1234/v1",
   maxToolCalls: 15,
@@ -111,12 +113,27 @@ await page.addInitScript(({ p, s0 }) => {
         // As Rust does: local only moves the chat to Ollama.
         if (args.key === "aiLocalOnly") window.__settings = { ...window.__settings, localOnly: args.value === "1", ...(args.value === "1" ? { provider: "ollama", agreed: false } : {}) };
         if (args.key.startsWith("aiMayChange.")) window.__settings = { ...window.__settings, mayChange: { ...window.__settings.mayChange, [args.key.slice(12)]: args.value === "1" } };
+        if (args.key.startsWith("aiContext.")) window.__settings = { ...window.__settings, contextTokens: { ...window.__settings.contextTokens, [args.key.slice(10)]: args.value === null ? 32768 : Number(args.value) } };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiAnthropicWorkspace") window.__settings = { ...window.__settings, anthropicWorkspace: args.value };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
         if (args.key === "aiSnowflakeLibrary") window.__settings = { ...window.__settings, snowflakeLibrary: args.value };
         return Promise.resolve(window.__settings);
       }
+      // As Rust answers it: what a chat with the whole tool list needs, and,
+      // asked to read, what LM Studio says its model is loaded with.
+      if (cmd === "ai_context_check") {
+        const s = window.__settings;
+        const setting = s.contextTokens?.[args.provider] ?? 32768;
+        const loaded = args.read && args.provider === "local" ? 4096 : null;
+        const needed = 24000;
+        const model = s.models[args.provider] ?? "";
+        const fix = (loaded ?? setting) >= needed ? "" : args.provider === "ollama"
+          ? "Raise Context length (tokens) for Ollama in Settings → AI → AI providers, to 32768 or more, or clear this conversation and ask again."
+          : `Reload the model with a larger context, for example lms load ${model} --context-length 32768, or clear this conversation and ask again.`;
+        return Promise.resolve({ setting, loaded, max: loaded ? 131072 : null, needed, model, fix });
+      }
+      if (cmd === "ai_models" && args.provider === "ollama") return Promise.resolve([{ id: "qwen3", label: "8.2B", tools: true, cloud: false }, { id: "gpt-oss:120b-cloud", label: "", tools: true, cloud: true }]);
       if (cmd === "ai_key_import") { window.__settings = { ...window.__settings, keys: { ...window.__settings.keys, [args.provider]: true } }; return Promise.resolve(window.__settings); }
       if (cmd === "ai_chat_history" && window.__history) return Promise.resolve({ rows: window.__history, session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
@@ -710,6 +727,26 @@ check("its model list offers Cortex's Claude models", (await offered("ai-model-s
   await settle(page);
   check("unticked, it is kept as a choice, not cleared to the default",
     (await sent("ai_setting_set")).some((c) => c.args.key === "aiMayChange.ollama" && c.args.value === "0") && (await badge("ollama").count()) === 1);
+  // The context length Ollama is asked to run with: 32768 until changed,
+  // and a warning, with the fix, when it is below what a chat needs.
+  {
+    const field = ai.locator('[data-provider="ollama"] [data-field="ai-context-ollama"]');
+    const short = ai.locator('[data-provider="ollama"] [data-hint="ai-context-short-ollama"]');
+    check("Ollama's card has a context length, 32768 until changed, and no warning at that",
+      (await field.inputValue()) === "32768" && (await short.count()) === 0 && /Context length \(tokens\)/.test(await ai.locator('[data-provider="ollama"]').innerText()));
+    await field.fill("8192");
+    await field.blur();
+    await settle(page);
+    check("a smaller one is kept as the setting",
+      (await sent("ai_setting_set")).some((c) => c.args.key === "aiContext.ollama" && c.args.value === "8192"));
+    check("and the card warns that a chat with the whole tool list needs more, saying how to fix it",
+      (await short.count()) === 1 && /needs about 24000 tokens\. Raise Context length \(tokens\) for Ollama/.test(await short.innerText()), (await short.count()) ? await short.innerText() : "no warning");
+    check("nothing was read from a server to say so", !(await sent("ai_context_check")).some((c) => c.args.read));
+    await field.fill("32768");
+    await field.blur();
+    await settle(page);
+    check("set back, the warning goes", (await short.count()) === 0);
+  }
   await ai.locator('[data-field="ai-provider-shown"]').selectOption("snowflake");
   await settle(page);
 }
@@ -790,6 +827,36 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   await settle(page);
   const after = (await settingsSet()).slice(before);
   check("Agree and switch chooses it and keeps the agreement to it", JSON.stringify(after) === '["aiProvider=ollama","aiChatAgreed=ollama http://localhost:11434"]' && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama", JSON.stringify(after));
+}
+// With the chat on: Ollama's cloud models are marked in its model list, and
+// a local AI server's loaded context is read when Refresh models is pressed.
+{
+  await ai.locator('[data-field="ai-provider-shown"]').selectOption("ollama");
+  await settle(page);
+  await ai.locator('[data-action="ai-models-ollama"]').click();
+  await settle(page);
+  const labels = await ai.locator('[data-field="ai-model-ollama"] option').allInnerTexts();
+  check("an Ollama cloud model is listed as running in Ollama's cloud, a local one is not",
+    labels.some((l) => l.startsWith("gpt-oss:120b-cloud") && /runs in Ollama’s cloud/.test(l)) && labels.some((l) => l.startsWith("qwen3") && !/cloud/.test(l)), JSON.stringify(labels));
+  await ai.locator('[data-field="ai-model-ollama"]').selectOption("gpt-oss:120b-cloud");
+  await settle(page);
+  check("chosen, the card says its questions leave this computer through Ollama",
+    /runs in Ollama’s cloud: questions to it leave this computer/.test(await ai.locator('[data-provider="ollama"] [data-hint="ai-cloud-model"]').innerText()));
+  await ai.locator('[data-field="ai-model-ollama"]').selectOption("qwen3");
+  await settle(page);
+  await ai.locator('[data-field="ai-provider-shown"]').selectOption("local");
+  await settle(page);
+  const local = ai.locator('[data-provider="local"]');
+  check("the local AI server's card has a context length and says it is set when the model is loaded",
+    (await local.locator('[data-field="ai-context-local"]').inputValue()) === "32768" && /given its context when the model is loaded/.test(await local.innerText())
+    && (await local.locator('[data-hint="ai-context-loaded-local"]').count()) === 0);
+  await local.locator('[data-action="ai-models-local"]').click();
+  await settle(page);
+  check("Refresh models asks the server what the model is loaded with, once", (await sent("ai_context_check")).filter((c) => c.args.read && c.args.provider === "local").length === 1);
+  check("and the card says it",
+    /Loaded with 4096 tokens of context \(the model can hold up to 131072\)/.test(await local.locator('[data-hint="ai-context-loaded-local"]').innerText()));
+  check("with the warning and the command that reloads it larger",
+    /needs about 24000 tokens\. Reload the model with a larger context, for example lms load example\/model-a --context-length 32768/.test(await local.locator('[data-hint="ai-context-short-local"]').innerText()));
 }
 // Turning it off asks nothing, and neither does a provider chosen while off.
 {
