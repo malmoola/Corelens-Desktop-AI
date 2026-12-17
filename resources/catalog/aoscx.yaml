@@ -340,7 +340,7 @@ commands:
     cmd: /system/interfaces
     gate: always
     parser: api
-    api: /system/interfaces
+    api: /rest/v10.xx/system/interfaces
     feeds:
       - interface
     weight: light
@@ -351,7 +351,7 @@ commands:
     cmd: /system/vlans
     gate: always
     parser: api
-    api: /system/vlans
+    api: /rest/v10.xx/system/vlans
     feeds:
       - vlan
     weight: light

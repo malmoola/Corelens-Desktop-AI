@@ -229,6 +229,41 @@ fn answer(
         let (status, body) = panos_answer(method, path, body, headers, port);
         return (status, vec![], body);
     }
+    // AOS-CX REST: a login for a session cookie. A switch with no VSF or
+    // VSX answers those resources with HTTP 400 and this text, as a
+    // virtual AOS-CX 10.16 does.
+    if let Some(rest) = path.strip_prefix("/rest/v10.13/") {
+        let p = rest.split('?').next().unwrap_or(rest);
+        if method == "POST" && p == "login" {
+            return if path.contains("password=not-a-real-password") {
+                (
+                    200,
+                    vec![(
+                        "Set-Cookie".into(),
+                        "id=cx-session; Path=/; HttpOnly".into(),
+                    )],
+                    String::new(),
+                )
+            } else {
+                (401, vec![], String::new())
+            };
+        }
+        if method == "POST" && p == "logout" {
+            return (200, vec![], String::new());
+        }
+        if headers.get("cookie").map(String::as_str) != Some("id=cx-session") {
+            return (401, vec![], String::new());
+        }
+        return match p {
+            "firmware" => (200, vec![], json!({"current_version": "Virtual.10.16.1006"}).to_string()),
+            "system" => (200, vec![], json!({"hostname": "cxa", "platform_name": "X86-64"}).to_string()),
+            "system/interfaces" => (200, vec![], json!({"1/1/1": {"name": "1/1/1", "admin_state": "up"}}).to_string()),
+            "system/vsf" | "system/vsx" => (400, vec![], format!("resource or attribute: {} not found\n", p.trim_start_matches("system/"))),
+            "system/vlans" => (200, vec![], json!({"1": {"id": 1, "name": "DEFAULT_VLAN_1"}, "10": {"id": 10, "name": "VLAN10"}}).to_string()),
+            "system/vrfs" => (200, vec![], json!({"default": {"name": "default"}, "mgmt": {"name": "mgmt"}}).to_string()),
+            _ => (404, vec![], String::new()),
+        };
+    }
     // FortiOS REST, with a bearer token.
     if path.starts_with("/api/v2/") {
         if headers.get("authorization").map(String::as_str)
@@ -503,6 +538,38 @@ async fn a_fortigates_catalog_api_commands_run_over_rest_with_its_token() {
         .find(|r| r.cmd == "/api/v2/monitor/router/ipv4")
         .expect("an endpoint after the failing one was still asked");
     assert_eq!(routes.outcome.status, "ok");
+}
+
+/// An AOS-CX switch with no VSF and no VSX answers those resources with
+/// HTTP 400: that is those endpoints' own answer, and the resources after
+/// them are still asked, each under the version the login was taken on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_aruba_cx_s_rest_api_goes_on_past_a_resource_the_switch_does_not_have() {
+    let s = start("aoscx").await;
+    let catalogs = corelens_catalog::load_dir(
+        &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog"),
+    )
+    .unwrap();
+    let aoscx = catalogs.iter().find(|c| c.os == "aoscx").unwrap();
+    let run = run_device(
+        aoscx,
+        &format!("127.0.0.1:{}", s.port),
+        &login(),
+        PinPolicy::TrustOnFirstUse,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let of = |path: &str| {
+        run.results
+            .iter()
+            .find(|r| r.cmd == path)
+            .unwrap_or_else(|| panic!("{path} was not asked: {:?}", run.log))
+    };
+    let vsf = of("/rest/v10.13/system/vsf");
+    assert_eq!(vsf.outcome.status, "unsupported", "{:?}", vsf.outcome.error);
+    let vlans = of("/rest/v10.13/system/vlans");
+    assert_eq!(vlans.outcome.status, "ok");
+    assert_eq!(vlans.outcome.rows.len(), 2);
 }
 
 /// As a collection runs it: an FTD reached over SSH, then its
