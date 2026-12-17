@@ -3089,17 +3089,11 @@ img.cv-glyph-art { object-fit: contain; }
 .cv-history-key i { width: 0.61538462rem; height: 0.61538462rem; border-radius: 2px; display: inline-block; }
 
 /* ------------------------------------------------------- tracing one link */
-/* Pointing at a link fades the rest of them. On a meshed diagram the links
-   necessarily cross, and no amount of routing removes that — but only one of
-   them has to be readable at a time. Nodes and labels are untouched, so the
-   diagram never stops being legible while the pointer is anywhere near it.
-
-   This was `.react-flow__edges:has(.react-flow__edge:hover)`,
-   and can no longer be: the band the pointer actually lands on has to sit
-   above the node layer to be clickable at all, which puts it in a different
-   part of the tree from the line it belongs to, and no selector joins the two
-   back up. `edges/traced.ts` holds the id instead and each link fades itself,
-   which is also what lets a *selected* link stay bright. */
+/* Pointing at a link marks that link and changes nothing else: on a dense
+   diagram a moving pointer crosses a link every few pixels, and anything it
+   did to the rest of the drawing flickered over all of it. The mark is
+   TraceMark's rule in `edges/traced.ts`. This transition is for a focus or a
+   filter dimming links, never for the pointer. */
 .react-flow__edge { transition: opacity 160ms ease; }
 
 /* A shape whose outline a border cannot draw. Sits behind the label and takes

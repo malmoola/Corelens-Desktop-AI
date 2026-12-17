@@ -1,16 +1,10 @@
 /**
- * Which link the pointer is on, so the rest can fade behind it.
+ * Which link the pointer is on, so it can be marked.
  *
- * Tracing one link used to be pure CSS: `.react-flow__edges:has(.react-flow__
- * edge:hover)` faded every link, and `:hover` un-faded the one under the
- * pointer. That worked while the thing the pointer landed on was the line
- * itself.
- *
- * It is not any more. The band that makes a link clickable near its devices
- * has to sit above the node layer to do its job, which puts it in a
- * different part of the tree from the line it belongs to — so the line is
- * never `:hover`, and no selector can join the two back up. One shared value
- * does what the selector no longer can.
+ * The pointer lands on the link's band in the label layer, which has to sit
+ * above the node layer to be clickable, while the line is drawn in the edge
+ * layer below it; the line is never `:hover`. One shared value says which
+ * link it is, for the mark and for the port chips that wait to be pointed at.
  *
  * Deliberately not in the app store: this changes on every pointer move across
  * a diagram, and putting it there would put a hover into the undo history and
@@ -30,7 +24,7 @@ export function setTraced(id: string | null): void {
 }
 
 // Any press ends tracing: pointing at a link and then pressing to pan
-// or drag left the whole diagram faded for as long as the button was held.
+// or drag would keep that link marked for as long as the button was held.
 // Nothing re-traces until the pointer next enters a link with no button down.
 if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', () => setTraced(null), true);
@@ -48,22 +42,26 @@ export function subscribeTraced(listener: () => void): () => void {
 }
 
 /**
- * Fades every link but the traced one, as a single stylesheet rule.
+ * Marks the traced link, and only it, as a single stylesheet rule.
  *
- * It used to be an opacity each link computed for itself, so pointing at a
- * link re-rendered all of them; on a 5,000-link page a pan sweeping across
- * links did that on every frame. A selected link is never faded.
+ * Pointing at a link changes the look of that link and nothing else. It used
+ * to fade every other link as well; on a dense page a hand moving across it
+ * crosses a link every few pixels, and the whole drawing flickered between
+ * drawn and washed out for as long as the pointer moved. The mark is the
+ * link's own clickable band showing in the selection colour, the way a
+ * device's ring band shows, and the port chips kept for hovering show for it.
+ *
+ * One rule rather than a value each link reads, so pointing at a link
+ * re-renders none of them.
  */
-export function TraceFade() {
+export function TraceMark() {
   const id = useSyncExternalStore(subscribeTraced, tracedEdge, tracedEdge);
   if (id === null) return null;
   const quoted = JSON.stringify(id);
   return createElement(
     'style',
     null,
-    `.react-flow__edge:not(.selected):not([data-id=${quoted}]) { opacity: 0.2; }` +
-      // A link already dimmed by a focus or filter fades further, as before.
-      `.react-flow__edge.is-dimmed:not(.selected):not([data-id=${quoted}]) { opacity: 0.02; }` +
+    `.cv-edge-hit path[data-id=${quoted}] { stroke: var(--canvas-accent); stroke-opacity: 0.22; }` +
       // Port chips kept for hovering show for the link being pointed at.
       `.cv-edge-port:is(.is-crowded, .is-on-hover)[data-edge=${quoted}] { visibility: visible !important; }`,
   );
