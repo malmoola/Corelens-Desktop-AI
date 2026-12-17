@@ -2648,6 +2648,11 @@ function LinkInspector({ edgeId }: { edgeId: string }) {
       </p>
       {/* What Fill in drawn links rests this link on, so one that looks
           wrong can be traced to the report it came from. */}
+      {d.drawnCheck === 'unmet' ? (
+        <p className="cv-help" data-hint="drawn-found">{tr('drawn.tip.logical')}</p>
+      ) : d.drawnVia === 'mac' ? (
+        <p className="cv-help" data-hint="drawn-found">{tr('drawn.tip.mac')}</p>
+      ) : null}
       {d.drawnCheck === 'met' && d.drawnSaid && <p className="cv-help" data-hint="drawn-said">{drawnSaidText(d.drawnSaid)}</p>}
 
       <div className="cv-row">

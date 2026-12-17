@@ -2,6 +2,27 @@
 
 Newest first.
 
+## 2.30.5 — 2026-12-17
+
+FMC and ISE per project, and a calmer diagram under the mouse.
+
+**Changed**
+- **FMC and ISE connections belong to a project.** They are under each
+  project's Settings → FMC and ISE, like its Meraki key and logins, and the
+  assistant, Diagnose and Test connection use only the open project's. A
+  project never sees another's connections or tokens. Connections saved
+  before this release are listed in each project's Settings under
+  "Connections saved before they were per project", with "Use in this
+  project" and "Delete"; none is given to a project by itself.
+- **Hovering over a link shows only its ports**, or its two devices when it
+  has none. How the link was found, its health and its rule stay in the
+  link's details.
+
+**Fixed**
+- Moving the mouse over a busy diagram no longer fades it. Pointing at a link
+  used to fade every other link, so a moving pointer crossing links made the
+  whole drawing flicker pale; now only the link pointed at is marked.
+
 ## 2.30.4 — 2026-12-17
 
 Safer changes from the assistant, a way to keep a local model to diagnosis,

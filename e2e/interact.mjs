@@ -1262,8 +1262,10 @@ async function bandRight() {
 }
 
 // ---------------------------------------------------------------- tracing
-// On a meshed diagram links necessarily cross, and no routing removes that.
-// Pointing at one has to fade the others so that one can be followed.
+// Pointing at a link marks it and leaves every other link as it was: on a
+// dense page a moving pointer crosses a link every few pixels, and fading
+// the rest each time made the whole drawing flicker. e2e/hoverlook.mjs
+// holds the same on a large page, on the light ground and in Blueprint.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
   await settle(page);
@@ -1300,10 +1302,13 @@ async function bandRight() {
     await page.mouse.move(at.x, at.y);
     await settle(page);
     const after = await opacities();
-    check("pointing at a link fades the others",
-      after.filter((o) => o < 0.5).length >= 1, JSON.stringify(after));
-    check("the link pointed at stays fully drawn",
-      after.some((o) => o > 0.9), JSON.stringify(after));
+    check("pointing at a link leaves every link fully drawn",
+      after.every((o) => o > 0.9), JSON.stringify(after));
+    const marked = await page.evaluate(({ x, y }) => {
+      const band = document.elementFromPoint(x, y)?.closest?.(".cv-edge-hit path");
+      return band ? Number(getComputedStyle(band).strokeOpacity) > 0 && getComputedStyle(band).stroke !== "transparent" : false;
+    }, at);
+    check("the link pointed at is marked", marked);
 
     await page.mouse.move(5, 5);
     await settle(page);

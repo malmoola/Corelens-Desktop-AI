@@ -1,11 +1,18 @@
 //! The managers Corelens reads from beside the devices themselves: an FMC
 //! on premises, a cloud-delivered FMC, and Cisco ISE.
 //!
-//! **The connections are the application's**, not a project's: one FMC or
-//! ISE serves many customers' projects, so each is kept once, on the
-//! application's Settings page. The login or API token is sealed under the
-//! vault's key in its own table and opened only while the vault is
-//! unlocked; the page never receives it. Each connection keeps the
+//! **The connections are a project's**, like its logins and its Meraki
+//! scope: each customer's FMC and ISE are set up in that project's
+//! Settings, and only the project open reaches them. Nothing here lists,
+//! opens, tests or changes another project's connection, and a deleted
+//! project takes its connections with it. The login or API token is sealed
+//! under the vault's key, as a project's own logins are, in its own table
+//! and opened only while the vault is unlocked; the page never receives it.
+//!
+//! Connections saved before they were a project's (rows with no project)
+//! are offered in every project's Settings, to be copied into that project
+//! with their secret and kept certificates, or deleted. Nothing reads
+//! through them, and none is given to a project by itself. Each connection keeps the
 //! certificate fingerprint it was first shown (and, for ISE, the ERS
 //! port's), and a different certificate later stops the login being sent:
 //! the reads and Diagnose refuse and never keep the new one. Test
@@ -61,7 +68,13 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// The table. Idempotent; made where it is first used.
+/// The project a connection saved before connections were a project's is
+/// kept under: none.
+const BEFORE: &str = "";
+
+/// The table. Idempotent; made where it is first used. A table from before
+/// connections were a project's gains the column, every row it held left
+/// with no project.
 fn table(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS manager_connections (
@@ -74,9 +87,21 @@ fn table(conn: &Connection) -> rusqlite::Result<()> {
             cipher BLOB NOT NULL,
             pin TEXT,
             pin_ers TEXT,
-            saved_ms INTEGER NOT NULL
+            saved_ms INTEGER NOT NULL,
+            project_id TEXT NOT NULL DEFAULT ''
         );",
-    )
+    )?;
+    let has_project = conn
+        .prepare(
+            "SELECT 1 FROM pragma_table_info('manager_connections') WHERE name = 'project_id'",
+        )?
+        .exists([])?;
+    if !has_project {
+        conn.execute_batch(
+            "ALTER TABLE manager_connections ADD COLUMN project_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
 }
 
 /// A connection as the page sees it: never its secret.
@@ -104,14 +129,16 @@ struct Row {
     pin_ers: Option<String>,
 }
 
-fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
+/// The connections of `project`, and only those. [`BEFORE`] gives the
+/// ones saved before connections were a project's.
+fn rows(conn: &Connection, project: &str) -> rusqlite::Result<Vec<Row>> {
     table(conn)?;
     let mut st = conn.prepare(
         "SELECT id, kind, label, host, username, nonce, cipher, pin, pin_ers
-         FROM manager_connections ORDER BY kind, label",
+         FROM manager_connections WHERE project_id = ?1 ORDER BY kind, label",
     )?;
     let out = st
-        .query_map([], |r| {
+        .query_map(params![project], |r| {
             Ok(Row {
                 id: r.get(0)?,
                 kind: r.get(1)?,
@@ -128,10 +155,13 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     Ok(out)
 }
 
-/// The saved FMC and cloud-delivered FMC connections, by name, for saying
-/// how a device is reached. Nothing is opened and no secret is read.
-pub(crate) fn fmc_names(conn: &Connection) -> Vec<String> {
-    rows(conn)
+/// The project's FMC and cloud-delivered FMC connections, by name, for
+/// saying how a device is reached. Nothing is opened and no secret is read.
+pub(crate) fn fmc_names(conn: &Connection, project: &str) -> Vec<String> {
+    if project.trim().is_empty() {
+        return Vec::new();
+    }
+    rows(conn, project)
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.kind == "fmc" || r.kind == "cdfmc")
@@ -139,17 +169,26 @@ pub(crate) fn fmc_names(conn: &Connection) -> Vec<String> {
         .collect()
 }
 
-/// Every connection's secret, for the redaction of what a tool returns.
+/// Every connection's secret, whichever project's, for the redaction of
+/// what a tool returns: hiding more than the open project's is safe.
 pub(crate) fn secrets(conn: &Connection, key: &vault::VaultKey) -> Vec<String> {
-    rows(conn)
+    let every = || -> rusqlite::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        table(conn)?;
+        let mut st = conn.prepare("SELECT nonce, cipher FROM manager_connections")?;
+        let out = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    };
+    every()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|r| {
+        .filter_map(|(nonce, cipher)| {
             vault::open(
                 key,
                 &SealedSecret {
-                    nonce: r.nonce,
-                    ciphertext: r.cipher,
+                    nonce,
+                    ciphertext: cipher,
                 },
             )
             .ok()
@@ -161,6 +200,53 @@ pub(crate) fn secrets(conn: &Connection, key: &vault::VaultKey) -> Vec<String> {
 pub(crate) fn discard(conn: &Connection) -> rusqlite::Result<usize> {
     table(conn)?;
     conn.execute("DELETE FROM manager_connections", [])
+}
+
+/// Removes a project's connections, as the project goes.
+pub(crate) fn forget_project(conn: &Connection, project: &str) -> rusqlite::Result<usize> {
+    if project.is_empty() {
+        return Ok(0);
+    }
+    table(conn)?;
+    conn.execute(
+        "DELETE FROM manager_connections WHERE project_id = ?1",
+        params![project],
+    )
+}
+
+/// Removes the connections of projects that no longer exist. The ones
+/// saved before connections were a project's are left for the person.
+pub(crate) fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
+    table(conn)?;
+    conn.execute(
+        "DELETE FROM manager_connections WHERE project_id <> '' AND project_id NOT IN (SELECT id FROM projects)",
+        [],
+    )
+}
+
+/// The project a command from the page is for: the one it names, which
+/// may not be another than the one open. A connection belongs to one
+/// project; the start screen has none.
+fn project_of(state: &AppState, project_id: &str) -> CmdResult<String> {
+    crate::commands::not_another_project(state, project_id)?;
+    let p = project_id.trim();
+    if p.is_empty() {
+        return Err(
+            "Open a project first: an FMC or ISE connection belongs to one project.".into(),
+        );
+    }
+    Ok(p.to_string())
+}
+
+fn summary(r: Row) -> ConnectionSummary {
+    ConnectionSummary {
+        id: r.id,
+        kind: r.kind,
+        label: r.label,
+        host: r.host,
+        username: r.username,
+        pinned: r.pin.is_some(),
+    }
 }
 
 /// The host a connection of `kind` may be saved with, as it is kept.
@@ -186,30 +272,116 @@ fn checked_host(kind: &str, host: &str) -> CmdResult<String> {
     }
 }
 
-/// The application's FMC and ISE connections.
+/// The open project's FMC and ISE connections.
 #[tauri::command(async)]
-pub fn manager_connections(state: State<'_, AppState>) -> CmdResult<Vec<ConnectionSummary>> {
+pub fn manager_connections(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<ConnectionSummary>> {
+    list(&state, &project_id)
+}
+
+fn list(state: &AppState, project_id: &str) -> CmdResult<Vec<ConnectionSummary>> {
+    let project = project_of(state, project_id)?;
     let conn = state.db.lock().map_err(db_err)?;
-    Ok(rows(&conn)
+    Ok(rows(&conn, &project)
         .map_err(db_err)?
         .into_iter()
-        .map(|r| ConnectionSummary {
-            id: r.id,
-            kind: r.kind,
-            label: r.label,
-            host: r.host,
-            username: r.username,
-            pinned: r.pin.is_some(),
-        })
+        .map(summary)
         .collect())
+}
+
+/// The connections saved before they were a project's: offered in every
+/// project's Settings to be used there or deleted. Names, hosts and users
+/// only, as for the project's own.
+#[tauri::command(async)]
+pub fn manager_connections_before(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<ConnectionSummary>> {
+    before(&state, &project_id)
+}
+
+fn before(state: &AppState, project_id: &str) -> CmdResult<Vec<ConnectionSummary>> {
+    project_of(state, project_id)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(rows(&conn, BEFORE)
+        .map_err(db_err)?
+        .into_iter()
+        .map(summary)
+        .collect())
+}
+
+/// Copies a connection saved before connections were a project's into the
+/// open project: its name, host, user, sealed secret and kept certificates.
+/// The one it was copied from stays, for other projects, until deleted.
+#[tauri::command(async)]
+pub fn manager_connection_adopt(
+    state: State<'_, AppState>,
+    project_id: String,
+    id: String,
+) -> CmdResult<String> {
+    adopt(&state, &project_id, &id)
+}
+
+fn adopt(state: &AppState, project_id: &str, id: &str) -> CmdResult<String> {
+    let project = project_of(state, project_id)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    let Some(r) = rows(&conn, BEFORE)
+        .map_err(db_err)?
+        .into_iter()
+        .find(|r| r.id == id)
+    else {
+        return Err("No such connection saved before connections were a project's.".into());
+    };
+    let already = rows(&conn, &project)
+        .map_err(db_err)?
+        .into_iter()
+        .any(|o| o.kind == r.kind && o.host == r.host && o.label.eq_ignore_ascii_case(&r.label));
+    if already {
+        return Err(format!("{} is already in this project.", r.label));
+    }
+    let new_id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms, project_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![new_id, r.kind, r.label, r.host, r.username, r.nonce, r.cipher, r.pin, r.pin_ers, now_ms(), project],
+    )
+    .map_err(db_err)?;
+    Ok(new_id)
+}
+
+/// Deletes a connection saved before connections were a project's. The
+/// copies projects made of it stay theirs.
+#[tauri::command(async)]
+pub fn manager_connection_delete_before(
+    state: State<'_, AppState>,
+    project_id: String,
+    id: String,
+) -> CmdResult<()> {
+    delete_before(&state, &project_id, &id)
+}
+
+fn delete_before(state: &AppState, project_id: &str, id: &str) -> CmdResult<()> {
+    project_of(state, project_id)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    table(&conn).map_err(db_err)?;
+    conn.execute(
+        "DELETE FROM manager_connections WHERE id = ?1 AND project_id = ''",
+        params![id],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Saves a connection, its secret sealed under the vault's key. A changed
 /// connection given no secret keeps the one it had; a changed host
 /// forgets the certificate seen for the old one.
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn manager_connection_save(
     state: State<'_, AppState>,
+    project_id: String,
     id: Option<String>,
     kind: String,
     label: String,
@@ -217,6 +389,38 @@ pub fn manager_connection_save(
     username: String,
     secret: Option<String>,
 ) -> CmdResult<String> {
+    save(
+        &state,
+        &project_id,
+        id,
+        Fields {
+            kind,
+            label,
+            host,
+            username,
+            secret,
+        },
+    )
+}
+
+/// A connection as the page sends it.
+struct Fields {
+    kind: String,
+    label: String,
+    host: String,
+    username: String,
+    secret: Option<String>,
+}
+
+fn save(state: &AppState, project_id: &str, id: Option<String>, f: Fields) -> CmdResult<String> {
+    let project = project_of(state, project_id)?;
+    let Fields {
+        kind,
+        label,
+        host,
+        username,
+        secret,
+    } = f;
     if !KINDS.contains(&kind.as_str()) {
         return Err(format!("{kind} is not a kind of connection Corelens has."));
     }
@@ -240,11 +444,13 @@ pub fn manager_connection_save(
         .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let conn = state.db.lock().map_err(db_err)?;
     table(&conn).map_err(db_err)?;
+    // Only one of this project's own connections is changed: an id of
+    // another project's, or of one saved before, makes a new one here.
     let was: Option<(String, String)> = match &id {
         Some(i) => conn
             .query_row(
-                "SELECT host, kind FROM manager_connections WHERE id = ?1",
-                params![i],
+                "SELECT host, kind FROM manager_connections WHERE id = ?1 AND project_id = ?2",
+                params![i, project],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -263,17 +469,18 @@ pub fn manager_connection_save(
             }
             let sealed = vault::seal(key, &s).map_err(|e| e.to_string())?;
             conn.execute(
-                "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8)
-                 ON CONFLICT(id) DO UPDATE SET kind = ?2, label = ?3, host = ?4, username = ?5, nonce = ?6, cipher = ?7, saved_ms = ?8",
-                params![id, kind, label, host, username, sealed.nonce, sealed.ciphertext, now_ms()],
+                "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms, project_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET kind = ?2, label = ?3, host = ?4, username = ?5, nonce = ?6, cipher = ?7, saved_ms = ?8
+                 WHERE manager_connections.project_id = ?9",
+                params![id, kind, label, host, username, sealed.nonce, sealed.ciphertext, now_ms(), project],
             )
             .map_err(db_err)?;
         }
         (None, Some(_)) => {
             conn.execute(
-                "UPDATE manager_connections SET kind = ?2, label = ?3, host = ?4, username = ?5, saved_ms = ?6 WHERE id = ?1",
-                params![id, kind, label, host, username, now_ms()],
+                "UPDATE manager_connections SET kind = ?2, label = ?3, host = ?4, username = ?5, saved_ms = ?6 WHERE id = ?1 AND project_id = ?7",
+                params![id, kind, label, host, username, now_ms(), project],
             )
             .map_err(db_err)?;
         }
@@ -282,8 +489,8 @@ pub fn manager_connection_save(
     if let Some((old_host, old_kind)) = was {
         if old_host != host || old_kind != kind {
             conn.execute(
-                "UPDATE manager_connections SET pin = NULL, pin_ers = NULL WHERE id = ?1",
-                params![id],
+                "UPDATE manager_connections SET pin = NULL, pin_ers = NULL WHERE id = ?1 AND project_id = ?2",
+                params![id, project],
             )
             .map_err(db_err)?;
         }
@@ -291,24 +498,46 @@ pub fn manager_connection_save(
     Ok(id)
 }
 
+/// Removes one of the open project's connections.
 #[tauri::command(async)]
-pub fn manager_connection_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+pub fn manager_connection_delete(
+    state: State<'_, AppState>,
+    project_id: String,
+    id: String,
+) -> CmdResult<()> {
+    delete(&state, &project_id, &id)
+}
+
+fn delete(state: &AppState, project_id: &str, id: &str) -> CmdResult<()> {
+    let project = project_of(state, project_id)?;
     let conn = state.db.lock().map_err(db_err)?;
     table(&conn).map_err(db_err)?;
-    conn.execute("DELETE FROM manager_connections WHERE id = ?1", params![id])
-        .map_err(db_err)?;
+    conn.execute(
+        "DELETE FROM manager_connections WHERE id = ?1 AND project_id = ?2",
+        params![id, project],
+    )
+    .map_err(db_err)?;
     Ok(())
 }
 
 /// Forgets the certificates a connection was shown, after the person has
 /// checked that a new one is genuine: the next connection records it.
 #[tauri::command(async)]
-pub fn manager_connection_forget_pin(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+pub fn manager_connection_forget_pin(
+    state: State<'_, AppState>,
+    project_id: String,
+    id: String,
+) -> CmdResult<()> {
+    forget_pin(&state, &project_id, &id)
+}
+
+fn forget_pin(state: &AppState, project_id: &str, id: &str) -> CmdResult<()> {
+    let project = project_of(state, project_id)?;
     let conn = state.db.lock().map_err(db_err)?;
     table(&conn).map_err(db_err)?;
     conn.execute(
-        "UPDATE manager_connections SET pin = NULL, pin_ers = NULL WHERE id = ?1",
-        params![id],
+        "UPDATE manager_connections SET pin = NULL, pin_ers = NULL WHERE id = ?1 AND project_id = ?2",
+        params![id, project],
     )
     .map_err(db_err)?;
     Ok(())
@@ -319,6 +548,8 @@ pub fn manager_connection_forget_pin(state: State<'_, AppState>, id: String) -> 
 /// A connection with its secret, for the length of one read.
 pub struct Opened {
     pub id: String,
+    /// The project it belongs to.
+    project: String,
     pub kind: String,
     pub label: String,
     pub host: String,
@@ -328,16 +559,27 @@ pub struct Opened {
     pin_ers: Option<String>,
 }
 
-/// The connection of one of `kinds` named `name` (its name or host), or
-/// the only one there is.
-pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Opened, String> {
+/// The connection of `project` of one of `kinds` named `name` (its name or
+/// host), or the only one it has. No other project's is ever opened.
+pub fn open(
+    state: &AppState,
+    project: &str,
+    kinds: &[&str],
+    name: Option<&str>,
+) -> Result<Opened, String> {
+    let project = project.trim();
+    if project.is_empty() {
+        return Err(
+            "No project is open, and an FMC or ISE connection belongs to one project.".into(),
+        );
+    }
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard
         .as_ref()
         .ok_or("The vault in Corelens is locked, so no FMC or ISE login can be used. The engineer unlocks it in the Corelens window.")?;
     let all: Vec<Row> = {
         let conn = state.db.lock().map_err(db_err)?;
-        rows(&conn).map_err(db_err)?
+        rows(&conn, project).map_err(db_err)?
     }
     .into_iter()
     .filter(|r| kinds.contains(&r.kind.as_str()))
@@ -364,7 +606,7 @@ pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Open
     };
     let Some(r) = chosen else {
         return Err(format!(
-            "No such {what} connection is saved. The engineer adds one in Settings > FMC and ISE on the start screen.{}",
+            "No such {what} connection is saved in this project. The engineer adds one in the project's Settings > FMC and ISE.{}",
             if names().is_empty() { String::new() } else { format!(" Saved: {}.", names()) }
         ));
     };
@@ -379,6 +621,7 @@ pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Open
     crate::applog::remember_secret(&secret);
     Ok(Opened {
         id: r.id,
+        project: project.to_string(),
         kind: r.kind,
         label: r.label,
         host: r.host,
@@ -389,7 +632,7 @@ pub fn open(state: &AppState, kinds: &[&str], name: Option<&str>) -> Result<Open
     })
 }
 
-fn remember_pin(state: &AppState, id: &str, column: &str, fingerprint: &str) {
+fn remember_pin(state: &AppState, c: &Opened, column: &str, fingerprint: &str) {
     let column = if column == "pin_ers" {
         "pin_ers"
     } else {
@@ -398,24 +641,28 @@ fn remember_pin(state: &AppState, id: &str, column: &str, fingerprint: &str) {
     if let Ok(conn) = state.db.lock() {
         let _ = conn.execute(
             &format!(
-                "UPDATE manager_connections SET {column} = ?2 WHERE id = ?1 AND {column} IS NULL"
+                "UPDATE manager_connections SET {column} = ?2 WHERE id = ?1 AND project_id = ?3 AND {column} IS NULL"
             ),
-            params![id, fingerprint],
+            params![c.id, fingerprint, c.project],
         );
     }
 }
 
 fn api_error(label: &str, e: ApiError) -> String {
     match e {
-        ApiError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
+        ApiError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in the project's Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
         ApiError::Auth(why) => format!("{label} refused the login or token ({why})."),
         other => format!("{label}: {other}"),
     }
 }
 
-/// Signs in to the FMC connection named (or the only one).
-pub async fn sign_in_fmc(state: &AppState, name: Option<&str>) -> Result<(Fmc, Opened), String> {
-    let c = open(state, &["fmc", "cdfmc"], name)?;
+/// Signs in to the project's FMC connection named (or its only one).
+pub async fn sign_in_fmc(
+    state: &AppState,
+    project: &str,
+    name: Option<&str>,
+) -> Result<(Fmc, Opened), String> {
+    let c = open(state, project, &["fmc", "cdfmc"], name)?;
     sign_in_opened(state, c).await
 }
 
@@ -444,7 +691,7 @@ async fn sign_in_raw(state: &AppState, c: &Opened) -> Result<Fmc, ApiError> {
     }?;
     if c.pin.is_none() {
         if let Some(fp) = fmc.seen() {
-            remember_pin(state, &c.id, "pin", &fp);
+            remember_pin(state, c, "pin", &fp);
         }
     }
     Ok(fmc)
@@ -460,9 +707,10 @@ fn ise_pin(p: &Option<String>) -> corelens_ise::Pin {
 /// same node at the ERS port.
 fn ise_clients(
     state: &AppState,
+    project: &str,
     name: Option<&str>,
 ) -> Result<(corelens_ise::Ise, corelens_ise::Ise, Opened), String> {
-    let c = open(state, &["ise"], name)?;
+    let c = open(state, project, &["ise"], name)?;
     let (host, port) = match c.host.rsplit_once(':') {
         Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse::<u16>().ok()),
         _ => (c.host.clone(), None),
@@ -483,19 +731,19 @@ fn ise_clients(
 fn keep_ise_pins(state: &AppState, c: &Opened, mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise) {
     if c.pin.is_none() {
         if let Some(fp) = mnt.seen() {
-            remember_pin(state, &c.id, "pin", &fp);
+            remember_pin(state, c, "pin", &fp);
         }
     }
     if c.pin_ers.is_none() {
         if let Some(fp) = ers.seen() {
-            remember_pin(state, &c.id, "pin_ers", &fp);
+            remember_pin(state, c, "pin_ers", &fp);
         }
     }
 }
 
 fn ise_error(label: &str, e: corelens_ise::IseError) -> String {
     match e {
-        corelens_ise::IseError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
+        corelens_ise::IseError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in the project's Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
         other => format!("{label}: {other}"),
     }
 }
@@ -604,7 +852,7 @@ fn mark_decider(rows: &mut [Value]) {
 }
 
 /// One of the manager tools, by name.
-pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value) -> Raw {
+pub async fn tool(host: &Host<'_>, project: &str, name: &str, arguments: &Value) -> Raw {
     let state = host.state;
     let raw =
         |result: Result<String, String>, device: String, address: String, command: &str| Raw {
@@ -629,7 +877,7 @@ pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value
         if let Some(why) = refused {
             return raw(Err(why), String::new(), String::new(), name);
         }
-        let (mnt, ers, c) = match ise_clients(state, a.ise.as_deref()) {
+        let (mnt, ers, c) = match ise_clients(state, project, a.ise.as_deref()) {
             Ok(x) => x,
             Err(e) => return raw(Err(e), String::new(), String::new(), name),
         };
@@ -644,7 +892,7 @@ pub async fn tool(host: &Host<'_>, _project: &str, name: &str, arguments: &Value
         Ok(a) => a,
         Err(e) => return raw(Err(e), String::new(), String::new(), name),
     };
-    let (fmc, c) = match sign_in_fmc(state, a.fmc.as_deref()).await {
+    let (fmc, c) = match sign_in_fmc(state, project, a.fmc.as_deref()).await {
         Ok(x) => x,
         Err(e) => return raw(Err(e), String::new(), String::new(), name),
     };
@@ -1346,12 +1594,15 @@ pub async fn diagnose_inputs_covering(
         .db
         .lock()
         .ok()
-        .and_then(|c| rows(&c).ok())
+        .and_then(|c| rows(&c, project_id).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|r| (r.id, r.kind))
         .collect();
-    if conns.is_empty() || state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
+    if project_id.trim().is_empty()
+        || conns.is_empty()
+        || state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true)
+    {
         return (out, covered);
     }
     let wanted: Vec<String> = targets
@@ -1362,7 +1613,7 @@ pub async fn diagnose_inputs_covering(
     for (id, kind) in conns.iter().filter(|(_, k)| k != "ise") {
         // Which FMC manages the run's devices is known only after signing
         // in, so every sign-in is recorded before its login is sent.
-        let Ok(opened) = open(state, &["fmc", "cdfmc"], Some(id)) else {
+        let Ok(opened) = open(state, project_id, &["fmc", "cdfmc"], Some(id)) else {
             continue;
         };
         note_use(
@@ -1674,7 +1925,7 @@ pub async fn diagnose_inputs_covering(
         });
     } else if let Some(client) = client {
         for (id, _) in conns.iter().filter(|(_, k)| k == "ise") {
-            let Ok((mnt, ers, c)) = ise_clients(state, Some(id)) else {
+            let Ok((mnt, ers, c)) = ise_clients(state, project_id, Some(id)) else {
                 continue;
             };
             note_use(
@@ -1789,10 +2040,12 @@ pub struct ConnectionTest {
 #[tauri::command(async)]
 pub async fn manager_connection_test(
     state: State<'_, AppState>,
+    project_id: String,
     id: String,
     trust: Option<String>,
 ) -> CmdResult<ConnectionTest> {
-    test_connection(state.inner(), &id, trust.as_deref()).await
+    let project = project_of(state.inner(), &project_id)?;
+    test_connection(state.inner(), &project, &id, trust.as_deref()).await
 }
 
 /// A fingerprint as the page may send it: 64 hexadecimal digits.
@@ -1802,6 +2055,7 @@ fn fingerprint_ok(f: &str) -> bool {
 
 pub(crate) async fn test_connection(
     state: &AppState,
+    project: &str,
     id: &str,
     trust: Option<&str>,
 ) -> CmdResult<ConnectionTest> {
@@ -1812,12 +2066,15 @@ pub(crate) async fn test_connection(
     };
     let known = {
         let conn = state.db.lock().map_err(db_err)?;
-        rows(&conn).map_err(db_err)?.iter().any(|r| r.id == id)
+        rows(&conn, project)
+            .map_err(db_err)?
+            .iter()
+            .any(|r| r.id == id)
     };
     if !known {
-        return Err("No such FMC or ISE connection is saved.".into());
+        return Err("No such FMC or ISE connection is saved in this project.".into());
     }
-    let c = open(state, &KINDS, Some(id))?;
+    let c = open(state, project, &KINDS, Some(id))?;
     let gate = conntest::gate(
         &c.host,
         c.pin.as_deref(),
@@ -1833,7 +2090,13 @@ pub(crate) async fn test_connection(
         keep_trusted(state, &c, &pin);
     }
     // Recorded before the login is sent, as every other use is.
-    note_use(state, None, &c, "Settings: test connection", "Settings");
+    note_use(
+        state,
+        Some(&c.project),
+        &c,
+        "Settings: test connection",
+        "Settings",
+    );
     let report = if c.kind == "ise" {
         ise_after_gate(report, &c, &pin).await
     } else {
@@ -1878,8 +2141,8 @@ fn finished(state: &AppState, c: &Opened, mut r: conntest::TestReport) -> Connec
         .ok()
         .and_then(|conn| {
             conn.query_row(
-                "SELECT pin IS NOT NULL FROM manager_connections WHERE id = ?1",
-                params![c.id],
+                "SELECT pin IS NOT NULL FROM manager_connections WHERE id = ?1 AND project_id = ?2",
+                params![c.id, c.project],
                 |row| row.get::<_, bool>(0),
             )
             .ok()
@@ -1899,13 +2162,13 @@ fn finished(state: &AppState, c: &Opened, mut r: conntest::TestReport) -> Connec
 fn keep_trusted(state: &AppState, c: &Opened, fingerprint: &str) {
     if let Ok(conn) = state.db.lock() {
         let _ = conn.execute(
-            "UPDATE manager_connections SET pin = ?2 WHERE id = ?1",
-            params![c.id, fingerprint],
+            "UPDATE manager_connections SET pin = ?2 WHERE id = ?1 AND project_id = ?3",
+            params![c.id, fingerprint, c.project],
         );
         if c.kind == "ise" && c.pin.is_some() && c.pin == c.pin_ers {
             let _ = conn.execute(
-                "UPDATE manager_connections SET pin_ers = ?2 WHERE id = ?1",
-                params![c.id, fingerprint],
+                "UPDATE manager_connections SET pin_ers = ?2 WHERE id = ?1 AND project_id = ?3",
+                params![c.id, fingerprint, c.project],
             );
         }
     }
@@ -1972,9 +2235,9 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    /// An application with an unlocked vault and one saved connection of
-    /// `kind` at a local port nothing listens on, so a sign-in fails at
-    /// once without leaving the machine.
+    /// An application with an unlocked vault, project `p1` open, and one
+    /// connection of `kind` saved in that project at a local port nothing
+    /// listens on, so a sign-in fails at once without leaving the machine.
     fn state(kind: &str) -> AppState {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&conn);
@@ -1983,8 +2246,8 @@ pub(crate) mod tests {
         table(&conn).unwrap();
         let sealed = vault::seal(&key, "not-a-real-password").unwrap();
         conn.execute(
-            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
-             VALUES ('m1', ?1, 'Lab manager', '127.0.0.1:1', 'reader', ?2, ?3, NULL, NULL, 1)",
+            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms, project_id)
+             VALUES ('m1', ?1, 'Lab manager', '127.0.0.1:1', 'reader', ?2, ?3, NULL, NULL, 1, 'p1')",
             params![kind, sealed.nonce, sealed.ciphertext],
         )
         .unwrap();
@@ -2034,6 +2297,8 @@ pub(crate) mod tests {
         let targets = vec![("edge-fw".to_string(), "192.0.2.1".to_string())];
         let out = run(diagnose_inputs(&state, "p1", &targets, None, None, false));
         assert!(out.is_empty());
+        // Another project's diagnosis signs in to none of p1's.
+        run(diagnose_inputs(&state, "p2", &targets, None, None, false));
         let used = uses(&state);
         assert_eq!(used.len(), 1, "{used:?}");
         assert_eq!(used[0]["connection"], "Lab manager");
@@ -2218,17 +2483,17 @@ pub(crate) mod tests {
         }
     }
 
-    /// An FMC connection saved in `state` as `m1`, named `label`, at
-    /// `host` with its certificate's fingerprint `pin` kept, for the
-    /// fixture's user and password.
+    /// An FMC connection saved in `state` as `m1` for project `p1`, named
+    /// `label`, at `host` with its certificate's fingerprint `pin` kept,
+    /// for the fixture's user and password.
     pub(crate) fn save_fmc(state: &AppState, label: &str, host: &str, pin: &str) {
         let conn = state.db.lock().unwrap();
         table(&conn).unwrap();
         let key = state.vault_key.lock().unwrap();
         let sealed = vault::seal(key.as_ref().unwrap(), "not-a-real-password").unwrap();
         conn.execute(
-            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
-             VALUES ('m1', 'fmc', ?1, ?2, 'reader', ?3, ?4, ?5, ?5, 1)",
+            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms, project_id)
+             VALUES ('m1', 'fmc', ?1, ?2, 'reader', ?3, ?4, ?5, ?5, 1, 'p1')",
             params![label, host, sealed.nonce, sealed.ciphertext, pin],
         )
         .unwrap();
@@ -2271,6 +2536,227 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Saves a connection through the page's command for `project`.
+    fn save_in(state: &AppState, project: &str, label: &str, host: &str, secret: &str) -> String {
+        save(
+            state,
+            project,
+            None,
+            Fields {
+                kind: "fmc".into(),
+                label: label.into(),
+                host: host.into(),
+                username: "reader".into(),
+                secret: Some(secret.into()),
+            },
+        )
+        .unwrap()
+    }
+
+    fn open_project(state: &AppState, project: &str) {
+        *state.open_project.lock().unwrap() = Some(project.into());
+    }
+
+    fn ids(list: &[ConnectionSummary]) -> Vec<String> {
+        list.iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// One project's connections are its own: another project open sees,
+    /// opens, tests, changes and deletes none of them, Diagnose and the
+    /// reach of devices name none of them, and a page naming a project
+    /// other than the one open is refused.
+    #[test]
+    fn a_project_never_reaches_another_projects_connections() {
+        let state = state("fmc");
+        let a = save_in(
+            &state,
+            "p1",
+            "Customer A FMC",
+            "127.0.0.1:2",
+            "fake-secret-of-a",
+        );
+        open_project(&state, "p2");
+        let b = save_in(
+            &state,
+            "p2",
+            "Customer B FMC",
+            "127.0.0.1:3",
+            "fake-secret-of-b",
+        );
+
+        // p2 is open: its list holds its own only, and p1's is refused.
+        assert_eq!(ids(&list(&state, "p2").unwrap()), std::slice::from_ref(&b));
+        assert!(list(&state, "p1").is_err(), "another project's list");
+        assert!(list(&state, "").is_err(), "no project, no connections");
+        assert!(save(
+            &state,
+            "p1",
+            None,
+            Fields {
+                kind: "fmc".into(),
+                label: "x".into(),
+                host: "192.0.2.99".into(),
+                username: "reader".into(),
+                secret: Some("fake".into()),
+            },
+        )
+        .is_err());
+        assert!(delete(&state, "p1", &a).is_err());
+        assert!(forget_pin(&state, "p1", &a).is_err());
+        assert!(adopt(&state, "p1", "m1").is_err());
+
+        // Named by p2, p1's connection does not exist: not opened, not
+        // tested, not changed, not deleted.
+        let opened = open(&state, "p2", &["fmc"], None).unwrap();
+        assert_eq!(opened.id, b);
+        assert_eq!(&*opened.secret, "fake-secret-of-b");
+        for name in [a.as_str(), "Customer A FMC", "127.0.0.1:2"] {
+            let Err(e) = open(&state, "p2", &["fmc"], Some(name)) else {
+                panic!("p2 opened p1's connection by {name}");
+            };
+            assert!(
+                !e.contains("Customer A") && !e.contains("127.0.0.1:2"),
+                "{e}"
+            );
+        }
+        assert!(run(test_connection(&state, "p2", &a, None)).is_err());
+        delete(&state, "p2", &a).unwrap();
+        forget_pin(&state, "p2", &a).unwrap();
+        let changed = save(
+            &state,
+            "p2",
+            Some(a.clone()),
+            Fields {
+                kind: "fmc".into(),
+                label: "Taken over".into(),
+                host: "203.0.113.5".into(),
+                username: "reader".into(),
+                secret: Some("fake-other".into()),
+            },
+        )
+        .unwrap();
+        assert_ne!(changed, a, "another project's id makes a new connection");
+        delete(&state, "p2", &changed).unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            let kept: Vec<String> = rows(&conn, "p1")
+                .unwrap()
+                .into_iter()
+                .map(|r| format!("{} {}", r.label, r.host))
+                .collect();
+            assert!(
+                kept.contains(&"Customer A FMC 127.0.0.1:2".to_string()),
+                "{kept:?}"
+            );
+            assert_eq!(fmc_names(&conn, "p2"), ["Customer B FMC"]);
+            assert!(!fmc_names(&conn, "p1").contains(&"Customer B FMC".to_string()));
+            assert!(fmc_names(&conn, "").is_empty());
+        }
+        // Diagnose in p2 signs in to p2's FMC only: one use, of B.
+        let targets = vec![("edge-fw".to_string(), "192.0.2.1".to_string())];
+        run(diagnose_inputs(&state, "p2", &targets, None, None, false));
+        let conn = state.db.lock().unwrap();
+        let used: Vec<Value> =
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p2"))
+                .unwrap()
+                .into_iter()
+                .filter(|(_, kind, _, _)| kind == crate::device_ledger::CREDENTIAL_USED)
+                .map(|(_, _, _, body)| body)
+                .collect();
+        assert_eq!(used.len(), 1, "{used:?}");
+        assert_eq!(used[0]["connection"], "Customer B FMC");
+    }
+
+    /// The table as it was before connections were a project's, with one
+    /// connection and its kept certificates: what an upgraded install has.
+    fn state_before_projects() -> AppState {
+        let state = state("fmc");
+        let conn = state.db.lock().unwrap();
+        let key = state.vault_key.lock().unwrap();
+        let sealed = vault::seal(key.as_ref().unwrap(), "fake-old-token").unwrap();
+        conn.execute_batch(
+            "DROP TABLE manager_connections;
+             CREATE TABLE manager_connections (
+                id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
+                host TEXT NOT NULL, username TEXT NOT NULL, nonce BLOB NOT NULL,
+                cipher BLOB NOT NULL, pin TEXT, pin_ers TEXT, saved_ms INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO manager_connections (id, kind, label, host, username, nonce, cipher, pin, pin_ers, saved_ms)
+             VALUES ('old1', 'ise', 'Old ISE', '192.0.2.20', 'reader', ?1, ?2, ?3, ?4, 1)",
+            params![sealed.nonce, sealed.ciphertext, "aa".repeat(32), "bb".repeat(32)],
+        )
+        .unwrap();
+        drop(conn);
+        drop(key);
+        state
+    }
+
+    /// After the upgrade, a connection saved for the whole application is
+    /// lost by none and given to none: each project lists it among those
+    /// saved before, copies it in (secret and kept certificates with it)
+    /// or deletes it; the copies stay their projects'.
+    #[test]
+    fn connections_saved_before_are_offered_to_each_project_and_given_to_none() {
+        let state = state_before_projects();
+        assert!(list(&state, "p1").unwrap().is_empty(), "nothing assigned");
+        assert!(
+            open(&state, "p1", &["ise"], None).is_err(),
+            "nothing read through it"
+        );
+        let was = before(&state, "p1").unwrap();
+        assert_eq!(ids(&was), ["old1"]);
+        assert!(was[0].pinned && was[0].label == "Old ISE");
+
+        let copy = adopt(&state, "p1", "old1").unwrap();
+        assert_ne!(copy, "old1");
+        let mine = list(&state, "p1").unwrap();
+        assert_eq!(ids(&mine), std::slice::from_ref(&copy));
+        assert!(mine[0].pinned, "the kept certificate came with it");
+        let opened = open(&state, "p1", &["ise"], None).unwrap();
+        assert_eq!(&*opened.secret, "fake-old-token");
+        assert_eq!(opened.pin, Some("aa".repeat(32)));
+        assert_eq!(opened.pin_ers, Some("bb".repeat(32)));
+        assert!(adopt(&state, "p1", "old1").is_err(), "already here");
+        assert_eq!(
+            ids(&before(&state, "p1").unwrap()),
+            ["old1"],
+            "still offered"
+        );
+
+        // Another project still sees it offered, not as its own.
+        open_project(&state, "p2");
+        assert!(list(&state, "p2").unwrap().is_empty());
+        assert_eq!(ids(&before(&state, "p2").unwrap()), ["old1"]);
+        assert!(!ids(&before(&state, "p2").unwrap()).contains(&copy));
+        // A project's own delete does not reach the one saved before.
+        delete(&state, "p2", "old1").unwrap();
+        assert_eq!(ids(&before(&state, "p2").unwrap()), ["old1"]);
+        delete_before(&state, "p2", "old1").unwrap();
+        assert!(before(&state, "p2").unwrap().is_empty());
+        // Delete before removes only one saved before, never a project's.
+        delete_before(&state, "p2", &copy).unwrap();
+        open_project(&state, "p1");
+        assert_eq!(ids(&list(&state, "p1").unwrap()), [copy]);
+    }
+
+    /// A deleted project takes its connections; another project's and the
+    /// ones saved before stay.
+    #[test]
+    fn deleting_a_project_takes_its_connections() {
+        let state = state_before_projects();
+        save_in(&state, "p1", "Gone with p1", "192.0.2.30", "fake-a");
+        open_project(&state, "p2");
+        save_in(&state, "p2", "Kept with p2", "192.0.2.31", "fake-b");
+        let conn = state.db.lock().unwrap();
+        crate::db::delete_project(&conn, "p1").unwrap();
+        assert!(rows(&conn, "p1").unwrap().is_empty());
+        assert_eq!(rows(&conn, "p2").unwrap().len(), 1);
+        assert_eq!(rows(&conn, BEFORE).unwrap().len(), 1);
+    }
+
     /// A certificate not seen before is shown and the login waits; once the
     /// person trusts that fingerprint it is kept, the use of the login is
     /// recorded, and one sign-in says the FMC's version.
@@ -2279,7 +2765,7 @@ pub(crate) mod tests {
         let state = state("fmc");
         let server = fake();
         point_at(&state, &server.host, None);
-        let t = run(test_connection(&state, "m1", None)).unwrap();
+        let t = run(test_connection(&state, "p1", "m1", None)).unwrap();
         assert!(
             t.report.needs_trust && t.report.signed_in.is_none(),
             "{t:?}"
@@ -2290,11 +2776,17 @@ pub(crate) mod tests {
             server.fingerprint
         );
         assert!(server.asked.lock().unwrap().is_empty(), "nothing was sent");
-        assert!(app_uses(&state).is_empty(), "no login used");
+        assert!(uses(&state).is_empty(), "no login used");
         assert_eq!(kept_pin(&state), None);
         assert!(!t.pinned);
 
-        let t = run(test_connection(&state, "m1", Some(&server.fingerprint))).unwrap();
+        let t = run(test_connection(
+            &state,
+            "p1",
+            "m1",
+            Some(&server.fingerprint),
+        ))
+        .unwrap();
         assert_eq!(t.report.signed_in, Some(true), "{t:?}");
         assert_eq!(t.report.certificate_state.as_deref(), Some("trusted"));
         assert_eq!(t.report.version.as_deref(), Some("7.7.0 (build 91)"));
@@ -2304,9 +2796,13 @@ pub(crate) mod tests {
             kept_pin(&state).as_deref(),
             Some(server.fingerprint.as_str())
         );
-        let used = app_uses(&state);
+        let used = uses(&state);
         assert_eq!(used.len(), 1, "{used:?}");
         assert_eq!(used[0]["purpose"], "Settings: test connection");
+        assert!(
+            app_uses(&state).is_empty(),
+            "recorded in the project's chain"
+        );
         assert_eq!(
             server
                 .asked
@@ -2328,12 +2824,12 @@ pub(crate) mod tests {
         );
 
         // Kept now: the next test signs in without asking again.
-        let t = run(test_connection(&state, "m1", None)).unwrap();
+        let t = run(test_connection(&state, "p1", "m1", None)).unwrap();
         assert_eq!(t.report.certificate_state.as_deref(), Some("kept"));
         assert_eq!(t.report.signed_in, Some(true));
         // Something other than a fingerprint is refused before anything.
-        assert!(run(test_connection(&state, "m1", Some("yes"))).is_err());
-        assert!(run(test_connection(&state, "nope", None)).is_err());
+        assert!(run(test_connection(&state, "p1", "m1", Some("yes"))).is_err());
+        assert!(run(test_connection(&state, "p1", "nope", None)).is_err());
     }
 
     /// A certificate other than the one kept: the assistant's reads and
@@ -2345,7 +2841,7 @@ pub(crate) mod tests {
         let server = fake();
         let was = "ab".repeat(32);
         point_at(&state, &server.host, Some(&was));
-        let Err(said) = run(sign_in_fmc(&state, None)) else {
+        let Err(said) = run(sign_in_fmc(&state, "p1", None)) else {
             panic!("a read signed in through a changed certificate");
         };
         assert!(
@@ -2372,7 +2868,7 @@ pub(crate) mod tests {
         assert_eq!(kept_pin(&state).as_deref(), Some(was.as_str()));
         assert!(server.asked.lock().unwrap().is_empty(), "no login was sent");
 
-        let t = run(test_connection(&state, "m1", None)).unwrap();
+        let t = run(test_connection(&state, "p1", "m1", None)).unwrap();
         assert_eq!(t.report.certificate_state.as_deref(), Some("changed"));
         assert_eq!(t.report.kept_fingerprint.as_deref(), Some(was.as_str()));
         assert_eq!(
@@ -2382,14 +2878,20 @@ pub(crate) mod tests {
         assert!(t.report.needs_trust && t.report.signed_in.is_none());
         assert!(server.asked.lock().unwrap().is_empty());
 
-        let t = run(test_connection(&state, "m1", Some(&server.fingerprint))).unwrap();
+        let t = run(test_connection(
+            &state,
+            "p1",
+            "m1",
+            Some(&server.fingerprint),
+        ))
+        .unwrap();
         assert_eq!(t.report.signed_in, Some(true), "{t:?}");
         assert_eq!(
             kept_pin(&state).as_deref(),
             Some(server.fingerprint.as_str())
         );
         assert!(
-            run(sign_in_fmc(&state, None)).is_ok(),
+            run(sign_in_fmc(&state, "p1", None)).is_ok(),
             "reads go on with the new one"
         );
     }
@@ -2400,7 +2902,7 @@ pub(crate) mod tests {
         let state = state("ise");
         let server = fake();
         point_at(&state, &server.host, Some(&server.fingerprint));
-        let t = run(test_connection(&state, "m1", None)).unwrap();
+        let t = run(test_connection(&state, "p1", "m1", None)).unwrap();
         assert_eq!(t.report.signed_in, Some(true), "{t:?}");
         assert_eq!(t.report.version.as_deref(), Some("3.2.0.542"));
         assert!(
@@ -2414,7 +2916,7 @@ pub(crate) mod tests {
             *server.asked.lock().unwrap(),
             ["/admin/API/mnt/Version".to_string()]
         );
-        assert_eq!(app_uses(&state).len(), 1);
+        assert_eq!(uses(&state).len(), 1);
 
         let sealed = vault::seal(
             state.vault_key.lock().unwrap().as_ref().unwrap(),
@@ -2431,7 +2933,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         server.asked.lock().unwrap().clear();
-        let t = run(test_connection(&state, "m1", None)).unwrap();
+        let t = run(test_connection(&state, "p1", "m1", None)).unwrap();
         assert_eq!(t.report.signed_in, Some(false), "{t:?}");
         assert!(
             t.report

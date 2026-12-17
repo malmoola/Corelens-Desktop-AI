@@ -90,15 +90,32 @@ function TestResult({ r, busy, onTrust }: { r: ManagerConnectionTest; busy: bool
 }
 
 /**
- * The FMCs, cloud-delivered FMCs and ISE nodes this application reads
- * from, on the application's Settings page: one connection serves every
- * project. The password or token goes to Rust, sealed under the vault's
- * key; the page is never given it back.
+ * The application's Settings once held the FMC and ISE connections; they
+ * are a project's now, and this says where they went.
+ */
+export function ManagerSettingsMoved() {
+  const section = useSettingsSection();
+  return (
+    <section {...section('managers')} className="cv-settings-block" data-region="managers-moved">
+      <h2>{t('managers.title')}</h2>
+      <p className="cv-help">{t('managers.movedToProjects')}</p>
+    </section>
+  );
+}
+
+/**
+ * The FMCs, cloud-delivered FMCs and ISE nodes the open project reads
+ * from, in that project's Settings: each customer's own, and no other
+ * project's. The password or token goes to Rust, sealed under the vault's
+ * key; the page is never given it back. Connections saved before they
+ * were a project's are listed apart, to be copied into this project or
+ * deleted; none is given to a project by itself.
  */
 export function ManagerSettings() {
   const section = useSettingsSection();
   const vaultRevision = useStore((s) => s.vaultRevision);
   const [list, setList] = useState<ManagerConnection[]>([]);
+  const [earlier, setEarlier] = useState<ManagerConnection[]>([]);
   const [editing, setEditing] = useState<ManagerConnection | null>(null);
   const [adding, setAdding] = useState(false);
   const [kind, setKind] = useState<Kind>('fmc');
@@ -113,6 +130,7 @@ export function ManagerSettings() {
 
   const reload = useCallback(() => {
     ipc.managerConnections().then(setList).catch((e: unknown) => setProblem(String(e)));
+    ipc.managerConnectionsBefore().then(setEarlier).catch((e: unknown) => setProblem(String(e)));
   }, []);
   useEffect(() => {
     reload();
@@ -162,6 +180,16 @@ export function ManagerSettings() {
 
   const remove = (c: ManagerConnection) => {
     ipc.managerConnectionDelete(c.id).then(reload).catch((e: unknown) => setProblem(String(e)));
+  };
+  const copyHere = (c: ManagerConnection) => {
+    setProblem('');
+    setNote('');
+    ipc.managerConnectionAdopt(c.id).then(() => { setNote(t('managers.adopted', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(String(e)));
+  };
+  const removeEarlier = (c: ManagerConnection) => {
+    setProblem('');
+    setNote('');
+    ipc.managerConnectionDeleteBefore(c.id).then(reload).catch((e: unknown) => setProblem(String(e)));
   };
   const forgetPin = (c: ManagerConnection) => {
     ipc.managerConnectionForgetPin(c.id).then(() => { setNote(t('managers.pinForgotten', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(String(e)));
@@ -223,6 +251,34 @@ export function ManagerSettings() {
             ))}
           </tbody>
         </table>
+      )}
+      {earlier.length > 0 && (
+        <div data-region="managers-before">
+          <h3>{t('managers.beforeTitle')}</h3>
+          <p className="cv-help">{t('managers.beforeLead')}</p>
+          <table className="cv-table">
+            <thead>
+              <tr><th>{t('managers.name')}</th><th>{t('managers.kind')}</th><th>{t('managers.host')}</th><th>{t('managers.user')}</th><th>{t('managers.certificate')}</th><th /></tr>
+            </thead>
+            <tbody>
+              {earlier.map((c) => (
+                <tr key={c.id} data-id={c.id}>
+                  <td>{c.label}</td>
+                  <td>{kindName(c.kind)}</td>
+                  <td>{c.host}</td>
+                  <td>{c.username}</td>
+                  <td>{c.pinned ? t('managers.pinned') : t('managers.notPinned')}</td>
+                  <td>
+                    <button type="button" className="cv-btn cv-btn-small" data-action="managers-use-here" title={t('managers.useHereHint')}
+                      onClick={() => copyHere(c)}>{t('managers.useHere')}</button>
+                    <button type="button" className="cv-btn cv-btn-small" data-action="managers-delete-before" title={t('managers.deleteBeforeHint')}
+                      onClick={() => removeEarlier(c)}>{t('managers.deleteBefore')}</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {!adding ? (
         <button type="button" className="cv-btn" data-action="managers-add" onClick={() => { reset(); setAdding(true); setProblem(''); setNote(''); }}>{t('managers.add')}</button>

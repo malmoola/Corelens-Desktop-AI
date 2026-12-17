@@ -1,7 +1,7 @@
 /**
  * What a link filled in from the devices rests on, in a sentence: which
  * device reported it, what it said it saw, and what matched that to a
- * device on the page. Shown on the link's tooltip and in its details, so a
+ * device on the page. Shown in the link's details, so a
  * cable that looks wrong can be traced to the report it came from.
  */
 import { t } from '../i18n';

@@ -176,10 +176,35 @@ const tipOf = async (edgeId) => {
   await band.dispatchEvent("pointerout", { bubbles: true });
   return text;
 };
-check("a link found from the MAC table says so when pointed at", /Cable found from a switch’s MAC table/.test(await tipOf(ftdLink.id)), await tipOf(ftdLink.id));
-check("a confirmed link says who reported it and how the far device was matched",
-  /Reported by SPINE-1 Eth1\/1: it sees LEAF-1 Eth1\/49\. Matched to the device drawn here by name\./.test(await tipOf("s1")), await tipOf("s1"));
-check("and a logical one says why it is", /Logical link: no device reports a cable here/.test(await tipOf("x")), await tipOf("x"));
+// Pointed at, a link says only what plugs into what: the port at each end,
+// or the two devices when it has no port names. How it was found, its
+// health and its rule belong to the link's details, not the hover.
+const tipS1 = await tipOf("s1");
+check("pointed at, a link shows its ports and nothing else",
+  tipS1 === "Ports: SPINE-1 Eth1/1 \u2194 LEAF-1 Eth1/49", JSON.stringify(tipS1));
+const tipX = await tipOf("x");
+check("a link without port names shows the two devices instead of an empty line",
+  tipX === "LEAF-1 \u2194 LEAF-2", JSON.stringify(tipX));
+const tips = [tipS1, tipX, await tipOf(ftdLink.id)];
+check("no hover says who reported a link, its health or its rule",
+  tips.every((t) => !/Reported by|Health:|Rule:|Logical link|MAC table/.test(t)), JSON.stringify(tips));
+// What the hover no longer says is in the link's details.
+const detailsOf = async (edgeId) => {
+  await st((id) => window.__cvStore.getState().select(null, id), edgeId);
+  await settle(page);
+  const text = await page.locator(".cv-inspector").first().innerText().catch(() => "");
+  await st(() => window.__cvStore.getState().select(null, null));
+  await settle(page);
+  return text;
+};
+const detS1 = await detailsOf("s1");
+check("a confirmed link's details say who reported it and how the far device was matched",
+  /Reported by SPINE-1 Eth1\/1: it sees LEAF-1 Eth1\/49\. Matched to the device drawn here by name\./.test(detS1), detS1.slice(0, 400));
+check("and its health and what drives it", /Unknown|Not checked/.test(detS1) && /Driven by:/.test(detS1), detS1.slice(0, 400));
+const detFtd = await detailsOf(ftdLink.id);
+check("a link found from the MAC table says so in its details", /Cable found from a switch’s MAC table|Told by a MAC address table/.test(detFtd), detFtd.slice(0, 400));
+const detX = await detailsOf("x");
+check("and a logical one says why it is, in its details", /Logical link: no device reports a cable here/.test(detX), detX.slice(0, 400));
 check("the neighbour that is not on the page, left off it", /1 neighbour (is|are) not on this page/.test(said1), said1);
 check("and the device that could not be asked, by name", /Could not ask: MGMT-SW/.test(said1), said1);
 

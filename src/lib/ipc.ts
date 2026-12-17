@@ -4224,11 +4224,26 @@ export const ipc = {
       advisoryApproval: a.advisoryApproval ?? null,
     });
   },
+  /** The open project's FMC and ISE connections: a project reaches its own only. */
   async managerConnections(): Promise<ManagerConnection[]> {
-    return isDesktop ? invoke<ManagerConnection[]>('manager_connections') : [];
+    return isDesktop ? invoke<ManagerConnection[]>('manager_connections', { projectId: forProject() }) : [];
+  },
+  /** Connections saved before they belonged to a project, offered to the
+   *  open project to copy in or delete. */
+  async managerConnectionsBefore(): Promise<ManagerConnection[]> {
+    return isDesktop ? invoke<ManagerConnection[]>('manager_connections_before', { projectId: forProject() }) : [];
+  },
+  /** Copies one saved before into the open project, its sealed secret and
+   *  kept certificate with it; the id of the copy. */
+  managerConnectionAdopt(id: string) {
+    return invoke<string>('manager_connection_adopt', { projectId: forProject(), id });
+  },
+  managerConnectionDeleteBefore(id: string) {
+    return invoke<void>('manager_connection_delete_before', { projectId: forProject(), id });
   },
   managerConnectionSave(c: { id?: string; kind: ManagerConnection['kind']; label: string; host: string; username: string; secret?: string }) {
     return invoke<string>('manager_connection_save', {
+      projectId: forProject(),
       id: c.id ?? null,
       kind: c.kind,
       label: c.label,
@@ -4238,16 +4253,16 @@ export const ipc = {
     });
   },
   managerConnectionDelete(id: string) {
-    return invoke<void>('manager_connection_delete', { id });
+    return invoke<void>('manager_connection_delete', { projectId: forProject(), id });
   },
   managerConnectionForgetPin(id: string) {
-    return invoke<void>('manager_connection_forget_pin', { id });
+    return invoke<void>('manager_connection_forget_pin', { projectId: forProject(), id });
   },
   /** Tests a saved connection once. `trust` is the fingerprint the person
    *  accepted after it was shown; without it a new or changed certificate
    *  stops the test before the login is sent. */
   managerConnectionTest(id: string, trust?: string) {
-    return invoke<ManagerConnectionTest>('manager_connection_test', { id, trust: trust ?? null });
+    return invoke<ManagerConnectionTest>('manager_connection_test', { projectId: forProject(), id, trust: trust ?? null });
   },
   diagnosePatternSave(runId: string, seq: number) {
     return invoke<DiagnosePattern[]>('diagnose_pattern_save', { runId, seq });
