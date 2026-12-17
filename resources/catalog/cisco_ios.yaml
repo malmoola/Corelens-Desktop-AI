@@ -267,8 +267,8 @@ commands:
       - trunk
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens reader, from the IOS layout; tested on the simulated campus
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual IOL layer-2 switch on IOS-XE 17.18.2 (crates/corelens-discover/fixtures/iol1718_l2_a)
   - id: show_vlan_brief
     cmd: show vlan brief
     gate: cap.switching
@@ -420,8 +420,8 @@ commands:
       - stp
     weight: heavy
     timeout: 120
-    verified: docs
-    evidence: Corelens reader, from Cisco's command reference layout
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual IOL layer-2 switch on IOS-XE 17.18.2 (crates/corelens-discover/fixtures/iol1718_l2_a)
   - id: show_snmp_mib_ifmib_ifindex
     cmd: show snmp mib ifmib ifindex
     gate: (cap.switching || cap.routing)
@@ -433,8 +433,8 @@ commands:
       - interface
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens cisco reader, the line layout Cisco's genieparser reads for this command
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual IOL layer-2 switch on IOS-XE 17.18.2 (crates/corelens-discover/fixtures/iol1718_l2_a)
     corelens_reader: true
   - id: show_lacp_neighbor
     cmd: show lacp neighbor
@@ -445,8 +445,8 @@ commands:
       - neighbor
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual IOL layer-2 switch on IOS-XE 17.18.2 (crates/corelens-discover/fixtures/iol1718_l2_a)
   - id: show_lacp_internal
     cmd: show lacp internal
     gate: cap.switching
@@ -456,8 +456,8 @@ commands:
       - interface
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual IOL layer-2 switch on IOS-XE 17.18.2 (crates/corelens-discover/fixtures/iol1718_l2_a)
   - id: show_lacp_sys_id
     cmd: show lacp sys-id
     gate: cap.switching
@@ -467,8 +467,8 @@ commands:
       - device
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual IOL layer-2 switch on IOS-XE 17.18.2 (crates/corelens-discover/fixtures/iol1718_l2_a)
   - id: show_etherchannel_summary
     cmd: show etherchannel summary
     gate: cap.switching

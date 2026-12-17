@@ -289,8 +289,8 @@ commands:
       - stp
     weight: heavy
     timeout: 120
-    verified: docs
-    evidence: Corelens cisco reader, the layout of Cisco's command reference and published NX-OS samples
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual Nexus 9300v on NX-OS 10.4(8) (crates/corelens-discover/fixtures/nx9300v104_a)
     corelens_reader: true
   - id: show_port_channel_summary
     cmd: show port-channel summary

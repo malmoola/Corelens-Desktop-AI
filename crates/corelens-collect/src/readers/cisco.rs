@@ -374,7 +374,8 @@ MAC Address    AP Name                                        Type ID   State   
 /// forwarding`) and the 802.1D form without a role (`is forwarding`), and
 /// MST instances. NX-OS prints the same layout, a vPC port with its kind
 /// after its name. Layout from Cisco's command reference and published
-/// NX-OS samples; no ntc template reads it, and it has not met a device here.
+/// NX-OS samples; no ntc template reads it. Met on a virtual IOL layer-2
+/// switch on IOS-XE 17.18.2 and a Nexus 9300v on NX-OS 10.4(8).
 pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
     fn after<'a>(t: &'a str, prefix: &str) -> Option<&'a str> {
         t.find(prefix).map(|i| &t[i + prefix.len()..])
@@ -646,6 +647,7 @@ Designated port id is 128.4125, designated path cost 0
 /// / Age / Flags`, then priority, oper key and state below), and the older
 /// one-line table (`Port Flags Priority Dev ID Age key Key Number State`).
 /// From Cisco's Catalyst 9300 17.9 command reference; no ntc template.
+/// The one-line layout met on a virtual IOL layer-2 switch on IOS-XE 17.18.2.
 pub fn ios_lacp_neighbor(raw: &str) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::new();
     let mut group: Option<String> = None;
@@ -694,7 +696,8 @@ pub fn ios_lacp_neighbor(raw: &str) -> Vec<Value> {
 /// IOS and IOS-XE `show snmp mib ifmib ifindex`: one line per interface,
 /// `GigabitEthernet3/0/28: Ifindex = 36`, the SNMP ifIndex an LLDP
 /// neighbour may name the port by. The line's layout is the one Cisco's
-/// genieparser reads for this command; not yet seen on a device here.
+/// genieparser reads for this command; met on a virtual IOL layer-2 switch
+/// on IOS-XE 17.18.2.
 pub fn ios_ifmib_ifindex(raw: &str) -> Vec<Value> {
     raw.lines()
         .filter_map(|l| {
@@ -739,6 +742,118 @@ pub fn ios_lacp_sys_id(raw: &str) -> Vec<Value> {
         })
         .map(|(p, m)| vec![json!({"lacp_priority": p, "lacp_system_id": m.trim()})])
         .unwrap_or_default()
+}
+
+/// The readers on replies captured from virtual devices in a lab and
+/// anonymised: an IOL layer-2 switch on IOS-XE 17.18.2 and a Nexus 9300v
+/// on NX-OS 10.4(8) (`corelens-discover/fixtures/iol1718_l2_a` and
+/// `nx9300v104_a`). The IOL switch's Port-channel1 has a member to each
+/// Nexus of a vPC pair, its Port-channel2 two members to a second IOL
+/// switch.
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    fn lab(dir: &str, name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../corelens-discover/fixtures")
+                .join(dir)
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_iol_17_18_switch_s_spanning_tree_ports() {
+        let rows = ios_stp_detail(&lab("iol1718_l2_a", "show_spanning_tree_detail.txt"));
+        assert_eq!(rows.len(), 11, "{rows:#?}");
+        let po1 = &rows[2];
+        assert_eq!(
+            (
+                po1["instance"].as_str(),
+                po1["interface"].as_str(),
+                po1["role"].as_str(),
+                po1["state"].as_str()
+            ),
+            (
+                Some("VLAN0001"),
+                Some("Port-channel1"),
+                Some("root"),
+                Some("forwarding")
+            )
+        );
+        assert_eq!(po1["port_id"], "128.65");
+        assert_eq!(po1["bridge_priority"], "32769");
+        assert_eq!(po1["bridge_mac"], "aabb.cc00.5000");
+        assert_eq!(po1["root_mac"], "02aa.0300.1b08");
+        // The vPC pair answers as one bridge, by its vPC system MAC.
+        assert_eq!(po1["designated_bridge_mac"], "0023.04ee.be0a");
+        assert_eq!(po1["designated_port_id"], "144.9");
+        // VLAN 99 has no switch above it: this one is its root.
+        let v99: Vec<&Value> = rows
+            .iter()
+            .filter(|r| r["instance"] == "VLAN0099")
+            .collect();
+        assert_eq!(v99.len(), 2);
+        assert!(v99.iter().all(|r| r["root_mac"] == "aabb.cc00.5000"));
+    }
+
+    #[test]
+    fn a_nexus_9300v_10_4_s_spanning_tree_ports_without_their_vpc_kind() {
+        let rows = ios_stp_detail(&lab("nx9300v104_a", "show_spanning_tree_detail.txt"));
+        assert_eq!(rows.len(), 10, "{rows:#?}");
+        let names: Vec<&str> = rows[..3]
+            .iter()
+            .map(|r| r["interface"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["port-channel10", "port-channel100", "Ethernet1/4"]);
+        assert_eq!(rows[1]["role"], "designated");
+        assert_eq!(rows[1]["port_id"], "128.4195");
+        // This switch is the root: it names itself.
+        assert!(rows.iter().all(|r| r["root_mac"] == "02aa.0300.1b08"));
+    }
+
+    #[test]
+    fn an_iol_17_18_switch_s_ifindexes() {
+        let rows = ios_ifmib_ifindex(&lab("iol1718_l2_a", "show_snmp_mib_ifmib_ifindex.txt"));
+        assert_eq!(rows.len(), 12, "{rows:#?}");
+        assert!(rows.contains(&json!({"interface": "Port-channel1", "ifindex": "10"})));
+        assert!(
+            rows.contains(&json!({"interface": "Ethernet1/2", "ifindex": "7"})),
+            "the last line, with no line end"
+        );
+    }
+
+    #[test]
+    fn an_iol_17_18_switch_s_lacp_partners_in_the_one_line_layout() {
+        let rows = ios_lacp_neighbor(&lab("iol1718_l2_a", "show_lacp_neighbor.txt"));
+        assert_eq!(rows.len(), 4, "{rows:#?}");
+        assert_eq!(rows[0]["local_interface"], "Et0/1");
+        assert_eq!(rows[0]["group"], "1");
+        assert_eq!(rows[0]["remote_chassis_id"], "0023.04ee.be0a");
+        assert_eq!(rows[0]["remote_port_id"], "0x103");
+        assert_eq!(rows[3]["local_interface"], "Et1/0");
+        assert_eq!(rows[3]["group"], "2");
+        assert_eq!(rows[3]["remote_port_id"], "0x101");
+        // The second switch's own port numbers are what this one hears.
+        let theirs = ios_lacp_internal(&lab("iol1718_l2_b", "show_lacp_internal.txt"));
+        let numbers: Vec<&str> = theirs
+            .iter()
+            .filter(|r| r["lacp_group"] == "2")
+            .map(|r| r["lacp_port_number"].as_str().unwrap())
+            .collect();
+        assert_eq!(numbers, ["0x4", "0x101"]);
+        let sys = ios_lacp_sys_id(&lab("iol1718_l2_b", "show_lacp_sys_id.txt"));
+        assert_eq!(sys[0]["lacp_system_id"], rows[3]["remote_chassis_id"]);
+    }
+
+    #[test]
+    fn an_iol_17_18_switch_s_trunks() {
+        let rows = ios_interfaces_trunk(&lab("iol1718_l2_a", "show_interfaces_trunk.txt"));
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!(rows[0]["interface"], "Po1");
+    }
 }
 
 #[cfg(test)]
