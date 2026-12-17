@@ -50,7 +50,7 @@ import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
 import { lineColourOf } from './drawnLinks';
 import { diagramLegend, legendLabel, type LegendEntry } from './diagramLegend';
 import { layoutSheet } from './paper';
-import { nameBlockHeight, placePortChip, shortPortLabel, type PortLabelMode } from './portLabels';
+import { chipObstacles, layoutPortLabels, nameBlockHeight, ranksByStart, shortPortLabel, type PlacedPortLabel, type PortLabelLink, type PortLabelMode } from './portLabels';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type {
   DeviceNodeData,
@@ -723,6 +723,57 @@ function centreSpot(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph
   return spotOf(e.id, (e.data ?? {}) as LinkData, lay, src ? nameBottomOf(src, nodeStyle) : null);
 }
 
+/**
+ * Where every port label on the page is written: the canvas's own
+ * placement, at the labels' own size (a file is read at 100 %), on the
+ * paths the export draws, kept off the shapes it draws: a glyph's icon
+ * with its ring and the name under it, a card's or a shape's box.
+ */
+function exportPortLabels(
+  drawnEdges: readonly TopoEdge[],
+  nodes: readonly TopoNode[],
+  byId: Map<string, TopoNode>,
+  nodeStyle: 'glyph' | 'card',
+  siblings: readonly TopoEdge[],
+): Map<string, PlacedPortLabel> {
+  const paths = drawnEdges.flatMap((e) => {
+    const g = linkGeometry(e, byId, nodeStyle, siblings);
+    return g ? [{ e, path: g.path }] : [];
+  });
+  const ranks = ranksByStart(paths.map(({ e, path }) => ({ id: e.id, path })));
+  const links: PortLabelLink[] = paths.map(({ e, path }) => {
+    const data = (e.data ?? {}) as LinkData;
+    const centre = centreLines(data);
+    const end = (id: string, label: string | undefined, at: number | undefined) => {
+      const n = byId.get(id);
+      return { text: label ? shortPortLabel(label) : undefined, at, nameBottom: n ? nameBottomOf(n, nodeStyle) : null };
+    };
+    return {
+      id: e.id,
+      path,
+      rank: ranks.get(e.id) ?? 0,
+      centreW: centre.length ? labelSize(centre).w + 4 : 0,
+      source: end(e.source, data.sourcePortLabel, data.sourcePortAt),
+      target: end(e.target, data.targetPortLabel, data.targetPortAt),
+    };
+  });
+  const obstacles = chipObstacles(
+    nodes.map((n) => {
+      const { w, h } = sizeOf(n);
+      const { x, y } = n.position;
+      const zone = n.type === 'device' && (n.data as DeviceNodeData).deviceType === 'zone';
+      if (!drawnRound(n, nodeStyle)) return { x, y, w, h, round: false, zone };
+      const top = y + GLYPH_ICON_TOP;
+      const bottom = nameBottomOf(n, nodeStyle) ?? top + GLYPH_ICON;
+      return {
+        x: x + w / 2 - GLYPH_ICON / 2, y: top, w: GLYPH_ICON, h: GLYPH_ICON, round: true,
+        nameH: bottom - (top + GLYPH_ICON), label: (n.data as DeviceNodeData).label ?? '',
+      };
+    }),
+  );
+  return layoutPortLabels(links, obstacles);
+}
+
 function edgeMarkup(
   e: TopoEdge,
   nodes: Map<string, TopoNode>,
@@ -746,6 +797,8 @@ function edgeMarkup(
   /** Whether the port labels are written: a picture cannot be pointed at,
    *  so only `always` writes them. */
   ports: PortLabelMode = 'always',
+  /** Where every port label on the page went, keyed `<link id>:s`/`:t`. */
+  portPlaces: ReadonlyMap<string, PlacedPortLabel> = new Map(),
 ): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
   if (!geometry) return { line: '', labels: '' };
@@ -844,39 +897,27 @@ function edgeMarkup(
   const centre = centreLines(data);
   const centreW = labelSize(centre).w;
 
-  // Port labels sit *beside* the line rather than on it, a fixed way along
-  // from their end: beside the line and near its interface is how a port is
-  // labelled on a drawn diagram, and on a short link (two stacked switches a
-  // few pixels apart) it keeps the port's name out from under the link's.
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len = Math.hypot(dx, dy) || 1;
-
-  // The same placement the canvas makes — a fixed way along, beside
-  // the line, past the device's name when the link leaves down through it.
-  const portLabel = (full: string, from: { x: number; y: number }, toward: { x: number; y: number }, nameBottom: number | null, at: number | undefined) => {
+  // Port labels are where the canvas puts them, worked out for the whole
+  // page at once by the same placement: beside the drawn line at its own
+  // end, pushed along its own link clear of the other labels and of the
+  // devices and their names, and left out where its link has no room.
+  const portLabel = (full: string, place: PlacedPortLabel | undefined) => {
+    if (!place || place.hidden) return '';
     // In the short form the canvas writes it in.
     const text = shortPortLabel(full);
-    const w = text.length * 5.6 + 10;
-    const ux = (toward.x - from.x) / len;
-    const uy = (toward.y - from.y) / len;
-    const { along, off } = placePortChip({ len, rank: 0, endY: from.y, dirY: uy, nameBottom, centreW, chipW: w });
-    // Where it was dragged to along the link, when it was.
-    const moved = at === undefined ? null : pointAtFraction(path, at);
-    const px = moved ? moved.x : from.x + ux * along + -uy * off;
-    const py = moved ? moved.y : from.y + uy * along + ux * off;
+    const px = round2(place.x);
+    const py = round2(place.y);
+    const w = round2(place.w);
     const ps = data.portLabelStyle;
     const on = inkAt(px, py);
     const filled = safeColour(ps?.background);
     // The port's name is read most and written smallest: full ink, as on
     // the canvas, not the muted tone.
-    return `<g>${filled ? `<rect x="${px - w / 2}" y="${py - 8}" width="${w}" height="15" rx="3" fill="${filled}"/>` : ''}` +
+    return `<g>${filled ? `<rect x="${round2(px - w / 2)}" y="${round2(py - 8)}" width="${w}" height="15" rx="3" fill="${filled}"/>` : ''}` +
       `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: on.ink, weight: 600 })}${fontStack(ps?.font) ? '' : ' font-family="ui-monospace, SFMono-Regular, Menlo, monospace"'}${filled ? '' : halo(on.halo)}>${esc(text)}</text></g>`;
   };
-  const sNode = nodes.get(e.source);
-  const tNode = nodes.get(e.target);
-  if (ports === 'always' && data.sourcePortLabel) labels.push(portLabel(data.sourcePortLabel, a, b, sNode ? nameBottomOf(sNode, nodeStyle) : null, data.sourcePortAt));
-  if (ports === 'always' && data.targetPortLabel) labels.push(portLabel(data.targetPortLabel, b, a, tNode ? nameBottomOf(tNode, nodeStyle) : null, data.targetPortAt));
+  if (ports === 'always' && data.sourcePortLabel) labels.push(portLabel(data.sourcePortLabel, portPlaces.get(`${e.id}:s`)));
+  if (ports === 'always' && data.targetPortLabel) labels.push(portLabel(data.targetPortLabel, portPlaces.get(`${e.id}:t`)));
 
   // Text written straight on the line, where it was put along it. None of
   // it used to be exported.
@@ -1241,6 +1282,7 @@ function renderInColour(input: DiagramInput): string {
     ? sceneOf(nodes, drawnEdges, laid, shapeOfExport as never, (n) => nameBlockHeight(n.data as DeviceNodeData))
     : undefined;
   const shifts = placeLabels(spots, scene);
+  const portPlaces = (input.portLabels ?? 'always') === 'always' ? exportPortLabels(drawnEdges, nodes, byId, style, edges) : new Map<string, PlacedPortLabel>();
   for (const e of drawnEdges) {
     if (!foldOf.has(e.id)) continue;
     const g = linkGeometry(e, byId, style, edges);
@@ -1276,7 +1318,7 @@ function renderInColour(input: DiagramInput): string {
   const links = drawnEdges.map((e) => {
     const same = sameOf(e);
     return edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id), bp,
-      same ? t('link.fold', { count: same.length + 1 }) : undefined, input.portLabels);
+      same ? t('link.fold', { count: same.length + 1 }) : undefined, input.portLabels, portPlaces);
   });
   const body =
     under.map(({ n }) => draw(n)).join('') +

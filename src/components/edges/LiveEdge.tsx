@@ -39,7 +39,7 @@ import { anySelected } from '../../lib/sameLinks';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
-import { CHIP_H, centreLabelFraction, chipWidthOf, portAnchors, shortPortLabel } from '../../lib/portLabels';
+import { centreLabelFraction, portChipBox, portLabelAnchors, shortPortLabel } from '../../lib/portLabels';
 import { portScale, subscribePortScale } from './portScale';
 import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from './chipRegistry';
 import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
@@ -283,8 +283,6 @@ function LiveEdgeInner(props: EdgeProps) {
   // chips that grow still keep off each other and off the device's name.
   const scales = wantsPortChips && portMode === 'always';
   const portK = useSyncExternalStore(scales ? subscribePortScale : noSubscribe, () => (scales ? portScale() : 1));
-  const chipH = CHIP_H * portK;
-  const chipW = (text: string) => chipWidthOf(text, portK);
   // The links that are this same cable written again: drawn as this line.
   const laid = useLinkLayout(id);
   const same = fold ? undefined : laid?.same;
@@ -466,14 +464,17 @@ function LiveEdgeInner(props: EdgeProps) {
   const ownLines = useMemo(() => labelLines(data.label), [data.label]);
   const anchors = useMemo(
     () => (wantsPortChips
-      ? portAnchors(edgePath, rank, {
-        source: { nameBottom: sourceNameBottom, chipW: chipWidthOf(sourcePortText ?? '', portK) },
-        target: { nameBottom: targetNameBottom, chipW: chipWidthOf(targetPortText ?? '', portK) },
+      ? portLabelAnchors({
+        id,
+        path: edgePath,
+        rank,
         centreW,
-        chipH: CHIP_H * portK,
+        k: portK,
+        source: { text: sourcePortText, nameBottom: sourceNameBottom },
+        target: { text: targetPortText, nameBottom: targetNameBottom },
       })
       : null),
-    [wantsPortChips, edgePath, rank, sourceNameBottom, targetNameBottom, centreW, sourcePortText, targetPortText, portK],
+    [wantsPortChips, id, edgePath, rank, sourceNameBottom, targetNameBottom, centreW, sourcePortText, targetPortText, portK],
   );
   // Each chip is registered where it would rest, and pushed clear of every
   // other link's chips in one pass. A chip dragged into place is registered
@@ -483,15 +484,8 @@ function LiveEdgeInner(props: EdgeProps) {
   // chip anywhere settled.
   const pushKey = useSyncExternalStore(wantsPortChips ? subscribeChips : noSubscribe, () => (wantsPortChips ? chipPushKey(id) : ''));
   void pushKey;
-  const chipBox = (end: 's' | 't', label: string | undefined, at: number | undefined) => {
-    if (!label || !anchors) return null;
-    const a = anchors[end];
-    if (at === undefined) return { key: `${id}:${end}`, x: a.x, y: a.y, w: chipW(label), h: chipH, ux: a.ux, uy: a.uy, track: a.track };
-    const p = pointAt(edgePath, at);
-    return p ? { key: `${id}:${end}`, x: p.x, y: p.y, w: chipW(label), h: chipH, ux: 0, uy: 0, fixed: true } : null;
-  };
-  const sourceChip = chipBox('s', sourcePortText, data.sourcePortAt);
-  const targetChip = chipBox('t', targetPortText, data.targetPortAt);
+  const sourceChip = portChipBox(`${id}:s`, anchors?.s, sourcePortText, data.sourcePortAt, edgePath, portK);
+  const targetChip = portChipBox(`${id}:t`, anchors?.t, targetPortText, data.targetPortAt, edgePath, portK);
   const sourceChipKey = sourceChip && `${sourceChip.x},${sourceChip.y},${sourceChip.w},${sourceChip.h},${sourceChip.ux},${sourceChip.uy},${sourceChip.fixed ?? false},${anchors?.s.track.length ?? 0}`;
   const targetChipKey = targetChip && `${targetChip.x},${targetChip.y},${targetChip.w},${targetChip.h},${targetChip.ux},${targetChip.uy},${targetChip.fixed ?? false},${anchors?.t.track.length ?? 0}`;
   useEffect(() => {

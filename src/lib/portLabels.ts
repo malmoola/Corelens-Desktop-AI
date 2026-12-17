@@ -10,7 +10,7 @@
  * chip-length further along, so two chips never share a spot.
  * Shared by the canvas and the export so both place them the same.
  */
-import { measurePath, pointAtLength } from './pathMeasure';
+import { measurePath, pointAtFraction, pointAtLength } from './pathMeasure';
 import { shortInterface } from './shortInterface';
 
 /** When port labels are drawn: always, only for the link or device being
@@ -346,4 +346,139 @@ export function portAnchors(
     return { ...beside(rest), track };
   };
   return { s: place('source'), t: place('target') };
+}
+
+/** The first stretch of a path, up to its first straight run — where
+ *  parallel cables out of one handle coincide. */
+export function pathStart(d: string): string {
+  const l = d.indexOf('L');
+  return d.slice(0, l > 0 ? l : 24);
+}
+
+/** Each link's rank among those leaving from exactly where it does: how
+ *  many others start there with an id ordered before its own. */
+export function ranksByStart(links: readonly { id: string; path: string }[]): Map<string, number> {
+  const starts = new Map<string, string[]>();
+  for (const l of links) {
+    const key = pathStart(l.path);
+    const list = starts.get(key);
+    if (list) list.push(l.id);
+    else starts.set(key, [l.id]);
+  }
+  const out = new Map<string, number>();
+  for (const list of starts.values()) {
+    list.sort();
+    list.forEach((id, i) => out.set(id, i));
+  }
+  return out;
+}
+
+/** One end of a link, for its port label: the text as written (short
+ *  form), where along the link it was put by hand as a fraction, and where
+ *  its device's name block ends when the device has one. */
+export interface PortLabelEnd {
+  text?: string;
+  at?: number;
+  nameBottom: number | null;
+}
+
+/** A link's port labels to be placed: its drawn path, its rank among the
+ *  links leaving from where it does, its centre label's width, and how
+ *  much the chips are enlarged (1 at their own size). */
+export interface PortLabelLink {
+  id: string;
+  path: string;
+  rank: number;
+  centreW: number;
+  k?: number;
+  source: PortLabelEnd;
+  target: PortLabelEnd;
+}
+
+/** Where a link's two chips rest and may be pushed to, at its chips' size. */
+export function portLabelAnchors(l: PortLabelLink): { s: PortAnchor; t: PortAnchor } | null {
+  const k = l.k ?? 1;
+  return portAnchors(l.path, l.rank, {
+    source: { nameBottom: l.source.nameBottom, chipW: chipWidthOf(l.source.text ?? '', k) },
+    target: { nameBottom: l.target.nameBottom, chipW: chipWidthOf(l.target.text ?? '', k) },
+    centreW: l.centreW,
+    chipH: CHIP_H * k,
+  });
+}
+
+/** One chip as the pushing pass takes it: at its resting place with its
+ *  track, or, put along the link by hand, on the line there and fixed. */
+export function portChipBox(
+  key: string,
+  anchor: PortAnchor | undefined,
+  text: string | undefined,
+  at: number | undefined,
+  path: string,
+  k = 1,
+): ChipBox | null {
+  if (!text || !anchor) return null;
+  const w = chipWidthOf(text, k);
+  const h = CHIP_H * k;
+  if (at === undefined) return { key, x: anchor.x, y: anchor.y, w, h, ux: anchor.ux, uy: anchor.uy, track: anchor.track };
+  const p = pointAtFraction(path, at);
+  return p ? { key, x: p.x, y: p.y, w, h, ux: 0, uy: 0, fixed: true } : null;
+}
+
+/** What port chips keep off: each device's box (a glyph's with the ring
+ *  round it) and, under a glyph, its name block, as wide as its text at
+ *  12 px up to the 190 it wraps at. A zone is a backdrop and is not kept
+ *  off. */
+export function chipObstacles(
+  shapes: readonly { x: number; y: number; w: number; h: number; round: boolean; zone?: boolean; nameH?: number; label?: string }[],
+): { x: number; y: number; w: number; h: number }[] {
+  return shapes
+    .filter((b) => !b.zone)
+    .flatMap((b) => {
+      const ring = b.round ? 12 : 0;
+      const box = { x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w + ring, h: b.h + ring };
+      if (!b.round || !b.nameH) return [box];
+      const w = Math.min(190, Math.max(b.w, (b.label ?? '').length * 7.2 + 4));
+      return [box, { x: b.x + b.w / 2, y: b.y + b.h + b.nameH / 2, w, h: b.nameH }];
+    });
+}
+
+/** A placed port label: its middle and size, or hidden where its link had
+ *  no free place for it. */
+export interface PlacedPortLabel {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hidden?: true;
+}
+
+/**
+ * Every port label on a page at once, away from the canvas: rested beside
+ * its own link at its own end, then pushed along that link clear of the
+ * other chips and of the devices and their names, and hidden where no place
+ * on its link is free. The same steps the canvas takes link by link through
+ * its register, for a drawing made off the screen. Keyed `<link id>:s` and
+ * `<link id>:t`.
+ */
+export function layoutPortLabels(
+  links: readonly PortLabelLink[],
+  obstacles: readonly { x: number; y: number; w: number; h: number }[],
+): Map<string, PlacedPortLabel> {
+  const boxes: ChipBox[] = [];
+  for (const l of links) {
+    if (!l.source.text && !l.target.text) continue;
+    const a = portLabelAnchors(l);
+    if (!a) continue;
+    const s = portChipBox(`${l.id}:s`, a.s, l.source.text, l.source.at, l.path, l.k);
+    const t = portChipBox(`${l.id}:t`, a.t, l.target.text, l.target.at, l.path, l.k);
+    if (s) boxes.push(s);
+    if (t) boxes.push(t);
+  }
+  const size = new Map(boxes.map((b) => [b.key, b]));
+  const out = new Map<string, PlacedPortLabel>();
+  for (const [key, at] of pushChips(boxes, obstacles)) {
+    const b = size.get(key)!;
+    out.set(key, { x: at.x, y: at.y, w: b.w, h: b.h, ...(at.hidden ? { hidden: true as const } : {}) });
+  }
+  return out;
 }
