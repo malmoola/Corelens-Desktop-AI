@@ -2,6 +2,69 @@
 
 Newest first.
 
+## 2.30.3 — 2026-12-17
+
+Access points read through their controller, steadier collection on large
+networks, more accurate discovery, and fixes from real virtual devices.
+
+**Changed**
+- **The Rust session engine is the default** for every OS. The Python
+  engine stays available: turn on "Let me use the Python sidecar" in
+  Settings > Session engines to put an OS or a run on it; a choice made
+  before is kept. A run with every OS on the Rust engine no longer needs
+  the bundled Python, so an Intel Mac runs the collector, and a jump
+  server no longer needs a switch turned on.
+
+**Added**
+- **Access points through their wireless controller.** Diagnose reads a
+  Cisco lightweight access point through its Catalyst 9800 or AireOS
+  controller with the controller's own login: joined or not, radios down
+  or disabled, channel use, noise and interference, clients per radio, and
+  a recent restart or rejoin.
+- **Retries and pacing** under Discover > Advanced, for large networks:
+  retry a login or command that timed out (a refused password is never
+  sent again), a gap between logins to one device, a gap between sessions
+  through one jump host, and a pause between commands. How many devices at
+  once, the per-device time limit and the retries are now kept with the
+  project.
+- **Discovery:** firewall HA pairs come only from the devices' HA status
+  (ASA, FTD, PAN-OS and FortiGate pairs, Cumulus MLAG); a link whose two
+  ends learn the same host in the same VLAN is reported as a hidden
+  segment, and LLDP disagreeing with the forwarding tables is reported;
+  spanning tree on HPE Comware and Huawei; Arista's JSON neighbours,
+  port-channels and MAC tables; MikroTik bridge hosts; Ruckus ICX port
+  names.
+- **Aruba CX:** LLDP, interfaces, spanning tree and LACP read over SSH.
+- **IOS-XR:** `show bundle` read; LLDP read past a bundle member's parent
+  line.
+
+- **The assistant finishes the job in one answer.** It no longer stops to
+  report progress, offer the next step or ask to continue: it does each
+  step it describes, runs Diagnose itself, carries on after a long answer
+  is cut, reuses an investigation already approved instead of asking
+  again, and stops only when the job is done, a value it needs is
+  missing, or a change to a device needs your approval (as before).
+  Answers have one shape: a summary, one section per device or issue
+  (what was checked, what was found with its evidence, what to do), and
+  one "Could not check" list at the end with a suggested value or next
+  step for each item.
+- **Export as Markdown** for a whole conversation or a single answer, with
+  secrets masked.
+
+**Fixed**
+- Exported diagrams (SVG, PNG, PDF and the report) place port labels as
+  the canvas does: on their own link, at their own end.
+- A Cisco ASA command longer than the terminal's width is read whole.
+- ASA `show version` and `show nat detail` are read; a configuration the
+  ASA annotated itself no longer looks unsaved to Diagnose.
+- Nexus filters with a space or a bar are quoted, so the routing probe and
+  the AAA servers are read; a port-channel in NX-OS JSON keeps its members;
+  a vPC peer is found across the peer link when `show vpc` names no
+  address.
+- An IOS-XR probe is quoted so XR accepts it.
+- Aruba CX 10.16: the capability probe reads the whole configuration, and
+  the REST collection goes on past a resource the switch does not have.
+
 ## 2.30.2 — 2026-12-16
 
 Diagnose and the assistant reach each device the way it is managed, a
