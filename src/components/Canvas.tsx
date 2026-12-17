@@ -54,7 +54,7 @@ import { addPoint, insideBox, insidePolygon, lassoed, linksThrough, type LinkLin
 import { ManyLinksSelected } from './edges/manyLinks';
 import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { Rulers } from './Rulers';
-import { TraceFade } from './edges/traced';
+import { TraceMark } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
 import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
 import { isFoldId } from '../lib/bundles';
@@ -2120,7 +2120,7 @@ export function Canvas() {
         presenting={presenting}
       />
       <EdgeMarkerDefs />
-      <TraceFade />
+      <TraceMark />
       {lasso && lasso.length > 1 && (
         <svg className="cv-lasso" aria-hidden>
           <polygon points={lasso.map((p) => `${p.x},${p.y}`).join(' ')} />

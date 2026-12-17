@@ -347,11 +347,9 @@ function LiveEdgeInner(props: EdgeProps) {
   // A leader (`isLeader`) points a note at what it is about. It is an
   // annotation, not a cable: nothing travels along it, it carries no health,
   // and it does not hop over the links it crosses.
-  // Which link the pointer is on, if any. A selected link never fades: it is
-  // the one being worked on, and losing sight of it while reaching for
-  // something else would be the opposite of helpful.
-  // The fade itself is a stylesheet rule (TraceFade), so pointing at a
-  // link changes one rule rather than re-rendering every link on the page.
+  // The link the pointer is on is marked by a stylesheet rule (TraceMark),
+  // so pointing at a link changes one rule rather than re-rendering every
+  // link on the page, and changes the look of no other link.
   // A link nobody is watching is a drawing's line, in a neutral grey —
   // not the colour of a probe that has not answered.
   const color = status === 'unknown' ? canvasPalette(ground).linkNeutral : statusColors(ground)[status];
@@ -409,8 +407,8 @@ function LiveEdgeInner(props: EdgeProps) {
   // engine to carry through every pan, to describe links nobody is pointing
   // at.
   const [tipped, setTipped] = useState(false);
-  // A link deleted while the pointer was on it would otherwise leave every
-  // other link faded with nothing traced.
+  // A link deleted while the pointer was on it would otherwise leave its id
+  // traced, and a new link given the same id would come up marked.
   useEffect(() => () => {
     if (tracedEdge() === id) setTraced(null);
   }, [id]);
@@ -867,13 +865,8 @@ function LiveEdgeInner(props: EdgeProps) {
           {endShape && capMarker('end', endShape)}
         </defs>
       )}
-      {/* Pointing at a link fades the rest of them. On a meshed diagram the
-          links necessarily cross, and no amount of routing removes that — but
-          only one of them has to be readable at a time. Only the drawn line
-          fades; the labels live outside this group and are left alone, so the
-          diagram never stops being legible while the pointer is near it. */}
       {/* The drawn body is the children of React Flow's own group for this
-          link (g.react-flow__edge), which is what TraceFade fades; a group of
+          link (g.react-flow__edge), which a focus or filter dims; a group of
           our own around them cost an element per link. */}
       {/* Halo. A wider, translucent copy of the line reads as a glow without an
           SVG filter — a per-edge drop-shadow is the expensive way to do this.

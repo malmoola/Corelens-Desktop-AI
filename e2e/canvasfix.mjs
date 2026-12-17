@@ -485,16 +485,16 @@ if (hasField) {
 }
 
 // ------------------------------------------------------------- 
-// Pointing at a link traces it and fades the rest. Pressing a button — to pan
-// or drag — must end that: a diagram left faded for the whole pan flickered,
-// and on a large page re-fading cost most of every frame.
+// Pointing at a link traces it, and the link is marked. Pressing a button —
+// to pan or drag — must end that: tracing link after link under a pan
+// flickered, and on a large page re-tracing cost most of every frame.
 await page.keyboard.press("Escape");
 await clickBare();
 await page.keyboard.press("f");
 await settle(page);
-// TraceFade's own rule; the app stylesheet mentions the class too.
+// TraceMark's own rule, in a style element of its own while a link is traced.
 const fading = () => page.evaluate(() =>
-  [...document.querySelectorAll("style")].some((s) => s.textContent.includes(".react-flow__edge:not(.selected):not([data-id=")));
+  [...document.querySelectorAll("style")].some((s) => s.textContent.includes(".cv-edge-hit path[data-id=")));
 // A point really on the link, where what is under the pointer belongs to it
 // with the pointer there: a device pointed at shows its ring band, drawn over
 // the links that end on it.
