@@ -642,6 +642,7 @@ fn main() {
             ai::ai_test_connection,
             ai::ai_chat_history,
             ai::ai_chat_clear,
+            ai::ai_chat_export,
             ai::ai_chat_send,
             ai::ai_chat_stop,
             ai::ai_last_request,

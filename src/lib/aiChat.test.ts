@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 
-import { applyEvent, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
+import { applyEvent, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
 import type { AiChatRow } from './ipc';
 
 const row = (message: AiChatRow['message'], id = 1): AiChatRow => ({ id, atMs: 0, provider: 'anthropic', model: 'claude-opus-5-5', usage: { inputTokens: 0, outputTokens: 0 }, message });
@@ -17,6 +18,22 @@ describe('the chat panel', () => {
     const tool = items[2] as Extract<ChatItem, { kind: 'tool' }>;
     expect([tool.target, tool.command]).toEqual(['SW1', 'show ip arp']);
     expect(tool.table).toEqual({ columns: ['ADDRESS', 'INTERFACE'], rows: [['192.0.2.1', 'Vlan10']] });
+  });
+
+  it('shows what Corelens sent to have the assistant carry on as a notice, not as a question', () => {
+    const items = itemsFromHistory(
+      [
+        row({ role: 'user', text: 'check SW1' }),
+        row({ role: 'assistant', text: 'Let me check SW1.', provider: 'anthropic', calls: [] }),
+        row({ role: 'user', text: `${CARRY_ON}You described a next step, or offered one, without taking it.` }),
+        row({ role: 'assistant', text: 'Done.', provider: 'anthropic', calls: [] }),
+      ],
+      'carried on',
+    );
+    expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'notice', 'assistant']);
+    expect(items[2]).toEqual({ kind: 'notice', text: 'carried on', tone: 'info' });
+    // The same mark Rust's chat writes.
+    expect(readFileSync(new URL('../../src-tauri/src/ai/chat.rs', import.meta.url), 'utf8')).toContain(`pub const CARRY_ON: &str = "${CARRY_ON}";`);
   });
 
   it('shows the marks of an answer again when the conversation is opened again', () => {

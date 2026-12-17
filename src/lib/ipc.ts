@@ -4323,6 +4323,11 @@ export const ipc = {
   aiChatClear(allProjects: boolean) {
     return invoke<number>('ai_chat_clear', { allProjects });
   },
+  /** The conversation as Markdown, or one answer when given its text;
+   *  Rust masks secrets in it as in every export. */
+  aiChatExport(answer: string | null) {
+    return invoke<string>('ai_chat_export', { answer });
+  },
   /** `attachment` names lines of an open terminal session by their
    *  numbers; Rust reads them from the session, never from the page. */
   aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null) {
