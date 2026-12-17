@@ -131,6 +131,10 @@
       "why": "The unspecified addresses, the ones a server listens on. They are named where a person has given one as Ollama's address, to say that the address to reach it at is this computer's own; Corelens never chooses either as an address to contact."
     },
     {
+      "hosts": ["docs.fortinet.com", "community.fortinet.com"],
+      "why": "Cited in a reader's documentation comment as the source of the output format it reads. Nothing contacts them."
+    },
+    {
       "hosts": ["127.0.0.9", "127.1.2.3", "::ffff:127.0.0.1", "::ffff:192.0.2.1", "models.localhost"],
       "why": "Spellings of this computer's own address, and one documentation address, in the tests of whether a model's address is on this computer. Nothing contacts them."
     },
