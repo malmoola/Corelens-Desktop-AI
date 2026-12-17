@@ -24,6 +24,7 @@
  *  dense enough that the reader is using the highlight-on-hover instead. */
 export const MAX_EDGES_FOR_JUMPS = 1200;
 
+import { pathStart } from '../../lib/portLabels';
 import { type JumpPass, type Point, MAX_HOPS_PER_PAGE, jumpPass, overPageLimit } from '../../lib/lineJumps';
 
 const paths = new Map<string, string>();
@@ -74,12 +75,8 @@ export function allPaths(): Map<string, string> {
   return paths;
 }
 
-/** The first stretch of a path, up to its first straight run — where
- *  parallel cables out of one handle coincide. */
-export function pathStart(d: string): string {
-  const l = d.indexOf('L');
-  return d.slice(0, l > 0 ? l : 24);
-}
+/** Where a path starts, as the export ranks its chips too. */
+export { pathStart };
 
 let startsAt = -1;
 let starts = new Map<string, string[]>();
