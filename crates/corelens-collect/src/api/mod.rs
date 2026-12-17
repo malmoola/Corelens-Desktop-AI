@@ -323,9 +323,31 @@ pub async fn run_device_for(
                             feeds: c.feeds.clone(),
                             outcome: o,
                         }),
-                        Err(e) => {
+                        // As for FortiOS: a refused session or a changed
+                        // certificate stops the phase; another error is
+                        // that resource's own, and the ones after it are
+                        // still asked.
+                        Err(
+                            e @ (ApiError::Auth(_)
+                            | ApiError::PinMismatch { .. }
+                            | ApiError::Tls(_)),
+                        ) => {
                             run.fail(e);
                             break;
+                        }
+                        Err(e) => {
+                            let cmd = path.replace("v10.xx", &version);
+                            run.log.push(format!("{cmd}: {e}"));
+                            run.results.push(ApiResult {
+                                id: c.id.clone(),
+                                cmd,
+                                feeds: c.feeds.clone(),
+                                outcome: ApiOutcome {
+                                    status: "error".into(),
+                                    error: Some(e.to_string()),
+                                    ..Default::default()
+                                },
+                            });
                         }
                     }
                 }

@@ -12,6 +12,10 @@ serials and addresses are invented (documentation ranges, `FAKE…`
 serials). When a capture from a real device replaces one, its folder's
 playbook can move from `verified: docs` to `verified: lab`.
 
+`cisco_asa/healthy/` but its VPN files (`tunnel_groups`, `ikev1_sa`,
+`ikev2_sa`) was captured from a virtual ASAv 9.24(1) in a lab, anonymised
+(host name, addresses, serial numbers replaced).
+
 The API playbooks' folders (`meraki`, `cisco_fmc`, `cisco_ise`) hold what
 Corelens's own readers make of each API answer: one JSON object per line
 for the Meraki Dashboard, one tab-separated line per row for an FMC and

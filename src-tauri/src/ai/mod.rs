@@ -13,6 +13,7 @@
 pub mod anthropic;
 pub mod chat;
 pub mod copilot;
+pub mod export;
 pub mod grounded;
 pub mod grounding;
 pub mod keys;
@@ -1023,6 +1024,30 @@ pub fn ai_chat_history(
         rows,
         session,
         running,
+    })
+}
+
+/// The open project's conversation as Markdown, or, given one, the text of
+/// an answer the panel shows. Read-only, and every part passes the gate
+/// with the secrets the vault holds now (see [`export`]). Readable whatever
+/// the licence, as every export is.
+#[tauri::command(async)]
+pub fn ai_chat_export(state: State<'_, AppState>, answer: Option<String>) -> CmdResult<String> {
+    let project =
+        open_project(&state).ok_or("Open the project whose conversation you want first.")?;
+    let secrets = crate::mcp::vault_secrets(&state);
+    let conn = state.db.lock().map_err(db_err)?;
+    let name = db::load_project(&conn, &project)
+        .map_err(db_err)?
+        .map(|p| p.meta.name)
+        .unwrap_or_default();
+    let now = crate::mcp::now_ms();
+    Ok(match answer {
+        Some(text) => export::answer(&name, &text, &secrets, now),
+        None => {
+            let rows = transcript::list(&conn, &project, i64::MAX).map_err(db_err)?;
+            export::conversation(&name, &rows, &secrets, now)
+        }
     })
 }
 

@@ -489,13 +489,54 @@ mod tests {
         );
     }
 
+    /// NX-OS and IOS XR read one word after `| include` or `| section`,
+    /// and a `|` in it as the next pipe: a virtual Nexus 9300v on 10.4(8)
+    /// answered `show run | include ^ip route |^route-map|…` with `% Invalid
+    /// command at '^' marker.`, and a virtual XRv 9000 on 7.2.2 its own
+    /// probe with `% Invalid input detected at '^' marker.`, so the routing
+    /// probes set no flag. A pattern with a blank or an alternation is
+    /// quoted, as both take it.
+    #[test]
+    fn an_nxos_or_iosxr_filter_pattern_is_one_word_or_quoted() {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        for os in ["cisco_nxos", "cisco_iosxr"] {
+            let nxos = catalogs.iter().find(|c| c.os == os).unwrap();
+            let cmds = nxos
+                .caps_probe
+                .iter()
+                .map(|p| p.cmd.as_str())
+                .chain(nxos.commands.iter().map(|c| c.cmd.as_str()))
+                .chain(nxos.live_path.iter().map(|c| c.cmd.as_str()));
+            for cmd in cmds {
+                let Some((_, filter)) = cmd.split_once(" | ") else {
+                    continue;
+                };
+                let Some((verb, pattern)) = filter.split_once(' ') else {
+                    continue;
+                };
+                if !["include", "exclude", "section", "begin", "grep", "egrep"].contains(&verb) {
+                    continue;
+                }
+                let quoted =
+                    pattern.len() > 1 && pattern.starts_with('"') && pattern.ends_with('"');
+                assert!(
+                    quoted || !pattern.contains([' ', '|']),
+                    "{os}: {cmd}: one word after `{verb}`"
+                );
+            }
+        }
+    }
+
     /// Every OS names its session engine and the Rust engine's session
     /// verification. The Rust engine carries every OS's sessions, each
     /// moved once both engines read every reply of its simulated devices
-    /// alike, until a person chooses the sidecar for it. No OS says its
-    /// Rust session has met hardware, because none has.
+    /// alike, until a person chooses the sidecar for it. Only an OS whose
+    /// Rust session has met a device (a lab's, compared with the sidecar's
+    /// on every command) says so; every other is unverified.
     #[test]
-    fn each_os_names_its_engine_and_its_rust_session_is_unverified() {
+    fn each_os_names_its_engine_and_only_a_met_os_says_its_rust_session_is_verified() {
+        // ASAv 9.24(1), both units of a failover pair.
+        const MET: [&str; 1] = ["cisco_asa"];
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
         for c in &catalogs {
             let engine = "rust";
@@ -506,13 +547,14 @@ mod tests {
                 c.os
             );
             assert_eq!(c.session_engine(), engine, "{}", c.os);
+            let met = MET.contains(&c.os.as_str());
             assert_eq!(
                 c.session_verified.as_deref(),
-                Some("unverified"),
-                "{}: session_verified is written out, and is unverified",
+                Some(if met { "lab" } else { "unverified" }),
+                "{}: session_verified is written out",
                 c.os
             );
-            assert!(!c.rust_session_met_hardware(), "{}", c.os);
+            assert_eq!(c.rust_session_met_hardware(), met, "{}", c.os);
         }
     }
 

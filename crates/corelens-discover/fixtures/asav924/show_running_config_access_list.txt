@@ -1,0 +1,10 @@
+access-list SPLIT standard permit 10.10.10.0 255.255.255.0
+access-list inside_in extended permit ip 10.10.10.0 255.255.255.0 any
+access-list inside_in extended permit tcp any eq 1024 any eq www
+access-list mgmt_out extended permit icmp any any
+access-list outside_in remark web servers from anywhere
+access-list outside_in extended permit tcp any object-group WEB-SERVERS object-group WEB-PORTS
+access-list outside_in extended permit udp any 10.10.10.0 255.255.255.0 range 5000 5010
+access-list outside_in extended permit object SVC-APP any object WEB-SRV
+access-list outside_in extended permit tcp any host 10.10.10.51 eq 8080 inactive
+access-list outside_in extended deny ip any4 any4 log

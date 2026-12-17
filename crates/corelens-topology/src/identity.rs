@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ifname::{mac, Dialect};
+use crate::ifname::{key, mac, Dialect};
 use crate::model::*;
 
 #[derive(Debug, Default)]
@@ -1465,9 +1465,35 @@ pub fn stacks_and_pairs(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identiti
         })
         .collect();
     for (id, kind, peer) in snapshot {
+        // NX-OS's `show vpc` names no peer address, only the peer link:
+        // the peer is the collected switch at that port channel's far end.
+        let across = || {
+            graph
+                .links
+                .iter()
+                .filter_map(|l| {
+                    let on = |e: &End| {
+                        e.node == id && e.port.as_deref().is_some_and(|p| key(p) == key(&peer))
+                    };
+                    if on(&l.a) {
+                        Some(l.b.node.clone())
+                    } else if on(&l.b) {
+                        Some(l.a.node.clone())
+                    } else {
+                        None
+                    }
+                })
+                .find(|far| {
+                    far != &id
+                        && graph
+                            .node(far)
+                            .is_some_and(|n| n.kind == NodeKind::Collected)
+                })
+        };
         let resolved = ids
             .find(None, Some(&peer), Some(&peer), None)
-            .filter(|p| p != &id);
+            .filter(|p| p != &id)
+            .or_else(|| (!peer.is_empty()).then(across).flatten());
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
             n.pair = Some((kind, resolved.unwrap_or(peer)));
         }

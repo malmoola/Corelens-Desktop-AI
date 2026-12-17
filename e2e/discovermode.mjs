@@ -132,7 +132,7 @@ check("the Discover button comes after the steps, not inside one",
   (await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).count()) === 1 && (await form.locator(".cv-step .cv-discover-run").count()) === 0);
 check("and is disabled until there is a seed and a login", await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).isDisabled());
 check("with the switch off and every OS on the Rust session engine, as shipped, the field for older SSH algorithms is offered", (await page.locator('[data-region="legacy-ssh"]').count()) === 1);
-check("and no jump server, which needs the switch", (await page.locator('[data-region="jump-server"]').count()) === 0);
+check("and a jump server, opened by the Rust session engine, the default, offered with the switch off and off until ticked", (await page.locator('[data-region="jump-server"]').count()) === 1 && !(await page.locator('[data-region="jump-server"] input[type="checkbox"]').isChecked()));
 {
   const title = await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").getAttribute("title");
   check("the seed field's help says the collector works on as many devices at once as At once says, not one", /as many devices at once as At once says/.test(title) && !/one device at a time/.test(title), title);
@@ -545,10 +545,10 @@ await openDiscover();
     await step("logins").locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
     await step("logins").locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
     await settle(page);
-    // The jump server: offered with the switch on, off until ticked, its
+    // The jump server: offered whatever the switch, off until ticked, its
     // login a saved one of its own.
     const jumpRegion = page.locator('[data-region="jump-server"]');
-    check("with the switch on, a jump server is offered, off by default", (await jumpRegion.count()) === 1 && !(await jumpRegion.locator('input[type="checkbox"]').isChecked()));
+    check("with the switch on, a jump server is still offered, off by default", (await jumpRegion.count()) === 1 && !(await jumpRegion.locator('input[type="checkbox"]').isChecked()));
     await st(() => localStorage.setItem("harness.jumpLogin", "on"));
     await jumpRegion.locator('input[type="checkbox"]').check();
     await settle(page);
@@ -579,7 +579,7 @@ check("opened again, the session engine for the run is back to as in Settings", 
 await st(() => { localStorage.removeItem("harness.switch"); localStorage.removeItem("harness.jumpLogin"); });
 await openDiscover();
 check("with the switch off again and no OS on the Rust engine, no run engine; the older SSH field stays", (await page.locator('[data-field="run-session-engine"]').count()) === 0 && (await page.locator('[data-region="legacy-ssh"]').count()) === 1);
-check("and no jump server", (await page.locator('[data-region="jump-server"]').count()) === 0);
+check("and the jump server still offered", (await page.locator('[data-region="jump-server"]').count()) === 1);
 await st(() => localStorage.removeItem("harness.catalogEngines"));
 
 // ------------------------------------------------------------- the pace a project kept

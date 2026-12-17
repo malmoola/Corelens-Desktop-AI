@@ -1,0 +1,39 @@
+Thu Dec 17 03:37:53.174 UTC
+
+-------------------------
+Device ID: ra.example.net
+SysName :
+Entry address(es):
+  IPv4 address: 192.0.2.52
+Platform: Linux Unix,  Capabilities: Router
+Interface: GigabitEthernet0/0/0/0
+Port ID (outgoing port): Ethernet0/1
+Holdtime : 172 sec
+
+Version :
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+advertisement version: 2
+Duplex: full
+
+-------------------------
+Device ID: ra.example.net
+SysName :
+Entry address(es):
+  IPv4 address: 192.0.2.52
+Platform: Linux Unix,  Capabilities: Router
+Interface: GigabitEthernet0/0/0/1
+Port ID (outgoing port): Ethernet0/2
+Holdtime : 172 sec
+
+Version :
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+advertisement version: 2
+Duplex: full

@@ -3,14 +3,15 @@ import { useEffect, useState } from 'react';
 import { ipc, type OsEngine, type SessionEngineSwitch } from './ipc';
 
 /**
- * The switch that lets the session engine be chosen per OS and the two
- * engines compared on a run: "Let me use the Rust session engine" in
- * Settings → Session engines, or the start-up variable
- * CORELENS_SESSION_ENGINE. Off, the default, each OS's sessions go through
- * the engine its catalog names (the Rust session engine for every OS as
- * shipped), a choice made in Settings is not applied and the Collect form
- * offers no comparison. Every view that shows something of it hears a
- * change made in Settings at once.
+ * The switch that lets the session engine be chosen per OS (the Python
+ * sidecar instead of the Rust default) and the two engines compared on a
+ * run: "Let me use the Python sidecar" in Settings → Session engines, or
+ * the start-up variable CORELENS_SESSION_ENGINE. Off, the default, each
+ * OS's sessions go through the engine its catalog names (the Rust session
+ * engine for every OS it drives, which is every OS as shipped), a choice
+ * made in Settings is not applied and the Collect form offers no
+ * comparison. Every view that shows something of it hears a change made
+ * in Settings at once.
  */
 const OFF: SessionEngineSwitch = { on: false, setting: false, variable: null };
 let current: SessionEngineSwitch = OFF;
@@ -46,11 +47,13 @@ export type EnginesInUse = {
   everyRust: boolean;
 };
 
-const NO_ENGINES: EnginesInUse = { anyRust: false, everyRust: false };
-let inUse: EnginesInUse = NO_ENGINES;
+/** What a collection's sessions go through until the backend has said:
+ *  the default, the Rust engine for every OS. */
+export const DEFAULT_ENGINES: EnginesInUse = { anyRust: true, everyRust: true };
+let inUse: EnginesInUse = DEFAULT_ENGINES;
 
 /** What the backend's list of each OS and its engine comes to. An empty
- *  list is no answer and says nothing is on the Rust engine. */
+ *  list, which no backend sends, claims no engine at all. */
 export function enginesInUse(rows: readonly Pick<OsEngine, 'engine'>[]): EnginesInUse {
   return {
     anyRust: rows.some((r) => r.engine === 'rust'),

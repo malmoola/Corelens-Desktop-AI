@@ -39,6 +39,7 @@ async fn fake_provider_held(
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&bodies);
+    let named = regex::Regex::new(r"investigation (i[0-9a-f]{7})\b").unwrap();
     tokio::spawn(async move {
         let mut n = 0usize;
         loop {
@@ -80,6 +81,19 @@ async fn fake_provider_held(
                 .or(replies.last())
                 .cloned()
                 .unwrap_or_default();
+            // `{INV}` in a scripted reply is the investigation the latest
+            // request names, as a model reads it from the tool's result.
+            let reply = if reply.contains("{INV}") {
+                let seen = seen.lock().unwrap();
+                let id = named
+                    .captures_iter(seen.last().map(String::as_str).unwrap_or_default())
+                    .last()
+                    .map(|c| c[1].to_string())
+                    .unwrap_or_default();
+                reply.replace("{INV}", &id)
+            } else {
+                reply
+            };
             n += 1;
             // A reply that is a whole response, status line and all, goes as it is.
             let whole = if reply.starts_with("HTTP/1.1 ") {
@@ -868,7 +882,7 @@ fn nothing_is_built_while_the_chat_is_off() {
     assert!(super::build(&s, "ollama").is_ok());
     assert_eq!(s.provider, "anthropic");
     assert_eq!(s.models["anthropic"], "claude-opus-5-5");
-    assert_eq!(s.max_tool_calls, 40);
+    assert_eq!(s.max_tool_calls, 150);
 }
 
 /// The tool limits are the code's and no setting's: the page cannot set
@@ -4750,4 +4764,351 @@ async fn a_streamed_answer_kept_for_show_last_request_never_carries_a_part_of_th
             );
         }
     }
+}
+
+// ---- A job finished in one answer ------------------------------------------
+
+/// One answer on Anthropic that writes `text` and stops at its length limit.
+fn anthropic_cut(text: &str) -> String {
+    sse(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" }, "usage": { "output_tokens": 16000 } }),
+    ])
+}
+
+fn anthropic_on(fake: &FakeProvider) -> anthropic::Anthropic {
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
+    p.base = fake.base.clone();
+    p
+}
+
+/// The fixture's project with two more switches beside SW1, all three on
+/// the fake device's address and the project's saved login.
+fn three_switches(state: &crate::commands::AppState) {
+    let conn = state.db.lock().unwrap();
+    let mut package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
+    let nodes = package.document["pages"][0]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    let first = nodes[0].clone();
+    for (id, label) in [("n10", "SW2"), ("n11", "SW3")] {
+        let mut n = first.clone();
+        n["id"] = json!(id);
+        n["data"]["label"] = json!(label);
+        n["data"]["hostname"] = json!(format!("{}.example.test", label.to_lowercase()));
+        nodes.push(n);
+    }
+    crate::db::upsert_project(&conn, &package).unwrap();
+}
+
+/// How many requests ended with Corelens's instruction to carry on, and
+/// the requests' bodies.
+fn carry_ons(fake: &FakeProvider) -> (usize, Vec<String>) {
+    let bodies = fake.bodies.lock().unwrap().clone();
+    // The newest message of each request is what was added for it.
+    let n = bodies
+        .iter()
+        .filter(|b| {
+            let v: Value = serde_json::from_str(b).unwrap_or_default();
+            let last = v["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .cloned()
+                .unwrap_or_default();
+            last.to_string().contains("[Corelens: carry on]")
+        })
+        .count();
+    (n, bodies)
+}
+
+/// A diagnosis over three switches, asked once, done in one answer: the
+/// model says what it will do next and stops, calls with an investigation
+/// that is not one, asks for an investigation it already has, and has its
+/// answer cut at the length limit. Corelens hands the error back, has it
+/// carry on, does not ask the engineer a second time, and asks for the rest
+/// of the answer. Nobody types "continue".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diagnosis_over_three_devices_is_finished_in_one_answer_without_a_continue() {
+    let desk = desk().await;
+    three_switches(&desk.state);
+    let show = |id: &str, target: &str, inv: &str| {
+        anthropic_calls(
+            id,
+            "run_show_command",
+            json!({ "target": target, "command": "show version", "investigation_id": inv }),
+            10,
+            5,
+        )
+    };
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls(
+                "toolu_1",
+                "propose_investigation",
+                json!({ "symptom": "users on three switches lose the network", "devices": ["SW1", "SW2", "SW3"], "budget": 30 }),
+                10,
+                5,
+            ),
+            show("toolu_2", "SW1", "{INV}"),
+            anthropic_says("SW1 answers. Next I will check SW2."),
+            show("toolu_3", "SW2", "i0000000"),
+            anthropic_calls(
+                "toolu_4",
+                "propose_investigation",
+                json!({ "symptom": "SW2 again", "devices": ["SW2"], "budget": 5 }),
+                10,
+                5,
+            ),
+            show("toolu_5", "SW2", "{INV}"),
+            show("toolu_6", "SW3", "{INV}"),
+            anthropic_cut("## Summary\nAll three switches answer.\n\n## SW1\n**Checked:** show version\n"),
+            anthropic_says("**Found:** it answers.\n**Do:** nothing.\n\n## SW2\n**Checked:** show version\n**Found:** it answers.\n**Do:** nothing.\n\n## SW3\n**Checked:** show version\n**Found:** it answers.\n**Do:** nothing.\n\n## Could not check\n- Nothing: every check ran."),
+        ],
+    )
+    .await;
+    let p = anthropic_on(&fake);
+    // The engineer approves every dialog that opens, and they are counted.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (ended, dialogs) = tokio::join!(
+        async {
+            let r = tokio::time::timeout(
+                std::time::Duration::from_secs(240),
+                desk.turn(
+                    &p,
+                    "Diagnose SW1, SW2 and SW3: users lose the network.",
+                    chat::DEFAULT_MAX_TOOL_CALLS,
+                ),
+            )
+            .await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r
+        },
+        async {
+            let mut n = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                for id in desk.hub.investigations.waiting_ids() {
+                    if desk.hub.investigations.decide(&id, true, "").is_ok() {
+                        n += 1;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            n
+        }
+    );
+    assert!(
+        matches!(ended, Ok(Ok(()))),
+        "one answer, ended on its own: {ended:?}"
+    );
+    let (carried, bodies) = carry_ons(&fake);
+    assert_eq!(
+        bodies.len(),
+        9,
+        "every scripted step was asked for, in one answer"
+    );
+    assert_eq!(carried, 2, "carried on after the promise and after the cut");
+    assert_eq!(
+        dialogs, 1,
+        "the engineer was asked once for the whole diagnosis"
+    );
+    assert!(
+        bodies[3].contains("You described a next step"),
+        "{}",
+        bodies[3]
+    );
+    assert!(
+        bodies[4].contains("is not an investigation of the open project")
+            && bodies[4].contains("\"is_error\":true"),
+        "the failed call went back to the model: {}",
+        bodies[4]
+    );
+    assert!(
+        bodies[5].contains("Already approved: investigation"),
+        "{}",
+        bodies[5]
+    );
+    assert!(
+        bodies[8].contains("cut off at the length limit"),
+        "{}",
+        bodies[8]
+    );
+    assert!(
+        desk.dev
+            .asked()
+            .iter()
+            .filter(|c| *c == "show version")
+            .count()
+            >= 3,
+        "{:?}",
+        desk.dev.asked()
+    );
+    let events = desk.events.lock().unwrap().clone();
+    assert!(
+        matches!(events.last(), Some(ChatEvent::Done { .. })),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("Stopped") || message.contains("Ask again") || message.contains("was cut off"))),
+        "{events:?}"
+    );
+
+    // The conversation as Markdown: the question, the tools with the one
+    // that failed, and the answer whole, in its sections, with the list of
+    // what could not be checked once; nothing Corelens sent to carry on.
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 1000).unwrap();
+    let md = super::export::conversation(
+        "Example project",
+        &rows,
+        &crate::mcp::vault_secrets(&desk.state),
+        0,
+    );
+    for must in [
+        "## Question 1",
+        "> Diagnose SW1, SW2 and SW3",
+        "- `run_show_command` on SW2: `show version` (failed: ",
+        "### Summary",
+        "### SW1\n**Checked:** show version\n**Found:** it answers.",
+        "### SW2",
+        "### SW3",
+    ] {
+        assert!(md.contains(must), "{must}:\n{md}");
+    }
+    assert_eq!(md.matches("### Could not check").count(), 1, "{md}");
+    assert!(
+        !md.contains("carry on") && !md.contains("Next I will"),
+        "{md}"
+    );
+}
+
+/// A reply that keeps promising a step and never takes it is told to take
+/// it a bounded number of times, then the answer ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_only_promises_is_nudged_a_bounded_number_of_times() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![anthropic_says("Let me check the VLANs on SW1.")],
+    )
+    .await;
+    let p = anthropic_on(&fake);
+    desk.turn(&p, "Check SW1.", 15).await.unwrap();
+    let (carried, bodies) = carry_ons(&fake);
+    assert_eq!(bodies.len(), 1 + chat::MAX_PROMISE_NUDGES);
+    assert_eq!(carried, chat::MAX_PROMISE_NUDGES);
+}
+
+/// An answer cut at its length limit is asked for the rest a bounded
+/// number of times, and says so plainly when it stays cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_cut_at_its_length_limit_is_continued_a_bounded_number_of_times() {
+    let desk = desk().await;
+    let fake = fake_provider("text/event-stream", vec![anthropic_cut("## Summary\nSW1 ")]).await;
+    let p = anthropic_on(&fake);
+    desk.turn(&p, "Check SW1.", 15).await.unwrap();
+    let (carried, bodies) = carry_ons(&fake);
+    assert_eq!(bodies.len(), 1 + chat::MAX_CONTINUATIONS);
+    assert_eq!(carried, chat::MAX_CONTINUATIONS);
+    let events = desk.events.lock().unwrap().clone();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("was cut off"))),
+        "{events:?}"
+    );
+}
+
+/// A call that failed is in the answer's list of what could not be checked:
+/// an answer without that list is asked once to add it, with the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_leaves_out_a_failed_call_is_asked_once_for_the_list() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls(
+                "toolu_1",
+                "run_show_command",
+                json!({ "target": "SW1", "command": "show version" }),
+                10,
+                5,
+            ),
+            anthropic_says("## Summary\nSW1 could not be read."),
+            anthropic_says(
+                "## Could not check\n- SW1: no investigation was approved. Next: propose one.",
+            ),
+            anthropic_says("## Could not check\n- asked twice"),
+        ],
+    )
+    .await;
+    let p = anthropic_on(&fake);
+    desk.turn(&p, "Check SW1.", 15).await.unwrap();
+    let (carried, bodies) = carry_ons(&fake);
+    assert_eq!(bodies.len(), 3, "asked once, and the list ended it");
+    assert_eq!(carried, 1);
+    assert!(
+        bodies[2].contains("These calls failed") && bodies[2].contains("run_show_command on SW1"),
+        "{}",
+        bodies[2]
+    );
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let md = super::export::conversation(
+        "Example project",
+        &rows,
+        &crate::mcp::vault_secrets(&desk.state),
+        0,
+    );
+    assert!(
+        md.contains("SW1 could not be read.\n\n### Could not check\n- SW1"),
+        "{md}"
+    );
+}
+
+/// The export passes every part through the gate with the vault's secrets
+/// as they are now: a message kept before a login was saved carries none
+/// out, and nothing else of the conversation is withheld for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_markdown_export_masks_secrets_kept_in_the_conversation() {
+    let desk = desk().await;
+    {
+        let conn = desk.state.db.lock().unwrap();
+        for m in [
+            Message::User {
+                text: format!("why does SW1 refuse {PASSWORD}?"),
+            },
+            Message::Assistant {
+                text: format!("## Summary\nThe login {PASSWORD} is refused.\n\n## Could not check\n- Nothing: every check ran."),
+                calls: vec![],
+                native: None,
+                provider: "anthropic".into(),
+            },
+        ] {
+            super::transcript::add(&conn, "p1", 1, "anthropic", "m", Usage::default(), &m)
+                .unwrap();
+        }
+    }
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let secrets = crate::mcp::vault_secrets(&desk.state);
+    let md = super::export::conversation("Example project", &rows, &secrets, 0);
+    assert!(!md.contains(PASSWORD), "{md}");
+    assert!(
+        md.contains("### Could not check") && md.contains(redact::MARK),
+        "{md}"
+    );
+    let one = super::export::answer(
+        "Example project",
+        &format!("## Summary\n{PASSWORD}"),
+        &secrets,
+        0,
+    );
+    assert!(
+        !one.contains(PASSWORD) && one.contains("## Summary"),
+        "{one}"
+    );
 }

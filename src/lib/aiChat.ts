@@ -90,12 +90,19 @@ function withResult(item: ChatItem, text: string, isError: boolean): ChatItem {
   return { ...item, result: text, isError, table: isError ? null : parseTable(text), changeId: changeIdOf(text) };
 }
 
-/** The transcript as items, each call with its result beside it. */
-export function itemsFromHistory(rows: AiChatRow[]): ChatItem[] {
+/** How a message Corelens sent for the engineer begins, to have the
+ *  assistant carry on (`CARRY_ON` in Rust's chat). */
+export const CARRY_ON = '[Corelens: carry on] ';
+
+/** The transcript as items, each call with its result beside it. A message
+ *  Corelens sent to have the assistant carry on is a notice, not a
+ *  question the engineer asked. */
+export function itemsFromHistory(rows: AiChatRow[], carriedOn = 'Corelens asked the assistant to carry on.'): ChatItem[] {
   const out: ChatItem[] = [];
   for (const row of rows) {
     const m = row.message;
-    if (m.role === 'user') out.push({ kind: 'user', text: m.text });
+    if (m.role === 'user' && m.text.startsWith(CARRY_ON)) out.push({ kind: 'notice', text: carriedOn, tone: 'info' });
+    else if (m.role === 'user') out.push({ kind: 'user', text: m.text });
     else if (m.role === 'assistant') {
       if (m.text.trim()) out.push({ kind: 'assistant', text: m.text });
       for (const c of m.calls) out.push(toolItem(c.id, c.name, c.arguments));

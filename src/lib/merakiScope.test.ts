@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MerakiNetwork, MerakiScope } from './ipc';
-import { choicesOf, MAX_DIAGNOSE_NETWORKS, merakiRunChoice, scopedIds, scopeNames, scopeOrganization, toggled, withNetworks, withoutOrganization } from './merakiScope';
+import { choicesOf, scopeOrNone, MAX_DIAGNOSE_NETWORKS, merakiRunChoice, scopedIds, scopeNames, scopeOrganization, toggled, withNetworks, withoutOrganization } from './merakiScope';
 
 const scope: MerakiScope = {
   organizations: [
@@ -61,5 +61,17 @@ describe('merakiRunChoice', () => {
     const choice = merakiRunChoice(many.map((n) => n.id), many);
     expect(choice.canRun).toBe(false);
     expect(choice.tooMany).toBe(true);
+  });
+});
+
+describe('a scope without its organisations', () => {
+  it('reads as no scope rather than throwing', () => {
+    const odd = {} as unknown as MerakiScope;
+    expect(scopeOrganization(odd, 'o1')).toBeNull();
+    expect(scopedIds(odd, 'o1')).toEqual([]);
+    expect(choicesOf(odd)).toEqual([]);
+    expect(scopeNames(odd)).toBe('');
+    expect(scopeOrNone(odd)).toBeNull();
+    expect(scopeOrNone(undefined)).toBeNull();
   });
 });

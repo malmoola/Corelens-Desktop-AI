@@ -243,3 +243,64 @@ def test_vyos_and_edgeos_open_with_the_pager_off_and_the_wide_terminal_their_dri
         s._catalog_paging_on_open(Conn())
         for w in wanted:
             assert w in sent, (os_name, sent)
+
+
+def _scrolled_echo_session(chunks):
+    """An ASA session whose channel replays `chunks`, one per read, and
+    fails a read past the last instead of waiting for ever."""
+    s = Session("t", "192.0.2.1", 22, "cisco_asa", AUTH, {}, TIMEOUTS, lambda *a, **k: None)
+    s._patient_for = lambda wait: None
+    s._own_prompts.add("fwa#")
+    ch = s.conn.channel
+    # scrapli reads the prompt first, to know the privilege level.
+    pending = [b"\r\nfwa# "] + list(chunks)
+
+    def read():
+        assert pending, "read past the device's last output: the reply was never found"
+        # As scrapli's own read gives it: carriage returns taken out.
+        return pending.pop(0).replace(b"\r", b"")
+
+    ch.read = read
+    ch.write = lambda channel_input, redacted=False: None
+    ch.send_return = lambda: None
+    return s
+
+
+def test_a_command_longer_than_the_asa_s_terminal_is_read_although_its_echo_scrolls():
+    # Captured from a virtual ASA 9.24 in a lab, anonymised (hostname and
+    # address): the ASA keeps `terminal width 80` in its configuration, so
+    # a reading session cannot widen it, and it echoes a longer command
+    # scrolled sideways, its start replaced by `$` and the rest drawn over
+    # with backspaces. The command never appears whole in the echo; waiting
+    # for it left the session to time out and close.
+    cmd = "show running-config | include ^router |^route |^nat |^crypto map|^tunnel-group|^vrf"
+    bs = b"\x08"
+    typed = (
+        b"show running-config | include ^router |^route |^nat |^crypto map|^tunnel-g"
+        + bs * 74
+        + b"$de ^router |^route |^nat |^crypto map|^tunnel-gr"
+        + b" " * 25
+        + bs * 25
+        + b"oup|^vrf"
+        + bs * 57
+    )
+    after_return = (
+        b"show running-config | include ^router |^route |^nat |^crypto map|^tunnel-$"
+        + bs * 4
+        + b"\r\nnat (inside,outside) source static INSIDE-NET INSIDE-NET destination static REMOTE-NET REMOTE-NET no-proxy-arp route-lookup"
+        + b"\r\nroute outside 0.0.0.0 0.0.0.0 192.0.2.254 1\r\n\rfwa# "
+    )
+    s = _scrolled_echo_session([typed, after_return])
+    reply, failed = s._send(cmd, 5, failed_when=s._failed_when())
+    assert not failed
+    assert reply.splitlines() == [
+        "nat (inside,outside) source static INSIDE-NET INSIDE-NET destination static REMOTE-NET REMOTE-NET no-proxy-arp route-lookup",
+        "route outside 0.0.0.0 0.0.0.0 192.0.2.254 1",
+    ], reply
+
+
+def test_a_short_command_is_still_read_after_its_echo():
+    s = _scrolled_echo_session([b"show mode", b"\r\nSecurity context mode: single \r\n\rfwa# "])
+    reply, failed = s._send("show mode", 5, failed_when=s._failed_when())
+    assert not failed
+    assert reply.strip() == "Security context mode: single", reply

@@ -1,0 +1,21 @@
+Thu Dec 17 03:37:51.565 UTC
+NAME: "0/0", DESCR: "Cisco IOS-XRv 9000 Centralized Line Card"
+PID: R-IOSXRV9000-LC-C , VID: V01, SN: XR0000AAA01
+
+NAME: "0/0/0", DESCR: "N/A"
+PID: PORT-1G-NIC       , VID: N/A, SN: N/A
+
+NAME: "0/0/1", DESCR: "N/A"
+PID: PORT-1G-NIC       , VID: N/A, SN: N/A
+
+NAME: "0/0/2", DESCR: "N/A"
+PID: PORT-1G-NIC       , VID: N/A, SN: N/A
+
+NAME: "0/0/3", DESCR: "N/A"
+PID: PORT-1G-NIC       , VID: N/A, SN: N/A
+
+NAME: "0/RP0", DESCR: "Cisco IOS-XRv 9000 Centralized Route Processor"
+PID: R-IOSXRV9000-RP-C , VID: V01, SN: XR0000AAA02
+
+NAME: "Rack 0", DESCR: "Cisco IOS-XRv 9000 Centralized Virtual Router"
+PID: R-IOSXRV9000-CC   , VID: V01, SN: XR0000AAA03

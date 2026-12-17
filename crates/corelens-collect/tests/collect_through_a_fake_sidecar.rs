@@ -1912,7 +1912,8 @@ async fn an_aruba_cx_on_10_18_is_recognised_and_collected() {
     let script = json!({
         "show version": {"status": "ok", "raw": version, "rows": []},
         "show system": {"status": "ok", "raw": "Hostname : cx-1\nProduct Name : JL727A 6200F 48G CL4 4SFP+370W Swch\n", "rows": [{"hostname": "cx-1", "product_name": "JL727A 6200F 48G CL4 4SFP+370W Swch", "chassis_serial": "XX00EXAMPLE"}]},
-        "show lldp neighbor-info detail": {"status": "ok", "raw": "", "rows": [{"local_port": "1/1/50", "neighbor_sysname": "leaf-b02", "neighbor_portid": "swp1", "neighbor_mgmt_address": "198.51.100.12"}]},
+        // Read by Corelens's own reader from the reply, not by the sidecar.
+        "show lldp neighbor-info detail": {"status": "ok", "raw": "Port                           : 1/1/50\nNeighbor Entries               : 1\nNeighbor System-Name           : leaf-b02\nNeighbor Chassis-ID            : 1c:34:da:00:28:3f\nNeighbor Management-Address    : 198.51.100.12\nNeighbor Port-ID               : swp1\nTTL                            : 120\n", "rows": []},
         "show arp all-vrfs": {"status": "ok", "raw": "", "rows": [{"ip_address": "198.51.100.12", "mac": "1c:34:da:00:28:3f", "port": "1/1/50", "vrf": "default"}]}
     });
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
@@ -1956,7 +1957,8 @@ async fn an_aruba_cx_on_10_18_is_recognised_and_collected() {
         .iter()
         .find(|r| r.step.cmd == "show lldp neighbor-info detail")
         .unwrap();
-    assert_eq!(lldp.outcome.rows[0]["neighbor_sysname"], "leaf-b02");
+    assert_eq!(lldp.outcome.rows[0]["neighbor_name"], "leaf-b02");
+    assert_eq!(lldp.outcome.rows[0]["neighbor_port_id"], "swp1");
 }
 
 /// Newer EOS (cEOS 4.32.0F is one) refuses `show lacp neighbor` as

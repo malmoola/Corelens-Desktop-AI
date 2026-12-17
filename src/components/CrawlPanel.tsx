@@ -335,20 +335,19 @@ export function CrawlPanel({
   const enginesOn = engineSwitch.on;
   const engines = useEnginesInUse(enginesOn);
   // One session engine for every device on this run, or as Settings has
-  // each OS. Never saved: a run that tests the Rust engine is not the
-  // next run's default.
+  // each OS (the Rust engine by default). Never saved: a run put on the
+  // Python sidecar is not the next run's default.
   const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
   const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
   // Whether every session of this run goes through the Rust engine: the
   // run's own engine where one is chosen, otherwise each OS's.
   const everyRust = sessionEngineOverride === 'rust' || (sessionEngineOverride !== 'sidecar' && engines.everyRust);
   const legacyOffered = collectorChosen;
-  // A jump server the devices are reached through, by an SSH tunnel it
-  // opens. A run is refused one unless the switch that lets the Rust
-  // session engine be chosen is on, so it is offered only then. Its login
-  // is a saved one of its own, never the devices' and never offered to a
-  // device in turn.
-  const jumpOffered = collectorChosen && enginesOn;
+  // A jump server the devices are reached through, by an SSH tunnel the
+  // Rust session engine opens, the default engine, so it is offered with
+  // the collector whatever the switch. Its login is a saved one of its
+  // own, never the devices' and never offered to a device in turn.
+  const jumpOffered = collectorChosen;
   const [jumpOn, setJumpOn] = useState(false);
   const [jumpHost, setJumpHost] = useState('');
   const [jumpPort, setJumpPort] = useState(22);
@@ -1496,9 +1495,10 @@ export function CrawlPanel({
         )}
       </div>
       {/* Who logs in, apart from which program discovers: offered while the
-          switch lets the Rust session engine be used. It governs the
-          collector's runs, Discover's and the Collect form's below alike,
-          so it stays under the classic crawler too, tagged. */}
+          switch lets the Python sidecar be used instead of the Rust
+          default. It governs the collector's runs, Discover's and the
+          Collect form's below alike, so it stays under the classic crawler
+          too, tagged. */}
       {enginesOn && (
         <label className="cv-field" data-region="run-session-engine">
           <span>

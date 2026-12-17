@@ -6,7 +6,9 @@
 // streamed with a tool call and a parsed table, Stop, a question about a
 // device from the inspector, the approval dialog with a hard block (the
 // name typed), a high-risk device with no hard block (the name typed too),
-// a medium-risk one with a tick, approve, deny, a rollback planned after a failed verification, and
+// a medium-risk one with a tick, approve, deny, a rollback planned after a failed verification,
+// what Corelens sent to have the assistant carry on shown as a notice, the
+// conversation and one answer exported as Markdown, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
 import { chromium, settle, openSettingsSection } from "./harness.mjs";
@@ -120,6 +122,8 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "change_read_back") return Promise.resolve(window.__readBack);
       if (cmd === "change_export") return Promise.resolve("# Configuration changes\n");
       if (cmd === "ai_chat_clear") return Promise.resolve(0);
+      // As Rust builds it: the conversation from what is kept, or the one answer given.
+      if (cmd === "ai_chat_export") return Promise.resolve(args.answer === null ? "# Assistant conversation: Example project\n\n## Question 1\n" : `# Assistant answer: Example project\n\n${args.answer}\n`);
       if (cmd === "cite_resolve") {
         if (args.handle.endsWith("/0123456789ab")) return Promise.resolve({ state: "found", cite: { run: "col-1", runSource: "live", device: "dev-sw1", table: "arp", command: "show ip arp", seq: 3, at: 1756000000003, atKind: "reply", handle: args.handle }, row: { _device: "dev-sw1", address: "192.0.2.50", interface: "Vlan10" }, raw: { state: "kept", text: "Internet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10" }, derivedFrom: [] });
         return Promise.resolve({ state: "changed", handle: args.handle });
@@ -356,6 +360,51 @@ check("tokens are counted for the answer and the conversation, with the cache an
   check("a conversation opened again shows the marks kept with its answer",
     (await kept.count()) === 1 && /ffffffffffff/.test(await kept.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await kept.locator('[data-mark="uncited"]').innerText()),
     (await kept.count()) ? await kept.innerText() : "no marks");
+  await page.evaluate(() => { delete window.__history; });
+}
+
+// ------------------------------------------------- one job in one answer, exported as Markdown
+{
+  const at = (id, message) => ({ id, atMs: id, provider: "anthropic", model: "claude-opus-5-5", usage: { inputTokens: 0, outputTokens: 0 }, message });
+  const answer = "## Summary\nSW1 and SW2 answer.\n\n## SW1\n**Checked:** show version\n**Found:** it answers.\n**Do:** nothing.\n\n## Could not check\n- SW3: no login saved. Next: save one for the project.";
+  await page.evaluate((rows) => { window.__history = rows; }, [
+    at(1, { role: "user", text: "Diagnose SW1, SW2 and SW3." }),
+    at(2, { role: "assistant", text: "SW1 answers. Next I will check SW2.", provider: "anthropic", calls: [] }),
+    at(3, { role: "user", text: "[Corelens: carry on] You described a next step, or offered one, without taking it." }),
+    at(4, { role: "assistant", text: answer, provider: "anthropic", calls: [] }),
+  ]);
+  await page.keyboard.press("Control+Shift+A");
+  await settle(page);
+  await page.keyboard.press("Control+Shift+A");
+  await settle(page);
+  const users = chat.locator('[data-kind="user"]');
+  const notices = chat.locator('[data-kind="notice"]');
+  check("what Corelens sent to have the assistant carry on shows as a notice, not as a question",
+    (await users.count()) === 1 && /Corelens asked the assistant to carry on/.test(await notices.last().innerText()) && !/carry on\]/.test(await chat.locator('[data-region="ai-chat-body"]').innerText()),
+    `${await users.count()} questions`);
+  const last = chat.locator('[data-kind="assistant"]').last();
+  check("the answer keeps its sections and its one Could not check list",
+    /## Summary[\s\S]*## SW1[\s\S]*\*\*Checked:\*\*[\s\S]*## Could not check\n- SW3: no login saved\. Next:/.test(await last.innerText()));
+  const whole = chat.locator('[data-region="ai-chat-export"]');
+  check("Export as Markdown sits in the chat's header", (await whole.count()) === 1 && !(await whole.isDisabled()) && /Export the conversation as Markdown/.test((await whole.getAttribute("title")) ?? ""));
+  await whole.click();
+  await settle(page);
+  const b64 = (x) => Buffer.from(x ?? "", "base64").toString("utf8");
+  check("it asks Rust for the conversation and saves it through the save dialog as Markdown",
+    (await sent("ai_chat_export")).at(-1)?.args.answer === null && /-ai-conversation\.md$/.test((await sent("pick_export_target")).at(-1)?.args.filename ?? "") && b64((await sent("save_export")).at(-1)?.args.contentsB64).startsWith("# Assistant conversation: Example project"),
+    JSON.stringify((await sent("pick_export_target")).at(-1)));
+  const one = last.locator('[data-region="ai-chat-export-answer"]');
+  check("each answer has its own Export as Markdown", (await one.count()) === 1 && /Export this answer as Markdown/.test((await one.getAttribute("title")) ?? ""));
+  await one.click();
+  await settle(page);
+  check("which saves that answer, its sections whole",
+    (await sent("ai_chat_export")).at(-1)?.args.answer === answer && /-ai-answer\.md$/.test((await sent("pick_export_target")).at(-1)?.args.filename ?? "") && b64((await sent("save_export")).at(-1)?.args.contentsB64).includes("## Could not check\n- SW3"),
+    JSON.stringify((await sent("ai_chat_export")).at(-1)));
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
+  await settle(page);
+  check("the conversation is not exported while a turn runs", await whole.isDisabled());
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 1, outputTokens: 1 } });
+  await settle(page);
   await page.evaluate(() => { delete window.__history; });
 }
 

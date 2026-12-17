@@ -1565,6 +1565,8 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-msg.is-user { align-self: flex-end; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 .cv-ai-msg.is-assistant { align-self: stretch; background: var(--panel-2); border: 1px solid var(--line); }
 .cv-ai-msg.is-notice { color: var(--text-dim); font-size: var(--text-sm); }
+.cv-ai-msg.is-assistant { position: relative; }
+.cv-ai-msg-tools { float: right; margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2)) 0 var(--space-2); white-space: normal; }
 .cv-ai-msg.is-notice.is-error { color: var(--down); }
 .cv-ai-tool { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-1) var(--space-2); font-size: var(--text-sm); color: var(--text-dim); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }

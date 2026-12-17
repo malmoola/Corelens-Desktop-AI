@@ -1,12 +1,14 @@
 //! Which session engine each OS's sessions go through, and what session
 //! shadows found.
 //!
-//! **The engine per OS.** Every OS goes through the engine its catalog
-//! names, `session_engine: rust` for every OS as shipped and the Python
-//! sidecar for one that says nothing, unless a person chose the other
-//! engine for it here, in Settings, with the switch on
-//! (a person's "Let me use the Rust session engine" in Settings, kept as
-//! `sessionEngineSwitch`, or the start-up variable). The choice is kept
+//! **The engine per OS.** The Rust session engine is the default: every
+//! OS goes through the engine its catalog names, `session_engine: rust`
+//! for every OS the Rust engine drives (every OS as shipped) and the
+//! Python sidecar for one whose catalog says nothing, an OS the Rust
+//! engine cannot drive yet. A person may choose the other engine for an
+//! OS here, in Settings, with the switch on (a person's "Let me use the
+//! Python sidecar" in Settings, kept as `sessionEngineSwitch`, or the
+//! start-up variable). The choice is kept
 //! on this computer as one setting, `sessionEngines`, which only
 //! [`session_engine_set`] and [`session_engine_set_many`] write, and only
 //! with `rust` or `sidecar`. A run may also ask for one engine for every
@@ -55,9 +57,12 @@ fn db_err(e: impl std::fmt::Display) -> String {
 /// The setting that holds a person's engine per OS, as one JSON object.
 pub const ENGINES_KEY: &str = "sessionEngines";
 
-/// This computer's switch that lets the Rust session engine be chosen and
-/// compared: `1` when a person turned it on in Settings → Session engines,
-/// absent otherwise. Written only by [`session_engine_switch_set`]; not a
+/// This computer's switch that lets an OS's engine be chosen (the Python
+/// sidecar instead of the Rust default) and the two compared: `1` when a
+/// person turned it on in Settings → Session engines, absent otherwise.
+/// Every value it has ever held means the same: a copy that turned it on
+/// to try the Rust engine, before that was the default, keeps it on, and
+/// keeps every choice made under it. Written only by [`session_engine_switch_set`]; not a
 /// key the page's general setting command, a project, a workspace or an
 /// assistant can write.
 pub const SWITCH_KEY: &str = "sessionEngineSwitch";
@@ -441,13 +446,13 @@ pub fn session_engine_switch_set(state: State<'_, AppState>, on: bool) -> CmdRes
     Ok(switch_state(&conn, variable().as_deref()))
 }
 
-/// Refused unless the switch lets the Rust session engine be chosen or
+/// Refused unless the switch lets an OS's engine be chosen or the two
 /// compared: `what` is what was asked for.
 pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
     if switch.is_on() {
         Ok(())
     } else {
-        Err(format!("{what} is off on this copy: every OS uses its catalog's own session engine. Turn on “Let me use the Rust session engine” in Settings → Session engines to use it."))
+        Err(format!("{what} is off on this copy: every OS uses its default session engine, the Rust session engine where it drives the OS. Turn on “Let me use the Python sidecar” in Settings → Session engines to use it."))
     }
 }
 
@@ -653,8 +658,20 @@ mod tests {
         mixed
     }
 
+    /// The Rust session as the shipped catalogs record it: met in a lab
+    /// only for the ASA (ASAv 9.24, a failover pair), unverified for the
+    /// rest.
+    fn shipped_rust_session(os: &str) -> &'static str {
+        if os == "cisco_asa" {
+            "lab"
+        } else {
+            "unverified"
+        }
+    }
+
     /// As shipped, every OS is listed on the Rust engine, its catalog's,
-    /// with the switch off or on, and its Rust session unverified.
+    /// with the switch off or on, and its Rust session as its catalog
+    /// records it.
     #[test]
     fn every_shipped_os_is_listed_on_the_rust_engine() {
         let catalogs = catalogs();
@@ -664,10 +681,75 @@ mod tests {
             assert!(
                 listed.iter().all(|e| e.engine == "rust"
                     && e.catalog == "rust"
-                    && e.rust_session == "unverified"),
+                    && e.rust_session == shipped_rust_session(&e.os)),
                 "{switch:?}"
             );
         }
+    }
+
+    /// A copy with nothing in its settings, a new install, has the Rust
+    /// engine for every OS it drives, whatever the switch: and an OS it
+    /// does not drive yet (a catalog that does not name it) stays on the
+    /// Python sidecar, which Settings shows as that OS's default.
+    #[test]
+    fn a_fresh_copy_has_the_rust_engine_for_every_os_it_drives() {
+        let c = db();
+        assert!(!crate::db::all_settings(&c)
+            .unwrap()
+            .contains_key(ENGINES_KEY));
+        assert!(!setting_on(&c));
+        let mixed = mixed();
+        for switch in [switch_of(&c, None), Switch::Choose] {
+            let listed = engines(&mixed, &chosen(&c), switch);
+            let ios = listed.iter().find(|e| e.os == "cisco_ios").unwrap();
+            assert_eq!(
+                (ios.engine, ios.catalog, ios.chosen.as_deref()),
+                ("rust", "rust", None)
+            );
+            assert!(listed
+                .iter()
+                .filter(|e| e.os != "cisco_ios")
+                .all(|e| e.engine == "sidecar" && e.catalog == "sidecar" && e.chosen.is_none()));
+            let run = run_choice(switch, &mixed, &chosen(&c), None).unwrap();
+            assert_eq!(
+                (run.for_os("cisco_ios"), run.for_os("cisco_nxos")),
+                (Kind::Rust, Kind::Sidecar),
+                "{switch:?}"
+            );
+        }
+        let shipped = run_choice(switch_of(&c, None), &catalogs(), &chosen(&c), None).unwrap();
+        assert!(
+            shipped.every(),
+            "every shipped OS, and so the fingerprint pass, on the Rust engine"
+        );
+    }
+
+    /// A copy where a person turned the switch on and put an OS on the
+    /// Python sidecar keeps that choice: the OS stays on the sidecar, and
+    /// the rest stay on the Rust engine.
+    #[test]
+    fn a_python_choice_made_before_keeps_its_os_on_the_sidecar() {
+        let c = db();
+        crate::db::set_setting(&c, SWITCH_KEY, Some("1")).unwrap();
+        crate::db::set_setting(&c, ENGINES_KEY, Some(r#"{"cisco_ios":"sidecar"}"#)).unwrap();
+        let catalogs = catalogs();
+        let switch = switch_of(&c, None);
+        assert_eq!(switch, Switch::Choose);
+        let listed = engines(&catalogs, &chosen(&c), switch);
+        let ios = listed.iter().find(|e| e.os == "cisco_ios").unwrap();
+        assert_eq!(
+            (ios.engine, ios.catalog, ios.chosen.as_deref()),
+            ("sidecar", "rust", Some("sidecar"))
+        );
+        assert!(listed
+            .iter()
+            .filter(|e| e.os != "cisco_ios")
+            .all(|e| e.engine == "rust"));
+        let run = run_choice(switch, &catalogs, &chosen(&c), None).unwrap();
+        assert_eq!(
+            (run.for_os("cisco_ios"), run.for_os("fortios"), run.every()),
+            (Kind::Sidecar, Kind::Rust, false)
+        );
     }
 
     fn found(
@@ -933,7 +1015,7 @@ mod tests {
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert!(listed.len() >= 29, "{}", listed.len());
         assert!(listed.iter().all(|e| e.engine == e.catalog
-            && e.rust_session == "unverified"
+            && e.rust_session == shipped_rust_session(&e.os)
             && e.chosen.is_none()));
         let catalog_of = |os: &str| listed.iter().find(|e| e.os == os).unwrap().catalog;
         assert_eq!(
@@ -963,8 +1045,8 @@ mod tests {
         let asa = listed.iter().find(|e| e.os == "cisco_asa").unwrap();
         assert_eq!(
             (asa.engine, asa.chosen.as_deref(), asa.rust_session),
-            ("rust", Some("rust"), "unverified"),
-            "the Rust engine chosen is still unverified"
+            ("rust", Some("rust"), "lab"),
+            "the Rust engine chosen is as verified as its catalog says"
         );
         assert!(listed
             .iter()
@@ -993,7 +1075,9 @@ mod tests {
         // The environment moves every OS, and Settings says so.
         assert!(engines(&catalogs, &BTreeMap::new(), Switch::Rust)
             .iter()
-            .all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
+            .all(|e| e.engine == "rust"
+                && e.environment
+                && e.rust_session == shipped_rust_session(&e.os)));
     }
 
     /// With the switch off, the default, a choice kept in Settings moves
@@ -1015,7 +1099,7 @@ mod tests {
         assert!(
             refused.starts_with("Choosing a session engine is off")
                 && refused.contains("Settings → Session engines")
-                && refused.contains("Let me use the Rust session engine")
+                && refused.contains("Let me use the Python sidecar")
                 && !refused.contains("CORELENS_SESSION_ENGINE"),
             "{refused}"
         );

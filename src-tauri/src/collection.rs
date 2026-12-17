@@ -9,7 +9,7 @@
 use corelens_catalog::Catalog;
 use corelens_collect::run::{DeviceRun, RunEvent, RunOptions, RunSink, Target};
 use corelens_collect::session::StartSession;
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::sidecar::{Auth, SidecarLocation};
 use corelens_collect::tables::normalise_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -240,18 +240,17 @@ impl JumpServer {
     }
 }
 
-/// A run's jump server, checked and opened before anything starts: the
-/// switch that lets the Rust session engine be used (only it opens the
-/// tunnel), its address, its reach, and its own saved login, whose use is
-/// noted and whose secrets join those redacted from what is kept.
+/// A run's jump server, checked and opened before anything starts: its
+/// address, its reach, and its own saved login, whose use is noted and
+/// whose secrets join those redacted from what is kept. Only the Rust
+/// session engine opens the tunnel, and it is the default, so no setting
+/// has to allow it.
 fn open_jump_server(
     state: &AppState,
     project_id: &str,
     input: &JumpServerInput,
-    switch: corelens_collect::engine::Switch,
     secrets: &mut Vec<String>,
 ) -> CmdResult<JumpServer> {
-    crate::session_shadow::switch_allows(switch, "Reaching devices through a jump server")?;
     let host = input.host.trim();
     if host.is_empty()
         || host.len() > 255
@@ -636,7 +635,7 @@ fn bundled_python(dir: &std::path::Path, intel_mac: bool) -> CmdResult<Option<Pa
         return Ok(None);
     }
     if intel_mac {
-        return Err("The Corelens collector's Python is built for Apple Silicon Macs only, so it cannot run on this Intel Mac. Choose the Classic crawler under Discover → Advanced → Engine.".into());
+        return Err("The Python sidecar is built for Apple Silicon Macs only, so it cannot run on this Intel Mac. Put the OS back on the Rust session engine in Settings → Session engines, or choose the Classic crawler under Discover → Advanced → Engine.".into());
     }
     Ok(Some(python))
 }
@@ -684,6 +683,29 @@ pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
         }
     }
     Err("The collector sidecar is not installed. In development: `cd sidecar && python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`, or set CORELENS_SIDECAR_PYTHON.".into())
+}
+
+/// Where a run's sidecar is (`found`, as [`sidecar_location`] answered),
+/// held to what the run needs: a sidecar that is not there refuses the run
+/// only where one of its sessions would go through it, an OS on the
+/// sidecar (`engines`) or the two engines compared (`compared`). Otherwise
+/// the reason is kept for a session that would still ask for it.
+fn sidecar_for_run(
+    found: CmdResult<SidecarLocation>,
+    templates: impl FnOnce() -> CmdResult<PathBuf>,
+    engines: &corelens_collect::engine::Choice,
+    compared: bool,
+) -> CmdResult<corelens_collect::engine::SidecarAt> {
+    match found {
+        Ok(location) => Ok(location.into()),
+        Err(why) if engines.every() && !compared => {
+            Ok(corelens_collect::engine::SidecarAt::Missing {
+                templates_dir: templates()?,
+                why,
+            })
+        }
+        Err(why) => Err(why),
+    }
 }
 
 /// The catalogs, and none of them unless every one is sound: a catalog
@@ -2425,7 +2447,8 @@ struct RunPlan {
     /// How many devices at once the run asked for; `at_once_for` holds it
     /// to the engines' limit.
     at_once: Option<usize>,
-    location: SidecarLocation,
+    /// Where the sidecar is, or why a run that needs none goes without it.
+    location: corelens_collect::engine::SidecarAt,
     /// Which engine each OS's sessions go through.
     engines: corelens_collect::engine::Choice,
     /// The one engine the run asked for, for every device, if it did.
@@ -3422,16 +3445,16 @@ pub async fn start_collection(
         None => None,
     };
     let catalogs = load_catalogs(&app)?;
-    let location = sidecar_location(&app)?;
-    // Each OS's engine: its catalog's, or a choice made in Settings, or
-    // every OS on the Rust engine where the environment says so, or every
-    // OS on the one engine this run asked for.
+    // Each OS's engine: its catalog's (the Rust engine for every OS it
+    // drives), or a choice made in Settings, or every OS on the Rust
+    // engine where the environment says so, or every OS on the one engine
+    // this run asked for.
     // A choice made in Settings, the run's own engine, and a comparison,
     // only where the switch is on (the Settings switch or the start-up
     // variable), read now so a change in Settings applies to this
-    // collection; off, the default, the sidecar. Refused here, before a
-    // job or a run is opened; a preview is held to it too, since it
-    // logs in to identify each device.
+    // collection; off, the default, each catalog's own. Refused here,
+    // before a job or a run is opened; a preview is held to it too, since
+    // it logs in to identify each device.
     let engine_override = input.session_engine_override.map(RunSessionEngine::kind);
     let (switch, engines) = {
         let conn = state.db.lock().map_err(db_err)?;
@@ -3448,18 +3471,20 @@ pub async fn start_collection(
     if input.session_shadow && !input.plan_only {
         crate::session_shadow::switch_allows(switch, "Comparing the session engines")?;
     }
-    // The jump server: only the Rust session engine opens its tunnel, so
-    // it needs the switch; its login is its own saved one, redacted from
+    // The sidecar, needed only where a session of this run goes through
+    // it: a run with every OS on the Rust engine starts without it.
+    let location = sidecar_for_run(
+        sidecar_location(&app),
+        || templates_dir(&app),
+        &engines,
+        input.session_shadow && !input.plan_only,
+    )?;
+    // The jump server: only the Rust session engine opens its tunnel,
+    // whatever its devices' OS; its login is its own saved one, redacted from
     // what is kept as every other login is.
     let jump = match &input.jump_server {
         None => None,
-        Some(j) => Some(open_jump_server(
-            &state,
-            &project_id,
-            j,
-            switch,
-            &mut secrets,
-        )?),
+        Some(j) => Some(open_jump_server(&state, &project_id, j, &mut secrets)?),
     };
     let session_shadow =
         (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
@@ -4293,7 +4318,8 @@ mod tests {
                 python: PathBuf::from("/nonexistent/python"),
                 cwd: PathBuf::from("/nonexistent"),
                 templates_dir: PathBuf::from("/nonexistent"),
-            },
+            }
+            .into(),
             engines: Default::default(),
             engine_override: None,
             session_shadow: None,
@@ -4412,7 +4438,7 @@ mod tests {
                 ..Default::default()
             },
             at_once: None,
-            location,
+            location: location.into(),
             engines: corelens_collect::engine::Choice::sidecar(),
             engine_override: Some(corelens_collect::engine::Kind::Sidecar),
             session_shadow: Some(crate::session_shadow::run_key(&state)),
@@ -4623,7 +4649,7 @@ mod tests {
                 ..Default::default()
             },
             at_once,
-            location,
+            location: location.into(),
             engines: Default::default(),
             engine_override: None,
             session_shadow: None,
@@ -5853,13 +5879,13 @@ mod tests {
         );
     }
 
-    /// A run's jump server is refused unless the Rust session engine may
-    /// be used, and with a bad address or reach or no login; otherwise its
-    /// own saved login is opened, its port defaults to 22 and its secret
-    /// joins those redacted.
+    /// A run's jump server is refused with a bad address or reach or no
+    /// login; otherwise its own saved login is opened, its port defaults to
+    /// 22 and its secret joins those redacted. Only the Rust session engine
+    /// opens the tunnel, and it is the default, so no switch has to be
+    /// turned on in Settings first.
     #[test]
     fn a_jump_server_is_checked_before_a_run_starts() {
-        use corelens_collect::engine::Switch;
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         let given = |host: &str, reach: &str, id: &str| JumpServerInput {
             host: host.into(),
@@ -5868,20 +5894,6 @@ mod tests {
             reach: reach.into(),
         };
         let mut secrets = Vec::new();
-        let off = open_jump_server(
-            &state,
-            "p1",
-            &given("192.0.2.5", "", "cred-1"),
-            Switch::Off,
-            &mut secrets,
-        )
-        .err()
-        .unwrap();
-        assert!(
-            off.contains("jump server") && off.contains("Session engines"),
-            "{off}"
-        );
-        assert!(secrets.is_empty(), "nothing opened while refused");
         for (input, why) in [
             (given("", "", "cred-1"), "not an address"),
             (given("192.0.2.5;x", "", "cred-1"), "not an address"),
@@ -5891,16 +5903,16 @@ mod tests {
             ),
             (given("192.0.2.5", "", " "), "saved login"),
         ] {
-            let e = open_jump_server(&state, "p1", &input, Switch::Choose, &mut secrets)
+            let e = open_jump_server(&state, "p1", &input, &mut secrets)
                 .err()
                 .unwrap();
             assert!(e.contains(why), "{e}");
         }
+        assert!(secrets.is_empty(), "nothing opened while refused");
         let jump = open_jump_server(
             &state,
             "p1",
             &given(" 192.0.2.5 ", "198.51.100.0/24", "cred-1"),
-            Switch::Choose,
             &mut secrets,
         )
         .unwrap();
@@ -7305,9 +7317,59 @@ mod tests {
         assert_eq!(bundled_python(&dir, false), Ok(Some(python.clone())));
         let err = bundled_python(&dir, true).unwrap_err();
         assert!(
-            err.contains("Apple Silicon") && err.contains("Classic crawler"),
+            err.contains("Apple Silicon")
+                && err.contains("Rust session engine")
+                && err.contains("Classic crawler"),
             "{err}"
         );
+    }
+
+    /// The sidecar is needed by a run only where one of its sessions goes
+    /// through it: with every OS on the Rust engine and no comparison, a
+    /// sidecar that cannot be found (an Intel Mac's) does not stop the run,
+    /// and the reason is kept for a session that would ask for it; with an
+    /// OS on the sidecar, or the engines compared, the run is refused with
+    /// that reason before it starts.
+    #[test]
+    fn a_run_on_the_rust_engine_alone_needs_no_sidecar() {
+        use corelens_collect::engine::{Choice, SidecarAt};
+        let catalogs = corelens_catalog::load_dir(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog"),
+        )
+        .unwrap();
+        let why = || -> CmdResult<SidecarLocation> { Err("no Python here".into()) };
+        let templates = || Ok(PathBuf::from("/templates"));
+        let every = Choice::of(&catalogs, &std::collections::BTreeMap::new(), false);
+        match sidecar_for_run(why(), templates, &every, false) {
+            Ok(SidecarAt::Missing { templates_dir, why }) => {
+                assert_eq!(
+                    (templates_dir, why.as_str()),
+                    (PathBuf::from("/templates"), "no Python here")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            sidecar_for_run(why(), templates, &every, true).unwrap_err(),
+            "no Python here",
+            "a comparison logs in through the sidecar too"
+        );
+        let one_back: std::collections::BTreeMap<String, String> =
+            [("fortios".to_string(), "sidecar".to_string())].into();
+        let some = Choice::of(&catalogs, &one_back, false);
+        assert_eq!(
+            sidecar_for_run(why(), templates, &some, false).unwrap_err(),
+            "no Python here"
+        );
+        let found = SidecarLocation {
+            python: PathBuf::from("/py"),
+            cwd: PathBuf::from("/cwd"),
+            templates_dir: PathBuf::from("/templates"),
+        };
+        assert!(matches!(
+            sidecar_for_run(Ok(found), templates, &some, false),
+            Ok(SidecarAt::Found(l)) if l.python == std::path::Path::new("/py")
+        ));
     }
     /// What `collection_raw` lets through.
     #[test]
@@ -8379,7 +8441,22 @@ pub async fn collection_live(
         })
         .collect();
     let catalogs = load_catalogs(&app)?;
-    let location = sidecar_location(&app)?;
+    // Each device asked through its OS's session engine, as a collection
+    // would log in to it; the sidecar is needed only for an OS on it.
+    let engines = {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::session_shadow::switch(&conn)
+            .choice(&catalogs, &crate::session_shadow::chosen(&conn))
+    };
+    let location = corelens_collect::engine::EngineLocation::with_choice(
+        sidecar_for_run(
+            sidecar_location(&app),
+            || templates_dir(&app),
+            &engines,
+            false,
+        )?,
+        engines,
+    );
     let host_keys = crate::discovery::load_host_keys(&state)?;
     let options = RunOptions {
         engine: Some(rust_engine(&app)?),
@@ -8495,7 +8572,7 @@ async fn live_hops(
     input: &PathLiveInput,
     contexts: &std::collections::BTreeMap<String, (String, Vec<String>)>,
     catalogs: &[Catalog],
-    location: &SidecarLocation,
+    location: &corelens_collect::engine::EngineLocation,
     host_keys: &std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
     options: &RunOptions,
     offered: &LiveLogins<'_>,
@@ -8504,7 +8581,7 @@ async fn live_hops(
     let auths = offered.auths;
     // The login the last device took is tried first on the next.
     let mut preferred = 0usize;
-    let mut sidecar = Sidecar::spawn(location).await.map_err(|e| e.to_string())?;
+    let mut engine = location.start().await?;
     let mut hops: Vec<LiveHop> = Vec::new();
     for hop in &path.hops {
         if hops.iter().any(|h| h.device == hop.device) {
@@ -8554,7 +8631,7 @@ async fn live_hops(
             });
         let order = live_login_order(auths.len(), preferred, remembered_at);
         let mut run = corelens_collect::live::ask(
-            &mut sidecar,
+            &mut engine,
             catalog,
             &target,
             &auths[order[0]],
@@ -8570,7 +8647,7 @@ async fn live_hops(
                 break;
             }
             run = corelens_collect::live::ask(
-                &mut sidecar,
+                &mut engine,
                 catalog,
                 &target,
                 &auths[i],
@@ -8643,7 +8720,7 @@ async fn live_hops(
             break;
         }
     }
-    sidecar.quit().await;
+    corelens_collect::session::CollectorSession::quit(engine).await;
     Ok(hops)
 }
 

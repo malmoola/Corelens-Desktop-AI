@@ -1,0 +1,18 @@
+Hostname               : cxb
+System Description     : Virtual.10.16.1006
+System Contact         :
+System Location        :
+
+Vendor                 : HPE ANW
+Product Name           : ABC123 AOS-CX_OVA
+Chassis Serial Nbr     : OVA000002
+Base MAC Address       : 02cc00-000002
+AOS-CX Version         : Virtual.10.16.1006
+
+Time Zone              : UTC
+
+Up Time                : 20 minutes
+CPU Util (%)           : 12
+CPU Util (% avg 1 min) : 26
+CPU Util (% avg 5 min) : 18
+Memory Usage (%)       : 27

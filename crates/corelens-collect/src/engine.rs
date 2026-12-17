@@ -1,14 +1,15 @@
 //! Which session engine carries a session: the Python sidecar, or the Rust
 //! session engine (`rust_session`).
 //!
-//! **Each OS's engine is the one its catalog names, and every shipped
-//! catalog names the Rust engine.** A catalog's `session_engine: rust`
-//! puts its OS on the Rust engine whatever the switch below says; one that
-//! says nothing, or `sidecar`, leaves its OS on the sidecar. A person may
-//! choose the other engine per OS where the switch allows it, and that
-//! choice wins over the catalog. The switch is off unless a person turns
-//! on "Let me use the Rust session engine" in Settings → Session engines,
-//! or Corelens is started with the environment variable
+//! **The Rust engine is the default: each OS's engine is the one its
+//! catalog names, and every shipped catalog names the Rust engine.** A
+//! catalog's `session_engine: rust` says the Rust engine drives its OS and
+//! puts the OS on it whatever the switch below says; one that says
+//! nothing, or `sidecar`, is an OS the Rust engine does not drive yet,
+//! left on the sidecar. A person may choose the other engine per OS where
+//! the switch allows it, and that choice wins over the catalog. The switch
+//! is off unless a person turns on "Let me use the Python sidecar" in
+//! Settings → Session engines, or Corelens is started with the environment variable
 //! `CORELENS_SESSION_ENGINE` ([`Switch::effective`]): on, or `choose`,
 //! lets a person choose an OS's engine in Settings and compare the two
 //! engines on a run; `rust` does that too and puts every OS on the Rust
@@ -54,9 +55,9 @@ pub fn rust_chosen() -> bool {
 /// What the environment variable allows on this copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
-    /// Unset, or any other word: the sidecar for every OS whose catalog
-    /// does not say otherwise; no choice in Settings and no comparison
-    /// takes effect.
+    /// Unset, or any other word, with the Settings switch off: each OS on
+    /// its catalog's engine (the Rust engine for every OS it drives); no
+    /// choice in Settings and no comparison takes effect.
     Off,
     /// `choose`: an OS's engine as chosen in Settings, and a run may
     /// compare the two engines.
@@ -240,8 +241,7 @@ impl Engine {
             Kind::Sidecar if self.sidecar.is_none() => {
                 let s = self
                     .location
-                    .sidecar
-                    .start()
+                    .start_sidecar()
                     .await
                     .map_err(|why| SidecarError::Spawn(std::io::Error::other(why)))?;
                 self.sidecar = Some(Box::new(s));
@@ -554,11 +554,43 @@ impl CollectorSession for Pinned<'_> {
     async fn quit(self) {}
 }
 
-/// Where a run's engines come from: the sidecar's location, the Rust
-/// engine's templates, and which OS goes through which.
+/// Where the sidecar is, or why it could not be found. A run whose
+/// sessions all go through the Rust engine never needs it, so a sidecar
+/// that is not there (an Intel Mac has no bundled Python) refuses only a
+/// session that asks for it, with the reason it was not found.
+#[derive(Debug, Clone)]
+pub enum SidecarAt {
+    /// Found where it was looked for.
+    Found(SidecarLocation),
+    /// Not found, for the reason given; the Rust engine's templates are
+    /// still where they are.
+    Missing {
+        templates_dir: std::path::PathBuf,
+        why: String,
+    },
+}
+
+impl From<SidecarLocation> for SidecarAt {
+    fn from(location: SidecarLocation) -> SidecarAt {
+        SidecarAt::Found(location)
+    }
+}
+
+impl SidecarAt {
+    /// The templates both engines read.
+    pub fn templates_dir(&self) -> &std::path::Path {
+        match self {
+            SidecarAt::Found(l) => &l.templates_dir,
+            SidecarAt::Missing { templates_dir, .. } => templates_dir,
+        }
+    }
+}
+
+/// Where a run's engines come from: the sidecar's location (if it was
+/// found), the Rust engine's templates, and which OS goes through which.
 #[derive(Clone)]
 pub struct EngineLocation {
-    pub sidecar: SidecarLocation,
+    sidecar: SidecarAt,
     rust: RustStart,
     choice: Choice,
 }
@@ -571,7 +603,7 @@ impl EngineLocation {
     }
 
     /// Every OS on the Rust engine when `rust`, on the sidecar otherwise.
-    pub fn choosing(sidecar: SidecarLocation, rust: bool) -> EngineLocation {
+    pub fn choosing(sidecar: impl Into<SidecarAt>, rust: bool) -> EngineLocation {
         EngineLocation::with_choice(
             sidecar,
             if rust {
@@ -583,8 +615,9 @@ impl EngineLocation {
     }
 
     /// Each OS on the engine `choice` gives it.
-    pub fn with_choice(sidecar: SidecarLocation, choice: Choice) -> EngineLocation {
-        let rust = RustStart::new(sidecar.templates_dir.clone());
+    pub fn with_choice(sidecar: impl Into<SidecarAt>, choice: Choice) -> EngineLocation {
+        let sidecar = sidecar.into();
+        let rust = RustStart::new(sidecar.templates_dir().to_path_buf());
         EngineLocation {
             sidecar,
             rust,
@@ -601,6 +634,14 @@ impl EngineLocation {
     pub fn choice(&self) -> &Choice {
         &self.choice
     }
+
+    /// The sidecar's process, or why there is none.
+    async fn start_sidecar(&self) -> Result<Sidecar, String> {
+        match &self.sidecar {
+            SidecarAt::Found(location) => location.start().await,
+            SidecarAt::Missing { why, .. } => Err(why.clone()),
+        }
+    }
 }
 
 impl StartSession for EngineLocation {
@@ -608,8 +649,8 @@ impl StartSession for EngineLocation {
 
     /// The engines a run starts with: the sidecar, started at once so a
     /// wrong interpreter fails the run before its first device; or, with
-    /// every OS on the Rust engine, that alone and no process. The other is
-    /// started when a session first needs it.
+    /// every OS on the Rust engine, that alone, with no process and no
+    /// sidecar needed. The other is started when a session first needs it.
     async fn start(&self) -> Result<Engine, String> {
         let mut engine = Engine {
             location: self.clone(),
@@ -620,7 +661,7 @@ impl StartSession for EngineLocation {
         if self.choice.every() {
             engine.rust = Some(self.rust.start().await?);
         } else {
-            engine.sidecar = Some(Box::new(self.sidecar.start().await?));
+            engine.sidecar = Some(Box::new(self.start_sidecar().await?));
         }
         Ok(engine)
     }
@@ -895,6 +936,57 @@ mod tests {
         let some = EngineLocation::with_choice(sidecar, Choice::of(&mixed(), &chosen, false));
         assert!(!some.is_rust() && some.choice().any_rust());
         assert!(some.start().await.is_err(), "no such interpreter");
+    }
+
+    /// With no sidecar found, a run with every OS on the Rust engine still
+    /// starts; one that needs the sidecar, at its start or for its first
+    /// session on an OS left on it, is refused with the reason the sidecar
+    /// was not found.
+    #[tokio::test]
+    async fn a_run_needs_the_sidecar_only_where_a_session_uses_it() {
+        let why = "The Corelens collector's Python is built for Apple Silicon Macs only.";
+        let missing = || SidecarAt::Missing {
+            templates_dir: PathBuf::from("/nonexistent"),
+            why: why.into(),
+        };
+        let every = Choice::of(&catalogs(), &BTreeMap::new(), false);
+        assert!(every.every());
+        let mut engine = EngineLocation::with_choice(missing(), every)
+            .start()
+            .await
+            .expect("every OS on the Rust engine needs no sidecar");
+        assert!(!engine.has_sidecar() && engine.rust.is_some());
+        let opened = engine
+            .pinned(Kind::Sidecar)
+            .open(
+                "s1",
+                "192.0.2.1",
+                22,
+                "cisco_ios",
+                &Auth {
+                    username: "reader".into(),
+                    password: "not-a-real-password".into(),
+                    enable: None,
+                    private_key: None,
+                },
+                &Value::Null,
+                1000,
+                1000,
+                None,
+                "ssh",
+                &[],
+            )
+            .await;
+        assert!(
+            matches!(&opened, Err(SidecarError::Spawn(e)) if e.to_string() == why),
+            "{:?}",
+            opened.map(|r| r.status)
+        );
+        let one_back: BTreeMap<String, String> =
+            [("fortios".to_string(), "sidecar".to_string())].into();
+        let some =
+            EngineLocation::with_choice(missing(), Choice::of(&catalogs(), &one_back, false));
+        assert_eq!(some.start().await.err().as_deref(), Some(why));
     }
 
     /// The Rust engine starts with no process and no Python.

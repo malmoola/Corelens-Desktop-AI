@@ -328,6 +328,25 @@ pub fn without_second_echo(reply: &str, command: &str) -> String {
     }
 }
 
+/// A reply without the line a device drew again over a scrolled echo. A
+/// terminal narrower than the prompt and the command (an ASA keeps
+/// `terminal width 80` in its configuration) scrolls the command sideways
+/// as it is typed, and when the line end is sent the device draws the
+/// line's start again, cut at the edge with `$`. That line, the start of
+/// the command and a `$`, backspaces left out, goes.
+pub fn without_scrolled_echo(reply: &str, command: &str) -> String {
+    let (first, rest) = reply.split_once('\n').unwrap_or((reply, ""));
+    let drawn: String = first.chars().filter(|c| *c != '\u{8}').collect();
+    match drawn.trim_end().strip_suffix('$') {
+        Some(start)
+            if start.len() >= 10 && start.len() < command.len() && command.starts_with(start) =>
+        {
+            rest.to_string()
+        }
+        _ => reply.to_string(),
+    }
+}
+
 /// Whether `pattern` matches anywhere in `text`. A pattern that runs past
 /// its backtracking limit has not matched.
 pub fn found(pattern: &Regex, text: &str) -> bool {
@@ -505,6 +524,37 @@ mod tests {
         // is the end of a line of the reply.
         assert!(!at_marker(b"Gi1/0/1  spare --More--\n"));
         assert!(at_marker(b"one\n --More-- \x08\x08"));
+    }
+
+    /// Captured from a virtual ASA 9.24 in a lab, anonymised: a command
+    /// longer than the ASA's 80 columns is echoed scrolled sideways, and
+    /// when its line end is sent the ASA draws the line's start again,
+    /// cut at the edge with `$`. That redrawn line is no part of the reply.
+    #[test]
+    fn the_line_an_asa_draws_again_over_a_scrolled_echo_is_not_part_of_the_reply() {
+        let cmd =
+            "show running-config | include ^router |^route |^nat |^crypto map|^tunnel-group|^vrf";
+        let mut arrived =
+            b"show running-config | include ^router |^route |^nat |^crypto map|^tunnel-$".to_vec();
+        arrived.extend(b"\x08\x08\x08\x08\r\nnat (inside,outside) source static INSIDE-NET INSIDE-NET destination static REMOTE-NET REMOTE-NET no-proxy-arp route-lookup\r\nroute outside 0.0.0.0 0.0.0.0 192.0.2.254 1\r\n\rfwa# ");
+        let prompt = Regex::new(r"(?im)^[\w\./-]{1,63}#\s?$").unwrap();
+        let reply = without_scrolled_echo(&processed(&arrived, Some(&prompt)), cmd);
+        assert_eq!(
+            reply.lines().collect::<Vec<_>>(),
+            [
+                "nat (inside,outside) source static INSIDE-NET INSIDE-NET destination static REMOTE-NET REMOTE-NET no-proxy-arp route-lookup",
+                "route outside 0.0.0.0 0.0.0.0 192.0.2.254 1",
+            ]
+        );
+        // A first line that only starts like the command is the reply's own.
+        assert_eq!(
+            without_scrolled_echo("show$ is a word\nnext", cmd),
+            "show$ is a word\nnext"
+        );
+        assert_eq!(
+            without_scrolled_echo("route outside$", "show route"),
+            "route outside$"
+        );
     }
 
     #[test]

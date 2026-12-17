@@ -52,6 +52,10 @@ TERMINAL = ("vt100", 200, 200)
 # PROMPT_SETTLE.
 PROMPT_SETTLE = 1.5
 
+# The narrowest terminal a device may keep in its configuration: a
+# command echoed on a line this wide may be scrolled sideways.
+NARROW_TERMINAL = 80
+
 
 class _PatientTransport(_ParamikoTransport):
     """paramiko waits 15 s for the SSH banner, and a PA-220's
@@ -908,15 +912,33 @@ class Session:
         pass that recognises a device, which has turned nothing off."""
         return bool((self.spec.get("paging") or {}).get("answer_more")) or self.os == "generic"
 
+    def _echo_may_scroll(self, cmd: str) -> bool:
+        """Whether the echo of `cmd` may not come back whole. A terminal
+        narrower than the prompt and the command scrolls the line sideways
+        as it is typed: an ASA keeps `terminal width 80` in its
+        configuration, which a reading session does not change, and echoes
+        a longer command with its start replaced by `$` and the rest drawn
+        over with backspaces, so the command never appears whole and waiting
+        for it ran the session out of time. Such a command is sent without
+        waiting for its echo, and the echo's line is taken off the reply."""
+        prompt = max((len(p) for p in self._own_prompts), default=0)
+        return prompt + 1 + len(cmd) >= NARROW_TERMINAL - 2
+
     def _send(self, cmd: str, timeout: float, failed_when: Optional[list[str]] = None) -> tuple[str, bool]:
         """(reply, failed) for one command. Where replies page, each pager
         prompt is answered with a space as it arrives, its marker and the
         erasing that follows it are taken out, and the reply ends at the
         prompt; otherwise scrapli sends it."""
         self._patient_for(timeout)
+        scrolls = self._echo_may_scroll(cmd)
         if not self._answers_more():
-            r = self.conn.send_command(cmd, timeout_ops=timeout, failed_when_contains=failed_when) if failed_when is not None else self.conn.send_command(cmd, timeout_ops=timeout)
-            return r.result, bool(r.failed)
+            extra: dict[str, Any] = {"failed_when_contains": failed_when} if failed_when is not None else {}
+            r = self.conn.send_command(cmd, timeout_ops=timeout, eager_input=scrolls, **extra)
+            result = r.result
+            if scrolls:
+                # Not waited for, so the echo is the reply's first line.
+                result = result.split("\n", 1)[1] if "\n" in result else ""
+            return result, bool(r.failed)
         ch = self.conn.channel
         prompt = re.compile(self.conn.comms_prompt_pattern, re.M | re.I)
         # Whether anything has arrived, where the transport can say: a read
@@ -929,7 +951,8 @@ class Session:
         buf = ""
         with ch._channel_lock():
             ch.write(cmd)
-            ch._read_until_input(cmd.encode())
+            if not scrolls:
+                ch._read_until_input(cmd.encode())
             ch.send_return()
             while True:
                 now = time.monotonic()
@@ -962,8 +985,9 @@ class Session:
                     settled_at = time.monotonic() + PROMPT_SETTLE
         text = _ANSI.sub("", _WIPE.sub(_unwipe, buf)).replace("\r\n", "\n").replace("\r", "")
         lines = text.split("\n")
-        # The echo's line end comes first; the prompt is last.
-        if lines and not lines[0].strip():
+        # The echo's line end comes first (the whole echo, where it was not
+        # waited for); the prompt is last.
+        if lines and (scrolls or not lines[0].strip()):
             lines = lines[1:]
         if lines and prompt.search(lines[-1]):
             # The prompt the reply ended on is the session's own from here.

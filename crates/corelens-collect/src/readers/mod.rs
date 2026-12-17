@@ -5,6 +5,7 @@
 
 pub mod aaa;
 pub mod acl;
+pub mod aoscx;
 pub mod asa;
 pub mod cisco;
 pub mod cumulus;
@@ -15,6 +16,7 @@ pub mod fortiswitch;
 pub mod frr;
 pub mod hosts;
 pub mod ios_crypto;
+pub mod iosxr;
 pub mod junos;
 pub mod nvue;
 pub mod onyx;
@@ -54,10 +56,17 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "ios_lacp_internal" => Ok(cisco::ios_lacp_internal(raw)),
         "ios_lacp_sys_id" => Ok(cisco::ios_lacp_sys_id(raw)),
         "asa_access_list" => Ok(asa::access_list(raw)),
+        "aoscx_lldp_detail" => Ok(aoscx::lldp_detail(raw)),
+        "iosxr_lldp_detail" => Ok(iosxr::lldp_detail(raw)),
+        "iosxr_bundle" => Ok(iosxr::bundle(raw)),
+        "aoscx_interface_brief" => Ok(aoscx::interface_brief(raw)),
+        "aoscx_spanning_tree" => Ok(aoscx::spanning_tree(raw)),
+        "aoscx_lacp_interfaces" => Ok(aoscx::lacp_interfaces(raw)),
         "asa_access_group" => Ok(asa::access_group(raw)),
         "asa_nameif" => Ok(asa::nameif(raw)),
         "asa_failover" => Ok(asa::failover(raw)),
         "asa_nat_detail" => Ok(asa::nat_detail(raw)),
+        "asa_version" => Ok(asa::version(raw)),
         "iosxe_wireless_clients" => Ok(cisco::iosxe_wireless_clients(raw)),
         "linux_ip_addr" => Ok(hosts::ip_addr(raw)),
         "linux_lldp" => Ok(hosts::lldp(raw)),
@@ -204,6 +213,7 @@ pub fn exists(name: &str) -> bool {
             | "asa_nameif"
             | "asa_failover"
             | "asa_nat_detail"
+            | "asa_version"
             | "iosxe_wireless_clients"
             | "linux_ip_addr"
             | "linux_lldp"
@@ -242,6 +252,12 @@ pub fn exists(name: &str) -> bool {
             | "ios_lacp_neighbor"
             | "ios_lacp_internal"
             | "ios_lacp_sys_id"
+            | "aoscx_lldp_detail"
+            | "iosxr_lldp_detail"
+            | "iosxr_bundle"
+            | "aoscx_interface_brief"
+            | "aoscx_spanning_tree"
+            | "aoscx_lacp_interfaces"
             | "asa_asp_routing"
             | "fortios_kernel_routes"
             | "fortios_interface_vrfs"

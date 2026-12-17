@@ -323,9 +323,10 @@ impl Shared {
             ["show", "interfaces", "description"] => interfaces_description(&self.running),
             ["show", "ipv4", "interface", "brief"] => ipv4_interface_brief(&self.running),
             // The fake has no neighbours: XR prints nothing for them.
-            ["show", "lldp", "neighbors", "detail"] | ["show", "cdp", "neighbors", "detail"] => {
-                String::new()
-            }
+            // Nor bundles: the fake answers `show bundle` with nothing.
+            ["show", "lldp", "neighbors", "detail"]
+            | ["show", "cdp", "neighbors", "detail"]
+            | ["show", "bundle"] => String::new(),
             ["show", "configuration", "commit", "list", rest @ ..] => match rest {
                 [] | ["detail"] => self.xr.list(None),
                 [n] | [n, "detail"] => match n.parse() {

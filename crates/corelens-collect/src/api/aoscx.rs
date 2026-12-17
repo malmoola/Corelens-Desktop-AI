@@ -68,12 +68,14 @@ pub async fn get(client: &ApiClient, version: &str, path: &str) -> Result<ApiOut
     if status == 401 || status == 403 {
         return Err(ApiError::Auth(format!("HTTP {status}")));
     }
-    if status == 404 {
+    // A resource the switch does not have (`vsf` on one that is no VSF
+    // member) is HTTP 400 `resource or attribute: vsf not found` on 10.16.
+    if status == 404 || (status == 400 && text.contains("not found")) {
         return Ok(ApiOutcome {
             status: "unsupported".into(),
             raw: text,
             duration_ms: ms,
-            error: Some("HTTP 404".into()),
+            error: Some(format!("HTTP {status}")),
             ..Default::default()
         });
     }

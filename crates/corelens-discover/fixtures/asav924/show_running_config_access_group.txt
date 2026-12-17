@@ -1,0 +1,3 @@
+access-group outside_in in interface outside
+access-group inside_in in interface inside
+access-group mgmt_out out interface management

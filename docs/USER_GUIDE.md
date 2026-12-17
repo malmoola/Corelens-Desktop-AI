@@ -1732,7 +1732,8 @@ devices are asked and, apart, the ones a UniFi switch is asked instead.
 Under the collector it lists each
 seed's logins in the order the collector offers them, says that a range is
 collected after the seeds named singly, mentions the limit of 8 at once only
-while a kind of device goes through the Python collector, and says that the commands
+while a kind of device goes through the Python sidecar (on the Rust session
+engine, the default, up to 32), and says that the commands
 are each device's catalog's, known only once the device is recognised; its
 **Preview the plan** logs in to each seed, recognises it and asks what it can do,
 sends nothing else, and keeps the plan as a run under Advanced. **Profile** saves the whole form
@@ -2541,20 +2542,30 @@ Settings are kept in two places, by whose they are.
   assistants asked in it, its configuration changes, and clearing its chat).
   Another project never sees them.
 
-### Session engines: the Rust session engine, off unless you turn it on
+### Session engines: the Rust session engine by default
 
 **Settings → Session engines** (the application's Settings, on the start
-screen) decides what carries a collection's sessions to each device. Each
-kind of device has a default engine, marked **(default)** in the list: the
-Rust session engine for every kind of device, the first identification of
-each device included. The default carries its sessions unless you choose
-otherwise.
+screen) decides what carries a collection's sessions to each device. The
+**Rust session engine** is the default for every kind of device it drives,
+which is every kind of device Corelens knows, the first identification of
+each device included. The **Python sidecar** stays installed: a kind of
+device the Rust engine does not drive yet uses it by itself, and its line in
+the list says so, and you may put any kind of device on it. Each kind of
+device's default is marked **(default)** in the list and carries its
+sessions unless you choose otherwise.
 
-- At the top is **Let me use the Rust session engine**, off by default.
-  Off, every kind of device uses its default engine, the engine per kind
-  of device cannot be changed, and the Collect form does not offer a
+A collection with every kind of device on the Rust engine does not need
+the Python sidecar at all, so it runs on a computer that cannot run it (an
+Intel Mac). Only a run that puts a kind of device on the sidecar, or
+compares the two engines, needs it there.
+
+- At the top is **Let me use the Python sidecar**, off by default. Off,
+  every kind of device uses its default engine, the engine per kind of
+  device cannot be changed, and the Collect form does not offer a
   comparison. It is a setting of this computer, turned on only by your
-  click: no assistant, import or project can turn it on.
+  click: no assistant, import or project can turn it on. If you turned on
+  the switch of an earlier version to try the Rust engine, it stays on,
+  and every kind of device you put on the Python sidecar then stays there.
 - On, choose the engine for each kind of device in the list below it, and
   the Collect form offers **Compare the two session engines on this run**.
   Ticked for one run, every device gets two logins, one after the other:
@@ -2565,16 +2576,20 @@ otherwise.
   at the next collection. Your choices per kind of device are kept for when
   you turn it on again.
 - Several kinds of device can be changed at once: tick them in the list (or
-  tick none for every one), then press **To the Rust session engine** or
-  **Back to each catalog’s default**. Moving them to the Rust engine asks
+  tick none for every one), then press **To the Python sidecar** or
+  **Back to the default engine**. Moving them to the Python sidecar asks
   first. The change is made
   whole or, if refused, not at all.
 - On, **Discover → Advanced** also offers **Session engine for this run**:
-  as in Settings, the Rust session engine for every device, or the Python
-  collector for every device. It applies to that run alone (Discover with
-  the Corelens collector, and the Collect form under it) and is never kept;
-  with the Rust engine, the first identification of each device goes
-  through it too.
+  as in Settings (the Rust session engine by default), the Rust session
+  engine for every device, or the Python sidecar for every device. It
+  applies to that run alone (Discover with the Corelens collector, and the
+  Collect form under it) and is never kept; with the Rust engine, the first
+  identification of each device goes through it too.
+- **At once** takes up to 32 devices together with every kind of device on
+  the Rust session engine, the default, and at most 8 while any kind of
+  device goes through the Python sidecar, or while the two engines are
+  compared. The form says so when it asks for more than 8.
 - With the Corelens collector chosen, the Discover form offers **Offer the
   older SSH algorithms at once to these devices**, whichever engine carries
   a session; the switch does not have to be on. Both engines treat the
@@ -2797,8 +2812,15 @@ keychain. Test connection and Refresh models send the key to the
 provider's address and nothing of your project; they are not asked about
 first.
 
-**Limits.** One answer may use at most 40 tools; past that the model is
-told to answer with what it has. A tool's output longer than 12,000
+**Limits.** One answer may use at most 150 tools; past that the model is
+told to answer with what it has and list what it did not check. Until then
+it works the job through without waiting for you to say "continue": a
+reply cut at the length limit, or one that says what it will do next
+without doing it, is sent on by Corelens a few times at most. An answer
+to a diagnosis has a Summary, a section per device or issue (Checked,
+Found, Do) and one Could not check list at the end. The export button in
+the chat's header saves the conversation as Markdown, and the one beside
+an answer saves that answer; secrets are removed as in every export. A tool's output longer than 12,000
 characters is cut before it is sent, its beginning and end kept and the cut
 said. A request a provider turns away as busy or too frequent is tried
 twice more by itself before the error is shown.

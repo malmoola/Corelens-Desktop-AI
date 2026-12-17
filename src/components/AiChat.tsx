@@ -6,6 +6,7 @@ import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { clampButton, clampSize, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
 import { copyable, oneLine, type TerminalAttachment } from '../lib/copilot';
+import { saveExport, slug } from '../lib/exports';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type CiteResolved, type LibraryStatusDto } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
@@ -156,6 +157,7 @@ export function AiChat() {
   const setOpen = useStore((s) => s.setAiChatOpen);
   const context = useStore((s) => s.aiChatContext);
   const projectId = useStore((s) => s.meta?.id ?? null);
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
   const changes = useStore((s) => s.aiChanges);
   const openApproval = useStore((s) => s.openApproval);
   const [items, setItems] = useState<ChatItem[]>([]);
@@ -180,7 +182,7 @@ export function AiChat() {
   const load = useCallback(async () => {
     try {
       const h = await ipc.aiChatHistory();
-      setItems(itemsFromHistory(h.rows));
+      setItems(itemsFromHistory(h.rows, t('aiChat.carriedOn')));
       setSession(h.session);
       setRunning(h.running);
       setSettings(await ipc.aiSettings());
@@ -396,6 +398,18 @@ export function AiChat() {
     }
   };
 
+  // The conversation, or one answer, as Markdown through the save dialog.
+  // Rust builds it from what is kept and masks secrets in it.
+  const exportMarkdown = async (answer: string | null) => {
+    setProblem(null);
+    try {
+      const md = await ipc.aiChatExport(answer);
+      await saveExport(`${slug(projectName)}-${answer === null ? 'ai-conversation' : 'ai-answer'}.md`, md, 'text/markdown');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const stopTurn = async () => {
     try {
       await ipc.aiChatStop();
@@ -445,6 +459,7 @@ export function AiChat() {
         </span>
         <span className="cv-ai-chat-tools">
           <IconButton icon="plus" label={t('aiChat.newConversation')} disabled={running || items.length === 0} onClick={() => setConfirmNew(true)} region="ai-chat-new" />
+          <IconButton icon="export" label={t('aiChat.exportConversation')} disabled={running || items.length === 0} onClick={() => void exportMarkdown(null)} region="ai-chat-export" />
           <IconButton icon="attach" label={t('aiChat.attach')} disabled={attaching || !isDesktop} onClick={() => void attach()} region="ai-chat-attach" />
           <IconButton icon="page" label={t('runbooks.toggle')} pressed={showRunbooks} onClick={toggleRunbooks} region="ai-chat-runbooks" />
           <IconButton icon="maximise" label={t('aiChat.maximise')} pressed={maximised} onClick={toggleMaximised} region="ai-chat-maximise" />
@@ -477,7 +492,7 @@ export function AiChat() {
         {off && <p className="cv-help" data-hint="ai-chat-off">{t('aiChat.off')}</p>}
         {!off && items.length === 0 && <p className="cv-help">{t('aiChat.empty')}</p>}
         {items.map((item, i) => (
-          <Item key={i} item={item} projectId={projectId} changes={changes} onOpenApproval={openApproval} />
+          <Item key={i} item={item} projectId={projectId} changes={changes} onOpenApproval={openApproval} onExport={running && i === items.length - 1 ? undefined : (answer) => void exportMarkdown(answer)} />
         ))}
         {running && <p className="cv-help cv-ai-chat-running" data-hint="ai-chat-running">{t('aiChat.thinking')}</p>}
       </div>
@@ -618,7 +633,7 @@ type Opened = { handle: string; resolved: CiteResolved | null; error: string | n
 
 /** What the model wrote, its evidence handles as chips that say where each
  *  fact came from when opened. */
-function Answer({ text, projectId }: { text: string; projectId: string }) {
+function Answer({ text, projectId, onExport }: { text: string; projectId: string; onExport?: (text: string) => void }) {
   const [opened, setOpened] = useState<Opened | null>(null);
   const open = async (handle: string) => {
     if (opened?.handle === handle) {
@@ -636,6 +651,11 @@ function Answer({ text, projectId }: { text: string; projectId: string }) {
   const raw = opened?.resolved?.state === 'found' ? opened.resolved.raw : null;
   return (
     <div className="cv-ai-msg is-assistant" data-kind="assistant">
+      {onExport && text.trim() && (
+        <span className="cv-ai-msg-tools">
+          <IconButton icon="export" label={t('aiChat.exportAnswer')} onClick={() => onExport(text)} region="ai-chat-export-answer" />
+        </span>
+      )}
       {splitHandles(text).map((part, i) =>
         'handle' in part ? (
           <button
@@ -794,9 +814,9 @@ function ShowDiagnosis({ result }: { result: string }) {
   );
 }
 
-function Item({ item, projectId, changes, onOpenApproval }: { item: ChatItem; projectId: string; changes: ReturnType<typeof useStore.getState>['aiChanges']; onOpenApproval: (id: string | null) => void }) {
+function Item({ item, projectId, changes, onOpenApproval, onExport }: { item: ChatItem; projectId: string; changes: ReturnType<typeof useStore.getState>['aiChanges']; onOpenApproval: (id: string | null) => void; onExport?: (text: string) => void }) {
   if (item.kind === 'user') return <div className="cv-ai-msg is-user" data-kind="user">{item.text}</div>;
-  if (item.kind === 'assistant') return <Answer text={item.text} projectId={projectId} />;
+  if (item.kind === 'assistant') return <Answer text={item.text} projectId={projectId} onExport={onExport} />;
   if (item.kind === 'notice') return <div className={`cv-ai-msg is-notice is-${item.tone}`} data-kind="notice">{item.text}</div>;
   if (item.kind === 'grounding') return <Grounding item={item} />;
   if (item.kind === 'suggestions') return <Suggestions item={item} />;

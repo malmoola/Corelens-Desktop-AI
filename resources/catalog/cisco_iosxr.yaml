@@ -54,8 +54,10 @@ role_defaults:
     - lldp
     - cdp
 caps_probe:
+  # Quoted: IOS XR reads one word after `include` and a bare `|` as the
+  # next pipe (a virtual XRv 9000 on 7.2.2 refused the unquoted form).
   - id: show_run_include_router_route_policy_vrf_interface_tunnel_mp
-    cmd: show run | include ^router |^route-policy|^vrf |^interface tunnel|^mpls|^l2vpn|^evpn
+    cmd: show run | include "^router |^route-policy|^vrf |^interface tunnel|^mpls|^l2vpn|^evpn"
     flags:
       routing: "^router "
       ospf: ^router ospf
@@ -99,8 +101,8 @@ commands:
       - device
     weight: light
     timeout: 30
-    verified: docs
-    evidence: Corelens cisco reader; IOS-XR command reference `show running-config`
+    verified: lab
+    evidence: Corelens cisco reader, met on a virtual XRv 9000 on IOS XR 7.2.2 (crates/corelens-discover/fixtures/iosxrv9k722)
     corelens_reader: true
   - id: show_platform
     cmd: show platform
@@ -149,13 +151,13 @@ commands:
   - id: show_lldp_neighbors_detail
     cmd: show lldp neighbors detail
     gate: always
-    parser: textfsm:cisco_xr_show_lldp_neighbors_detail
+    parser: reader:iosxr_lldp_detail
     feeds:
       - neighbor
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (1 captures)
+    evidence: Corelens iosxr reader, met on a virtual XRv 9000 on IOS XR 7.2.2 (crates/corelens-discover/fixtures/iosxrv9k722)
   - id: show_cdp_neighbors_detail
     cmd: show cdp neighbors detail
     gate: always
@@ -169,14 +171,13 @@ commands:
   - id: show_bundle
     cmd: show bundle
     gate: always
-    parser: none
+    parser: reader:iosxr_bundle
     feeds:
-      - interface
       - lag
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: lab
+    evidence: Corelens iosxr reader, met on a virtual XRv 9000 on IOS XR 7.2.2 (crates/corelens-discover/fixtures/iosxrv9k722)
   - id: show_lacp
     cmd: show lacp
     gate: always
