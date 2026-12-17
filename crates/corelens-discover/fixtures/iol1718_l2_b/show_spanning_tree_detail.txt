@@ -1,0 +1,170 @@
+ VLAN0001 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 1, address aabb.cc00.6000
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 32769, address 02aa.0300.1b08
+  Root port is 65 (Port-channel2), cost of root path is 112
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 00:42:51 ago
+          from Port-channel2
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2 (Ethernet0/1) of VLAN0001 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.2.
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address aabb.cc00.6000
+   Designated port id is 128.2, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 3
+   Link type is point-to-point by default
+   BPDU: sent 1574, received 0
+
+ Port 3 (Ethernet0/2) of VLAN0001 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.3.
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address aabb.cc00.6000
+   Designated port id is 128.3, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 3
+   Link type is point-to-point by default
+   BPDU: sent 1574, received 0
+
+ Port 6 (Ethernet1/1) of VLAN0001 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.6.
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address aabb.cc00.6000
+   Designated port id is 128.6, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1517, received 0
+
+ Port 7 (Ethernet1/2) of VLAN0001 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.7.
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address aabb.cc00.6000
+   Designated port id is 128.7, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 3
+   Link type is point-to-point by default
+   BPDU: sent 1574, received 0
+
+ Port 8 (Ethernet1/3) of VLAN0001 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.8.
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address aabb.cc00.6000
+   Designated port id is 128.8, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 3
+   Link type is point-to-point by default
+   BPDU: sent 1574, received 0
+
+ Port 65 (Port-channel2) of VLAN0001 is root forwarding
+   Port path cost 56, Port priority 128, Port Identifier 128.65.
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address aabb.cc00.5000
+   Designated port id is 128.66, designated path cost 56
+   Timers: message age 15, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 8, received 3034
+
+
+ VLAN0010 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 10, address aabb.cc00.6000
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 32778, address 02aa.0300.1b08
+  Root port is 65 (Port-channel2), cost of root path is 112
+  Topology change flag not set, detected flag not set
+  Number of topology changes 3 last change occurred 00:42:50 ago
+          from Port-channel2
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 6 (Ethernet1/1) of VLAN0010 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.6.
+   Designated root has priority 32778, address 02aa.0300.1b08
+   Designated bridge has priority 32778, address aabb.cc00.6000
+   Designated port id is 128.6, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1517, received 0
+
+ Port 65 (Port-channel2) of VLAN0010 is root forwarding
+   Port path cost 56, Port priority 128, Port Identifier 128.65.
+   Designated root has priority 32778, address 02aa.0300.1b08
+   Designated bridge has priority 32778, address aabb.cc00.5000
+   Designated port id is 128.66, designated path cost 56
+   Timers: message age 15, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 8, received 1519
+
+
+ VLAN0020 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 20, address aabb.cc00.6000
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 32788, address 02aa.0300.1b08
+  Root port is 65 (Port-channel2), cost of root path is 112
+  Topology change flag not set, detected flag not set
+  Number of topology changes 3 last change occurred 00:42:50 ago
+          from Port-channel2
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 6 (Ethernet1/1) of VLAN0020 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.6.
+   Designated root has priority 32788, address 02aa.0300.1b08
+   Designated bridge has priority 32788, address aabb.cc00.6000
+   Designated port id is 128.6, designated path cost 112
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1516, received 0
+
+ Port 65 (Port-channel2) of VLAN0020 is root forwarding
+   Port path cost 56, Port priority 128, Port Identifier 128.65.
+   Designated root has priority 32788, address 02aa.0300.1b08
+   Designated bridge has priority 32788, address aabb.cc00.5000
+   Designated port id is 128.66, designated path cost 56
+   Timers: message age 15, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 8, received 1517
+
+
+ VLAN0099 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 99, address aabb.cc00.6000
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 32867, address aabb.cc00.5000
+  Root port is 65 (Port-channel2), cost of root path is 56
+  Topology change flag not set, detected flag not set
+  Number of topology changes 3 last change occurred 00:42:21 ago
+          from Port-channel2
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 6 (Ethernet1/1) of VLAN0099 is designated forwarding
+   Port path cost 100, Port priority 128, Port Identifier 128.6.
+   Designated root has priority 32867, address aabb.cc00.5000
+   Designated bridge has priority 32867, address aabb.cc00.6000
+   Designated port id is 128.6, designated path cost 56
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 1516, received 0
+
+ Port 65 (Port-channel2) of VLAN0099 is root forwarding
+   Port path cost 56, Port priority 128, Port Identifier 128.65.
+   Designated root has priority 32867, address aabb.cc00.5000
+   Designated bridge has priority 32867, address aabb.cc00.5000
+   Designated port id is 128.66, designated path cost 0
+   Timers: message age 15, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 7, received 1517

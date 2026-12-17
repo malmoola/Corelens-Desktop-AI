@@ -1,0 +1,101 @@
+-------------------------
+Device ID: nxa.example.net(9N0000AAA01)
+Entry address(es):
+  IP address: 192.0.2.21
+Platform: N9K-C9300v,  Capabilities: Router Switch CVTA phone port
+Interface: Ethernet0/0,  Port ID (outgoing port): mgmt0
+Holdtime : 176 sec
+
+Version :
+Cisco Nexus Operating System (NX-OS) Software, Version 10.4(8)
+
+advertisement version: 2
+Peer Source MAC: 02aa.0300.1b01
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.21
+
+-------------------------
+Device ID: swa.example.net
+Entry address(es):
+  IP address: 192.0.2.31
+Platform: Linux Unix,  Capabilities: Router Switch IGMP
+Interface: Ethernet0/0,  Port ID (outgoing port): Ethernet0/0
+Holdtime : 134 sec
+
+Version :
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX_L2-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+advertisement version: 2
+Peer Source MAC: aabb.cc00.5000
+VTP Management Domain: ''
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.31
+
+-------------------------
+Device ID: swa.example.net
+Entry address(es):
+  IP address: 10.10.10.10
+Platform: Linux Unix,  Capabilities: Router Switch IGMP
+Interface: Ethernet1/0,  Port ID (outgoing port): Ethernet1/0
+Holdtime : 156 sec
+
+Version :
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX_L2-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+advertisement version: 2
+Peer Source MAC: aabb.cc00.5001
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es):
+  IP address: 10.10.10.10
+
+-------------------------
+Device ID: swa.example.net
+Entry address(es):
+  IP address: 10.10.10.10
+Platform: Linux Unix,  Capabilities: Router Switch IGMP
+Interface: Ethernet0/3,  Port ID (outgoing port): Ethernet0/3
+Holdtime : 136 sec
+
+Version :
+Cisco IOS Software [IOSXE], Linux Software (X86_64BI_LINUX_L2-ADVENTERPRISEK9-M), Version 17.18.2, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2025 by Cisco Systems, Inc.
+Compiled Fri 19-Dec-25 03:28 by mcpre
+
+advertisement version: 2
+Peer Source MAC: aabb.cc00.5030
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es):
+  IP address: 10.10.10.10
+
+-------------------------
+Device ID: nxb.example.net(9N0000AAA02)
+Entry address(es):
+  IP address: 192.0.2.22
+Platform: N9K-C9300v,  Capabilities: Router Switch CVTA phone port
+Interface: Ethernet0/0,  Port ID (outgoing port): mgmt0
+Holdtime : 175 sec
+
+Version :
+Cisco Nexus Operating System (NX-OS) Software, Version 10.4(8)
+
+advertisement version: 2
+Peer Source MAC: 02aa.0400.1b01
+Duplex: full
+Management address(es):
+  IP address: 192.0.2.22
+
+
+Total cdp entries displayed : 5

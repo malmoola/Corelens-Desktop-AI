@@ -1,0 +1,140 @@
+ VLAN0001 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 1, address 02aa.0400.1b08
+  Configured hello time 2, max age 20, forward delay 15
+  Current root has priority 32769, address 02aa.0300.1b08
+  Root port is 4195 (port-channel100), cost of root path is 3
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 0:42:48 ago
+          from port-channel100
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0
+
+ Port 4105 (port-channel10, vPC) of VLAN0001 is designated forwarding
+   Port path cost 1, Port priority 128, Port Identifier 128.4105
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address 02aa.0300.1b08
+   Designated port id is 128.4105, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 0
+   Link type is point-to-point by default
+   BPDU: sent 0, received 0
+
+ Port 4195 (port-channel100, vPC Peer-link) of VLAN0001 is root forwarding
+   Port path cost 3, Port priority 128, Port Identifier 128.4195
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address 02aa.0300.1b08
+   Designated port id is 128.4195, designated path cost 0
+   Timers: message age -38, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port type is network
+   Link type is point-to-point by default
+   BPDU: sent 1308, received 1308
+
+ Port 4 (Ethernet1/4) of VLAN0001 is designated forwarding
+   Port path cost 4, Port priority 128, Port Identifier 128.4
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address 02aa.0400.1b08
+   Designated port id is 128.4, designated path cost 3
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1349, received 0
+
+ Port 5 (Ethernet1/5) of VLAN0001 is designated forwarding
+   Port path cost 4, Port priority 128, Port Identifier 128.5
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address 02aa.0400.1b08
+   Designated port id is 128.5, designated path cost 3
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1348, received 0
+
+ Port 6 (Ethernet1/6) of VLAN0001 is designated forwarding
+   Port path cost 4, Port priority 128, Port Identifier 128.6
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address 02aa.0400.1b08
+   Designated port id is 128.6, designated path cost 3
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1348, received 0
+
+ Port 7 (Ethernet1/7) of VLAN0001 is designated forwarding
+   Port path cost 4, Port priority 128, Port Identifier 128.7
+   Designated root has priority 32769, address 02aa.0300.1b08
+   Designated bridge has priority 32769, address 02aa.0400.1b08
+   Designated port id is 128.7, designated path cost 3
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 2
+   Link type is point-to-point by default
+   BPDU: sent 1348, received 0
+
+
+ VLAN0010 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 10, address 02aa.0400.1b08
+  Configured hello time 2, max age 20, forward delay 15
+  Current root has priority 32778, address 02aa.0300.1b08
+  Root port is 4195 (port-channel100), cost of root path is 3
+  Topology change flag not set, detected flag not set
+  Number of topology changes 2 last change occurred 0:42:48 ago
+          from port-channel100
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0
+
+ Port 4105 (port-channel10, vPC) of VLAN0010 is designated forwarding
+   Port path cost 1, Port priority 128, Port Identifier 128.4105
+   Designated root has priority 32778, address 02aa.0300.1b08
+   Designated bridge has priority 32778, address 02aa.0300.1b08
+   Designated port id is 128.4105, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 0
+   Link type is point-to-point by default
+   BPDU: sent 0, received 0
+
+ Port 4195 (port-channel100, vPC Peer-link) of VLAN0010 is root forwarding
+   Port path cost 3, Port priority 128, Port Identifier 128.4195
+   Designated root has priority 32778, address 02aa.0300.1b08
+   Designated bridge has priority 32778, address 02aa.0300.1b08
+   Designated port id is 128.4195, designated path cost 0
+   Timers: message age -38, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port type is network
+   Link type is point-to-point by default
+   BPDU: sent 1308, received 1308
+
+
+ VLAN0020 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 20, address 02aa.0400.1b08
+  Configured hello time 2, max age 20, forward delay 15
+  Current root has priority 32788, address 02aa.0300.1b08
+  Root port is 4195 (port-channel100), cost of root path is 3
+  Topology change flag not set, detected flag not set
+  Number of topology changes 2 last change occurred 0:42:48 ago
+          from port-channel100
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15
+  Timers: hello 0, topology change 0, notification 0
+
+ Port 4105 (port-channel10, vPC) of VLAN0020 is designated forwarding
+   Port path cost 1, Port priority 128, Port Identifier 128.4105
+   Designated root has priority 32788, address 02aa.0300.1b08
+   Designated bridge has priority 32788, address 02aa.0300.1b08
+   Designated port id is 128.4105, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 0
+   Link type is point-to-point by default
+   BPDU: sent 0, received 0
+
+ Port 4195 (port-channel100, vPC Peer-link) of VLAN0020 is root forwarding
+   Port path cost 3, Port priority 128, Port Identifier 128.4195
+   Designated root has priority 32788, address 02aa.0300.1b08
+   Designated bridge has priority 32788, address 02aa.0300.1b08
+   Designated port id is 128.4195, designated path cost 0
+   Timers: message age -38, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port type is network
+   Link type is point-to-point by default
+   BPDU: sent 1308, received 1308

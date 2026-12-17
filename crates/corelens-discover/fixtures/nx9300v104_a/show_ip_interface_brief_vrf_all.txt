@@ -1,0 +1,1 @@
+{"TABLE_intf": {"ROW_intf": [{"vrf-name-out": "default", "intf-name": "Vlan10", "proto-state": "up", "link-state": "up", "admin-state": "up", "iod": "73", "prefix": "10.10.10.21", "ip-disabled": "FALSE"}, {"vrf-name-out": "management", "intf-name": "mgmt0", "proto-state": "up", "link-state": "up", "admin-state": "up", "iod": "2", "prefix": "192.0.2.21", "ip-disabled": "FALSE"}]}}

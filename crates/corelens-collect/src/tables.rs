@@ -1313,7 +1313,13 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("serial", &["serial", "serial_number", "sn"]),
             (
                 "peer_link",
-                &["peer_link", "peer_link_status", "keepalive", "isl"],
+                &[
+                    "peer_link",
+                    "peer_link_status",
+                    "keepalive",
+                    "isl",
+                    "peerlink_ifindex",
+                ],
             ),
         ],
         "ap" => &[
@@ -2880,6 +2886,23 @@ fn nxos_table(
                     whole.insert(k.clone(), v.clone());
                 }
             }
+            // A port channel (`show port-channel summary`): the bundle by
+            // its interface name rather than its bare group number, and its
+            // member ports as one list beside the nested table.
+            if name == "TABLE_channel" {
+                if let Some(po) = row.get("port-channel").filter(|v| v.is_string()) {
+                    whole.insert("bundle_iface".into(), po.clone());
+                }
+                if let Some(m) = row.get("TABLE_member").and_then(|t| t.get("ROW_member")) {
+                    let rows: Vec<&Value> = match m {
+                        Value::Array(a) => a.iter().collect(),
+                        one => vec![one],
+                    };
+                    let ports: Vec<Value> =
+                        rows.iter().filter_map(|r| r.get("port").cloned()).collect();
+                    whole.insert("member_interface".into(), Value::Array(ports));
+                }
+            }
             push_row(&Value::Object(whole), None, out);
         }
     }
@@ -3864,6 +3887,29 @@ mod tests {
         let rows = rows_from_json(&v);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].get("TABLE_member").is_some());
+    }
+
+    /// NX-OS 10.4 `show port-channel summary | json`, as a Nexus 9300v
+    /// answered it in a lab: the group number is not the bundle's name, and
+    /// a bundle of one member gives that member as an object, not a list.
+    #[test]
+    fn an_nx_os_port_channel_is_its_interface_with_its_members() {
+        let v: Value = serde_json::from_str(r#"{"TABLE_channel": {"ROW_channel": [{"group": "10", "port-channel": "port-channel10", "layer": "S", "status": "U", "type": "Eth", "prtcl": "LACP", "TABLE_member": {"ROW_member": {"port": "Ethernet1/3", "port-status": "P"}}}, {"group": "100", "port-channel": "port-channel100", "layer": "S", "status": "U", "type": "Eth", "prtcl": "LACP", "TABLE_member": {"ROW_member": [{"port": "Ethernet1/1", "port-status": "P"}, {"port": "Ethernet1/2", "port-status": "P"}]}}]}}"#).unwrap();
+        let lags: Vec<(String, String)> = rows_from_json(&v)
+            .iter()
+            .map(|r| normalise("lag", r))
+            .map(|n| (n.columns["name"].clone(), n.columns["members"].clone()))
+            .collect();
+        assert_eq!(
+            lags,
+            [
+                ("port-channel10".to_string(), "Ethernet1/3".to_string()),
+                (
+                    "port-channel100".to_string(),
+                    "Ethernet1/1, Ethernet1/2".to_string()
+                ),
+            ]
+        );
     }
 
     /// EOS writes a VRF as a key: `vrfs.<name>.routes.<prefix>`. No list of

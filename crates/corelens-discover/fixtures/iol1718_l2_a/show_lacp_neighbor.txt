@@ -1,0 +1,17 @@
+Flags:  S - Device is requesting Slow LACPDUs
+        F - Device is requesting Fast LACPDUs
+        A - Device is in Active mode       P - Device is in Passive mode
+
+Channel group 1 neighbors
+
+                     LACP port                      Admin  Oper   Port    Port
+Port          Flags  Priority  Dev ID          Age  key    Key    Number  State
+Et0/1         SA     32768     0023.04ee.be0a   8s  0x0    0x800A 0x103   0x3D
+Et0/2         SA     32768     0023.04ee.be0a   8s  0x0    0x800A 0x4103  0x3D
+
+Channel group 2 neighbors
+
+                     LACP port                      Admin  Oper   Port    Port
+Port          Flags  Priority  Dev ID          Age  key    Key    Number  State
+Et0/3         SA     32768     aabb.cc80.6000  11s  0x0    0x2    0x4     0x3D
+Et1/0         SA     32768     aabb.cc80.6000   5s  0x0    0x2    0x101   0x3D
