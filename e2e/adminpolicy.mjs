@@ -111,6 +111,28 @@ await openSettingsSection(page, "support");
 check("a policy that could not be read says so in Support", (await page.locator('[data-field="policy-problems"]').innerText()).includes("could not be read"));
 await page.close();
 
+// ------------------------------------------------- only local providers, and a syslog server
+page = await start({
+  ...POLICY,
+  aiMode: "allowed",
+  aiProviders: ["ollama", "local"],
+  auditSyslog: { host: "192.0.2.50", port: 514, transport: "udp" },
+  mcpBridgeOff: false,
+  entries: [
+    { key: "aiProviders", value: "ollama, local", origin: ORIGIN },
+    { key: "auditSyslog", value: "udp://192.0.2.50:514", origin: ORIGIN },
+  ],
+});
+await openSettingsSection(page, "ai");
+region = page.locator('[data-region="ai-mcp"]');
+check("only local providers allowed: the AI bridge is managed by that key", (await managed(region, "aiProviders").count()) === 1);
+check("and it cannot be turned on", await region.locator('[data-field="mcp-enabled"]').isDisabled());
+{
+  const hint = page.locator('[data-hint="ai-local-only-policy-syslog"]');
+  check("Local only says the policy's syslog server still gets the ledger", (await hint.count()) === 1 && (await hint.innerText()).includes("192.0.2.50"));
+}
+await page.close();
+
 // ------------------------------------------------- without one
 page = await start(null);
 await openSettingsSection(page, "updates");
@@ -119,6 +141,7 @@ check("without a policy nothing is managed", (await page.locator("[data-managed]
 check("and the update button can be pressed", await region.locator('[data-action="check-updates"]').isEnabled());
 await openSettingsSection(page, "ai");
 check("and the chat can be turned on", await page.locator('[data-field="ai-chat-enabled"]').isEnabled());
+check("and Local only says nothing of a policy's syslog server", (await page.locator('[data-hint="ai-local-only-policy-syslog"]').count()) === 0);
 await openSettingsSection(page, "support");
 check("Support says no policy is set", (await page.locator('[data-hint="policy-none"]').count()) === 1);
 await page.close();

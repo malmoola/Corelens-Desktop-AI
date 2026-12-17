@@ -454,6 +454,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         {t('aiSettings.localOnly')}
       </label>
       <p className="cv-help" data-hint="ai-local-only-every">{t('aiSettings.localOnlyEvery')}</p>
+      {policy?.auditSyslog && <p className="cv-help" data-hint="ai-local-only-policy-syslog">{t('aiSettings.localOnlyPolicySyslog', { host: policy.auditSyslog.host })}</p>}
       <label className="cv-check" title={t('aiSettings.holdPersonalHint')}>
         <input type="checkbox" data-field="ai-hold-personal" checked={!!settings.holdPersonal} onChange={(e) => void set('aiHoldPersonal', e.target.checked ? '1' : null)} />
         {t('aiSettings.holdPersonal')}
@@ -936,7 +937,7 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
         <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy || !!status.localOnly || managedOff} checked={!!status?.enabled && !status.localOnly && !managedOff} onChange={(e) => void toggle(e.target.checked)} />
         {t('ai.enable')}
       </label>
-      {managedOff && <ManagedNote policyKey={['mcpBridge', 'aiMode']} />}
+      {managedOff && <ManagedNote policyKey={['mcpBridge', 'aiMode', 'aiProviders']} />}
       {state && (
         <p className={state.tone === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="mcp-state" data-tone={state.tone} role="status">
           {state.text}

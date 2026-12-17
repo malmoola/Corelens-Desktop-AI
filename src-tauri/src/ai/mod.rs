@@ -1354,6 +1354,9 @@ pub async fn ai_context_check(
     provider: String,
     read: bool,
 ) -> CmdResult<ContextCheck> {
+    if read {
+        crate::policy::permit_provider(&provider)?;
+    }
     let settings = current(state.inner());
     let (loaded, max) = if read && provider == "local" {
         local_context(&settings).await?
@@ -1366,14 +1369,26 @@ pub async fn ai_context_check(
 /// The provider's models, asked for when the engineer presses Refresh.
 #[tauri::command]
 pub async fn ai_models(state: State<'_, AppState>, provider: String) -> CmdResult<Vec<ModelInfo>> {
-    let settings = current(state.inner());
-    list_models(&settings, &provider).await
+    models_in(state.inner(), &provider).await
+}
+
+/// [`ai_models`].
+pub(crate) async fn models_in(state: &AppState, provider: &str) -> CmdResult<Vec<ModelInfo>> {
+    crate::policy::permit_provider(provider)?;
+    let settings = current(state);
+    list_models(&settings, provider).await
 }
 
 /// Asks the provider one small thing and says what came back.
 #[tauri::command]
 pub async fn ai_test_connection(state: State<'_, AppState>, provider: String) -> CmdResult<String> {
-    let settings = current(state.inner());
+    test_connection_in(state.inner(), provider).await
+}
+
+/// [`ai_test_connection`].
+pub(crate) async fn test_connection_in(state: &AppState, provider: String) -> CmdResult<String> {
+    crate::policy::permit_provider(&provider)?;
+    let settings = current(state);
     let model = settings.models.get(&provider).cloned().unwrap_or_default();
     let models = list_models(&settings, &provider).await?;
     let found = models.iter().find(|m| m.id == model);

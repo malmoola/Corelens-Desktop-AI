@@ -503,7 +503,9 @@ fn project_folder(
     conn: &rusqlite::Connection,
     project_id: &str,
 ) -> Result<Option<PathBuf>, String> {
-    if project_id.trim().is_empty() {
+    // Turned off by an administrator's policy: a project linked before is
+    // treated as kept nowhere, so the folder is neither read nor locked.
+    if project_id.trim().is_empty() || crate::policy::permit_shared().is_err() {
         return Ok(None);
     }
     Ok(db::project_settings(conn, project_id)
@@ -645,11 +647,19 @@ pub fn kept_project_status(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Option<KeptStatus>, String> {
+    kept_status_in(&state, &project_id)
+}
+
+/// [`kept_project_status`].
+pub(crate) fn kept_status_in(
+    state: &AppState,
+    project_id: &str,
+) -> Result<Option<KeptStatus>, String> {
     let (dir, seen) = {
         let conn = state.db.lock().map_err(db_err)?;
         (
-            project_folder(&conn, &project_id)?,
-            seen_at(&conn, &project_id)?,
+            project_folder(&conn, project_id)?,
+            seen_at(&conn, project_id)?,
         )
     };
     Ok(dir.map(|d| KeptStatus {
@@ -791,9 +801,14 @@ pub fn keep_project_lock(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Option<LockView>, String> {
+    keep_lock_in(&state, &project_id)
+}
+
+/// [`keep_project_lock`].
+pub(crate) fn keep_lock_in(state: &AppState, project_id: &str) -> Result<Option<LockView>, String> {
     let dir = {
         let conn = state.db.lock().map_err(db_err)?;
-        project_folder(&conn, &project_id)?
+        project_folder(&conn, project_id)?
     };
     match dir {
         Some(dir) if dir.is_dir() => take_lock(&dir, &Identity::here(), now_ms()).map(Some),

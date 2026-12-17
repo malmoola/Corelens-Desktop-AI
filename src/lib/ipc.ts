@@ -4210,9 +4210,9 @@ export const ipc = {
   apiChangeDecide(id: string, approve: boolean, typed: string | null, note: string | null = null, values: ApiSecretValue[] | null = null, approver: string | null = null) {
     return invoke<ApiChange>('api_change_decide', { id, approve, typed, note, values, ...(approver ? { approver } : {}) });
   },
-  /** Puts back the state read before a change that went through, with the name typed. */
-  apiChangeRollback(id: string, typed: string) {
-    return invoke<ApiChange>('api_change_rollback', { id, typed });
+  /** Puts back the state read before a change that went through, with the name typed, and a second approver where the policy asks for one. */
+  apiChangeRollback(id: string, typed: string, approver: string | null = null) {
+    return invoke<ApiChange>('api_change_rollback', { id, typed, ...(approver ? { approver } : {}) });
   },
   /** For an FMC change waiting for its decision: each device it deploys to as the FMC names it, and what already waits there. Reads only. */
   async apiChangePreflight(id: string): Promise<ApiDeployCheck[]> {

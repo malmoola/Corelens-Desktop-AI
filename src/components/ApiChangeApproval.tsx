@@ -308,7 +308,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
             <input type="text" value={typed} data-field="api-change-typed" autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
           </label>
         )}
-        {pending && <ApproverField value={approver} onChange={setApprover} />}
+        {(pending || canRollBack) && <ApproverField value={approver} onChange={setApprover} />}
         {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" data-action="api-change-download-md" disabled={busy} title={t('apiChange.downloadHint')} onClick={() => void download('md')}>
@@ -329,7 +329,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
           ) : (
             <>
               {canRollBack && (
-                <button type="button" className="cv-btn is-danger" data-action="api-change-rollback" disabled={busy || !typedOk} onClick={() => void act(() => ipc.apiChangeRollback(change.id, typed))}>
+                <button type="button" className="cv-btn is-danger" data-action="api-change-rollback" disabled={busy || !typedOk} onClick={() => void act(() => ipc.apiChangeRollback(change.id, typed, approver.trim() || null))}>
                   {t('apiChange.rollBack')}
                 </button>
               )}

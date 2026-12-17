@@ -913,3 +913,48 @@ fn agreeing_in_a_local_only_workspace_keeps_the_application_s_agreement() {
         "asked again in the rest of the application"
     );
 }
+
+/// A policy read again (as Settings does each time it opens) that now
+/// turns the bridge off stops a bridge already listening.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_read_again_that_turns_the_bridge_off_stops_it() {
+    use crate::policy::{Layer, Raw, Source};
+    struct BridgeOff;
+    impl Source for BridgeOff {
+        fn layers(&self) -> Vec<Layer> {
+            let mut values = std::collections::BTreeMap::new();
+            values.insert("mcpBridge".to_string(), Raw::Str("off".into()));
+            vec![Layer {
+                origin: "/etc/corelens-desktop-ai/policy.json".into(),
+                values: Ok(Some(values)),
+            }]
+        }
+    }
+    let state = super::roundtrip::app_state_as("SW1", true);
+    {
+        let conn = state.db.lock().unwrap();
+        db::set_setting(&conn, SETTING, Some("1")).unwrap();
+    }
+    open(&state, None);
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = McpState::default();
+    crate::policy::hold_for_test(json!({}));
+    follow_settings(
+        &mcp,
+        &state,
+        super::roundtrip::own_endpoint(dir.path()),
+        Arc::new(Answering),
+    )
+    .await;
+    assert!(mcp.listening.lock().await.is_some(), "listening");
+    let p = crate::policy::reread(
+        &BridgeOff,
+        &mcp,
+        &state,
+        super::roundtrip::own_endpoint(dir.path()),
+        Arc::new(Answering),
+    )
+    .await;
+    assert!(p.mcp_bridge_off);
+    assert!(mcp.listening.lock().await.is_none(), "stopped");
+}

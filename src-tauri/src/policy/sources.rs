@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// A value as a layer holds it, before it is checked against its key.
-/// The registry holds no booleans or lists, so on Windows two are unused.
+/// The registry holds no booleans, so on Windows one is unused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(windows, allow(dead_code))]
 pub enum Raw {
@@ -176,9 +176,9 @@ fn system_layers() -> Vec<Layer> {
     let root = Path::new("/Library/Managed Preferences");
     let file = format!("{MAC_DOMAIN}.plist");
     let mut layers = vec![file_layer(&root.join(&file), from_plist)];
-    let user = std::env::var("USER")
-        .ok()
-        .map(|u| u.trim().to_string())
+    // The account as the system names it: the environment's USER can be
+    // set to another name, which would skip the account's own profile.
+    let user = crate::mcp::ledger::account_name()
         .filter(|u| !u.is_empty() && !u.contains(['/', '\\']) && u != "." && u != "..");
     if let Some(user) = user {
         layers.push(file_layer(&root.join(user).join(&file), from_plist));
@@ -200,6 +200,17 @@ fn system_layers() -> Vec<Layer> {
     Vec::new()
 }
 
+/// A `REG_MULTI_SZ` value's UTF-16 units: strings each ended by a NUL,
+/// the list ended by an empty one, where it stops.
+#[cfg(any(windows, test))]
+pub fn multi_sz(units: &[u16]) -> Vec<String> {
+    units
+        .split(|u| *u == 0)
+        .take_while(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
 /// The registry key a Windows policy is written under.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const REGISTRY_PATH: &str = r"SOFTWARE\Policies\Ritaj\Corelens Desktop AI";
@@ -210,16 +221,17 @@ mod registry {
     use std::collections::BTreeMap;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, KEY_READ, REG_DWORD, REG_SZ, RRF_RT_ANY,
-        RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+        RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, KEY_READ, REG_DWORD, REG_MULTI_SZ, REG_SZ,
+        RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
     };
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// One value of the open key, as `REG_DWORD` or `REG_SZ`; another
-    /// type is a value of the wrong kind.
+    /// One value of the open key, as `REG_DWORD`, `REG_SZ` or `REG_MULTI_SZ`
+    /// (a list); another type, `REG_EXPAND_SZ` among them, is a value of the
+    /// wrong kind, and so its key is taken at its strictest.
     fn value(key: HKEY, name: &str) -> Option<Raw> {
         let name_w = wide(name);
         let mut kind = 0u32;
@@ -245,9 +257,9 @@ mod registry {
                 "a value that could not be read (error {status})"
             )));
         }
-        if kind != REG_DWORD && kind != REG_SZ {
+        if kind != REG_DWORD && kind != REG_SZ && kind != REG_MULTI_SZ {
             return Some(Raw::Other(format!(
-                "a registry value of type {kind}, not REG_SZ or REG_DWORD"
+                "a registry value of type {kind}, not REG_SZ, REG_MULTI_SZ or REG_DWORD"
             )));
         }
         let mut buf = vec![0u8; size as usize + 2];
@@ -258,7 +270,7 @@ mod registry {
                 key,
                 std::ptr::null(),
                 name_w.as_ptr(),
-                RRF_RT_REG_DWORD | RRF_RT_REG_SZ,
+                RRF_RT_REG_DWORD | RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
                 &mut kind,
                 buf.as_mut_ptr().cast(),
                 &mut size,
@@ -269,18 +281,22 @@ mod registry {
                 "a value that could not be read (error {status})"
             )));
         }
-        Some(if kind == REG_DWORD {
-            let mut n = [0u8; 4];
-            n.copy_from_slice(&buf[..4]);
-            Raw::Int(i64::from(u32::from_le_bytes(n)))
-        } else {
-            let units: Vec<u16> = buf[..size as usize]
+        let units = || -> Vec<u16> {
+            buf[..size as usize]
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|c| u16::from_le_bytes(*c))
-                .take_while(|u| *u != 0)
-                .collect();
+                .collect()
+        };
+        Some(if kind == REG_DWORD {
+            let mut n = [0u8; 4];
+            n.copy_from_slice(&buf[..4]);
+            Raw::Int(i64::from(u32::from_le_bytes(n)))
+        } else if kind == REG_MULTI_SZ {
+            Raw::List(super::multi_sz(&units()))
+        } else {
+            let units: Vec<u16> = units().into_iter().take_while(|u| *u != 0).collect();
             Raw::Str(String::from_utf16_lossy(&units))
         })
     }

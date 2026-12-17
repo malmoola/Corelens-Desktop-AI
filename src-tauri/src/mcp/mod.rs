@@ -843,6 +843,11 @@ struct AppBackend {
     app: AppHandle,
 }
 
+/// What answers the bridge's calls in the running application.
+pub(crate) fn app_backend(app: &AppHandle) -> Arc<dyn Backend> {
+    Arc::new(AppBackend { app: app.clone() })
+}
+
 impl Backend for AppBackend {
     fn call<'a>(
         &'a self,
