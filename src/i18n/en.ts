@@ -127,14 +127,10 @@ export const en = {
   'drawn.legend.management': 'Management',
   'drawn.tip.logical': 'Logical link: no device reports a cable here',
   'drawn.tip.mac': 'Cable found from a switch’s MAC table',
-  // A link's tooltip, line by line.
+  // A link's tooltip: the ports at each end, or the two devices.
   'link.tip.ports': 'Ports: {a} {aPort} \u2194 {b} {bPort}',
+  'link.tip.ends': '{a} \u2194 {b}',
   'link.tip.portChannel': 'Port-channel: {a} {aPort} \u2194 {b} {bPort} ({members})',
-  'link.tip.health': 'Health: {status}',
-  'link.tip.rule': 'Rule: {rule}',
-  'link.tip.target': 'Target: {target}',
-  'link.tip.lastResult': 'Last result: {summary}',
-  'link.tip.updated': 'Last updated: {time}',
   'drawn.legend.unmet': 'Logical: no cable found',
   'drawn.legend.hidden': 'hidden',
   'console.open': 'Console',

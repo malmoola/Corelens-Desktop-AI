@@ -11,17 +11,15 @@ import {
 
 import { followPointer } from '../../lib/pointerDrag';
 import { EdgeLabelRenderer } from '../flowLayers';
-import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../../types/domain';
+import type { DeviceNodeData, HealthStatus, LinkData } from '../../types/domain';
 import type { TopoNode } from '../../state/store';
-import { STATUS_LABEL } from '../../types/domain';
-import { probesOf, useStore } from '../../state/store';
+import { useStore } from '../../state/store';
 import { linkViewOf, useSameFields } from '../../state/canvasSelectors';
-import { describeRule, shouldAnimate } from '../../health/evaluate';
+import { shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
 import { capPath, capsFor, doubleWidths, strokeFor } from '../../lib/linkStyle';
 import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintCaps, blueprintStroke } from '../../themes/blueprint-classic';
 import { lineColourOf } from '../../lib/drawnLinks';
-import { drawnSaidText } from '../drawnSaid';
 import { ManyLinksSelected } from './manyLinks';
 import { withJumps } from '../../lib/lineJumps';
 import { cableTag, centreLabel } from '../../lib/cables';
@@ -179,29 +177,17 @@ function InLabelLayer({ hosts, band, children }: { hosts: EdgeLayerHosts | null;
   );
 }
 
-/** The text a link shows when pointed at: what plugs into what, how it
- *  was found, its health, its rule and its probe's last result. */
-function linkTooltip(p: {
-  id: string;
-  source: string;
-  target: string;
-  data: LinkData;
-  status: HealthStatus;
-  live: ProbeRuntime | undefined;
-}): string {
-  const { id, source, target, data, status, live } = p;
+/** The text a link shows when pointed at: what plugs into what, the port
+ *  at each end, or the two devices when it has no port names. How it was
+ *  found, its health and its rule are in the link's details instead. */
+function linkTooltip(p: { source: string; target: string; data: LinkData }): string {
+  const { source, target, data } = p;
   // Read when the text is built, on hover, rather than subscribed to: a
-  // probe added anywhere or a note typed on either device would otherwise
-  // re-render the link for a text nobody is reading.
-  const { doc } = useStore.getState();
-  const probes = doc.probes;
-  const page = activePage(doc);
-  const probesForLink = probesOf(probes, id);
-  const ruleText = describeRule(data.healthRule ?? { type: 'manual' }, [...probesForLink, ...probes]);
-  const liveProbe = probesForLink.find((x) => x.enabled);
-  // The physical ports at each end, which is the first thing a network
-  // engineer wants off a link — what plugs into what. A port-channel lists
-  // its members from the discovery note; a plain link shows A's port and B's.
+  // label changed on either device would otherwise re-render the link for a
+  // text nobody is reading.
+  const page = activePage(useStore.getState().doc);
+  // A port-channel lists its members from the discovery note; a plain link
+  // shows A's port and B's.
   const nameOf = (node: TopoNode | undefined, nodeId: string) => (node?.data as DeviceNodeData | undefined)?.label ?? nodeId;
   const sp = data.sourcePortLabel?.trim();
   const tp = data.targetPortLabel?.trim();
@@ -212,27 +198,8 @@ function linkTooltip(p: {
     b: nameOf(pageNodeById(page, target), target),
     bPort: tp || '?',
   };
-  const portLine =
-    sp || tp
-      ? bundleMembers
-        ? t('link.tip.portChannel', { ...ends, members: bundleMembers[2]! })
-        : t('link.tip.ports', ends)
-      : null;
-  const updated = live?.lastSuccessMs || live?.lastFailureMs ? Math.max(live.lastSuccessMs ?? 0, live.lastFailureMs ?? 0) : 0;
-  return [
-    portLine,
-    // What Fill in drawn links made of it, where it found or did not find it.
-    data.drawnCheck === 'unmet' ? t('drawn.tip.logical') : data.drawnVia === 'mac' ? t('drawn.tip.mac') : null,
-    // And what it rests on: who reported it, and how the far device was matched.
-    data.drawnCheck === 'met' ? drawnSaidText(data.drawnSaid) : null,
-    t('link.tip.health', { status: STATUS_LABEL[status] }),
-    t('link.tip.rule', { rule: ruleText }),
-    liveProbe ? t('link.tip.target', { target: liveProbe.target }) : null,
-    live?.lastSummary ? t('link.tip.lastResult', { summary: live.lastSummary }) : null,
-    updated ? t('link.tip.updated', { time: new Date(updated).toLocaleTimeString() }) : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  if (!sp && !tp) return t('link.tip.ends', ends);
+  return bundleMembers ? t('link.tip.portChannel', { ...ends, members: bundleMembers[2]! }) : t('link.tip.ports', ends);
 }
 
 function LiveEdgeInner(props: EdgeProps) {
@@ -295,7 +262,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
-    picked, fills, live,
+    picked, fills,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
     ...(fold ? { members: fold.members } : sameMembers ? { members: sameMembers } : {}),
@@ -832,7 +799,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // working out its rule and its ports for every link on every render was
   // work for a text nobody was reading.
   const tooltip = tipped
-    ? linkTooltip({ id, source, target, data, status, live })
+    ? linkTooltip({ source, target, data })
     : undefined;
 
   // Markers are defined per link rather than once per status, because a link
