@@ -1044,6 +1044,9 @@ struct Truth {
     /// Where each host is plugged in: its MAC, the switch and the port.
     #[serde(default)]
     endpoints: Vec<[String; 3]>,
+    /// The boxes of each HA cluster or vPC/MLAG pair, by name.
+    #[serde(default)]
+    ha: Vec<Vec<String>>,
 }
 
 /// How a discovery of one network compares with its answer key.
@@ -1066,6 +1069,9 @@ struct Discovery {
     /// Hosts placed anywhere else, on a switch on the way or twice.
     endpoints_wrong: usize,
     endpoints: usize,
+    /// HA clusters and pairs drawn as one group of exactly their boxes.
+    ha_right: usize,
+    ha: usize,
 }
 
 fn end_key(device: &str, port: &str) -> (String, String) {
@@ -1225,6 +1231,30 @@ fn discovered(network: &str) -> Discovery {
             endpoints_wrong += 1;
         }
     }
+    let groups: Vec<Vec<String>> = g
+        .groups
+        .iter()
+        .filter(|x| {
+            matches!(
+                x.kind,
+                corelens_topology::GroupKind::HaCluster | corelens_topology::GroupKind::Mlag
+            )
+        })
+        .map(|x| {
+            let mut n: Vec<String> = x.nodes.iter().filter_map(|id| name_of(id)).collect();
+            n.sort();
+            n
+        })
+        .collect();
+    let ha_right = truth
+        .ha
+        .iter()
+        .filter(|want| {
+            let mut w = (*want).clone();
+            w.sort();
+            groups.contains(&w)
+        })
+        .count();
     Discovery {
         devices_right,
         devices: names.len(),
@@ -1237,6 +1267,8 @@ fn discovered(network: &str) -> Discovery {
         endpoints_right,
         endpoints_wrong,
         endpoints: truth.endpoints.len(),
+        ha_right,
+        ha: truth.ha.len(),
     }
 }
 
@@ -1246,25 +1278,25 @@ fn discovered(network: &str) -> Discovery {
 /// score can only rise; the line printed is the score.
 #[test]
 fn discovery_is_scored_against_every_network_s_answer_key() {
-    // (network, devices right, cables linked, ports right, false links at most, segments right, endpoints right)
+    // (network, devices right, cables linked, ports right, false links at most, segments right, endpoints right, HA groups right)
     // No endpoint may be placed anywhere but its own port.
-    let floors: &[(&str, usize, usize, usize, usize, usize, usize)] = &[
-        ("campus", 7, 19, 19, 0, 0, 0),
-        ("fabric", 5, 6, 6, 0, 0, 0),
-        ("branch-fortigate", 4, 7, 7, 0, 0, 0),
-        ("site-asa", 3, 4, 4, 0, 0, 0),
-        ("edge-paloalto", 2, 4, 4, 0, 0, 0),
-        ("wireless-9800", 3, 4, 4, 0, 0, 0),
-        ("access-junos", 4, 4, 4, 0, 0, 0),
-        ("campus-quiet", 6, 4, 4, 0, 1, 5),
-        ("chain-quiet", 4, 3, 3, 0, 0, 4),
-        ("campus-flood", 5, 1, 1, 0, 2, 0),
-        ("office-mixed", 6, 5, 5, 0, 0, 0),
-        ("multivendor-campus", 7, 7, 7, 0, 0, 6),
-        ("datacenter-rack", 6, 6, 6, 0, 0, 0),
-        ("edge-and-rack", 7, 6, 6, 0, 0, 0),
-        ("firewall-contexts", 3, 0, 0, 0, 0, 0),
-        ("site-ftd-eos", 2, 1, 1, 0, 0, 0),
+    let floors: &[(&str, usize, usize, usize, usize, usize, usize, usize)] = &[
+        ("campus", 7, 19, 19, 0, 0, 0, 0),
+        ("fabric", 5, 6, 6, 0, 0, 0, 0),
+        ("branch-fortigate", 4, 7, 7, 0, 0, 0, 1),
+        ("site-asa", 3, 4, 4, 0, 0, 0, 0),
+        ("edge-paloalto", 2, 4, 4, 0, 0, 0, 0),
+        ("wireless-9800", 3, 4, 4, 0, 0, 0, 0),
+        ("access-junos", 4, 4, 4, 0, 0, 0, 0),
+        ("campus-quiet", 6, 4, 4, 0, 1, 5, 0),
+        ("chain-quiet", 4, 3, 3, 0, 0, 4, 0),
+        ("campus-flood", 5, 1, 1, 0, 2, 0, 0),
+        ("office-mixed", 6, 5, 5, 0, 0, 0, 0),
+        ("multivendor-campus", 7, 7, 7, 0, 0, 6, 0),
+        ("datacenter-rack", 6, 6, 6, 0, 0, 0, 0),
+        ("edge-and-rack", 7, 6, 6, 0, 0, 0, 1),
+        ("firewall-contexts", 3, 0, 0, 0, 0, 0, 0),
+        ("site-ftd-eos", 2, 1, 1, 0, 0, 0, 0),
     ];
     let mut report = Vec::new();
     for n in [
@@ -1287,10 +1319,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
     ] {
         let d = discovered(n);
         report.push(format!(
-            "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",
-            d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments, d.endpoints_right, d.endpoints, d.endpoints_wrong
+            "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced) · HA {}/{}",
+            d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments, d.endpoints_right, d.endpoints, d.endpoints_wrong, d.ha_right, d.ha
         ));
-        if let Some((_, dev, linked, ports, false_max, segs, eps)) =
+        if let Some((_, dev, linked, ports, false_max, segs, eps, ha)) =
             floors.iter().find(|f| f.0 == n)
         {
             assert!(
@@ -1300,7 +1332,8 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
                     && d.false_links <= *false_max
                     && d.segments_right >= *segs
                     && d.endpoints_right >= *eps
-                    && d.endpoints_wrong == 0,
+                    && d.endpoints_wrong == 0
+                    && d.ha_right >= *ha,
                 "{n} fell below its floor: {d:?}"
             );
         }

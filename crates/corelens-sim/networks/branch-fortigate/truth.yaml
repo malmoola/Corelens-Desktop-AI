@@ -12,3 +12,6 @@ cables:
   - [FGT-1, port1, BR-SW-1, GigabitEthernet1/0/48]
   - [FGT-2, port1, BR-SW-1, GigabitEthernet1/0/47]
   - [BR-RTR-1, GigabitEthernet0/0/1, BR-SW-1, GigabitEthernet1/0/44]
+# Each HA cluster or vPC/MLAG pair, its boxes by name.
+ha:
+  - [FGT-1, FGT-2]

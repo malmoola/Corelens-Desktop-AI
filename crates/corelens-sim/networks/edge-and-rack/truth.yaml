@@ -13,3 +13,7 @@ cables:
   - [nv-leaf2, swp52, sonic-spine1, Ethernet4]
   # The management port cabled to the router's, as cl-leaf1's LLDP has it.
   - [cl-leaf1, eth0, mt-br1, ether5]
+# Each HA cluster or vPC/MLAG pair, its simulated boxes by name: cl-leaf1's
+# MLAG peer is not simulated, so its pair is that one box.
+ha:
+  - [cl-leaf1]

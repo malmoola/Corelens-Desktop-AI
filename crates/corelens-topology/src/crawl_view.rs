@@ -422,6 +422,11 @@ fn ha_of(
             .members
             .iter()
             .filter(|s| !node.serials.contains(&s.to_ascii_uppercase()))
+            // A cluster known by addresses: the node's own is not its peer.
+            .filter(|s| {
+                node.mgmt_ip.as_deref() != Some(s.as_str())
+                    && !node.addresses.iter().any(|a| &a.0 == *s)
+            })
             .cloned()
             .collect();
     }

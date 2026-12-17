@@ -1409,6 +1409,136 @@ fn an_ha_pair_with_one_hostname_is_two_nodes_in_one_cluster() {
     }
 }
 
+/// One HA status row with what the reader puts beside its columns.
+fn ha_row(command: &str, cols: &[(&str, &str)], extra: &[(&str, &str)]) -> Row {
+    let mut r = row(command, cols);
+    for (k, v) in extra {
+        r.extra.insert(k.to_string(), serde_json::json!(v));
+    }
+    r
+}
+
+/// A Palo Alto HA pair's `show high-availability state` names the peer by
+/// its management address and no serial: the two firewalls, each
+/// collected, are one HA cluster, each naming the other.
+#[test]
+fn a_palo_alto_ha_pair_without_serials_is_one_cluster_by_management_address() {
+    let member = |id: &str, name: &str, own: &str, peer: &str, role: &str, peer_role: &str| {
+        with_host(
+            device(
+                id,
+                "panos",
+                vec![
+                    named(name, ""),
+                    addresses(&[("management", own, "24")]),
+                    (
+                        "ha_pair",
+                        vec![
+                            ha_row(
+                                "show_high_availability_state",
+                                &[("kind", "ha"), ("member", "local"), ("role", role)],
+                                &[("mgmt_ip", own)],
+                            ),
+                            ha_row(
+                                "show_high_availability_state",
+                                &[("kind", "ha"), ("member", "peer"), ("role", peer_role)],
+                                &[("mgmt_ip", peer)],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+            own,
+        )
+    };
+    let g = build(&[
+        member(
+            "pa-a",
+            "PA-A",
+            "198.51.100.21",
+            "198.51.100.22",
+            "active",
+            "passive",
+        ),
+        member(
+            "pa-b",
+            "PA-B",
+            "198.51.100.22",
+            "198.51.100.21",
+            "passive",
+            "active",
+        ),
+    ]);
+    let a = collected(&g, "PA-A");
+    let b = collected(&g, "PA-B");
+    assert_eq!((a.len(), b.len()), (1, 1), "{:#?}", g.nodes);
+    let clusters: Vec<&Group> = g
+        .groups
+        .iter()
+        .filter(|x| x.kind == GroupKind::HaCluster)
+        .collect();
+    assert_eq!(clusters.len(), 1, "{:#?}", g.groups);
+    let mut want = vec![a[0].id.clone(), b[0].id.clone()];
+    want.sort();
+    assert_eq!(clusters[0].nodes, want);
+    let view = crawl_view::view(&g);
+    for (me, other) in [("PA-A", "PA-B"), ("PA-B", "PA-A")] {
+        let d = view.devices.iter().find(|d| d.hostname == me).unwrap();
+        let ha = d.details.ha.as_ref().unwrap_or_else(|| panic!("{me} drawn alone"));
+        assert_eq!(ha.kind, "ha_cluster");
+        assert_eq!(ha.peers, vec![other.to_string()], "{ha:?}");
+    }
+}
+
+/// An ASA failover pair on a release whose `show failover` prints no
+/// serials, collected on its active unit only: one HA cluster of that one
+/// box, its peer named by the address the other unit holds.
+#[test]
+fn an_asa_failover_pair_without_serials_names_its_uncollected_peer() {
+    let fw = with_host(
+        device(
+            "fw-a",
+            "cisco_asa",
+            vec![
+                named("FW-A", ""),
+                addresses(&[("inside", "192.0.2.1", "24"), ("outside", "198.51.100.1", "24")]),
+                (
+                    "ha_pair",
+                    vec![
+                        ha_row(
+                            "show_failover",
+                            &[("kind", "failover"), ("member", "Primary"), ("role", "Active")],
+                            &[("addresses", "192.0.2.1, 198.51.100.1")],
+                        ),
+                        ha_row(
+                            "show_failover",
+                            &[
+                                ("kind", "failover"),
+                                ("member", "Secondary"),
+                                ("role", "Standby Ready"),
+                            ],
+                            &[("addresses", "192.0.2.2, 198.51.100.2")],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        "192.0.2.1",
+    );
+    let g = build(&[fw]);
+    let clusters: Vec<&Group> = g
+        .groups
+        .iter()
+        .filter(|x| x.kind == GroupKind::HaCluster)
+        .collect();
+    assert_eq!(clusters.len(), 1, "{:#?}", g.groups);
+    assert_eq!(clusters[0].name.as_deref(), Some("failover"));
+    let view = crawl_view::view(&g);
+    let d = view.devices.iter().find(|d| d.hostname == "FW-A").unwrap();
+    let ha = d.details.ha.as_ref().expect("FW-A drawn alone");
+    assert_eq!(ha.peers, vec!["192.0.2.2".to_string()], "{ha:?}");
+}
+
 /// A virtual appliance cloned into a second site carries the same name and
 /// the same serial as the first; the two sites' names say they are two boxes.
 #[test]
@@ -1644,6 +1774,113 @@ fn stacks_ha_clusters_and_pairs_are_three_groupings() {
     assert_eq!(n1.peers, ["N2"]);
     assert_eq!(ha_of("N2").expect("N2 too").peers, ["N1"]);
     assert!(ha_of("STK").is_none());
+}
+
+/// A chassis's supervisors and line cards, and a Nexus's fabric
+/// extenders, each carry a serial in `ha_pair`: parts of one box, never
+/// an HA cluster of it, so the box is not drawn as one of a pair.
+#[test]
+fn modules_and_fabric_extenders_are_no_ha_cluster() {
+    let module = |cmd: &str, slot: &str, serial: &str| {
+        row(
+            cmd,
+            &[("member", slot), ("serial", serial), ("model", "FAKE-MOD")],
+        )
+    };
+    let chassis = device(
+        "c9400",
+        "cisco_ios",
+        vec![
+            named("c9400", "FAKECHS00001"),
+            (
+                "ha_pair",
+                vec![
+                    module("show_module", "1", "FAKEMOD00001"),
+                    module("show_module", "3", "FAKEMOD00003"),
+                    module("show_module", "4", "FAKEMOD00004"),
+                ],
+            ),
+        ],
+    );
+    let nexus = device(
+        "n5k",
+        "cisco_nxos",
+        vec![
+            named("n5k", "FAKEN5K00001"),
+            (
+                "ha_pair",
+                vec![
+                    module("show_fex", "101", "FAKEFEX00101"),
+                    module("show_fex", "102", "FAKEFEX00102"),
+                ],
+            ),
+        ],
+    );
+    let g = build(&[chassis, nexus]);
+    assert!(
+        g.groups.iter().all(|x| x.kind != GroupKind::HaCluster),
+        "{:#?}",
+        g.groups
+    );
+    let view = crawl_view::view(&g);
+    for d in &view.devices {
+        assert!(d.details.ha.is_none(), "{} drawn as a pair", d.hostname);
+    }
+}
+
+/// A Cumulus MLAG pair (`net show clag`) is a pair like vPC and MLAG: the
+/// two switches, each collected, one pair group, each naming the other by
+/// the backup address the peer holds.
+#[test]
+fn a_cumulus_clag_pair_is_a_pair() {
+    let leaf = |id: &str, own: &str, peer: &str, role: &str| {
+        let clag = |member: &str, r: &str| {
+            ha_row(
+                "net_show_clag",
+                &[("member", member), ("role", r)],
+                &[("peer_address", peer), ("peer_link", "peerlink.4094")],
+            )
+        };
+        with_host(
+            device(
+                id,
+                "cumulus",
+                vec![
+                    named(id, ""),
+                    addresses(&[("eth0", own, "24")]),
+                    (
+                        "ha_pair",
+                        vec![
+                            clag("this", role),
+                            clag("peer", if role == "primary" { "secondary" } else { "primary" }),
+                        ],
+                    ),
+                ],
+            ),
+            own,
+        )
+    };
+    let g = build(&[
+        leaf("leaf-a", "198.51.100.31", "198.51.100.32", "primary"),
+        leaf("leaf-b", "198.51.100.32", "198.51.100.31", "secondary"),
+    ]);
+    let pairs: Vec<&Group> = g
+        .groups
+        .iter()
+        .filter(|x| x.kind == GroupKind::Mlag)
+        .collect();
+    assert_eq!(pairs.len(), 1, "{:#?}", g.groups);
+    assert_eq!(pairs[0].nodes.len(), 2, "{:#?}", g.groups);
+    assert!(g.groups.iter().all(|x| x.kind != GroupKind::HaCluster));
+    let view = crawl_view::view(&g);
+    let ha = view
+        .devices
+        .iter()
+        .find(|d| d.hostname == "LEAF-A")
+        .and_then(|d| d.details.ha.clone())
+        .expect("LEAF-A is one of an MLAG pair");
+    assert_eq!(ha.kind, "mlag");
+    assert_eq!(ha.peers, ["LEAF-B"]);
 }
 
 // ------------------------------------------------------------- endpoints

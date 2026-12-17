@@ -1359,6 +1359,24 @@ fn stack_kind_of(command: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether an `ha_pair` row from `command` is a member of an HA cluster of
+/// separate boxes: a FortiGate's HA status, an ASA's or FTD's failover, a
+/// Palo Alto's HA state, an SRX chassis cluster, a wireless controller's
+/// redundancy pair. A module, a supervisor or a fabric extender carries a
+/// serial in the same table and is a part of one box, never its cluster.
+fn is_ha_cluster_command(command: &str) -> bool {
+    [
+        "ha_status",
+        "ha_peer",
+        "failover",
+        "high_availability",
+        "chassis_cluster",
+        "redundancy_summary",
+    ]
+    .iter()
+    .any(|k| command.contains(k))
+}
+
 pub fn stacks_and_pairs(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
     for d in devices {
         let Some(node_id) = ids.of_device.get(&d.device_id) else {
@@ -1405,6 +1423,9 @@ pub fn stacks_and_pairs(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identiti
                 Some("mlag")
             } else if cmd.contains("vsx") {
                 Some("vsx")
+            } else if cmd.contains("clag") {
+                // Cumulus's MLAG, `net show clag`.
+                Some("clag")
             } else {
                 None
             };
@@ -1504,11 +1525,7 @@ fn groups(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
         let rows: Vec<&Row> = d
             .rows("ha_pair")
             .iter()
-            .filter(|r| {
-                stack_kind_of(&r.command).is_none()
-                    && !["vpc", "mlag", "vsx"].iter().any(|k| r.command.contains(k))
-                    && r.get("kind") != Some("heartbeat")
-            })
+            .filter(|r| is_ha_cluster_command(&r.command) && r.get("kind") != Some("heartbeat"))
             .collect();
         let serials: BTreeSet<String> = rows
             .iter()
@@ -1516,6 +1533,17 @@ fn groups(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
             .map(str::to_ascii_uppercase)
             .collect();
         if serials.len() < 2 {
+            // A status that names no serials (PAN-OS's text answer, an ASA
+            // before 9.x): each member by the addresses it holds, the
+            // peer's node found by one of them where it was collected.
+            if let Some(g) = cluster_by_address(d, &rows, graph, ids) {
+                if !out
+                    .iter()
+                    .any(|x| x.kind == GroupKind::HaCluster && x.nodes == g.nodes)
+                {
+                    out.push(g);
+                }
+            }
             continue;
         }
         let mut nodes: Vec<String> = graph
@@ -1541,6 +1569,69 @@ fn groups(devices: &[&DeviceIn], graph: &mut Graph, ids: &Identities) {
         });
     }
     graph.groups = out;
+}
+
+/// The addresses an HA status row gives its member: PAN-OS's management
+/// address, or the interface addresses an ASA's `show failover` lists
+/// under each unit.
+fn ha_row_addresses(r: &Row) -> Vec<String> {
+    let mut out = Vec::new();
+    for k in ["mgmt_ip", "addresses"] {
+        if let Some(v) = r.extra.get(k).and_then(|v| v.as_str()) {
+            out.extend(
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_string),
+            );
+        }
+    }
+    out
+}
+
+/// An HA cluster from status rows without serials: two or more members,
+/// each named by its first address; the nodes are the box that read the
+/// rows and any other collected box holding one of a member's addresses.
+fn cluster_by_address(
+    d: &DeviceIn,
+    rows: &[&Row],
+    graph: &Graph,
+    ids: &Identities,
+) -> Option<Group> {
+    let own = ids.of_device.get(&d.device_id)?;
+    let per_member: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| ha_row_addresses(r))
+        .filter(|a| !a.is_empty())
+        .collect();
+    if per_member.len() < 2 {
+        return None;
+    }
+    let mut nodes = vec![own.clone()];
+    for addrs in &per_member {
+        let found = addrs.iter().find_map(|a| {
+            ids.find(None, Some(a), None, None).filter(|id| {
+                graph
+                    .node(id)
+                    .is_some_and(|n| n.kind == NodeKind::Collected)
+            })
+        });
+        if let Some(id) = found {
+            if !nodes.contains(&id) {
+                nodes.push(id);
+            }
+        }
+    }
+    nodes.sort();
+    let mut members: Vec<String> = per_member.iter().map(|a| a[0].clone()).collect();
+    members.sort();
+    members.dedup();
+    Some(Group {
+        kind: GroupKind::HaCluster,
+        name: rows.iter().find_map(|r| r.get("kind")).map(str::to_string),
+        nodes,
+        members,
+    })
 }
 
 #[cfg(test)]
