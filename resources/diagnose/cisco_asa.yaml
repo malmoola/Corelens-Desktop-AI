@@ -1,14 +1,23 @@
 # Diagnose playbook: Cisco ASA (9.x). Commands and output shapes from the
 # ASA command reference; ntc-templates where one reads the output, lines
-# of Corelens's own otherwise. Not yet met on a device.
+# of Corelens's own otherwise. Met on a virtual ASAv 9.24(1) in a lab: the
+# healthy fixtures but the VPN ones are its anonymised answers.
 format: 1
 version: 1
 platform: cisco_asa
 name: Cisco ASA
-verified: docs
-source: Cisco ASA 9.x command reference; ntc-templates for the parsed commands.
+verified: lab
+source: Cisco ASA 9.x command reference; ntc-templates for the parsed commands; a virtual ASAv 9.24(1) in a lab.
 commands:
-  - { id: version, command: show version, parser: ntc, depth: quick }
+  # The release from the first line, as every 9.x release prints it; ntc's
+  # template stops with an error on lines 9.24 adds (its GRUB lines), and
+  # the release is all the advisories need.
+  - id: version
+    command: show version
+    depth: quick
+    parser:
+      lines:
+        pattern: '^Cisco Adaptive Security Appliance Software Version (?P<version>\S+)'
   - id: clock
     command: show clock
     depth: quick
@@ -102,7 +111,11 @@ checks:
 drift:
   running: running
   startup: startup
-  ignore: ['^: Saved', '^: Written by', '^Cryptochecksum:', '^ASA Version', '^: Serial Number']
+  # Every line an ASA starts with `:` is a comment it writes itself (the
+  # serial, the hardware, who saved it and when, the running
+  # configuration's closing `: end`, which the startup one does not have),
+  # never configuration.
+  ignore: ['^:', '^Cryptochecksum:', '^ASA Version']
   save_fix: save_config
 fixes:
   - id: save_config
