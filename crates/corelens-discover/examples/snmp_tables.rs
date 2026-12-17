@@ -6,7 +6,7 @@
 //! addresses or MACs are printed.
 //!
 //! ```text
-//! CV_HOST=192.0.2.1 CV_COMMUNITY=public \
+//! CV_HOST=192.0.2.1 [CV_PORT=161] CV_COMMUNITY=public \
 //!   cargo run -p corelens-discover --example snmp_tables
 //! CV_HOST=192.0.2.1 CV_V3_USER=netops CV_V3_AUTH=sha CV_V3_AUTH_PASS=... \
 //!   CV_V3_PRIV=aes CV_V3_PRIV_PASS=... \
@@ -75,7 +75,7 @@ async fn main() {
 
     println!("tables on .{}", host.rsplit('.').next().unwrap_or("?"));
     for (label, column) in TABLES {
-        match walk_table(&host, 161, &auth, Duration::from_secs(4), column, 5000).await {
+        match walk_table(&host, port(), &auth, Duration::from_secs(4), column, 5000).await {
             Err(e) => println!("  {label:<30} error: {e}"),
             Ok(rows) if rows.is_empty() => println!("  {label:<30}    0 rows"),
             Ok(rows) => {
@@ -114,7 +114,7 @@ async fn main() {
 }
 
 async fn column(host: &str, auth: &SnmpAuth, oid: &[u64]) -> Vec<(String, Walked)> {
-    walk_table(host, 161, auth, Duration::from_secs(4), oid, 5000)
+    walk_table(host, port(), auth, Duration::from_secs(4), oid, 5000)
         .await
         .unwrap_or_default()
 }
@@ -188,4 +188,13 @@ async fn decoder_facts(host: &str, auth: &SnmpAuth) {
         "  facts: Q-BRIDGE FDB ids (VLAN-like) distinct {}",
         fdb_ids.len()
     );
+}
+
+/// The SNMP port: 161, or `CV_PORT` where the agent is reached through a
+/// relay on another port.
+fn port() -> u16 {
+    std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(161)
 }

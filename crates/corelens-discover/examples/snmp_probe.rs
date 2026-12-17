@@ -1,6 +1,6 @@
 //! Asks a real device to identify itself over SNMP.
 //!
-//!     CV_HOST=10.1.1.1 CV_COMMUNITY=public \
+//!     CV_HOST=10.1.1.1 [CV_PORT=161] CV_COMMUNITY=public \
 //!     CV_V3_USER=netops CV_V3_AUTH=sha CV_V3_AUTH_PASS=... \
 //!     CV_V3_PRIV='aes 256' CV_V3_PRIV_PASS=... \
 //!         cargo run -p corelens-discover --example snmp_probe
@@ -58,7 +58,7 @@ async fn run() {
 }
 
 async fn report(host: &str, auth: &SnmpAuth, timeout: Duration) {
-    match identify(host, 161, auth, timeout).await {
+    match identify(host, port(), auth, timeout).await {
         Err(e) => println!("  FAILED: {e}"),
         Ok(id) => {
             println!("  name        : {:?}", id.name);
@@ -79,4 +79,13 @@ async fn report(host: &str, auth: &SnmpAuth, timeout: Duration) {
             println!("  classified  : {:?}", classify_identity(&id));
         }
     }
+}
+
+/// The SNMP port: 161, or `CV_PORT` where the agent is reached through a
+/// relay on another port.
+fn port() -> u16 {
+    std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(161)
 }
