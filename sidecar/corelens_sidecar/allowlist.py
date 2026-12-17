@@ -10,6 +10,10 @@ command; a verb is matched whole, never expanded from an abbreviation.
 then `print` as a word; a `[` (which RouterOS runs as a command), a write
 verb in the menu path and `print file=` are refused. A pipe into `find`,
 `sort` or `uniq` may not use the options that write a file or run a program.
+FortiOS's `diagnose` is not only a read (`diagnose sys kill`, `diagnose sys
+session clear`, `diagnose vpn tunnel up`, `diagnose debug`, `diagnose
+sniffer`), so a `diagnose` command is refused when a word before its first
+pipe, or a part of a hyphenated word, is one of DIAGNOSE_ACTS.
 """
 import re
 
@@ -56,6 +60,17 @@ FILTERS = frozenset(
 # A literal is a prefix, so its command's words are checked too —
 # `ip link` must not let `ip link set …` through.
 WRITE_WORDS = frozenset(("add", "del", "delete", "set", "change", "replace", "flush", "append", "prepend", "exec", "save", "restore", "update", "configure", "unconfigure", "pause", "resume", "restart", "reset", "shutdown", "destroy", "remove", "start", "stop", "create", "migrate"))
+
+# Words that make a `diagnose` command act on the device or the console
+# rather than read it, matched whole or as a part of a hyphenated word.
+# `filter` sets the session filter that `clear` acts on; `up` and `down`
+# bring a tunnel up or down; `test` runs a daemon's test menu, which can
+# restart it, or writes test log messages; `recalculate` recomputes the
+# HA checksums.
+DIAGNOSE_ACTS = frozenset((
+    "kill", "clear", "reset", "restart", "reboot", "delete", "purge", "flush", "set", "unset",
+    "enable", "disable", "sniffer", "debug", "filter", "add", "up", "down", "test", "recalculate",
+))
 
 # Shell operators — a second command, a background one, a
 # substitution or a redirection. `|` is a pipe and is checked apart.
@@ -110,6 +125,11 @@ def verdict(command) -> str:
         hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
         if hit:
             return f'"{hit}" changes the device'
+    if first == "diagnose":
+        head = trimmed.split("|")[0].lower()
+        hit = next((part for word in head.split() for part in word.split("-") if part in DIAGNOSE_ACTS), None)
+        if hit:
+            return f'"{hit}" in a diagnose command acts on the device'
     if not literal and trimmed.startswith("/"):
         # RouterOS runs what is between brackets as a command of its own.
         if "[" in trimmed:

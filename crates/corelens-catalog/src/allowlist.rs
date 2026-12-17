@@ -28,6 +28,13 @@
 //!
 //! A verb is matched whole: an abbreviation such as `sh` is refused, never
 //! expanded, since expanding it would let more through.
+//!
+//! `diagnose` is FortiOS's, and it is not only a read: `diagnose sys kill`,
+//! `diagnose sys session clear`, `diagnose vpn tunnel up`, `diagnose sys ha
+//! reset-uptime` and `diagnose test application` act on the device, and
+//! `diagnose debug` and `diagnose sniffer` change what the console prints.
+//! So a `diagnose` command is refused when a word before its first pipe, or
+//! a part of a hyphenated word, is one of [`DIAGNOSE_ACTS`].
 
 use std::sync::OnceLock;
 
@@ -149,6 +156,35 @@ const WRITE_WORDS: &[&str] = &[
     "stop",
     "create",
     "migrate",
+];
+
+/// Words that make a `diagnose` command act on the device or the console
+/// rather than read it, matched whole or as a part of a hyphenated word.
+/// `filter` sets the session filter that `clear` acts on; `up` and `down`
+/// bring a tunnel up or down; `test` runs a daemon's test menu, which can
+/// restart it, or writes test log messages; `recalculate` recomputes the
+/// HA checksums.
+const DIAGNOSE_ACTS: &[&str] = &[
+    "kill",
+    "clear",
+    "reset",
+    "restart",
+    "reboot",
+    "delete",
+    "purge",
+    "flush",
+    "set",
+    "unset",
+    "enable",
+    "disable",
+    "sniffer",
+    "debug",
+    "filter",
+    "add",
+    "up",
+    "down",
+    "test",
+    "recalculate",
 ];
 
 /// Shell operators — a second command, a background one, a
@@ -278,6 +314,16 @@ pub fn verdict(command: &str) -> Verdict {
             .find(|w| WRITE_WORDS.contains(&w.to_ascii_lowercase().as_str()))
         {
             return Verdict::Refused(format!("\"{}\" changes the device", w.to_ascii_lowercase()));
+        }
+    }
+    if first == "diagnose" {
+        let head = trimmed.split('|').next().unwrap_or("").to_ascii_lowercase();
+        if let Some(w) = head
+            .split_whitespace()
+            .flat_map(|w| w.split('-'))
+            .find(|w| DIAGNOSE_ACTS.contains(w))
+        {
+            return Verdict::Refused(format!("\"{w}\" in a diagnose command acts on the device"));
         }
     }
     if !literal && trimmed.starts_with('/') {
