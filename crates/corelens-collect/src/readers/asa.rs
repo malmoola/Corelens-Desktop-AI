@@ -5,8 +5,8 @@
 //! access-list` has no ntc template, and ntc's `access-group` template
 //! matches only `… in interface …`, stopping with an error on an `out` or
 //! `global` line. **Every reader here has since met a virtual ASAv 9.24(1)
-//! failover pair in a lab** (`fixtures/asav-9.24`, captured and
-//! anonymised), so [`verified_against_hardware`] is `true` for that
+//! failover pair in a lab** (`corelens-discover/fixtures/asav924`, captured
+//! and anonymised), so [`verified_against_hardware`] is `true` for that
 //! release; other releases are read as the command reference and ntc's
 //! captures describe them.
 //!
@@ -733,10 +733,17 @@ mod tests {
         .unwrap()
     }
 
+    /// A reply of the virtual ASAv 9.24(1) pair's active unit, or with
+    /// `standby/` its standby's.
     fn lab(name: &str) -> String {
+        let (dir, name) = match name.strip_prefix("standby/") {
+            Some(n) => ("asav924_standby", n),
+            None => ("asav924", name),
+        };
         std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fixtures/asav-9.24")
+                .join("../corelens-discover/fixtures")
+                .join(dir)
                 .join(name),
         )
         .unwrap()
@@ -772,13 +779,13 @@ mod tests {
         .unwrap();
         let asa = cats.iter().find(|c| c.os == "cisco_asa").unwrap();
         for (cmd, file) in [
-            ("show version", "show-version.txt"),
-            ("show nat", "show-nat.txt"),
-            ("show nat detail", "show-nat-detail.txt"),
-            ("show failover", "show-failover-active.txt"),
-            ("show running-config access-list", "show-running-config-access-list.txt"),
-            ("show running-config access-group", "show-running-config-access-group.txt"),
-            ("show nameif", "show-nameif.txt"),
+            ("show version", "show_version.txt"),
+            ("show nat", "show_nat.txt"),
+            ("show nat detail", "show_nat_detail.txt"),
+            ("show failover", "show_failover.txt"),
+            ("show running-config access-list", "show_running_config_access_list.txt"),
+            ("show running-config access-group", "show_running_config_access_group.txt"),
+            ("show nameif", "show_nameif.txt"),
         ] {
             let step = asa.commands.iter().find(|c| c.cmd == cmd).unwrap();
             let reader = step
@@ -792,7 +799,7 @@ mod tests {
 
     #[test]
     fn show_version_of_a_9_24_unit_is_read_past_the_lines_ntc_s_template_stops_on() {
-        let raw = lab("show-version.txt");
+        let raw = lab("show_version.txt");
         assert!(raw.contains("Grub Platform is BIOS"));
         let rows = version(&raw);
         assert_eq!(rows.len(), 1);
@@ -812,7 +819,7 @@ mod tests {
         // ntc's show nat template stops on `Manual NAT Policies Implicit
         // (Section 0)`, the ASA's own rules for traffic to its management
         // interface; the reader reads both commands.
-        for name in ["show-nat.txt", "show-nat-detail.txt"] {
+        for name in ["show_nat.txt", "show_nat_detail.txt"] {
             let rows = nat_detail(&lab(name));
             assert_eq!(rows.len(), 6, "{name}: {rows:?}");
             let sections: Vec<&str> = rows.iter().filter_map(|r| r["nat_section_number"].as_str()).collect();
@@ -821,14 +828,14 @@ mod tests {
             assert_eq!(rows[3]["destination_real"], "REMOTE-NET");
             assert_eq!(rows[5]["source_type"], "dynamic");
         }
-        let detail = nat_detail(&lab("show-nat-detail.txt"));
+        let detail = nat_detail(&lab("show_nat_detail.txt"));
         assert_eq!(detail[4]["orig_src"], "10.10.10.50/32");
         assert_eq!(detail[4]["trans_src"], "198.51.100.50/32");
     }
 
     #[test]
     fn a_9_24_failover_pair_is_read_from_each_unit() {
-        let active = failover(&lab("show-failover-active.txt"));
+        let active = failover(&lab("show_failover.txt"));
         assert_eq!(active.len(), 2, "{active:?}");
         assert_eq!(
             (active[0]["member"].as_str(), active[0]["role"].as_str()),
@@ -845,7 +852,7 @@ mod tests {
         assert_eq!(active[1]["addresses"], "192.0.2.12, 198.51.100.2, 10.10.10.2");
 
         // The standby names the same two units from its side.
-        let standby = failover(&lab("show-failover-standby.txt"));
+        let standby = failover(&lab("standby/show_failover.txt"));
         assert_eq!(standby.len(), 2, "{standby:?}");
         assert_eq!(
             (standby[0]["member"].as_str(), standby[0]["role"].as_str()),
@@ -858,7 +865,7 @@ mod tests {
 
     #[test]
     fn a_9_24_unit_s_access_lists_groups_and_names() {
-        let rules = access_list(&lab("show-running-config-access-list.txt"));
+        let rules = access_list(&lab("show_running_config_access_list.txt"));
         assert_eq!(rules.len(), 9, "{rules:?}");
         let web = rules
             .iter()
@@ -871,14 +878,14 @@ mod tests {
             .expect("the inactive rule");
         assert_eq!(off["destination"], "10.10.10.51");
         assert_eq!(
-            access_group(&lab("show-running-config-access-group.txt")),
+            access_group(&lab("show_running_config_access_group.txt")),
             vec![
                 json!({"access_list": "outside_in", "direction": "in", "interface": "outside"}),
                 json!({"access_list": "inside_in", "direction": "in", "interface": "inside"}),
                 json!({"access_list": "mgmt_out", "direction": "out", "interface": "management"}),
             ]
         );
-        let names = nameif(&lab("show-nameif.txt"));
+        let names = nameif(&lab("show_nameif.txt"));
         assert_eq!(names.len(), 3);
         assert_eq!(names[2]["interfaces"], "Management0/0, management");
     }

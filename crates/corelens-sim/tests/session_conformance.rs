@@ -325,6 +325,7 @@ fn lab_cases(catalogs: &[Catalog]) -> (Vec<ReplyCase>, Vec<(PathBuf, String)>) {
             "fortios76" => &["fortiswitch"],
             "fortigate_site" => &["fortios"],
             "cumulus5" => &["cumulus_nvue", "cumulus"],
+            "asav924" | "asav924_standby" => &["cisco_asa"],
             "aoscx" => continue,
             other => panic!("{other}: a lab capture folder the suite does not know"),
         };

@@ -129,7 +129,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader, held to ntc-templates' four show version captures and their expected parse; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24), where ntc's template stops on the GRUB lines
+    evidence: Corelens asa reader, held to ntc-templates' four show version captures and their expected parse; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924), where ntc's template stops on the GRUB lines
     corelens_reader: true
   - id: show_inventory
     cmd: show inventory
@@ -151,7 +151,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader, tested on ntc-templates' 7 captures and on a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24); the template errors on a stand-alone unit
+    evidence: Corelens asa reader, tested on ntc-templates' 7 captures and on a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924); the template errors on a stand-alone unit
   - id: show_interface_ip_brief
     cmd: show interface ip brief
     gate: always
@@ -176,7 +176,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader from Cisco's ASA command reference; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24)
+    evidence: Corelens asa reader from Cisco's ASA command reference; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924)
   - id: show_nat
     cmd: show nat
     gate: always
@@ -186,7 +186,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader (the rule lines of show nat detail), held to ntc's show nat capture; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24), where ntc's template stops on the implicit section 0
+    evidence: Corelens asa reader (the rule lines of show nat detail), held to ntc's show nat capture; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924), where ntc's template stops on the implicit section 0
   - id: show_nat_detail
     cmd: show nat detail
     gate: always
@@ -196,7 +196,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader; the rule line held to ntc's show nat capture; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24), the Origin/Translated lines included (the template stops on them)
+    evidence: Corelens asa reader; the rule line held to ntc's show nat capture; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924), the Origin/Translated lines included (the template stops on them)
   - id: show_running_config_access_list
     cmd: show running-config access-list
     gate: always
@@ -206,7 +206,7 @@ commands:
     weight: heavy
     timeout: 120
     verified: lab
-    evidence: Corelens asa reader from Cisco's ASA command reference (no ntc template); met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24)
+    evidence: Corelens asa reader from Cisco's ASA command reference (no ntc template); met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924)
   - id: show_running_config_access_group
     cmd: show running-config access-group
     gate: always
@@ -216,7 +216,7 @@ commands:
     weight: light
     timeout: 30
     verified: lab
-    evidence: Corelens asa reader from Cisco's ASA command reference; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-collect/fixtures/asav-9.24); ntc's template stops at an `out` or `global` line
+    evidence: Corelens asa reader from Cisco's ASA command reference; met a virtual ASAv 9.24(1) failover pair in a lab (crates/corelens-discover/fixtures/asav924); ntc's template stops at an `out` or `global` line
   - id: show_running_config_object_network
     cmd: show running-config object network
     gate: always
