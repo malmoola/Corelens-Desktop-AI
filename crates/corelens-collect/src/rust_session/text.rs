@@ -532,8 +532,10 @@ mod tests {
     /// cut at the edge with `$`. That redrawn line is no part of the reply.
     #[test]
     fn the_line_an_asa_draws_again_over_a_scrolled_echo_is_not_part_of_the_reply() {
-        let cmd = "show running-config | include ^router |^route |^nat |^crypto map|^tunnel-group|^vrf";
-        let mut arrived = b"show running-config | include ^router |^route |^nat |^crypto map|^tunnel-$".to_vec();
+        let cmd =
+            "show running-config | include ^router |^route |^nat |^crypto map|^tunnel-group|^vrf";
+        let mut arrived =
+            b"show running-config | include ^router |^route |^nat |^crypto map|^tunnel-$".to_vec();
         arrived.extend(b"\x08\x08\x08\x08\r\nnat (inside,outside) source static INSIDE-NET INSIDE-NET destination static REMOTE-NET REMOTE-NET no-proxy-arp route-lookup\r\nroute outside 0.0.0.0 0.0.0.0 192.0.2.254 1\r\n\rfwa# ");
         let prompt = Regex::new(r"(?im)^[\w\./-]{1,63}#\s?$").unwrap();
         let reply = without_scrolled_echo(&processed(&arrived, Some(&prompt)), cmd);
@@ -545,8 +547,14 @@ mod tests {
             ]
         );
         // A first line that only starts like the command is the reply's own.
-        assert_eq!(without_scrolled_echo("show$ is a word\nnext", cmd), "show$ is a word\nnext");
-        assert_eq!(without_scrolled_echo("route outside$", "show route"), "route outside$");
+        assert_eq!(
+            without_scrolled_echo("show$ is a word\nnext", cmd),
+            "show$ is a word\nnext"
+        );
+        assert_eq!(
+            without_scrolled_echo("route outside$", "show route"),
+            "route outside$"
+        );
     }
 
     #[test]

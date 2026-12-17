@@ -460,7 +460,11 @@ pub fn version(raw: &str) -> Vec<Value> {
     const LISTS: [&str; 2] = ["interfaces", "serial"];
     let mut row = Map::new();
     for key in RULES.iter().flat_map(|(k, _)| k.split(' ')) {
-        let empty = if LISTS.contains(&key) { json!([]) } else { json!("") };
+        let empty = if LISTS.contains(&key) {
+            json!([])
+        } else {
+            json!("")
+        };
         row.insert(key.to_string(), empty);
     }
     let mut any = false;
@@ -763,8 +767,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            let want: Value =
-                serde_json::to_value(&want["parsed_sample"]).expect("yaml as json");
+            let want: Value = serde_json::to_value(&want["parsed_sample"]).expect("yaml as json");
             assert_eq!(Value::Array(version(&raw)), want, "capture {n}");
         }
     }
@@ -783,8 +786,14 @@ mod tests {
             ("show nat", "show_nat.txt"),
             ("show nat detail", "show_nat_detail.txt"),
             ("show failover", "show_failover.txt"),
-            ("show running-config access-list", "show_running_config_access_list.txt"),
-            ("show running-config access-group", "show_running_config_access_group.txt"),
+            (
+                "show running-config access-list",
+                "show_running_config_access_list.txt",
+            ),
+            (
+                "show running-config access-group",
+                "show_running_config_access_group.txt",
+            ),
             ("show nameif", "show_nameif.txt"),
         ] {
             let step = asa.commands.iter().find(|c| c.cmd == cmd).unwrap();
@@ -807,7 +816,10 @@ mod tests {
         assert_eq!(r["version"], "9.24(1)");
         assert_eq!(r["hostname"], "fwa");
         assert_eq!(r["uptime"], "22 mins 11 secs");
-        assert_eq!(r["hardware"], "ASAv, 4096 MB RAM, CPU Xeon E5 series 2200 MHz");
+        assert_eq!(
+            r["hardware"],
+            "ASAv, 4096 MB RAM, CPU Xeon E5 series 2200 MHz"
+        );
         assert_eq!(r["serial"], json!(["9A0000AAA01"]));
         assert_eq!(r["failover"], "Active/Active");
         assert_eq!(r["interfaces"].as_array().map(Vec::len), Some(9));
@@ -822,7 +834,10 @@ mod tests {
         for name in ["show_nat.txt", "show_nat_detail.txt"] {
             let rows = nat_detail(&lab(name));
             assert_eq!(rows.len(), 6, "{name}: {rows:?}");
-            let sections: Vec<&str> = rows.iter().filter_map(|r| r["nat_section_number"].as_str()).collect();
+            let sections: Vec<&str> = rows
+                .iter()
+                .filter_map(|r| r["nat_section_number"].as_str())
+                .collect();
             assert_eq!(sections, ["0", "0", "0", "1", "2", "2"], "{name}");
             assert_eq!(rows[3]["source_real"], "INSIDE-NET");
             assert_eq!(rows[3]["destination_real"], "REMOTE-NET");
@@ -842,14 +857,20 @@ mod tests {
             (Some("Primary"), Some("Active"))
         );
         assert_eq!(active[0]["serial"], "9A0000AAA01");
-        assert_eq!(active[0]["addresses"], "192.0.2.11, 198.51.100.1, 10.10.10.1");
+        assert_eq!(
+            active[0]["addresses"],
+            "192.0.2.11, 198.51.100.1, 10.10.10.1"
+        );
         assert_eq!(active[0]["peer_link"], "folink GigabitEthernet0/2 (up)");
         assert_eq!(
             (active[1]["member"].as_str(), active[1]["role"].as_str()),
             (Some("Secondary"), Some("Standby Ready"))
         );
         assert_eq!(active[1]["serial"], "9A0000AAA02");
-        assert_eq!(active[1]["addresses"], "192.0.2.12, 198.51.100.2, 10.10.10.2");
+        assert_eq!(
+            active[1]["addresses"],
+            "192.0.2.12, 198.51.100.2, 10.10.10.2"
+        );
 
         // The standby names the same two units from its side.
         let standby = failover(&lab("standby/show_failover.txt"));
