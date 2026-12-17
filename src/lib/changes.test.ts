@@ -56,7 +56,7 @@ describe('the approval dialog', () => {
   });
 
   it('approves a device only with its secrets typed and, where Corelens cannot undo it, its tick given', () => {
-    const slot: ChangeTarget = { ...target(0, 'FW1', false), platform: 'fortiOs', commands: ['config vpn ipsec phase1-interface', 'edit "TU1"', 'set psksecret <secret-typed-at-approval>', 'next', 'end'], secretSlots: [2] };
+    const slot: ChangeTarget = { ...target(0, 'FW1', false), platform: 'fortiOs', commands: ['config vpn ipsec phase1-interface', 'edit "vpn-to-branch"', 'set psksecret <secret-typed-at-approval>', 'next', 'end'], secretSlots: [2] };
     const stuck: ChangeTarget = { ...target(1, 'FW2', false), platform: 'fortiOs', undo: { automatic: false, how: 'cannot', lines: [] } };
     const c = change('s', 0, [slot, stuck]);
     const ticked = new Set([0, 1]);

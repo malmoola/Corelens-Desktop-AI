@@ -332,9 +332,9 @@ const SLOT = "<secret-typed-at-approval>";
 const TYPED = "Fixture-Typed-Psk-9";
 const forti = (over) => target({
   device: "FW1", address: "192.0.2.20", platform: "fortiOs", platformName: "Fortinet FortiOS", checkPlan: null, verifyCommands: [], verifyRatings: [],
-  commands: ["config vpn ipsec phase1-interface", 'edit "TU1"', "set keylife 3600", `set psksecret ${SLOT}`, "next", "end"],
+  commands: ["config vpn ipsec phase1-interface", 'edit "vpn-to-branch"', "set keylife 3600", `set psksecret ${SLOT}`, "next", "end"],
   predicted: [], predictedIsModel: false, rollbackPlan: "A configuration transaction.", secretSlots: [3],
-  undo: { automatic: true, how: "By a counter-change of its own, offered after the push as a rollback that needs its own approval.", lines: ["config vpn ipsec phase1-interface", '    edit "TU1"', "        set keylife 28800", "        set psksecret <removed-by-corelens>", "    next", "end"] },
+  undo: { automatic: true, how: "By a counter-change of its own, offered after the push as a rollback that needs its own approval.", lines: ["config vpn ipsec phase1-interface", '    edit "vpn-to-branch"', "        set keylife 28800", "        set psksecret <removed-by-corelens>", "    next", "end"] },
   ...over,
 });
 await emit("corelens://change", change("c0ffee51", {}, [forti({})]));

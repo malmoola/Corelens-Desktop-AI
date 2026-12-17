@@ -320,7 +320,7 @@ async fn fortios_offers_its_counter_change_and_never_a_revision_restore() {
 /// unit's own encrypted form.
 const TUNNELS: &[&str] = &[
     "config vpn ipsec phase1-interface",
-    "    edit \"TU1\"",
+    "    edit \"vpn-to-branch\"",
     "        set interface \"port1\"",
     "        set keylife 28800",
     "        set peertype any",
@@ -338,7 +338,7 @@ const TUNNELS: &[&str] = &[
 ];
 
 fn on_tu1(lines: &[&str]) -> Value {
-    let mut commands = vec!["config vpn ipsec phase1-interface", "edit \"TU1\""];
+    let mut commands = vec!["config vpn ipsec phase1-interface", "edit \"vpn-to-branch\""];
     commands.extend_from_slice(lines);
     commands.extend_from_slice(&["next", "end"]);
     json!({ "target": "SW1", "commands": commands, "reason": "fix the tunnel" })
@@ -416,7 +416,7 @@ async fn fortios_the_units_own_encrypted_key_is_taken() {
         "set psksecret ENC FIXTUREstoredPSKform0001==",
         "next",
         "end",
-    ], "reason": "give TU2 the key TU1 has" });
+    ], "reason": "give TU2 the key vpn-to-branch has" });
     let (_, c) = lab.propose_and(args, all).await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);

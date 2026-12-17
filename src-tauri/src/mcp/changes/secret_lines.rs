@@ -392,7 +392,7 @@ pub fn fill(commands: &[String], values: &[(usize, &str)]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const RUNNING: &str = "config vpn ipsec phase1-interface\n    edit \"TU1\"\n        set interface \"port1\"\n        set keylife 28800\n        set psksecret ENC fixtureStoredPskForm0001==\n    next\nend\n";
+    const RUNNING: &str = "config vpn ipsec phase1-interface\n    edit \"vpn-to-branch\"\n        set interface \"port1\"\n        set keylife 28800\n        set psksecret ENC fixtureStoredPskForm0001==\n    next\nend\n";
 
     fn lines(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
@@ -406,7 +406,7 @@ mod tests {
     fn a_made_up_pre_shared_key_is_refused() {
         let c = lines(&[
             "config vpn ipsec phase1-interface",
-            "edit \"TU1\"",
+            "edit \"vpn-to-branch\"",
             "set keylife 3600",
             "set psksecret fixture-made-up-key",
             "next",
@@ -428,7 +428,7 @@ mod tests {
         ] {
             let c = lines(&[
                 "config vpn ipsec phase1-interface",
-                "edit \"TU1\"",
+                "edit \"vpn-to-branch\"",
                 line,
                 "next",
                 "end",
@@ -454,7 +454,7 @@ mod tests {
     fn a_value_typed_at_approval_is_taken_only_on_a_secret_line() {
         let c = lines(&[
             "config vpn ipsec phase1-interface",
-            "edit \"TU1\"",
+            "edit \"vpn-to-branch\"",
             &format!("set psksecret {SLOT}"),
             "next",
             "end",

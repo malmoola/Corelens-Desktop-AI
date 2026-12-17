@@ -506,7 +506,7 @@ mod tests {
     use super::*;
 
     const BEFORE: &str = "config vpn ipsec phase1-interface
-    edit \"TU1\"
+    edit \"vpn-to-branch\"
         set interface \"port1\"
         set keylife 28800
         set peertype any
@@ -536,7 +536,7 @@ end
     fn a_phase1_change_is_set_back_secret_and_all() {
         let change = lines(&[
             "config vpn ipsec phase1-interface",
-            "edit \"TU1\"",
+            "edit \"vpn-to-branch\"",
             "set keylife 3600",
             "set psksecret ENC fixtureOtherForm0002==",
             "set dpd on-idle",
@@ -548,7 +548,7 @@ end
             back,
             lines(&[
                 "config vpn ipsec phase1-interface",
-                "    edit \"TU1\"",
+                "    edit \"vpn-to-branch\"",
                 "        set keylife 28800",
                 "        set psksecret ENC fixtureStoredPskForm0001==",
                 "        unset dpd",
@@ -597,7 +597,7 @@ end
         let before = format!("{cert}{BEFORE}");
         let change = lines(&[
             "config vpn ipsec phase1-interface",
-            "edit \"TU1\"",
+            "edit \"vpn-to-branch\"",
             "set keylife 3600",
             "next",
             "end",
