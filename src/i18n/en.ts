@@ -1670,6 +1670,9 @@ export const en = {
   'pathCheck.notChecked': 'Not checked. ',
   'backup.diffMore': { one: 'The first {shown} changed lines are shown; {count} more is not.', other: 'The first {shown} changed lines are shown; {count} more are not.' },
   'backup.diffShowAll': 'Show all',
+  'backup.diffUnchanged': { one: '{count} unchanged line', other: '{count} unchanged lines' },
+  'backup.diffTopLevel': 'Top level',
+  'backup.compareMore': 'More changed lines are not shown.',
   // Searching every device's newest configuration.
   'configSearch.title': 'Search the newest configurations',
   'configSearch.hint': 'Looks through the newest backup of every device for a line, and lists the devices that do not have it. Reads the backup folder only; nothing is sent to a device.',

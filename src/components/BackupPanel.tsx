@@ -33,8 +33,10 @@ import {
   type BackupRunSummary,
   type ComparedDevice,
   type ComparedPart,
-  type DiffLine,
+  type ConfigDiff,
 } from '../lib/ipc';
+import { limitHunks } from '../lib/configDiff';
+import { ConfigDiffView } from './ConfigDiffView';
 
 const KIND_LABEL: Record<ComparedDevice['kind'], string> = {
   running: 'running config',
@@ -154,7 +156,7 @@ export function BackupPanel({
   const backupListRef = useRef<HTMLUListElement>(null);
   useRovingTabindex(backupListRef, [devices.length, deviceFilter]);
   const [compare, setCompare] = useState<[string, string] | null>(null);
-  const [diff, setDiff] = useState<DiffLine[] | null>(null);
+  const [diff, setDiff] = useState<ConfigDiff | null>(null);
   // Whether every changed line of the diff is drawn, or the first of them.
   const [diffAll, setDiffAll] = useState(false);
   // Two whole runs, before and after a change.
@@ -416,7 +418,7 @@ export function BackupPanel({
     );
   }
 
-  const changed = diff ? diff.filter((l) => l.kind !== 'same').length : 0;
+  const changed = diff ? diff.added + diff.removed : 0;
   /** What stops any backup from starting, whichever devices it is of. */
   const cannotStart =
     (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) ||
@@ -840,18 +842,8 @@ export function BackupPanel({
               </p>
               {changed > 0 && (
                 <>
-                  <pre className="cv-diff-body">
-                    {diff
-                      .filter((l) => l.kind !== 'same')
-                      .slice(0, diffAll ? undefined : DIFF_SHOWN)
-                      .map((l, i) => (
-                        <span key={i} className={l.kind === 'added' ? 'is-added' : 'is-removed'}>
-                          {l.kind === 'added' ? '+ ' : '- '}
-                          {(l as { value?: string }).value ?? ''}
-                          {'\n'}
-                        </span>
-                      ))}
-                  </pre>
+                  {diff.approximate && <p className="cv-help">{t('backup.compareApproximate')}</p>}
+                  <ConfigDiffView hunks={limitHunks(diff.hunks, diffAll ? Infinity : DIFF_SHOWN).hunks} />
                   {/* What is left out is said. The first two hundred were
                       drawn under "N lines differ" and nothing said that
                       the rest were not there. */}
@@ -944,18 +936,8 @@ export function BackupPanel({
                                 <span className="cv-help"> — {t('backup.compareApproximate')}</span>
                               )}
                             </p>
-                            {p.lines.length > 0 && (
-                              <pre className="cv-diff-body">
-                                {p.lines.map((l, i) => (
-                                  <span key={i} className={l.kind === 'added' ? 'is-added' : 'is-removed'}>
-                                    {l.kind === 'added' ? '+ ' : '- '}
-                                    {l.value}
-                                    {'\n'}
-                                  </span>
-                                ))}
-                                {p.truncated && '… more lines not shown\n'}
-                              </pre>
-                            )}
+                            <ConfigDiffView hunks={p.hunks} />
+                            {p.truncated && <p className="cv-help">{t('backup.compareMore')}</p>}
                           </div>
                         ))}
                     </details>

@@ -34,8 +34,10 @@ const RUNS = [
 ];
 
 const part = (name, status, extra = {}) => ({
-  name, status, added: 0, removed: 0, lines: [], truncated: false, approximate: false, ...extra,
+  name, status, added: 0, removed: 0, lines: [], hunks: [], truncated: false, approximate: false, ...extra,
 });
+// One line of a hunk: its kind, text and number on each side.
+const hl = (kind, value, old, nw) => ({ kind, value, old, new: nw });
 
 const COMPARISON = [
   {
@@ -44,7 +46,9 @@ const COMPARISON = [
     changed: 2,
     parts: [
       part("show clock", "changed", { added: 1, removed: 1,
-        lines: [{ kind: "removed", value: "09:00:01" }, { kind: "added", value: "11:00:01" }] }),
+        lines: [{ kind: "removed", value: "09:00:01" }, { kind: "added", value: "11:00:01" }],
+        hunks: [{ path: [], oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, skippedBefore: 0,
+          lines: [hl("removed", "09:00:01", 1, null), hl("added", "11:00:01", null, 1)] }] }),
       part("show cdp neighbors", "same"),
       part("show vlan brief", "onlyAfter"),
     ],
@@ -54,7 +58,19 @@ const COMPARISON = [
     before: "20260828-090000-running-config.txt", after: "20260828-110000-running-config.txt",
     changed: 1,
     parts: [part("running-config", "changed", { added: 1, removed: 0, approximate: true,
-      lines: [{ kind: "added", value: " description uplink to LAB-RTR-B" }] })],
+      lines: [{ kind: "added", value: " description uplink to LAB-RTR-B" }],
+      hunks: [{ path: ["interface GigabitEthernet1/0/3"], oldStart: 11, oldLines: 4, newStart: 11, newLines: 5,
+        skippedBefore: 10, lines: [
+          hl("same", "interface GigabitEthernet1/0/3", 11, 11),
+          hl("same", " switchport mode trunk", 12, 12),
+          hl("added", " description uplink to LAB-RTR-B", null, 13),
+          hl("same", " no shutdown", 13, 14),
+          hl("same", "!", 14, 15),
+        ] }, { path: ["router bgp 65000", "address-family ipv4"], oldStart: 40, oldLines: 2, newStart: 41, newLines: 2,
+        skippedBefore: 25, lines: [
+          hl("same", "  network 198.51.100.0 mask 255.255.255.0", 40, 41),
+          hl("same", " exit-address-family", 41, 42),
+        ] }] })],
   },
   {
     device: "LAB-RTR-B", kind: "running",
@@ -106,7 +122,15 @@ await page.addInitScript(({ p, runs, comparison }) => {
         { file: "EXAMPLE-SW_running_20260828-110000.txt", stamp: "20260828-110000", kind: "running", bytes: 4096, previous: "EXAMPLE-SW_running_20260828-090000.txt", changed: true },
         { file: "EXAMPLE-SW_running_20260828-090000.txt", stamp: "20260828-090000", kind: "running", bytes: 2048, previous: null, changed: null },
       ]);
-      if (cmd === "diff_captures") return Promise.resolve(Array.from({ length: 250 }, (_, i) => ({ kind: "added", value: `vlan ${i + 1}` })));
+      if (cmd === "diff_captures") return Promise.resolve({ added: 249, removed: 1, approximate: false, hunks: [
+        { path: ["interface Vlan20"], oldStart: 5, oldLines: 3, newStart: 5, newLines: 2, skippedBefore: 4, lines: [
+          { kind: "same", value: "interface Vlan20", old: 5, new: 5 },
+          { kind: "removed", value: " shutdown", old: 6, new: null },
+          { kind: "same", value: "!", old: 7, new: 6 },
+        ] },
+        { path: [], oldStart: 30, oldLines: 0, newStart: 30, newLines: 249, skippedBefore: 22,
+          lines: Array.from({ length: 249 }, (_, i) => ({ kind: "added", value: `vlan ${i + 1}`, old: null, new: 30 + i })) },
+      ] });
       return Promise.resolve([]);
     },
   };
@@ -169,6 +193,28 @@ check("a changed command shows its removed and added lines",
     (await showA.locator(".is-added").first().innerText()).includes("11:00:01"));
 check("a command only in the after run says so", (await showA.innerText()).includes("only in the after run"));
 check("an unchanged command is hidden while filtering", !(await showA.innerText()).includes("show cdp neighbors"));
+// Each change under its section, numbered on both sides, with the
+// unchanged lines around it and what lies between left out and counted.
+{
+  const running = devices.filter({ hasText: "running config" }).first();
+  const heads = await running.locator('[data-region="hunk-head"]').allInnerTexts();
+  check("a configuration's change is headed by the section it is in",
+    heads.length === 2 && heads[0].includes("interface GigabitEthernet1/0/3") && heads[0].includes("-11,4 +11,5"), JSON.stringify(heads));
+  check("a nested section is named by its whole path",
+    heads[1]?.includes("router bgp 65000 > address-family ipv4"), JSON.stringify(heads));
+  const added = running.locator(".is-added").first();
+  check("an added line has its new line number and none before",
+    (await added.locator(".cv-diff-no").allInnerTexts()).map((x) => x.trim()).join("|") === "|13",
+    JSON.stringify(await added.locator(".cv-diff-no").allInnerTexts()));
+  const same = running.locator(".is-same", { hasText: "no shutdown" });
+  check("unchanged lines around a change are drawn with both numbers",
+    (await same.count()) === 1 && (await same.locator(".cv-diff-no").allInnerTexts()).map((x) => x.trim()).join("|") === "13|14");
+  const gaps = await running.locator('[data-region="diff-gap"]').allInnerTexts();
+  check("unchanged stretches are collapsed and counted",
+    gaps.length === 2 && gaps[0].includes("10 unchanged lines") && gaps[1].includes("25 unchanged lines"), JSON.stringify(gaps));
+  check("a command's change is headed too",
+    (await showA.locator('[data-region="hunk-head"]').first().innerText().catch(() => "")).includes("-1,1 +1,1"));
+}
 check("a part that could not be lined up says so",
   (await devices.filter({ hasText: "running config" }).first().innerText()).includes("shown as taken out and put in whole"));
 check("a device missing from the after run is listed, not dropped",
@@ -204,10 +250,17 @@ await openBackups();
   await settle(page);
   await page.locator(".cv-backup-captures button", { hasText: "Diff to previous" }).first().click();
   await settle(page);
-  const lines = () => page.locator(".cv-diff-body > span").count();
+  const lines = () => page.locator(".cv-diff-body > span:is(.is-added, .is-removed)").count();
   check("a diff longer than is drawn says how many lines differ", /250 lines differ/.test(await page.locator(".cv-diff").innerText()));
   const more = page.locator('[data-region="diff-more"]');
   check("and how many of them are not shown", (await lines()) === 200 && /50 more are not/.test(await more.innerText().catch(() => "")), `${await lines()} line(s); ${await more.innerText().catch(() => "nothing said")}`);
+  const heads = await page.locator(".cv-diff [data-region='hunk-head']").allInnerTexts();
+  check("Diff to previous heads each change with its section and line numbers",
+    heads[0]?.includes("interface Vlan20") && heads[0]?.includes("-5,3 +5,2") && /top level/i.test(heads[1] ?? ""), JSON.stringify(heads));
+  check("and keeps the unchanged lines around it",
+    (await page.locator(".cv-diff .is-same", { hasText: "interface Vlan20" }).count()) === 1);
+  check("and counts what it leaves out",
+    (await page.locator(".cv-diff [data-region='diff-gap']").first().innerText().catch(() => "")).includes("4 unchanged lines"));
   await more.getByRole("button", { name: "Show all" }).click().catch(() => undefined);
   await settle(page);
   check("Show all draws every one", (await lines()) === 250 && (await more.count()) === 0, `${await lines()} line(s)`);
