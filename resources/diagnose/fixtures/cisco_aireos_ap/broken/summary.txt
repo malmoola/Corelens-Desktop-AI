@@ -1,0 +1,1 @@
+ap	name=LAB-AP-1	model=	mac=	address=	state=not listed	clients=

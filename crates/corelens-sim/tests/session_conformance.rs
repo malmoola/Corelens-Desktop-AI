@@ -398,11 +398,16 @@ fn diagnose_cases(catalogs: &[Catalog]) -> Vec<ReplyCase> {
                 .as_sequence()
                 .is_some_and(|cs| cs.iter().all(|c| c.get("api").is_some()));
         // Read through another device (a FortiGate for its access points
-        // and switches) or over SNMP: the replies are cut to one device or
+        // and switches, a Cisco wireless controller for its access points)
+        // or over SNMP: the replies are cut to one device or
         // are MIB values, not a session's answers to its own commands.
         let through_another = matches!(
             name.as_str(),
-            "fortinet_fortiap" | "fortinet_fortiswitch" | "snmp"
+            "fortinet_fortiap"
+                | "fortinet_fortiswitch"
+                | "cisco_9800_ap"
+                | "cisco_aireos_ap"
+                | "snmp"
         );
         if over_api || through_another {
             continue;
@@ -1840,6 +1845,8 @@ fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, 
         ("resources/diagnose/fixtures/cisco_fmc", "a Firewall Management Center's API answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
         ("resources/diagnose/fixtures/fortinet_fortiap", "a FortiGate's controller replies cut to one access point for its Diagnose playbook; tested by the playbook tests"),
         ("resources/diagnose/fixtures/fortinet_fortiswitch", "a FortiGate's switch-controller replies cut to one switch for its Diagnose playbook; tested by the playbook tests"),
+        ("resources/diagnose/fixtures/cisco_9800_ap", "a Catalyst 9800 controller's replies about one access point, cut to that access point for its Diagnose playbook; tested by the playbook tests"),
+        ("resources/diagnose/fixtures/cisco_aireos_ap", "an AireOS controller's replies about one access point, cut to that access point for its Diagnose playbook; tested by the playbook tests"),
         ("resources/diagnose/fixtures/snmp", "SNMP values for the SNMP Diagnose playbook, not CLI replies; tested by the playbook tests"),
         ("resources/diagnose/fixtures/cisco_ise", "ISE's API answers for its Diagnose playbook; not device replies, tested by the playbook tests"),
     ] {

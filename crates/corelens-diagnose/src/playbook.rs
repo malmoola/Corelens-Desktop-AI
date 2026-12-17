@@ -433,11 +433,19 @@ pub struct Playbook {
     /// What a device of this playbook is read through, where that is not
     /// its own command line: `fortigate` (the command line of the FortiGate
     /// that manages it, each answer cut down to the device by Corelens's
-    /// reader) or `snmp` (the standard MIBs, read with the project's SNMP
-    /// credential and turned into one line per row by Corelens's reader).
+    /// reader), `cisco_wlc` (the command line of the Cisco wireless
+    /// controller that manages a lightweight access point, `{ap}` standing
+    /// for the access point's name on the controller, each answer cut down
+    /// to that access point by Corelens's reader) or `snmp` (the standard
+    /// MIBs, read with the project's SNMP credential and turned into one
+    /// line per row by Corelens's reader).
     #[serde(default)]
     pub via: Option<String>,
 }
+
+/// What `{ap}` is in a `cisco_wlc` playbook's command when it is checked:
+/// a name made of the characters an access point's name may have.
+pub const AP_SAMPLE: &str = "AP-SAMPLE_1.lab";
 
 /// The SNMP reads an SNMP playbook's commands may name, by command id;
 /// Corelens reads each from the standard MIBs and shapes it into rows.
@@ -511,6 +519,17 @@ impl Playbook {
                     // Typed on the managing FortiGate: a read the allowlist passes.
                     "fortigate" => {
                         c.api.is_none() && corelens_catalog::allowlist::verdict(&line).is_ok()
+                    }
+                    // Typed on the controller, the access point's name the
+                    // only value filled in: a read the allowlist passes.
+                    "cisco_wlc" => {
+                        c.api.is_none()
+                            && !c.path
+                            && placeholders(&c.command).iter().all(|p| p == "ap")
+                            && corelens_catalog::allowlist::verdict(
+                                &c.command.replace("{ap}", AP_SAMPLE),
+                            )
+                            .is_ok()
                     }
                     "snmp" => {
                         c.api.is_none()

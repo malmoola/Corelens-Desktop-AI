@@ -82,6 +82,14 @@ const PLAYBOOKS: &[(&str, &str)] = &[
         include_str!("../../../resources/diagnose/fortinet_fortiswitch.yaml"),
     ),
     (
+        "cisco_9800_ap",
+        include_str!("../../../resources/diagnose/cisco_9800_ap.yaml"),
+    ),
+    (
+        "cisco_aireos_ap",
+        include_str!("../../../resources/diagnose/cisco_aireos_ap.yaml"),
+    ),
+    (
         "snmp",
         include_str!("../../../resources/diagnose/snmp.yaml"),
     ),

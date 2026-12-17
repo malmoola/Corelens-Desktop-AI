@@ -1,0 +1,1 @@
+radio	band=5 GHz	channel_utilization=86	rx_utilization=30	tx_utilization=41	clients=57	load_profile=failed	noise_profile=failed	interference_profile=failed	coverage_profile=passed	loudest_noise_dbm=-68	busiest_interference_pct=63
