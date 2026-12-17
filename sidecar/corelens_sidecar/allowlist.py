@@ -5,7 +5,10 @@ that should never reach the sidecar does. Same rule and the same reason
 strings as scripts/allowlist.mjs and crates/corelens-catalog; the shared
 fixture resources/catalog/allowlist-cases.json pins all three. A `;` is
 refused outright, since some platforms run what follows it as a second
-command; a verb is matched whole, never expanded from an abbreviation.
+command; a verb is matched whole, never expanded from an abbreviation, and
+must be followed by a space or the end, so `showx` or `getall` is not a read.
+`test` passes only for the simulations in TEST_SIMULATIONS, and `display
+diagnostic-information` not at all.
 `/.* print` is read as RouterOS's shape, a menu path of plain words and
 then `print` as a word; a `[` (which RouterOS runs as a command), a write
 verb in the menu path and `print file=` are refused. A pipe into `find`,
@@ -17,7 +20,7 @@ pipe, or a part of a hyphenated word, is one of DIAGNOSE_ACTS.
 """
 import re
 
-VERB = re.compile(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))")
+VERB = re.compile(r"^((show|get|display|dis|diagnose|execute (traceroute|ping)|test|ping|traceroute)( |$)|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))")
 
 # Read-only commands the spec lists that its own regex does not reach. Literal prefixes.
 LITERALS = (
@@ -72,6 +75,27 @@ DIAGNOSE_ACTS = frozenset((
     "enable", "disable", "sniffer", "debug", "filter", "add", "up", "down", "test", "recalculate",
 ))
 
+# The `test` commands that only simulate: PAN-OS's route lookup and its
+# policy matches, which evaluate a flow against the rules and change
+# nothing (PAN-OS CLI Quick Start, "Test Policy Matches"). Any other `test`
+# acts: IOS `test crash` and `test cable-diagnostics tdr`, PAN-OS `test vpn
+# ike-sa` and `test vpn ipsec-sa`, which start a negotiation, and `test
+# authentication`, which logs in to a server. Matched whole words from the
+# second word on.
+TEST_SIMULATIONS = (
+    ("routing", "fib-lookup"),
+    ("security-policy-match",),
+    ("nat-policy-match",),
+    ("pbf-policy-match",),
+    ("decryption-policy-match",),
+    ("authentication-policy-match",),
+)
+
+# Comware's and VRP's `display diagnostic-information` saves an archive to
+# flash when given a file name, and Comware's asks whether to save when
+# given none. Refused in every form, abbreviated to `diag` or more.
+DIAGNOSTIC_INFORMATION = "diagnostic-information"
+
 # Shell operators — a second command, a background one, a
 # substitution or a redirection. `|` is a pipe and is checked apart.
 SHELL = ("&&", "||", "&", "`", "$(", ">", "<")
@@ -125,6 +149,14 @@ def verdict(command) -> str:
         hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
         if hit:
             return f'"{hit}" changes the device'
+    if first == "test" and not literal:
+        rest = words[1:]
+        if not any(tuple(rest[: len(sim)]) == sim for sim in TEST_SIMULATIONS):
+            return '"test" only runs a lookup or a policy match'
+    if first in ("display", "dis") and not literal:
+        second = words[1].lower() if len(words) > 1 else ""
+        if len(second) >= 4 and DIAGNOSTIC_INFORMATION.startswith(second):
+            return '"display diagnostic-information" can write an archive to flash'
     if first == "diagnose":
         head = trimmed.split("|")[0].lower()
         hit = next((part for word in head.split() for part in word.split("-") if part in DIAGNOSE_ACTS), None)

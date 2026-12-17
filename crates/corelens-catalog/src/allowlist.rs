@@ -27,7 +27,12 @@
 //! filter but not use the options that write a file or run a program.
 //!
 //! A verb is matched whole: an abbreviation such as `sh` is refused, never
-//! expanded, since expanding it would let more through.
+//! expanded, since expanding it would let more through. It is a whole word,
+//! followed by a space or the end, so `showx`, `getall` and `diagnosefoo`
+//! are not reads.
+//!
+//! `test` passes only for the simulations in [`TEST_SIMULATIONS`], and
+//! `display diagnostic-information` not at all ([`DIAGNOSTIC_INFORMATION`]).
 //!
 //! `diagnose` is FortiOS's, and it is not only a read: `diagnose sys kill`,
 //! `diagnose sys session clear`, `diagnose vpn tunnel up`, `diagnose sys ha
@@ -187,6 +192,27 @@ const DIAGNOSE_ACTS: &[&str] = &[
     "recalculate",
 ];
 
+/// The `test` commands that only simulate: PAN-OS's route lookup and its
+/// policy matches, which evaluate a flow against the rules and change
+/// nothing (PAN-OS CLI Quick Start, "Test Policy Matches"). Any other
+/// `test` acts: IOS `test crash` and `test cable-diagnostics tdr`, PAN-OS
+/// `test vpn ike-sa` and `test vpn ipsec-sa`, which start a negotiation,
+/// and `test authentication`, which logs in to a server. Matched whole
+/// words from the second word on.
+const TEST_SIMULATIONS: &[&[&str]] = &[
+    &["routing", "fib-lookup"],
+    &["security-policy-match"],
+    &["nat-policy-match"],
+    &["pbf-policy-match"],
+    &["decryption-policy-match"],
+    &["authentication-policy-match"],
+];
+
+/// Comware's and VRP's `display diagnostic-information` saves an archive
+/// to flash when given a file name, and Comware's asks whether to save
+/// when given none. Refused in every form, abbreviated to `diag` or more.
+const DIAGNOSTIC_INFORMATION: &str = "diagnostic-information";
+
 /// Shell operators — a second command, a background one, a
 /// substitution or a redirection. `|` is a pipe and is checked apart.
 const SHELL: &[&str] = &["&&", "||", "&", "`", "$(", ">", "<"];
@@ -232,7 +258,7 @@ const FILTERS: &[&str] = &[
 
 fn verb() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))").expect("a fixed regex"))
+    RE.get_or_init(|| Regex::new(r"^((show|get|display|dis|diagnose|execute (traceroute|ping)|test|ping|traceroute)( |$)|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))").expect("a fixed regex"))
 }
 
 /// `find`'s actions that delete, run a program or write a file.
@@ -314,6 +340,18 @@ pub fn verdict(command: &str) -> Verdict {
             .find(|w| WRITE_WORDS.contains(&w.to_ascii_lowercase().as_str()))
         {
             return Verdict::Refused(format!("\"{}\" changes the device", w.to_ascii_lowercase()));
+        }
+    }
+    if !literal && (first == "test" || first == "display" || first == "dis") {
+        let rest: Vec<&str> = trimmed.split_whitespace().skip(1).collect();
+        if first == "test" && !TEST_SIMULATIONS.iter().any(|sim| rest.starts_with(sim)) {
+            return Verdict::Refused("\"test\" only runs a lookup or a policy match".into());
+        }
+        let second = rest.first().copied().unwrap_or("").to_ascii_lowercase();
+        if first != "test" && second.len() >= 4 && DIAGNOSTIC_INFORMATION.starts_with(&second) {
+            return Verdict::Refused(
+                "\"display diagnostic-information\" can write an archive to flash".into(),
+            );
         }
     }
     if first == "diagnose" {
