@@ -337,8 +337,11 @@ const TUNNELS: &[&str] = &[
     "end",
 ];
 
-fn on_tu1(lines: &[&str]) -> Value {
-    let mut commands = vec!["config vpn ipsec phase1-interface", "edit \"vpn-to-branch\""];
+fn on_the_tunnel(lines: &[&str]) -> Value {
+    let mut commands = vec![
+        "config vpn ipsec phase1-interface",
+        "edit \"vpn-to-branch\"",
+    ];
     commands.extend_from_slice(lines);
     commands.extend_from_slice(&["next", "end"]);
     json!({ "target": "SW1", "commands": commands, "reason": "fix the tunnel" })
@@ -371,7 +374,7 @@ async fn fortios_a_made_up_pre_shared_key_is_refused_and_nothing_is_typed() {
     let out = lab
         .call(
             "propose_config_change",
-            on_tu1(&["set keylife 3600", "set psksecret fixture-made-up-psk"]),
+            on_the_tunnel(&["set keylife 3600", "set psksecret fixture-made-up-psk"]),
         )
         .await;
     assert!(
@@ -394,7 +397,10 @@ async fn fortios_the_mark_given_back_as_a_key_is_refused() {
         "set psksecret ENC <removed-by-corelens>",
     ] {
         let out = lab
-            .call("propose_config_change", on_tu1(&["set keylife 3600", line]))
+            .call(
+                "propose_config_change",
+                on_the_tunnel(&["set keylife 3600", line]),
+            )
             .await;
         assert!(
             out.is_error && out.text.contains("the mark"),
@@ -443,7 +449,9 @@ async fn fortios_a_key_typed_in_the_dialog_is_sent_and_kept_nowhere() {
     let lab = lab_as(FakeKind::FortiOs).await;
     lab.dev.fortios_load(TUNNELS);
     let slot = format!("set psksecret {}", secret_lines::SLOT);
-    let (out, c) = lab.propose_typing(on_tu1(&[&slot]), &[(0, 2, TYPED)]).await;
+    let (out, c) = lab
+        .propose_typing(on_the_tunnel(&[&slot]), &[(0, 2, TYPED)])
+        .await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
     assert_eq!(t.secret_slots, [2]);
@@ -489,7 +497,7 @@ async fn fortios_a_phase1_change_is_undone_exactly_by_its_counter_change() {
     let slot = format!("set psksecret {}", secret_lines::SLOT);
     let (_, c) = lab
         .propose_typing(
-            on_tu1(&["set keylife 3600", &slot, "set dpd on-idle"]),
+            on_the_tunnel(&["set keylife 3600", &slot, "set dpd on-idle"]),
             &[(0, 3, "Fixture-Typed-Psk-8")],
         )
         .await;
@@ -640,7 +648,9 @@ async fn fortios_a_failed_push_says_what_was_sent_what_the_unit_said_and_its_sta
     let lab = lab_as(FakeKind::FortiOs).await;
     lab.dev.fortios_load(TUNNELS);
     lab.dev.refuse("set keylife 3600");
-    let (out, c) = lab.propose_and(on_tu1(&["set keylife 3600"]), all).await;
+    let (out, c) = lab
+        .propose_and(on_the_tunnel(&["set keylife 3600"]), all)
+        .await;
     assert_eq!(
         c.targets[0].status,
         TargetStatus::PushFailed,
@@ -795,7 +805,9 @@ async fn fortios_a_phase1_change_on_a_unit_that_refuses_a_check_is_verified_with
     let lab = lab_as(FakeKind::FortiOs).await;
     lab.dev.fortios_load(TUNNELS);
     lab.dev.refuse("show system virtual-switch");
-    let (_, c) = lab.propose_and(on_tu1(&["set keylife 3600"]), all).await;
+    let (_, c) = lab
+        .propose_and(on_the_tunnel(&["set keylife 3600"]), all)
+        .await;
     let t = &c.targets[0];
     assert_eq!(
         t.status,
@@ -929,7 +941,9 @@ async fn fortios_a_phase1_change_on_a_collected_unit_is_verified_with_every_chec
     let lab = lab_as(FakeKind::FortiOs).await;
     lab.dev.fortios_load(TUNNELS);
     collected(&lab);
-    let (_, c) = lab.propose_and(on_tu1(&["set keylife 3600"]), all).await;
+    let (_, c) = lab
+        .propose_and(on_the_tunnel(&["set keylife 3600"]), all)
+        .await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
     let plan = t.check_plan.as_ref().unwrap();
