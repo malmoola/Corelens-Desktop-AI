@@ -97,19 +97,30 @@ pub const MAY_CHANGE_PREFIX: &str = "aiMayChange.";
 pub const DIAGNOSE_ONLY: &str =
     "This AI is set to diagnose only: changes are off for it in Settings → AI.";
 
-/// Whether an address is this computer: [`on_this_computer`], or the
-/// computer's own name.
+/// Whether an address is this computer: [`on_this_computer`], a name under
+/// `.localhost`, the computer's own name, or one of its own addresses on
+/// its networks. What a model's default is judged by, which errs towards
+/// diagnose only; local only holds to [`on_this_computer`].
 pub fn on_this_machine(url: &str) -> bool {
     if on_this_computer(url) {
         return true;
     }
-    let Ok(u) = tauri::Url::parse(url.trim()) else {
+    let Some(host) = host_of(url) else {
         return false;
     };
-    let (Some(host), Some(name)) = (u.host_str(), machine_name()) else {
+    let lower = host.to_ascii_lowercase();
+    if lower.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        return corelens_probe::localnet::local_networks()
+            .interfaces
+            .iter()
+            .any(|i| i.address.parse::<std::net::IpAddr>().ok() == Some(ip));
+    }
+    let Some(name) = machine_name() else {
         return false;
     };
-    let host = host.trim_end_matches('.');
     host.eq_ignore_ascii_case(&name) || host.eq_ignore_ascii_case(&format!("{name}.local"))
 }
 
@@ -133,8 +144,9 @@ pub(crate) fn machine_name() -> Option<String> {
 }
 
 /// What a provider's AI may do until the person chooses: diagnose only for
-/// a model on this computer (Ollama, and a server that speaks OpenAI's API
-/// at an address of this computer), changes for the others.
+/// a model run by the person's own server (Ollama and the local AI server
+/// entry, wherever their address points, and a server that speaks OpenAI's
+/// API at an address of this computer), changes for the others.
 pub(crate) fn may_change_by_default(s: &HashMap<String, String>, provider: &str) -> bool {
     let address = |key: &str, default: &str| {
         s.get(key)
@@ -145,7 +157,6 @@ pub(crate) fn may_change_by_default(s: &HashMap<String, String>, provider: &str)
     match provider {
         "anthropic" | "snowflake" => true,
         "openai" => !on_this_machine(&address("aiOpenAiBaseUrl", openai::API)),
-        "local" => !on_this_machine(&address("aiLocalBaseUrl", LOCAL_DEFAULT_BASE)),
         _ => false,
     }
 }
@@ -715,19 +726,32 @@ pub(crate) fn may_still_send(
     Ok(())
 }
 
-/// Whether an address's host is this computer: localhost, 127.x.x.x or ::1.
+/// The host of an address, without the brackets of an IPv6 address or the
+/// dot that ends a fully written name.
+fn host_of(url: &str) -> Option<String> {
+    let u = tauri::Url::parse(url.trim()).ok()?;
+    let host = u.host_str()?;
+    Some(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_string(),
+    )
+}
+
+/// Whether an address's host is this computer however it is written:
+/// localhost (`localhost.` too), a loopback address (127.x.x.x, ::1, and
+/// 127.0.0.1 written as an IPv6 address), or the unspecified address
+/// (0.0.0.0, ::), which a connection reaches this computer by.
 pub fn on_this_computer(url: &str) -> bool {
-    let Ok(u) = tauri::Url::parse(url.trim()) else {
+    let Some(host) = host_of(url) else {
         return false;
     };
-    let Some(host) = u.host_str() else {
-        return false;
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+            .map(|ip| ip.to_canonical())
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// The provider a turn runs on, built from the settings and the keychain.

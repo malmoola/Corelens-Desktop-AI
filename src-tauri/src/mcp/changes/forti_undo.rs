@@ -118,6 +118,12 @@ fn parse(text: &str) -> Result<Node, String> {
                 }
                 let done = stack.pop().unwrap_or_default();
                 if let Some(top) = stack.last_mut() {
+                    // A block is read once at its level; where `show` prints
+                    // one twice (a domain's blocks on a unit with several),
+                    // which of the two a change means is not known here.
+                    if top.children.iter().any(|c| c.head == done.head) {
+                        return Err(format!("`{}` is read twice at one level", done.head));
+                    }
                     top.children.push(done);
                 }
             }
@@ -239,14 +245,12 @@ fn apply(before: &Node, commands: &[String]) -> Result<Node, String> {
 
 /// The lines that make the inside of a block read as `want` from what it
 /// reads now, `now`; each line indented by `depth`.
+///
+/// What refers to an entry is taken back before the entry goes: the
+/// block's own settings first, then the blocks and entries in it, and
+/// only then the entries the change created, the last made first.
 fn walk(want: &Node, now: &Node, depth: usize, out: &mut Vec<String>) {
     let pad = "    ".repeat(depth);
-    // Entries the change created, deleted first.
-    for c in now.children.iter().filter(|c| c.is_entry()) {
-        if want.child(&c.head).is_none() {
-            out.push(format!("{pad}delete {}", c.name()));
-        }
-    }
     for (key, line) in &want.sets {
         let same = now.sets.iter().any(|(k, l)| k == key && l == line);
         if !same {
@@ -296,6 +300,12 @@ fn walk(want: &Node, now: &Node, depth: usize, out: &mut Vec<String>) {
                 out.extend(inner);
                 out.push(format!("{pad}end"));
             }
+        }
+    }
+    // Entries the change created, the last made first.
+    for c in now.children.iter().rev().filter(|c| c.is_entry()) {
+        if want.child(&c.head).is_none() {
+            out.push(format!("{pad}delete {}", c.name()));
         }
     }
     // The entries in the order `want` has them: each moved before the one
@@ -412,6 +422,40 @@ fn only(text: &str, heads: &[String]) -> String {
     out.join("\n")
 }
 
+/// Refuses a change made inside `config vdom` or `config global`: on a
+/// unit with several virtual domains `show` prints a `config vdom` block
+/// for each, and which settings are whose is not worked out here.
+fn single_domain(heads: &[String]) -> Result<(), String> {
+    if heads
+        .iter()
+        .any(|h| h == "config vdom" || h == "config global")
+    {
+        return Err("the change is made inside `config vdom` or `config global`, on a unit with several virtual domains, whose blocks Corelens does not work out one domain at a time".into());
+    }
+    Ok(())
+}
+
+/// The reverse lines of the top-level blocks the change opened (`heads`),
+/// in the reverse of the order it opened them: what was made last is taken
+/// back first, so what uses an object is taken back before the object.
+fn walk_top(want: &Node, now: &Node, heads: &[String]) -> Vec<String> {
+    let mut order: Vec<&String> = Vec::new();
+    for h in heads.iter().rev() {
+        if !order.contains(&h) {
+            order.push(h);
+        }
+    }
+    let one = |n: &Node, head: &str| Node {
+        children: n.child(head).cloned().into_iter().collect(),
+        ..Node::default()
+    };
+    let mut out = Vec::new();
+    for head in order {
+        walk(&one(want, head), &one(now, head), 0, &mut out);
+    }
+    out
+}
+
 /// The lines that take the configuration read after a change (`after`)
 /// back to the one read before it (`before`), both as `show` prints them,
 /// in the top-level blocks the change's lines (`commands`) open: empty
@@ -421,15 +465,14 @@ pub fn reverse(before: &str, after: &str, commands: &[String]) -> Result<Vec<Str
     if heads.is_empty() {
         return Err("the change's lines open no block".into());
     }
+    single_domain(&heads)?;
     let b = parse(&only(before, &heads)).map_err(|e| {
         format!("the configuration read before the change could not be read block by block: {e}")
     })?;
     let a = parse(&only(after, &heads)).map_err(|e| {
         format!("the configuration read after the change could not be read block by block: {e}")
     })?;
-    let mut out = Vec::new();
-    walk(&b, &a, 0, &mut out);
-    Ok(out)
+    Ok(walk_top(&b, &a, &heads))
 }
 
 /// The reverse of a change worked out before it is pushed: from the
@@ -440,13 +483,22 @@ pub fn predict(before: &str, commands: &[String]) -> Result<Vec<String>, String>
     if heads.is_empty() {
         return Err("the change's lines open no block".into());
     }
+    single_domain(&heads)?;
     let b = parse(&only(before, &heads)).map_err(|e| {
         format!("the configuration read for the proposal could not be read block by block: {e}")
     })?;
     let a = apply(&b, commands)?;
-    let mut out = Vec::new();
-    walk(&b, &a, 0, &mut out);
-    Ok(out)
+    // `edit 0` makes an entry at the next free number, known only once it
+    // is made: shown as what it is, not as an entry numbered 0.
+    Ok(walk_top(&b, &a, &heads)
+        .into_iter()
+        .map(|l| match l.strip_suffix("delete 0") {
+            Some(pad) if pad.trim().is_empty() => {
+                format!("{pad}delete <the number of the entry `edit 0` creates>")
+            }
+            _ => l,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -554,6 +606,167 @@ end
         assert_eq!(back[2].trim(), "set keylife 28800", "{back:?}");
         let after = before.replace("set keylife 28800", "set keylife 3600");
         assert_eq!(reverse(&before, &after, &change), Ok(back));
+    }
+
+    /// A unit with several virtual domains: `show` prints one `config vdom`
+    /// block per domain, and global settings under `config global`.
+    const VDOMS: &str = "config vdom
+    edit \"root\"
+    next
+    edit \"V2\"
+    next
+end
+config global
+    config system global
+        set hostname \"FW-TEST\"
+    end
+end
+config vdom
+    edit \"root\"
+        config firewall policy
+            edit 5
+                set name \"P5\"
+                set action accept
+            next
+            edit 6
+                set name \"P6\"
+                set action accept
+            next
+        end
+    next
+end
+config vdom
+    edit \"V2\"
+        config firewall policy
+            edit 5
+                set name \"OTHER\"
+                set action accept
+            next
+        end
+    next
+end
+";
+
+    #[test]
+    fn a_change_inside_a_virtual_domain_is_not_worked_out() {
+        let change = lines(&[
+            "config vdom",
+            "edit root",
+            "config firewall policy",
+            "edit 5",
+            "set action deny",
+            "set comments x",
+            "next",
+            "end",
+            "end",
+        ]);
+        let why = predict(VDOMS, &change).unwrap_err();
+        assert!(why.contains("virtual domain"), "{why}");
+        let after = VDOMS.replace(
+            "set name \"P5\"\n                set action accept",
+            "set name \"P5\"\n                set action deny\n                set comments x",
+        );
+        let why = reverse(VDOMS, &after, &change).unwrap_err();
+        assert!(why.contains("virtual domain"), "{why}");
+        let global = lines(&[
+            "config global",
+            "config system global",
+            "set hostname \"X\"",
+            "end",
+            "end",
+        ]);
+        assert!(predict(VDOMS, &global)
+            .unwrap_err()
+            .contains("virtual domain"));
+    }
+
+    #[test]
+    fn a_block_read_twice_at_one_level_is_not_read() {
+        let twice = "config firewall address\n    edit \"A\"\n    next\nend\nconfig firewall address\n    edit \"B\"\n    next\nend\n";
+        assert!(parse(twice).unwrap_err().contains("twice"));
+        let touch = lines(&["config firewall address", "edit \"C\"", "next", "end"]);
+        assert!(predict(twice, &touch).is_err());
+    }
+
+    const OBJECTS: &str = "config firewall address
+    edit \"A\"
+        set subnet 192.0.2.1 255.255.255.255
+    next
+end
+config firewall addrgrp
+    edit \"G\"
+        set member \"A\"
+    next
+end
+config firewall policy
+    edit 1
+        set name \"P1\"
+        set dstaddr \"A\"
+    next
+end
+";
+
+    #[test]
+    fn what_uses_an_entry_is_taken_back_before_the_entry_is_deleted() {
+        // B is made, then a group and a policy use it; the group G is
+        // made to hold the new group N.
+        let change = lines(&[
+            "config firewall address",
+            "edit \"B\"",
+            "set subnet 192.0.2.2 255.255.255.255",
+            "next",
+            "end",
+            "config firewall addrgrp",
+            "edit \"N\"",
+            "set member \"B\"",
+            "next",
+            "edit \"G\"",
+            "set member \"A\" \"N\"",
+            "next",
+            "end",
+            "config firewall policy",
+            "edit 1",
+            "set dstaddr \"A\" \"B\"",
+            "next",
+            "end",
+        ]);
+        let back = predict(OBJECTS, &change).unwrap();
+        let at = |l: &str| {
+            back.iter()
+                .position(|x| x.trim() == l)
+                .unwrap_or_else(|| panic!("{l} not in {back:?}"))
+        };
+        // The blocks in the reverse of the change's order.
+        assert!(
+            at("config firewall policy") < at("config firewall addrgrp"),
+            "{back:?}"
+        );
+        assert!(
+            at("config firewall addrgrp") < at("config firewall address"),
+            "{back:?}"
+        );
+        // In a block, what refers to an entry is set back before it goes.
+        assert!(at("set member \"A\"") < at("delete \"N\""), "{back:?}");
+        let after = apply(&parse(OBJECTS).unwrap(), &change).unwrap();
+        assert_eq!(apply(&after, &back).unwrap(), parse(OBJECTS).unwrap());
+    }
+
+    #[test]
+    fn an_entry_made_at_the_next_free_number_is_not_shown_as_number_zero() {
+        let change = lines(&[
+            "config firewall policy",
+            "edit 0",
+            "set name \"NEW\"",
+            "next",
+            "end",
+        ]);
+        let back = predict(OBJECTS, &change).unwrap();
+        assert!(!back.iter().any(|l| l.trim() == "delete 0"), "{back:?}");
+        assert!(
+            back.iter()
+                .any(|l| l.contains("delete") && l.contains("the entry")),
+            "{back:?}"
+        );
     }
 
     #[test]

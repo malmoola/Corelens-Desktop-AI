@@ -521,11 +521,12 @@ fn next_of(r: &Report) -> Vec<Next> {
             });
         }
     }
-    for s in r
-        .plan
-        .iter()
-        .filter(|s| matches!(s.status, StepStatus::Ready | StepStatus::Manual))
-    {
+    for s in r.plan.iter().filter(|s| {
+        matches!(
+            s.status,
+            StepStatus::Ready | StepStatus::Suggested | StepStatus::Manual
+        )
+    }) {
         out.push(Next {
             diagnosis: r.id.clone(),
             what: s.title.clone(),

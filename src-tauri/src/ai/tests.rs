@@ -3639,10 +3639,11 @@ async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends(
         vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))],
     )
     .await;
-    // 0.0.0.0 is not an address of this computer as local only reads one,
-    // and reaches the fake on loopback where the system lets it be dialled
-    // (Windows does not): a call let through by mistake would be seen there.
-    let remote = fake.base.replace("127.0.0.1", "0.0.0.0");
+    // An address off this computer (a documentation address, routed
+    // nowhere): a call let through by mistake would fail to connect rather
+    // than be refused for local only, which the assertions below tell apart.
+    // 0.0.0.0 would not do: it reaches this computer and counts as it.
+    let remote = fake.base.replace("127.0.0.1", "192.0.2.1");
     let pairs = [
         ("aiChatEnabled", "1"),
         ("aiProvider", "ollama"),
@@ -5224,10 +5225,10 @@ fn a_model_on_this_computer_is_diagnose_only_until_the_person_chooses() {
         );
     }
     let away = "http://192.0.2.10:1234/v1";
-    assert!(super::may_change_in(
-        &kept(&[("aiLocalBaseUrl", away)]),
-        "local"
-    ));
+    assert!(
+        !super::may_change_in(&kept(&[("aiLocalBaseUrl", away)]), "local"),
+        "the local AI server is diagnose only wherever it runs, until chosen"
+    );
     assert!(super::may_change_in(
         &kept(&[("aiOpenAiBaseUrl", away)]),
         "openai"
@@ -5248,6 +5249,50 @@ fn a_model_on_this_computer_is_diagnose_only_until_the_person_chooses() {
     let s = super::settings_from(&none, Default::default());
     assert!(!s.may_change["ollama"] && !s.may_change["local"]);
     assert!(s.may_change["anthropic"] && s.may_change["openai"] && s.may_change["snowflake"]);
+}
+
+#[test]
+fn every_spelling_of_this_computer_is_this_computer() {
+    for url in [
+        "http://localhost.:1234/v1",
+        "http://LocalHost.:1234/v1",
+        "http://0.0.0.0:1234/v1",
+        "http://[::]:1234/v1",
+        "http://[::ffff:127.0.0.1]:1234/v1",
+        "http://127.1.2.3:1234/v1",
+    ] {
+        assert!(super::on_this_computer(url), "{url}");
+        assert!(
+            !super::may_change_in(&kept(&[("aiOpenAiBaseUrl", url)]), "openai"),
+            "{url}"
+        );
+    }
+    // A name under .localhost is this computer for the default, which errs
+    // towards diagnose only; local only still asks for a plain loopback.
+    assert!(super::on_this_machine("http://models.localhost:1234/v1"));
+    assert!(!super::may_change_in(
+        &kept(&[("aiOpenAiBaseUrl", "http://models.localhost:1234/v1")]),
+        "openai"
+    ));
+    for url in [
+        "http://localhost.example.invalid:1234/v1",
+        "http://[::ffff:192.0.2.1]:1234/v1",
+        "http://192.0.2.10:1234/v1",
+    ] {
+        assert!(!super::on_this_computer(url), "{url}");
+    }
+    // This computer's own address on its network.
+    if let Some(i) = corelens_probe::localnet::local_networks()
+        .interfaces
+        .first()
+    {
+        let url = format!("http://{}:1234/v1", i.address);
+        assert!(super::on_this_machine(&url), "{url}");
+        assert!(
+            !super::may_change_in(&kept(&[("aiOpenAiBaseUrl", &url)]), "openai"),
+            "{url}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

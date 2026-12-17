@@ -82,6 +82,8 @@ const report = {
   plan: [
     { seq: 1, cause: "trunk_vlan_pruned|x", device: "SW2", kind: "change", title: "Allow VLAN 20 on Gi1/0/1 of SW2", commands: ["interface Gi1/0/1", " switchport trunk allowed vlan add 20"], verify: ["show interfaces Gi1/0/1 switchport"], impact: "VLAN 20 is carried again.", rollback: "Snapshot first; one click rolls back.", risk: "Low: one interface", status: "proposed", note: "", proposalId: "c1" },
     { seq: 2, cause: "err|x", device: "SW1", kind: "change", title: "Fix by hand on SW1", commands: [], verify: [], impact: "", rollback: "", risk: "", status: "manual", note: "What the device said for interface is not a value Corelens will put into a command.", proposalId: null },
+    // Asked for by an AI set to diagnose only: a suggestion, not proposed.
+    { seq: 3, cause: "trunk_vlan_pruned|x", device: "SW1", kind: "change", title: "Allow VLAN 20 on Gi1/0/2 of SW1", commands: ["interface Gi1/0/2", " switchport trunk allowed vlan add 20"], verify: [], impact: "VLAN 20 is carried again.", rollback: "Snapshot first.", risk: "Low: one interface", status: "suggested", note: "", proposalId: null },
   ],
   diff: { previousId: "d0", previousMs: NOW - 86400000, new: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20"], resolved: ["SW1 — Gi0/3 is err-disabled (bpduguard)"], unchanged: 0 },
   path: null,
@@ -285,6 +287,11 @@ await rep.locator('[data-cause="trunk_vlan_pruned"] details summary').first().cl
 check("with the evidence behind them", /allowed: 1,10/.test(await rep.locator('[data-cause="trunk_vlan_pruned"]').innerText()));
 check("the plan shows the exact commands", /switchport trunk allowed vlan add 20/.test(await rep.locator('[data-region="diagnose-plan"] [data-step="1"]').innerText()));
 check("a step without a safe value is by hand, with no commands", (await rep.locator('[data-step="2"][data-state="manual"] pre').count()) === 0 && /by hand/.test(await rep.locator('[data-step="2"]').innerText()));
+{
+  const s3 = rep.locator('[data-step="3"][data-state="suggested"]');
+  check("a step an AI set to diagnose only asked for is a suggestion, with Propose for the engineer",
+    (await s3.count()) === 1 && /a suggestion: nothing was proposed/.test(await s3.innerText()) && (await s3.locator('[data-action="diagnose-propose-again"]').innerText()) === "Propose");
+}
 check("Review fix plan waits for a proposal to be pending", await rep.locator('[data-action="diagnose-review"]').isDisabled());
 await emit("corelens://change", change("c1", "pending"));
 await settle(page);
@@ -313,7 +320,7 @@ await emit("corelens://change", change("c1", "denied"));
 await page.locator('[data-region="change-approval"] [data-action="change-close"]').click().catch(() => undefined);
 await settle(page);
 check("a denied step can be proposed again", (await rep.locator('[data-step="1"][data-state="denied"] [data-action="diagnose-propose-again"]').count()) === 1);
-await rep.locator('[data-action="diagnose-propose-again"]').click();
+await rep.locator('[data-step="1"] [data-action="diagnose-propose-again"]').click();
 await settle(page);
 check("Propose again names the run and the step", JSON.stringify((await sent("diagnose_propose")).at(-1)?.args) === '{"runId":"d1","seq":1}');
 {

@@ -327,7 +327,12 @@ pub enum TimerFound {
 }
 
 /// A secret the engineer typed in the approval dialog for one line of one
-/// device. Zeroed when dropped; never serialised, and never printed.
+/// device. Never serialised, and never printed. This copy, and the copy in
+/// the set of secrets the push's records are held to, are zeroed when
+/// dropped; not every copy is: the lines completed with it for the push
+/// are ordinary strings, freed without being zeroed when the push ends,
+/// and the app's log keeps the value for the life of the process so that
+/// no line it writes can carry it.
 pub struct SlotValue {
     pub seq: u32,
     pub line: usize,

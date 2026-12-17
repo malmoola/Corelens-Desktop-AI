@@ -90,6 +90,11 @@ describe('a plan step against the change record', () => {
     expect(canProposeAgain('denied') && canProposeAgain('failed') && !canProposeAgain('pending') && !canProposeAgain('done')).toBe(true);
   });
 
+  it('offers a suggestion to be proposed by the engineer', () => {
+    expect(stepState(step({ status: 'suggested' }), {})).toBe('suggested');
+    expect(canProposeAgain('suggested') && !canProposeAgain('ready')).toBe(true);
+  });
+
   it('offers to keep a fix as a pattern only once it was verified on every device, and only for a complaint', () => {
     const withTargets = (status: Change['status'], targets: string[]) => ({ ...change('c1', status), targets: targets.map((s) => ({ status: s })) }) as unknown as Change;
     const s = step({ status: 'proposed', proposalId: 'c1' });

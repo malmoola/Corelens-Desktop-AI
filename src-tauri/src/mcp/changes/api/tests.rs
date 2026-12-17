@@ -159,6 +159,20 @@ fn steps_of(hub: &ApiHub, c: &ApiChange) -> Vec<ApiStep> {
     hub.proposed.lock().unwrap().get(&c.id).cloned().unwrap()
 }
 
+/// The steps as the approval sends them: each slot filled with the value
+/// typed for the field at its pointer in the first step.
+fn typed(hub: &ApiHub, c: &ApiChange, values: &[(&str, &str)]) -> Vec<ApiStep> {
+    let values: Vec<SecretSlotValue> = values
+        .iter()
+        .map(|(pointer, value)| SecretSlotValue {
+            step: 0,
+            pointer: pointer.to_string(),
+            value: value.to_string(),
+        })
+        .collect();
+    fill_slots(&steps_of(hub, c), &c.secret_slots, &values).unwrap()
+}
+
 fn sent(d: &Arc<Mutex<Dashboard>>) -> Vec<(String, String)> {
     d.lock()
         .unwrap()
@@ -345,14 +359,15 @@ async fn a_state_before_that_cannot_be_read_stops_the_change_before_anything_is_
 fn a_downloaded_proposal_is_recorded_as_not_applied_and_holds_no_secret() {
     let state = app_state_as("SW1", true);
     let hub = ApiHub::default();
-    // A RADIUS secret an assistant put into a body: the vault's own value.
+    // The vault's own value an assistant put into a field no name marks as
+    // a secret, beside the slot for the RADIUS secret the engineer types.
     let c = proposed(
         &state,
         &hub,
         json!([{
             "method": "PUT",
             "path": "/networks/N_1/wireless/ssids/0",
-            "body": { "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": PASSWORD }] },
+            "body": { "name": PASSWORD, "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": SLOT }] },
             "what": "Point the SSID at the new RADIUS server"
         }]),
     );
@@ -428,6 +443,8 @@ async fn secrets_named_by_their_field_never_reach_the_record_the_ledger_or_the_d
         ..Default::default()
     })
     .await;
+    // Each secret field waits for the engineer, who types its value at
+    // approval.
     let c = proposed(
         &state,
         &hub,
@@ -435,20 +452,30 @@ async fn secrets_named_by_their_field_never_reach_the_record_the_ledger_or_the_d
             "method": "PUT",
             "path": "/networks/N_1/wireless/ssids/0",
             "body": {
-                "psk": PSK_AFTER,
-                "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": RADIUS }],
-                "sharedSecret": "Example-Shared-1", "preSharedKey": "Example-Pre-2",
-                "password": "Example-Pass-3", "token": "Example-Token-4",
-                "apiKey": "Example-ApiKey-5", "key": "Example-Key-6"
+                "psk": SLOT,
+                "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": SLOT }],
+                "sharedSecret": SLOT, "preSharedKey": SLOT,
+                "password": SLOT, "token": SLOT,
+                "apiKey": SLOT, "key": SLOT
             }
         }]),
     );
-    assert!(
-        c.touches_secret,
-        "a secret named by its field is held in memory only"
-    );
+    assert_eq!(c.secret_slots.len(), 8, "{:?}", c.secret_slots);
     let (session, ok) = meraki_session(&base, &c);
-    let steps = steps_of(&hub, &c);
+    let steps = typed(
+        &hub,
+        &c,
+        &[
+            ("/psk", PSK_AFTER),
+            ("/radiusServers/0/secret", RADIUS),
+            ("/sharedSecret", "Example-Shared-1"),
+            ("/preSharedKey", "Example-Pre-2"),
+            ("/password", "Example-Pass-3"),
+            ("/token", "Example-Token-4"),
+            ("/apiKey", "Example-ApiKey-5"),
+            ("/key", "Example-Key-6"),
+        ],
+    );
     let c = carry_out(&state, &hub, &session, &ok, c, &steps, &|_| {}).await;
     assert!(
         c.before_touches_secret,
@@ -505,11 +532,11 @@ async fn a_put_read_back_with_fields_the_api_adds_or_withholds_is_verified() {
         json!([{
             "method": "PUT",
             "path": "/networks/N_1/wireless/ssids/0",
-            "body": { "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": RADIUS }] }
+            "body": { "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": SLOT }] }
         }]),
     );
     let (session, ok) = meraki_session(&base, &c);
-    let steps = steps_of(&hub, &c);
+    let steps = typed(&hub, &c, &[("/radiusServers/0/secret", RADIUS)]);
     let c = carry_out(&state, &hub, &session, &ok, c, &steps, &|_| {}).await;
     assert_eq!(c.status, ApiStatus::Verified, "{}", c.note);
     assert_eq!(
@@ -774,7 +801,7 @@ fn a_secret_a_rollback_cannot_put_back_is_said_in_the_proposal() {
         json!([{
             "method": "PUT",
             "path": "/networks/N_1/wireless/ssids/0",
-            "body": { "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": RADIUS }] }
+            "body": { "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": SLOT }] }
         }]),
     );
     assert!(
@@ -833,7 +860,7 @@ fn a_setting_that_is_a_secret_by_its_name_shows_neither_value() {
     let state = app_state_as("SW1", true);
     let hub = ApiHub::default();
     let mut p = proposal(
-        json!([{ "method": "PUT", "path": "/networks/N_1/wireless/ssids/0", "body": { "psk": PSK_AFTER } }]),
+        json!([{ "method": "PUT", "path": "/networks/N_1/wireless/ssids/0", "body": { "psk": SLOT } }]),
     );
     p.settings = vec![Setting {
         name: "psk".into(),
@@ -855,6 +882,91 @@ fn a_setting_that_is_a_secret_by_its_name_shows_neither_value() {
         !kept.contains(PSK_BEFORE) && !kept.contains(PSK_AFTER),
         "{kept}"
     );
+}
+
+// Whoever proposes never sees a secret, so a value in a field that is a
+// secret by its name was made up: sent, it would become the SSID's key.
+#[test]
+fn a_secret_given_with_a_proposal_is_refused() {
+    let state = app_state_as("SW1", true);
+    let hub = ApiHub::default();
+    for body in [
+        json!({ "name": "LAB", "psk": "invented-psk-1" }),
+        json!({ "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": "invented-2" }] }),
+        json!({ "psk": 12345678 }),
+        json!({ "psk": PASSWORD }),
+    ] {
+        let refused = propose_api(
+            &state,
+            &hub,
+            "p1",
+            &Source::Mcp {
+                client: Some("test".into()),
+            },
+            proposal(json!([{ "method": "PUT", "path": "/networks/N_1/wireless/ssids/0", "body": body }])),
+        )
+        .unwrap_err();
+        assert!(refused.contains("may be made up"), "{refused}");
+        assert!(
+            !refused.contains("invented") && !refused.contains(PASSWORD),
+            "{refused}"
+        );
+    }
+    assert!(hub.proposed.lock().unwrap().is_empty());
+    // A field left out, null or a yes/no is no secret given.
+    for body in [
+        json!({ "name": "LAB" }),
+        json!({ "name": "LAB", "psk": null }),
+        json!({ "name": "LAB", "pskEnabled": true }),
+    ] {
+        propose_api(
+            &state,
+            &hub,
+            "p1",
+            &Source::Mcp { client: None },
+            proposal(json!([{ "method": "PUT", "path": "/networks/N_1/wireless/ssids/0", "body": body }])),
+        )
+        .unwrap();
+    }
+    // The slot takes the engineer's value, and only in a secret field.
+    let c = proposed(
+        &state,
+        &hub,
+        json!([{ "method": "PUT", "path": "/networks/N_1/wireless/ssids/0", "body": { "name": "LAB", "psk": SLOT } }]),
+    );
+    assert_eq!(
+        c.secret_slots,
+        vec![SecretSlot {
+            step: 0,
+            pointer: "/psk".into(),
+            field: "psk".into()
+        }]
+    );
+    let refused = propose_api(
+        &state,
+        &hub,
+        "p1",
+        &Source::Mcp { client: None },
+        proposal(json!([{ "method": "PUT", "path": "/networks/N_1/wireless/ssids/0", "body": { "name": SLOT } }])),
+    )
+    .unwrap_err();
+    assert!(refused.contains("not a secret"), "{refused}");
+    let value = |v: &str| SecretSlotValue {
+        step: 0,
+        pointer: "/psk".into(),
+        value: v.into(),
+    };
+    let steps = steps_of(&hub, &c);
+    assert!(fill_slots(&steps, &c.secret_slots, &[])
+        .unwrap_err()
+        .contains("only you type"));
+    assert!(fill_slots(&steps, &c.secret_slots, &[value("")]).is_err());
+    assert!(fill_slots(&steps, &c.secret_slots, &[value("<removed-by-corelens>")]).is_err());
+    let filled = fill_slots(&steps, &c.secret_slots, &[value("Example-Typed-1")]).unwrap();
+    assert_eq!(filled[0].body.as_ref().unwrap()["psk"], "Example-Typed-1");
+    assert!(!serde_json::to_string(&c)
+        .unwrap()
+        .contains("Example-Typed-1"));
 }
 
 // An assistant sees every secret as the mark and may hand it back in a

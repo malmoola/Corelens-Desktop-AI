@@ -1713,6 +1713,17 @@ pub async fn run(
     report.summary = corelens_diagnose::report::summary(&report);
     report.timeline = timeline;
     assess_plan(&mut report, &inputs);
+    if !proposes_plan(host) {
+        // Suggestions only: the window offers each to the engineer to
+        // propose.
+        for s in report
+            .plan
+            .iter_mut()
+            .filter(|s| s.status == StepStatus::Ready)
+        {
+            s.status = StepStatus::Suggested;
+        }
+    }
     {
         let conn = state.db.lock().map_err(db_err)?;
         store::put(&conn, project_id, host.source.kind(), &report).map_err(db_err)?;
@@ -2204,9 +2215,13 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         h.done(&run_id);
     }
     raw.command = args.scope.clone();
+    let propose = proposes_plan(host);
     raw.result = result.map(|report| {
         raw.device = report.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>().join(", ");
-        if let Some(app) = &host.app {
+        // `run` leaves a diagnose-only AI's steps as suggestions.
+        let suggested = report.plan.iter().any(|s| s.status == StepStatus::Suggested);
+        let ready = report.plan.iter().any(|s| s.status == StepStatus::Ready);
+        if let (true, Some(app)) = (propose, &host.app) {
             spawn_plan(app, project_id, &report);
         }
         let mut text = match host.state.db.lock() {
@@ -2216,12 +2231,23 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             }
             Err(_) => "The report could not be read back for the model: the database is busy.".into(),
         };
-        if host.app.is_some() && report.plan.iter().any(|s| s.status == StepStatus::Ready) {
+        if !propose && suggested {
+            text.push_str("This AI is set to diagnose only, so the fix plan's steps are suggestions only: none was proposed, and none may be. Give them to the engineer as recommendations with their commands; the engineer proposes a step from the report in Corelens if it is wanted.\n");
+        } else if propose && host.app.is_some() && ready {
             text.push_str("The ready plan steps are being proposed in Corelens now, each as its own pending proposal for the engineer to approve or deny; do not propose them again.\n");
         }
         text
     });
     raw
+}
+
+/// Whether the fix plan of a diagnosis run for `host` is proposed: not
+/// for an AI set to diagnose only, whose plan is given as suggestions.
+pub(crate) fn proposes_plan(host: &Host<'_>) -> bool {
+    match &host.source {
+        Source::Chat { provider, .. } => crate::ai::may_change(host.state, provider),
+        _ => true,
+    }
 }
 
 #[derive(Deserialize)]

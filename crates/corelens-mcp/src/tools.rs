@@ -839,7 +839,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "propose_api_change",
         title: "Propose a change through the Meraki or FMC API",
-        description: "Proposes a change to a Meraki network (Dashboard API) or through an FMC or cloud-delivered FMC (REST API): the API steps (method, path, body), the GET that reads each object first, what the state after must read, the settings before and after, the steps in the vendor's own interface, how to undo it, and for an FMC the devices to deploy to. Returns at once; nothing is sent. The engineer approves it in Corelens with the name typed, downloads it as a document to carry out by hand, or denies it. On approval Corelens reads and keeps each object's state, sends the steps once each, deploys on an FMC and follows the deployment, reads back and compares; a refusal or a mismatch puts the state read before back. Never include a key, token or password in a body unless the change sets one.",
+        description: "Proposes a change to a Meraki network (Dashboard API) or through an FMC or cloud-delivered FMC (REST API): the API steps (method, path, body), the GET that reads each object first, what the state after must read, the settings before and after, the steps in the vendor's own interface, how to undo it, and for an FMC the devices to deploy to. Returns at once; nothing is sent. The engineer approves it in Corelens with the name typed, downloads it as a document to carry out by hand, or denies it. On approval Corelens reads and keeps each object's state, sends the steps once each, deploys on an FMC and follows the deployment, reads back and compares; a refusal or a mismatch puts the state read before back. Never put a secret or <removed-by-corelens> in a body; write <secret-typed-at-approval> as its value and the engineer types it.",
         open_world: true,
         changes: true,
         long_running: false,
@@ -1557,7 +1557,10 @@ mod tests {
     // the steps, the read-back, the deployment and the manual steps.
     // +2_200: the eight Meraki read tools each take a device of the
     // project as target, found in the Dashboard by its serial.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200 + 5_300 + 2_200;
+    // +300: where a secret goes in the two change tools, the slot the
+    // engineer types at approval and the mark that is refused.
+    const LIST_BUDGET: usize =
+        28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200 + 5_300 + 2_200 + 300;
 
     #[test]
     fn the_list_stays_within_its_budget() {
