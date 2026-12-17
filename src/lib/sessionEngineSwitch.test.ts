@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { enginesInUse } from './sessionEngineSwitch';
+import { DEFAULT_ENGINES, enginesInUse } from './sessionEngineSwitch';
 
 const on = (...engines: ('rust' | 'sidecar')[]) => engines.map((engine) => ({ engine }));
 
@@ -15,6 +15,10 @@ describe('which engines a collection\'s sessions go through', () => {
 
   it('is the sidecar alone when no OS is on the Rust engine', () => {
     expect(enginesInUse(on('sidecar', 'sidecar'))).toEqual({ anyRust: false, everyRust: false });
+  });
+
+  it('is the Rust engine for every OS until the backend has answered, as it is by default', () => {
+    expect(DEFAULT_ENGINES).toEqual({ anyRust: true, everyRust: true });
   });
 
   it('claims nothing from a list with no OS in it', () => {

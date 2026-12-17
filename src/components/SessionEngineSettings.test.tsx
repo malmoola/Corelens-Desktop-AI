@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { applyBulk, bulkChanges, SessionEnginesView, type SessionEnginesViewProps } from './SessionEngineSettings';
 import type { OsEngine, SessionEngineSwitch, ShadowPeriodLine } from '../lib/ipc';
 
-const row = (os: string, engine: 'sidecar' | 'rust', environment = false, catalog: 'sidecar' | 'rust' = 'sidecar'): OsEngine => ({
+const row = (os: string, engine: 'sidecar' | 'rust', environment = false, catalog: 'sidecar' | 'rust' = 'rust'): OsEngine => ({
   os, vendor: 'Vendor', name: os, catalog, chosen: engine === catalog ? null : engine, engine, rustSession: 'unverified', environment,
 });
 const PERIOD: ShadowPeriodLine[] = [
@@ -33,19 +33,20 @@ const OFF: SessionEngineSwitch = { on: false, setting: false, variable: null };
 const ON: SessionEngineSwitch = { on: true, setting: true, variable: null };
 
 describe('Settings → Session engines', () => {
-  it('starts with the switch, off by default, and the hint about the sidecar under it', () => {
-    const { html, tags } = render(OFF, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')]);
+  it('starts with the switch that allows the Python sidecar, off by default, and says the Rust engine is the default', () => {
+    const { html, tags } = render(OFF, [row('cisco_asa', 'rust'), row('cisco_ios', 'rust')]);
     const box = tags('input').find((a) => a.includes('data-field="session-engine-switch"')) ?? '';
     expect(box).toContain('type="checkbox"');
     expect(box).not.toContain('checked');
     expect(box).not.toContain('disabled');
-    expect(html).toContain('Let me use the Rust session engine');
-    expect(html.indexOf('Let me use the Rust session engine')).toBeLessThan(html.indexOf('Each OS uses its default, marked in the list, unless you choose otherwise'));
+    expect(html).toContain('Let me use the Python sidecar');
+    expect(html).not.toContain('Let me use the Rust session engine');
+    expect(html.indexOf('Let me use the Python sidecar')).toBeLessThan(html.indexOf('The Rust session engine is the default for every OS it drives'));
     expect(html).toContain('data-switch="off"');
   });
 
   it('marks as the default the engine each OS’s catalog names', () => {
-    const { html } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'rust', false, 'rust')]);
+    const { html } = render(ON, [row('cisco_asa', 'sidecar', false, 'sidecar'), row('cisco_ios', 'rust')]);
     const rowOf = (os: string) => html.slice(html.indexOf(`data-os="${os}"`), html.indexOf('</tr>', html.indexOf(`data-os="${os}"`)));
     expect(rowOf('cisco_asa')).toContain('>Python sidecar (default)</option>');
     expect(rowOf('cisco_asa')).toContain('>Rust session engine</option>');
@@ -53,12 +54,23 @@ describe('Settings → Session engines', () => {
     expect(rowOf('cisco_ios')).toContain('>Rust session engine (default)</option>');
   });
 
-  it('off, every OS is shown on the sidecar with its choice disabled and a note saying why', () => {
-    const { html, tags } = render(OFF, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')]);
+  it('says why an OS the Rust engine does not drive yet is on the Python sidecar, and only for that OS', () => {
+    for (const sw of [OFF, ON]) {
+      const { html } = render(sw, [row('cisco_asa', 'sidecar', false, 'sidecar'), row('cisco_ios', 'rust')]);
+      const rowOf = (os: string) => html.slice(html.indexOf(`data-os="${os}"`), html.indexOf('</tr>', html.indexOf(`data-os="${os}"`)));
+      expect(rowOf('cisco_asa')).toContain('data-hint="engine-not-driven"');
+      expect(rowOf('cisco_asa')).toContain('The Rust session engine does not drive this OS yet, so it uses the Python sidecar.');
+      expect(rowOf('cisco_ios')).not.toContain('data-hint="engine-not-driven"');
+    }
+  });
+
+  it('off, every OS is shown on its default engine, the Rust one, with its choice disabled and a note saying why', () => {
+    const { html, tags } = render(OFF, [row('cisco_asa', 'rust'), row('cisco_ios', 'rust')]);
     const selects = tags('select');
     expect(selects).toHaveLength(2);
     expect(selects.every((a) => a.includes('disabled'))).toBe(true);
     expect(html).toContain('data-hint="engines-off"');
+    expect(html).toContain('Off, so every OS uses its default engine, the Rust session engine where it drives the OS');
     expect(html).not.toContain('data-hint="engine-switch-variable"');
   });
 
@@ -104,7 +116,7 @@ describe('Settings → Session engines', () => {
     expect(all).toHaveLength(1);
     expect([...ticks, ...all].every((a) => a.includes('disabled'))).toBe(true);
     expect(ticks[0]).toContain('aria-label="Choose Vendor cisco_asa"');
-    const bulk = tags('button').filter((a) => /data-action="engine-bulk-(rust|default)"/.test(a));
+    const bulk = tags('button').filter((a) => /data-action="engine-bulk-(sidecar|default)"/.test(a));
     expect(bulk).toHaveLength(2);
     expect(bulk.every((a) => a.includes('disabled'))).toBe(true);
     expect(html).toContain('data-region="session-engine-bulk"');
@@ -127,10 +139,10 @@ describe('Settings → Session engines', () => {
     expect(tags('button').filter((a) => /engine-bulk-/.test(a)).every((a) => a.includes('disabled'))).toBe(true);
   });
 
-  it('asks before putting several OSes on the Rust engine', () => {
-    const { html } = render(ON, [row('cisco_asa', 'sidecar'), row('cisco_ios', 'sidecar')], PERIOD, { bulkAsk: { oses: ['cisco_asa', 'cisco_ios'] } });
+  it('asks before putting several OSes on the Python sidecar', () => {
+    const { html } = render(ON, [row('cisco_asa', 'rust'), row('cisco_ios', 'rust')], PERIOD, { bulkAsk: { oses: ['cisco_asa', 'cisco_ios'] } });
     expect(html).toContain('data-region="engine-bulk-confirm"');
-    expect(html).toContain('Put 2 OSes on the Rust session engine?');
+    expect(html).toContain('Put 2 OSes on the Python sidecar?');
     expect(html).not.toContain('met a real device');
     expect(html).toContain('data-action="engine-bulk-yes"');
   });
@@ -151,31 +163,33 @@ describe('Settings → Session engines', () => {
 });
 
 describe('a change to several OSes at once', () => {
-  const rows = [row('cisco_asa', 'rust'), row('cisco_ios', 'sidecar'), row('fortios', 'sidecar'), row('junos', 'sidecar', false, 'rust')];
+  // cisco_asa and fortios on the Rust engine, their default; cisco_ios
+  // chosen back to the sidecar; aoss an OS the Rust engine does not drive
+  // yet, on the sidecar as its catalog says; panos such an OS chosen onto
+  // the Rust engine.
+  const rows = [row('cisco_asa', 'rust'), row('cisco_ios', 'sidecar'), row('fortios', 'rust'), row('aoss', 'sidecar', false, 'sidecar'), row('panos', 'rust', false, 'sidecar')];
 
-  it('to the Rust engine moves only what is not on it already, and keeps no choice equal to the catalog', () => {
-    // junos's catalog says rust and a person chose the sidecar: to the Rust
-    // engine is its catalog's own again, so that choice goes.
-    expect(bulkChanges(rows, null, 'rust')).toEqual(['cisco_ios', 'fortios', 'junos']);
-    expect(bulkChanges(rows, new Set(['cisco_asa', 'fortios']), 'rust')).toEqual(['fortios']);
+  it('to the Python sidecar moves only what is not on it already, and keeps no choice equal to the catalog', () => {
+    // panos's catalog says sidecar and a person chose the Rust engine: to
+    // the sidecar is its catalog's own again, so that choice goes.
+    expect(bulkChanges(rows, null, 'sidecar')).toEqual(['cisco_asa', 'fortios', 'panos']);
+    expect(bulkChanges(rows, new Set(['cisco_ios', 'fortios', 'aoss']), 'sidecar')).toEqual(['fortios']);
   });
 
-  it('back to each catalog only touches the OSes with a choice kept', () => {
-    expect(bulkChanges(rows, null, 'default')).toEqual(['cisco_asa', 'junos']);
-    expect(bulkChanges(rows, new Set(['cisco_ios']), 'default')).toEqual([]);
-    // A catalog that says rust, chosen sidecar: back to its own.
-    expect(bulkChanges([row('junos', 'sidecar', false, 'rust')], null, 'default')).toEqual(['junos']);
+  it('back to the default only touches the OSes with a choice kept', () => {
+    expect(bulkChanges(rows, null, 'default')).toEqual(['cisco_ios', 'panos']);
+    expect(bulkChanges(rows, new Set(['cisco_asa']), 'default')).toEqual([]);
   });
 
   it('sends one change for every OS, then reads the list again once it is answered', async () => {
     const calls: string[] = [];
-    const ok = await applyBulk(['cisco_ios', 'fortios'], 'rust', {
+    const ok = await applyBulk(['cisco_ios', 'fortios'], 'sidecar', {
       setMany: (oses, engine) => { calls.push(`set ${oses.join(',')} ${engine}`); return Promise.resolve([]); },
       reload: () => calls.push('reload'),
       fail: () => calls.push('fail'),
     });
     expect(ok).toBe(true);
-    expect(calls).toEqual(['set cisco_ios,fortios rust', 'reload']);
+    expect(calls).toEqual(['set cisco_ios,fortios sidecar', 'reload']);
   });
 
   it('a refusal is shown, the list read again, and nothing claimed as done', async () => {
