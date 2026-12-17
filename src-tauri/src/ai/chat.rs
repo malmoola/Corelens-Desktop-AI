@@ -746,6 +746,12 @@ pub async fn run_turn(
     let gate = |t: &str| {
         mcp::redact::gate(t, &secrets).unwrap_or_else(|_| mcp::redact::WITHHELD.to_string())
     };
+    // What the engineer typed is no device's output: its values are not
+    // tagged, so none can be compared with a device's.
+    let written = secrets.untagged();
+    let gate_written = |t: &str| {
+        mcp::redact::gate(t, &written).unwrap_or_else(|_| mcp::redact::WITHHELD.to_string())
+    };
     let store = |m: &Message, u: Usage| -> Option<Answer> {
         let at_ms = now();
         let c = host.state.db.lock().ok()?;
@@ -796,20 +802,23 @@ pub async fn run_turn(
     // the model's earlier thinking is bound to them.
     let (user, kept) = match &cfg.copilot {
         Some(c) => (
+            // The terminal's lines are the device's, tagged; the question
+            // is the engineer's, not.
             Message::User {
-                text: gate(&format!(
-                    "{}\n\n{}\n\n{user_text}",
+                text: format!(
+                    "{}\n\n{}\n\n{}",
                     super::copilot::PROMPT.trim(),
-                    c.block
-                )),
+                    gate(&c.block),
+                    gate_written(user_text)
+                ),
             },
             Message::User {
-                text: gate(&format!("{user_text}\n{}", c.note)),
+                text: gate_written(&format!("{user_text}\n{}", c.note)),
             },
         ),
         None => {
             let m = Message::User {
-                text: gate(user_text),
+                text: gate_written(user_text),
             };
             (m.clone(), m)
         }

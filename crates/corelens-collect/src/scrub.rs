@@ -17,6 +17,12 @@ use std::sync::OnceLock;
 
 use regex::{Regex, RegexSet};
 
+/// A trap host's keywords, whole or shortened as far as IOS still tells
+/// them apart (`ve`, not `v`, which is also `vrf`).
+const INFORMS: &str = "in(?:f(?:o(?:r(?:ms?)?)?)?)?";
+const TRAPS: &str = "tr(?:a(?:ps?)?)?";
+const VERSION: &str = "ve(?:r(?:s(?:i(?:on?)?)?)?)?";
+
 /// One rule: the line it reads, where the value is (the group `v`), and
 /// how the mark is written.
 struct Rule {
@@ -26,6 +32,23 @@ struct Rule {
     xml: bool,
     /// A short number is not taken: a key chain's `key 1` numbers a key.
     short_number_ok: bool,
+    /// Only a value in clear is taken: one that begins with a stored
+    /// form's type (`5 …`, `sha512 …`) is left to the rules after.
+    clear_only: bool,
+}
+
+/// Whether `value` begins with the type of a stored form and goes on
+/// after it: `5 $1$…`, `sha512 $6$…`.
+fn typed_form(value: &str) -> bool {
+    let mut words = value.split_whitespace();
+    let (Some(first), Some(_)) = (words.next(), words.next()) else {
+        return false;
+    };
+    first.bytes().all(|b| b.is_ascii_digit())
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "sha512" | "sha256" | "md5" | "encrypted" | "scrypt"
+        )
 }
 
 /// The rules, applied in order to each line, and a set of them all to
@@ -37,6 +60,7 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             re: Regex::new(p).expect("a fixed regex"),
             xml: false,
             short_number_ok: false,
+            clear_only: false,
         };
         let mut rules = vec![
             // What a show command prints of a key chain and of a community,
@@ -44,6 +68,17 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             // below, which would read `--` as the value.
             plain(r"^(\s*key \d+ -- text) (?P<v>.*)$"),
             plain(r"(?i)^(\s*Community (?:name|Index|SecurityName):) *(?P<v>\S.*)$"),
+            // An enable or a user's password in clear, which may hold
+            // spaces: IOS takes the rest of the line as the password. Before
+            // the rule below, which takes one word after a type digit. A
+            // user's password in a stored form (`secret 5 …`, `secret
+            // sha512 …`) is left to the rules after it, which keep what
+            // follows the one word (NX-OS's `role network-admin`).
+            plain(r"^(\s*enable (?:secret|password)(?: level \d+)?(?: (?:\d|sha512|md5))?) (?P<v>.*)$"),
+            Rule {
+                clear_only: true,
+                ..plain(r"^(\s*username \S+.*? (?:secret|password)(?: 0)?) (?P<v>.*)$")
+            },
             // A password, secret or key wherever its keyword stands in the
             // line, when a type digit and a value follow it: `ppp chap
             // password 0 …`, `ppp pap sent-username U password 7 …`,
@@ -63,14 +98,15 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             // AOS-CX writes `ciphertext` or `plaintext` before a value.
             plain(r"(?:^|\s)((?:password|key|secret|community|auth-pass|priv-pass|psk|passphrase|pre-shared-key)(?: \d)? (?:ciphertext|plaintext)) (?P<v>\S+)"),
             // Cisco IOS / IOS-XE / NX-OS / XR
-            plain(r"^(\s*enable (?:secret|password)(?: level \d+)?(?: (?:\d|sha512|md5))?) (?P<v>.*)$"),
             plain(r"^(\s*username \S+.*? (?:secret|password)(?: (?:\d{1,2}|sha512|sha256|md5))?) (?P<v>\S+)(.*)$"),
             plain(r"^(\s*snmp-server community(?: (?:0|7|clear|encrypted))?) (?P<v>\S+)(.*)$"),
             plain(r"^(\s*snmp-server (?:host|user) .*?(?:auth|priv|md5|sha)) (?P<v>.*)$"),
             plain(r"^(\s*(?:tacacs-server|radius-server) key(?: \d)?) (?P<v>.*)$"),
             // The community after a v1/v2c trap host, and the key on a
-            // server line — forms the rules above did not reach.
-            plain(r"^(\s*snmp-server host \S+(?: (?:informs|traps|vrf \S+|udp-port \d+))* version (?:1|2c)) (?P<v>\S+)(.*)$"),
+            // server line — forms the rules above did not reach. A trap
+            // host's keywords may be shortened (`inf vers 2c`), as IOS
+            // takes them.
+            plain(&format!(r"^(\s*snmp-server host \S+(?: (?:{INFORMS}|{TRAPS}|vrf \S+|udp-port \d+))* {VERSION} (?:1|2c)) (?P<v>\S+)(.*)$")),
             plain(r"^(\s*snmp-server host \S+(?: (?:informs|traps|vrf \S+))*) (?P<v>\S+)$"),
             // ASA names the interface before the host, and the community
             // after its own keyword.
@@ -207,39 +243,58 @@ fn scrub_line(line: &str, mark: Marker) -> String {
     }
     let mut out = line.to_string();
     for at in hits.iter() {
-        let rule = &rules[at];
-        let before = out.clone();
-        out = rule
-            .re
-            .replace_all(&before, |c: &regex::Captures| {
-                let whole = c.get(0).expect("the match");
-                let Some(v) = c.name("v") else {
-                    return whole.as_str().to_string();
-                };
-                let value = v.as_str();
-                if value.is_empty()
-                    || not_a_value(value)
-                    || (rule.short_number_ok
-                        && value.len() <= 4
-                        && value.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    return whole.as_str().to_string();
-                }
-                let m = mark(&before[..v.start()], value);
-                let m = if rule.xml {
-                    m.replace('<', "&lt;").replace('>', "&gt;")
-                } else {
-                    m
-                };
-                format!(
-                    "{}{m}{}",
-                    &before[whole.start()..v.start()],
-                    &before[v.end()..whole.end()]
-                )
-            })
-            .into_owned();
+        out = apply(&rules[at], &out, mark);
     }
     out
+}
+
+/// `line` through one rule.
+fn apply(rule: &Rule, line: &str, mark: Marker) -> String {
+    rule.re
+        .replace_all(line, |c: &regex::Captures| {
+            let whole = c.get(0).expect("the match");
+            let Some(v) = c.name("v") else {
+                return whole.as_str().to_string();
+            };
+            let value = v.as_str();
+            if value.is_empty()
+                || not_a_value(value)
+                || (rule.short_number_ok
+                    && value.len() <= 4
+                    && value.bytes().all(|b| b.is_ascii_digit()))
+                || (rule.clear_only && typed_form(value))
+            {
+                return whole.as_str().to_string();
+            }
+            let m = mark(&line[..v.start()], value);
+            let m = if rule.xml {
+                m.replace('<', "&lt;").replace('>', "&gt;")
+            } else {
+                m
+            };
+            format!(
+                "{}{m}{}",
+                &line[whole.start()..v.start()],
+                &line[v.end()..whole.end()]
+            )
+        })
+        .into_owned()
+}
+
+/// What is still read of a prose line: a password's, a secret's or a
+/// key's stored form after its type digit (`description password 7 …`),
+/// which is a secret wherever it stands. A digit that is no type (`key 1
+/// of 3`) is not taken.
+fn scrub_prose(line: &str, mark: Marker) -> String {
+    static RULE: OnceLock<Rule> = OnceLock::new();
+    let rule = RULE.get_or_init(|| Rule {
+        re: Regex::new(r"(?i)^(.*?(?:^|\s)(?:password|secret|key) [05-9]) (?P<v>\S+)(.*)$")
+            .expect("a fixed regex"),
+        xml: false,
+        short_number_ok: false,
+        clear_only: false,
+    });
+    apply(rule, line, mark)
 }
 
 /// Where `a` and `b` differ: the part of `a` between what they begin with
@@ -315,7 +370,8 @@ pub fn scrub_with(text: &str, mark: Marker) -> String {
             None => (line, ""),
         };
         if is_prose(body) {
-            lines.push_str(line);
+            lines.push_str(&scrub_prose(body, mark));
+            lines.push_str(end);
         } else {
             lines.push_str(&scrub_line_any_case(body, mark));
             lines.push_str(end);
@@ -369,20 +425,55 @@ fn fortios_community_values(text: &str) -> Vec<Range<usize>> {
 /// Where Junos has written a community in its hierarchical form: the name
 /// of a `community` directly under `snmp { }`. A `community` under
 /// `policy-options` is a name of routes, and stays.
+///
+/// `show configuration snmp` prints the communities with no `snmp {`
+/// around them. One at the top of the text is still an SNMP community
+/// where its block sets what only those do (`authorization`, `clients`,
+/// `view`); a community of routes sets `members`.
 fn junos_community_values(text: &str) -> Vec<Range<usize>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r#"^\s*community (?P<v>"[^"]*"|[^\s;{]+)\s*[;{]"#).expect("a fixed regex")
     });
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // Whether the block opened on line `n` sets what only an SNMP
+    // community does, directly inside it.
+    let snmp_block = |n: usize| {
+        let mut depth = 0usize;
+        for line in &lines[n..] {
+            let words = line.trim();
+            if depth == 1
+                && ["authorization", "clients", "view"]
+                    .iter()
+                    .any(|k| words.split_whitespace().next() == Some(k))
+            {
+                return true;
+            }
+            if words.ends_with('{') {
+                depth += 1;
+            } else if words == "}" || words.starts_with("} ") {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return false;
+                }
+            }
+        }
+        false
+    };
     let mut found = Vec::new();
     let mut path: Vec<String> = Vec::new();
     let mut at = 0usize;
-    for line in text.split_inclusive('\n') {
+    for (n, line) in lines.iter().enumerate() {
         let start = at;
         at += line.len();
         let body = line.trim_end_matches(['\n', '\r']);
         let words = body.trim();
-        if path.last().map(String::as_str) == Some("snmp") {
+        let under_snmp = match path.last().map(String::as_str) {
+            Some("snmp") => true,
+            None => words.ends_with('{') && re.is_match(body) && snmp_block(n),
+            _ => false,
+        };
+        if under_snmp {
             if let Some(v) = re.captures(body).and_then(|c| c.name("v")) {
                 if !not_a_value(v.as_str()) {
                     found.push(start + v.start()..start + v.end());
@@ -444,7 +535,7 @@ fn routeros_community_values(text: &str) -> Vec<Range<usize>> {
 pub fn looks_clean(text: &str) -> bool {
     // The optional `5` / `7` / `9` before a Cisco value is the encryption type, not the secret.
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(?mi)^\s*(?:enable secret(?: level \d+)?|snmp-server community|snmp-server host \S+(?: \S+)*? version (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: (?:\d|sha512|sha256|md5))? (\S+)").expect("a fixed regex"));
+    let re = RE.get_or_init(|| Regex::new(&format!(r"(?mi)^\s*(?:enable secret(?: level \d+)?|snmp-server community|snmp-server host \S+(?: \S+)*? {VERSION} (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: (?:\d|sha512|sha256|md5))? (\S+)")).expect("a fixed regex"));
     let survivor = re
         .captures_iter(text)
         .any(|c| !c[1].starts_with("<removed-by-corelens"));
@@ -949,6 +1040,85 @@ end
             assert!(out.contains(kept), "{kept} was lost:\n{out}");
         }
         assert_eq!(out.lines().count(), TUNNEL_LIST.lines().count());
+    }
+
+    /// A password in clear may hold spaces, and IOS takes the rest of the
+    /// line as the password; a stored form is the one word after its type.
+    #[test]
+    fn a_clear_password_with_spaces_goes_whole() {
+        for line in [
+            "username bob password 0 made up words",
+            "username bob privilege 15 secret 0 made up words",
+            "username bob password made up words",
+            "enable password 0 made up words",
+        ] {
+            let out = scrub(line);
+            for word in ["made", "up", "words"] {
+                assert!(!out.contains(word), "{word} survived: {out}");
+            }
+        }
+        assert_eq!(
+            scrub("username lab privilege 15 secret 5 $1$fixt$fixturefixture"),
+            "username lab privilege 15 secret 5 <removed-by-corelens>"
+        );
+        assert_eq!(
+            scrub("username admin password 5 $5$fixt$fixture role network-admin"),
+            "username admin password 5 <removed-by-corelens> role network-admin"
+        );
+        assert_eq!(
+            scrub("username admin secret sha512 $6$fixt$fixture"),
+            "username admin secret sha512 <removed-by-corelens>"
+        );
+    }
+
+    /// A description is prose, but a type digit and a value after a
+    /// password's keyword are a stored form wherever they stand.
+    #[test]
+    fn a_typed_secret_in_a_description_is_removed() {
+        let out = scrub(" description password 7 0822455D0A16\n");
+        assert_eq!(out, " description password 7 <removed-by-corelens>\n");
+        for plain in [
+            " description Password reset kiosk\n",
+            " description secret garden link\n",
+            " description the key closet\n",
+        ] {
+            assert_eq!(scrub(plain), plain);
+        }
+    }
+
+    /// The community after a trap host's address and its version, with the
+    /// keywords shortened as IOS takes them.
+    #[test]
+    fn a_trap_host_s_community_after_a_shortened_version_is_removed() {
+        for line in [
+            "snmp-server host 192.0.2.1 vers 2c FIXTURE-COMM",
+            "snmp-server host 192.0.2.1 ver 1 FIXTURE-COMM",
+            "snmp-server host 192.0.2.1 inf vers 2c FIXTURE-COMM udp-port 1162",
+            "snmp-server host 192.0.2.1 tr ve 2c FIXTURE-COMM",
+        ] {
+            assert!(!looks_clean(line), "{line} is taken for clean");
+            let out = scrub(line);
+            assert!(!out.contains("FIXTURE-COMM"), "{out}");
+            assert!(looks_clean(&out), "{out}");
+        }
+    }
+
+    /// `show configuration snmp` prints the communities without the
+    /// `snmp {` around them; one is still known by its `authorization` or
+    /// its `clients`. A community of routes has neither, and stays.
+    #[test]
+    fn a_junos_community_shown_without_its_snmp_block_is_removed() {
+        let shown = "location \"lab\";\ncommunity FIXTURE-JCOMM {\n    authorization read-only;\n    clients {\n        192.0.2.0/24;\n    }\n}\ncommunity \"FIXTURE-QUOTED\" {\n    clients {\n        192.0.2.0/24;\n    }\n}\n";
+        assert!(!looks_clean(shown), "a community in the clear is not clean");
+        let out = scrub(shown);
+        assert!(
+            !out.contains("FIXTURE-JCOMM") && !out.contains("FIXTURE-QUOTED"),
+            "{out}"
+        );
+        assert!(looks_clean(&out), "{out}");
+        let routes = "community CUST-EXPORT {\n    members 65000:100;\n}\n";
+        assert_eq!(scrub(routes), routes);
+        assert!(looks_clean(routes));
     }
 
     #[test]

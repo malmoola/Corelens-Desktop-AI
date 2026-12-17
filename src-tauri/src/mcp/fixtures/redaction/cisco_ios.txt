@@ -133,3 +133,15 @@ dot1x credentials DOT1X
  username lab-supplicant
  password 0 canary-dot1x-cred-38
 end
+#!secret canary-ntp-abbr-40
+#!secret canary-user-abbr-41
+#!secret canary-spaced-42a
+#!secret canary-spaced-42b
+#!secret 0822455D0A16CA43
+#!secret canary-trap-vers-44
+ntp authentication 1 md5 canary-ntp-abbr-40
+username authentication sec 0 canary-user-abbr-41
+username canary-spaced password 0 canary-spaced-42a canary-spaced-42b
+interface GigabitEthernet1/0/9
+ description password 7 0822455D0A16CA43
+snmp-server host 192.0.2.1 vers 2c canary-trap-vers-44

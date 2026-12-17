@@ -88,3 +88,13 @@ set snmp community canary-junos-setcomm-09 authorization read-only
 set protocols bgp group EXT authentication-key canary-junos-bgp-10
 set system ntp authentication-key 1 type md5 value canary-junos-ntp-11
 set policy-options community CUST-EXPORT members 65000:100
+#! What `show configuration snmp` prints: the communities with no `snmp {`
+#! around them.
+#!secret canary-junos-showsnmp-12
+#!kept community CUST-ROUTES {
+community canary-junos-showsnmp-12 {
+    authorization read-only;
+}
+community CUST-ROUTES {
+    members 65000:200;
+}

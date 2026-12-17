@@ -476,11 +476,22 @@ pub fn propose_api(
 ) -> Result<ApiChange, String> {
     crate::licence::permit(state, crate::licence::Action::Proposal)?;
     check(&proposal)?;
-    // A mark the gate left, sent back, would set the secret to the mark.
-    if proposal
+    // A mark the gate left, sent back, would set the secret to the mark;
+    // a placeholder for a person, a name to the placeholder.
+    let step_texts: Vec<String> = proposal
         .steps
         .iter()
-        .any(|s| super::secret_lines::holds_mark(&serde_json::to_string(s).unwrap_or_default()))
+        .map(|s| serde_json::to_string(s).unwrap_or_default())
+        .collect();
+    if step_texts
+        .iter()
+        .any(|s| super::secret_lines::holds_placeholder(s))
+    {
+        return Err(format!("A step holds {}, the placeholder Corelens writes where it held back a personal identifier (a user's or a client's name, an e-mail address) from what it shows; sent, it would set that name to the placeholder itself. Leave that field out of the body, or have the engineer set it by hand.", redact::PERSON));
+    }
+    if step_texts
+        .iter()
+        .any(|s| super::secret_lines::holds_mark(s))
     {
         return Err(format!("A step holds {}, the mark Corelens leaves where it took a password, key or community string out of what it shows; sent, it would set that secret to the mark itself. Leave that field out of the body, or have the engineer set it by hand.", redact::MARK));
     }

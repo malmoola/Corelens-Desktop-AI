@@ -248,8 +248,17 @@ pub fn outbound(turn: &Turn, secrets: &redact::Secrets) -> Turn {
 /// chat keeps has been through it already, so this leaves it as it is
 /// unless the gate has learnt something since (a login saved, the vault
 /// unlocked).
+///
+/// Only what a tool returned is gated with `secrets` as they are, tags
+/// included. What the engineer typed and what the model wrote, its calls'
+/// arguments too, are gated with the mark alone: a tag on a value the
+/// model guessed, compared with the tag on the device's, would tell the
+/// model its guess was right.
 pub fn gate_message(m: &Message, secrets: &redact::Secrets) -> Message {
-    let gate = |t: &str| redact::gate(t, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
+    let written = secrets.untagged();
+    let gate = |t: &str| redact::gate(t, &written).unwrap_or_else(|_| redact::WITHHELD.to_string());
+    let gate_result =
+        |t: &str| redact::gate(t, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
     match m {
         Message::User { text } => Message::User { text: gate(text) },
         Message::Assistant {
@@ -273,7 +282,7 @@ pub fn gate_message(m: &Message, secrets: &redact::Secrets) -> Message {
             results: results
                 .iter()
                 .map(|r| ToolResult {
-                    content: gate(&r.content),
+                    content: gate_result(&r.content),
                     ..r.clone()
                 })
                 .collect(),

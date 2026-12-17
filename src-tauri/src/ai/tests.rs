@@ -5750,3 +5750,75 @@ async fn local_only_refuses_an_ollama_cloud_model_and_sends_nothing() {
     crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", None).unwrap();
     assert!(super::not_local(&super::current(&state), "ollama").is_none());
 }
+
+/// A tag tells the model that two values a device printed are the same.
+/// A value the model wrote itself, or one typed into the question, is no
+/// device's: tagged, it could be compared with the device's tag and a
+/// guess confirmed (a type 7 form is read back to its value first, so a
+/// guess written in clear would match it). Only what a tool returned is
+/// tagged.
+#[test]
+fn a_value_the_model_or_the_question_wrote_gets_no_tag() {
+    let tag = regex::Regex::new(r"<removed-by-corelens>#([0-9a-f]{6})").unwrap();
+    let guess = "router bgp 65000\n neighbor 192.0.2.2 password canary-bgp-key\nsnmp-server community canary-guess-1 RO\n";
+    let device = "router bgp 65000\n neighbor 192.0.2.2 password 7 08224D40080B1C5A100C1C49212E3D\nsnmp-server community canary-guess-1 RO\n";
+    let turn = Turn {
+        system: String::new(),
+        messages: vec![
+            Message::User { text: guess.into() },
+            Message::Assistant {
+                text: guess.into(),
+                calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "run_show_command".into(),
+                    arguments: json!({ "target": "SW1", "command": guess }),
+                }],
+                native: None,
+                provider: "anthropic".into(),
+            },
+            Message::Tools {
+                results: vec![ToolResult {
+                    id: "c1".into(),
+                    name: "run_show_command".into(),
+                    content: device.into(),
+                    is_error: false,
+                }],
+            },
+        ],
+        tools: vec![],
+        max_tokens: 1,
+    };
+    let secrets = redact::Secrets::default().tagged();
+    let sent = outbound(&turn, &secrets);
+    let Message::Tools { results } = &sent.messages[2] else {
+        panic!("{:?}", sent.messages[2])
+    };
+    let device_tags: Vec<String> = tag
+        .captures_iter(&results[0].content)
+        .map(|c| c[1].to_string())
+        .collect();
+    assert_eq!(device_tags.len(), 2, "{}", results[0].content);
+    let written = match (&sent.messages[0], &sent.messages[1]) {
+        (Message::User { text: u }, Message::Assistant { text: a, calls, .. }) => {
+            vec![u.clone(), a.clone(), calls[0].arguments.to_string()]
+        }
+        other => panic!("{other:?}"),
+    };
+    for w in &written {
+        assert!(!w.contains("canary-"), "a value went out: {w}");
+        assert!(w.contains(redact::MARK), "{w}");
+        assert!(!tag.is_match(w), "a written value was tagged: {w}");
+        for t in &device_tags {
+            assert!(!w.contains(t.as_str()), "the device's tag {t} in {w}");
+        }
+    }
+    // The same through each provider's request.
+    for p in every_provider() {
+        let body = outbound_request(p.as_ref(), &turn, &secrets)
+            .body
+            .to_string();
+        for t in &device_tags {
+            assert_eq!(body.matches(t.as_str()).count(), 1, "{}: {t}", p.id());
+        }
+    }
+}
