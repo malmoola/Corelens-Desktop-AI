@@ -1,0 +1,18 @@
+Hostname               : cxa
+System Description     : Virtual.10.16.1006
+System Contact         :
+System Location        :
+
+Vendor                 : HPE ANW
+Product Name           : ABC123 AOS-CX_OVA
+Chassis Serial Nbr     : OVA000001
+Base MAC Address       : 02cc00-000001
+AOS-CX Version         : Virtual.10.16.1006
+
+Time Zone              : UTC
+
+Up Time                : 20 minutes
+CPU Util (%)           : 7
+CPU Util (% avg 1 min) : 21
+CPU Util (% avg 5 min) : 18
+Memory Usage (%)       : 27

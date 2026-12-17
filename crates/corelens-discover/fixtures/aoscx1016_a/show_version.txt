@@ -1,0 +1,13 @@
+-----------------------------------------------------------------------------
+AOS-CX
+(c) Copyright Hewlett Packard Enterprise Development LP
+-----------------------------------------------------------------------------
+Version      : Virtual.10.16.1006
+Build Date   :
+Build ID     : AOS-CX:Virtual.10.16.1006:565bef1995a0:202508221411
+Build SHA    : 565bef1995a0915eba454bdd5ad9b39d3d3c935b
+Hot Patches  :
+Active Image :
+
+Service OS Version :
+BIOS Version       :

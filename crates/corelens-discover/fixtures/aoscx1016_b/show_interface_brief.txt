@@ -1,0 +1,57 @@
+--------------------------------------------------------------------------------------------------------
+Port           Native  Mode   Type           Enabled Status  Reason                  Speed   Description
+               VLAN                                                                  (Mb/s)
+--------------------------------------------------------------------------------------------------------
+1/1/1          1       trunk  --             yes     up                              1000    --
+1/1/2          1       trunk  --             yes     up                              1000    --
+1/1/3          --      routed --             no      down    Administratively down   --      --
+1/1/4          --      routed --             no      down    Administratively down   --      --
+1/1/5          --      routed --             no      down    Administratively down   --      --
+1/1/6          --      routed --             no      down    Administratively down   --      --
+1/1/7          --      routed --             no      down    Administratively down   --      --
+1/1/8          --      routed --             no      down    Administratively down   --      --
+1/1/9          --      routed --             no      down    Administratively down   --      --
+1/1/10         --      routed --             no      down    Administratively down   --      --
+1/1/11         --      routed --             no      down    No XCVR installed       --      --
+1/1/12         --      routed --             no      down    No XCVR installed       --      --
+1/1/13         --      routed --             no      down    No XCVR installed       --      --
+1/1/14         --      routed --             no      down    No XCVR installed       --      --
+1/1/15         --      routed --             no      down    No XCVR installed       --      --
+1/1/16         --      routed --             no      down    No XCVR installed       --      --
+1/1/17         --      routed --             no      down    No XCVR installed       --      --
+1/1/18         --      routed --             no      down    No XCVR installed       --      --
+1/1/19         --      routed --             no      down    No XCVR installed       --      --
+1/1/20         --      routed --             no      down    No XCVR installed       --      --
+1/1/21         --      routed --             no      down    No XCVR installed       --      --
+1/1/22         --      routed --             no      down    No XCVR installed       --      --
+1/1/23         --      routed --             no      down    No XCVR installed       --      --
+1/1/24         --      routed --             no      down    No XCVR installed       --      --
+1/1/25         --      routed --             no      down    No XCVR installed       --      --
+1/1/26         --      routed --             no      down    No XCVR installed       --      --
+1/1/27         --      routed --             no      down    No XCVR installed       --      --
+1/1/28         --      routed --             no      down    No XCVR installed       --      --
+1/1/29         --      routed --             no      down    No XCVR installed       --      --
+1/1/30         --      routed --             no      down    No XCVR installed       --      --
+1/1/31         --      routed --             no      down    No XCVR installed       --      --
+1/1/32         --      routed --             no      down    No XCVR installed       --      --
+1/1/33         --      routed --             no      down    No XCVR installed       --      --
+1/1/34         --      routed --             no      down    No XCVR installed       --      --
+1/1/35         --      routed --             no      down    No XCVR installed       --      --
+1/1/36         --      routed --             no      down    No XCVR installed       --      --
+1/1/37         --      routed --             no      down    No XCVR installed       --      --
+1/1/38         --      routed --             no      down    No XCVR installed       --      --
+1/1/39         --      routed --             no      down    No XCVR installed       --      --
+1/1/40         --      routed --             no      down    No XCVR installed       --      --
+1/1/41         --      routed --             no      down    No XCVR installed       --      --
+1/1/42         --      routed --             no      down    No XCVR installed       --      --
+1/1/43         --      routed --             no      down    No XCVR installed       --      --
+1/1/44         --      routed --             no      down    No XCVR installed       --      --
+1/1/45         --      routed --             no      down    No XCVR installed       --      --
+1/1/46         --      routed --             no      down    No XCVR installed       --      --
+1/1/47         --      routed --             no      down    No XCVR installed       --      --
+1/1/48         --      routed --             no      down    No XCVR installed       --      --
+1/1/49         --      routed --             no      down    No XCVR installed       --      --
+1/1/50         --      routed --             no      down    No XCVR installed       --      --
+1/1/51         --      routed --             no      down    No XCVR installed       --      --
+1/1/52         --      routed --             no      down    No XCVR installed       --      --
+lag1           1       trunk  --             yes     up      --                      2000    --

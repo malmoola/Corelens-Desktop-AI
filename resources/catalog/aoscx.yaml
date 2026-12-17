@@ -35,6 +35,8 @@ session:
     - "% Command incomplete."
     - "Invalid input:"
     - doesn't exist
+    # A virtual 10.16 answers a filter it does not take with this line.
+    - Command not supported.
   on_open:
     - no page
   on_close:
@@ -59,8 +61,11 @@ role_defaults:
     - switching
     - lldp
 caps_probe:
-  - id: show_running_config_include_router_vrf_vrrp_active_gateway_i
-    cmd: show running-config | include ^router |^vrf |^vrrp|^active-gateway|^interface vxlan|^evpn|^vsx|^vsf|^ip route |^interface lag
+  # The whole configuration, not `| include`: a virtual 10.16 answers
+  # every `show running-config | include` with `Command not supported.`,
+  # which set no flag. The flags read the configuration the same either way.
+  - id: show_running_config
+    cmd: show running-config
     flags:
       routing: "^router |^ip route "
       ospf: ^router ospf
@@ -111,14 +116,14 @@ commands:
   - id: show_interface_brief
     cmd: show interface brief
     gate: always
-    parser: textfsm:aruba_aoscx_show_interface
+    parser: reader:aoscx_interface_brief
     api: /rest/v10.xx/system/interfaces
     feeds:
       - interface
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (10 captures)
+    evidence: Corelens aoscx reader, met on a virtual AOS-CX 10.16 pair (crates/corelens-discover/fixtures/aoscx1016_a)
   - id: show_ip_interface_brief
     cmd: show ip interface brief
     gate: always
@@ -146,14 +151,14 @@ commands:
   - id: show_lldp_neighbor_info_detail
     cmd: show lldp neighbor-info detail
     gate: always
-    parser: textfsm:aruba_aoscx_show_lldp_neighbors-info_detail
+    parser: reader:aoscx_lldp_detail
     api: /rest/v10.xx/system/interfaces/{if}/lldp_neighbors
     feeds:
       - neighbor
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (2 captures)
+    evidence: Corelens aoscx reader, met on a virtual AOS-CX 10.16 pair (crates/corelens-discover/fixtures/aoscx1016_a)
     corelens_reader: true
   - id: show_vsf
     cmd: show vsf
@@ -211,16 +216,16 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (1 captures)
-  - id: show_spanning_tree
-    cmd: show spanning-tree
+  - id: show_spanning_tree_detail
+    cmd: show spanning-tree detail
     gate: cap.switching
-    parser: none
+    parser: reader:aoscx_spanning_tree
     feeds:
       - stp
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: lab
+    evidence: Corelens aoscx reader, met on a virtual AOS-CX 10.16 pair (crates/corelens-discover/fixtures/aoscx1016_a)
   - id: show_lag_brief
     cmd: show lag brief
     gate: cap.switching
@@ -235,14 +240,16 @@ commands:
   - id: show_lacp_interfaces
     cmd: show lacp interfaces
     gate: cap.switching
-    parser: none
+    parser: reader:aoscx_lacp_interfaces
     feeds:
       - interface
       - lag
+      - device
+      - neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: lab
+    evidence: Corelens aoscx reader, met on a virtual AOS-CX 10.16 pair (crates/corelens-discover/fixtures/aoscx1016_a)
   - id: show_vrf
     cmd: show vrf
     gate: cap.routing
