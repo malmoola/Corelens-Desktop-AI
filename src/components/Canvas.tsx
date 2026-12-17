@@ -39,6 +39,7 @@ import { activePage, withPage } from '../lib/pages';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
+import { selectionTargets } from '../lib/backupTargets';
 import { t } from '../i18n';
 import { diagnoseArgs } from '../lib/diagnose';
 import { advisoryDeviceOf, checkAdvisories } from './AdvisoryCheck';
@@ -643,6 +644,7 @@ export function Canvas() {
     const maintenance = Boolean((node?.data as DeviceNodeData | undefined)?.maintenance);
     const members = useStore.getState().groupMembers(nodeId);
     const selectedCount = pg.nodes.filter((n) => n.selected).length;
+    const backupsOfSelection = node?.selected && selectedCount > 1 ? selectionTargets(pg.nodes.filter((n) => n.selected)) : [];
     // The same target a device's own primary check is aimed at, so
     // "where is this actually going" traces the address being monitored,
     // not just whichever address happens to be listed first.
@@ -745,6 +747,13 @@ export function Canvas() {
           ? [{ label: t('diagnose.path'), onSelect: () => { const [a, b] = pairForPath(node.id) ?? []; if (a && b) useStore.getState().requestDiagnose(diagnoseArgs.path(a, b), false); } }]
           : []),
       ]),
+      // The selection's devices, ticked in the Backups tab in one go.
+      ...(isDesktop && node?.selected && selectedCount > 1 && backupsOfSelection.length > 0
+        ? [{
+            label: t('backup.these', { count: backupsOfSelection.length }),
+            onSelect: () => useStore.getState().requestBackup(backupsOfSelection),
+          }]
+        : []),
       {
         label: 'Duplicate',
         onSelect: () => {
