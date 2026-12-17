@@ -36,6 +36,15 @@
 //!
 //! The identifiers themselves never leave this computer: the licence's
 //! request code is a one-way hash of them.
+//!
+//! `examples/machine_check.rs` prints what is read here and checks licences
+//! against it. The Windows reader can be run from Linux under Wine: build
+//! with `--target x86_64-pc-windows-gnu` (the target and mingw-w64
+//! installed) and run the `.exe` with `wine64`, or run the tests with
+//! `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine64`. Wine keeps a
+//! `MachineGuid` in its prefix's registry and answers the firmware call
+//! with a system UUID made from the Linux system's machine identifier, or
+//! with none where that cannot be read; both paths can be tried that way.
 
 /// The identifier this computer is known by (see the crate's notes), or why
 /// it could not be read.
@@ -521,6 +530,26 @@ mod tests {
             read_linux(&[&first], None).unwrap(),
             "ffeeddccbbaa99887766554433221100"
         );
+    }
+
+    /// The registry and the firmware of the computer the test runs on: an
+    /// identifier is read, it is the same when read again, and the first
+    /// line is `MachineGuid` in its registry form.
+    #[cfg(windows)]
+    #[test]
+    fn this_windows_computer_reads_the_same_identifier_twice() {
+        let first = os_machine_id().expect("MachineGuid is readable");
+        assert_eq!(os_machine_id().unwrap(), first);
+        let guid = first.lines().next().unwrap();
+        assert_eq!(guid.len(), 36, "{guid}");
+        assert_eq!(guid.matches('-').count(), 4, "{guid}");
+        if let Some(firmware) = first.lines().nth(1) {
+            let uuid = firmware.strip_prefix("firmware ").expect(firmware);
+            assert!(
+                uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{uuid}"
+            );
+        }
     }
 
     #[test]
