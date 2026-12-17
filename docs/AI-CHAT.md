@@ -75,6 +75,26 @@ this device* / *about this link*; the inspector's *Ask AI* and a finding's
 *Ask AI about this* do the same. The question then starts with what it is
 about.
 
+The assistant works a job through in one answer: it reads, runs the
+diagnosis itself and checks each device without stopping to ask you to
+say "continue". If a reply stops short (it is cut at the provider's
+length limit, it says what it will do next without doing it, or it leaves
+out a check that failed), Corelens asks it once more to carry on, a few
+times at most in one answer, and the chat says so. It still stops for a
+value only you can give, and every change to a device still waits for
+your approval.
+
+An answer to a diagnosis or a check over devices has one shape: a short
+**Summary**, then one section per device or issue with what was
+**Checked**, what was **Found** with its evidence, and what to **Do**,
+and last, once, **Could not check**: each thing it could not read, what
+was missing and what to try next.
+
+The export button in the chat's header saves the whole conversation as a
+Markdown file, and the one beside an answer saves that answer, through the
+save dialog. Both are read from what Corelens keeps, with passwords, keys
+and community strings removed as in every export.
+
 The panel floats and can be resized, or docked down the right (the pin).
 The conversation belongs to the project and is still there when the project
 is opened again; *Settings → AI → Retention and logging* keeps it 90 days
@@ -238,7 +258,7 @@ that is not in the project is said to be missing, and the chat asks which
 device it is.
 
 A Part with many steps can need more tool calls than one answer may make
-(15). The chat then stops at the end
+(150). The chat then stops at the end
 of a step and says where it is, and **Continue** carries on from the next
 step not done. A runbook written with Parts and numbered steps, commands
 in a fixed-width font, and one device line above each block of commands is
@@ -257,8 +277,9 @@ Markdown or CSV. Saving the configuration is always a separate proposal.
 
 ## 4. What it costs and what is sent
 
-- Each answer can call at most 40 tools; past that it is told to answer
-  with what it has, and the chat says it stopped there. The limit is fixed:
+- Each answer can call at most 150 tools, enough for a full diagnosis of
+  many devices; past that it is told to answer with what it has and list
+  what it did not check, and the chat says it stopped there. The limit is fixed:
   no setting in Corelens changes it.
 - A tool's output longer than 12 000 characters (also fixed) is cut, the beginning and
   the end kept and the cut said, before it is sent.

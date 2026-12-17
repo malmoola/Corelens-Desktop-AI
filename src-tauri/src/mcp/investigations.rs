@@ -541,6 +541,12 @@ pub async fn propose(
         );
         return (raw, None);
     };
+    // The chat asking again for what it already has is not asked again.
+    if let Some((id, text)) = already_approved(host, project_id, &inv) {
+        recorded(&id);
+        raw.result = Ok(text);
+        return (raw, Some(id));
+    }
     // Inside the engineer's live session: started at once, no dialog.
     if let Some(live) = hub.investigations.live().filter(|l| {
         l.project_id == project_id
@@ -696,6 +702,47 @@ pub async fn propose(
     hub.investigations.changed(Changed::of(what, &inv));
     raw.result = text;
     (raw, Some(inv.id))
+}
+
+/// An investigation the in-app chat, on the same provider and model,
+/// already has approved in the project, open and not idle, that names
+/// every device a new proposal of its asks for and has at least its budget
+/// left: its id, and what the chat is told instead of a second dialog.
+/// Nothing grows: a proposal for a device it does not name, or for more
+/// commands than it has left, is asked as any other.
+fn already_approved(
+    host: &Host<'_>,
+    project_id: &str,
+    asked: &Investigation,
+) -> Option<(String, String)> {
+    if !matches!(host.source, Source::Chat { .. }) {
+        return None;
+    }
+    let waits = host.changes.map(|h| &h.investigations);
+    let live = waits.and_then(Waits::live);
+    let now = now_ms();
+    let conn = host.state.db.lock().ok()?;
+    let found = list(&conn, project_id, 200).ok()?.into_iter().find(|i| {
+        matches!(i.state, State::Approved)
+            && i.source == asked.source
+            && i.proposer == asked.proposer
+            && i.left() >= asked.budget
+            && !idle(i, waits, now)
+            && i.live
+                .is_none_or(|started| live.as_ref().is_some_and(|l| l.started_ms == started))
+            && asked
+                .devices
+                .iter()
+                .all(|d| i.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))
+    })?;
+    let text = format!(
+        "Already approved: investigation {} covers {} with {} commands left, so the engineer was not asked again. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
+        found.id,
+        found.devices.join(", "),
+        found.left(),
+        found.id
+    );
+    Some((found.id, text))
 }
 
 /// The proposal a call describes, checked: a complaint, devices that are

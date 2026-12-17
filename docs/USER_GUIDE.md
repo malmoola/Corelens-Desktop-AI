@@ -2797,8 +2797,15 @@ keychain. Test connection and Refresh models send the key to the
 provider's address and nothing of your project; they are not asked about
 first.
 
-**Limits.** One answer may use at most 40 tools; past that the model is
-told to answer with what it has. A tool's output longer than 12,000
+**Limits.** One answer may use at most 150 tools; past that the model is
+told to answer with what it has and list what it did not check. Until then
+it works the job through without waiting for you to say "continue": a
+reply cut at the length limit, or one that says what it will do next
+without doing it, is sent on by Corelens a few times at most. An answer
+to a diagnosis has a Summary, a section per device or issue (Checked,
+Found, Do) and one Could not check list at the end. The export button in
+the chat's header saves the conversation as Markdown, and the one beside
+an answer saves that answer; secrets are removed as in every export. A tool's output longer than 12,000
 characters is cut before it is sent, its beginning and end kept and the cut
 said. A request a provider turns away as busy or too frequent is tried
 twice more by itself before the error is shown.
