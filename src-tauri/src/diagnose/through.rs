@@ -39,7 +39,7 @@ pub(crate) struct Asked<'a> {
 }
 
 /// The playbook's commands for this stage, and those over the budget.
-fn planned(pb: &Playbook, a: &Asked<'_>) -> (Planned, Planned) {
+pub(super) fn planned(pb: &Playbook, a: &Asked<'_>) -> (Planned, Planned) {
     let lib = corelens_diagnose::Library::embedded();
     let narrowed = a
         .specialists
@@ -53,7 +53,7 @@ fn planned(pb: &Playbook, a: &Asked<'_>) -> (Planned, Planned) {
     session::within_budget(plan, a.asked_before.len(), a.budget)
 }
 
-fn over_budget(over: Planned, budget: Option<usize>) -> impl Iterator<Item = Output> {
+pub(super) fn over_budget(over: Planned, budget: Option<usize>) -> impl Iterator<Item = Output> {
     over.into_iter().map(move |(id, line)| Output {
         command_id: id,
         command: line,
@@ -66,12 +66,12 @@ fn over_budget(over: Planned, budget: Option<usize>) -> impl Iterator<Item = Out
     })
 }
 
-fn clean(v: &str) -> String {
+pub(super) fn clean(v: &str) -> String {
     v.replace(['\t', '\n', '\r'], " ").trim().to_string()
 }
 
 /// Whether a name another device uses is one of this device's.
-fn same(names: &[String], v: &str) -> bool {
+pub(super) fn same(names: &[String], v: &str) -> bool {
     let v = v.trim();
     !v.is_empty() && names.iter().any(|n| n.eq_ignore_ascii_case(v))
 }

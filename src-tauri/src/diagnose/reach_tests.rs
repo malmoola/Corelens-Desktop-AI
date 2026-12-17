@@ -465,3 +465,221 @@ fn the_assistant_s_device_tool_says_how_a_device_is_reached() {
         "{fap}"
     );
 }
+
+// ------------------------------------------------- wireless controllers
+
+/// A project of a controller with a login and an access point it manages
+/// (recorded as `managedBy`), the access point with none of its own.
+fn wlc_project(model: &str, ap_label: &str, ap_address: &str) -> AppState {
+    app(
+        vec![
+            node(
+                "n1",
+                json!({ "label": "WLC-1", "deviceType": "wireless-controller", "vendor": "Cisco", "model": model, "sshCredentialId": "cred-1", "addresses": [{ "label": "mgmt", "address": "127.0.0.81", "isPrimary": true }] }),
+            ),
+            node(
+                "n2",
+                json!({ "label": ap_label, "deviceType": "access-point", "vendor": "Cisco", "model": "C9120AXI-B", "managedBy": "WLC-1", "addresses": [{ "label": "mgmt", "address": ap_address, "isPrimary": true }] }),
+            ),
+        ],
+        true,
+        false,
+    )
+}
+
+fn found(r: &Report, device: &str, check: &str) -> bool {
+    r.findings
+        .iter()
+        .any(|f| f.check == check && f.device == device)
+}
+
+/// An access point with no login of its own (nothing answers at its
+/// address) is read through the Catalyst 9800 that manages it: the
+/// controller's list, then its reads about that one access point.
+#[tokio::test]
+async fn an_access_point_with_no_login_is_diagnosed_through_its_9800() {
+    use super::wlc::samples::*;
+    let wlc = FakeDevice::start_on(FakeKind::Ios, "127.0.0.81", 0).await;
+    for (c, t) in [
+        ("show ap summary", SUMMARY_9800),
+        ("show ap name LAB-AP-1 config general", GENERAL_9800),
+        ("show ap name LAB-AP-1 auto-rf dot11 5ghz", RF_5_9800),
+        ("show ap name LAB-AP-1 auto-rf dot11 24ghz", RF_24_9800),
+        ("show ap dot11 5ghz summary", RADIO_5_9800),
+        ("show ap dot11 24ghz summary", RADIO_24_9800),
+    ] {
+        wlc.answer(c, t);
+    }
+    let state = wlc_project("C9800-CL-K9", "LAB-AP-1", "127.0.0.82");
+    let r = diagnose(
+        &state,
+        wlc.port,
+        json!({ "scope": "devices", "targets": ["LAB-AP-1"], "depth": "full" }),
+    )
+    .await;
+    let ap = result(&r, "LAB-AP-1");
+    assert!(ap.reached, "{ap:?} {:?}", r.not_checked);
+    assert_eq!(ap.via.as_deref(), Some("its wireless controller WLC-1"));
+    for check in [
+        "wireless.ap_recent_restart",
+        "wireless.ap_recent_rejoin",
+        "wireless.ap_channel_busy",
+        "wireless.ap_interference",
+        "wireless.ap_radio_disabled_24ghz",
+    ] {
+        assert!(found(&r, "LAB-AP-1", check), "{check}: {:?}", r.findings);
+    }
+    for quiet in [
+        "wireless.ap_not_joined",
+        "wireless.ap_radio_down",
+        "wireless.ap_many_clients",
+        "wireless.ap_channel_busy_24ghz",
+    ] {
+        assert!(!found(&r, "LAB-AP-1", quiet), "{quiet}: {:?}", r.findings);
+    }
+    let asked = wlc.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|c| c == "show ap name LAB-AP-1 config general"),
+        "{asked:?}"
+    );
+    // Every command typed on the controller was a read.
+    assert!(
+        asked
+            .iter()
+            .all(|c| corelens_catalog::allowlist::verdict(c).is_ok()),
+        "{asked:?}"
+    );
+    assert!(
+        credential_uses(&state).iter().any(|u| u
+            .to_string()
+            .contains("read through its wireless controller")),
+        "{:?}",
+        credential_uses(&state)
+    );
+}
+
+/// The same through an AireOS controller, which asks for the login again
+/// in its shell before it draws its prompt.
+#[tokio::test]
+async fn an_access_point_with_no_login_is_diagnosed_through_its_aireos_controller() {
+    use super::wlc::samples::*;
+    let wlc = FakeDevice::start_on(FakeKind::AireOs, "127.0.0.81", 0).await;
+    for (c, t) in [
+        ("show ap summary", SUMMARY_AIREOS),
+        ("show ap config general LAB-AP-1", GENERAL_AIREOS),
+        ("show ap auto-rf 802.11a LAB-AP-1", RF_A_AIREOS),
+        ("show ap auto-rf 802.11b LAB-AP-1", RF_B_AIREOS),
+        ("show advanced 802.11a summary", RADIO_A_AIREOS),
+        ("show advanced 802.11b summary", RADIO_B_AIREOS),
+    ] {
+        wlc.answer(c, t);
+    }
+    let state = wlc_project("AIR-CT3504-K9", "LAB-AP-1", "127.0.0.82");
+    let r = diagnose(
+        &state,
+        wlc.port,
+        json!({ "scope": "devices", "targets": ["LAB-AP-1"], "depth": "full" }),
+    )
+    .await;
+    let ap = result(&r, "LAB-AP-1");
+    assert!(ap.reached, "{ap:?} {:?}", r.not_checked);
+    assert_eq!(ap.via.as_deref(), Some("its wireless controller WLC-1"));
+    for check in [
+        "wireless.ap_radio_down",
+        "wireless.ap_noise",
+        "wireless.ap_many_clients",
+        "wireless.ap_recent_rejoin",
+    ] {
+        assert!(found(&r, "LAB-AP-1", check), "{check}: {:?}", r.findings);
+    }
+    assert!(
+        !found(&r, "LAB-AP-1", "wireless.ap_recent_restart"),
+        "{:?}",
+        r.findings
+    );
+    let asked = wlc.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|c| c == "show ap auto-rf 802.11a LAB-AP-1"),
+        "{asked:?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .all(|c| corelens_catalog::allowlist::verdict(c).is_ok()),
+        "{asked:?}"
+    );
+}
+
+/// An access point whose name on the controller has characters a command
+/// line could act on is found in the list, but no command is typed with
+/// that name: each read says why it was not asked.
+#[tokio::test]
+async fn an_access_point_name_with_odd_characters_is_never_typed() {
+    use super::wlc::samples::*;
+    let wlc = FakeDevice::start_on(FakeKind::Ios, "127.0.0.81", 0).await;
+    wlc.answer(
+        "show ap summary",
+        &SUMMARY_9800.replacen("LAB-AP-1   ", "AP;reload|x", 1),
+    );
+    let state = wlc_project("C9800-CL-K9", "ODD-AP", "127.0.0.82");
+    let r = diagnose(
+        &state,
+        wlc.port,
+        json!({ "scope": "devices", "targets": ["ODD-AP"], "depth": "full" }),
+    )
+    .await;
+    let asked = wlc.asked();
+    assert!(
+        asked.iter().all(|c| !c.contains("AP;reload")),
+        "the name reached the controller: {asked:?}"
+    );
+    assert!(asked.iter().any(|c| c == "show ap summary"), "{asked:?}");
+    let ap = result(&r, "ODD-AP");
+    let said = format!("{ap:?} {:?}", r.not_checked);
+    assert!(
+        said.contains("has characters other than letters, digits"),
+        "{said}"
+    );
+}
+
+/// A Cisco wireless controller of the project with no login anywhere: the
+/// access point behind it says which controller wants a login, not only
+/// that the access point has none.
+#[tokio::test]
+async fn an_access_point_whose_controller_has_no_login_says_to_save_one_for_the_controller() {
+    let state = app(
+        vec![
+            node(
+                "n1",
+                json!({ "label": "WLC-1", "deviceType": "wireless-controller", "vendor": "Cisco", "model": "C9800-CL-K9", "addresses": [{ "label": "mgmt", "address": "127.0.0.91", "isPrimary": true }] }),
+            ),
+            node(
+                "n2",
+                json!({ "label": "LAB-AP-1", "deviceType": "access-point", "vendor": "Cisco", "model": "C9120AXI-B", "managedBy": "WLC-1", "addresses": [{ "label": "mgmt", "address": "127.0.0.92", "isPrimary": true }] }),
+            ),
+        ],
+        false,
+        false,
+    );
+    let r = diagnose(
+        &state,
+        1,
+        json!({ "scope": "devices", "targets": ["LAB-AP-1"] }),
+    )
+    .await;
+    let ap = unchecked(&r, "LAB-AP-1").join(" ");
+    for must in [
+        "its wireless controller WLC-1 (no login is saved for it)",
+        "Save a login for the wireless controller WLC-1",
+    ] {
+        assert!(ap.contains(must), "{must}: {ap}");
+    }
+    assert!(
+        !ap.contains("checked on the controller itself"),
+        "the access point is read through its controller, not sent there: {ap}"
+    );
+}

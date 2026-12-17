@@ -1533,6 +1533,7 @@ mod export_tests {
             "scanHopThrough",
             "scanSecondFactor",
             "scanForbidOlderSsh",
+            "scanPace",
         ] {
             assert!(super::SETTABLE.contains(&key), "{key}");
             assert!(crate::db::is_project_key(key), "{key}");
@@ -1747,7 +1748,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 51] = [
+pub(crate) const SETTABLE: [&str; 52] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1784,6 +1785,10 @@ pub(crate) const SETTABLE: [&str; 51] = [
     // Whether a device that agrees on none of the newer SSH algorithms is
     // left alone instead of being connected to again with the older ones.
     "scanForbidOlderSsh",
+    // How hard a run pushes: devices at once, each device's time, the
+    // retries, the gaps between logins and the pause between commands.
+    // Numbers only, as one JSON string.
+    "scanPace",
     // Several SNMP credentials, so their *shape* is one JSON
     // string rather than four keys. Version, v3 user name and the two
     // algorithm choices only — communities and passphrases are secrets

@@ -219,6 +219,70 @@ pub(crate) async fn open_by_policy<S: CollectorSession>(
     Ok(opened)
 }
 
+/// `open_by_policy`, tried again while the login timed out, up to
+/// `RunOptions::session_retries` more times with the waits of
+/// `pace::backoff`. Only a timeout is tried again: a login the device
+/// refused (`auth`), a changed host key and the rest are answered at once,
+/// and a login behind a push factor is sent once, since each would ask a
+/// person again. A wait that would outlast the device's time is not begun.
+#[allow(clippy::too_many_arguments)] // one open, every part of it
+async fn open_retrying<S: CollectorSession>(
+    conn: &mut S,
+    session: &str,
+    target: &Target,
+    os: &str,
+    auth: &Auth,
+    spec: &Value,
+    options: &RunOptions,
+    known: Option<&str>,
+    deadline: Option<tokio::time::Instant>,
+    run: &mut DeviceRun,
+) -> Result<Reply, SidecarError> {
+    let tries = options.session_retries + 1;
+    let mut attempt = 0u32;
+    loop {
+        // Boxed, so a device's future holds one pointer per open rather
+        // than the open itself, however many ways it is tried.
+        let opened = Box::pin(open_by_policy(
+            conn, session, target, os, auth, spec, options, known, run,
+        ))
+        .await?;
+        if opened.status != "timeout" || options.session_retries == 0 {
+            return Ok(opened);
+        }
+        if options.login_gate.is_some() {
+            run.log.push(
+                "the login timed out; behind a push factor it is not sent again, since each try would ask for another approval".into(),
+            );
+            return Ok(opened);
+        }
+        if attempt >= options.session_retries {
+            run.log
+                .push(format!("the login timed out on each of {tries} tries"));
+            return Ok(opened);
+        }
+        attempt += 1;
+        let wait = crate::pace::backoff(attempt);
+        if deadline.is_some_and(|d| tokio::time::Instant::now() + wait >= d) {
+            run.log.push(format!(
+                "the login timed out, and the device's {} s would be spent before it could be tried again",
+                options.device_budget.map_or(0, |b| b.as_secs())
+            ));
+            return Ok(opened);
+        }
+        run.log.push(format!(
+            "the login timed out ({}); trying again in {} s, try {} of {tries}",
+            opened
+                .error
+                .clone()
+                .unwrap_or_else(|| opened.status.clone()),
+            wait.as_secs(),
+            attempt + 1
+        ));
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// What the log says of how a session opened beyond its status: an
 /// opening step the device refused (paging that may stay on), and a reply
 /// that paged while it opened.
@@ -356,7 +420,10 @@ async fn open_each_way<S: CollectorSession>(
             telnet_port(target)
         ));
         return gated(
-            &options.login_gate,
+            options,
+            &target.host,
+            &[],
+            run,
             conn.open(
                 session,
                 &target.host,
@@ -432,7 +499,10 @@ async fn open_each_way<S: CollectorSession>(
             telnet_port(target)
         ));
         return gated(
-            &options.login_gate,
+            options,
+            &target.host,
+            &[],
+            run,
             conn.open(
                 session,
                 &target.host,
@@ -454,15 +524,29 @@ async fn open_each_way<S: CollectorSession>(
 
 /// `open`, run while holding the run's login gate where it has one: one
 /// login waits on a person at a time, and the gate is free again once the
-/// session is open or refused.
+/// session is open or refused. Every login of a run passes here, so here
+/// too it keeps the run's gaps (`RunOptions::pace`) to the device `host`
+/// and through the first device of `via`, whichever engine opens it.
 async fn gated<T>(
-    gate: &Option<Arc<tokio::sync::Mutex<()>>>,
+    options: &RunOptions,
+    host: &str,
+    via: &[ViaHop],
+    run: &mut DeviceRun,
     open: impl std::future::Future<Output = T>,
 ) -> T {
-    let _turn = match gate {
+    let _turn = match &options.login_gate {
         Some(g) => Some(g.lock().await),
         None => None,
     };
+    // Boxed: this sits inside every open, several of which a device's
+    // future holds, and a wait inline would grow each of them.
+    let waited = Box::pin(options.pace.before_login(host, via)).await;
+    if !waited.is_zero() {
+        run.log.push(format!(
+            "waited {} ms before logging in, to keep the run's gap between logins",
+            waited.as_millis()
+        ));
+    }
     open.await
 }
 
@@ -500,7 +584,10 @@ async fn open_over_ssh<S: CollectorSession>(
 ) -> Result<Reply, SidecarError> {
     let word = ssh_word(first, target.port, options, run);
     let opened = gated(
-        &options.login_gate,
+        options,
+        &target.host,
+        via,
+        run,
         conn.open(
             session,
             &target.host,
@@ -536,7 +623,10 @@ async fn open_over_ssh<S: CollectorSession>(
         "{first} agreed on none of the newer SSH algorithms{offers}; connecting again with the older ones offered after them"
     ));
     let mut again = gated(
-        &options.login_gate,
+        options,
+        &target.host,
+        via,
+        run,
         conn.open(
             session,
             &target.host,
@@ -810,6 +900,17 @@ pub struct RunOptions {
     /// How the login port is dialled before a device's first session: a
     /// TCP connection, closed at once, outside tests.
     pub dial: Dialer,
+    /// How many more times a login that timed out, or a plan command that
+    /// timed out, is tried, 2 s, 4 s and 6 s later, before the device is
+    /// failed. A login the device refused is never sent again here (the
+    /// caller offers the next saved login), nor is one behind a push
+    /// factor, where each would ask a person again. 0: a login that timed
+    /// out is not sent again, and a command that timed out is not asked
+    /// again, as it always was.
+    pub session_retries: u32,
+    /// The gaps kept between logins and the pause between commands; none
+    /// by default.
+    pub pace: crate::pace::Pace,
     /// The run keeps its replies as a capture. A command whose parser has
     /// met no capture yet then says its reply is in this one.
     pub keeps_capture: bool,
@@ -874,6 +975,8 @@ impl Default for RunOptions {
             device_budget: None,
             retries: 0,
             dial: dial_tcp(),
+            session_retries: 0,
+            pace: crate::pace::Pace::default(),
             keeps_capture: false,
         }
     }
@@ -1762,7 +1865,7 @@ async fn collect_device_as<S: CollectorSession>(
     if out_of_time(deadline, options, "its session opened", &mut run) {
         return run;
     }
-    let opened = match open_by_policy(
+    let opened = match open_retrying(
         conn,
         &session,
         target,
@@ -1771,6 +1874,7 @@ async fn collect_device_as<S: CollectorSession>(
         &spec,
         options,
         known.as_deref(),
+        deadline,
         &mut run,
     )
     .await
@@ -1822,6 +1926,10 @@ async fn collect_device_as<S: CollectorSession>(
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    // The run's pause between commands, or the longer one this OS asks for.
+    let mut spacing =
+        crate::pace::CommandSpacing::new(crate::pace::command_pause_for(catalog, &options.pace));
+
     // 3. Facts: role, defaults, contexts, then the probes.
     let mut facts: Facts =
         initial_facts(catalog, &run.version_text, target.role_override.as_deref());
@@ -1832,6 +1940,7 @@ async fn collect_device_as<S: CollectorSession>(
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
+            spacing.before_command().await;
             let reply = guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await;
             // Opened as the OS its last run found: the reply must still say
             // so, or the device is something else now.
@@ -1895,6 +2004,7 @@ async fn collect_device_as<S: CollectorSession>(
             }
         }
         let parser = probe.parser.clone().unwrap_or_else(|| "none".into());
+        spacing.before_command().await;
         let outcome: CommandOutcome = match guarded_run(
             conn,
             &session,
@@ -1938,8 +2048,13 @@ async fn collect_device_as<S: CollectorSession>(
 
     // 4. Plan and run; a second pass for the VRFs, AAA servers and listed names the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();
-    // Whether the session has been opened again after a command timed out.
-    let mut reopened = false;
+    // How many times the session has been opened again after a command
+    // timed out: once for the commands after it, as it always was, and
+    // once more for each try `session_retries` allows.
+    let mut reopens = 0u32;
+    let most_reopens = 1 + options.session_retries;
+    // The retries each step that timed out has had.
+    let mut timed_out: BTreeMap<String, u32> = BTreeMap::new();
     for pass in 0..2 {
         let mut p = plan(catalog, &facts);
         if options.light_only {
@@ -1963,7 +2078,17 @@ async fn collect_device_as<S: CollectorSession>(
         let mut steps = steps;
         loop {
             let Err(e) = run_steps(
-                conn, &session, catalog, &steps, &mut run, &mut ran, sink, options, deadline,
+                conn,
+                &session,
+                catalog,
+                &steps,
+                &mut run,
+                &mut ran,
+                sink,
+                options,
+                deadline,
+                &mut timed_out,
+                &mut spacing,
             )
             .await
             else {
@@ -1972,23 +2097,52 @@ async fn collect_device_as<S: CollectorSession>(
             // A command that timed out took the session with it. One slow
             // command should not cost the device every command after it:
             // the session is opened again, once, and the rest are asked; the
-            // one that timed out is not asked again.
+            // one that timed out is not asked again, unless the run's
+            // retries allow it another try, which waits before the session
+            // is opened again for it.
             // Not when the device's time is spent: the log says so, and
             // the failure below is what happened to the session.
-            let late = matches!(e, SidecarError::SessionGone)
-                && !reopened
+            let may_reopen = matches!(e, SidecarError::SessionGone) && reopens < most_reopens;
+            let late = may_reopen
                 && out_of_time(deadline, options, "the session was opened again", &mut run);
             let last = run.results.last();
             let lost = last.is_some_and(|r| r.outcome.status != "timeout");
-            if matches!(e, SidecarError::SessionGone) && !reopened && !late {
-                reopened = true;
+            // The step that timed out, when it is to be asked again.
+            let again = last
+                .filter(|r| r.outcome.status == "timeout" && !ran.contains(&step_key(&r.step)))
+                .map(|r| {
+                    let key = step_key(&r.step);
+                    let n = timed_out.get(&key).copied().unwrap_or(1);
+                    (key, n)
+                });
+            if may_reopen && !late {
+                reopens += 1;
                 let (cmd, why) = last
                     .map(|r| (r.step.cmd.clone(), went_why(&r.outcome)))
                     .unwrap_or_default();
-                run.log.push(format!(
-                    "`{cmd}` {why} and took the session with it; opening it again for the commands after it"
-                ));
-                match open_by_policy(
+                match again {
+                    Some((key, n)) => {
+                        let wait = crate::pace::backoff(n);
+                        if deadline.is_some_and(|d| tokio::time::Instant::now() + wait >= d) {
+                            ran.insert(key);
+                            run.log.push(format!(
+                                "`{cmd}` {why} and took the session with it; the device's time would be spent before it could be asked again, so the session is opened again for the commands after it"
+                            ));
+                        } else {
+                            run.log.push(format!(
+                                "`{cmd}` {why} and took the session with it; opening it again in {} s and asking it again, try {} of {}",
+                                wait.as_secs(),
+                                n + 1,
+                                options.session_retries + 1
+                            ));
+                            tokio::time::sleep(wait).await;
+                        }
+                    }
+                    None => run.log.push(format!(
+                        "`{cmd}` {why} and took the session with it; opening it again for the commands after it"
+                    )),
+                }
+                match open_retrying(
                     conn,
                     &session,
                     target,
@@ -1997,11 +2151,13 @@ async fn collect_device_as<S: CollectorSession>(
                     &spec,
                     options,
                     known.as_deref(),
+                    deadline,
                     &mut run,
                 )
                 .await
                 {
                     Ok(again) if again.status == "ok" => {
+                        spacing.session_opened();
                         steps.retain(|s| !ran.contains(&step_key(s)));
                         continue;
                     }
@@ -2236,6 +2392,39 @@ fn answered_unverified(cmd: &str, keeps_capture: bool) -> String {
     }
 }
 
+/// Whether a command that timed out on a session still open is asked
+/// again: while `RunOptions::session_retries` allows, after the wait of
+/// `pace::backoff`, and never past the device's time. The log says which.
+async fn another_try(
+    cmd: &str,
+    key: &str,
+    timed_out: &mut BTreeMap<String, u32>,
+    options: &RunOptions,
+    deadline: Option<tokio::time::Instant>,
+    run: &mut DeviceRun,
+) -> bool {
+    let n = timed_out.entry(key.to_string()).or_insert(0);
+    if *n >= options.session_retries {
+        return false;
+    }
+    let wait = crate::pace::backoff(*n + 1);
+    if deadline.is_some_and(|d| tokio::time::Instant::now() + wait >= d) {
+        run.log.push(format!(
+            "`{cmd}` timed out; the device's time would be spent before it could be asked again"
+        ));
+        return false;
+    }
+    *n += 1;
+    run.log.push(format!(
+        "`{cmd}` timed out; asking it again in {} s, try {} of {}",
+        wait.as_secs(),
+        *n + 1,
+        options.session_retries + 1
+    ));
+    tokio::time::sleep(wait).await;
+    true
+}
+
 fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
@@ -2255,7 +2444,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
     if out_of_time(deadline, options, "it was logged in to", run) {
         return Err("budget".into());
     }
-    let opened = open_by_policy(
+    let opened = open_retrying(
         conn,
         &session,
         target,
@@ -2264,6 +2453,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
         &Value::Object(Default::default()),
         options,
         target.known_host_key.as_deref(),
+        deadline,
         run,
     )
     .await
@@ -2324,6 +2514,8 @@ async fn run_steps<S: CollectorSession>(
     sink: &dyn RunSink,
     options: &RunOptions,
     deadline: Option<tokio::time::Instant>,
+    timed_out: &mut BTreeMap<String, u32>,
+    spacing: &mut crate::pace::CommandSpacing,
 ) -> Result<(), SidecarError> {
     let has_contexts = catalog.session.contexts.is_some() && !run.contexts.is_empty();
     let mut current: Option<String> = None; // None = system
@@ -2407,24 +2599,56 @@ async fn run_steps<S: CollectorSession>(
             .map(|c| c.also.clone())
             .unwrap_or_default();
         let parser = sidecar_parser(step, catalog, options);
-        let reply = guarded_run(
-            conn,
-            session,
-            &step.cmd,
-            &parser,
-            &also,
-            u64::from(step.timeout) * 1000,
-        )
-        .await?;
+        let key = step_key(step);
+        // Asked again after it timed out: that try gives way to this one.
+        if timed_out.contains_key(&key) {
+            run.results
+                .retain(|r| !(r.outcome.status == "timeout" && step_key(&r.step) == key));
+        }
+        let reply = loop {
+            spacing.before_command().await;
+            let reply = guarded_run(
+                conn,
+                session,
+                &step.cmd,
+                &parser,
+                &also,
+                u64::from(step.timeout) * 1000,
+            )
+            .await?;
+            // Timed out on a session the engine kept: asked again on it,
+            // where the run's retries allow.
+            if reply.status != "timeout" || session_went(&reply) {
+                break reply;
+            }
+            note_reply(run, &step.cmd, &reply);
+            if !another_try(&step.cmd, &key, timed_out, options, deadline, run).await {
+                break reply;
+            }
+        };
         // A timed-out command took the SSH session with it (unless the
         // engine found it still answering), as does a connection found
         // dead; what was collected before it stands, and nothing after it
         // is asked.
         let gone = session_went(&reply);
-        note_reply(run, &step.cmd, &reply);
+        if reply.status != "timeout" || gone {
+            note_reply(run, &step.cmd, &reply);
+        }
         let mut outcome: CommandOutcome = reply.into();
         if gone {
-            ran.insert(step_key(step));
+            // A step that timed out and may be tried again is left
+            // unasked, so the session opened again asks it first.
+            let retry = outcome.status == "timeout" && {
+                let n = timed_out.entry(key.clone()).or_insert(0);
+                let more = *n < options.session_retries;
+                if more {
+                    *n += 1;
+                }
+                more
+            };
+            if !retry {
+                ran.insert(key);
+            }
             let sr = StepResult {
                 step: step.clone(),
                 outcome,
@@ -2443,6 +2667,7 @@ async fn run_steps<S: CollectorSession>(
         if let Some(alt) = fallback_of(catalog, &step)
             .filter(|_| outcome.rows.is_empty() && outcome.status != "timeout")
         {
+            spacing.before_command().await;
             let reply = guarded_run(
                 conn,
                 session,

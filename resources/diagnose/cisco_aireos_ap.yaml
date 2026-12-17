@@ -1,0 +1,224 @@
+# Diagnose playbook: a Cisco lightweight access point read through the
+# AireOS wireless controller that manages it. The commands are typed on the
+# controller (which asks for the login again in its shell; the session
+# answers it), `{ap}` filled in with the access point's name as the
+# controller's own list prints it (only letters, digits, `-`, `_` and `.`;
+# any other name is not typed). Corelens's reader cuts each answer down to
+# this access point and writes it as the lines these patterns read.
+#
+# Built from the Cisco Wireless Controller Command Reference, Release 8.10
+# (show ap summary, show ap config general, show ap auto-rf, show advanced
+# 802.11 summary) and the ntc-templates captures of show ap summary; not
+# yet met on a controller. AireOS lists only access points that have
+# joined, so one it does not list has not. The noise, interference and
+# load profiles are Radio Resource Management's own pass/fail against its
+# thresholds.
+format: 1
+version: 1
+platform: cisco_aireos_ap
+name: Cisco access point (through its AireOS controller)
+verified: docs
+via: cisco_wlc
+source: Cisco Wireless Controller Command Reference, Release 8.10 (show ap summary, show ap config general, show ap auto-rf, show advanced 802.11 summary).
+commands:
+  - id: summary
+    command: show ap summary
+    depth: quick
+    parser:
+      lines:
+        pattern: '^ap\tname=(?P<name>[^\t]*)\tmodel=(?P<model>[^\t]*)\tmac=(?P<mac>[^\t]*)\taddress=(?P<address>[^\t]*)\tstate=(?P<state>[^\t]*)\tclients=(?P<clients>[^\t]*)$'
+  - id: general
+    command: show ap config general {ap}
+    depth: quick
+    parser:
+      lines:
+        pattern: '^general\tname=(?P<name>[^\t]*)\tadmin=(?P<admin>[^\t]*)\toper=(?P<oper>[^\t]*)\tmode=(?P<mode>[^\t]*)\tmodel=(?P<model>[^\t]*)\tserial=(?P<serial>[^\t]*)\tuptime=(?P<uptime>[^\t]*)\tjoined_for=(?P<joined_for>[^\t]*)\tjoined_at=(?P<joined_at>[^\t]*)\treboot_reason=(?P<reboot_reason>[^\t]*)$'
+  - id: radio_5ghz
+    command: show advanced 802.11a summary
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^radio\tband=(?P<band>[^\t]*)\tslot=(?P<slot>[^\t]*)\tadmin=(?P<admin>[^\t]*)\toper=(?P<oper>[^\t]*)$'
+  - id: radio_24ghz
+    command: show advanced 802.11b summary
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^radio\tband=(?P<band>[^\t]*)\tslot=(?P<slot>[^\t]*)\tadmin=(?P<admin>[^\t]*)\toper=(?P<oper>[^\t]*)$'
+  - id: rf_5ghz
+    command: show ap auto-rf 802.11a {ap}
+    depth: full
+    optional: true
+    parser:
+      lines:
+        pattern: '^radio\tband=(?P<band>[^\t]*)\tchannel_utilization=(?P<channel_utilization>\d*)\trx_utilization=(?P<rx_utilization>\d*)\ttx_utilization=(?P<tx_utilization>\d*)\tclients=(?P<clients>\d*)\tload_profile=(?P<load_profile>[^\t]*)\tnoise_profile=(?P<noise_profile>[^\t]*)\tinterference_profile=(?P<interference_profile>[^\t]*)\tcoverage_profile=(?P<coverage_profile>[^\t]*)\tloudest_noise_dbm=(?P<loudest_noise_dbm>-?\d*)\tbusiest_interference_pct=(?P<busiest_interference_pct>\d*)$'
+  - id: rf_24ghz
+    command: show ap auto-rf 802.11b {ap}
+    depth: full
+    optional: true
+    parser:
+      lines:
+        pattern: '^radio\tband=(?P<band>[^\t]*)\tchannel_utilization=(?P<channel_utilization>\d*)\trx_utilization=(?P<rx_utilization>\d*)\ttx_utilization=(?P<tx_utilization>\d*)\tclients=(?P<clients>\d*)\tload_profile=(?P<load_profile>[^\t]*)\tnoise_profile=(?P<noise_profile>[^\t]*)\tinterference_profile=(?P<interference_profile>[^\t]*)\tcoverage_profile=(?P<coverage_profile>[^\t]*)\tloudest_noise_dbm=(?P<loudest_noise_dbm>-?\d*)\tbusiest_interference_pct=(?P<busiest_interference_pct>\d*)$'
+checks:
+  - id: wireless.ap_not_joined
+    title: Access point not joined to its controller
+    layer: health
+    command: summary
+    rule: { kind: each, when: [{ field: state, op: ne, value: "registered" }] }
+    severity: critical
+    says: "{device} is {state} on its wireless controller rather than registered, so it serves no clients."
+    key: [name]
+    evidence: [name, address, mac, state]
+    passed: Registered with its controller.
+  - id: wireless.ap_admin_disabled
+    title: Access point disabled on its controller
+    layer: health
+    command: general
+    rule: { kind: each, when: [{ field: admin, op: eq, value: "disabled" }] }
+    severity: warning
+    says: "{device} is administratively disabled on its wireless controller."
+    key: [name]
+    evidence: [name, admin, oper, mode]
+    passed: Administratively enabled.
+  - id: wireless.ap_recent_restart
+    title: Access point restarted in the last day
+    layer: health
+    command: general
+    rule: { kind: each, when: [{ field: uptime, op: minutes_lt, value: 1440 }] }
+    severity: warning
+    says: "{device} restarted {uptime} ago."
+    key: [name]
+    evidence: [name, uptime, reboot_reason]
+    passed: Up for more than a day.
+  - id: wireless.ap_recent_rejoin
+    title: Access point joined its controller again in the last day
+    layer: health
+    command: general
+    rule: { kind: each, when: [{ field: joined_for, op: minutes_lt, value: 1440 }] }
+    severity: warning
+    says: "{device} joined its wireless controller {joined_for} ago ({joined_at}); it has been up {uptime}."
+    key: [name]
+    evidence: [name, joined_for, joined_at, uptime]
+    passed: Joined to its controller for more than a day.
+  - id: wireless.ap_radio_disabled
+    title: Radio disabled
+    layer: l1
+    command: radio_5ghz
+    rule: { kind: each, when: [{ field: admin, op: eq, value: "disabled" }] }
+    severity: warning
+    says: "{device}'s {band} radio (slot {slot}) is administratively disabled."
+    key: [band, slot]
+    evidence: [band, slot, admin, oper]
+    passed: Its 5 GHz radios are enabled.
+  - id: wireless.ap_radio_down
+    title: Radio down
+    layer: l1
+    command: radio_5ghz
+    rule: { kind: each, when: [{ field: admin, op: eq, value: "enabled" }, { field: oper, op: eq, value: "down" }] }
+    severity: critical
+    says: "{device}'s {band} radio (slot {slot}) is enabled but down."
+    key: [band, slot]
+    evidence: [band, slot, admin, oper]
+    passed: Its enabled 5 GHz radios are up.
+  - id: wireless.ap_radio_disabled_24ghz
+    title: Radio disabled
+    layer: l1
+    command: radio_24ghz
+    rule: { kind: each, when: [{ field: admin, op: eq, value: "disabled" }] }
+    severity: warning
+    says: "{device}'s {band} radio (slot {slot}) is administratively disabled."
+    key: [band, slot]
+    evidence: [band, slot, admin, oper]
+    passed: Its 2.4 GHz radios are enabled.
+  - id: wireless.ap_radio_down_24ghz
+    title: Radio down
+    layer: l1
+    command: radio_24ghz
+    rule: { kind: each, when: [{ field: admin, op: eq, value: "enabled" }, { field: oper, op: eq, value: "down" }] }
+    severity: critical
+    says: "{device}'s {band} radio (slot {slot}) is enabled but down."
+    key: [band, slot]
+    evidence: [band, slot, admin, oper]
+    passed: Its enabled 2.4 GHz radios are up.
+  - id: wireless.ap_channel_busy
+    title: Channel busy
+    layer: l1
+    command: rf_5ghz
+    rule: { kind: each, when: [{ field: channel_utilization, op: gt, value: 70 }] }
+    severity: warning
+    says: "{device}'s {band} channel is {channel_utilization}% utilised ({rx_utilization}% receiving, {tx_utilization}% sending), with {clients} clients attached."
+    key: [band]
+    evidence: [band, channel_utilization, rx_utilization, tx_utilization, clients, load_profile]
+    passed: 5 GHz channel utilisation at or under 70%.
+  - id: wireless.ap_channel_busy_24ghz
+    title: Channel busy
+    layer: l1
+    command: rf_24ghz
+    rule: { kind: each, when: [{ field: channel_utilization, op: gt, value: 70 }] }
+    severity: warning
+    says: "{device}'s {band} channel is {channel_utilization}% utilised ({rx_utilization}% receiving, {tx_utilization}% sending), with {clients} clients attached."
+    key: [band]
+    evidence: [band, channel_utilization, rx_utilization, tx_utilization, clients, load_profile]
+    passed: 2.4 GHz channel utilisation at or under 70%.
+  - id: wireless.ap_noise
+    title: Noise above RRM's threshold
+    layer: l1
+    command: rf_5ghz
+    rule: { kind: each, when: [{ field: noise_profile, op: eq, value: "failed" }] }
+    severity: warning
+    says: "Radio Resource Management fails {device}'s {band} radio on noise (the loudest noise floor heard is {loudest_noise_dbm} dBm)."
+    key: [band]
+    evidence: [band, noise_profile, loudest_noise_dbm]
+    passed: 5 GHz noise profile passed.
+  - id: wireless.ap_noise_24ghz
+    title: Noise above RRM's threshold
+    layer: l1
+    command: rf_24ghz
+    rule: { kind: each, when: [{ field: noise_profile, op: eq, value: "failed" }] }
+    severity: warning
+    says: "Radio Resource Management fails {device}'s {band} radio on noise (the loudest noise floor heard is {loudest_noise_dbm} dBm)."
+    key: [band]
+    evidence: [band, noise_profile, loudest_noise_dbm]
+    passed: 2.4 GHz noise profile passed.
+  - id: wireless.ap_interference
+    title: Interference above RRM's threshold
+    layer: l1
+    command: rf_5ghz
+    rule: { kind: each, when: [{ field: interference_profile, op: eq, value: "failed" }] }
+    severity: warning
+    says: "Radio Resource Management fails {device}'s {band} radio on interference (the busiest channel heard is {busiest_interference_pct}% busy)."
+    key: [band]
+    evidence: [band, interference_profile, busiest_interference_pct]
+    passed: 5 GHz interference profile passed.
+  - id: wireless.ap_interference_24ghz
+    title: Interference above RRM's threshold
+    layer: l1
+    command: rf_24ghz
+    rule: { kind: each, when: [{ field: interference_profile, op: eq, value: "failed" }] }
+    severity: warning
+    says: "Radio Resource Management fails {device}'s {band} radio on interference (the busiest channel heard is {busiest_interference_pct}% busy)."
+    key: [band]
+    evidence: [band, interference_profile, busiest_interference_pct]
+    passed: 2.4 GHz interference profile passed.
+  - id: wireless.ap_many_clients
+    title: Many clients on one radio
+    layer: l1
+    command: rf_5ghz
+    rule: { kind: each, when: [{ field: clients, op: gt, value: 40 }] }
+    severity: warning
+    says: "{device}'s {band} radio has {clients} clients attached."
+    key: [band]
+    evidence: [band, clients, channel_utilization, load_profile]
+    passed: 40 or fewer clients on its 5 GHz radio.
+  - id: wireless.ap_many_clients_24ghz
+    title: Many clients on one radio
+    layer: l1
+    command: rf_24ghz
+    rule: { kind: each, when: [{ field: clients, op: gt, value: 40 }] }
+    severity: warning
+    says: "{device}'s {band} radio has {clients} clients attached."
+    key: [band]
+    evidence: [band, clients, channel_utilization, load_profile]
+    passed: 40 or fewer clients on its 2.4 GHz radio.

@@ -26,3 +26,7 @@ core-foundation-sys = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+# The example checks a licence against the identifier read here, signed
+# with a key made at run time.
+corelens-licence = { path = "../corelens-licence", features = ["issue"] }
+getrandom = "0.3"

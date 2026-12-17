@@ -45,6 +45,7 @@ import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/cra
 import { SubnetList } from './SubnetList';
 import { publicRangeNote } from '../lib/subnetReach';
 import { forbidOlderSshFromSetting, forbidOlderSshToSetting, olderSshForRun } from '../lib/olderSsh';
+import { collectorPace, PACE_CHOICES, paceFromSetting, paceToSetting } from '../lib/runPace';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
 import { foldedMessage } from '../lib/earlierDraws';
@@ -256,6 +257,15 @@ export function CrawlPanel({
   const [concurrency, setConcurrency] = useState(4);
   const [perHost, setPerHost] = useState(300);
   const [retries, setRetries] = useState(1);
+  // The collector's own retries and pacing, under Advanced.
+  const [sessionRetries, setSessionRetries] = useState(0);
+  const [loginGap, setLoginGap] = useState(0);
+  const [jumpGap, setJumpGap] = useState(0);
+  const [commandPause, setCommandPause] = useState(0);
+  const runPace = useMemo(() => ({
+    concurrency, perHostTimeoutSecs: perHost, retries,
+    sessionRetries, loginGapSecs: loginGap, jumpGapSecs: jumpGap, commandPauseMs: commandPause,
+  }), [concurrency, perHost, retries, sessionRetries, loginGap, jumpGap, commandPause]);
   const [port, setPort] = useState(22);
   const [credentialId, setCredentialId] = useState<string | null>(null);
   const [maxHops, setMaxHops] = useState(4);
@@ -422,6 +432,17 @@ export function CrawlPanel({
         if (st.scanHopThrough) setHopThrough(st.scanHopThrough === 'true');
         if (st.scanSecondFactor) setSecondFactor(st.scanSecondFactor === 'true');
         if (forbidOlderSshFromSetting(st.scanForbidOlderSsh)) setForbidOlderSsh(true);
+        // How hard this estate's runs push: kept with the project.
+        if (st.scanPace) {
+          const kept = paceFromSetting(st.scanPace);
+          setConcurrency(kept.concurrency);
+          setPerHost(kept.perHostTimeoutSecs);
+          setRetries(kept.retries);
+          setSessionRetries(kept.sessionRetries);
+          setLoginGap(kept.loginGapSecs);
+          setJumpGap(kept.jumpGapSecs);
+          setCommandPause(kept.commandPauseMs);
+        }
 
         if (st.scanSnmpRows) {
           const restored = restoreSnmpRows(st.scanSnmpRows);
@@ -459,9 +480,10 @@ export function CrawlPanel({
       ['scanHopThrough', hopThrough ? 'true' : null],
       ['scanSecondFactor', secondFactor ? 'true' : null],
       ['scanForbidOlderSsh', forbidOlderSshToSetting(forbidOlderSsh)],
+      ['scanPace', paceToSetting(runPace)],
     ];
     for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
-  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh]);
+  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh, runPace]);
 
   // Whether the form could start a run, for the first-crawl tour: the
   // same two conditions the Discover button is enabled on.
@@ -594,6 +616,9 @@ export function CrawlPanel({
             atOnce: concurrency,
             perHostTimeoutSecs: perHost,
             retries,
+            // A login or command that timed out tried again, the gaps
+            // between logins and the pause between commands.
+            ...collectorPace(runPace),
           },
           credentialId ? undefined : { username, password, enablePassword: enablePassword || undefined },
           // The second login, where one was typed.
@@ -1495,6 +1520,47 @@ export function CrawlPanel({
           {!collectorChosen && <span className="cv-help">{t('discover.runSessionEngineClassicHint')}</span>}
         </label>
       )}
+      {/* The collector's retries and pacing: for large networks whose
+          devices time out or throttle logins. They govern the collector's
+          runs, Discover's and the Collect form's below alike, and are kept
+          with the project; the classic crawler keeps its own pace. */}
+      <fieldset className="cv-crawl-details" data-region="collector-pace" disabled={running}>
+        <legend>
+          {t('discover.pace.legend')}
+          {!collectorChosen && <span className="cv-engine-tag" data-engine-tag="collector">{t('discover.tag.collector')}</span>}
+        </legend>
+        <div className="cv-discover-form">
+          <label className="cv-field cv-field-narrow" title={t('discover.pace.sessionRetriesTitle')}>
+            <span>{t('discover.pace.sessionRetries')}</span>
+            <select className="cv-input" value={sessionRetries} data-field="pace-session-retries"
+              onChange={(e) => setSessionRetries(Number(e.target.value))}>
+              {PACE_CHOICES.sessionRetries.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          <label className="cv-field cv-field-narrow" title={t('discover.pace.loginGapTitle')}>
+            <span>{t('discover.pace.loginGap')}</span>
+            <select className="cv-input" value={loginGap} data-field="pace-login-gap"
+              onChange={(e) => setLoginGap(Number(e.target.value))}>
+              {PACE_CHOICES.loginGapSecs.map((n) => <option key={n} value={n}>{n ? t('discover.pace.seconds', { count: n }) : t('discover.pace.none')}</option>)}
+            </select>
+          </label>
+          <label className="cv-field cv-field-narrow" title={t('discover.pace.jumpGapTitle')}>
+            <span>{t('discover.pace.jumpGap')}</span>
+            <select className="cv-input" value={jumpGap} data-field="pace-jump-gap"
+              onChange={(e) => setJumpGap(Number(e.target.value))}>
+              {PACE_CHOICES.jumpGapSecs.map((n) => <option key={n} value={n}>{n ? t('discover.pace.seconds', { count: n }) : t('discover.pace.none')}</option>)}
+            </select>
+          </label>
+          <label className="cv-field cv-field-narrow" title={t('discover.pace.commandPauseTitle')}>
+            <span>{t('discover.pace.commandPause')}</span>
+            <select className="cv-input" value={commandPause} data-field="pace-command-pause"
+              onChange={(e) => setCommandPause(Number(e.target.value))}>
+              {PACE_CHOICES.commandPauseMs.map((n) => <option key={n} value={n}>{n ? t('discover.pace.milliseconds', { count: n }) : t('discover.pace.none')}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="cv-help" data-hint="collector-pace">{t('discover.pace.help')}</p>
+      </fieldset>
       {/* What each engine reads of this form: kept true when a control
           changes engine, beside the controls above and the tags on them. */}
       <div className="cv-engine-note" data-region="discover-engine-note">
@@ -1524,6 +1590,7 @@ export function CrawlPanel({
               <li>{t('discover.uses.legacySsh')}</li>
               <li>{t('discover.uses.sessionEngine')}</li>
               <li>{t('discover.uses.planPreview')}</li>
+              <li>{t('discover.uses.collectorPace')}</li>
             </ul>
           </div>
           <div data-engine-list="classic" aria-current={collectorChosen ? undefined : 'true'}>
@@ -1536,7 +1603,7 @@ export function CrawlPanel({
         </div>
         <p className="cv-engine-uses-foot">{t('discover.uses.why')}</p>
       </div>
-        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} olderSsh={olderSsh} />}
+        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} olderSsh={olderSsh} pace={collectorPace(runPace)} />}
       </details>
 
 <div className="cv-discover-run">

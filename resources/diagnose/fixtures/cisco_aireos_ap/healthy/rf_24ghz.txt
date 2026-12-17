@@ -1,0 +1,1 @@
+radio	band=2.4 GHz	channel_utilization=12	rx_utilization=3	tx_utilization=5	clients=9	load_profile=passed	noise_profile=passed	interference_profile=passed	coverage_profile=passed	loudest_noise_dbm=-91	busiest_interference_pct=4

@@ -6,3 +6,7 @@
 # These three firewalls are not cabled to each other: discovery is scored on
 # finding each as one device and no link between them.
 cables: []
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# None: no switch here.
+endpoints: []

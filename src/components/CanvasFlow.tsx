@@ -42,7 +42,7 @@ import { canvasShapeOf, newRouteCache, nextLayoutPass, type LayoutPass } from '.
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
 import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
-import { nameBlockHeight } from '../lib/portLabels';
+import { chipObstacles, nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
 import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/layers';
 import { useStore, type ProjectPage, type TopoEdge, type TopoNode, moveGroups } from '../state/store';
@@ -455,18 +455,17 @@ export const CanvasFlow = memo(function CanvasFlow({
   const structureNodes = structure.view.nodes;
   useLayoutEffect(() => {
     const shapeOf = canvasShapeOf(nodeStyle);
-    const boxes = structureNodes
-      .filter((n) => !(n.type === 'device' && (n.data as { deviceType?: string }).deviceType === 'zone'))
-      .flatMap((n) => {
+    const boxes = chipObstacles(
+      structureNodes.map((n) => {
         const b = shapeOf(n);
-        const ring = b.round ? 12 : 0;
-        const box = { x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w + ring, h: b.h + ring };
-        if (!b.round) return [box];
         const d = n.data as DeviceNodeData;
-        const h = nameBlockHeight(d);
-        const w = Math.min(190, Math.max(b.w, (d.label ?? '').length * 7.2 + 4));
-        return [box, { x: b.x + b.w / 2, y: b.y + b.h + h / 2, w, h }];
-      });
+        return {
+          ...b,
+          zone: n.type === 'device' && d.deviceType === 'zone',
+          ...(b.round ? { nameH: nameBlockHeight(d), label: d.label ?? '' } : {}),
+        };
+      }),
+    );
     setChipObstacles(boxes);
   }, [structureNodes, nodeStyle]);
 

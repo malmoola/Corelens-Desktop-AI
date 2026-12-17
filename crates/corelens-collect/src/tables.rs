@@ -2389,6 +2389,23 @@ pub fn rows_from_json(value: &Value) -> Vec<Value> {
     if !stp.is_empty() {
         return stp;
     }
+    if let Some(rows) = eos_lldp_neighbors(value) {
+        return rows;
+    }
+    if let Some(rows) = eos_port_channels(value) {
+        return rows;
+    }
+    // EOS `show mac address-table`: the rows are the unicast table's
+    // entries, one object down, beside a multicast table and a list of
+    // VLANs that learn nothing, neither of which is a row.
+    if let Some(entries) = value
+        .pointer("/unicastTable/tableEntries")
+        .and_then(Value::as_array)
+    {
+        let mut out = Vec::new();
+        collect_json(&Value::Array(entries.clone()), None, &mut out, 0);
+        return out;
+    }
     let mut out = Vec::new();
     collect_json(value, None, &mut out, 0);
     let partners = eos_lacp_partners(value);
@@ -2525,6 +2542,113 @@ fn eos_stp_rows(value: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+/// EOS `show port-channel summary` and `show port-channel` in JSON:
+/// `portChannels.<bundle>` with its member ports as the keys of
+/// `activePorts` and `inactivePorts`. One row per bundle, its members
+/// joined. Layout as in ANTA's test data. `None` for any other document,
+/// `show lacp neighbor`'s `portChannels.<bundle>.interfaces` among them.
+fn eos_port_channels(value: &Value) -> Option<Vec<Value>> {
+    let bundles = value.get("portChannels")?.as_object()?;
+    if bundles.is_empty()
+        || !bundles
+            .values()
+            .all(|b| b.get("activePorts").is_some() || b.get("inactivePorts").is_some())
+    {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (name, b) in bundles {
+        let members: Vec<&String> = ["activePorts", "inactivePorts"]
+            .iter()
+            .filter_map(|k| b.get(*k).and_then(Value::as_object))
+            .flat_map(|m| m.keys())
+            .collect();
+        let mut row = Map::new();
+        row.insert("bundle_name".into(), json!(name));
+        if let Some(p) = json_text(b.get("protocol")) {
+            row.insert("protocol".into(), json!(p));
+        }
+        if let Some(f) = json_text(b.get("flags")) {
+            row.insert("flags".into(), json!(f));
+        }
+        let mut names: Vec<&str> = members.iter().map(|m| m.as_str()).collect();
+        names.sort();
+        names.dedup();
+        row.insert("members".into(), json!(names.join(", ")));
+        out.push(Value::Object(row));
+    }
+    Some(out)
+}
+
+/// EOS `show lldp neighbors detail` in JSON: `lldpNeighbors.<port>` holds
+/// `lldpNeighborInfo`, a list of the neighbours heard on that port, each
+/// with its chassis, name, description, capabilities (each a name with
+/// whether it is enabled), management addresses and, under
+/// `neighborInterfaceInfo`, its port: an interface name in double quotes,
+/// or a MAC. One neighbour row each; a port that hears nobody is none.
+/// Layout as in NAPALM's EOS test data. `None` for any other document.
+fn eos_lldp_neighbors(value: &Value) -> Option<Vec<Value>> {
+    let ports = value.get("lldpNeighbors")?.as_object()?;
+    if !ports.values().all(|p| p.get("lldpNeighborInfo").is_some()) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (local, p) in ports {
+        for n in p
+            .get("lldpNeighborInfo")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let mut row = Map::new();
+            row.insert("local_interface".into(), json!(local));
+            row.insert("proto".into(), json!("lldp"));
+            let mut put = |k: &str, v: Option<String>| {
+                if let Some(v) = v {
+                    row.insert(k.into(), json!(v));
+                }
+            };
+            put("system_name", json_text(n.get("systemName")));
+            put("chassis_id", json_text(n.get("chassisId")));
+            put("system_description", json_text(n.get("systemDescription")));
+            put(
+                "remote_port_id",
+                json_text(n.pointer("/neighborInterfaceInfo/interfaceId"))
+                    .map(|p| p.trim_matches('"').to_string()),
+            );
+            put(
+                "remote_port_description",
+                json_text(n.pointer("/neighborInterfaceInfo/interfaceDescription")),
+            );
+            put(
+                "management_address",
+                n.get("managementAddresses")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find_map(|a| json_text(a.get("address"))),
+            );
+            let caps: Vec<String> = n
+                .get("systemCapabilities")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(_, on)| on.as_bool() == Some(true))
+                .map(|(k, _)| match k.as_str() {
+                    "wlanAccessPoint" => "wlan".to_string(),
+                    "stationOnly" => "station".to_string(),
+                    other => other.to_ascii_lowercase(),
+                })
+                .collect();
+            if !caps.is_empty() {
+                put("capabilities", Some(caps.join(", ")));
+            }
+            out.push(Value::Object(row));
+        }
+    }
+    Some(out)
 }
 
 /// EOS `show lacp neighbor`'s partners, as Arista documents its JSON:
@@ -3810,6 +3934,110 @@ mod tests {
             ),
             ("10.0.0.1", "swp51")
         );
+    }
+
+    /// EOS `show mac address-table` in JSON: the rows are
+    /// `unicastTable.tableEntries`, beside an empty `multicastTable` and,
+    /// on later releases, a `disabledMacLearningVlans` list. Layout as in
+    /// NAPALM's EOS test data (`test_get_mac_address_table`, Apache-2.0),
+    /// which reads the same two keys; values invented.
+    #[test]
+    fn eos_mac_table_json_is_a_row_per_unicast_entry() {
+        let entry = |mac: &str, port: &str| {
+            json!({"macAddress": mac, "lastMove": 1757324600.0, "interface": port,
+                   "moves": 1, "entryType": "dynamic", "vlanId": 10})
+        };
+        let entries = json!([
+            entry("02:00:0a:00:10:30", "Ethernet3"),
+            entry("02:00:0a:00:10:31", "Port-Channel1")
+        ]);
+        for v in [
+            json!({"multicastTable": {"tableEntries": []},
+                   "unicastTable": {"tableEntries": entries}}),
+            json!({"multicastTable": {"tableEntries": []},
+                   "unicastTable": {"tableEntries": entries},
+                   "disabledMacLearningVlans": []}),
+        ] {
+            let rows = rows_from_json(&v);
+            assert_eq!(rows.len(), 2, "{rows:#?}");
+            let n = normalise("mac_table", &rows[0]);
+            assert_eq!(n.columns["mac"], "02:00:0a:00:10:30");
+            assert_eq!(n.columns["interface"], "Ethernet3");
+            assert_eq!(n.columns["vlan"], "10");
+        }
+    }
+
+    /// EOS `show lldp neighbors detail` in JSON: `lldpNeighbors.<port>.lldpNeighborInfo[]`,
+    /// each neighbour's port under `neighborInterfaceInfo`, its name in
+    /// double quotes when it is an interface name. Layout as in NAPALM's
+    /// EOS test data (`test_get_lldp_neighbors_detail`, Apache-2.0), which
+    /// strips the same quotes; values invented. A port with no neighbour
+    /// is no row.
+    #[test]
+    fn eos_lldp_detail_json_is_a_row_per_neighbour() {
+        let v = json!({"lldpNeighbors": {
+            "Ethernet1": {"lldpNeighborInfo": [{
+                "chassisIdType": "macAddress",
+                "chassisId": "0200.9200.0301",
+                "systemName": "ACC-A",
+                "systemDescription": "Cisco IOS Software, Catalyst L3 Switch Software",
+                "systemCapabilities": {"bridge": true, "router": true, "stationOnly": false},
+                "neighborInterfaceInfo": {
+                    "interfaceIdType": "interfaceName",
+                    "interfaceId": "\"Te1/1/1\"",
+                    "interfaceDescription": "uplink"
+                },
+                "managementAddresses": [{"address": "192.0.2.3", "addressType": "ipv4"}],
+                "ttl": 120
+            }]},
+            "Ethernet22": {"lldpNeighborInfo": [{
+                "chassisIdType": "macAddress",
+                "chassisId": "0200.9200.0099",
+                "systemName": "host-a",
+                "neighborInterfaceInfo": {
+                    "interfaceIdType": "macAddress",
+                    "interfaceId": "0200.9200.0099",
+                    "interfaceDescription": "eth0"
+                }
+            }]},
+            "Ethernet48": {"lldpNeighborInfo": []}
+        }});
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let n = normalise("neighbor", &rows[0]);
+        assert_eq!(n.columns["local_if"], "Ethernet1");
+        assert_eq!(n.columns["rem_sysname"], "ACC-A");
+        assert_eq!(n.columns["rem_chassis_id"], "0200.9200.0301");
+        assert_eq!(n.columns["rem_port_id"], "Te1/1/1");
+        assert_eq!(n.columns["rem_port_descr"], "uplink");
+        assert_eq!(n.columns["rem_mgmt_ip"], "192.0.2.3");
+        assert_eq!(n.columns["rem_caps"], "bridge, router");
+        assert_eq!(n.columns["proto"], "lldp");
+        let host = normalise("neighbor", &rows[1]);
+        assert_eq!(host.columns["local_if"], "Ethernet22");
+        assert_eq!(host.columns["rem_port_id"], "0200.9200.0099");
+    }
+
+    /// EOS `show port-channel summary` (and `show port-channel`) in JSON:
+    /// `portChannels.<bundle>` with its members under `activePorts` and
+    /// `inactivePorts`, keyed by name. One bundle row each, its members
+    /// listed. Layout as in ANTA's unit-test data for `show port-channel`
+    /// (Apache-2.0); values invented.
+    #[test]
+    fn eos_port_channel_json_is_a_bundle_with_its_members() {
+        let v = json!({"portChannels": {
+            "Port-Channel1": {"protocol": "lacp", "flags": "U",
+                "activePorts": {"Ethernet1": {"protocol": "lacp", "lacpMode": "active", "weight": 0},
+                                "Ethernet2": {"protocol": "lacp", "lacpMode": "active", "weight": 0}},
+                "inactivePorts": {"Ethernet9": {}}},
+            "Port-Channel5": {"activePorts": {}, "inactivePorts": {}, "minLinks": 0}
+        }, "numberOfChannelsInUse": 1, "numberOfAggregators": 2});
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let n = normalise("lag", &rows[0]);
+        assert_eq!(n.columns["name"], "Port-Channel1");
+        assert_eq!(rows[0]["members"], "Ethernet1, Ethernet2, Ethernet9");
+        assert_eq!(normalise("lag", &rows[1]).columns["name"], "Port-Channel5");
     }
 
     #[test]

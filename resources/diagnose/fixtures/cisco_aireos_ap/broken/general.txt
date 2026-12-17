@@ -1,0 +1,1 @@
+general	name=LAB-AP-1	admin=disabled	oper=registered	mode=Local	model=AIR-AP2802I-B-K9	serial=FAKEAPSERIAL01	uptime=0 days, 03 h 02 m 10 s	joined_for=0 days, 00 h 04 m 56 s	joined_at=Tue Dec  1 04:48:56 2026	reboot_reason=

@@ -15,7 +15,7 @@ use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target
 use corelens_collect::rust_session::RustStart;
 use corelens_collect::session::{CollectorSession, StartSession};
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
-use corelens_sim::network::{slug, Device};
+use corelens_sim::network::Device;
 use corelens_sim::{Network, Platform, Simulator};
 use serde_json::Value;
 
@@ -187,7 +187,7 @@ async fn each_documented_platform_is_recognised_and_every_catalog_command_read_w
             );
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
                 let sent = corelens_catalog::plan::send_as(catalog, c.ssh_parser(), c.cmd.clone());
-                let reply = d.replies.get(&slug(&sent)).unwrap_or_else(|| {
+                let reply = d.reply_to(&sent).unwrap_or_else(|| {
                     panic!("{who}: no reply to `{sent}`: the network does not exercise it")
                 });
                 let r = run

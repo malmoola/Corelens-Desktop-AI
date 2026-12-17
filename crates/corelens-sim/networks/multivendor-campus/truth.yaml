@@ -19,7 +19,14 @@ endpoints:
   # VRP's MAC table writes this port `XGE0/0/2`; a host is placed on the
   # port by the name the device's own interface table has for it.
   - [0262.c800.0010, HW-AGG-1, XGigabitEthernet0/0/2]
-  # Named as FastIron's MAC table names it, for the same reason.
-  - [0262.0a00.0041, ICX-ACC-1, 1/1/1]
+  # FastIron's MAC table writes `1/1/1`; its `show interfaces` names the
+  # port GigabitEthernet1/1/1, as the uplink 10GigabitEthernet1/2/1.
+  - [0262.0a00.0041, ICX-ACC-1, GigabitEthernet1/1/1]
+  - [0262.1400.0051, ICX-ACC-1, GigabitEthernet1/1/13]
   - [0262.0a00.0061, EXOS-ACC-1, "1"]
+  - [0262.1400.0071, EXOS-ACC-1, "13"]
   - [0262.0a00.0081, FSW-1, port1]
+# MACs of the network's own boxes that the access switches learn on their
+# uplinks: the core's VLAN 10 gateway. Never a host anywhere.
+not_hosts:
+  - 02a0.6201.000a

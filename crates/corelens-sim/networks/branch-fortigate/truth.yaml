@@ -12,3 +12,21 @@ cables:
   - [FGT-1, port1, BR-SW-1, GigabitEthernet1/0/48]
   - [FGT-2, port1, BR-SW-1, GigabitEthernet1/0/47]
   - [BR-RTR-1, GigabitEthernet0/0/1, BR-SW-1, GigabitEthernet1/0/44]
+# Each HA cluster or vPC/MLAG pair, its boxes by name.
+ha:
+  - [FGT-1, FGT-2]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# PCs and phones on Gi1/0/1-6 (a phone and its PC share a port), the printer on Gi1/0/10.
+endpoints:
+  - [0210.4010.0021, BR-SW-1, GigabitEthernet1/0/1]
+  - [0210.4010.0022, BR-SW-1, GigabitEthernet1/0/2]
+  - [0210.4010.0023, BR-SW-1, GigabitEthernet1/0/3]
+  - [0210.4010.0024, BR-SW-1, GigabitEthernet1/0/4]
+  - [0210.4010.0025, BR-SW-1, GigabitEthernet1/0/5]
+  - [0210.4010.0026, BR-SW-1, GigabitEthernet1/0/6]
+  - [0210.4010.0050, BR-SW-1, GigabitEthernet1/0/10]
+  - [0220.4020.0021, BR-SW-1, GigabitEthernet1/0/1]
+  - [0220.4020.0022, BR-SW-1, GigabitEthernet1/0/2]
+  - [0220.4020.0023, BR-SW-1, GigabitEthernet1/0/3]
+  - [0220.4020.0024, BR-SW-1, GigabitEthernet1/0/4]

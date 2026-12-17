@@ -24,6 +24,7 @@ pub mod routers;
 pub mod sonic;
 pub(crate) mod text;
 pub mod unifi;
+pub mod vrp;
 
 use serde_json::Value;
 
@@ -33,6 +34,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "ios_interfaces_trunk" => Ok(cisco::ios_interfaces_trunk(raw)),
         "config_hostname" => Ok(cisco::config_hostname(raw)),
         "ios_stp_detail" => Ok(cisco::ios_stp_detail(raw)),
+        "vrp_display_stp" => Ok(vrp::display_stp(raw)),
         "ios_aaa_servers" => Ok(cisco::ios_aaa_servers(raw)),
         "ios_ipv6_access_lists" => Ok(cisco::ios_ipv6_access_lists(raw)),
         // Access lists and where they apply, AAA servers: NX-OS, EOS and
@@ -228,6 +230,7 @@ pub fn exists(name: &str) -> bool {
         "iosxr_cef"
             | "ios_interfaces_trunk"
             | "ios_stp_detail"
+            | "vrp_display_stp"
             | "ios_aaa_servers"
             | "ios_ipv6_access_lists"
             | "ios_glbp_brief"

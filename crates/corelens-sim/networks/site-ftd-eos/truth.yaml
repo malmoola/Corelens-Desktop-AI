@@ -6,3 +6,9 @@
 # ACC-SW and HQ are not simulated.
 cables:
   - [FTD-1, Ethernet1/2, CORE-SW, Ethernet48]
+# Where each host is plugged in: its MAC, the switch and the port. From the
+# plan and the access switch's own forwarding table, not from a discovery.
+# Hosts behind ACC-SW (not simulated) are not listed.
+endpoints:
+  - [0200.0a00.1030, CORE-SW, Ethernet3]
+  - [0200.0a00.2040, CORE-SW, Ethernet4]

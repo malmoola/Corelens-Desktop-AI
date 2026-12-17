@@ -102,16 +102,18 @@ commands:
     verified: lab
     evidence: ntc-templates tests (1 captures)
   - id: interface_bridge_host_print
-    cmd: /interface bridge host print
+    # The bridge's learned MACs, each on its port: the hosts on a
+    # RouterOS LAN. The terse form with `without-paging` is the command
+    # ntc-templates' index names for this template.
+    cmd: /interface bridge host print terse without-paging
     gate: always
-    parser: none
+    parser: textfsm:mikrotik_routeros_interface_bridge_host_print_terse_without-paging
     feeds:
-      - interface
       - mac_table
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: lab
+    evidence: ntc-templates tests (1 captures)
   - id: routing_ospf_neighbor_print
     cmd: /routing ospf neighbor print
     gate: always
