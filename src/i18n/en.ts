@@ -1404,6 +1404,8 @@ export const en = {
   'inventory.filterHint': 'Words match anywhere. Narrow with name:, address:, vendor:, model:, serial:, version:, site:, rack:, lifecycle:, drift:yes and page:, and exclude with a leading minus.',
   'aiSettings.connectedTools': 'Let the AI use connected devices',
   'aiSettings.connectedToolsHint': 'The AI may list what is plugged into the switches (names, addresses, MACs, kinds, ports) and write the connected-devices workbook. 802.1X usernames are never given to it. Off unless ticked.',
+  'aiSettings.holdPersonal': 'Hold back personal identifiers from a provider off this computer',
+  'aiSettings.holdPersonalHint': 'User names from 802.1X and RADIUS, clients\' host names, e-mail addresses and the user a MAC is bound to are replaced by a placeholder that is the same for the same person before a question leaves this computer, and in what an assistant connected through the bridge is given. Passwords, keys and communities are always removed. Off unless ticked; a question that stays on this computer is not changed.',
   'aiSettings.discoveryTools': 'Let the AI run discovery (you approve every run)',
   'aiSettings.discoveryToolsHint': 'The AI may propose a read-only collection, crawl or ping sweep with a saved login; nothing starts until you approve it, and it never sees a password. Off unless ticked.',
   'merakiLiveAsk.title': 'The AI asks to run a Meraki live tool',
