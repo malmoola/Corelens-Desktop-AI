@@ -5,6 +5,7 @@ import { ipc, type ApiChange, type ApiDeployCheck, type ApiStep, type ApiTouches
 import { saveExport, slug } from '../lib/exports';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
+import { ApproverField } from './AdminPolicy';
 
 /**
  * Where a change through a vendor's API (the Meraki Dashboard, an FMC, a
@@ -150,6 +151,7 @@ function DeployChecks({ change, onChecked }: { change: ApiChange; onChecked: (al
 
 function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () => void; onUpdate: (c: ApiChange) => void }) {
   const [typed, setTyped] = useState('');
+  const [approver, setApprover] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deployNamed, setDeployNamed] = useState(true);
@@ -306,6 +308,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
             <input type="text" value={typed} data-field="api-change-typed" autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
           </label>
         )}
+        {pending && <ApproverField value={approver} onChange={setApprover} />}
         {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" data-action="api-change-download-md" disabled={busy} title={t('apiChange.downloadHint')} onClick={() => void download('md')}>
@@ -319,7 +322,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
               <button type="button" className="cv-btn is-danger" data-action="api-change-deny" disabled={busy} onClick={() => void act(() => ipc.apiChangeDecide(change.id, false, null, t('changes.deniedNote')))}>
                 {t('changes.deny')}
               </button>
-              <button type="button" className="cv-btn cv-btn-primary" data-action="api-change-approve" disabled={busy || !typedOk || !deployNamed || !secretsOk} onClick={() => void act(() => ipc.apiChangeDecide(change.id, true, typed, null, slots.length > 0 ? slots.map((s) => ({ step: s.step, pointer: s.pointer, value: secrets[slotKey(s)] ?? '' })) : null))}>
+              <button type="button" className="cv-btn cv-btn-primary" data-action="api-change-approve" disabled={busy || !typedOk || !deployNamed || !secretsOk} onClick={() => void act(() => ipc.apiChangeDecide(change.id, true, typed, null, slots.length > 0 ? slots.map((s) => ({ step: s.step, pointer: s.pointer, value: secrets[slotKey(s)] ?? '' })) : null, approver.trim() || null))}>
                 {t('changes.approve')}
               </button>
             </>

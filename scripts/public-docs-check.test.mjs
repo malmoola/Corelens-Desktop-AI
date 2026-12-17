@@ -8,7 +8,7 @@ describe('the documents copied to the public page', () => {
 
   it('carry the four guides with the existing files', () => {
     const names = PUBLIC_DOCS.map(([, n]) => n);
-    for (const n of ['PRIVACY.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'RELEASE-NOTES.md', 'USER_GUIDE.md', 'INSTALL-WINDOWS.md', 'INSTALL-MACOS.md', 'SECURITY-OVERVIEW.md']) {
+    for (const n of ['PRIVACY.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'RELEASE-NOTES.md', 'USER_GUIDE.md', 'INSTALL-WINDOWS.md', 'INSTALL-MACOS.md', 'SECURITY-OVERVIEW.md', 'ADMIN-POLICY.md']) {
       expect(names).toContain(n);
     }
   });

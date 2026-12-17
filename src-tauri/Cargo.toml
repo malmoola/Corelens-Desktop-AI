@@ -116,7 +116,12 @@ libc = "0.2"
 rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
 # Windows' own metafile player (metafile.rs): a Visio master kept as EMF or
 # WMF is drawn by GDI into a picture. A version already in the tree.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Registry"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# An administrator's policy as a configuration profile installs it, in
+# managed preferences (binary or XML). A version already in the tree.
+plist = "1"
 
 [features]
 default = ["custom-protocol", "updater"]
@@ -133,6 +138,8 @@ sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
+# The policy tests read managed preferences plists, as on a Mac.
+plist = "1"
 # Signs the licences the licence tests check, with keys made at run time.
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.

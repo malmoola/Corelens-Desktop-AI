@@ -73,6 +73,7 @@ import { FILE_TOKENS, describeCapture, describeStamp, patternProblem, previewFil
 import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 
 /** How many changed lines of a diff are drawn before it asks to be shown whole. */
 const DIFF_SHOWN = 200;
@@ -104,6 +105,7 @@ export function BackupPanel({
   const [secondFactor, setSecondFactor] = useState(false);
   const [port, setPort] = useState(22);
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
+  const telnetOff = !!useAdminPolicy()?.telnetOff;
   const [credentialId, setCredentialId] = useState<string | null>(null);
   // Ask Cisco devices to send their configuration over SNMP to the
   // project's SFTP server. Off unless ticked, every run: it is a write to
@@ -462,9 +464,10 @@ export function BackupPanel({
           <select className="cv-input" data-field="backup-transport" value={transport} disabled={busy}
             onChange={(e) => setTransport(e.target.value === 'telnet' || e.target.value === 'sshThenTelnet' ? e.target.value : 'ssh')}>
             <option value="ssh">{t('backup.transportSsh')}</option>
-            <option value="sshThenTelnet">{t('backup.transportFallback')}</option>
-            <option value="telnet">{t('backup.transportTelnet')}</option>
+            <option value="sshThenTelnet" disabled={telnetOff}>{t('backup.transportFallback')}</option>
+            <option value="telnet" disabled={telnetOff}>{t('backup.transportTelnet')}</option>
           </select>
+          <ManagedNote policyKey="telnet" />
         </label>
       </div>
       {transport !== 'ssh' && <p className="cv-help cv-transport-warning" data-hint="backup-telnet">{t('backup.telnetWarning')}</p>}

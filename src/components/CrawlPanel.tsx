@@ -57,6 +57,7 @@ import { activePage } from '../lib/pages';
 import { loginKindsFromSetting, loginKindsToSetting, oneOf } from '../lib/scanMemory';
 
 import { ChromeIcon } from './chromeIcons';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { useEnginesInUse, useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
 const CLASS_LABEL: Record<DeviceClassName, string> = {
   router: 'Router',
@@ -319,6 +320,7 @@ export function CrawlPanel({
   // connection attempt, which is what sets off intrusion alerts.
   const [loginClasses, setLoginClasses] = useState<DeviceClassName[]>(INFRASTRUCTURE);
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
+  const telnetOff = !!useAdminPolicy()?.telnetOff;
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
   // The older SSH algorithms, which both session engines treat alike: a
@@ -1064,9 +1066,10 @@ export function CrawlPanel({
           onChange={(e) => setTransport(e.target.value as typeof transport)}
         >
           <option value="ssh">SSH only</option>
-          <option value="sshThenTelnet">SSH, then telnet if nothing answers</option>
-          <option value="telnet">Telnet only</option>
+          <option value="sshThenTelnet" disabled={telnetOff}>SSH, then telnet if nothing answers</option>
+          <option value="telnet" disabled={telnetOff}>Telnet only</option>
         </select>
+        <ManagedNote policyKey="telnet" />
       </label>
       {transport !== 'ssh' && (
         <p className="cv-help cv-transport-warning">{t('discover.telnetWarning')}</p>

@@ -515,6 +515,11 @@ fn note_decision(
         .filter(|s| !approved.contains(s))
         .collect();
     let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note, "request": c.request });
+    if !approved.is_empty() {
+        if let Some(name) = crate::policy::take_approver(&c.id) {
+            body["secondApprover"] = json!(name);
+        }
+    }
     let actor = if c.decided_by == "operator" {
         body["osAccount"] = json!(ledger::os_account());
         ledger::ENGINEER
@@ -787,6 +792,13 @@ pub(crate) fn decide_with_request(
     }
     check_confirmations(&change, &approve, typed)?;
     check_extras(&change, &approve, &extras)?;
+    // A second person's name, where an administrator's policy asks for
+    // one; kept for the decision's record.
+    crate::policy::second_approver(
+        id,
+        request.as_ref().map(|r| r.approver.as_str()),
+        &ledger::os_account(),
+    )?;
     let named: Vec<u32> = approve
         .iter()
         .enumerate()
@@ -813,6 +825,7 @@ pub(crate) fn decide_with_request(
     );
     if decided.is_err() {
         hub.take_request(id);
+        crate::policy::take_approver(id);
     }
     decided
 }

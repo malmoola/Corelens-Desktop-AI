@@ -20,6 +20,7 @@ fn edit(ticket: &str, class: &str, window: &str, confirmed: bool) -> record::Edi
         change_type: class.into(),
         window: window.into(),
         confirmed,
+        approver: String::new(),
     }
 }
 

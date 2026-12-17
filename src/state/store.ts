@@ -3,6 +3,7 @@ import { planLinkText, planPasteStyle, planResize, planText, sampleStyle, type R
 import { BASE_MINOR } from '../lib/gridScale';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
 import { useEffect, useState } from 'react';
+import { usePolicy } from './policy';
 import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
@@ -5802,6 +5803,8 @@ export const useStore = create<Store>((set, get) => ({
     const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
     set({ edition });
     if (edition === 'store') return;
+    // An administrator's policy that turns the check off holds at start too.
+    if ((await usePolicy.getState().load())?.updateCheckOff) return;
     const stored = await ipc.getSettings();
     if (stored.updateCheckOnStart !== '1') return;
     set((s) => ({ settings: { ...s.settings, updateCheckOnStart: true } }));

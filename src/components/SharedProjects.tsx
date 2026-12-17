@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 
 import { useStore } from '../state/store';
 import { isDesktop, type SharedEntry } from '../lib/ipc';
@@ -121,6 +122,7 @@ export function SharedProjectsSection() {
 export function SharedSettings() {
   const section = useSettingsSection();
   const folder = useStore((s) => s.settings.sharedProjectsFolder);
+  const managedOff = !!useAdminPolicy()?.sharedProjectsOff;
   const [problem, setProblem] = useState<string | null>(null);
   const act = (run: () => Promise<unknown>) => {
     setProblem(null);
@@ -136,9 +138,10 @@ export function SharedSettings() {
           <div className="cv-folder-head">
             <span className="cv-folder-title">{t('shared.folderTitle')}</span>
             <span className="cv-folder-actions">
-              <button type="button" className="cv-btn cv-btn-small" onClick={() => act(() => useStore.getState().chooseSharedFolder())}>
+              <button type="button" className="cv-btn cv-btn-small" data-action="shared-choose" disabled={managedOff} onClick={() => act(() => useStore.getState().chooseSharedFolder())}>
                 {folder ? t('shared.change') : t('shared.choose')}
               </button>
+              <ManagedNote policyKey="sharedProjects" />
               {folder && (
                 <button type="button" className="cv-btn cv-btn-small" onClick={() => act(() => useStore.getState().clearSharedFolder())}>
                   {t('shared.stopUsing')}

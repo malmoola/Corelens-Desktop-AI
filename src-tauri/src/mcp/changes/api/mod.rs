@@ -778,6 +778,7 @@ pub fn api_change_decide(
     typed: Option<String>,
     note: Option<String>,
     values: Option<Vec<SecretSlotValue>>,
+    approver: Option<String>,
 ) -> CmdResult<ApiChange> {
     let state = app.state::<AppState>();
     let hub = app.state::<ApiHub>();
@@ -823,6 +824,9 @@ pub fn api_change_decide(
     if typed.trim() != expected {
         return Err(format!("Type {expected} to approve this change."));
     }
+    // A second person's name, where an administrator's policy asks for one.
+    let second = crate::policy::second_approver(&id, approver.as_deref(), &ledger::os_account())?;
+    crate::policy::take_approver(&id);
     let mut c = claim(&state, &hub, &id, pending)?;
     let steps = match hub.proposed.lock().map_err(db_err)?.get(&c.id).cloned() {
         Some(s) => s,
@@ -857,7 +861,13 @@ pub fn api_change_decide(
         Some(&project),
         "api_change_decided",
         ledger::ENGINEER,
-        json!({ "id": c.id, "decision": "approved", "nameTyped": true, "secretTypedFor": typed_for }),
+        {
+            let mut body = json!({ "id": c.id, "decision": "approved", "nameTyped": true, "secretTypedFor": typed_for });
+            if let Some(name) = &second {
+                body["secondApprover"] = json!(name);
+            }
+            body
+        },
     ) {
         hub.done(&c.id);
         return Err(format!(

@@ -587,6 +587,10 @@ pub fn saving_local_only<T>(save: impl FnOnce() -> T) -> T {
 /// Whether local only holds for a project: this computer's switch or its
 /// workspace's. A switch or workspace that cannot be read counts as on.
 fn local_only(conn: &Connection, project_id: &str) -> bool {
+    // Forwarding an administrator's policy sets is not held back by it.
+    if crate::policy::audit_destination().is_some() {
+        return false;
+    }
     match crate::workspaces::workspace_of(conn, project_id) {
         Ok(workspace) => crate::ai::local_only_in(conn, workspace.as_deref()).on(),
         Err(_) => true,
@@ -1246,6 +1250,7 @@ pub fn start(app: AppHandle) {
                 // Local only that came on since the last pass, written to or
                 // not, and whatever the wait before the next attempt.
                 follow_local_only(&state);
+                crate::policy::follow_audit_syslog(&state);
                 let on = state
                     .db
                     .lock()
@@ -1358,6 +1363,7 @@ pub fn set(
     transport: Option<&str>,
     ca_pem: Option<&str>,
 ) -> CmdResult<Status> {
+    crate::policy::permit_forward_setting()?;
     let none = redact::Secrets::default();
     if enabled {
         let transport = Transport::parse(transport.unwrap_or("tls"))?;

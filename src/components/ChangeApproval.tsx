@@ -7,6 +7,7 @@ import { saveExport, slug } from '../lib/exports';
 import { ChangeRequestFields, ChangeRequestShown, requestTouched, startingRequest } from './ChangeRequest';
 import { useStore } from '../state/store';
 import { TargetCard } from './ChangeTarget';
+import { ApproverField } from './AdminPolicy';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 /**
@@ -120,6 +121,7 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState(() => startingRequest(change));
+  const [approver, setApprover] = useState('');
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const pending = change.status === 'pending';
   const extras = useMemo(() => ({ values, accepted }), [values, accepted]);
@@ -137,7 +139,9 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
     try {
       const d = decision(approve, typed, change, extras);
       const asked = approve.length > 0 && change.kind === 'change' && (requestTouched(change, edit) || change.request?.ticket || change.request?.changeType || change.request?.window) ? edit : null;
-      await ipc.changeDecide(change.id, d.approve, d.typed, approve.length === 0 ? t('changes.deniedNote') : null, asked, d.values, d.irreversible);
+      // A second approver named goes with the request, which carries it.
+      const sent = approve.length > 0 && approver.trim() ? { ...(asked ?? startingRequest(change)), approver: approver.trim() } : asked;
+      await ipc.changeDecide(change.id, d.approve, d.typed, approve.length === 0 ? t('changes.deniedNote') : null, sent, d.values, d.irreversible);
       setValues({});
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
@@ -219,6 +223,7 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="change-status">{t(`changes.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
         {change.targets.some((tg) => tg.safetyNet?.verifiedAgainstHardware !== true) && <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>}
         {pending && change.kind === 'change' ? <ChangeRequestFields change={change} edit={edit} onEdit={setEdit} /> : <ChangeRequestShown change={change} />}
+        {pending && <ApproverField value={approver} onChange={setApprover} />}
         <div className="cv-change-targets">
           {change.targets.map((target, i) => (
             <TargetCard

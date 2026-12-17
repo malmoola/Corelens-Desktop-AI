@@ -76,6 +76,10 @@ pub struct Edit {
     /// The engineer ticked that these are right as they stand.
     #[serde(default)]
     pub confirmed: bool,
+    /// The second person approving, where an administrator's policy asks
+    /// for one; never part of the request itself.
+    #[serde(default)]
+    pub approver: String,
 }
 
 fn form(ticket: &str, change_type: &str, window: &str) -> Result<(String, String, String), String> {
@@ -480,7 +484,7 @@ pub fn build(
 
     let approver = decision.map(|d| {
         let named: Vec<Value> = d.body["typed"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|s| targets.iter().find(|t| t["seq"] == s).map(|t| t["device"].clone())).collect();
-        json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approvedSeqs": d.body["approved"], "deniedSeqs": d.body["denied"], "nameTypedFor": named, "note": d.body["note"], "atMs": d.at_ms, "clock": "computed", "seq": d.seq })
+        json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "secondApprover": d.body["secondApprover"], "approvedSeqs": d.body["approved"], "deniedSeqs": d.body["denied"], "nameTypedFor": named, "note": d.body["note"], "atMs": d.at_ms, "clock": "computed", "seq": d.seq })
     });
 
     let children: Vec<Value> = child_ids

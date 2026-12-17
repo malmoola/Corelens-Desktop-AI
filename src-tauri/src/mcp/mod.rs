@@ -1020,6 +1020,7 @@ pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) 
 }
 
 async fn start(app: &AppHandle) -> Result<(), String> {
+    crate::policy::permit_bridge()?;
     take_proxy_refusals(&app.state::<AppState>(), &db::data_dir());
     let mcp = app.state::<McpState>();
     let mut slot = mcp.listening.lock().await;
@@ -1392,7 +1393,7 @@ pub(crate) async fn follow_settings(
     backend: Arc<dyn Backend>,
 ) {
     let mut slot = mcp.listening.lock().await;
-    if local_only(state) {
+    if local_only(state) || crate::policy::permit_bridge().is_err() {
         if let Some(l) = slot.take() {
             l.stop().await;
         }
@@ -1578,6 +1579,7 @@ pub async fn mcp_status(app: AppHandle) -> CmdResult<McpStatus> {
 #[tauri::command]
 pub async fn mcp_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<McpStatus> {
     if enabled {
+        crate::policy::permit_bridge()?;
         let local_only = Scope::now(&app.state::<AppState>()).local_only;
         if local_only.app {
             return Err("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.".into());
