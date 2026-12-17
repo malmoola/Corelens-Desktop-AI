@@ -584,6 +584,11 @@ pub async fn execute_traced(
     recorded: &(dyn Fn(&str) + Sync),
 ) -> (Outcome, Option<String>) {
     let scope = Scope::now(host.state);
+    if let Source::Chat { provider, .. } = &host.source {
+        if crate::ai::chat::is_change_tool(tool) && !crate::ai::may_change(host.state, provider) {
+            return (refuse_diagnose_only(host, tool), None);
+        }
+    }
     if matches!(host.source, Source::Mcp { .. }) {
         if let Some(refused) = refused_in(host.state, tool, &scope) {
             return (refused, None);
@@ -593,6 +598,39 @@ pub async fn execute_traced(
         }
     }
     execute_in(host, &scope, tool, arguments, recorded).await
+}
+
+/// Refuses a change tool to the in-app AI whose provider is set to
+/// diagnose only, whether or not it was offered, and records the refusal
+/// in the activity list and the ledger. The setting is read when the call
+/// arrives, so a switch turned while a turn runs holds from its next call.
+pub(crate) fn refuse_diagnose_only(host: &Host<'_>, tool: &str) -> Outcome {
+    let state = host.state;
+    let open = Scope::now(state);
+    let text = crate::ai::DIAGNOSE_ONLY;
+    if let Ok(conn) = state.db.lock() {
+        let _ = audit::record(
+            &conn,
+            &audit::Entry {
+                at_ms: now_ms(),
+                tool: tool.into(),
+                outcome: "refused".into(),
+                result: text.into(),
+                bytes: text.len() as i64,
+                project_id: open.project.clone(),
+                ..Default::default()
+            },
+        );
+    }
+    ledger::note_logged(
+        state,
+        &redact::Secrets::default(),
+        open.project.as_deref(),
+        "refused",
+        &host.source.describe(),
+        json!({ "tool": tool, "why": "this AI is set to diagnose only", "workspace": open.workspace }),
+    );
+    Outcome::error(text)
 }
 
 /// [`execute_traced`] against `scope`, taken when the call arrived, rather

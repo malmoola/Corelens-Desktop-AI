@@ -1460,6 +1460,9 @@ export interface AiSettingsDto {
   /** Whether the person agreed to questions going to the provider and the
    *  address chosen now. A reply without it is not an agreement. */
   agreed?: boolean;
+  /** Whether the AI using each provider may propose changes; off is diagnose
+   *  only. Absent from a backend older than it. */
+  mayChange?: Partial<Record<AiProviderId, boolean>>;
 }
 export interface AiModel {
   id: string;

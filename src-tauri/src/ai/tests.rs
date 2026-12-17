@@ -5112,3 +5112,350 @@ async fn the_markdown_export_masks_secrets_kept_in_the_conversation() {
         "{one}"
     );
 }
+
+// ------------------------------------------- diagnose only, per provider
+
+/// The tools that ask for a change, as the registry marks them.
+const CHANGE_TOOLS: [&str; 3] = [
+    "propose_config_change",
+    "propose_save_config",
+    "propose_api_change",
+];
+
+/// The names of the tools a request offered, in Anthropic's form or in
+/// the function form the others use.
+fn offered(body: &str) -> Vec<String> {
+    let v: Value = serde_json::from_str(body).unwrap();
+    v["tools"]
+        .as_array()
+        .map(|ts| {
+            ts.iter()
+                .filter_map(|t| t["name"].as_str().or(t["function"]["name"].as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A host for the in-app chat on `provider`, as the window builds it.
+fn chat_host<'a>(
+    desk: &'a Desk,
+    provider: &str,
+    activity: &'a (dyn Fn(&Activity) + Send + Sync),
+    emit_change: &'a (dyn Fn(&crate::mcp::changes::Change) + Send + Sync),
+) -> Host<'a> {
+    Host {
+        state: &desk.state,
+        templates: Some(ntc()),
+        ssh_port: desk.dev.port,
+        emit: activity,
+        changes: Some(&desk.hub),
+        emit_change,
+        source: Source::Chat {
+            provider: provider.into(),
+            model: "m".into(),
+        },
+        app: None,
+    }
+}
+
+#[test]
+fn the_change_tools_are_the_ones_the_registry_marks_and_no_other_tool_leads_to_a_push() {
+    let marked: Vec<&str> = corelens_mcp::tools::TOOLS
+        .iter()
+        .filter(|t| t.changes)
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(marked, CHANGE_TOOLS);
+    // The other proposals ask for reads and discovery runs.
+    for t in corelens_mcp::tools::TOOLS
+        .iter()
+        .filter(|t| t.name.starts_with("propose_") && !t.changes)
+    {
+        assert!(
+            ["propose_investigation", "propose_discovery"].contains(&t.name),
+            "{} proposes something: is it a change?",
+            t.name
+        );
+    }
+    let diagnose_only: Vec<String> = chat::tool_defs_for(false)
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    for t in CHANGE_TOOLS {
+        assert!(!diagnose_only.iter().any(|o| o == t), "{t}");
+    }
+    assert_eq!(
+        diagnose_only.len() + CHANGE_TOOLS.len(),
+        chat::tool_defs().len(),
+        "nothing else is taken away"
+    );
+    assert_eq!(chat::tool_defs_for(true).len(), chat::tool_defs().len());
+}
+
+#[test]
+fn a_model_on_this_computer_is_diagnose_only_until_the_person_chooses() {
+    let none = kept(&[]);
+    assert!(!super::may_change_in(&none, "ollama"));
+    assert!(
+        !super::may_change_in(&none, "local"),
+        "its default address is this computer"
+    );
+    for cloud in ["anthropic", "openai", "snowflake"] {
+        assert!(super::may_change_in(&none, cloud), "{cloud}");
+    }
+    let mut here = vec![
+        "http://localhost:8080/v1".to_string(),
+        "http://127.0.0.9:1234/v1".into(),
+        "http://[::1]:1234/v1".into(),
+    ];
+    if let Some(name) = super::machine_name() {
+        here.push(format!("http://{name}:1234/v1"));
+        here.push(format!("http://{}:1234/v1", name.to_uppercase()));
+    }
+    for url in &here {
+        assert!(
+            !super::may_change_in(&kept(&[("aiOpenAiBaseUrl", url)]), "openai"),
+            "{url}"
+        );
+        assert!(
+            !super::may_change_in(&kept(&[("aiLocalBaseUrl", url)]), "local"),
+            "{url}"
+        );
+    }
+    let away = "http://192.0.2.10:1234/v1";
+    assert!(super::may_change_in(
+        &kept(&[("aiLocalBaseUrl", away)]),
+        "local"
+    ));
+    assert!(super::may_change_in(
+        &kept(&[("aiOpenAiBaseUrl", away)]),
+        "openai"
+    ));
+    assert!(
+        !super::may_change_in(&kept(&[("aiOllamaBaseUrl", away)]), "ollama"),
+        "Ollama is diagnose only wherever it runs, until chosen"
+    );
+    // A choice is kept, whichever way it goes.
+    assert!(super::may_change_in(
+        &kept(&[("aiMayChange.ollama", "1")]),
+        "ollama"
+    ));
+    assert!(!super::may_change_in(
+        &kept(&[("aiMayChange.anthropic", "0")]),
+        "anthropic"
+    ));
+    let s = super::settings_from(&none, Default::default());
+    assert!(!s.may_change["ollama"] && !s.may_change["local"]);
+    assert!(s.may_change["anthropic"] && s.may_change["openai"] && s.may_change["snowflake"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_model_is_offered_no_change_tool_and_one_called_by_name_is_refused() {
+    let desk = desk().await;
+    let fake = fake_provider("application/x-ndjson", ollama_replies("propose_config_change", json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description FROM-CHAT"], "reason": "label it" }))).await;
+    let p = ollama::Ollama {
+        model: "qwen3".into(),
+        base: fake.base.clone(),
+    };
+    desk.turn(&p, "label the spare port", 15).await.unwrap();
+    let bodies = fake.bodies.lock().unwrap().clone();
+    let tools = offered(&bodies[0]);
+    for read in [
+        "run_diagnostic",
+        "run_show_command",
+        "propose_investigation",
+        "get_device",
+    ] {
+        assert!(tools.iter().any(|t| t == read), "{read} is still offered");
+    }
+    for t in CHANGE_TOOLS {
+        assert!(!tools.iter().any(|o| o == t), "{t} was offered");
+    }
+    assert!(bodies[0].contains("set to diagnose only"), "and told so");
+    assert!(
+        bodies[1].contains(super::DIAGNOSE_ONLY),
+        "called by name all the same, it is refused: {}",
+        bodies[1]
+    );
+    assert!(store::list(&desk.state.db.lock().unwrap(), None, 10)
+        .unwrap()
+        .is_empty());
+    assert!(!desk.dev.running().iter().any(|l| l.contains("FROM-CHAT")));
+    let conn = desk.state.db.lock().unwrap();
+    let refused = crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+        .unwrap()
+        .into_iter()
+        .any(|r| r.1 == "refused" && r.3["tool"] == "propose_config_change");
+    assert!(refused, "the refusal is in the ledger");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tool_layer_refuses_a_change_to_an_ai_set_to_diagnose_only() {
+    let desk = desk().await;
+    let activity = |_: &Activity| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = chat_host(&desk, "ollama", &activity, &emit_change);
+    for (tool, args) in [
+        (
+            "propose_config_change",
+            json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description FROM-CHAT"], "reason": "label it" }),
+        ),
+        (
+            "propose_save_config",
+            json!({ "target": "SW1", "reason": "keep it" }),
+        ),
+        (
+            "propose_api_change",
+            json!({ "target": "SW1", "reason": "x" }),
+        ),
+    ] {
+        let out = crate::mcp::execute(&host, tool, args).await;
+        assert_eq!(
+            out,
+            corelens_mcp::Outcome::error(super::DIAGNOSE_ONLY),
+            "{tool}"
+        );
+    }
+    assert!(store::list(&desk.state.db.lock().unwrap(), None, 10)
+        .unwrap()
+        .is_empty());
+    // A read goes on as before.
+    let read = crate::mcp::execute(&host, "get_device", json!({ "target": "SW1" })).await;
+    assert!(!read.is_error, "{}", read.text);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_on_a_local_model_is_offered_the_change_tools_and_the_choice_is_in_the_ledger() {
+    let desk = desk().await;
+    let s = super::set_setting(&desk.state, "aiMayChange.ollama".into(), Some("1".into())).unwrap();
+    assert!(s.may_change["ollama"]);
+    let fake = fake_provider("application/x-ndjson", ollama_replies("propose_config_change", json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description FROM-CHAT"], "reason": "label it" }))).await;
+    let p = ollama::Ollama {
+        model: "qwen3".into(),
+        base: fake.base.clone(),
+    };
+    desk.turn(&p, "label the spare port", 15).await.unwrap();
+    let bodies = fake.bodies.lock().unwrap().clone();
+    let tools = offered(&bodies[0]);
+    for t in CHANGE_TOOLS {
+        assert!(tools.iter().any(|o| o == t), "{t} is offered");
+    }
+    assert!(!bodies[0].contains("set to diagnose only"));
+    assert!(
+        desk.dev.running().iter().any(|l| l.contains("FROM-CHAT")),
+        "approved the way the window approves"
+    );
+    {
+        let conn = desk.state.db.lock().unwrap();
+        let noted: Vec<_> = crate::mcp::ledger::records(&conn, crate::mcp::ledger::APP_CHAIN)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.1 == "ai.may_change")
+            .collect();
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert_eq!(noted[0].2, crate::mcp::ledger::ENGINEER);
+        assert_eq!(
+            noted[0].3,
+            json!({ "provider": "ollama", "mayChange": true, "chosen": true })
+        );
+    }
+    // Cleared, it is the provider's default again.
+    let s = super::set_setting(&desk.state, "aiMayChange.ollama".into(), None).unwrap();
+    assert!(!s.may_change["ollama"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_model_keeps_the_change_tools_until_it_is_set_to_diagnose_only() {
+    let desk = desk().await;
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("Done.")]).await;
+    let p = anthropic_on(&fake);
+    desk.turn(&p, "anything to fix?", 15).await.unwrap();
+    super::set_setting(
+        &desk.state,
+        "aiMayChange.anthropic".into(),
+        Some("0".into()),
+    )
+    .unwrap();
+    desk.turn(&p, "and now?", 15).await.unwrap();
+    let bodies = fake.bodies.lock().unwrap().clone();
+    let first = offered(&bodies[0]);
+    for t in CHANGE_TOOLS {
+        assert!(first.iter().any(|o| o == t), "{t} offered by default");
+    }
+    assert!(!bodies[0].contains("set to diagnose only"));
+    let last = offered(bodies.last().unwrap());
+    for t in CHANGE_TOOLS {
+        assert!(!last.iter().any(|o| o == t), "{t} offered once off");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_tool_changes_whether_an_ai_may_propose_changes() {
+    let desk = desk().await;
+    let activity = |_: &Activity| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = chat_host(&desk, "ollama", &activity, &emit_change);
+    let asks = json!({
+        "key": "aiMayChange.ollama",
+        "value": "1",
+        "aiMayChange.ollama": "1",
+        "setting": "aiMayChange.ollama",
+        "provider": "ollama",
+        "target": "SW1",
+    });
+    // Every tool that answers at once, and every change tool.
+    for t in corelens_mcp::tools::TOOLS
+        .iter()
+        .filter(|t| t.changes || (!t.long_running && !t.open_world))
+    {
+        let _ = crate::mcp::execute(&host, t.name, asks.clone()).await;
+    }
+    let kept = crate::db::all_settings(&desk.state.db.lock().unwrap()).unwrap();
+    assert!(
+        !kept.keys().any(|k| k.starts_with(super::MAY_CHANGE_PREFIX)),
+        "{kept:?}"
+    );
+    assert!(!super::may_change(&desk.state, "ollama"));
+    // Nothing the tools or the chat run names the setting or the command
+    // that changes it: only the window's command does.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![
+        root.join("src/ai/chat.rs"),
+        root.join("src/ai/copilot.rs"),
+        root.join("../crates/corelens-mcp/src/tools.rs"),
+        root.join("../crates/corelens-mcp/src/server.rs"),
+        root.join("../crates/corelens-mcp/src/bridge.rs"),
+    ];
+    let mut dirs = vec![root.join("src/mcp")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.to_string_lossy().ends_with("tests.rs")
+            {
+                files.push(path);
+            }
+        }
+    }
+    assert!(
+        files.len() > 20,
+        "the scan read the tool layer ({})",
+        files.len()
+    );
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        // What a module's own tests do is not what it ships.
+        let shipped = text.split("\n#[cfg(test)]\nmod ").next().unwrap_or("");
+        for never in [
+            concat!("aiMay", "Change"),
+            concat!("MAY_CHANGE", "_PREFIX"),
+            concat!("ai::set", "_setting"),
+            concat!("ai_setting", "_set"),
+        ] {
+            assert!(!shipped.contains(never), "{} names {never}", path.display());
+        }
+    }
+}
