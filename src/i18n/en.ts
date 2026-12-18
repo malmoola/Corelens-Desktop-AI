@@ -2653,6 +2653,7 @@ export const en = {
   'telnet.opened': 'Telnet to {name}. Everything typed, the password among it, crosses the network unencrypted.',
   'telnet.openedNoLogin': 'Telnet to {name}, with no saved login: answer the device’s own questions. Everything typed, the password among it, crosses the network unencrypted.',
   'telnet.tab': '{name} · telnet',
+  'telnet.policyOff': 'Telnet is turned off by your organisation’s policy.',
   'ssh.panel': 'SSH in the panel',
   'ssh.externalRan': 'Handed to {command}. It will ask for the password itself — Corelens does not pass it.',
   'ssh.font': 'Font',

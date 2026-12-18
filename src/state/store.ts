@@ -5798,13 +5798,17 @@ export const useStore = create<Store>((set, get) => ({
 
   async startupUpdateCheck() {
     if (!isDesktop) return;
+    // The administrator's policy is read at start in every edition: what it
+    // turns off (telnet on the canvas, the update check) holds before
+    // Settings has ever been opened.
+    const policy = await usePolicy.getState().load();
     // The App Store updates its own copy; a tick stored by an earlier
     // install of the direct download is not a reason to ask the update address.
     const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
     set({ edition });
     if (edition === 'store') return;
     // An administrator's policy that turns the check off holds at start too.
-    if ((await usePolicy.getState().load())?.updateCheckOff) return;
+    if (policy?.updateCheckOff) return;
     const stored = await ipc.getSettings();
     if (stored.updateCheckOnStart !== '1') return;
     set((s) => ({ settings: { ...s.settings, updateCheckOnStart: true } }));

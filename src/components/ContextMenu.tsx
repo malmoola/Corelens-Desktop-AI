@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 export interface MenuItem {
@@ -7,6 +7,8 @@ export interface MenuItem {
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
+  /** Shown after the label, such as why the item is disabled. */
+  note?: ReactNode;
   /** A submenu: the item opens these beside it. */
   children?: MenuItem[];
 }
@@ -184,6 +186,7 @@ function Items({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
           }}
         >
           {item.label}
+          {item.note && <> {item.note}</>}
           {item.children && <span className="cv-menu-more" aria-hidden="true">›</span>}
         </button>
       ))}
