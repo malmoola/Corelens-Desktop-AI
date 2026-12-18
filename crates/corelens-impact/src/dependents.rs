@@ -78,6 +78,7 @@ fn needs(object: &Object) -> &'static [&'static str] {
         Object::NatRule { .. } => &["nat_rule"],
         Object::FhrpGroup { .. } => &["fhrp"],
         Object::Vrf { .. } => &["vrf"],
+        Object::ManagementPlane => &[],
     }
 }
 
@@ -103,6 +104,7 @@ fn reads(object: &Object) -> &'static [&'static str] {
         Object::NatRule { .. } => &["nat_rule"],
         Object::FhrpGroup { .. } => &["fhrp"],
         Object::Vrf { .. } => &["vrf"],
+        Object::ManagementPlane => &[],
     }
 }
 
@@ -193,6 +195,8 @@ fn impact(run: Option<&Run>, t: &Touched) -> Impact {
         Object::NatRule { seq } => w.own(d, "nat_rule", |r| r.get("seq") == Some(seq.as_str())),
         Object::FhrpGroup { interface, group } => w.fhrp(d, Some(interface), Some(group)),
         Object::Vrf { name } => w.vrf(d, name),
+        // Nothing in a run depends on a device's own SSH server or keys.
+        Object::ManagementPlane => {}
     }
     let mut dependents = w.out;
     dependents.sort();

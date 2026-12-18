@@ -50,7 +50,32 @@ await page.addInitScript(({ p }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "Example Co", site: "HQ", ticket: "CHG-1", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", backupChecks: JSON.stringify([
+        { id: "k1", name: "No flaps", command: "show log", expect: "notContains", pattern: "flap", ignoreCase: true, block: "", severity: "critical", roles: [] },
+        { id: "k2", name: "Default route", command: "show ip route", expect: "contains", pattern: "0.0.0.0/0", ignoreCase: false, block: "", severity: "warning", roles: [] },
+      ]) });
+      // Two backup runs, a pair to compare before and after the change.
+      if (cmd === "list_backup_runs") return Promise.resolve([
+        { stamp: "20260901-110000", devices: 2, kinds: ["running", "show-commands"] },
+        { stamp: "20260901-090000", devices: 2, kinds: ["running", "show-commands"] },
+      ]);
+      // What Rust answers when asked masked: the secret already replaced.
+      if (cmd === "compare_backup_runs") return Promise.resolve([
+        { device: "CORE-SW1", kind: "running", before: "b.txt", after: "a.txt", changed: 1, parts: [{
+          name: "running", status: "changed", added: 1, removed: 1, lines: [], truncated: false, approximate: false,
+          hunks: [{ path: ["interface Vlan20"], oldStart: 30, oldLines: 3, newStart: 30, newLines: 3, skippedBefore: 29, lines: [
+            { kind: "same", value: "interface Vlan20", old: 30, new: 30 },
+            { kind: "removed", value: " shutdown", old: 31, new: null },
+            { kind: "added", value: " no shutdown", old: null, new: 31 },
+            { kind: "same", value: " standby 1 authentication <removed>", old: 32, new: 32 },
+          ] }] }] },
+        { device: "ACCESS-SW1", kind: "running", before: "b.txt", after: "a.txt", changed: 0, parts: [{
+          name: "running", status: "same", added: 0, removed: 0, lines: [], hunks: [], truncated: false, approximate: false }] },
+      ]);
+      if (cmd === "run_backup_checks") return Promise.resolve([
+        { device: "CORE-SW1", checkId: "k1", verdict: "fail", severity: "critical", block: null, line: 7, evidence: "%LINK-3-UPDOWN: Gi1/0/1 flap", why: "found where it must not be" },
+        { device: "CORE-SW1", checkId: "k2", verdict: "pass", severity: "warning", block: null, line: 2, evidence: "S* 0.0.0.0/0 [1/0] via 192.0.2.1", why: "found" },
+      ]);
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_sessions") return Promise.resolve([
         { id: "s1", startedAt: 1756000000000, stoppedAt: 1756003600000, samples: 700, transitions: 0 },
@@ -123,6 +148,11 @@ check("a template chooses its sections", (await dialog.getByLabel("Device invent
 await dialog.getByLabel(/Post-change verification/).check();
 check("choosing another changes them", (await dialog.getByLabel("Changes").isChecked()) && !(await dialog.getByLabel("Device inventory").isChecked()));
 await dialog.getByLabel("Port inventory").check();
+{
+  const pair = dialog.locator('[data-region="report-pair"]');
+  check("the verification report offers a pair of backup runs, the newest two by default",
+    (await pair.locator("select").nth(0).inputValue()) === "20260901-090000" && (await pair.locator("select").nth(1).inputValue()) === "20260901-110000");
+}
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
 await settle(page);
 const svgs = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? [];
@@ -146,6 +176,21 @@ check("and say what they are of", /Availability is over the last run of checks, 
 const changesPage = svgs.filter((s) => s.includes(">Changes<") && s.includes(">Validation sessions<")).join("\n").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 check("the crawls compared are the last two that ran to their end", /Firmware changed/.test(changesPage) && !/Device gone/.test(changesPage), changesPage.slice(0, 500));
 check("and the report says which, and that a later one was left out", /5 devices/.test(changesPage) && /1 later crawl .*(stopped|cut off)/.test(changesPage), changesPage.slice(0, 500));
+// The before-and-after of the chosen pair, and the checks on its after run,
+// both asked for masked.
+{
+  const compared = (await calls("compare_backup_runs")).at(-1)?.args ?? {};
+  check("the chosen pair is compared, masked", compared.before === "20260901-090000" && compared.after === "20260901-110000" && compared.masked === true, JSON.stringify(compared));
+  const checked = (await calls("run_backup_checks")).at(-1)?.args ?? {};
+  check("the checks run on the after run, masked", checked.stamp === "20260901-110000" && checked.masked === true && checked.checks?.length === 2, JSON.stringify(checked));
+  const flat = (s) => s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const ba = flat(svgs.filter((s) => s.includes(">Before and after (backups)<")).join("\n"));
+  check("the report has the before-and-after as a section", ba.includes("Before: 2026-09-01 09:00:00 (run 20260901-090000)") && ba.includes("CORE-SW1 · running config: +1 −1"), ba.slice(0, 600));
+  check("with each change under its section and both line numbers", ba.includes("interface Vlan20 -30,3 +30,3") && ba.includes("31 - shutdown") && ba.includes("31 + no shutdown") && ba.includes("29 unchanged lines"), ba.slice(0, 900));
+  check("and the unchanged device counted", ba.includes("1 device is the same in both runs: ACCESS-SW1."));
+  const ck = flat(svgs.filter((s) => s.includes(">Checks (backups)<")).join("\n"));
+  check("and the checks as a section, failures first", ck.includes("1 passed, 1 failed, 0 not answered.") && ck.indexOf("No flaps") < ck.indexOf("Default route") && ck.includes("line 7: %LINK-3-UPDOWN: Gi1/0/1 flap"), ck.slice(0, 600));
+}
 // The page names the file; where it goes is Rust's answer to the
 // picker, and the write spends the token the picker returned.
 const picked = (await calls("pick_export_target")).at(-1)?.args ?? {};

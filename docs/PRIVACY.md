@@ -77,8 +77,10 @@ Corelens talks to the network only to do something you set up:
   REST API) go to the addresses you enter or that discovery finds inside the
   limits you set. Logins you give are sent only to the device they are for.
 - **Meraki.** If you enter a Meraki Dashboard API key, the application reads
-  your organisation from Meraki's Dashboard API with it. Nothing is written
-  there. What comes back stays on your computer.
+  your organisation from Meraki's Dashboard API with it. It writes there
+  only when you approve a proposed change in the window, typing its name,
+  and runs a live tool (a ping, a cable test) only after you approve that
+  one run. What comes back stays on your computer.
 - **Update check.** The copy you download can ask Ritaj LLC's update
   address, `updates.ritajit.com`, whether there is a newer release, when you
   press *Check for updates*, or at start if you turn that on (it is off

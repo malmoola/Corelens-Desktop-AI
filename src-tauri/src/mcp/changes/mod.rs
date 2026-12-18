@@ -76,6 +76,7 @@ pub mod save;
 pub mod secret_lines;
 #[cfg(test)]
 mod sim_tests;
+pub mod ssh_server;
 pub mod store;
 pub mod verify;
 pub mod wire;
@@ -922,6 +923,33 @@ mod tests {
         assert!(normalise(Platform::CiscoIos, &["do show run".into()]).is_err());
         assert!(normalise(Platform::CiscoIos, &["do\tshow run".into()]).is_err());
         assert!(normalise(Platform::CiscoIos, &["  do   reload".into()]).is_err());
+    }
+
+    /// Removing a key asks the device to confirm before it goes, a question
+    /// Corelens never answers: such a line is refused at proposal, before
+    /// anything is dialled, rather than left waiting on the device.
+    #[test]
+    fn a_line_that_removes_a_key_is_refused_at_proposal() {
+        for platform in [Platform::CiscoIos, Platform::CiscoAsa, Platform::CiscoNxOs] {
+            for line in [
+                "crypto key zeroize rsa LAB-SSH-KEY",
+                "crypto key zeroize",
+                "crypto key zer rsa LAB-SSH-KEY",
+                "cry key zeroi",
+                "crypto  KEY  zer",
+            ] {
+                let e = normalise(platform, &[line.to_string()]).unwrap_err();
+                assert!(
+                    e.contains("asks") && e.contains("by hand"),
+                    "{platform:?} {line}: {e}"
+                );
+            }
+        }
+        assert!(normalise(
+            Platform::CiscoIos,
+            &["crypto key generate rsa general-keys label LAB-SSH-KEY modulus 2048".into()]
+        )
+        .is_ok());
     }
 
     /// IOS XR takes a command by any prefix only it begins with, so an

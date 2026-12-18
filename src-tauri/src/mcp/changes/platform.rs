@@ -762,7 +762,9 @@ pub fn joined_blocks(parts: &[String]) -> String {
 /// and the `error:` / `commit failed` of the commit-based platforms.
 pub fn refused(output: &str) -> Option<String> {
     // What a device says beside a line it has taken is left out before the
-    // refusals are looked for: both begin with `%`.
+    // refusals are looked for: both begin with `%`. Only the wordings
+    // [`notice`] knows are left out; an `[OK]` at the end of a reply (a key
+    // made, a configuration built) does not make any other `%` line one.
     let heard: Vec<&str> = output.lines().filter(|l| !notice(l)).collect();
     if let Some(r) = corelens_discover::cli::command_was_rejected(&heard.join("\n")) {
         return Some(r);
@@ -1019,6 +1021,16 @@ pub const WAITING_ELSEWHERE: &str = "a confirm timer started elsewhere";
 /// wordings known to be these: anything else that begins with `%` is still
 /// a refusal, and a line the device took and did nothing with is caught
 /// afterwards by reading the configuration.
+///
+/// The informational wordings of IOS's own are taken from Cisco's
+/// documentation, not from a device: the examples of `crypto key generate
+/// rsa` and `crypto key generate ec keysize` in the IOS Security Command
+/// Reference (`% The key modulus size is 2048 bits`, `% Generating 2048 bit
+/// RSA keys, keys will be non-exportable...[OK]`, and the EC form), and the
+/// VLAN configuration examples of the Catalyst configuration guides
+/// (`% Applying VLAN changes may take few minutes.  Please wait...`), and
+/// the first line of `show crypto key mypubkey rsa` in the same reference
+/// (`% Key pair was generated at: …`).
 fn notice(line: &str) -> bool {
     let t = line.trim();
     if !t.starts_with('%') {
@@ -1041,6 +1053,24 @@ fn notice(line: &str) -> bool {
         || l.contains("creating vlan")
         || l.starts_with("%portfast has been configured")
         || l.starts_with("% not all config may be removed")
+        || l.starts_with("% the key modulus size is ")
+        || generating_keys(&l)
+        || l.starts_with("% applying vlan changes may take few minutes")
+        || l.starts_with("% key pair was generated at:")
+}
+
+/// `% Generating 2048 bit RSA keys, keys will be non-exportable...`, and
+/// the same for EC keys, with or without `[OK]` after it.
+fn generating_keys(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("% generating ") else {
+        return false;
+    };
+    let mut w = rest.split_whitespace();
+    w.next()
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && w.next() == Some("bit")
+        && matches!(w.next(), Some("rsa" | "ec"))
+        && w.next().is_some_and(|k| k.starts_with("keys"))
 }
 
 /// What the device holds so a change can be taken back.
@@ -1212,6 +1242,138 @@ impl<'a, 's> Cli<'a, 's> {
     pub fn take(&mut self) -> Vec<Exchange> {
         std::mem::take(&mut self.transcript)
     }
+}
+
+/// The names `crypto key generate rsa` lines make keys under: the one
+/// after `label`, or, where none is named, the device's own name and domain,
+/// which IOS names such a key after: as the change's lines before it set
+/// them (`hostname`, `ip domain name`), or else as `running` has them. With
+/// no domain name IOS refuses to make one without a label, so none is
+/// listed for it. A line is read as IOS reads it shortened
+/// ([`super::diff::crypto_spelled`]).
+pub fn generated_key_labels(commands: &[String], running: &str) -> Vec<String> {
+    let top = || running.lines().filter(|l| !l.starts_with([' ', '\t']));
+    let mut host = top().find_map(sets_hostname).flatten();
+    let mut domain = top().find_map(sets_domain).flatten();
+    let mut out: Vec<String> = Vec::new();
+    for line in commands {
+        if let Some(h) = sets_hostname(line) {
+            host = h;
+            continue;
+        }
+        if let Some(d) = sets_domain(line) {
+            domain = d;
+            continue;
+        }
+        let w = super::diff::crypto_spelled(line);
+        if !(w.len() >= 4 && w[..4] == ["crypto", "key", "generate", "rsa"]) {
+            continue;
+        }
+        let named = w
+            .iter()
+            .position(|x| x == "label")
+            .and_then(|i| w.get(i + 1))
+            .cloned();
+        let label = named.or_else(|| Some(format!("{}.{}", host.as_ref()?, domain.as_ref()?)));
+        if let Some(l) = label {
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
+/// What a line does to the device's name: `Some(Some(name))` where it
+/// sets one (`hostname SW1`, shortened as IOS takes it), `Some(None)` where
+/// it takes it away, `None` where it is another line.
+fn sets_hostname(line: &str) -> Option<Option<String>> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let (no, w) = match w.split_first() {
+        Some((n, rest)) if n.eq_ignore_ascii_case("no") => (true, rest),
+        _ => (false, w.as_slice()),
+    };
+    let first = w.first()?.to_ascii_lowercase();
+    if !(first.len() >= 4 && "hostname".starts_with(first.as_str())) {
+        return None;
+    }
+    if no {
+        return Some(None);
+    }
+    Some(w.get(1).map(|v| v.to_string()))
+}
+
+/// What a line does to the device's domain name: `ip domain name <name>`
+/// or `ip domain-name <name>`, shortened as IOS takes them, and their `no`.
+fn sets_domain(line: &str) -> Option<Option<String>> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let (no, w) = match w.split_first() {
+        Some((n, rest)) if n.eq_ignore_ascii_case("no") => (true, rest),
+        _ => (false, w.as_slice()),
+    };
+    let lower: Vec<String> = w.iter().map(|x| x.to_ascii_lowercase()).collect();
+    if lower.first().map(String::as_str) != Some("ip") {
+        return None;
+    }
+    let second = lower.get(1)?;
+    let at = if second.len() >= 8 && "domain-name".starts_with(second.as_str()) {
+        2
+    } else if second.len() >= 3
+        && "domain".starts_with(second.as_str())
+        && lower
+            .get(2)
+            .is_some_and(|n| n.len() >= 2 && "name".starts_with(n.as_str()))
+    {
+        3
+    } else {
+        return None;
+    };
+    if no {
+        return Some(None);
+    }
+    Some(w.get(at).map(|v| v.to_string()))
+}
+
+/// What `show crypto key mypubkey rsa <label>` says of a key named `label`:
+/// listed (`Key name: <label>`), not listed (IOS prints nothing for a name
+/// it has no key under), or `None` where the reply is a refusal and says
+/// neither. From the command's example in Cisco's IOS Security Command
+/// Reference; not checked against a device.
+pub fn key_listed(output: &str, label: &str) -> Option<bool> {
+    if refused(output).is_some() {
+        return None;
+    }
+    Some(output.lines().any(|l| {
+        l.trim()
+            .strip_prefix("Key name:")
+            .is_some_and(|n| n.trim() == label)
+    }))
+}
+
+/// Whether a change's lines would make a key under a name the device holds
+/// a key under already, read on the device: IOS then asks whether to
+/// replace that key, and a push never answers a question it was not
+/// written for, so the change is stopped before anything is typed. Only
+/// reads are sent.
+pub async fn keys_already_there(
+    cli: &mut Cli<'_, '_>,
+    platform: Platform,
+    commands: &[String],
+    running: &str,
+) -> Result<(), String> {
+    if platform != Platform::CiscoIos {
+        return Ok(());
+    }
+    for label in generated_key_labels(commands, running) {
+        let read = format!("show crypto key mypubkey rsa {label}");
+        let out = cli.run(&read).await?;
+        match key_listed(&out, &label) {
+            Some(false) => {}
+            Some(true) => return Err(format!("a key named {label} is already on the device (`{read}` lists it), and making one under the same name makes IOS ask whether to replace it, a question Corelens never answers. Name the new key differently, or replace that key by hand")),
+            None => return Err(format!("whether a key named {label} is already on the device could not be read (`{read}` was refused), and making one under a name already used makes IOS ask whether to replace it, a question Corelens never answers")),
+        }
+    }
+    Ok(())
 }
 
 /// Whether an IOS configuration has `archive` with a `path`, which the
@@ -2824,5 +2986,117 @@ mod tests {
             "a wording nobody listed is still a refusal"
         );
         assert!(refused("Command rejected: Gi1/0/5 is a dynamic port.\n").is_some());
+    }
+
+    // `crypto key generate rsa` prints what it is doing with the sign of a
+    // refusal, and ends with `[OK]` once the key is made: read as refused,
+    // the push stopped there with the key made and kept on the device, and
+    // the record said nothing was left changed.
+    #[test]
+    fn what_ios_prints_while_it_makes_a_key_is_not_a_refusal() {
+        let made = "The name for the keys will be: LAB-SSH-KEY\n\n% The key modulus size is 2048 bits\n% Generating 2048 bit RSA keys, keys will be non-exportable...\n[OK] (elapsed time was 22 seconds)\n";
+        assert!(refused(made).is_none(), "{:?}", refused(made));
+        // The same lines on a release that prints them run together.
+        assert!(refused("% The key modulus size is 4096 bits\n% Generating 4096 bit RSA keys, keys will be exportable...[OK] (elapsed time was 81 seconds)\n").is_none());
+        // Each wording alone, without the `[OK]` after it.
+        assert!(refused("% The key modulus size is 2048 bits\n").is_none());
+        assert!(
+            refused("% Generating 2048 bit RSA keys, keys will be non-exportable...\n").is_none()
+        );
+        assert!(
+            refused("% Generating 384 bit EC keys, keys will be non-exportable...\n").is_none()
+        );
+        assert!(
+            refused("% Applying VLAN changes may take few minutes.  Please wait...\n").is_none()
+        );
+        // An `[OK]` at the end does not make a line the device refused on
+        // the way a line taken: only the wordings above are notices.
+        assert!(refused("% Some step the device names\n[OK]\n").is_some());
+        assert!(refused("% The key modulus size is 2048 bits\n% Generating 2048 bit RSA keys, keys will be non-exportable...\n% Unable to save the key to private-config\n[OK] (elapsed time was 22 seconds)\n").is_some());
+        assert!(refused(
+            "Building configuration...\n% Invalid input detected at '^' marker.\n[OK]\n"
+        )
+        .is_some());
+        // A refusal is still one, beside them or alone.
+        assert!(refused("% Please define a domain-name first.\n").is_some());
+        assert!(refused(
+            "% The key modulus size is 2048 bits\n% Invalid input detected at '^' marker.\n"
+        )
+        .is_some());
+        assert!(refused("% You already have RSA keys defined named LAB-SSH-KEY.\n").is_some());
+        assert!(refused("% Generating keys failed\n").is_some());
+    }
+
+    // Making a key under a name the device already has a key under asks
+    // whether to replace it, which a push never answers: the names a
+    // change's lines make keys under are read first.
+    #[test]
+    fn the_names_a_change_makes_keys_under_and_whether_the_device_lists_them() {
+        let running = "hostname ACCESS-SW1\nip domain name example.test\n";
+        let lines: Vec<String> = [
+            "crypto key generate rsa general-keys label LAB-SSH-KEY modulus 2048",
+            "crypto key generate rsa modulus 2048",
+            "ip ssh rsa keypair-name LAB-SSH-KEY",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            generated_key_labels(&lines, running),
+            vec![
+                "LAB-SSH-KEY".to_string(),
+                "ACCESS-SW1.example.test".to_string()
+            ]
+        );
+        // Shortened as a device takes it, the line makes the same key.
+        let short: Vec<String> = vec!["cry key gen rsa mod 2048".into()];
+        assert_eq!(
+            generated_key_labels(&short, running),
+            vec!["ACCESS-SW1.example.test".to_string()]
+        );
+        let short: Vec<String> = vec!["crypto key gen rsa gen lab LAB-SSH-KEY mod 2048".into()];
+        assert_eq!(
+            generated_key_labels(&short, running),
+            vec!["LAB-SSH-KEY".to_string()]
+        );
+        // A name or domain the change sets before making the key is the
+        // one the key is named after.
+        let renamed: Vec<String> = [
+            "hostname ACCESS-SW9",
+            "ip domain name lab.test",
+            "crypto key generate rsa modulus 2048",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            generated_key_labels(&renamed, "hostname ACCESS-SW1\n"),
+            vec!["ACCESS-SW9.lab.test".to_string()]
+        );
+        let renamed: Vec<String> = [
+            "hostn ACCESS-SW9",
+            "ip domain-name lab.test",
+            "crypto key generate rsa modulus 2048",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            generated_key_labels(&renamed, running),
+            vec!["ACCESS-SW9.lab.test".to_string()]
+        );
+        // With no domain name IOS makes no key without a label, and says so.
+        assert_eq!(
+            generated_key_labels(&lines[1..2], "hostname ACCESS-SW1\n"),
+            Vec::<String>::new()
+        );
+        let listed = "% Key pair was generated at: 10:15:30 UTC Mar 1 2026\nKey name: LAB-SSH-KEY\nKey type: RSA KEYS\n Storage Device: private-config\n Usage: General Purpose Key\n Key is not exportable.\n Key Data:\n  30820122 300D0609 2A864886 F70D0101 01050003 82010F00\n";
+        assert_eq!(key_listed(listed, "LAB-SSH-KEY"), Some(true));
+        assert_eq!(key_listed(listed, "LAB-SSH"), Some(false));
+        assert_eq!(key_listed("", "LAB-SSH-KEY"), Some(false));
+        assert_eq!(
+            key_listed("% Invalid input detected at '^' marker.\n", "LAB-SSH-KEY"),
+            None
+        );
     }
 }

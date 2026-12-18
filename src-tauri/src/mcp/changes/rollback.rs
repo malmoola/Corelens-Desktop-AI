@@ -900,7 +900,14 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         .position(|t| t.seq == seq)
         .ok_or("That change has no such device.")?;
     let t = &parent.targets[i];
-    let lines: Vec<String> = match (t.platform, &t.checkpoint) {
+    // Held with no timer of the device's own: the change stays on it
+    // whatever is decided, and keeping it sends nothing; it records that
+    // the engineer accepts it as it is.
+    let no_timer = super::run::held_for_comparison(t);
+    let lines: Vec<String> = if no_timer {
+        Vec::new()
+    } else {
+        match (t.platform, &t.checkpoint) {
         (
             Platform::CiscoIos,
             Some(Checkpoint::Flash {
@@ -921,13 +928,19 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
             }),
         ) => vec![platform::eos::confirm_command(session)],
         (Platform::CiscoIosXr, _) => return Err(XR_UNCONFIRMED.into()),
-        _ => return Err("Only a change waiting on its device's confirm timer can be kept.".into()),
+        _ => return Err("Only a change waiting on its device's confirm timer, or one held on a device with no timer, can be kept.".into()),
+        }
     };
-    let Some(at) = t
-        .confirm_by_ms
-        .filter(|_| t.status == TargetStatus::DeviceRollingBack)
-    else {
-        return Err("That device is not waiting on its confirm timer.".into());
+    let at = if no_timer {
+        None
+    } else {
+        let Some(at) = t
+            .confirm_by_ms
+            .filter(|_| t.status == TargetStatus::DeviceRollingBack)
+        else {
+            return Err("That device is not waiting on its confirm timer.".into());
+        };
+        Some(at)
     };
     if let Some(open) = open_for(state, &parent.id, seq)
         .into_iter()
@@ -936,7 +949,10 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         return Ok(open);
     }
     let now = now_ms();
-    let deadline = (now + timeout_ms(state)).min(at - DECISION_MARGIN_MS);
+    let deadline = match at {
+        Some(at) => (now + timeout_ms(state)).min(at - DECISION_MARGIN_MS),
+        None => now + timeout_ms(state),
+    };
     if deadline < now + LEAST_TO_DECIDE_MS {
         return Err(format!(
             "{}'s own timer runs out too soon to decide on keeping the change.",
@@ -954,10 +970,18 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         touches_secret: false,
         verify_commands: Vec::new(),
         verify_ratings: Vec::new(),
-        assessment: Assessment { class: risk::Class::High, hard_blocks: Vec::new(), summary: keep_summary(t) },
+        assessment: Assessment {
+            class: risk::Class::High,
+            hard_blocks: Vec::new(),
+            summary: keep_summary(t, no_timer),
+        },
         predicted: t.actual.clone(),
         predicted_is_model: false,
-        rollback_plan: "The timer's status is read first, and the change is confirmed only while the timer still waits; once kept, taking it out is a rollback of its own.".into(),
+        rollback_plan: if no_timer {
+            "Nothing is sent to the device: the change is on it already, and keeping it records that you accept it as it is. Once kept, taking it out is a rollback of its own.".into()
+        } else {
+            "The timer's status is read first, and the change is confirmed only while the timer still waits; once kept, taking it out is a rollback of its own.".into()
+        },
         status: TargetStatus::Pending,
         message: String::new(),
         checkpoint: t.checkpoint.clone(),
@@ -992,11 +1016,19 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         kind: Kind::Keep,
         source: "corelens".into(),
         proposer: format!("Corelens, after change {}", parent.id),
-        reason: format!(
-            "Device {} of change {} failed its checks and waits on its confirm timer.",
-            seq + 1,
-            parent.id
-        ),
+        reason: if no_timer {
+            format!(
+                "Device {} of change {} is held: its checks did not let Corelens confirm it, and it is still on the device.",
+                seq + 1,
+                parent.id
+            )
+        } else {
+            format!(
+                "Device {} of change {} failed its checks and waits on its confirm timer.",
+                seq + 1,
+                parent.id
+            )
+        },
         created_ms: now,
         deadline_ms: deadline,
         status: ChangeStatus::Pending,
@@ -1016,8 +1048,12 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
 
 /// What a keep says it keeps: the change whose checks failed, and each
 /// regression and each check not compared that keeping it accepts.
-fn keep_summary(t: &Target) -> String {
-    let mut said = String::from("Keeps on the device a change whose checks failed: its confirm timer is confirmed, so the device no longer puts the configuration from before the change back by itself.");
+fn keep_summary(t: &Target, no_timer: bool) -> String {
+    let mut said = if no_timer {
+        String::from("Keeps on the device a change its checks did not let Corelens confirm: nothing is sent, and the record says you accepted it as it is.")
+    } else {
+        String::from("Keeps on the device a change whose checks failed: its confirm timer is confirmed, so the device no longer puts the configuration from before the change back by itself.")
+    };
     let kept = t
         .checks
         .as_ref()
@@ -1087,7 +1123,9 @@ pub(crate) fn raise_after_push(host: &Host<'_>, change: &mut Change, i: usize) {
         Ok(p) => said.push(format!("Rollback proposed: change {}.", p.id)),
         Err(e) => said.push(format!("No rollback could be proposed: {e}")),
     }
-    if change.targets[i].status == TargetStatus::DeviceRollingBack {
+    if change.targets[i].status == TargetStatus::DeviceRollingBack
+        || super::run::held_for_comparison(&change.targets[i])
+    {
         match raise_keep(host, &change.id, seq) {
             Ok(p) => said.push(format!("Keep proposed: change {}.", p.id)),
             Err(e) => said.push(format!("No keep could be proposed: {e}")),
@@ -1464,6 +1502,9 @@ async fn roll_back(
                 Some(true) => {
                     c.targets[0].status = TargetStatus::RolledBack;
                     c.targets[0].message = format!("Rolled back by {}: the running configuration is as it was before the change.", m.words());
+                    if let Some(said) = super::run::kept_outside_said(&pt.commands, secrets) {
+                        c.targets[0].message = format!("{} {said}", c.targets[0].message);
+                    }
                     Next::Done
                 }
                 // Only the record's copy is left, with its secrets taken out,
@@ -2125,6 +2166,28 @@ async fn keep(
     pi: usize,
     secrets: &redact::Secrets,
 ) -> Next {
+    // Held on a device with no timer: nothing is sent, the decision is
+    // recorded and the change is kept as it is.
+    if super::run::held_for_comparison(&parent.targets[pi]) && c.targets[0].commands.is_empty() {
+        let t = &c.targets[0];
+        let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "parent": c.parent, "sent": false, "osAccount": ledger::os_account() });
+        if let Err(e) = note(
+            host,
+            c,
+            "change.keep_started",
+            ledger::ENGINEER,
+            started,
+            secrets,
+        ) {
+            return stop(c, TargetStatus::KeepFailed, format!("Nothing was kept: {e}, and a decision is not carried out before it is recorded."));
+        }
+        c.targets[0].status = TargetStatus::Kept;
+        c.targets[0].message = "Kept: nothing was sent, and the change stays on the device as it is, on your approval, although its checks did not let Corelens confirm it. Not saved: saving is a separate approval.".into();
+        let pt = &mut parent.targets[pi];
+        pt.status = TargetStatus::Kept;
+        pt.message = format!("Kept by change {}, on the engineer's approval, although its checks did not let Corelens confirm it.", c.id);
+        return Next::Done;
+    }
     if parent.targets[pi].status != TargetStatus::DeviceRollingBack
         || parent.targets[pi].confirm_by_ms.is_none()
     {

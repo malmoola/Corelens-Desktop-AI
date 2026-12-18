@@ -238,6 +238,9 @@ export interface SshTab {
   /** A telnet session rather than SSH: reopened over telnet, with the
    *  same saved login or, where it had none, none. */
   telnet?: boolean;
+  /** A port typed in the Connect form, where it was not the protocol's
+   *  own, so reopening goes to the same one. */
+  port?: number;
   /** The device's name as its transcript is filed, where the tab's label
    *  says more than the name (a telnet tab). */
   device?: string;
@@ -670,6 +673,17 @@ interface Store {
   /** A question for Where is, asked from the inspector. */
   whereIsRequest: string | null;
   requestWhereIs: (query: string | null) => void;
+  /** An address handed to the terminal's Connect form, for a device that
+   *  is not drawn: the form is filled in and the login is chosen there. */
+  terminalConnectRequest: { address: string; label?: string } | null;
+  requestTerminalConnect: (req: { address: string; label?: string } | null) => void;
+  /** Something asked the canvas to bring one drawn device (and the link
+   *  on one of its ports) into view; `n` makes two requests in a row both
+   *  take effect. */
+  revealRequest: { n: number; nodeId: string; edgeId: string | null } | null;
+  /** Goes to the device's page, selects it (and the link, when one is
+   *  named) and asks the canvas to zoom to it. Changes nothing drawn. */
+  revealOnCanvas: (pageId: string, nodeId: string, edgeId: string | null) => void;
   /** The top bar's Search asks the canvas to open the command
    *  palette, which owns it. */
   commandPaletteRequest: boolean;
@@ -1479,6 +1493,8 @@ const LEFT_WITH_THE_PROJECT = () => ({
   backupHandover: null,
   pathQuestion: { to: '', app: '', protocol: 'tcp' as const, port: '', vrf: '' },
   whereIsRequest: null,
+  terminalConnectRequest: null,
+  revealRequest: null,
   statusMessage: null,
   elkBusy: false,
   panelRequest: null,
@@ -2176,6 +2192,8 @@ export const useStore = create<Store>((set, get) => ({
   discoverAdvanced: false,
   pathQuestion: { to: '', app: '', protocol: 'tcp', port: '', vrf: '' },
   whereIsRequest: null,
+  terminalConnectRequest: null,
+  revealRequest: null,
   commandPaletteRequest: false,
   // Which panels are open is a view preference for this machine, not part of
   // the project, so it lives in localStorage rather than the document (which
@@ -2904,6 +2922,15 @@ export const useStore = create<Store>((set, get) => ({
   requestWhereIs(query) {
     set({ whereIsRequest: query });
     if (query !== null) get().requestPanelTab('whereis');
+  },
+  requestTerminalConnect(req) {
+    set({ terminalConnectRequest: req });
+    if (req !== null) get().requestPanelTab('ssh');
+  },
+  revealOnCanvas(pageId, nodeId, edgeId) {
+    if (get().doc.activePageId !== pageId) get().setActivePage(pageId);
+    get().selectOnly(nodeId, edgeId);
+    set((s) => ({ revealRequest: { n: (s.revealRequest?.n ?? 0) + 1, nodeId, edgeId } }));
   },
   setDockMax(on) {
     set({ dockMax: on });
@@ -5798,13 +5825,17 @@ export const useStore = create<Store>((set, get) => ({
 
   async startupUpdateCheck() {
     if (!isDesktop) return;
+    // The administrator's policy is read at start in every edition: what it
+    // turns off (telnet on the canvas, the update check) holds before
+    // Settings has ever been opened.
+    const policy = await usePolicy.getState().load();
     // The App Store updates its own copy; a tick stored by an earlier
     // install of the direct download is not a reason to ask the update address.
     const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
     set({ edition });
     if (edition === 'store') return;
     // An administrator's policy that turns the check off holds at start too.
-    if ((await usePolicy.getState().load())?.updateCheckOff) return;
+    if (policy?.updateCheckOff) return;
     const stored = await ipc.getSettings();
     if (stored.updateCheckOnStart !== '1') return;
     set((s) => ({ settings: { ...s.settings, updateCheckOnStart: true } }));

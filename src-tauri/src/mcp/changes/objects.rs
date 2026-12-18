@@ -198,6 +198,23 @@ fn cisco(device: &str, running: &str, commands: &[String], each_line: bool) -> V
             m.top_line(&e);
         }
     }
+    // A line that acts outside the running configuration is in no diff of
+    // it, and is said all the same: a key pair made, removed or loaded is
+    // the device's management plane; anything else of the kind is unknown.
+    for line in commands
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| diff::outside_running(c))
+    {
+        if diff::crypto_spelled(line)
+            .get(1)
+            .is_some_and(|w| w == "key")
+        {
+            m.push(None, line, Object::ManagementPlane, Change::Changed, None);
+        } else {
+            m.unknown(None, line);
+        }
+    }
     m.out
 }
 
@@ -647,6 +664,8 @@ impl Mapper<'_> {
                     None => self.unknown(None, line),
                 }
             }
+            // The device's SSH server: each setting of it its own line.
+            ["ip", "ssh", ..] => self.push(None, line, Object::ManagementPlane, change, None),
             ["access-list", _, ..] => self.push(
                 None,
                 line,
@@ -1202,6 +1221,55 @@ end
                 }
             )),
             "{got:?}"
+        );
+    }
+
+    // An SSH hardening touches the device's own management plane: each of
+    // its lines is said to, the key made included, and no line the change
+    // does not hold is named, as `ip ssh time-out 60` once was when the
+    // prediction took the `ip ssh` lines for one setting.
+    #[test]
+    fn ssh_lines_and_a_key_made_touch_the_management_plane_and_nothing_else_is_named() {
+        let running = format!("{RUNNING}ip ssh time-out 60\nip ssh version 2\n");
+        let change = lines(&[
+            "crypto key generate rsa general-keys label LAB-SSH-KEY modulus 2048",
+            "ip ssh rsa keypair-name LAB-SSH-KEY",
+            "ip ssh version 2",
+            "ip ssh dh min size 2048",
+            "ip ssh server algorithm encryption aes256-ctr aes192-ctr aes128-ctr",
+            "ip ssh server algorithm mac hmac-sha1",
+        ]);
+        let got = map(Platform::CiscoIos, "SW-TEST", &running, &change);
+        assert!(
+            got.iter().all(|m| matches!(
+                m,
+                Mapped::Touched {
+                    touched: Touched {
+                        object: Object::ManagementPlane,
+                        ..
+                    },
+                    ..
+                }
+            )),
+            "{got:?}"
+        );
+        let named: Vec<&str> = got
+            .iter()
+            .map(|m| match m {
+                Mapped::Touched { line, .. } | Mapped::Unknown { line, .. } => line.as_str(),
+            })
+            .collect();
+        assert!(named.contains(&change[0].as_str()), "{named:?}");
+        assert!(
+            named.iter().all(|l| change.iter().any(|c| c == l)),
+            "{named:?}"
+        );
+        assert_eq!(
+            touched(&got)
+                .into_iter()
+                .map(|t| t.object)
+                .collect::<Vec<_>>(),
+            vec![Object::ManagementPlane]
         );
     }
 

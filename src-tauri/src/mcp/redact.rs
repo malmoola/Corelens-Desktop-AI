@@ -517,6 +517,29 @@ pub(crate) fn as_read(line: &str) -> String {
         .collect()
 }
 
+/// One of the three lines IOS's `show ip ssh` begins with `Authentication`,
+/// whole and exactly as Cisco's documentation prints them: the methods it
+/// takes (`Authentication methods:publickey,keyboard-interactive,password`),
+/// the public key algorithms (`Authentication Publickey
+/// Algorithms:x509v3-ssh-rsa,ssh-rsa`), and the timeout and retries
+/// (`Authentication timeout: 60 secs; Authentication retries: 3`). Read as
+/// typed, the first word is `authentication-key` shortened; these hold no
+/// value but those names and numbers. A line that only begins like one is
+/// not one of them.
+fn ssh_status_line(line: &str) -> bool {
+    static RE: OnceLock<Vec<Regex>> = OnceLock::new();
+    let rules = RE.get_or_init(|| {
+        let r = |p: &str| Regex::new(p).expect("a fixed regex");
+        vec![
+            r(r"^Authentication methods:(?:publickey|keyboard-interactive|password)(?:,(?:publickey|keyboard-interactive|password))*\s*$"),
+            r(r"^Authentication Publickey Algorithms:(?:x509v3-|ssh-|rsa-sha2-|ecdsa-sha2-)[a-z0-9.@-]+(?:,(?:x509v3-|ssh-|rsa-sha2-|ecdsa-sha2-)[a-z0-9.@-]+)*\s*$"),
+            r(r"^Authentication timeout: \d+ secs; Authentication retries: \d+\s*$"),
+        ]
+    });
+    let line = line.trim_end_matches('\r');
+    rules.iter().any(|r| r.is_match(line))
+}
+
 /// `text` with the secrets of lines typed with shortened keywords taken
 /// out, each value as it was written. A line only in another case, or
 /// already marked, is the scrub's.
@@ -529,7 +552,7 @@ fn abbreviated(text: &str, mark: &dyn Fn(&str, &str) -> String) -> String {
     };
     text.split('\n')
         .map(|line| {
-            if line.contains(MARK) {
+            if line.contains(MARK) || ssh_status_line(line) {
                 return line.to_string();
             }
             let read = as_read(line);
@@ -769,6 +792,63 @@ fn remarked(text: &str, original: &str, marks: &[(usize, usize, char)]) -> Strin
 
 /// The text with every secret removed, or [`Withheld`].
 pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
+    let out = cleaned(text, secrets);
+    if still_holds(&out, secrets) {
+        return Err(Withheld);
+    }
+    Ok(out)
+}
+
+/// The lines of `text` with every secret removed, found as [`gate`] finds
+/// them, with the whole text in view: a community that only the block
+/// around it names is found as well. Where [`gate`] would withhold the
+/// whole text, only the lines that still look as if they hold a secret
+/// are held back here, each becoming the mark alone.
+pub fn gate_keeping_lines(text: &str, secrets: &Secrets) -> Vec<String> {
+    cleaned(text, secrets)
+        .lines()
+        .map(|l| {
+            if still_holds(l, secrets) {
+                MARK.to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Whether text already cleaned still holds one of the vault's secrets or
+/// looks as if it holds a secret.
+fn still_holds(out: &str, secrets: &Secrets) -> bool {
+    let survivor = secrets
+        .values
+        .iter()
+        .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
+    let plain = unmarked(out).0;
+    survivor || !corelens_collect::scrub::looks_clean(&plain) || secret_data_unmasked(&plain)
+}
+
+/// Whether a line Junos writes `## SECRET-DATA` on holds anything but a
+/// mark before it: the value it says is secret, still there, cut from the
+/// keyword that tells what it is.
+fn secret_data_unmasked(text: &str) -> bool {
+    text.lines().any(|l| {
+        let Some((before, _)) = l.split_once("## SECRET-DATA") else {
+            return false;
+        };
+        let last = before
+            .trim_end()
+            .trim_end_matches(';')
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_matches('"');
+        !MARKS.iter().any(|m| last.starts_with(m))
+    })
+}
+
+/// Every layer of [`gate`] but its check.
+fn cleaned(text: &str, secrets: &Secrets) -> String {
     let mark = |before: &str, value: &str| secrets.mark(before, value);
     let (plain, marks) = unmarked(text);
     let scrubbed =
@@ -790,14 +870,7 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
     if secrets.personal {
         out = personal(&out);
     }
-    let survivor = secrets
-        .values
-        .iter()
-        .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
-    if survivor || !corelens_collect::scrub::looks_clean(&unmarked(&out).0) {
-        return Err(Withheld);
-    }
-    Ok(out)
+    out
 }
 
 /// One part of a large result, made safe on its own.
@@ -965,6 +1038,27 @@ mod canary;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Junos writes `## SECRET-DATA` after every value it keeps secret. A
+    // line cut short before the value's keyword (by `| trim` on the
+    // device, or by a reply split across reads) still carries the comment
+    // while the value before it is no longer known for what it is.
+    #[test]
+    fn a_line_junos_calls_secret_is_unclean_until_its_value_is_masked() {
+        let s = Secrets::default().tagged();
+        for cut in [
+            "fixtureABCdef\"; ## SECRET-DATA",
+            "   fixtureABCdef\"; ## SECRET-DATA",
+            "fixture-comm-77 ## SECRET-DATA",
+        ] {
+            assert!(gate(cut, &s).is_err(), "{cut}");
+            assert_eq!(gate_keeping_lines(cut, &s), [MARK], "{cut}");
+        }
+        // The value masked, the comment kept: clean.
+        let whole = "    192.0.2.40 secret \"$9$fixtureABCdefGHIjkl\"; ## SECRET-DATA\n    pre-shared-key ascii-text \"$9$fixtureABCdefGHIjkl\" ## SECRET-DATA\n";
+        let out = gate(whole, &s).expect("masked, not withheld");
+        assert!(!out.contains("fixtureABC") && out.contains(MARK), "{out}");
+    }
 
     /// `diagnose vpn tunnel list`, which the assistant may run on a
     /// FortiGate, prints each established SA's keys after `key=`. What the
@@ -1147,6 +1241,34 @@ mod tests {
             !out.contains("fixture-comm-0007") && out.contains("storage-type"),
             "{out}"
         );
+    }
+
+    // `show ip ssh` prints three lines that begin with `Authentication`,
+    // which a device would also read as `authentication-key` shortened:
+    // each was masked whole, and they hold no secret. A key typed so is
+    // still one.
+    #[test]
+    fn show_ip_ssh_s_authentication_lines_are_not_secrets() {
+        let reply = "SSH Enabled - version 2.0\nAuthentication methods:publickey,keyboard-interactive,password\nAuthentication Publickey Algorithms:x509v3-ssh-rsa,ssh-rsa\nHostkey Algorithms:x509v3-ssh-rsa,ssh-rsa\nAuthentication timeout: 60 secs; Authentication retries: 3\nMinimum expected Diffie Hellman key size : 2048 bits\n";
+        let out = gate(reply, &Secrets::default()).unwrap();
+        for line in [
+            "Authentication methods:publickey,keyboard-interactive,password",
+            "Authentication Publickey Algorithms:x509v3-ssh-rsa,ssh-rsa",
+            "Authentication timeout: 60 secs; Authentication retries: 3",
+        ] {
+            assert!(out.contains(line), "{line} in {out}");
+        }
+        assert_eq!(as_config(reply), reply);
+        // What only looks like them is still taken out.
+        for secret in [
+            "authentication fixture-auth-0011\n",
+            " authentication methods:fixture-auth-0012\n",
+            "authentication timeout: fixture-auth-0013\n",
+            "Authentication Publickey fixture-auth-0014\n",
+        ] {
+            let out = gate(secret, &Secrets::default()).unwrap();
+            assert!(!out.contains("fixture-auth-"), "{secret:?} gave {out:?}");
+        }
     }
 
     // The check read `level` as the secret of `enable secret level 5 5 …`

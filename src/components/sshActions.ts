@@ -9,6 +9,7 @@ import { choosePort, shortPort } from '../lib/consolePort';
 import { planSsh, sshAddress, sshLabel } from '../lib/sshLaunch';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
+import { usePolicy } from '../state/policy';
 import type { DeviceNodeData } from '../types/domain';
 
 /**
@@ -71,6 +72,10 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
  */
 export async function openTelnet(nodeId: string, data: DeviceNodeData) {
   const store = useStore.getState();
+  if (usePolicy.getState().policy?.telnetOff) {
+    store.setStatusMessage(t('telnet.policyOff'));
+    return;
+  }
   const plan = planSsh(data, store.doc.credentialDefaults?.ssh);
   if (!plan.ok && plan.reason === 'noAddress') {
     store.setStatusMessage(t('ssh.noAddress'));
@@ -102,6 +107,52 @@ export async function openTelnet(nodeId: string, data: DeviceNodeData) {
     }
   } catch (e: unknown) {
     useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
+ * Opens a session to an address typed in the terminal's Connect form: a
+ * device that is not on the diagram. The host has been read by
+ * `parseTerminalTarget` already; the login is a saved one, named by its
+ * vault id, never typed here. The host key is checked against the
+ * project's store and kept there, as for a drawn device, and nothing is
+ * written into the document: the tab is the only trace of it.
+ *
+ * Resolves with the message to show when it did not open, else null.
+ */
+export async function openSshToAddress(o: { host: string; port?: number; credentialId?: string; telnet: boolean }): Promise<string | null> {
+  const store = useStore.getState();
+  if (!o.telnet && !o.credentialId) return t('ssh.connect.needLogin');
+  const name = o.port ? `${o.host}:${o.port}` : o.host;
+  store.setStatusMessage(t(o.telnet ? 'telnet.opening' : 'ssh.opening', { name }));
+  try {
+    const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
+    const project = store.meta?.id;
+    const id = o.telnet
+      ? await ipc.telnetOpen(o.host, o.credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, undefined, o.port)
+      : await ipc.sshOpen(o.host, o.credentialId!, { cols: 120, rows: 30 }, o.port, keepaliveSeconds, undefined, keepAwake);
+    if (useStore.getState().meta?.id !== project) {
+      await ipc.sshClose(id).catch(() => undefined);
+      return null;
+    }
+    useStore.getState().openSshTab({
+      id, address: o.host, label: o.telnet ? t('telnet.tab', { name }) : name, device: name, status: 'open',
+      ...(o.credentialId ? { credentialId: o.credentialId } : {}),
+      ...(o.telnet ? { telnet: true } : {}),
+      ...(o.port ? { port: o.port } : {}),
+    });
+    useStore.getState().setStatusMessage(o.telnet ? t(o.credentialId ? 'telnet.opened' : 'telnet.openedNoLogin', { name }) : null);
+    const folder = useStore.getState().settings.backupFolder;
+    if (logByDefault && folder) {
+      await ipc
+        .sshLogStart(id, { folder, device: o.host, address: o.host, site: '' })
+        .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
+    }
+    return null;
+  } catch (e: unknown) {
+    const why = e instanceof Error ? e.message : String(e);
+    useStore.getState().setStatusMessage(why);
+    return why;
   }
 }
 

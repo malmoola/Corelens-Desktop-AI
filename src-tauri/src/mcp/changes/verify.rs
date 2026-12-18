@@ -16,7 +16,11 @@
 //! - anything else, the platform's own list of read verbs
 //!   ([`show::platform_allows`]), which the shared read verbs are wider
 //!   than: `diagnose` and `test` are reads on some platforms only, and only
-//!   some of their forms.
+//!   some of their forms;
+//! - its output filters (`| include`, `| section`, `| count` …) are ones
+//!   Corelens can apply itself: the device is sent the read without them,
+//!   and they are applied to the reply once its secrets are masked, so a
+//!   filter written to a guess at a secret cannot confirm it.
 //!
 //! A command that passes is rated: a probe sends packets from the device;
 //! a read is heavy when the discovery catalog's step for that command says
@@ -97,6 +101,9 @@ pub fn vet(
         return vet_probe(platform, probe, trimmed);
     }
     show::platform_allows(family, trimmed).map_err(|why| format!("{why} Not sent."))?;
+    // Its filters are applied by Corelens, not by the device: one that
+    // cannot be is refused now, rather than after the push.
+    crate::mcp::filter::split(trimmed, Some(family)).map_err(|why| format!("{why} Not sent."))?;
     Ok(Rated {
         command: trimmed.to_string(),
         rating: rating_of(platform, &lower),
@@ -416,6 +423,66 @@ mod tests {
         assert!(vet(Family::FortiOs, Platform::FortiOs, "get system status", &[]).is_ok());
     }
 
+    // A verify read's reply is masked as text before anything is kept. A
+    // configuration read in XML or JSON, or cut by `| trim`, came back in
+    // a shape the masking does not know and was kept unmasked; a path or a
+    // `where` naming a secret by value confirmed a guess by whether it
+    // printed anything.
+    #[test]
+    fn a_verify_read_the_masking_cannot_read_or_that_names_a_secret_is_refused() {
+        for (family, platform, command) in [
+            (Family::Junos, Platform::Junos, "show configuration snmp | display xml"),
+            (Family::Junos, Platform::Junos, "show configuration | display json"),
+            (Family::Junos, Platform::Junos, "show configuration snmp | display set | trim 19"),
+            (Family::Junos, Platform::Junos, "show configuration snmp community fixture-comm-77"),
+            (Family::Junos, Platform::Junos, "show conf snmp comm fixture-comm-77"),
+            (Family::Junos, Platform::Junos, "show configuration system login user reader authentication encrypted-password fixture-hash"),
+            (Family::Junos, Platform::Junos, "show configuration security ike policy P1 pre-shared-key ascii-text fixture-psk"),
+            (Family::CiscoNxOs, Platform::CiscoNxOs, "show running-config | json"),
+            (Family::CiscoNxOs, Platform::CiscoNxOs, "show snmp community | json"),
+            (Family::AristaEos, Platform::AristaEos, "show running-config | json"),
+            (Family::AristaEos, Platform::AristaEos, "show snmp community | json"),
+        ] {
+            let said = vet(family, platform, command, &[]).expect_err(command);
+            assert!(said.contains("refused") && said.contains("Not sent"), "{command}: {said}");
+        }
+        // The hierarchies themselves still read.
+        for (family, platform, command) in [
+            (Family::Junos, Platform::Junos, "show configuration snmp"),
+            (
+                Family::Junos,
+                Platform::Junos,
+                "show configuration snmp community",
+            ),
+            (
+                Family::Junos,
+                Platform::Junos,
+                "show configuration system login user reader authentication",
+            ),
+            (
+                Family::Junos,
+                Platform::Junos,
+                "show configuration security ike policy P1 pre-shared-key",
+            ),
+            (
+                Family::Junos,
+                Platform::Junos,
+                "show configuration policy-options community BLUE",
+            ),
+            (
+                Family::Junos,
+                Platform::Junos,
+                "show configuration snmp | display set",
+            ),
+        ] {
+            assert!(
+                vet(family, platform, command, &[]).is_ok(),
+                "{command}: {:?}",
+                vet(family, platform, command, &[])
+            );
+        }
+    }
+
     #[test]
     fn panos_refuses_a_test_command_as_a_check() {
         let said = vet(Family::PanOs, Platform::PanOs, "test security-policy-match from trust to untrust source 192.0.2.1 destination 198.51.100.1 protocol 6 destination-port 443", &[]).unwrap_err();
@@ -475,6 +542,31 @@ mod tests {
             assert!(rated.timeout.is_none(), "{command}");
             assert_ne!(rated.rating, Rating::Probe, "{command}");
         }
+    }
+
+    // Its filters are applied by Corelens to the masked reply; a form the
+    // device would have to apply after a filter cannot be, and is refused
+    // when the change is planned.
+    #[test]
+    fn a_verify_read_whose_filters_corelens_cannot_apply_is_refused() {
+        let said = vet(
+            Family::CiscoNxOs,
+            Platform::CiscoNxOs,
+            "show running-config | include snmp | json",
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            said.contains("Not sent") && said.contains("filters"),
+            "{said}"
+        );
+        assert!(vet(
+            Family::CiscoNxOs,
+            Platform::CiscoNxOs,
+            "show running-config | include snmp",
+            &[],
+        )
+        .is_ok());
     }
 
     #[test]

@@ -213,13 +213,52 @@ pub fn list_runs(root: &Path) -> Vec<RunSummary> {
         .collect()
 }
 
-fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
+/// What the lines of a comparison pass through before they are returned:
+/// a document made of one masks the secrets in it.
+pub type Mask<'a> = &'a dyn Fn(&str) -> String;
+
+/// Each line of the hunks replaced by the same line of its side's text
+/// masked whole, so a rule that knows a secret by the lines around it (a
+/// key block, a community in a FortiOS block) still finds it. A side whose
+/// masked text no longer has its lines where they were is masked a line at
+/// a time instead. The changes themselves were found on the text as filed:
+/// a secret that changed is still a changed line, shown masked on both
+/// sides.
+fn mask_hunks(hunks: &mut [Hunk], before: &str, after: &str, mask: Mask<'_>) {
+    let side = |text: &str| -> Option<Vec<String>> {
+        let masked = mask(text);
+        let lines: Vec<String> = masked.lines().map(str::to_string).collect();
+        (lines.len() == text.lines().count()).then_some(lines)
+    };
+    let (b, a) = (side(before), side(after));
+    let pick = |lines: &Option<Vec<String>>, n: Option<usize>| {
+        n.and_then(|n| lines.as_ref()?.get(n.checked_sub(1)?).cloned())
+    };
+    let one = |line: &str| mask(line).trim_end_matches(['\r', '\n']).to_string();
+    for h in hunks.iter_mut() {
+        for p in &mut h.path {
+            *p = one(p);
+        }
+        for l in &mut h.lines {
+            let whole = match l.kind {
+                LineKind::Added => pick(&a, l.new),
+                LineKind::Same | LineKind::Removed => pick(&b, l.old),
+            };
+            l.value = whole.unwrap_or_else(|| one(&l.value));
+        }
+    }
+}
+
+fn compare_text(name: String, before: &str, after: &str, mask: Option<Mask<'_>>) -> PartComparison {
     // Order is part of a configuration: two rules swapped is a change, and
     // long texts used to be compared as unordered sets, which missed it.
     // What a device writes anew at every read is not a difference: the time
     // a Nexus puts at the top of its configuration listed every Nexus as
     // changed between any two runs.
-    let d = config_diff(before, after, CONTEXT);
+    let mut d = config_diff(before, after, CONTEXT);
+    if let Some(mask) = mask {
+        mask_hunks(&mut d.hunks, before, after, mask);
+    }
     let changes: Vec<DiffLine> = d
         .hunks
         .iter()
@@ -260,7 +299,7 @@ fn only(name: String, status: PartStatus) -> PartComparison {
     }
 }
 
-fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
+fn compare_sections(before: &str, after: &str, mask: Option<Mask<'_>>) -> Vec<PartComparison> {
     let (b, a) = (sections(before), sections(after));
     // A file with no headings was not written by `render`; compare it whole
     // rather than report nothing.
@@ -269,6 +308,7 @@ fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
             BackupKind::ShowCommands.slug().to_string(),
             before,
             after,
+            mask,
         )];
     }
     let mut names: Vec<&str> = b.iter().map(|s| s.command.as_str()).collect();
@@ -285,7 +325,7 @@ fn compare_sections(before: &str, after: &str) -> Vec<PartComparison> {
     names
         .into_iter()
         .map(|name| match (find(&b, name), find(&a, name)) {
-            (Some(x), Some(y)) => compare_text(name.to_string(), &x, &y),
+            (Some(x), Some(y)) => compare_text(name.to_string(), &x, &y, mask),
             (Some(_), None) => only(name.to_string(), PartStatus::OnlyBefore),
             (None, _) => only(name.to_string(), PartStatus::OnlyAfter),
         })
@@ -300,6 +340,18 @@ pub fn compare_runs(
     root: &Path,
     before: &str,
     after: &str,
+) -> Result<Vec<DeviceComparison>, String> {
+    compare_runs_masked(root, before, after, None)
+}
+
+/// [`compare_runs`], every line it returns passed through `mask`: what a
+/// document of the comparison is made from. What differs is still decided
+/// on the captures as they were filed.
+pub fn compare_runs_masked(
+    root: &Path,
+    before: &str,
+    after: &str,
+    mask: Option<Mask<'_>>,
 ) -> Result<Vec<DeviceComparison>, String> {
     valid_stamp(before)?;
     valid_stamp(after)?;
@@ -333,8 +385,10 @@ pub fn compare_runs(
             };
             let (b, a) = (find(before), find(after));
             let parts = match (read(&b)?, read(&a)?) {
-                (Some(x), Some(y)) if kind == BackupKind::ShowCommands => compare_sections(&x, &y),
-                (Some(x), Some(y)) => vec![compare_text(kind.slug().to_string(), &x, &y)],
+                (Some(x), Some(y)) if kind == BackupKind::ShowCommands => {
+                    compare_sections(&x, &y, mask)
+                }
+                (Some(x), Some(y)) => vec![compare_text(kind.slug().to_string(), &x, &y, mask)],
                 (Some(_), None) => vec![only(kind.slug().to_string(), PartStatus::OnlyBefore)],
                 (None, Some(_)) => vec![only(kind.slug().to_string(), PartStatus::OnlyAfter)],
                 (None, None) => continue,
@@ -692,7 +746,7 @@ mod tests {
     fn an_enormous_output_is_compared_without_exhausting_memory() {
         let before: String = (0..3000).map(|i| format!("route {i}\n")).collect();
         let after = before.replace("route 7\n", "") + "route new\n";
-        let part = compare_text("show ip route".into(), &before, &after);
+        let part = compare_text("show ip route".into(), &before, &after, None);
         assert!(!part.approximate);
         assert_eq!((part.added, part.removed), (1, 1));
         assert_eq!(
@@ -709,7 +763,7 @@ mod tests {
     fn two_long_outputs_with_nothing_in_common_are_changed_and_marked() {
         let before = "a\nb\n".repeat(2000);
         let after = "c\nd\nc\n".repeat(1500);
-        let part = compare_text("show log".into(), &before, &after);
+        let part = compare_text("show log".into(), &before, &after, None);
         assert!(part.approximate);
         assert_eq!(part.status, PartStatus::Changed);
         assert_eq!((part.added, part.removed), (4500, 4000));
@@ -724,15 +778,135 @@ mod tests {
         let before: String = (0..2100).map(|i| format!("line {i}\n")).collect();
         let after = before.replace("line 10\nline 11\n", "line 11\nline 10\n");
         assert_ne!(before, after);
-        let part = compare_text("running-config".into(), &before, &after);
+        let part = compare_text("running-config".into(), &before, &after, None);
         assert_eq!(part.status, PartStatus::Changed);
         assert_eq!((part.added, part.removed), (1, 1));
+    }
+
+    /// A mask that knows one secret only by the line before it, as a key
+    /// block's body is known by its first line. Invented for the test.
+    fn mask_after_key(text: &str) -> String {
+        let mut out = Vec::new();
+        let mut hide = false;
+        for line in text.lines() {
+            out.push(if hide {
+                "<removed>".to_string()
+            } else {
+                line.replace("fixture-community-1", "<removed>")
+                    .replace("fixture-community-2", "<removed>")
+            });
+            hide = line.trim() == "key-body-follows";
+        }
+        out.join("\n")
+    }
+
+    /// A document of a comparison is made from masked lines; what changed
+    /// is still decided on the captures as filed, and every line keeps its
+    /// numbers.
+    #[test]
+    fn a_masked_comparison_hides_secrets_and_keeps_its_changes_and_numbers() {
+        let root = temp_root("masked");
+        let config = |community: &str, body: &str| {
+            format!("version 15.2\n!\nhostname SW1\n!\nsnmp-server community {community} RO\n!\nkey-body-follows\n{body}\n!\ninterface Gi0/1\n!\nend")
+        };
+        let (one, two) = (
+            config("fixture-community-1", "AAAAfixturebodyone"),
+            config("fixture-community-2", "AAAAfixturebodytwo"),
+        );
+        write_capture(&root, "SW1", "", B, BackupKind::Running, &one).unwrap();
+        write_capture(&root, "SW1", "", A, BackupKind::Running, &two).unwrap();
+        show(
+            &root,
+            "SW1",
+            B,
+            &[(
+                "show snmp",
+                "community fixture-community-1\nkey-body-follows\nAAAAfixturebodyone",
+            )],
+        );
+        show(
+            &root,
+            "SW1",
+            A,
+            &[(
+                "show snmp",
+                "community fixture-community-2\nkey-body-follows\nAAAAfixturebodytwo",
+            )],
+        );
+
+        let plain = compare_runs(&root, B, A).unwrap();
+        let masked = compare_runs_masked(&root, B, A, Some(&mask_after_key)).unwrap();
+        assert_eq!(plain.len(), masked.len());
+        let numbers = |h: &Hunk| {
+            h.lines
+                .iter()
+                .map(|l| (l.kind, l.old, l.new))
+                .collect::<Vec<_>>()
+        };
+        for (p, m) in plain.iter().zip(&masked) {
+            assert_eq!(p.changed, m.changed);
+            for (pp, mp) in p.parts.iter().zip(&m.parts) {
+                assert_eq!(
+                    (pp.status, pp.added, pp.removed),
+                    (mp.status, mp.added, mp.removed)
+                );
+                assert_eq!(pp.hunks.len(), mp.hunks.len());
+                for (ph, mh) in pp.hunks.iter().zip(&mp.hunks) {
+                    assert_eq!(numbers(ph), numbers(mh));
+                }
+            }
+        }
+        let text = serde_json::to_string(&masked).unwrap();
+        assert!(
+            !text.contains("fixture-community") && !text.contains("fixturebody"),
+            "{text}"
+        );
+        // The two changes are still there, shown masked on both sides.
+        let running = masked
+            .iter()
+            .find(|d| d.kind == BackupKind::Running)
+            .unwrap();
+        assert_eq!((running.parts[0].added, running.parts[0].removed), (2, 2));
+        assert!(running.parts[0].lines.contains(&DiffLine::Added(
+            "snmp-server community <removed> RO".into()
+        )));
+        let shown = masked
+            .iter()
+            .find(|d| d.kind == BackupKind::ShowCommands)
+            .unwrap();
+        assert_eq!(shown.changed, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mask that moves lines cannot be lined up with the hunks' numbers;
+    /// each line is then masked alone, and nothing is shown unmasked.
+    #[test]
+    fn a_mask_that_moves_lines_is_applied_a_line_at_a_time() {
+        let mask = |t: &str| {
+            t.replace("fixture-secret", "<removed>")
+                .replace("drop-me\n", "")
+        };
+        let before = "a\ndrop-me\nsecret fixture-secret-1\nb\n";
+        let after = "a\ndrop-me\nsecret fixture-secret-2\nb\n";
+        let part = compare_text("running-config".into(), before, after, Some(&mask));
+        assert_eq!((part.added, part.removed), (1, 1));
+        let values: Vec<&str> = part
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .map(|l| l.value.as_str())
+            .collect();
+        assert!(
+            values.iter().all(|v| !v.contains("fixture-secret")),
+            "{values:?}"
+        );
+        assert!(values.contains(&"secret <removed>-2"), "{values:?}");
     }
 
     #[test]
     fn a_huge_change_is_counted_in_full_but_returned_in_part() {
         let after: String = (0..1000).map(|i| format!("line {i}\n")).collect();
-        let part = compare_text("show log".into(), "", &after);
+        let part = compare_text("show log".into(), "", &after, None);
         assert_eq!(part.added, 1000);
         assert_eq!(part.lines.len(), MAX_LINES);
         assert!(part.truncated);

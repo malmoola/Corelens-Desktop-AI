@@ -222,6 +222,205 @@ pub fn canonical(line: &str) -> String {
     t.to_string()
 }
 
+/// `word` as IOS completes it among `keywords`: itself where it is one,
+/// otherwise the one keyword it begins, and `None` where it begins none or
+/// several (the device then says it is ambiguous and takes nothing).
+fn completed<'a>(word: &str, keywords: &[&'a str]) -> Option<&'a str> {
+    if let Some(k) = keywords.iter().find(|k| **k == word) {
+        return Some(k);
+    }
+    let mut it = keywords.iter().filter(|k| k.starts_with(word));
+    match (it.next(), it.next()) {
+        (Some(k), None) => Some(k),
+        _ => None,
+    }
+}
+
+/// The keywords of a `crypto key` or `crypto pki` line written out in
+/// full and in lower case, as IOS reads a line typed shortened (`cry key
+/// gen rsa mod 2048`); every other word, a label or a number, as written.
+/// A line that is not one of these comes back split into its words, in
+/// lower case. The keyword lists are those of the IOS Security Command
+/// Reference for `crypto`, `crypto key`, `crypto pki` and `crypto key
+/// generate rsa`.
+pub fn crypto_spelled(line: &str) -> Vec<String> {
+    const CRYPTO: &[&str] = &[
+        "ca",
+        "call",
+        "ctcp",
+        "dynamic-map",
+        "engine",
+        "gdoi",
+        "identity",
+        "ikev2",
+        "ipsec",
+        "isakmp",
+        "key",
+        "keyring",
+        "logging",
+        "map",
+        "mib",
+        "pki",
+        "provisioning",
+        "vpn",
+        "wui",
+    ];
+    const KEY: &[&str] = &[
+        "decrypt",
+        "encrypt",
+        "export",
+        "generate",
+        "import",
+        "lock",
+        "move",
+        "pubkey-chain",
+        "storage",
+        "unlock",
+        "zeroize",
+    ];
+    const PKI: &[&str] = &[
+        "authenticate",
+        "benchmark",
+        "cert",
+        "certificate",
+        "crl",
+        "enroll",
+        "export",
+        "import",
+        "profile",
+        "server",
+        "token",
+        "trustpoint",
+        "trustpool",
+        "validate",
+    ];
+    const KIND: &[&str] = &["rsa", "ec"];
+    const RSA: &[&str] = &[
+        "general-keys",
+        "usage-keys",
+        "signature",
+        "encryption",
+        "label",
+        "modulus",
+        "exportable",
+        "storage",
+        "redundancy",
+        "on",
+    ];
+    const TAKES_VALUE: &[&str] = &["label", "modulus", "storage", "on"];
+    let typed: Vec<&str> = line.split_whitespace().collect();
+    let lower: Vec<String> = typed.iter().map(|w| w.to_ascii_lowercase()).collect();
+    let as_typed = || lower.clone();
+    let Some(first) = lower.first() else {
+        return Vec::new();
+    };
+    if !(first.len() >= 3 && "crypto".starts_with(first.as_str())) {
+        return as_typed();
+    }
+    let mut out = vec!["crypto".to_string()];
+    let Some(second) = lower.get(1).and_then(|w| completed(w, CRYPTO)) else {
+        out.extend(lower[1..].iter().cloned());
+        return out;
+    };
+    out.push(second.to_string());
+    let verbs = match second {
+        "key" => KEY,
+        "pki" => PKI,
+        _ => {
+            out.extend(lower[2..].iter().cloned());
+            return out;
+        }
+    };
+    let Some(verb) = lower.get(2).and_then(|w| completed(w, verbs)) else {
+        out.extend(lower[2..].iter().cloned());
+        return out;
+    };
+    out.push(verb.to_string());
+    if !(second == "key" && verb == "generate") {
+        out.extend(typed[3..].iter().map(|w| w.to_string()));
+        return out;
+    }
+    let Some(kind) = lower.get(3).and_then(|w| completed(w, KIND)) else {
+        out.extend(lower[3..].iter().cloned());
+        return out;
+    };
+    out.push(kind.to_string());
+    let mut i = 4;
+    while i < typed.len() {
+        match completed(&lower[i], RSA) {
+            Some(k) => {
+                out.push(k.to_string());
+                if TAKES_VALUE.contains(&k) {
+                    if let Some(v) = typed.get(i + 1) {
+                        out.push(v.to_string());
+                    }
+                    i += 1;
+                }
+            }
+            None => out.push(typed[i].to_string()),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A line typed in IOS's configuration mode whose effect is kept outside
+/// the running configuration: a key pair made, removed, loaded, written out
+/// or moved (`crypto key generate`, `zeroize`, `import`, `export`, `move`),
+/// and a certificate asked for or loaded (`crypto pki enroll`,
+/// `authenticate`, `import`). None is a line of the running configuration,
+/// so none is predicted there, looked for there, or reversed from it: a key
+/// made by a change stays until someone removes it.
+pub fn outside_running(line: &str) -> bool {
+    let w = crypto_spelled(line);
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    match w[..] {
+        ["crypto", "key", verb, ..] => {
+            matches!(verb, "generate" | "zeroize" | "import" | "export" | "move")
+        }
+        ["crypto", "pki", verb, ..] => matches!(verb, "enroll" | "authenticate" | "import"),
+        _ => false,
+    }
+}
+
+/// Which of `commands` are configuration: every line but those
+/// [`outside_running`], and the lines a key or certificate loaded from the
+/// terminal is typed in, up to the `quit` that ends them.
+pub fn configuration_lines(commands: &[String]) -> Vec<&String> {
+    let mut out = Vec::new();
+    let mut loading = false;
+    for raw in commands {
+        let line = raw.trim();
+        if loading {
+            loading = !line.eq_ignore_ascii_case("quit");
+            continue;
+        }
+        if outside_running(line) {
+            let w = crypto_spelled(line);
+            loading = w.iter().any(|w| w.eq_ignore_ascii_case("terminal"))
+                && w.get(2).is_some_and(|v| v == "import");
+            continue;
+        }
+        out.push(raw);
+    }
+    out
+}
+
+/// Whether typing `typed` takes `existing` out of the configuration: a
+/// `no` that names it, or a second value of the same single-valued
+/// setting (`ip ssh time-out 90` over `ip ssh time-out 60`).
+pub fn replaced_by(existing: &str, typed: &str) -> bool {
+    let (existing, typed) = (existing.trim(), typed.trim());
+    match typed.strip_prefix("no ") {
+        Some(named) => removed_by(existing, &canonical(named)),
+        None => {
+            !many_valued_in(Dialect::Cisco, existing, true)
+                && allowed_words(typed).is_none()
+                && key_of(existing) == key_of(typed)
+        }
+    }
+}
+
 /// Lines that open a block at the top level of a Cisco-style
 /// configuration.
 pub fn opens_block(line: &str) -> bool {
@@ -328,7 +527,19 @@ fn key_of_in(dialect: Dialect, line: &str) -> String {
         }
     }
     let words: Vec<&str> = line.split_whitespace().collect();
-    let take = match words.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+    let lower = |i: usize| words.get(i).map(|w| w.to_ascii_lowercase());
+    let take = match lower(0).as_deref() {
+        // Each `ip ssh` setting stands alone: `ip ssh version`, `ip ssh
+        // time-out`, `ip ssh rsa keypair-name`, `ip ssh dh min size`, and
+        // each list of `ip ssh server|client algorithm <kind>`.
+        Some("ip") if lower(1).as_deref() == Some("ssh") => {
+            match (lower(2).as_deref(), lower(3).as_deref()) {
+                (Some("server" | "client"), Some("algorithm")) => 5,
+                (Some("dh"), _) => 5,
+                (Some("rsa"), _) => 4,
+                _ => 3,
+            }
+        }
         Some("switchport") => match words.get(1).map(|w| w.to_ascii_lowercase()).as_deref() {
             Some("access") | Some("voice") => 3,
             Some("trunk") => 4.min(words.len()).max(3),
@@ -554,7 +765,7 @@ pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
     let mut after = before.clone();
     // The open block: its index among the top-level lines.
     let mut open: Option<usize> = None;
-    for raw in commands {
+    for raw in configuration_lines(commands) {
         let indented = raw.starts_with(' ') || raw.starts_with('\t');
         let line = raw.trim();
         if line.is_empty() || line == "!" {
@@ -926,7 +1137,7 @@ pub fn took_effect_in(
     // Each line with the block it was typed in (`None`: the top level).
     let mut typed: Vec<(Option<String>, String)> = Vec::new();
     let mut open: Option<String> = None;
-    for raw in commands {
+    for raw in configuration_lines(commands) {
         let indented = raw.starts_with(' ') || raw.starts_with('\t');
         let line = raw.trim();
         let lower = line.to_ascii_lowercase();
@@ -2171,5 +2382,125 @@ mod tests {
         let d = render(&line_diff(before, after));
         assert_eq!(d, " a\n b\n c\n-d\n+d2\n e\n f\n g\n");
         assert!(line_diff("x\ny\n", "x\ny\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ssh_and_keys {
+    use super::*;
+
+    fn lines(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    const RUNNING: &str = "hostname ACCESS-SW1\n!\nip domain name example.test\nip ssh time-out 60\nip ssh version 2\n!\ninterface Vlan1\n ip address 192.0.2.10 255.255.255.0\n!\nline vty 0 4\n transport input ssh\n";
+
+    fn hardening() -> Vec<String> {
+        lines(&[
+            "crypto key generate rsa general-keys label LAB-SSH-KEY modulus 2048",
+            "ip ssh rsa keypair-name LAB-SSH-KEY",
+            "ip ssh version 2",
+            "ip ssh dh min size 2048",
+            "ip ssh server algorithm encryption aes256-ctr aes192-ctr aes128-ctr",
+            "ip ssh server algorithm mac hmac-sha1",
+        ])
+    }
+
+    // Each `ip ssh` line is a setting of its own: the prediction once kept
+    // only the last of them, in place of `ip ssh time-out 60`, which none
+    // of them names, and showed the key made as a configuration line.
+    #[test]
+    fn each_ip_ssh_line_is_its_own_setting_and_a_key_made_is_not_configuration() {
+        let before = parse(RUNNING);
+        let after = apply(&before, &hardening());
+        let d = render(&tree_diff(&before, &after));
+        assert_eq!(
+            d,
+            "+ip ssh rsa keypair-name LAB-SSH-KEY\n+ip ssh dh min size 2048\n+ip ssh server algorithm encryption aes256-ctr aes192-ctr aes128-ctr\n+ip ssh server algorithm mac hmac-sha1\n",
+            "{d}"
+        );
+        // A second value of the same setting still replaces the first.
+        let again = apply(
+            &after,
+            &lines(&[
+                "ip ssh time-out 90",
+                "ip ssh server algorithm mac hmac-sha2-256",
+            ]),
+        );
+        let d = render(&tree_diff(&after, &again));
+        assert!(d.contains("-ip ssh time-out 60\n"), "{d}");
+        assert!(d.contains("+ip ssh time-out 90\n"), "{d}");
+        assert!(
+            d.contains("-ip ssh server algorithm mac hmac-sha1\n"),
+            "{d}"
+        );
+        assert!(
+            d.contains("+ip ssh server algorithm mac hmac-sha2-256\n"),
+            "{d}"
+        );
+        assert!(!d.contains("encryption"), "{d}");
+    }
+
+    // A key is made, removed or loaded outside the running configuration:
+    // its reverse is never worked out from the configuration, and above all
+    // is never `crypto key zeroize`, which would take a key away.
+    #[test]
+    fn a_key_line_is_outside_the_running_configuration_and_is_never_reversed() {
+        for l in [
+            "crypto key generate rsa general-keys label LAB-SSH-KEY modulus 2048",
+            "crypto key generate rsa modulus 2048",
+            "crypto key zeroize rsa LAB-SSH-KEY",
+            "crypto key import rsa LAB-SSH-KEY pem terminal",
+            "crypto key export rsa LAB-SSH-KEY pem terminal 3des",
+            "crypto key move rsa LAB-SSH-KEY non-exportable on usbtoken0:",
+            // Shortened as a device takes them.
+            "crypto key gen rsa modulus 2048",
+            "cry key ge rsa mod 2048",
+            "crypto key zer rsa LAB-SSH-KEY",
+            "crypto key zeroi",
+            "cry pki enr TP-LAB",
+            "crypto pki auth TP-LAB",
+        ] {
+            assert!(outside_running(l), "{l}");
+        }
+        for l in [
+            "crypto key pubkey-chain rsa",
+            "crypto key storage usbtoken0:",
+            "crypto pki trustpoint TP-LAB",
+            "ip ssh rsa keypair-name LAB-SSH-KEY",
+        ] {
+            assert!(!outside_running(l), "{l}");
+        }
+        let before = parse(RUNNING);
+        let after = apply(&before, &hardening());
+        let reverse = reverse(&before, &after);
+        assert!(reverse.iter().all(|l| !l.contains("crypto")), "{reverse:?}");
+        assert!(
+            reverse.contains(&"no ip ssh dh min size 2048".to_string()),
+            "{reverse:?}"
+        );
+        // Lines typed after a key line are read at the top level, not as
+        // lines of a block it opened.
+        assert!(after
+            .lines
+            .iter()
+            .any(|n| n.text == "ip ssh rsa keypair-name LAB-SSH-KEY"));
+        assert!(!after.lines.iter().any(|n| n.text.starts_with("crypto key")));
+    }
+
+    // Whether the lines took effect is read from the running
+    // configuration, where a key made never is: it is not asked for there,
+    // and a setting IOS does not print is named as missing, not hidden
+    // behind a later `ip ssh` line.
+    #[test]
+    fn took_effect_does_not_look_for_a_key_and_names_an_ip_ssh_line_it_does_not_find() {
+        let after = parse("ip ssh time-out 60\nip ssh rsa keypair-name LAB-SSH-KEY\nip ssh version 2\nip ssh server algorithm mac hmac-sha1\nip ssh server algorithm encryption aes256-ctr aes192-ctr aes128-ctr\n");
+        assert_eq!(
+            took_effect(&after, &hardening()),
+            Err(vec!["ip ssh dh min size 2048".to_string()])
+        );
+        let mut without = hardening();
+        without.retain(|l| !l.contains(" dh "));
+        assert_eq!(took_effect(&after, &without), Ok(()));
     }
 }

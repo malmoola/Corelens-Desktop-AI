@@ -36,6 +36,8 @@ import {
   type ConfigDiff,
 } from '../lib/ipc';
 import { limitHunks } from '../lib/configDiff';
+import { beforeAfterHtml, beforeAfterMarkdown, beforeAfterModel } from '../lib/beforeAfterDoc';
+import { saveExport, slug } from '../lib/exports';
 import { ConfigDiffView } from './ConfigDiffView';
 
 const KIND_LABEL: Record<ComparedDevice['kind'], string> = {
@@ -167,6 +169,9 @@ export function BackupPanel({
   const [afterRun, setAfterRun] = useState('');
   const [comparison, setComparison] = useState<ComparedDevice[] | null>(null);
   const [comparing, setComparing] = useState(false);
+  // The pair the comparison shown is of: the pickers may have moved since.
+  const [comparedPair, setComparedPair] = useState<{ before: string; after: string } | null>(null);
+  const [savingDoc, setSavingDoc] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(true);
   // A backup handed to the golden configurations to start one from.
   const [baselineStart, setBaselineStart] = useState<BaselineStart | null>(null);
@@ -398,11 +403,43 @@ export function BackupPanel({
     setProblem(null);
     setComparison(null);
     setComparing(true);
+    const pair = { before: beforeRun, after: afterRun };
     void ipc
-      .compareBackupRuns(beforeRun, afterRun)
-      .then(setComparison)
+      .compareBackupRuns(pair.before, pair.after)
+      .then((c) => {
+        setComparison(c);
+        setComparedPair(pair);
+      })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))
       .finally(() => setComparing(false));
+  };
+
+  /** The comparison shown, saved as a document. It is asked for again,
+   *  masked: a backup is filed with its secrets, and a document is made to
+   *  be passed on. */
+  const saveComparison = async (format: 'md' | 'html') => {
+    if (!comparedPair) return;
+    setProblem(null);
+    setSavingDoc(true);
+    try {
+      const masked = await ipc.compareBackupRuns(comparedPair.before, comparedPair.after, true);
+      const model = beforeAfterModel(masked, comparedPair, {
+        subtitle: meta ? [meta.customer, meta.name, meta.site].filter(Boolean).join(' · ') : '',
+        made: new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
+      });
+      const name = `${slug(meta?.name ?? 'project')}-before-after-${comparedPair.before}-${comparedPair.after}.${format}`;
+      const path = await saveExport(
+        name,
+        format === 'md' ? beforeAfterMarkdown(model) : beforeAfterHtml(model),
+        format === 'md' ? 'text/markdown' : 'text/html',
+        settings.exportFolder,
+      );
+      if (path) useStore.getState().setStatusMessage(t('backup.saved', { path }));
+    } catch (e: unknown) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingDoc(false);
+    }
   };
 
   const toggleKind = (k: 'running' | 'startup') =>
@@ -930,6 +967,18 @@ export function BackupPanel({
                     ? 'Neither run has any captures to compare.'
                     : `${comparison.filter((d) => d.changed > 0).length} of ${t('plural.capture', { count: comparison.length })} changed between ${describeStamp(beforeRun)} and ${describeStamp(afterRun)}.`}
                 </p>
+                {comparison.length > 0 && comparedPair && (
+                  <div className="cv-discover-actions" data-region="before-after-save">
+                    <button type="button" className="cv-btn cv-btn-small" data-action="before-after-save-md"
+                      title={t('backup.saveHint')} disabled={savingDoc} onClick={() => void saveComparison('md')}>
+                      {t('backup.saveMarkdown')}
+                    </button>
+                    <button type="button" className="cv-btn cv-btn-small" data-action="before-after-save-html"
+                      title={t('backup.saveHint')} disabled={savingDoc} onClick={() => void saveComparison('html')}>
+                      {t('backup.saveHtml')}
+                    </button>
+                  </div>
+                )}
                 {comparison
                   .filter((d) => !onlyChanged || d.changed > 0)
                   .map((d) => (

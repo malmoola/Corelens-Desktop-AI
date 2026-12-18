@@ -48,7 +48,7 @@ export const DEFAULT_VRF: IpamVrf = { id: 'global', name: 'Global' };
 /**
  * A folder for address space, not a subnet anything sits on.
  *
- * `10.0.0.0/8` holds Texas holds San Antonio holds the subnets people are
+ * `10.0.0.0/8` holds Region North holds Site Alpha holds the subnets people are
  * actually addressed out of. Two things a flat list cannot do: roll a
  * utilisation figure up to "how full is this site", and say what has *not*
  * been handed out yet, which is what allocating the next free /26 needs.

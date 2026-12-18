@@ -140,6 +140,11 @@ pub enum Object {
     Vrf {
         name: String,
     },
+    /// The device's own management plane: its SSH server and the keys it
+    /// serves SSH with. Nothing another device holds depends on it in a
+    /// collection run, and forwarding does not pass through it; who logs
+    /// in to the device is what it reaches.
+    ManagementPlane,
 }
 
 /// One object of one device that a change touches, and how.

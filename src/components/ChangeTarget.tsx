@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { canPlanRollback, canReadBack, deviceStateShown, slotKey, tone, typedReason } from '../lib/changes';
+import { canPlanRollback, canReadBack, deviceStateShown, heldForComparison, slotKey, tone, typedReason } from '../lib/changes';
 import { type Change, type ChangeRollbackMechanism, type ChangeTarget, type ChangeTrial } from '../lib/ipc';
 import { BlastRadius } from './BlastRadius';
 import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
@@ -62,7 +62,7 @@ export function TargetCard({
         <span className={`cv-change-risk is-${target.assessment.class}`} data-hint="change-risk">
           {t(`changes.risk.${target.assessment.class}`)}
         </span>
-        {!pending && <span className={`cv-change-tstatus is-${tone(target.status)}`}>{t(`changes.target.${target.status}`)}</span>}
+        {!pending && <span className={`cv-change-tstatus is-${tone(target.status)}`}>{heldForComparison(target) ? t('changes.target.heldForComparison') : t(`changes.target.${target.status}`)}</span>}
       </div>
       <p className="cv-help">{target.assessment.summary}</p>
       {why && (
@@ -188,11 +188,7 @@ export function TargetCard({
       {(target.readBack?.length ?? 0) > 0 && (
         <details className="cv-change-readback" data-region="change-read-back">
           <summary>{t('changes.readBackLog', { count: target.readBack?.length ?? 0 })}</summary>
-          {target.readBack?.map((e, i) => (
-            <pre key={i} className="cv-mono cv-ai-result">
-              {`> ${e.command}\n${e.output}`}
-            </pre>
-          ))}
+          <pre className="cv-mono cv-ai-result">{(target.readBack ?? []).map((e) => `> ${e.command}\n${e.output}`).join('\n\n')}</pre>
         </details>
       )}
       {canReadBack(target.status) && (
@@ -252,16 +248,12 @@ function WhatWasSent({ target }: { target: ChangeTarget }) {
   return (
     <section data-region="change-sent" data-target-status={target.status}>
       <p className="cv-help" data-hint="change-device-state">
-        <strong>{t('changes.deviceStateLabel')}</strong> {t(`changes.deviceState.${status}`)}
+        <strong>{t('changes.deviceStateLabel')}</strong> {heldForComparison(target) ? t('changes.deviceState.heldForComparison') : t(`changes.deviceState.${status}`)}
       </p>
       {sent.length > 0 && (
         <details className="cv-change-readback" open>
           <summary>{t('changes.sentLog', { count: sent.length })}</summary>
-          {sent.map((e, i) => (
-            <pre key={i} className="cv-mono cv-ai-result">
-              {`> ${e.command}${e.output.trim() ? `\n${e.output}` : ''}`}
-            </pre>
-          ))}
+          <pre className="cv-mono cv-ai-result">{sent.map((e) => `> ${e.command}${e.output.trim() ? `\n${e.output}` : ''}`).join('\n')}</pre>
         </details>
       )}
     </section>
@@ -300,11 +292,7 @@ function Trial({ trial }: { trial: ChangeTrial }) {
       {trial.exchanges.length > 0 && (
         <details className="cv-change-readback">
           <summary>{t('changes.trialLog', { count: trial.exchanges.length })}</summary>
-          {trial.exchanges.map((e, i) => (
-            <pre key={i} className="cv-mono cv-ai-result">
-              {`> ${e.command}\n${e.output}`}
-            </pre>
-          ))}
+          <pre className="cv-mono cv-ai-result">{trial.exchanges.map((e) => `> ${e.command}\n${e.output}`).join('\n\n')}</pre>
         </details>
       )}
     </section>

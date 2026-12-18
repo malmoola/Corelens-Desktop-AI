@@ -131,6 +131,12 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
                     return Err(format!("`{}` is not a configuration line: on IOS XR it stands for `{act}`, which Corelens's own procedure types where it is needed. Propose only configuration lines, each command written out in full.", show::shown(line.trim())));
                 }
             }
+            // Removing a key pair asks the device to confirm first, and a
+            // push never answers a question: the line would wait there.
+            let w = diff::crypto_spelled(&l);
+            if w.len() >= 3 && w[0] == "crypto" && w[1] == "key" && w[2] == "zeroize" {
+                return Err(format!("`{}` was refused: removing a key pair asks the device to confirm before the key goes, a question Corelens never answers, so the line would be left waiting on the device. Remove the key by hand.", show::shown(line.trim())));
+            }
             if let Some(verb) = exec_verb(platform, &l) {
                 return Err(format!("`{}` is not a configuration line: {verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config).", show::shown(line.trim())));
             }
@@ -513,6 +519,24 @@ pub(super) async fn plan_target(
     let staged = staged.and_then(|(running, c)| {
         secret_lines::check(&c, &running, secrets).map(|slots| (running, c, slots))
     });
+    // A key made under a name the device has a key under already makes IOS
+    // ask whether to replace it, which a push never answers: refused now,
+    // from a read, before anything is typed.
+    let staged = match staged {
+        Ok((running, c, slots)) => {
+            let mut cli = platform::Cli::new(&mut s.wire);
+            let keys = platform::keys_already_there(&mut cli, s.platform, &c, &running).await;
+            let _ = cli.take();
+            keys.map(|()| (running, c, slots)).map_err(|why| {
+                format!(
+                    "The change for {} cannot be proposed: {}.",
+                    s.label,
+                    gate_line(&why, secrets)
+                )
+            })
+        }
+        Err(e) => Err(e),
+    };
     // The checks are planned in this same session, before anything is
     // typed, so a check the device does not answer in a form it can be
     // compared in is left out before approval, saying why.

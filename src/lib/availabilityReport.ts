@@ -32,6 +32,7 @@
  */
 import type { EventRow, HealthStatus } from '../types/domain';
 import { spanOf } from './dtg';
+import { esc, reportHead } from './reportPage';
 
 export interface ReportPeriod {
   status: HealthStatus;
@@ -232,8 +233,6 @@ export function availabilityModel(events: EventRow[], until: number, sessions: M
   };
 }
 
-const esc = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 const WORD: Partial<Record<HealthStatus, string>> = { healthy: 'Up', down: 'Down', warning: 'Slow', unknown: 'Not checked', disabled: 'Disabled', maintenance: 'Maintenance' };
 const TONE: Partial<Record<HealthStatus, string>> = { healthy: 'up', down: 'down', warning: 'slow' };
@@ -258,25 +257,7 @@ export function availabilityHtml(m: AvailabilityModel, t: ReportText): string {
   const hadOutage = m.counted.filter((c) => c.outages.length > 0 && !c.alwaysDown).length;
   const slow = m.counted.filter((c) => c.slowMs > 0).length;
   const out: string[] = [];
-  out.push(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(t.title)}</title><style>
-:root{--ink:#1b2430;--dim:#5b6673;--line:#dde2e8;--band:#f4f6f9;--up:#1a7f43;--down:#c4302b;--slow:#b26a00;--none:#6b7480}
-*{box-sizing:border-box}body{font:13px/1.5 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:#fff;margin:0}
-main{max-width:980px;margin:0 auto;padding:32px 24px 48px}h1{font-size:24px;margin:0 0 4px}
-h2{font-size:17px;margin:32px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--ink)}h3{font-size:14px;margin:22px 0 6px}
-.sub,.note{color:var(--dim)}.note{font-size:12px}.sub{margin:0 0 18px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}
-.tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px}.tile b{display:block;font-size:22px}.tile span{color:var(--dim);font-size:12px}
-table{width:100%;border-collapse:collapse;margin:6px 0 4px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--dim);font-weight:600}.num{text-align:right;white-space:nowrap}
-.mono{font-family:"SF Mono",Consolas,"Liberation Mono",monospace;font-size:12px;white-space:nowrap}
-.st{font-weight:600}.st.up{color:var(--up)}.st.down{color:var(--down)}.st.slow{color:var(--slow)}.st.none{color:var(--none)}
-.check{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:10px 0;break-inside:avoid}
-.check header{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}.check header span{color:var(--dim);font-size:12px}
-.check td{border-bottom:1px solid var(--band)}.check td:last-child{text-align:right;color:var(--dim)}
-.bar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--band);margin:6px 0 2px}.bar i{display:block;height:100%}
-.bar .up{background:var(--up)}.bar .down{background:var(--down)}.bar .slow{background:var(--slow)}.bar .none{background:#c9ced5}
-@media print{main{padding:0;max-width:none}h2{break-after:avoid}.pb{break-before:page}}@page{size:Letter;margin:14mm 12mm}
-</style></head><body><main>`);
+  out.push(reportHead(t.title));
   out.push(`<h1>${esc(t.title)}</h1><p class="sub">${esc(t.subtitle)}<br>Period: ${esc(t.when(m.fromMs))} to ${esc(t.when(m.toMs))} · ${spanOf(m.fromMs, m.toMs)} · Times in ${esc(t.zone)}</p>`);
   out.push(`<div class="tiles" data-part="tiles">
 <div class="tile"><b>${m.counted.length}</b><span>checks reported</span></div>

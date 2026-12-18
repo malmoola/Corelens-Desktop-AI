@@ -36,6 +36,7 @@ import { crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { useStore, type TopoEdge, type TopoNode } from '../state/store';
 import { activePage, withPage } from '../lib/pages';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
@@ -422,6 +423,7 @@ export function Canvas() {
   const theme = useStore((s) => s.settings.canvasTheme);
   const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const settings = useStore((s) => s.settings);
+  const telnetOff = !!useAdminPolicy()?.telnetOff;
   const blueprint = theme === BLUEPRINT_THEME;
   const titleBlock = blueprint && settings.blueprintTitleBlock;
 
@@ -712,7 +714,13 @@ export function Canvas() {
           : []),
         // Telnet, for a device that offers nothing better; never instead of SSH.
         ...(node?.type === 'device' && isDesktop
-          ? [{ label: t('telnet.connect'), onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData) }]
+          ? [{
+              label: t('telnet.connect'),
+              onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData),
+              // An administrator's policy can turn telnet off; the entry stays, and says why.
+              disabled: telnetOff,
+              note: <ManagedNote policyKey="telnet" />,
+            }]
           : []),
         // The cable in its console port. The port is found, not asked for.
         ...(node?.type === 'device' && isDesktop
@@ -1246,6 +1254,23 @@ export function Canvas() {
     const timer = setTimeout(() => fitEverythingRef.current(), 60);
     return () => clearTimeout(timer);
   }, [fitRequest]);
+
+  // A result elsewhere asked to see one device on the diagram: zoom to it,
+  // once its page is the one drawn. Read from the store when the timer
+  // fires, so a page switched to by the same request is the one measured.
+  const revealRequest = useStore((s) => s.revealRequest);
+  useEffect(() => {
+    if (!revealRequest) return;
+    const timer = setTimeout(() => {
+      const node = activePage(useStore.getState().doc).nodes.find((n) => n.id === revealRequest.nodeId);
+      if (!node) return;
+      const w = node.width ?? node.measured?.width ?? 76;
+      const h = node.height ?? node.measured?.height ?? 76;
+      // Close enough to read its ports, never further out than it was.
+      void rf.setCenter(node.position.x + w / 2, node.position.y + h / 2, { zoom: Math.max(rf.getZoom(), 1.5), duration: 200 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [revealRequest, rf]);
 
   /** Remember where the viewport is, as "View N" on this page. */
   const saveViewpoint = useCallback(() => {

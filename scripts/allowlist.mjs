@@ -88,7 +88,7 @@ const FORBIDDEN = new Set([
 const FILTERS = new Set([
   'include', 'inc', 'i', 'exclude', 'exc', 'e', 'begin', 'b', 'section', 'sec', 'count', 'c', 'json', 'json-pretty', 'xml',
   'display', 'no-more', 'match', 'except', 'find', 'last', 'grep', 'head', 'tail', 'ConvertTo-Json', 'format-json',
-  'utility', 'trim', 'refresh', 'sort', 'uniq', 'wc', 'nomore',
+  'utility', 'refresh', 'sort', 'uniq', 'wc', 'nomore',
 ]);
 
 /**

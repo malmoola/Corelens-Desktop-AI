@@ -12,6 +12,7 @@ pub mod changes;
 pub mod discovery;
 #[cfg(test)]
 pub mod fake_device;
+pub mod filter;
 pub mod forward;
 pub mod investigation_cost;
 pub mod investigations;
@@ -98,6 +99,17 @@ pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
         }
     }
     redact::Secrets::new(values)
+}
+
+/// The secrets a tool's result is cleaned of on its way to `source`.
+/// Tagged, so the model can tell one removed value from another. An
+/// assistant connected over the bridge runs wherever its client sends
+/// it, so personal identifiers are held back from it when the setting
+/// says so; the chat holds them back on its way to the provider.
+pub(crate) fn result_secrets(state: &AppState, source: &Source) -> redact::Secrets {
+    vault_secrets(state)
+        .tagged()
+        .holding_personal(matches!(source, Source::Mcp { .. }) && crate::ai::holds_personal(state))
 }
 
 /// What the window's status strip shows while a call runs.
@@ -350,6 +362,9 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         &args.command,
         Arc::clone(&store),
         host.templates.as_deref(),
+        // A filter on the command is applied to the output as the client
+        // will get it, cleaned of the same secrets.
+        &result_secrets(state, &host.source),
     )
     .await;
     crate::discovery::persist_host_keys_to(state, &store);
@@ -761,9 +776,7 @@ pub(crate) async fn execute_in(
     // assistant connected over the bridge runs wherever its client sends
     // it, so personal identifiers are held back from it when the setting
     // says so; the chat holds them back on its way to the provider.
-    let secrets = vault_secrets(state).tagged().holding_personal(
-        matches!(host.source, Source::Mcp { .. }) && crate::ai::holds_personal(state),
-    );
+    let secrets = result_secrets(state, &host.source);
     let (outcome, kind) = match raw.result {
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
