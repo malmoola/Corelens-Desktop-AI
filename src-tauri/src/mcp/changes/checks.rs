@@ -53,9 +53,11 @@ use corelens_topology::ifname::key as port_key;
 use corelens_topology::Row;
 use serde::{Deserialize, Serialize};
 
+use super::diff;
 use super::impact_source::{RunDevice, Source};
 use super::objects::{self, Mapped};
 use super::platform::{self, Cli, Platform};
+use super::ssh_server::{self, SshServer};
 use super::verify;
 use crate::mcp::redact;
 
@@ -114,6 +116,7 @@ fn tables_of(object: &Object) -> &'static [&'static str] {
         Object::NatRule { .. } => &["nat_rule"],
         Object::FhrpGroup { .. } => &["fhrp"],
         Object::Vrf { .. } => &["vrf", "route", "routing_neighbor", "ip_address"],
+        Object::ManagementPlane => &[],
     }
 }
 
@@ -302,6 +305,12 @@ pub(crate) struct Planned {
     /// The device as the comparison names it: as the run knows it, or as
     /// the project does.
     pub name: String,
+    /// The platform the plan was made for.
+    pub platform: Platform,
+    /// The change's own lines, as proposed: what a verify read of the
+    /// running configuration is judged against line by line. Empty on a
+    /// device the change only reaches.
+    pub pushed: Vec<String>,
 }
 
 impl Planned {
@@ -517,6 +526,8 @@ pub(crate) fn plan(
         mapped,
         expected,
         name,
+        platform,
+        pushed: commands.to_vec(),
     }
 }
 
@@ -609,6 +620,8 @@ pub(crate) fn plan_neighbour(
         mapped: Vec::new(),
         expected,
         name: device.name.clone(),
+        platform,
+        pushed: Vec::new(),
     }
 }
 
@@ -849,7 +862,8 @@ fn own_classes(t: &Touched) -> Expected {
         | Object::Acl { .. }
         | Object::Policy { .. }
         | Object::NatRule { .. }
-        | Object::FhrpGroup { .. } => {}
+        | Object::FhrpGroup { .. }
+        | Object::ManagementPlane => {}
     }
     e
 }
@@ -933,6 +947,8 @@ fn names_object(t: &Touched, table: &str, row: &Row) -> bool {
                 && port.is_some_and(|p| same_port(p, interface))
         }
         Object::Vrf { name } => col("vrf") == name || (table == "vrf" && col("name") == name),
+        // No table a check compares holds the device's SSH server or keys.
+        Object::ManagementPlane => false,
     }
 }
 
@@ -1249,6 +1265,9 @@ pub(crate) fn compare(
     after: &[Read],
     secrets: &redact::Secrets,
 ) -> Checks {
+    // What `show ip ssh` read after the change, where the plan reads it: a
+    // line the running configuration does not print may be confirmed by it.
+    let ssh_after = ssh_read_after(planned, after);
     let mut rows = Vec::new();
     for (i, step) in planned.steps.iter().enumerate() {
         let (b, a) = (before.get(i), after.get(i));
@@ -1269,7 +1288,23 @@ pub(crate) fn compare(
             moved: Vec::new(),
         };
         match (b, a) {
-            (Some(b), Some(a)) if b.as_text && a.as_text => row.compared = Compared::Text,
+            (Some(b), Some(a)) if b.as_text && a.as_text => {
+                match judged(
+                    planned,
+                    &step.cmd,
+                    &b.reading.output,
+                    &a.reading.output,
+                    ssh_after.as_ref(),
+                    secrets,
+                ) {
+                    Some(mut moved) => {
+                        moved.sort_by_key(|m| m.expected);
+                        row.moved = moved;
+                        row.compared = Compared::Facts;
+                    }
+                    None => row.compared = Compared::Text,
+                }
+            }
             (Some(Read { rows: Some(rb), .. }), Some(Read { rows: Some(ra), .. })) => {
                 row.compared = Compared::Facts;
                 for table in &step.feeds {
@@ -1342,8 +1377,211 @@ pub(crate) fn compare(
     }
 }
 
+/// `show ip ssh` as the plan read it after the change, on IOS, where it
+/// did and its reply reads as one.
+pub(crate) fn ssh_read_after(planned: &Planned, after: &[Read]) -> Option<SshServer> {
+    if planned.platform != Platform::CiscoIos {
+        return None;
+    }
+    planned
+        .steps
+        .iter()
+        .zip(after)
+        .find(|(s, a)| spelled(&s.cmd) == "show ip ssh" && a.reading.status == "ok")
+        .and_then(|(_, a)| ssh_server::read(&a.reading.output))
+}
+
+/// The pattern of a read of the running configuration filtered to the
+/// lines that match it (`show running-config | include <pattern>`, `show
+/// run | i <pattern>`), as a regular expression; `None` for any other
+/// command or a pattern that does not read as one.
+fn include_pattern(command: &str) -> Option<regex::Regex> {
+    let (left, right) = command.split_once('|')?;
+    if !matches!(
+        spelled(left).as_str(),
+        "show running-config" | "show run" | "show running"
+    ) {
+        return None;
+    }
+    let right = right.trim_start();
+    let word = right.split_whitespace().next()?.to_ascii_lowercase();
+    if !"include".starts_with(word.as_str()) {
+        return None;
+    }
+    let pattern = right[word.len()..].trim();
+    if pattern.is_empty() {
+        return None;
+    }
+    regex::Regex::new(pattern).ok()
+}
+
+/// A verify read no template reads, judged here where Corelens knows what
+/// it should say after the change: the running configuration filtered to
+/// a pattern, line by line, and IOS's `show ip ssh`, field by field. Each
+/// line or field that moved is a fact, expected only where the change's
+/// own lines account for it; a line of the change the read should show and
+/// does not is one too. `None` where the read is not one of these, or a
+/// reply does not read as one: it is then the engineer's to compare.
+fn judged(
+    planned: &Planned,
+    command: &str,
+    before: &str,
+    after: &str,
+    ssh_after: Option<&SshServer>,
+    secrets: &redact::Secrets,
+) -> Option<Vec<Moved>> {
+    if planned.pushed.is_empty() || !planned.platform.cisco_like() {
+        return None;
+    }
+    let fact =
+        |key: &str, change: &str, columns: Vec<ColumnMoved>, expected: bool, table: &str| Moved {
+            device: planned.name.clone(),
+            table: table.into(),
+            key: super::gate_line(key, secrets),
+            change: change.into(),
+            columns,
+            expected,
+        };
+    if planned.platform == Platform::CiscoIos && spelled(command) == "show ip ssh" {
+        let (b, a) = (ssh_server::read(before)?, ssh_server::read(after)?);
+        let mut out = Vec::new();
+        for field in ssh_server::FIELDS {
+            let (bv, av) = (b.get(field), a.get(field));
+            if bv == av {
+                continue;
+            }
+            let change = match (bv, av) {
+                (None, Some(_)) => "new",
+                (Some(_), None) => "lost",
+                _ => "changed",
+            };
+            let columns = vec![ColumnMoved {
+                column: field.into(),
+                before: super::gate_line(bv.unwrap_or(""), secrets),
+                after: super::gate_line(av.unwrap_or(""), secrets),
+            }];
+            out.push(fact(
+                field,
+                change,
+                columns,
+                ssh_server::expected(field, av, &planned.pushed),
+                "ssh_server",
+            ));
+        }
+        // A line whose value the reply shows, read the same before and
+        // after but not as the line set it.
+        for line in &planned.pushed {
+            if ssh_server::confirms(&a, line) == Some(false) {
+                let fields: Vec<&str> = ssh_server::wanted(line)
+                    .into_iter()
+                    .filter(|(_, v)| v.is_some())
+                    .map(|(f, _)| f)
+                    .collect();
+                if out.iter().any(|m| fields.contains(&m.key.as_str())) {
+                    continue;
+                }
+                let columns = fields
+                    .iter()
+                    .map(|f| ColumnMoved {
+                        column: f.to_string(),
+                        before: super::gate_line(b.get(f).unwrap_or(""), secrets),
+                        after: super::gate_line(a.get(f).unwrap_or(""), secrets),
+                    })
+                    .collect();
+                out.push(fact(line.trim(), "absent", columns, false, "ssh_server"));
+            }
+        }
+        return Some(out);
+    }
+    let re = include_pattern(command)?;
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines_of =
+        |t: &str| -> Vec<String> { t.lines().map(squash).filter(|l| !l.is_empty()).collect() };
+    let (b, a) = (lines_of(before), lines_of(after));
+    let has = |set: &[String], l: &str| set.iter().any(|x| x.eq_ignore_ascii_case(l));
+    let pushed: Vec<String> = diff::configuration_lines(&planned.pushed)
+        .into_iter()
+        .map(|l| squash(l))
+        .collect();
+    let mut out = Vec::new();
+    // Each line of the change the filter shows is there after it, or is a
+    // setting IOS does not print that another read confirms.
+    for p in pushed
+        .iter()
+        .filter(|p| !p.starts_with("no ") && re.is_match(p))
+    {
+        if has(&a, p) {
+            continue;
+        }
+        match ssh_after.filter(|s| ssh_server::confirms(s, p) == Some(true)) {
+            Some(s) => {
+                let columns = ssh_server::wanted(p)
+                    .into_iter()
+                    .filter(|(_, v)| v.is_some())
+                    .map(|(f, _)| ColumnMoved {
+                        column: format!("show ip ssh: {f}"),
+                        before: String::new(),
+                        after: super::gate_line(s.get(f).unwrap_or(""), secrets),
+                    })
+                    .collect();
+                out.push(fact(p, "unprinted", columns, true, "running_config"));
+            }
+            None => out.push(fact(p, "absent", Vec::new(), false, "running_config")),
+        }
+    }
+    // Nothing else the filter shows moved, but what the change's lines add
+    // or replace.
+    let mut left = b.clone();
+    for l in &a {
+        if let Some(i) = left.iter().position(|x| x == l) {
+            left.remove(i);
+        } else {
+            out.push(fact(
+                l,
+                "new",
+                Vec::new(),
+                has(&pushed, l),
+                "running_config",
+            ));
+        }
+    }
+    let mut gone = a.clone();
+    for l in &b {
+        if let Some(i) = gone.iter().position(|x| x == l) {
+            gone.remove(i);
+        } else {
+            let replaced = pushed.iter().any(|p| diff::replaced_by(l, p));
+            out.push(fact(l, "lost", Vec::new(), replaced, "running_config"));
+        }
+    }
+    Some(out)
+}
+
+/// Whether the checks hold the change only because some reads are the
+/// engineer's to compare (no template reads them): every other planned
+/// check was compared and nothing regressed. The change is held all the
+/// same; only what the record says of it differs.
+pub(crate) fn held_for_comparison(c: &Checks) -> bool {
+    c.regressions == 0
+        && !c.rows.is_empty()
+        && c.rows.iter().any(|r| r.compared == Compared::Text)
+        && c.rows
+            .iter()
+            .all(|r| matches!(r.compared, Compared::Facts | Compared::Text))
+}
+
 /// What the device's record says when its checks hold the change.
 pub(crate) fn held_because(c: &Checks) -> String {
+    if held_for_comparison(c) {
+        let n = c
+            .rows
+            .iter()
+            .filter(|r| r.compared == Compared::Text)
+            .count();
+        return format!(
+            "{n} planned check(s) are read for you to compare, since no template reads them, and Corelens confirms a change only once every check has been compared; every other check was compared and nothing moved that should not have"
+        );
+    }
     let mut parts = Vec::new();
     if c.regressions > 0 {
         parts.push(format!(
@@ -1618,6 +1856,122 @@ mod tests {
             "regressions first"
         );
         assert!(held_because(&held).contains("1 fact(s) moved"));
+    }
+
+    fn ssh_hardening() -> Vec<String> {
+        [
+            "ip ssh rsa keypair-name LAB-SSH-KEY",
+            "ip ssh version 2",
+            "ip ssh dh min size 2048",
+            "ip ssh server algorithm encryption aes256-ctr aes192-ctr aes128-ctr",
+            "ip ssh server algorithm mac hmac-sha1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    // Reconstructed from the `show ip ssh` examples of Cisco's Secure Shell
+    // configuration guide for IOS 15; not a device's capture.
+    const SSH_BEFORE: &str = "SSH Enabled - version 2.0\nAuthentication methods:publickey,keyboard-interactive,password\nAuthentication Publickey Algorithms:x509v3-ssh-rsa,ssh-rsa\nHostkey Algorithms:x509v3-ssh-rsa,ssh-rsa\nEncryption Algorithms:aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,3des-cbc\nMAC Algorithms:hmac-sha1,hmac-sha1-96\nKEX Algorithms:diffie-hellman-group-exchange-sha1,diffie-hellman-group14-sha1\nAuthentication timeout: 60 secs; Authentication retries: 3\nMinimum expected Diffie Hellman key size : 2048 bits\nIOS Keys in SECSH format(ssh-rsa, base64 encoded): ACCESS-SW1.example.test\nModulus Size : 1024 bits\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQFIXTUREFIXTUREoldkeyoldkeyoldkey1\n";
+    const SSH_AFTER: &str = "SSH Enabled - version 2.0\nAuthentication methods:publickey,keyboard-interactive,password\nAuthentication Publickey Algorithms:x509v3-ssh-rsa,ssh-rsa\nHostkey Algorithms:x509v3-ssh-rsa,ssh-rsa\nEncryption Algorithms:aes256-ctr,aes192-ctr,aes128-ctr\nMAC Algorithms:hmac-sha1\nKEX Algorithms:diffie-hellman-group-exchange-sha1,diffie-hellman-group14-sha1\nAuthentication timeout: 60 secs; Authentication retries: 3\nMinimum expected Diffie Hellman key size : 2048 bits\nIOS Keys in SECSH format(ssh-rsa, base64 encoded): LAB-SSH-KEY\nModulus Size : 2048 bits\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQFIXTUREFIXTUREnewkeynewkeynewkey2\n";
+    const INCLUDE_BEFORE: &str = "ip ssh time-out 60\nip ssh version 2\n";
+    const INCLUDE_AFTER: &str = "ip ssh time-out 60\nip ssh rsa keypair-name LAB-SSH-KEY\nip ssh version 2\nip ssh server algorithm mac hmac-sha1\nip ssh server algorithm encryption aes256-ctr aes192-ctr aes128-ctr\n";
+
+    /// The two verify reads of an SSH hardening, each before and after:
+    /// the plan's own commands read as nothing moved.
+    fn ssh_reads(p: &Planned, include_after: &str, ssh_after: &str) -> (Vec<Read>, Vec<Read>) {
+        let catalog = verify::catalog_of(Platform::CiscoIos);
+        let options = RunOptions::default();
+        let reading = |s: &Step, at: i64, include: &str, ssh: &str| {
+            if spelled(&s.cmd) == "show ip ssh" {
+                read_reply(s, Ok(ssh.into()), at, catalog, &options, &secrets())
+            } else if s.cmd.contains("include") {
+                read_reply(s, Ok(include.into()), at, catalog, &options, &secrets())
+            } else {
+                read_of(Vec::new())
+            }
+        };
+        let before = p
+            .steps
+            .iter()
+            .map(|s| reading(s, 1, INCLUDE_BEFORE, SSH_BEFORE))
+            .collect();
+        let after = p
+            .steps
+            .iter()
+            .map(|s| reading(s, 2, include_after, ssh_after))
+            .collect();
+        (before, after)
+    }
+
+    // An SSH hardening whose verify reads are `show ip ssh` and the
+    // running configuration's `ip ssh` lines was held because neither had
+    // a template: both are judged here, line by line and field by field,
+    // and the line IOS does not print at its default is confirmed by
+    // `show ip ssh`.
+    #[test]
+    fn an_ssh_hardening_s_own_reads_are_judged_line_by_line_and_field_by_field() {
+        let p = plan(
+            Platform::CiscoIos,
+            "ACCESS-SW1",
+            "192.0.2.10",
+            "hostname ACCESS-SW1\nip ssh time-out 60\nip ssh version 2\n",
+            &ssh_hardening(),
+            &[
+                "show ip ssh".into(),
+                "show running-config | include ^ip ssh".into(),
+            ],
+            None,
+            &secrets(),
+        );
+        let (before, after) = ssh_reads(&p, INCLUDE_AFTER, SSH_AFTER);
+        let c = compare(&p, "ACCESS-SW1", "192.0.2.10", &before, &after, &secrets());
+        assert_eq!(c.verdict, Verdict::Clean, "{c:#?}");
+        let ssh = c.rows.iter().find(|r| r.command == "show ip ssh").unwrap();
+        assert_eq!(ssh.compared, Compared::Facts);
+        assert!(ssh.moved.iter().all(|m| m.expected), "{ssh:#?}");
+        assert!(ssh.moved.iter().any(|m| m.key == "encryption algorithms"));
+        let inc = c
+            .rows
+            .iter()
+            .find(|r| r.command.contains("include"))
+            .unwrap();
+        assert_eq!(inc.compared, Compared::Facts);
+        assert!(
+            inc.moved
+                .iter()
+                .any(|m| m.key == "ip ssh dh min size 2048" && m.expected),
+            "{inc:#?}"
+        );
+
+        // A pushed line missing and confirmed by nothing, and a line nobody
+        // typed that went: each is a regression.
+        let wrong_after = INCLUDE_AFTER.replace("ip ssh time-out 60\n", "");
+        let ssh_wrong = SSH_AFTER.replace("key size : 2048", "key size : 1024");
+        let (before, after) = ssh_reads(&p, &wrong_after, &ssh_wrong);
+        let c = compare(&p, "ACCESS-SW1", "192.0.2.10", &before, &after, &secrets());
+        assert_eq!(c.verdict, Verdict::Regressed, "{c:#?}");
+        let inc = c
+            .rows
+            .iter()
+            .find(|r| r.command.contains("include"))
+            .unwrap();
+        let bad: Vec<&str> = inc
+            .moved
+            .iter()
+            .filter(|m| !m.expected)
+            .map(|m| m.key.as_str())
+            .collect();
+        assert!(bad.contains(&"ip ssh time-out 60"), "{bad:?}");
+        assert!(bad.contains(&"ip ssh dh min size 2048"), "{bad:?}");
+        let ssh = c.rows.iter().find(|r| r.command == "show ip ssh").unwrap();
+        assert!(
+            ssh.moved
+                .iter()
+                .any(|m| m.key == "dh minimum" && !m.expected),
+            "{ssh:#?}"
+        );
     }
 
     #[test]

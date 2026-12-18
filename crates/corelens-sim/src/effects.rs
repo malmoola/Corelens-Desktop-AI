@@ -262,6 +262,10 @@ struct State {
     /// (device, file) → the effects of that device in force when the copy
     /// was taken.
     copies: BTreeMap<(String, String), Vec<usize>>,
+    /// (device, name) -> the modulus of each RSA key pair made on it while
+    /// it was served. Keys live outside the running configuration, and
+    /// outlive a configuration replaced.
+    keys: BTreeMap<(String, String), u32>,
 }
 
 /// The effects of a network being served, and which are in force: shared by
@@ -801,6 +805,28 @@ impl Effects {
             }
         }
         true
+    }
+
+    /// An RSA key pair named `name` was made on `device`.
+    pub fn key_made(&self, device: &str, name: &str, modulus: u32) {
+        if let Ok(mut s) = self.state.lock() {
+            s.keys
+                .insert((device.to_string(), name.to_string()), modulus);
+        }
+    }
+
+    /// The RSA key pairs of `device`, by name, with their modulus.
+    pub fn keys(&self, device: &str) -> Vec<(String, u32)> {
+        self.state.lock().map_or_else(
+            |_| Vec::new(),
+            |s| {
+                s.keys
+                    .iter()
+                    .filter(|((d, _), _)| d == device)
+                    .map(|((_, n), m)| (n.clone(), *m))
+                    .collect()
+            },
+        )
     }
 
     /// The reply to the command `key` on `device` with the effects in force

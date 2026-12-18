@@ -96,7 +96,17 @@ async fn campus_with(runs: Option<Vec<corelens_collect::run::DeviceRun>>) -> Cam
 /// A simulated network served, drawn as the project, with `runs` written
 /// as its collection run.
 async fn served(name: &str, runs: Option<Vec<corelens_collect::run::DeviceRun>>) -> Campus {
-    let net = network(name);
+    served_as(name, runs, |_| {}).await
+}
+
+/// [`served`], with the network edited first.
+async fn served_as(
+    name: &str,
+    runs: Option<Vec<corelens_collect::run::DeviceRun>>,
+    edit: impl FnOnce(&mut Network),
+) -> Campus {
+    let mut net = network(name);
+    edit(&mut net);
     let sim = Simulator::start(&net, None, 0).await.unwrap();
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
@@ -1385,5 +1395,161 @@ async fn an_asa_access_list_change_names_the_interface_it_is_bound_to_and_its_po
             || a.starts_with("copy")
             || a.starts_with("access-list")),
         "{asked:?}"
+    );
+}
+
+const KEY_LINE: &str = "crypto key generate rsa general-keys label LAB-SSH-KEY modulus 2048";
+
+/// A key made by a change: what IOS prints while it makes one is not a
+/// refusal, the key is not looked for in the running configuration, and
+/// a second change that would make a key under the same name, which IOS
+/// asks before replacing, is refused before anything is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_made_by_a_change_is_taken_and_the_same_name_is_refused_next_time() {
+    let lab = campus(true).await;
+    let c = lab
+        .approve(change("ACC-1", &[KEY_LINE], "a key for SSH"))
+        .await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
+    assert!(
+        t.push
+            .iter()
+            .any(|e| e.command == KEY_LINE && e.output.contains("[OK]")),
+        "{:?}",
+        t.push
+    );
+    let took = &t.verification[0];
+    assert!(
+        took.ok
+            && took
+                .output
+                .contains("acts outside the running configuration"),
+        "{took:?}"
+    );
+    let again = execute(
+        &lab.host(&|_| {}, &|_| {}),
+        "propose_config_change",
+        json!({ "target": "ACC-1", "commands": [KEY_LINE], "reason": "the key again" }),
+    )
+    .await;
+    assert!(
+        again.is_error && again.text.contains("already on the device"),
+        "{}",
+        again.text
+    );
+    let asked = lab.asked_of("ACC-1");
+    assert_eq!(
+        asked.iter().filter(|a| *a == KEY_LINE).count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(!asked.iter().any(|a| a.contains("zeroize")), "{asked:?}");
+    lab.on_loopback();
+}
+
+/// A push refused after a line that made a key: the record says the key
+/// was made and kept, never that nothing was left changed, and nothing
+/// typed to take the change out removes a key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_push_that_made_a_key_says_the_key_was_kept() {
+    let net = network("campus");
+    let runs = offline_runs_with(&net, |_, _, reply| Some(reply));
+    let lab = served_as("campus", Some(runs), |n| {
+        let d = n
+            .devices
+            .iter_mut()
+            .find(|d| d.spec.name == "ACC-1")
+            .unwrap();
+        d.spec.refuse.push("ip ssh dh min size 2048".into());
+    })
+    .await;
+    let (_, c) = lab
+        .decide(
+            change(
+                "ACC-1",
+                &[
+                    KEY_LINE,
+                    "ip ssh rsa keypair-name LAB-SSH-KEY",
+                    "ip ssh dh min size 2048",
+                ],
+                "harden SSH",
+            ),
+            |c| (vec![0], vec![c.targets[0].device.clone()]),
+        )
+        .await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
+    assert!(
+        !t.message.contains("nothing was left changed")
+            && t.message.contains("still on the device")
+            && t.message.contains("LAB-SSH-KEY"),
+        "{}",
+        t.message
+    );
+    let asked = lab.asked_of("ACC-1");
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a.contains("zeroize") || a.starts_with("no crypto")),
+        "{asked:?}"
+    );
+}
+
+/// A change held only because a verify read is the engineer's to compare
+/// is said to be held for comparison, not failed, and keeping it is
+/// proposed beside the rollback even on a device with no timer: approved,
+/// nothing is sent, and the change is kept. The hold itself stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_held_for_comparison_says_so_and_offers_keeping_it_as_plainly_as_rolling_back() {
+    let lab = campus(true).await;
+    let mut args = change(
+        "ACC-1",
+        &["interface GigabitEthernet1/0/3", "shutdown"],
+        "close a user port",
+    );
+    args["verify_commands"] = json!(["show clock"]);
+    let c = lab.approve(args).await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
+    assert!(
+        t.message.starts_with("Held for your comparison:")
+            && t.message.contains("read for you to compare")
+            && !t.message.contains("could not be compared"),
+        "{}",
+        t.message
+    );
+    assert_eq!(lab.rollbacks(&c.id, 0).len(), 1, "{}", t.message);
+    let keeps: Vec<Change> = store::list(&lab.state.db.lock().unwrap(), None, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|k| {
+            k.kind == Kind::Keep
+                && k.status == ChangeStatus::Pending
+                && k.parent.as_ref().is_some_and(|p| p.id == c.id)
+        })
+        .collect();
+    assert_eq!(keeps.len(), 1, "{}", t.message);
+    assert!(keeps[0].targets[0].commands.is_empty());
+    let asked = lab.asked_of("ACC-1").len();
+    let kept = lab.approve_rollback(&keeps[0].id).await;
+    assert_eq!(
+        kept.targets[0].status,
+        TargetStatus::Kept,
+        "{}",
+        kept.targets[0].message
+    );
+    assert_eq!(
+        lab.asked_of("ACC-1").len(),
+        asked,
+        "nothing was sent to keep it"
+    );
+    let parent = store::get(&lab.state.db.lock().unwrap(), &c.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent.targets[0].status, TargetStatus::Kept);
+    assert!(
+        lab.rollbacks(&c.id, 0).is_empty(),
+        "the rollback was withdrawn"
     );
 }

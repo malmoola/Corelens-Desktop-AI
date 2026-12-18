@@ -696,7 +696,9 @@ export interface ChangeMoved {
   device: string;
   table: string;
   key: string;
-  /** `new`, `lost` or `changed`. */
+  /** `new`, `lost` or `changed`; for a read judged line by line, `absent`
+   *  (a pushed line not there after) or `unprinted` (in effect, confirmed
+   *  by another read, though the running configuration does not print it). */
   change: string;
   columns: { column: string; before: string; after: string }[];
   expected: boolean;

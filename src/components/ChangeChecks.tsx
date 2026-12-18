@@ -144,7 +144,7 @@ function CheckRowView({ row }: { row: ChangeCheckRow }) {
               <tr key={i} className={m.expected ? 'is-expected' : 'is-regression'} data-fact={m.expected ? 'expected' : 'regression'}>
                 <td>
                   <span className={`cv-change-rating ${m.expected ? '' : 'is-bad'}`}>{m.expected ? t('changes.checks.expected') : t('changes.checks.regression')}</span> {m.table} <code className="cv-mono">{m.key}</code>{' '}
-                  <span className="cv-help">{t(`changes.checks.moved.${m.change === 'new' || m.change === 'lost' ? m.change : 'changed'}`)}</span>
+                  <span className="cv-help">{t(`changes.checks.moved.${m.change === 'new' || m.change === 'lost' || m.change === 'absent' || m.change === 'unprinted' ? m.change : 'changed'}`)}</span>
                 </td>
                 <td className="cv-mono">{m.change === 'new' ? '—' : m.columns.length ? m.columns.map((c) => `${c.column}: ${c.before}`).join('\n') : t('changes.checks.present')}</td>
                 <td className="cv-mono">{m.change === 'lost' ? '—' : m.columns.length ? m.columns.map((c) => `${c.column}: ${c.after}`).join('\n') : t('changes.checks.present')}</td>
@@ -209,7 +209,7 @@ export function HeldChoice({ target, rollback, keep, now }: { target: ChangeTarg
       <p className="cv-change-held-title">
         <ChromeIcon name="alert" /> {t('changes.held.title', { device: target.device })}
       </p>
-      {target.confirmByMs != null ? <ConfirmTimer target={target} keep={keep} now={now} /> : <p className="cv-help" data-hint="held-no-timer">{t('changes.held.noTimer')}</p>}
+      {target.confirmByMs != null ? <ConfirmTimer target={target} keep={keep} now={now} /> : <p className="cv-help" data-hint="held-no-timer">{keep ? t('changes.held.noTimerKeep') : t('changes.held.noTimer')}</p>}
       {rollback && (
         <label className="cv-change-held-option" data-option="rollback" data-change={rollback.id}>
           <input type="radio" name={`held-${target.device}-${target.seq}`} data-field="held-choice" value="rollback" checked={choice === 'rollback'} disabled={busy} onChange={() => { setChoice('rollback'); setTyped(''); }} />

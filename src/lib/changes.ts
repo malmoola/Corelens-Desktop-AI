@@ -122,6 +122,21 @@ export function isHeld(status: ChangeTargetStatus): boolean {
   return status === 'verifyFailed' || status === 'deviceRollingBack';
 }
 
+/** Whether a held device is held only because some reads are the
+ *  engineer's to compare: every line took effect, every other check was
+ *  compared and nothing regressed. Nothing failed; the hold stands until
+ *  the engineer keeps the change or rolls it back. Rust decides the same
+ *  for its own message. */
+export function heldForComparison(target: ChangeTarget): boolean {
+  const c = target.checks;
+  if (!isHeld(target.status) || !c || c.regressions > 0 || c.rows.length === 0) return false;
+  return (
+    c.rows.some((r) => r.compared === 'text') &&
+    c.rows.every((r) => (r.compared === 'facts' || r.compared === 'text') && r.moved.every((m) => m.expected)) &&
+    target.verification.filter((v) => v.command === 'every line took effect').every((v) => v.ok)
+  );
+}
+
 /** The rollbacks and keeps still waiting for a decision about one device
  *  of a change: what a held device's dialog offers. */
 export function heldProposals(changes: Record<string, Change>, parent: string, seq: number): { rollback: Change | null; keep: Change | null } {
