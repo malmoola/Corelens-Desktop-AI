@@ -762,13 +762,10 @@ pub fn joined_blocks(parts: &[String]) -> String {
 /// and the `error:` / `commit failed` of the commit-based platforms.
 pub fn refused(output: &str) -> Option<String> {
     // What a device says beside a line it has taken is left out before the
-    // refusals are looked for: both begin with `%`. A reply that ends in
-    // IOS's `[OK]` is a line taken, whatever it printed on the way.
-    let taken = ended_ok(output);
-    let heard: Vec<&str> = output
-        .lines()
-        .filter(|l| !notice(l) && !(taken && l.trim_start().starts_with('%')))
-        .collect();
+    // refusals are looked for: both begin with `%`. Only the wordings
+    // [`notice`] knows are left out; an `[OK]` at the end of a reply (a key
+    // made, a configuration built) does not make any other `%` line one.
+    let heard: Vec<&str> = output.lines().filter(|l| !notice(l)).collect();
     if let Some(r) = corelens_discover::cli::command_was_rejected(&heard.join("\n")) {
         return Some(r);
     }
@@ -1076,19 +1073,6 @@ fn generating_keys(lower: &str) -> bool {
         && w.next().is_some_and(|k| k.starts_with("keys"))
 }
 
-/// Whether a reply ends in IOS's `[OK]`, which it prints once a line that
-/// takes a while (making a key, building the configuration) has finished:
-/// `[OK]`, `[OK] (elapsed time was 22 seconds)`, or the same at the end of
-/// the line before it.
-fn ended_ok(output: &str) -> bool {
-    output
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .is_some_and(|l| l.starts_with("[OK]") || l.ends_with("...[OK]") || l.contains("...[OK] ("))
-}
-
 /// What the device holds so a change can be taken back.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
@@ -1261,38 +1245,36 @@ impl<'a, 's> Cli<'a, 's> {
 }
 
 /// The names `crypto key generate rsa` lines make keys under: the one
-/// after `label`, or, where none is named, the device's own name and domain
-/// (`hostname` and `ip domain name` in `running`), which IOS names such a
-/// key after. With no domain name IOS refuses to make one without a label,
-/// so none is listed for it.
+/// after `label`, or, where none is named, the device's own name and domain,
+/// which IOS names such a key after: as the change's lines before it set
+/// them (`hostname`, `ip domain name`), or else as `running` has them. With
+/// no domain name IOS refuses to make one without a label, so none is
+/// listed for it. A line is read as IOS reads it shortened
+/// ([`super::diff::crypto_spelled`]).
 pub fn generated_key_labels(commands: &[String], running: &str) -> Vec<String> {
-    let setting = |names: &[&str]| -> Option<String> {
-        running.lines().find_map(|l| {
-            names.iter().find_map(|n| {
-                l.strip_prefix(n)
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_string)
-            })
-        })
-    };
+    let top = || running.lines().filter(|l| !l.starts_with([' ', '\t']));
+    let mut host = top().find_map(sets_hostname).flatten();
+    let mut domain = top().find_map(sets_domain).flatten();
     let mut out: Vec<String> = Vec::new();
     for line in commands {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let lower: Vec<String> = w.iter().map(|x| x.to_ascii_lowercase()).collect();
-        if !(lower.len() >= 4 && lower[..4] == ["crypto", "key", "generate", "rsa"]) {
+        if let Some(h) = sets_hostname(line) {
+            host = h;
             continue;
         }
-        let named = lower
+        if let Some(d) = sets_domain(line) {
+            domain = d;
+            continue;
+        }
+        let w = super::diff::crypto_spelled(line);
+        if !(w.len() >= 4 && w[..4] == ["crypto", "key", "generate", "rsa"]) {
+            continue;
+        }
+        let named = w
             .iter()
             .position(|x| x == "label")
             .and_then(|i| w.get(i + 1))
-            .map(|l| l.to_string());
-        let label = named.or_else(|| {
-            let host = setting(&["hostname "])?;
-            let domain = setting(&["ip domain name ", "ip domain-name "])?;
-            Some(format!("{host}.{domain}"))
-        });
+            .cloned();
+        let label = named.or_else(|| Some(format!("{}.{}", host.as_ref()?, domain.as_ref()?)));
         if let Some(l) = label {
             if !out.contains(&l) {
                 out.push(l);
@@ -1300,6 +1282,56 @@ pub fn generated_key_labels(commands: &[String], running: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// What a line does to the device's name: `Some(Some(name))` where it
+/// sets one (`hostname SW1`, shortened as IOS takes it), `Some(None)` where
+/// it takes it away, `None` where it is another line.
+fn sets_hostname(line: &str) -> Option<Option<String>> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let (no, w) = match w.split_first() {
+        Some((n, rest)) if n.eq_ignore_ascii_case("no") => (true, rest),
+        _ => (false, w.as_slice()),
+    };
+    let first = w.first()?.to_ascii_lowercase();
+    if !(first.len() >= 4 && "hostname".starts_with(first.as_str())) {
+        return None;
+    }
+    if no {
+        return Some(None);
+    }
+    Some(w.get(1).map(|v| v.to_string()))
+}
+
+/// What a line does to the device's domain name: `ip domain name <name>`
+/// or `ip domain-name <name>`, shortened as IOS takes them, and their `no`.
+fn sets_domain(line: &str) -> Option<Option<String>> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let (no, w) = match w.split_first() {
+        Some((n, rest)) if n.eq_ignore_ascii_case("no") => (true, rest),
+        _ => (false, w.as_slice()),
+    };
+    let lower: Vec<String> = w.iter().map(|x| x.to_ascii_lowercase()).collect();
+    if lower.first().map(String::as_str) != Some("ip") {
+        return None;
+    }
+    let second = lower.get(1)?;
+    let at = if second.len() >= 8 && "domain-name".starts_with(second.as_str()) {
+        2
+    } else if second.len() >= 3
+        && "domain".starts_with(second.as_str())
+        && lower
+            .get(2)
+            .is_some_and(|n| n.len() >= 2 && "name".starts_with(n.as_str()))
+    {
+        3
+    } else {
+        return None;
+    };
+    if no {
+        return Some(None);
+    }
+    Some(w.get(at).map(|v| v.to_string()))
 }
 
 /// What `show crypto key mypubkey rsa <label>` says of a key named `label`:
@@ -2977,8 +3009,14 @@ mod tests {
         assert!(
             refused("% Applying VLAN changes may take few minutes.  Please wait...\n").is_none()
         );
-        // A reply that ends in `[OK]` was taken, whatever it said before.
-        assert!(refused("% Some step the device names\n[OK]\n").is_none());
+        // An `[OK]` at the end does not make a line the device refused on
+        // the way a line taken: only the wordings above are notices.
+        assert!(refused("% Some step the device names\n[OK]\n").is_some());
+        assert!(refused("% The key modulus size is 2048 bits\n% Generating 2048 bit RSA keys, keys will be non-exportable...\n% Unable to save the key to private-config\n[OK] (elapsed time was 22 seconds)\n").is_some());
+        assert!(refused(
+            "Building configuration...\n% Invalid input detected at '^' marker.\n[OK]\n"
+        )
+        .is_some());
         // A refusal is still one, beside them or alone.
         assert!(refused("% Please define a domain-name first.\n").is_some());
         assert!(refused(
@@ -3009,6 +3047,43 @@ mod tests {
                 "LAB-SSH-KEY".to_string(),
                 "ACCESS-SW1.example.test".to_string()
             ]
+        );
+        // Shortened as a device takes it, the line makes the same key.
+        let short: Vec<String> = vec!["cry key gen rsa mod 2048".into()];
+        assert_eq!(
+            generated_key_labels(&short, running),
+            vec!["ACCESS-SW1.example.test".to_string()]
+        );
+        let short: Vec<String> = vec!["crypto key gen rsa gen lab LAB-SSH-KEY mod 2048".into()];
+        assert_eq!(
+            generated_key_labels(&short, running),
+            vec!["LAB-SSH-KEY".to_string()]
+        );
+        // A name or domain the change sets before making the key is the
+        // one the key is named after.
+        let renamed: Vec<String> = [
+            "hostname ACCESS-SW9",
+            "ip domain name lab.test",
+            "crypto key generate rsa modulus 2048",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            generated_key_labels(&renamed, "hostname ACCESS-SW1\n"),
+            vec!["ACCESS-SW9.lab.test".to_string()]
+        );
+        let renamed: Vec<String> = [
+            "hostn ACCESS-SW9",
+            "ip domain-name lab.test",
+            "crypto key generate rsa modulus 2048",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            generated_key_labels(&renamed, running),
+            vec!["ACCESS-SW9.lab.test".to_string()]
         );
         // With no domain name IOS makes no key without a label, and says so.
         assert_eq!(

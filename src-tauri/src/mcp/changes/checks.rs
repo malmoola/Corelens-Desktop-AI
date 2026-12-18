@@ -1224,13 +1224,39 @@ async fn filtered_here(
     let Some(local) = &split.local else {
         return Ok(reply);
     };
+    Ok(filter_reply(&reply, local, secrets))
+}
+
+/// A reply with `local`'s filters applied once its secrets are masked, or
+/// the whole reply where the device refused the command. A refusal is the
+/// device's first answer: the first lines of the reply, past the `^` that
+/// points at a word, and before anything that begins a configuration. A
+/// banner or a description further on that reads like one is the
+/// configuration's own text; what the filters keep of it is read for a
+/// refusal afterwards, as an unfiltered reply is.
+fn filter_reply(
+    reply: &str,
+    local: &crate::mcp::filter::Local,
+    secrets: &redact::Secrets,
+) -> String {
     let reply = reply.replace("\r\n", "\n");
-    if platform::refused(&reply).is_some() {
-        return Ok(reply);
+    let first: Vec<&str> = reply
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim().chars().all(|c| c == '^'))
+        .take(3)
+        .take_while(|l| {
+            let t = l.trim_start();
+            !(t.starts_with('!')
+                || t.starts_with("Building configuration")
+                || t.starts_with("Current configuration"))
+        })
+        .collect();
+    if platform::refused(&first.join("\n")).is_some() {
+        return reply;
     }
-    Ok(local
+    local
         .apply(redact::gate_keeping_lines(&reply, secrets))
-        .join("\n"))
+        .join("\n")
 }
 
 /// Where no collection run says which of the plan's catalog commands the
@@ -1326,8 +1352,8 @@ pub(crate) fn compare(
                 match judged(
                     planned,
                     &step.cmd,
-                    &b.reading.output,
-                    &a.reading.output,
+                    &b.reading,
+                    &a.reading,
                     ssh_after.as_ref(),
                     secrets,
                 ) {
@@ -1427,26 +1453,55 @@ pub(crate) fn ssh_read_after(planned: &Planned, after: &[Read]) -> Option<SshSer
 
 /// The pattern of a read of the running configuration filtered to the
 /// lines that match it (`show running-config | include <pattern>`, `show
-/// run | i <pattern>`), as a regular expression; `None` for any other
-/// command or a pattern that does not read as one.
-fn include_pattern(command: &str) -> Option<regex::Regex> {
-    let (left, right) = command.split_once('|')?;
+/// run | i <pattern>`), read as the filter applied to the reply reads it
+/// ([`crate::mcp::filter`]); `None` for any other command or a pattern
+/// that does not read as one.
+fn include_pattern(platform: Platform, command: &str) -> Option<regex::Regex> {
+    let split = crate::mcp::filter::split(command, Some(platform.family())).ok()?;
     if !matches!(
-        spelled(left).as_str(),
+        spelled(&split.sent).as_str(),
         "show running-config" | "show run" | "show running"
     ) {
         return None;
     }
-    let right = right.trim_start();
-    let word = right.split_whitespace().next()?.to_ascii_lowercase();
-    if !"include".starts_with(word.as_str()) {
-        return None;
+    split.local?.only_include().cloned()
+}
+
+/// Whether the output of a filtered running configuration can be judged
+/// line by line: kept whole (not cut, not withheld, no line held back), and
+/// every line at the top level, where a setting is known by its key alone.
+/// A line inside a block belongs to whichever block holds it, which the
+/// filtered read does not show.
+fn judged_whole(output: &str) -> bool {
+    output != redact::WITHHELD
+        && !output.contains(" more bytes not kept)")
+        && !output
+            .lines()
+            .any(|l| l.starts_with([' ', '\t']) || redact::MARKS.iter().any(|m| l.trim() == *m))
+}
+
+/// The lines of a change that are typed at the top level for certain:
+/// those before any line that opens a block, the block openers themselves,
+/// and those after an `exit` or `end` that closes it. An indented line, and
+/// one after an opener that nothing closed, may be inside the block.
+fn top_level_lines(pushed: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for l in diff::configuration_lines(pushed) {
+        let t = l.trim();
+        if l.starts_with([' ', '\t']) {
+            continue;
+        }
+        if diff::opens_block(l) {
+            in_block = true;
+            out.push(t);
+        } else if t.eq_ignore_ascii_case("exit") || t.eq_ignore_ascii_case("end") {
+            in_block = false;
+        } else if !in_block {
+            out.push(t);
+        }
     }
-    let pattern = right[word.len()..].trim();
-    if pattern.is_empty() {
-        return None;
-    }
-    regex::Regex::new(pattern).ok()
+    out
 }
 
 /// A verify read no template reads, judged here where Corelens knows what
@@ -1459,14 +1514,18 @@ fn include_pattern(command: &str) -> Option<regex::Regex> {
 fn judged(
     planned: &Planned,
     command: &str,
-    before: &str,
-    after: &str,
+    before: &Reading,
+    after: &Reading,
     ssh_after: Option<&SshServer>,
     secrets: &redact::Secrets,
 ) -> Option<Vec<Moved>> {
     if planned.pushed.is_empty() || !planned.platform.cisco_like() {
         return None;
     }
+    if before.status != "ok" || after.status != "ok" {
+        return None;
+    }
+    let (before, after) = (before.output.as_str(), after.output.as_str());
     let fact =
         |key: &str, change: &str, columns: Vec<ColumnMoved>, expected: bool, table: &str| Moved {
             device: planned.name.clone(),
@@ -1527,15 +1586,22 @@ fn judged(
         }
         return Some(out);
     }
-    let re = include_pattern(command)?;
+    let re = include_pattern(planned.platform, command)?;
+    if !judged_whole(before) || !judged_whole(after) {
+        return None;
+    }
     let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let lines_of =
         |t: &str| -> Vec<String> { t.lines().map(squash).filter(|l| !l.is_empty()).collect() };
     let (b, a) = (lines_of(before), lines_of(after));
     let has = |set: &[String], l: &str| set.iter().any(|x| x.eq_ignore_ascii_case(l));
-    let pushed: Vec<String> = diff::configuration_lines(&planned.pushed)
+    // Only the change's lines typed at the top level account for what a
+    // read of top-level lines shows. A line typed after one that opens a
+    // block may be in that block, which no top-level line is: it is not
+    // looked for, and accounts for nothing.
+    let pushed: Vec<String> = top_level_lines(&planned.pushed)
         .into_iter()
-        .map(|l| squash(l))
+        .map(squash)
         .collect();
     let mut out = Vec::new();
     // Each line of the change the filter shows is there after it, or is a
@@ -2006,6 +2072,191 @@ mod tests {
                 .any(|m| m.key == "dh minimum" && !m.expected),
             "{ssh:#?}"
         );
+    }
+
+    /// A change and one `| include` verify read of the running
+    /// configuration, read before and after as `before` and `after`; the
+    /// plan's other commands read as nothing moved.
+    fn include_checks(
+        running: &str,
+        pushed: &[&str],
+        command: &str,
+        before: &str,
+        after: &str,
+    ) -> Checks {
+        let pushed: Vec<String> = pushed.iter().map(|s| s.to_string()).collect();
+        let p = plan(
+            Platform::CiscoIos,
+            "SW1",
+            "192.0.2.10",
+            running,
+            &pushed,
+            &[command.to_string()],
+            None,
+            &secrets(),
+        );
+        let catalog = verify::catalog_of(Platform::CiscoIos);
+        let options = RunOptions::default();
+        let take = |text: &str, at: i64| -> Vec<Read> {
+            p.steps
+                .iter()
+                .map(|s| {
+                    if s.cmd == command && text == redact::WITHHELD {
+                        // What a reply the gate withheld is kept as.
+                        Read {
+                            reading: Reading {
+                                ran_ms: at,
+                                clock: "computed".into(),
+                                status: "ok".into(),
+                                output: redact::WITHHELD.into(),
+                                why: None,
+                            },
+                            rows: None,
+                            as_text: true,
+                            whole: None,
+                        }
+                    } else if s.cmd == command {
+                        read_reply(s, Ok(text.into()), at, catalog, &options, &secrets())
+                    } else {
+                        read_of(Vec::new())
+                    }
+                })
+                .collect()
+        };
+        compare(
+            &p,
+            "SW1",
+            "192.0.2.10",
+            &take(before, 1),
+            &take(after, 2),
+            &secrets(),
+        )
+    }
+
+    fn include_row<'a>(c: &'a Checks, command: &str) -> &'a CheckRow {
+        c.rows.iter().find(|r| r.command == command).unwrap()
+    }
+
+    // A setting is known by its key alone only at the top level. Inside a
+    // block the same line belongs to whichever block holds it: a VLAN set
+    // on one port counted another port losing its VLAN as expected.
+    #[test]
+    fn an_include_read_of_lines_inside_blocks_is_left_to_the_engineer() {
+        let command = "show running-config | include switchport access vlan";
+        let c = include_checks(
+            "hostname SW1\ninterface GigabitEthernet1/0/1\n switchport access vlan 10\ninterface GigabitEthernet1/0/2\n switchport access vlan 10\n",
+            &["interface GigabitEthernet1/0/1", " switchport access vlan 20"],
+            command,
+            " switchport access vlan 10\n switchport access vlan 10\n",
+            " switchport access vlan 20\n switchport access vlan 20\n",
+        );
+        assert_eq!(include_row(&c, command).compared, Compared::Text, "{c:#?}");
+        assert_ne!(c.verdict, Verdict::Clean, "{c:#?}");
+        // Top-level lines in the read, but a change whose line may be in
+        // the block it opened: it accounts for nothing the read shows.
+        let command = "show running-config | include ^hostname";
+        let c = include_checks(
+            "hostname SW1\ninterface GigabitEthernet1/0/1\n description a\n",
+            &["interface GigabitEthernet1/0/1", "hostname SW2"],
+            command,
+            "hostname SW1\n",
+            "hostname SW2\n",
+        );
+        let row = include_row(&c, command);
+        assert!(row.moved.iter().all(|m| !m.expected), "{row:#?}");
+        assert_eq!(c.verdict, Verdict::Regressed, "{c:#?}");
+        // Closed by `exit`, the line after it is the change's own at the top.
+        let c = include_checks(
+            "hostname SW1\ninterface GigabitEthernet1/0/1\n description a\n",
+            &[
+                "interface GigabitEthernet1/0/1",
+                " description b",
+                "exit",
+                "hostname SW2",
+            ],
+            command,
+            "hostname SW1\n",
+            "hostname SW2\n",
+        );
+        let row = include_row(&c, command);
+        assert_eq!(row.compared, Compared::Facts, "{c:#?}");
+        assert!(row.moved.iter().all(|m| m.expected), "{row:#?}");
+    }
+
+    // A reading kept only in part, or withheld whole, says nothing of the
+    // lines it does not show: two of them alike are not "nothing moved".
+    #[test]
+    fn an_include_read_cut_or_withheld_is_left_to_the_engineer() {
+        let command = "show running-config | include ^ip ssh time-out";
+        let pushed: Vec<String> = ssh_hardening();
+        let pushed: Vec<&str> = pushed.iter().map(String::as_str).collect();
+        let running = "hostname SW1\nip ssh time-out 60\n";
+        let c = include_checks(
+            running,
+            &pushed,
+            command,
+            redact::WITHHELD,
+            redact::WITHHELD,
+        );
+        assert_eq!(include_row(&c, command).compared, Compared::Text, "{c:#?}");
+        assert_ne!(c.verdict, Verdict::Clean, "{c:#?}");
+        let long = "ip ssh time-out 60\n".repeat(2000);
+        let c = include_checks(
+            running,
+            &pushed,
+            command,
+            &format!("{long}ip ssh time-out 60\n"),
+            &format!("{long}ip ssh time-out 90\n"),
+        );
+        assert_eq!(include_row(&c, command).compared, Compared::Text, "{c:#?}");
+        assert_ne!(c.verdict, Verdict::Clean, "{c:#?}");
+    }
+
+    // The pattern is read as the filter applied to the reply reads it: on
+    // IOS `_` is a delimiter. Read literally, the change's line was never
+    // looked for, and its loss counted as expected.
+    #[test]
+    fn an_include_read_s_pattern_is_read_as_its_filter_reads_it() {
+        let command = "show running-config | include ip_ssh_version";
+        let pushed: Vec<String> = ssh_hardening();
+        let pushed: Vec<&str> = pushed.iter().map(String::as_str).collect();
+        let c = include_checks(
+            "hostname SW1\nip ssh version 2\n",
+            &pushed,
+            command,
+            "ip ssh version 2\n",
+            "",
+        );
+        let row = include_row(&c, command);
+        assert_eq!(row.compared, Compared::Facts, "{c:#?}");
+        assert!(
+            row.moved
+                .iter()
+                .any(|m| m.key == "ip ssh version 2" && !m.expected),
+            "{row:#?}"
+        );
+        assert_eq!(c.verdict, Verdict::Regressed, "{c:#?}");
+    }
+
+    // A refusal is the device's first answer to the command. A banner or
+    // a description in the configuration that reads like one is not, and
+    // a filtered read of that configuration was kept as refused.
+    #[test]
+    fn a_filtered_reply_is_refused_only_by_the_device_s_first_answer() {
+        let split = crate::mcp::filter::split(
+            "show running-config | include ^hostname",
+            Some(Family::CiscoIos),
+        )
+        .unwrap();
+        let local = split.local.as_ref().unwrap();
+        for reply in [
+            "Building configuration...\n\nCurrent configuration : 300 bytes\n!\nversion 17.9\nbanner motd ^C\n% Authorized access only\nIf a command fails, call the NOC\n^C\n!\nhostname SW1\n",
+            "!Command: show running-config\n!Time: Thu Dec 17 10:00:00 2026\n\nbanner motd #\n% Authorized access only\n#\nhostname SW1\n",
+        ] {
+            assert_eq!(filter_reply(reply, local, &secrets()), "hostname SW1", "{reply}");
+        }
+        let refusal = "                   ^\n% Invalid input detected at '^' marker.\n";
+        assert_eq!(filter_reply(refusal, local, &secrets()), refusal);
     }
 
     #[test]

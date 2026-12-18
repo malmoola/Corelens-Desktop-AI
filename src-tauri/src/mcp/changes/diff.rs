@@ -222,6 +222,148 @@ pub fn canonical(line: &str) -> String {
     t.to_string()
 }
 
+/// `word` as IOS completes it among `keywords`: itself where it is one,
+/// otherwise the one keyword it begins, and `None` where it begins none or
+/// several (the device then says it is ambiguous and takes nothing).
+fn completed<'a>(word: &str, keywords: &[&'a str]) -> Option<&'a str> {
+    if let Some(k) = keywords.iter().find(|k| **k == word) {
+        return Some(k);
+    }
+    let mut it = keywords.iter().filter(|k| k.starts_with(word));
+    match (it.next(), it.next()) {
+        (Some(k), None) => Some(k),
+        _ => None,
+    }
+}
+
+/// The keywords of a `crypto key` or `crypto pki` line written out in
+/// full and in lower case, as IOS reads a line typed shortened (`cry key
+/// gen rsa mod 2048`); every other word, a label or a number, as written.
+/// A line that is not one of these comes back split into its words, in
+/// lower case. The keyword lists are those of the IOS Security Command
+/// Reference for `crypto`, `crypto key`, `crypto pki` and `crypto key
+/// generate rsa`.
+pub fn crypto_spelled(line: &str) -> Vec<String> {
+    const CRYPTO: &[&str] = &[
+        "ca",
+        "call",
+        "ctcp",
+        "dynamic-map",
+        "engine",
+        "gdoi",
+        "identity",
+        "ikev2",
+        "ipsec",
+        "isakmp",
+        "key",
+        "keyring",
+        "logging",
+        "map",
+        "mib",
+        "pki",
+        "provisioning",
+        "vpn",
+        "wui",
+    ];
+    const KEY: &[&str] = &[
+        "decrypt",
+        "encrypt",
+        "export",
+        "generate",
+        "import",
+        "lock",
+        "move",
+        "pubkey-chain",
+        "storage",
+        "unlock",
+        "zeroize",
+    ];
+    const PKI: &[&str] = &[
+        "authenticate",
+        "benchmark",
+        "cert",
+        "certificate",
+        "crl",
+        "enroll",
+        "export",
+        "import",
+        "profile",
+        "server",
+        "token",
+        "trustpoint",
+        "trustpool",
+        "validate",
+    ];
+    const KIND: &[&str] = &["rsa", "ec"];
+    const RSA: &[&str] = &[
+        "general-keys",
+        "usage-keys",
+        "signature",
+        "encryption",
+        "label",
+        "modulus",
+        "exportable",
+        "storage",
+        "redundancy",
+        "on",
+    ];
+    const TAKES_VALUE: &[&str] = &["label", "modulus", "storage", "on"];
+    let typed: Vec<&str> = line.split_whitespace().collect();
+    let lower: Vec<String> = typed.iter().map(|w| w.to_ascii_lowercase()).collect();
+    let as_typed = || lower.clone();
+    let Some(first) = lower.first() else {
+        return Vec::new();
+    };
+    if !(first.len() >= 3 && "crypto".starts_with(first.as_str())) {
+        return as_typed();
+    }
+    let mut out = vec!["crypto".to_string()];
+    let Some(second) = lower.get(1).and_then(|w| completed(w, CRYPTO)) else {
+        out.extend(lower[1..].iter().cloned());
+        return out;
+    };
+    out.push(second.to_string());
+    let verbs = match second {
+        "key" => KEY,
+        "pki" => PKI,
+        _ => {
+            out.extend(lower[2..].iter().cloned());
+            return out;
+        }
+    };
+    let Some(verb) = lower.get(2).and_then(|w| completed(w, verbs)) else {
+        out.extend(lower[2..].iter().cloned());
+        return out;
+    };
+    out.push(verb.to_string());
+    if !(second == "key" && verb == "generate") {
+        out.extend(typed[3..].iter().map(|w| w.to_string()));
+        return out;
+    }
+    let Some(kind) = lower.get(3).and_then(|w| completed(w, KIND)) else {
+        out.extend(lower[3..].iter().cloned());
+        return out;
+    };
+    out.push(kind.to_string());
+    let mut i = 4;
+    while i < typed.len() {
+        match completed(&lower[i], RSA) {
+            Some(k) => {
+                out.push(k.to_string());
+                if TAKES_VALUE.contains(&k) {
+                    if let Some(v) = typed.get(i + 1) {
+                        out.push(v.to_string());
+                    }
+                    i += 1;
+                }
+            }
+            None => out.push(typed[i].to_string()),
+        }
+        i += 1;
+    }
+    out
+}
+
 /// A line typed in IOS's configuration mode whose effect is kept outside
 /// the running configuration: a key pair made, removed, loaded, written out
 /// or moved (`crypto key generate`, `zeroize`, `import`, `export`, `move`),
@@ -230,10 +372,7 @@ pub fn canonical(line: &str) -> String {
 /// so none is predicted there, looked for there, or reversed from it: a key
 /// made by a change stays until someone removes it.
 pub fn outside_running(line: &str) -> bool {
-    let w: Vec<String> = line
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect();
+    let w = crypto_spelled(line);
     let w: Vec<&str> = w.iter().map(String::as_str).collect();
     match w[..] {
         ["crypto", "key", verb, ..] => {
@@ -257,10 +396,9 @@ pub fn configuration_lines(commands: &[String]) -> Vec<&String> {
             continue;
         }
         if outside_running(line) {
-            let lower = line.to_ascii_lowercase();
-            loading = lower.split_whitespace().any(|w| w == "terminal")
-                && (lower.starts_with("crypto key import")
-                    || lower.starts_with("crypto pki import"));
+            let w = crypto_spelled(line);
+            loading = w.iter().any(|w| w.eq_ignore_ascii_case("terminal"))
+                && w.get(2).is_some_and(|v| v == "import");
             continue;
         }
         out.push(raw);
@@ -2315,6 +2453,13 @@ mod ssh_and_keys {
             "crypto key import rsa LAB-SSH-KEY pem terminal",
             "crypto key export rsa LAB-SSH-KEY pem terminal 3des",
             "crypto key move rsa LAB-SSH-KEY non-exportable on usbtoken0:",
+            // Shortened as a device takes them.
+            "crypto key gen rsa modulus 2048",
+            "cry key ge rsa mod 2048",
+            "crypto key zer rsa LAB-SSH-KEY",
+            "crypto key zeroi",
+            "cry pki enr TP-LAB",
+            "crypto pki auth TP-LAB",
         ] {
             assert!(outside_running(l), "{l}");
         }
