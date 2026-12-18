@@ -1247,6 +1247,23 @@ export function Canvas() {
     return () => clearTimeout(timer);
   }, [fitRequest]);
 
+  // A result elsewhere asked to see one device on the diagram: zoom to it,
+  // once its page is the one drawn. Read from the store when the timer
+  // fires, so a page switched to by the same request is the one measured.
+  const revealRequest = useStore((s) => s.revealRequest);
+  useEffect(() => {
+    if (!revealRequest) return;
+    const timer = setTimeout(() => {
+      const node = activePage(useStore.getState().doc).nodes.find((n) => n.id === revealRequest.nodeId);
+      if (!node) return;
+      const w = node.width ?? node.measured?.width ?? 76;
+      const h = node.height ?? node.measured?.height ?? 76;
+      // Close enough to read its ports, never further out than it was.
+      void rf.setCenter(node.position.x + w / 2, node.position.y + h / 2, { zoom: Math.max(rf.getZoom(), 1.5), duration: 200 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [revealRequest, rf]);
+
   /** Remember where the viewport is, as "View N" on this page. */
   const saveViewpoint = useCallback(() => {
     const list = pg.canvas.viewpoints ?? [];

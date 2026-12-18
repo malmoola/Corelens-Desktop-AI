@@ -259,6 +259,19 @@ const fromDevice = await st(() => window.__calls.filter((c) => c.cmd === "ping_f
 check("and the device's own ping is asked for, by address and credential id", JSON.stringify(fromDevice) ===
   JSON.stringify({ device: "192.0.2.10", credentialId: "ssh-ro", target: "192.0.2.12", count: 3 }), JSON.stringify(fromDevice));
 check("with its result", /Reachable\. SW-A pinged SW-C \(192\.0\.2\.12\): 2 of 3 replies, 2 ms average\./.test(await pathPanel.locator(".cv-path-result").textContent()));
+// The check and the drawn path save as CSV, through the save dialog.
+await pathPanel.locator('[data-action="path-check-csv"]').click();
+await settle(page);
+{
+  const target = await st(() => window.__calls.filter((c) => c.cmd === "pick_export_target").at(-1)?.args);
+  const csv = (await st(() => window.__exports ?? [])).at(-1) ?? "";
+  const lines = csv.split("\r\n");
+  check("a path check saves as CSV, named for the destination", /-path-check-sw-c\.csv$/.test(target?.filename ?? ""), JSON.stringify(target));
+  check("with the check and its verdict",
+    lines[0] === "From,To,Protocol,Port,Result,Detail" && /^SW-A \(192\.0\.2\.10\),SW-C \(192\.0\.2\.12\),icmp,,reachable,/.test(lines[1] ?? ""), csv);
+  check("and the drawn path, a row a device", lines[3] === "Step,Device,Device status,Link to next" && /^1,SW-A,/.test(lines[4] ?? "") && /^3,SW-C,/.test(lines[6] ?? ""), csv);
+  check("and says where it went", /Saved to .*path-check-sw-c\.csv/.test(await pathPanel.textContent()), await pathPanel.textContent());
+}
 
 // ------------------------------------------------------- compare
 // Comparing two runs is watching what changed: the dock's Monitor group.

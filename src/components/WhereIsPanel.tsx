@@ -18,7 +18,9 @@
  * list of known devices (`EndpointHistory.tsx`).
  *
  * Nothing is sent to the network: all of it is queries over what was
- * collected.
+ * collected. Each answer can be shown on the diagram, where the device
+ * that holds it is drawn, and a session opened to that device from it;
+ * the answers save as CSV.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -30,7 +32,66 @@ import { t } from '../i18n';
 import { useStore } from '../state/store';
 import { askableRun, runAge, whereIs } from '../lib/whereIs';
 import { macKey } from '../lib/topology';
+import { saveExport, slug } from '../lib/exports';
+import { findOnDiagram } from '../lib/onDiagram';
+import { locateCsv, whereIsCsv } from '../lib/resultsCsv';
 import { EndpointHistoryView, KnownDevicesView, MacHistory, UnusedPortsView } from './EndpointHistory';
+import { openSsh } from './sshActions';
+
+/** Writes the answer through the save dialog, or the chosen export
+ *  folder, and says where it went. */
+function saveCsv(what: string, csv: string, said: (line: string | null) => void) {
+  const project = useStore.getState().meta?.name ?? 'project';
+  void saveExport(`${slug(project)}-whereis-${slug(what)}.csv`, csv, 'text/csv', useStore.getState().settings.exportFolder)
+    .then((path) => said(path ? t('whereis.saved', { path }) : null))
+    .catch((e: unknown) => said(e instanceof Error ? e.message : String(e)));
+}
+
+/**
+ * The two things to do with one answer: see the device that holds it on
+ * the diagram, and open a session to it. Each says why it cannot when the
+ * device is not drawn, rather than doing something else.
+ *
+ * `name` and `address` are the device that holds the answer (the switch a
+ * MAC was learned on, or the device itself when the answer is a device);
+ * `port` the port it was seen on, whose link is selected with it.
+ */
+function ResultActions({ name, address, port }: { name: string; address: string | null; port: string | null }) {
+  const pages = useStore((s) => s.doc.pages);
+  const activePageId = useStore((s) => s.doc.activePageId);
+  const place = useMemo(() => findOnDiagram(pages, activePageId, { name, address }, port), [pages, activePageId, name, address, port]);
+  const showTitle = !place
+    ? t('whereis.notDrawn', { name })
+    : port && !place.edgeId
+      ? t('whereis.showPortNotDrawn', { name, port })
+      : port
+        ? t('whereis.showPortHint', { name, port })
+        : t('whereis.showHint', { name });
+  const sshTitle = place
+    ? t('whereis.sshHint', { name })
+    : address
+      ? t('whereis.sshAddressHint', { name, address })
+      : t('whereis.sshNoAddress', { name });
+  return (
+    <span className="cv-whereis-actions">
+      <button type="button" className="cv-btn cv-btn-small" data-action="whereis-show" disabled={!place} title={showTitle} aria-label={`${t('whereis.show')}: ${showTitle}`}
+        onClick={() => {
+          if (!place) return;
+          useStore.getState().revealOnCanvas(place.pageId, place.nodeId, place.edgeId);
+          if (port && !place.edgeId) useStore.getState().setStatusMessage(showTitle);
+        }}>
+        {t('whereis.show')}
+      </button>
+      <button type="button" className="cv-btn cv-btn-small" data-action="whereis-ssh" disabled={!place && !address} title={sshTitle} aria-label={`${t('whereis.ssh')}: ${sshTitle}`}
+        onClick={() => {
+          if (place) void openSsh(place.nodeId, place.data);
+          else if (address) useStore.getState().requestTerminalConnect({ address, label: name });
+        }}>
+        {t('whereis.ssh')}
+      </button>
+    </span>
+  );
+}
 
 /** What the panel shows: one search, or a view across the kept runs. */
 type View = 'find' | 'history' | 'ports' | 'known';
@@ -137,6 +198,13 @@ export function WhereIsPanel() {
     [devices],
   );
   const nothingYet = runs.length === 0 && collected === null;
+  const [saved, setSaved] = useState<string | null>(null);
+  // The address a crawled device was reached at, for a session to one
+  // that is not drawn.
+  const addressOf = (hostname: string) => {
+    const d = devices.find((x) => x.hostname === hostname);
+    return d?.probeTarget || d?.address || d?.addresses?.[0]?.ip || null;
+  };
   // The views across runs read collection runs; a project with crawls only has none.
   const shown: View = collected ? view : 'find';
   const askedMac = onRun ? macKey(query.trim()) : null;
@@ -182,7 +250,7 @@ export function WhereIsPanel() {
                 spellCheck={false}
                 autoComplete="off"
                 placeholder={t('whereis.placeholder')}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => { setQuery(e.target.value); setSaved(null); }}
               />
             </label>
           </div>
@@ -191,7 +259,7 @@ export function WhereIsPanel() {
 
           {onRun && collected ? (
             <>
-              <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} />
+              <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} saved={saved} onSaved={setSaved} />
               {askedMac && meta && <MacHistory projectId={meta.id} mac={askedMac} />}
             </>
           ) : (
@@ -207,6 +275,15 @@ export function WhereIsPanel() {
               )}
 
               {hits.length > 0 && (
+                <div className="cv-whereis-tools">
+                  <button type="button" className="cv-btn cv-btn-small" data-action="whereis-csv"
+                    onClick={() => saveCsv(query.trim(), whereIsCsv(hits), setSaved)}>
+                    {t('whereis.saveCsv')}
+                  </button>
+                  {saved && <span className="cv-help" role="status">{saved}</span>}
+                </div>
+              )}
+              {hits.length > 0 && (
                 <table className="cv-table">
                   <thead>
                     <tr>
@@ -217,6 +294,7 @@ export function WhereIsPanel() {
                       <th>{t('whereis.colPort')}</th>
                       <th>{t('whereis.colVlan')}</th>
                       <th>{t('whereis.colMaker')}</th>
+                      <th>{t('whereis.colActions')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -241,6 +319,10 @@ export function WhereIsPanel() {
                         </td>
                         <td className="cv-mono">{h.vlan ?? '—'}</td>
                         <td>{h.vendor ?? '—'}</td>
+                        <td>
+                          <ResultActions name={h.seenBy} address={h.isDevice ? (h.address ?? addressOf(h.seenBy)) : addressOf(h.seenBy)}
+                            port={h.isDevice ? null : h.port || null} />
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -262,12 +344,16 @@ function CollectedAnswer({
   answer,
   asking,
   refused,
+  saved,
+  onSaved,
 }: {
   run: CollectionRunSummary;
   query: string;
   answer: QueryAnswer | null;
   asking: boolean;
   refused: string | null;
+  saved: string | null;
+  onSaved: (line: string | null) => void;
 }) {
   const time = formatTime(run.startedMs, 'local-24');
   const age = runAge(run.startedMs);
@@ -283,6 +369,15 @@ function CollectedAnswer({
         <p className="cv-muted">{t('whereis.runNothing', { run: answer.run, query })}</p>
       )}
       {answer && answer.facts.length > 0 && (
+        <div className="cv-whereis-tools">
+          <button type="button" className="cv-btn cv-btn-small" data-action="whereis-csv"
+            onClick={() => saveCsv(query, locateCsv(answer, (c) => citeLabel(c)), onSaved)}>
+            {t('whereis.saveCsv')}
+          </button>
+          {saved && <span className="cv-help" role="status">{saved}</span>}
+        </div>
+      )}
+      {answer && answer.facts.length > 0 && (
         <table className="cv-table cv-whereis-facts">
           <thead>
             <tr>
@@ -291,6 +386,7 @@ function CollectedAnswer({
               <th>{t('whereis.colVlan')}</th>
               <th>{t('whereis.colSays')}</th>
               <th>{t('whereis.colEvidence')}</th>
+              <th>{t('whereis.colActions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -314,6 +410,9 @@ function CollectedAnswer({
                     </span>
                   ))}
                   {f.cites[0] && <div className="cv-muted">{citeLabel(f.cites[0])}</div>}
+                </td>
+                <td>
+                  <ResultActions name={f.device} address={null} port={f.fields.port ?? f.fields.interface ?? f.fields.localPort ?? null} />
                 </td>
               </tr>
             ))}

@@ -4879,12 +4879,15 @@ export const ipc = {
     keepaliveSeconds?: number,
     keepAwake?: boolean,
     deviceId?: string,
+    /** Left out for telnet's own, 23. */
+    port?: number,
   ) {
     if (!isDesktop) throw new BackendUnavailable('A telnet session');
     return invoke<string>('telnet_open', {
       address, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       ...(credentialId ? { credentialId } : {}),
       ...(deviceId ? { deviceId } : {}),
+      ...(port ? { port } : {}),
     });
   },
   /** Append this session's transcript beside the device's backups.

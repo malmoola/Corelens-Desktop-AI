@@ -16,7 +16,9 @@ import { onProjectLeft } from '../lib/projectLeft';
 
 import { t } from '../i18n';
 import { applicationPageName, buildApplicationPage, type Application } from '../lib/appPath';
+import { saveExport, slug } from '../lib/exports';
 import { ipc, type CrawlResult, type TracerouteHopDto } from '../lib/ipc';
+import { tracertCsv } from '../lib/resultsCsv';
 import type { Hop, TraceResult } from '../lib/pathTrace';
 import { changedHops } from '../lib/tracerouteDiff';
 import { useStore, type TracertRun } from '../state/store';
@@ -238,6 +240,15 @@ export function TracertPanel() {
     setNote(t('trace.pageMade', { name: applicationPageName(app) }));
   };
 
+  /** The hops as the table shows them, through the save dialog. */
+  const saveHops = () => {
+    if (!hops) return;
+    const project = useStore.getState().meta?.name ?? 'project';
+    void saveExport(`${slug(project)}-tracert-${slug(target.trim())}.csv`, tracertCsv(hops, nameOf, changed), 'text/csv', useStore.getState().settings.exportFolder)
+      .then((path) => { if (path) setNote(t('tracert.saved', { path })); })
+      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+  };
+
   return (
     <div className="cv-pathtrace cv-tracert" data-region="tracert">
       <p className="cv-help">{t('tracert.help')}</p>
@@ -262,6 +273,9 @@ export function TracertPanel() {
         </button>
         {hops && (
           <button type="button" className="cv-btn" onClick={createPage}>{t('trace.makePage')}</button>
+        )}
+        {hops && hops.length > 0 && !busy && (
+          <button type="button" className="cv-btn" data-action="tracert-csv" onClick={saveHops}>{t('tracert.saveCsv')}</button>
         )}
       </div>
       {problem && <p className="cv-problem">{problem}</p>}
